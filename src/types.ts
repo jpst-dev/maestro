@@ -1,10 +1,17 @@
+import type { Recipe } from "./lib/recipe";
+
 export type Project = {
   id: string;
   name: string;
   path: string;
   color: string;
   mono: string;
+  /** Preparo das worktrees deste projeto. */
+  recipe?: Recipe;
 };
+
+/** Andamento do preparo da worktree. */
+export type PrepState = { step: string; done: boolean; problems: string[] };
 
 /**
  * Estado vindo dos hooks do Claude Code:
@@ -64,9 +71,16 @@ export type Session = {
   card?: { key: string; url: string } | null;
   /** Primeiro pedido enviado ao Claude ao abrir a sessão. */
   prompt?: string | null;
+  /** Variáveis da receita do projeto para o terminal da sessão. */
+  env?: Record<string, string>;
+  /** Links da receita, desfeitos antes de remover a worktree. */
+  links?: string[];
+  /** Pasta da tarefa ({raiz}), apagada se ficar vazia. */
+  root?: string;
+  prep?: PrepState;
 };
 
-export type Worktree = { path: string; branch: string | null; main: boolean };
+export type Worktree = { path: string; branch: string | null; main: boolean; root?: string };
 
 /** Onde a nova tarefa vai rodar. */
 export type TaskTarget =

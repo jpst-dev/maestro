@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { Project } from "../types";
 import { PROJECT_COLORS } from "../lib/projects";
 import { Monogram } from "./Monogram";
+import { invoke } from "@tauri-apps/api/core";
+import { EMPTY_RECIPE, MEWEB_DRAFT, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "../lib/recipe";
 
 type Props = {
   project: Project;
@@ -18,6 +20,30 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
   const [mono, setMono] = useState(project.mono);
   const [color, setColor] = useState(project.color);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [recipe, setRecipe] = useState<Recipe>({ ...EMPTY_RECIPE, ...project.recipe });
+  // Receita no repositório: null = lendo; o arquivo, se existir, manda.
+  const [repoState, setRepoState] = useState<"loading" | "none" | "file" | "invalid">("loading");
+  const [saveInRepo, setSaveInRepo] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    invoke<RepoConfig | null>("repo_config_read", { repo: project.path })
+      .then((cfg) => {
+        const fromRepo = recipeFromRepo(cfg);
+        if (fromRepo) {
+          setRecipe(fromRepo);
+          setRepoState("file");
+          setSaveInRepo(true);
+        } else setRepoState("none");
+      })
+      .catch((e) => {
+        setRepoState("invalid");
+        setError(String(e));
+      });
+  }, [project.path]);
+  const field = (k: keyof Recipe) => ({
+    value: recipe[k],
+    onChange: (e: { target: { value: string } }) => setRecipe((r) => ({ ...r, [k]: e.target.value })),
+  });
 
   useEffect(() => {
     ref.current?.showModal();
@@ -26,12 +52,27 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
   const preview = { ...project, name, mono: mono || "?", color };
 
   return (
-    <dialog ref={ref} className="dialog" onClose={onCancel}>
+    <dialog ref={ref} className="dialog dialog-scroll" onClose={onCancel}>
       <form
         method="dialog"
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
-          onSave({ ...project, name: name.trim() || project.name, mono: (mono.trim() || project.mono).toUpperCase(), color });
+          if (saveInRepo) {
+            try {
+              const current = (await invoke<RepoConfig | null>("repo_config_read", { repo: project.path })) ?? {};
+              await invoke("repo_config_write", { repo: project.path, config: { ...current, ...recipeToRepo(recipe) } });
+            } catch (err) {
+              setError(String(err));
+              return;
+            }
+          }
+          onSave({
+            ...project,
+            name: name.trim() || project.name,
+            mono: (mono.trim() || project.mono).toUpperCase(),
+            color,
+            recipe,
+          });
         }}
       >
         <h2 className="dialog-title-row">
@@ -65,6 +106,61 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
             </label>
           </div>
         </fieldset>
+
+        <div className="recipe">
+          <div className="recipe-head">
+            <h3 className="section-title">Preparo das worktrees</h3>
+            <button type="button" className="link-btn" onClick={() => setRecipe(MEWEB_DRAFT)}>
+              Usar rascunho do meweb
+            </button>
+          </div>
+          <p className="muted small hint">
+            Roda em segundo plano quando uma tarefa abre numa worktree nova. Uma linha por item; <span className="mono">#</span> comenta.
+          </p>
+          {repoState === "file" && (
+            <p className="note small">
+              Esta receita vem do <span className="mono">.claude-workspace.json</span> do repositório. O que você salvar aqui vai para esse
+              arquivo, e o Claude da sessão também pode editá-lo.
+            </p>
+          )}
+          {repoState === "none" && (
+            <label className="check">
+              <input type="checkbox" checked={saveInRepo} onChange={(e) => setSaveInRepo(e.target.checked)} />
+              <span>
+                Salvar no repositório (<span className="mono">.claude-workspace.json</span>), para o time e o Claude usarem
+              </span>
+            </label>
+          )}
+
+          <label htmlFor="rc-path">Pasta da worktree</label>
+          <input id="rc-path" className="mono" placeholder="Padrão das Configurações" {...field("worktreePath")} />
+          <p className="muted small hint">
+            <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome da tarefa) e{" "}
+            <span className="mono">{"{repo}"}</span> o nome da pasta do repositório.
+          </p>
+
+          <label htmlFor="rc-copy">Copiar do checkout principal</label>
+          <textarea id="rc-copy" placeholder="Ex.: arquivos gerados que não estão no git" {...field("copy")} />
+
+          <label htmlFor="rc-link">Ligar ao checkout principal (junction)</label>
+          <textarea id="rc-link" placeholder="Ex.: pastas grandes de pacotes" {...field("link")} />
+
+          <label htmlFor="rc-env">Variáveis da sessão</label>
+          <textarea id="rc-env" placeholder="NOME=valor" {...field("env")} />
+          <p className="muted small hint">
+            Marcadores: <span className="mono">{"{worktree}"}</span>, <span className="mono">{"{main}"}</span> (checkout principal),{" "}
+            <span className="mono">{"{raiz}"}</span> (pasta da tarefa) e <span className="mono">{"{tarefa}"}</span>.
+          </p>
+
+          <label htmlFor="rc-setup">Comandos depois de preparar</label>
+          <textarea id="rc-setup" placeholder="Rodam na worktree, no PowerShell (Windows) ou sh" {...field("setup")} />
+        </div>
+
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
 
         <div className="dialog-actions">
           {confirmRemove ? (

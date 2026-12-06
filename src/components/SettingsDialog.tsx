@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
+import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 
 type Props = {
   settings: Settings;
@@ -21,6 +22,7 @@ export function SettingsDialog({ settings, onSave, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
+  const [worktreeTemplate, setWorktreeTemplate] = useState(settings.worktreeTemplate);
 
   useEffect(() => {
     ref.current?.showModal();
@@ -32,7 +34,12 @@ export function SettingsDialog({ settings, onSave, onCancel }: Props) {
         method="dialog"
         onSubmit={(e) => {
           e.preventDefault();
-          onSave({ ...settings, claudeArgs: claudeArgs.trim(), meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL });
+          onSave({
+            ...settings,
+            claudeArgs: claudeArgs.trim(),
+            meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL,
+            worktreeTemplate: worktreeTemplate.trim() || DEFAULT_WORKTREE_TEMPLATE,
+          });
         }}
       >
         <h2>Configurações</h2>
@@ -46,6 +53,19 @@ export function SettingsDialog({ settings, onSave, onCancel }: Props) {
           onChange={(e) => setClaudeArgs(e.target.value)}
         />
         <p className="muted small hint">Usados em toda sessão nova. As sessões abertas não mudam.</p>
+
+        <label htmlFor="wt-template">Pasta das worktrees novas</label>
+        <input
+          id="wt-template"
+          className="mono"
+          placeholder={DEFAULT_WORKTREE_TEMPLATE}
+          value={worktreeTemplate}
+          onChange={(e) => setWorktreeTemplate(e.target.value)}
+        />
+        <p className="muted small hint">
+          <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome da tarefa) e <span className="mono">{"{repo}"}</span> o nome do
+          repositório. Cada projeto pode ter a sua no lápis ao lado do nome.
+        </p>
 
         <label htmlFor="mepro-url">Endereço do ME.PRO</label>
         <input

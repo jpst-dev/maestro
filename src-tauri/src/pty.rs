@@ -179,6 +179,7 @@ pub fn pty_spawn(
     program: Option<String>,
     extra_args: Option<String>,
     prompt: Option<String>,
+    env: Option<std::collections::HashMap<String, String>>,
 ) -> Result<(), String> {
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -212,6 +213,10 @@ pub fn pty_spawn(
         }
     };
     let program = "o terminal da sessão";
+    // Variáveis da receita do projeto (ex.: ME_HOME por worktree).
+    for (k, v) in env.unwrap_or_default() {
+        cmd.env(k, v);
+    }
     cmd.env("CLAUDE_WORKSPACE_EVENTS", hook_path(&events_file, cfg!(windows)));
     cmd.env("CLAUDE_WORKSPACE_STATUSLINE", hook_path(&status_line_file, cfg!(windows)));
     let child = pair

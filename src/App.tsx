@@ -5,6 +5,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, TaskTarget, Usage, Worktree } from "./types";
 import type { TaskPlan } from "./lib/source";
+import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
+import type { PrepState } from "./types";
 import { folderName, monogram, nextColor } from "./lib/projects";
 import { applyActivity, attentionQueue, lookOf, nextInQueue } from "./lib/attention";
 import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
@@ -20,6 +22,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
 import { StatusBadge } from "./components/StatusBadge";
 import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
+import { PrepInfo } from "./components/PrepInfo";
 import { FolderIcon, GearIcon } from "./components/Icons";
 
 export default function App() {
@@ -78,6 +81,10 @@ export default function App() {
         const { id, ...usage } = payload;
         update(id, (s) => ({ ...s, usage: { ...usage, receivedAt: Date.now() } }));
       }),
+      listen<PrepState & { id: string }>("worktree://prepare", ({ payload }) => {
+        const { id, ...prep } = payload;
+        update(id, (s) => ({ ...s, prep }));
+      }),
       listen<{ id: string }>("pty://exit", ({ payload }) =>
         update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false })),
       ),
@@ -103,15 +110,22 @@ export default function App() {
     let cwd = project.path;
     let branch: string | null;
     let worktreePath: string | undefined;
+    let root: string | undefined;
+    // Receita do repositório (.claude-workspace.json) vale mais que a do app.
+    const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
+    const recipe = recipeFromRepo(repoConfig) ?? project.recipe;
     if (target.kind === "new-worktree") {
       const wt = await invoke<Worktree>("worktree_create", {
         repo: project.path,
         name: target.dirName,
         branch: target.branch,
         existing: target.existing,
+        pathTemplate: recipe?.worktreePath.trim() || settings.worktreeTemplate,
+        task: plan.card?.key ?? target.dirName,
       });
       cwd = worktreePath = wt.path;
       branch = wt.branch;
+      root = wt.root;
     } else if (target.kind === "existing") {
       cwd = worktreePath = target.path;
       branch = target.branch;
@@ -120,7 +134,17 @@ export default function App() {
     }
     const id = crypto.randomUUID();
     const { title, card, prompt } = plan;
-    setSessions((prev) => [...prev, { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt }]);
+    const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
+    const env = recipeEnv(recipe, vars);
+    // A receita prepara só worktrees novas; as variáveis valem para todas.
+    const prepare = target.kind === "new-worktree" && recipe && hasPrepareSteps(recipe);
+    const links = recipe && worktreePath ? backendRecipe(recipe, vars).link : undefined;
+    const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
+    setSessions((prev) => [
+      ...prev,
+      { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, env, links, root, prep },
+    ]);
+    if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backendRecipe(recipe, vars) });
     setSelectedId(id);
     setDialogOpen(false);
   };
@@ -148,7 +172,13 @@ export default function App() {
     if (removeWorktree && project && closing.worktreePath) {
       // Encerra o Claude antes, para a pasta não estar em uso.
       await invoke("pty_kill", { id: closing.id }).catch(() => {});
-      await invoke("worktree_remove", { repo: project.path, path: closing.worktreePath, force });
+      await invoke("worktree_remove", {
+        repo: project.path,
+        path: closing.worktreePath,
+        force,
+        links: closing.links ?? null,
+        root: closing.root ?? null,
+      });
     }
     removeSession(closing.id);
     setClosing(null);
@@ -263,6 +293,7 @@ export default function App() {
                 </div>
               </div>
               <span className="spacer" />
+              <PrepInfo prep={current.prep} />
               <SessionMeta session={current} />
               <StatusBadge look={lookOf(current)} />
               <button type="button" className="btn btn-ghost" onClick={() => revealItemInDir(current.cwd)}>
@@ -299,6 +330,7 @@ export default function App() {
                 cwd={s.cwd}
                 claudeArgs={settings.claudeArgs}
                 prompt={s.prompt}
+                env={s.env}
                 visible={s.id === selectedId}
                 onSpawnError={onSpawnError}
               />
