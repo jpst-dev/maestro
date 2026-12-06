@@ -8,6 +8,8 @@ Interface desktop para trabalhar com várias sessões do [Claude Code](https://d
 
 - Cada tarefa pode rodar numa **worktree própria**: o app cria a branch e a pasta (`<repo>.worktrees/<tarefa>`, ao lado do repositório) e, ao fechar a sessão, pergunta se deve remover a pasta. A branch e os commits sempre ficam. Também dá para abrir uma sessão numa worktree que já existe.
 
+- **Personalizável**: edite nome, sigla e cor de cada projeto (lápis ao lado do projeto), defina argumentos extras para o `claude` (ex.: `--model opus`) e use atalhos de teclado: ⌘/Ctrl+Shift + T (nova tarefa), W (fechar), 1…9 (abas), E (só o que espera você). No macOS os atalhos usam ⌘; no Windows/Linux, Ctrl+Shift, para não brigar com o terminal.
+
 Feito com [Tauri 2](https://tauri.app) (Rust + React/TypeScript), bem mais leve que apps em Electron.
 
 ## Requisitos
@@ -23,6 +25,16 @@ npm install
 npm run tauri dev      # desenvolvimento
 npm run tauri build    # gera o instalador
 ```
+
+## Instaladores para o time
+
+O workflow [Release](.github/workflows/release.yml) gera instaladores para macOS (Apple Silicon e Intel), Windows e Linux:
+
+1. Atualize `version` em `src-tauri/tauri.conf.json` e `package.json`.
+2. Crie e envie uma tag: `git tag v0.2.0 && git push origin v0.2.0` (ou rode o workflow manualmente na aba Actions).
+3. Os arquivos aparecem num **rascunho de Release** no GitHub. Revise e publique.
+
+> Os instaladores ainda não são assinados. No macOS, a primeira abertura pede clique direito › Abrir (ou liberar em Ajustes › Privacidade e Segurança); no Windows, o SmartScreen pede "Mais informações › Executar assim mesmo". Para distribuir na empresa sem esses avisos, é preciso configurar certificados de assinatura (Apple Developer ID / certificado de code signing do Windows).
 
 ## Testes
 
@@ -42,4 +54,4 @@ As configurações do seu projeto e do usuário continuam valendo; os hooks são
 ## Próximos passos
 
 - Mostrar limites de uso do plano, modelo e esforço de cada sessão
-- Instalador e configurações para o time
+- Assinatura dos instaladores e atualização automática

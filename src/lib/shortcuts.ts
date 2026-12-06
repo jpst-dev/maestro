@@ -1,0 +1,29 @@
+export type ShortcutAction =
+  | { type: "new-task" }
+  | { type: "close-session" }
+  | { type: "select-tab"; index: number }
+  | { type: "toggle-waiting" };
+
+type KeyLike = Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">;
+
+export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
+
+/**
+ * Atalhos do app. No macOS usam Cmd; no Windows/Linux, Ctrl+Shift, para não
+ * roubar atalhos do terminal (Ctrl+W apaga palavra, Ctrl+T etc.).
+ */
+export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
+  const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey && !e.metaKey;
+  if (!mod || e.altKey) return null;
+  if (e.code === "KeyT") return { type: "new-task" };
+  if (e.code === "KeyW") return { type: "close-session" };
+  if (e.code === "KeyE") return { type: "toggle-waiting" };
+  const digit = /^Digit([1-9])$/.exec(e.code);
+  if (digit) return { type: "select-tab", index: Number(digit[1]) - 1 };
+  return null;
+}
+
+/** Texto do atalho para mostrar na interface. */
+export function shortcutLabel(key: string, mac = isMac): string {
+  return mac ? `⌘${key}` : `Ctrl+Shift+${key}`;
+}

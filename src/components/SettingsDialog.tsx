@@ -1,0 +1,68 @@
+import { useEffect, useRef, useState } from "react";
+import type { Settings } from "../lib/storage";
+import { shortcutLabel } from "../lib/shortcuts";
+
+type Props = {
+  settings: Settings;
+  onSave: (settings: Settings) => void;
+  onCancel: () => void;
+};
+
+const SHORTCUTS: [string, string][] = [
+  ["T", "Nova tarefa"],
+  ["W", "Fechar sessão atual"],
+  ["1…9", "Ir para a aba 1 a 9"],
+  ["E", "Mostrar só o que espera você"],
+];
+
+export function SettingsDialog({ settings, onSave, onCancel }: Props) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
+
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+
+  return (
+    <dialog ref={ref} className="dialog" onClose={onCancel}>
+      <form
+        method="dialog"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave({ ...settings, claudeArgs: claudeArgs.trim() });
+        }}
+      >
+        <h2>Configurações</h2>
+
+        <label htmlFor="claude-args">Argumentos extras do Claude Code</label>
+        <input
+          id="claude-args"
+          className="mono"
+          placeholder="Ex.: --model opus"
+          value={claudeArgs}
+          onChange={(e) => setClaudeArgs(e.target.value)}
+        />
+        <p className="muted small hint">Usados em toda sessão nova. As sessões abertas não mudam.</p>
+
+        <h3 className="section-title">Atalhos</h3>
+        <dl className="shortcuts">
+          {SHORTCUTS.map(([key, label]) => (
+            <div key={key}>
+              <dt className="mono">{shortcutLabel(key)}</dt>
+              <dd>{label}</dd>
+            </div>
+          ))}
+        </dl>
+
+        <div className="dialog-actions">
+          <button type="button" className="btn btn-ghost" onClick={onCancel}>
+            Cancelar
+          </button>
+          <button type="submit" className="btn btn-accent">
+            Salvar
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

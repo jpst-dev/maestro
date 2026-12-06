@@ -111,6 +111,7 @@ pub fn decode_chunk(pending: &mut Vec<u8>, bytes: &[u8]) -> String {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn pty_spawn(
     app: AppHandle,
     state: State<'_, PtyManager>,
@@ -119,6 +120,7 @@ pub fn pty_spawn(
     cols: u16,
     rows: u16,
     program: Option<String>,
+    extra_args: Option<String>,
 ) -> Result<(), String> {
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -132,7 +134,8 @@ pub fn pty_spawn(
         None => {
             let settings = dir.join(format!("{id}.settings.json"));
             std::fs::write(&settings, hooks_settings()).map_err(|e| e.to_string())?;
-            format!("claude --settings {}", shell_quote(&settings.to_string_lossy()))
+            let extra = extra_args.unwrap_or_default();
+            format!("claude {} --settings {}", extra.trim(), shell_quote(&settings.to_string_lossy()))
         }
     };
     let mut cmd = build_command(&cwd, &program);

@@ -112,3 +112,20 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .btn-danger { border: none; background: #f08080; color: #2a0b0b; }
 .dialog > p { margin: 0 0 12px; line-height: 1.5; }
 .dialog-actions .btn { white-space: nowrap; padding: 0 12px; }
+
+.dialog-title-row { display: flex; align-items: center; gap: 12px; }
+.dialog .hint { margin: 6px 0 0; }
+.section-title { font-size: 13px; margin: 20px 0 8px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.swatch { width: 32px; height: 32px; border-radius: 8px; border: 2px solid transparent; cursor: pointer; padding: 0; }
+.swatch[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 2px var(--panel) inset; }
+.swatch-custom { position: relative; overflow: hidden; border: 1px dashed var(--border-strong) !important; margin: 0 !important; background: conic-gradient(#f29b6b, #f5d76e, #5fd3a0, #6fd0e0, #8fa8ff, #c9a2ff, #f28fb8, #f29b6b); }
+.swatch-custom input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100% !important; cursor: pointer; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.shortcuts { margin: 0; display: grid; gap: 6px; }
+.shortcuts div { display: flex; gap: 12px; font-size: 13px; }
+.shortcuts dt { min-width: 120px; color: var(--accent); }
+.shortcuts dd { margin: 0; }
+.titlebar .icon-btn { width: 28px; height: 28px; }
+.project-header:hover .icon-btn, .project-header:focus-within .icon-btn { opacity: 1; }
+.project-header .icon-btn { opacity: 0.6; }
