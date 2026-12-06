@@ -189,12 +189,12 @@ const FORGE = {
     placeholder: "github_pat_… ou ghp_…",
     tokenUrl: (base: string) =>
       base === DEFAULT_GITHUB_URL
-        ? "https://github.com/settings/personal-access-tokens/new?name=claude-workspace&pull_requests=read&checks=read&statuses=read"
+        ? "https://github.com/settings/personal-access-tokens/new?name=claude-workspace&pull_requests=read&checks=read&statuses=read&actions=read"
         : `${base}/settings/tokens/new?description=claude-workspace&scopes=repo`,
     help: (
       <>
         Fine-grained só leitura em <span className="mono">Pull requests</span>, <span className="mono">Checks</span> e{" "}
-        <span className="mono">Commit statuses</span>.
+        <span className="mono">Commit statuses</span> (e <span className="mono">Actions</span>, para mandar o log do CI ao Claude).
       </>
     ),
   },

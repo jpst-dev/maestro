@@ -23,7 +23,7 @@ fn api(base_url: &str) -> String {
     }
 }
 
-fn send(base_url: &str, token: &str, path: &str) -> Result<reqwest::blocking::Response, String> {
+pub(crate) fn send(base_url: &str, token: &str, path: &str) -> Result<reqwest::blocking::Response, String> {
     let resp = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()

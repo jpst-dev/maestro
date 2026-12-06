@@ -5,7 +5,7 @@
  * não repetir o mesmo pedido; um push novo gera chave nova.
  */
 import type { Session } from "../types";
-import { crKind, crRef, type ChangeRequest } from "./board";
+import { crKind, crRef, feedbackKey, type ChangeRequest } from "./board";
 
 export type FeedbackMode = "auto" | "button" | "off";
 
@@ -26,7 +26,7 @@ export function feedbackFor(cr: ChangeRequest | null): Feedback | null {
   if (cr.ci === "failed")
     return {
       kind: "ci",
-      key: `ci:${cr.number}:${cr.headSha}`,
+      key: feedbackKey("ci", cr),
       label: "CI falhou",
       message:
         `O CI do ${pr} falhou. Veja quais checks falharam e leia os logs ` +
@@ -36,7 +36,7 @@ export function feedbackFor(cr: ChangeRequest | null): Feedback | null {
   if (cr.review === "changes")
     return {
       kind: "changes",
-      key: `changes:${cr.number}:${cr.headSha}`,
+      key: feedbackKey("changes", cr),
       label: "Mudanças pedidas",
       message:
         `Pediram mudanças no ${pr}. Leia os comentários de review ainda abertos ` +
@@ -46,7 +46,7 @@ export function feedbackFor(cr: ChangeRequest | null): Feedback | null {
   if (cr.conflict)
     return {
       kind: "conflict",
-      key: `conflict:${cr.number}:${cr.headSha}`,
+      key: feedbackKey("conflict", cr),
       label: "Conflito",
       message: `O ${pr} tem conflito com ${cr.targetBranch || "a branch de destino"}. Faça git fetch e merge de origin/${cr.targetBranch || "main"} nesta branch, resolva os conflitos com cuidado e me mostre o que decidiu. ${tail}`,
     };

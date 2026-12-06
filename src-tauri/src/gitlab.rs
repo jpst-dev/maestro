@@ -37,7 +37,7 @@ pub fn host_of(base_url: &str) -> String {
     rest.split(['/', ':']).next().unwrap_or("").to_lowercase()
 }
 
-fn api(base_url: &str) -> String {
+pub(crate) fn api(base_url: &str) -> String {
     format!("{}/api/v4", base_url.trim_end_matches('/'))
 }
 

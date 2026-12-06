@@ -1,4 +1,5 @@
 mod activity;
+mod details;
 mod files;
 mod git;
 mod github;
@@ -53,6 +54,8 @@ pub fn run() {
             github::github_status,
             github::github_cli_token,
             review::review_status,
+            details::review_details,
+            details::session_note,
             issues::jira_connect,
             issues::jira_disconnect,
             issues::jira_status,
