@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -27,7 +27,11 @@ import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { expiryWarning, STAGES, stageOf, type MergeRequest, type MrState, type TokenInfo } from "./lib/board";
-import { FolderIcon, GearIcon } from "./components/Icons";
+import { CodeIcon, FolderIcon, GearIcon } from "./components/Icons";
+
+// O editor só é baixado quando o painel de código abre pela primeira vez.
+const CodePanel = lazy(() => import("./components/code/CodePanel"));
+const disposeCodePanel = (id: string) => import("./components/code/CodePanel").then((m) => m.disposeCodePanel(id));
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -46,6 +50,11 @@ export default function App() {
   const [mrs, setMrs] = useState<Record<string, MrState>>({});
   const [mrsAt, setMrsAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // Painel de código ao lado do terminal.
+  const [codeOpen, setCodeOpen] = useState(false);
+  const [codeOnly, setCodeOnly] = useState(false);
+  const [codeWidth, setCodeWidth] = useState(() => Number(localStorage.getItem("codeWidth")) || 0.6);
+  const [findSignal, setFindSignal] = useState(0);
 
   useEffect(() => {
     Promise.all([loadProjects(), loadSettings()]).then(([p, st]) => {
@@ -226,6 +235,7 @@ export default function App() {
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
+    disposeCodePanel(id);
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
       setSelectedId((sel) => (sel === id ? (next[next.length - 1]?.id ?? null) : sel));
@@ -265,6 +275,32 @@ export default function App() {
     if (next) setSelectedId(next.id);
   };
 
+  const toggleCode = () => {
+    setView("sessions");
+    setCodeOpen((open) => !open);
+    setCodeOnly(false);
+  };
+
+  /** Arrasta a divisória entre o terminal e o código. */
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const startSplit = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const box = workspaceRef.current?.getBoundingClientRect();
+    if (!box) return;
+    let width = codeWidth;
+    const move = (ev: MouseEvent) => {
+      width = Math.min(0.85, Math.max(0.25, (box.right - ev.clientX) / box.width));
+      setCodeWidth(width);
+    };
+    const up = () => {
+      localStorage.setItem("codeWidth", String(width));
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
   const anyDialog = dialogOpen || closing !== null || editingId !== null || settingsOpen;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
@@ -278,6 +314,12 @@ export default function App() {
       if (action.type === "toggle-attention") setFilter((f) => (f === "all" ? "attention" : "all"));
       if (action.type === "next-attention") goToNext();
       if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
+      if (action.type === "toggle-code") toggleCode();
+      if (action.type === "find-file" && selectedId) {
+        setView("sessions");
+        setCodeOpen(true);
+        setFindSignal((n) => n + 1);
+      }
       if (action.type === "select-tab") {
         const target = sessions[action.index];
         if (target) setSelectedId(target.id);
@@ -419,9 +461,27 @@ export default function App() {
               <PrepInfo prep={current.prep} />
               <SessionMeta session={current} />
               <StatusBadge look={lookOf(current)} />
-              <button type="button" className="btn btn-ghost" onClick={() => revealItemInDir(current.cwd)}>
-                <FolderIcon /> Mostrar pasta
-              </button>
+              <span className="header-actions">
+                <button
+                  type="button"
+                  className="icon-btn header-icon"
+                  aria-pressed={codeOpen}
+                  onClick={toggleCode}
+                  aria-label={codeOpen ? "Esconder o código" : "Ver o código"}
+                  data-tip={`${codeOpen ? "Esconder" : "Ver"} o código da sessão (${shortcutLabel("O")})`}
+                >
+                  <CodeIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn header-icon"
+                  onClick={() => revealItemInDir(current.cwd)}
+                  aria-label={`Abrir a pasta no ${isMac ? "Finder" : "Explorer"}`}
+                  data-tip={`Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`}
+                >
+                  <FolderIcon />
+                </button>
+              </span>
             </div>
           ) : (
             <div className="empty">
@@ -445,7 +505,8 @@ export default function App() {
             </div>
           )}
 
-          <div className="terminals" style={{ display: current ? "flex" : "none" }}>
+          <div className="workspace" ref={workspaceRef} style={{ display: current ? "flex" : "none" }}>
+          <div className="terminals" style={{ display: codeOpen && codeOnly ? "none" : "flex" }}>
             {sessions.map((s) => (
               <TerminalView
                 key={s.id}
@@ -458,6 +519,28 @@ export default function App() {
                 onSpawnError={onSpawnError}
               />
             ))}
+          </div>
+          {codeOpen && current && (
+            <>
+              {!codeOnly && <div className="workspace-splitter" onMouseDown={startSplit} role="separator" aria-orientation="vertical" />}
+              <div className="workspace-code" style={codeOnly ? { flex: 1 } : { width: `${codeWidth * 100}%` }}>
+                <Suspense fallback={<div className="code-empty muted">Abrindo o editor…</div>}>
+                  <CodePanel
+                    key={current.id}
+                    sessionId={current.id}
+                    root={current.cwd}
+                    searchSignal={findSignal}
+                    maximized={codeOnly}
+                    onToggleMaximize={() => setCodeOnly((v) => !v)}
+                    onClose={() => {
+                      setCodeOpen(false);
+                      setCodeOnly(false);
+                    }}
+                  />
+                </Suspense>
+              </div>
+            </>
+          )}
           </div>
         </main>
       </div>

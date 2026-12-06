@@ -1,0 +1,788 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { Transaction, type Text, type TransactionSpec } from "@codemirror/state";
+import {
+  baseName,
+  CHANGE_LABEL,
+  changedDirs,
+  detectEol,
+  dirName,
+  flattenTree,
+  formatSize,
+  minimalChange,
+  parentDirs,
+  type Change,
+  type DirEntry,
+  type Encoding,
+  type FileContent,
+} from "../../lib/code";
+import { ChangesIcon, ExpandIcon, FilesIcon, SearchIcon, ShrinkIcon } from "../Icons";
+import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
+
+type OpenFile = {
+  path: string;
+  kind: "text" | "binary" | "large" | "deleted" | "error";
+  state: EditorState | null;
+  /** Conteúdo gravado no disco, para saber se há alteração não salva. */
+  saved: Text | null;
+  dirty: boolean;
+  /** Aberto com um clique: o próximo arquivo aberto assim toma o lugar. */
+  preview: boolean;
+  mtime: number;
+  size: number;
+  encoding: Encoding;
+  eol: "\r\n" | "\n";
+  /** Mostrando as diferenças em relação ao último commit. */
+  diff: boolean;
+  /** Conteúdo no último commit (null = arquivo novo; undefined = não buscado). */
+  head?: string | null;
+  /** Mudou no disco enquanto havia alteração não salva aqui. */
+  external?: boolean;
+  error?: string;
+};
+
+/** Estado do painel de cada sessão, mantido ao trocar de aba. */
+type PanelState = {
+  children: Map<string, DirEntry[]>;
+  expanded: Set<string>;
+  tabs: OpenFile[];
+  active: string | null;
+  mode: "files" | "changes";
+  showIgnored: boolean;
+  changes: Change[];
+  /** Chamados pelo editor; trocados a cada montagem do painel. */
+  handlers: { save: () => void; change: (doc: Text) => void };
+};
+
+const panels = new Map<string, PanelState>();
+
+function panelOf(id: string): PanelState {
+  let p = panels.get(id);
+  if (!p) {
+    p = {
+      children: new Map(),
+      expanded: new Set(),
+      tabs: [],
+      active: null,
+      mode: "files",
+      showIgnored: false,
+      changes: [],
+      handlers: { save: () => {}, change: () => {} },
+    };
+    panels.set(id, p);
+  }
+  return p;
+}
+
+/** Esquece o painel de uma sessão fechada. */
+export function disposeCodePanel(id: string) {
+  panels.delete(id);
+}
+
+const ROW = 24;
+
+/** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
+const layout = {
+  width: Number(localStorage.getItem("codeSideWidth")) || 280,
+  collapsed: localStorage.getItem("codeSideCollapsed") === "1",
+};
+let lastSearchSignal = 0;
+
+type Props = {
+  sessionId: string;
+  root: string;
+  /** Muda quando o atalho de busca é usado, para focar o campo. */
+  searchSignal: number;
+  maximized: boolean;
+  onToggleMaximize: () => void;
+  onClose: () => void;
+};
+
+export default function CodePanel({ sessionId, root, searchSignal, maximized, onToggleMaximize, onClose }: Props) {
+  const panel = panelOf(sessionId);
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [closing, setClosing] = useState<string | null>(null);
+
+  const viewRef = useRef<EditorView | null>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  /** Arquivo mostrado no editor agora (o estado dele vive na view). */
+  const shownRef = useRef<OpenFile | null>(null);
+  const stateOf = (tab: OpenFile) => (shownRef.current === tab && viewRef.current ? viewRef.current.state : tab.state);
+
+  const activeTab = panel.tabs.find((t) => t.path === panel.active) ?? null;
+
+  // ---------- Árvore ----------
+
+  const loadDir = useCallback(
+    async (dir: string) => {
+      try {
+        const list = await invoke<DirEntry[]>("fs_list_dir", { root, dir, showIgnored: panel.showIgnored });
+        panel.children.set(dir, list);
+      } catch (e) {
+        panel.children.set(dir, []);
+        panel.expanded.delete(dir);
+        setProblem(String(e));
+      }
+      bump();
+    },
+    [root, panel],
+  );
+
+  /** Relê as pastas já carregadas (depois que o Claude mexe nos arquivos). */
+  const refreshTree = useCallback(async () => {
+    const dirs = [...panel.children.keys()].filter((d) => d === "" || panel.expanded.has(d));
+    for (const d of [...panel.children.keys()]) if (!dirs.includes(d)) panel.children.delete(d);
+    await Promise.all(dirs.map(loadDir));
+  }, [panel, loadDir]);
+
+  const refreshChanges = useCallback(async () => {
+    panel.changes = await invoke<Change[]>("git_changes", { root }).catch(() => []);
+    bump();
+  }, [root, panel]);
+
+  useEffect(() => {
+    if (!panel.children.has("")) loadDir("");
+    refreshChanges();
+  }, [panel, loadDir, refreshChanges]);
+
+  const toggleDir = (path: string) => {
+    if (panel.expanded.has(path)) panel.expanded.delete(path);
+    else {
+      panel.expanded.add(path);
+      if (!panel.children.has(path)) loadDir(path);
+    }
+    bump();
+  };
+
+  const rows = flattenTree(panel.children, panel.expanded);
+  const changeOf = useMemo(() => new Map(panel.changes.map((c) => [c.path, c.status])), [panel.changes]);
+  const dirtyDirs = useMemo(() => changedDirs(panel.changes), [panel.changes]);
+
+  // Lista virtual: só as linhas visíveis vão para a tela.
+  const treeRef = useRef<HTMLDivElement>(null);
+  const [scroll, setScroll] = useState({ top: 0, height: 600 });
+  useLayoutEffect(() => {
+    const el = treeRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setScroll((s) => ({ ...s, height: el.clientHeight })));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [panel.mode]);
+  const first = Math.max(0, Math.floor(scroll.top / ROW) - 10);
+  const last = Math.min(rows.length, Math.ceil((scroll.top + scroll.height) / ROW) + 10);
+
+  /** Abre as pastas até o arquivo e rola a árvore até ele. */
+  const reveal = async (path: string) => {
+    panel.mode = "files";
+    for (const dir of parentDirs(path)) {
+      panel.expanded.add(dir);
+      if (!panel.children.has(dir)) await loadDir(dir);
+    }
+    bump();
+    requestAnimationFrame(() => {
+      const index = flattenTree(panel.children, panel.expanded).findIndex((r) => r.entry.path === path);
+      const el = treeRef.current;
+      if (el && index >= 0) el.scrollTop = Math.max(0, index * ROW - el.clientHeight / 2);
+    });
+  };
+
+  // ---------- Editor ----------
+
+  /** Aplica uma transação no arquivo, esteja ele na tela ou não. */
+  const updateTab = (tab: OpenFile, spec: TransactionSpec) => {
+    if (!tab.state) return;
+    if (shownRef.current === tab && viewRef.current) {
+      viewRef.current.dispatch(spec);
+      tab.state = viewRef.current.state;
+    } else {
+      tab.state = tab.state.update(spec).state;
+    }
+  };
+
+  const save = useCallback(
+    async (tab: OpenFile | null, force = false) => {
+      const state = tab && stateOf(tab);
+      if (!tab || !state || tab.kind !== "text") return;
+      const text = state.doc.toJSON().join(tab.eol);
+      try {
+        tab.mtime = await invoke<number>("fs_write_file", {
+          root,
+          path: tab.path,
+          text,
+          encoding: tab.encoding,
+          expectedMtime: force ? null : tab.mtime,
+        });
+        tab.saved = state.doc;
+        tab.dirty = false;
+        tab.external = false;
+        refreshChanges();
+      } catch (e) {
+        if (String(e) === "conflito") tab.external = true;
+        else setProblem(String(e));
+      }
+      bump();
+    },
+    [root, refreshChanges],
+  );
+
+  panel.handlers.save = () => save(shownRef.current);
+  panel.handlers.change = (doc) => {
+    const tab = shownRef.current;
+    if (!tab?.saved) return;
+    const dirty = !doc.eq(tab.saved);
+    if (dirty !== tab.dirty || (dirty && tab.preview)) {
+      tab.dirty = dirty;
+      tab.preview = false;
+      bump();
+    }
+  };
+
+  const newState = (text: string, readOnly = false) =>
+    EditorState.create({
+      doc: text,
+      extensions: [
+        baseExtensions(
+          () => panel.handlers.save(),
+          (doc) => panel.handlers.change(doc),
+        ),
+        readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [],
+      ],
+    });
+
+  const applyDiff = async (tab: OpenFile) => {
+    if (tab.kind !== "text") return;
+    if (tab.diff && tab.head === undefined) {
+      tab.head = await invoke<string | null>("git_head_file", { root, path: tab.path }).catch(() => null);
+    }
+    const on = tab.diff && typeof tab.head === "string";
+    updateTab(tab, { effects: diffSlot.reconfigure(on ? diffExtension(tab.head!) : []) });
+    bump();
+  };
+
+  const openFile = async (path: string, opts: { preview?: boolean; diff?: boolean } = {}) => {
+    const existing = panel.tabs.find((t) => t.path === path);
+    if (existing) {
+      if (!opts.preview) existing.preview = false;
+      if (opts.diff && !existing.diff) {
+        existing.diff = true;
+        await applyDiff(existing);
+      }
+      panel.active = path;
+      bump();
+      return;
+    }
+    const tab: OpenFile = {
+      path,
+      kind: "text",
+      state: null,
+      saved: null,
+      dirty: false,
+      preview: !!opts.preview,
+      mtime: 0,
+      size: 0,
+      encoding: "utf-8",
+      eol: "\n",
+      diff: !!opts.diff,
+    };
+    if (changeOf.get(path) === "D") {
+      const head = await invoke<string | null>("git_head_file", { root, path }).catch(() => null);
+      tab.kind = head === null ? "error" : "deleted";
+      tab.error = "Arquivo apagado.";
+      tab.state = head === null ? null : newState(head, true);
+    } else {
+      try {
+        const file = await invoke<FileContent>("fs_read_file", { root, path });
+        Object.assign(tab, { mtime: file.mtime, size: file.size, encoding: file.encoding });
+        if (file.text === null) tab.kind = file.binary ? "binary" : "large";
+        else {
+          tab.eol = detectEol(file.text);
+          tab.state = newState(file.text);
+          tab.saved = tab.state.doc;
+        }
+      } catch (e) {
+        tab.kind = "error";
+        tab.error = String(e);
+      }
+    }
+    // Um clique substitui a prévia anterior (se não foi editada).
+    const previewIndex = opts.preview ? panel.tabs.findIndex((t) => t.preview && !t.dirty) : -1;
+    if (previewIndex >= 0) panel.tabs.splice(previewIndex, 1, tab);
+    else {
+      const at = panel.tabs.findIndex((t) => t.path === panel.active);
+      panel.tabs.splice(at < 0 ? panel.tabs.length : at + 1, 0, tab);
+    }
+    panel.active = path;
+    bump();
+    if (tab.state && tab.kind === "text") {
+      const lang = await languageFor(path);
+      updateTab(tab, { effects: languageSlot.reconfigure(lang) });
+      if (tab.diff) await applyDiff(tab);
+    }
+  };
+
+  const closeTab = (path: string, discard = false) => {
+    const index = panel.tabs.findIndex((t) => t.path === path);
+    const tab = panel.tabs[index];
+    if (!tab) return;
+    if (tab.dirty && !discard) {
+      panel.active = path;
+      setClosing(path);
+      bump();
+      return;
+    }
+    setClosing(null);
+    panel.tabs.splice(index, 1);
+    if (panel.active === path) panel.active = (panel.tabs[index] ?? panel.tabs[index - 1])?.path ?? null;
+    bump();
+  };
+
+  // Cria o editor uma vez e troca o arquivo mostrado com setState.
+  useEffect(() => {
+    if (!hostRef.current) return;
+    const view = new EditorView({ parent: hostRef.current });
+    viewRef.current = view;
+    return () => {
+      if (shownRef.current) shownRef.current.state = view.state;
+      view.destroy();
+      viewRef.current = null;
+      shownRef.current = null;
+    };
+  }, [panel]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const target = activeTab?.state ? activeTab : null;
+    if (shownRef.current === target) return;
+    if (shownRef.current) shownRef.current.state = view.state;
+    shownRef.current = target;
+    if (target?.state) view.setState(target.state);
+  });
+
+  // ---------- Mudanças feitas pelo Claude ----------
+
+  /** Relê o arquivo se mudou no disco; com alteração não salva, só avisa. */
+  const checkDisk = useCallback(
+    async (tab: OpenFile | null, force = false) => {
+      if (!tab || !stateOf(tab) || tab.kind !== "text") return;
+      const mtime = await invoke<number>("fs_mtime", { root, path: tab.path }).catch(() => null);
+      if (mtime === null || (mtime === tab.mtime && !force)) return;
+      if (tab.dirty && !force) {
+        if (!tab.external) {
+          tab.external = true;
+          bump();
+        }
+        return;
+      }
+      const file = await invoke<FileContent>("fs_read_file", { root, path: tab.path }).catch(() => null);
+      if (!file || file.text === null) return;
+      const change = minimalChange(stateOf(tab)!.doc.toString(), file.text.replace(/\r\n?/g, "\n"));
+      updateTab(tab, { changes: change ?? [], annotations: Transaction.addToHistory.of(false) });
+      Object.assign(tab, { mtime: file.mtime, size: file.size, encoding: file.encoding, saved: stateOf(tab)!.doc, dirty: false, external: false });
+      if (tab.diff) {
+        tab.head = undefined;
+        await applyDiff(tab);
+      }
+      bump();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [root],
+  );
+
+  // Confere o arquivo aberto de tempos em tempos e depois de cada ação do Claude.
+  const activeRef = useRef(activeTab);
+  activeRef.current = activeTab;
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hasFocus()) checkDisk(activeRef.current);
+    }, 2500);
+    let pending: number | undefined;
+    const off = listen<{ id: string }>("pty://activity", ({ payload }) => {
+      if (payload.id !== sessionId) return;
+      window.clearTimeout(pending);
+      pending = window.setTimeout(() => {
+        checkDisk(activeRef.current);
+        refreshChanges();
+        refreshTree();
+      }, 800);
+    });
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(pending);
+      off.then((f) => f());
+    };
+  }, [sessionId, checkDisk, refreshChanges, refreshTree]);
+
+  // ---------- Busca por nome ----------
+
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<string[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [pick, setPick] = useState(0);
+
+  const setCollapsed = (collapsed: boolean) => {
+    layout.collapsed = collapsed;
+    localStorage.setItem("codeSideCollapsed", collapsed ? "1" : "0");
+    bump();
+  };
+
+  /** Abre a coluna (se recolhida) e foca a busca. */
+  const wantSearch = useRef(false);
+  const focusSearch = () => {
+    wantSearch.current = true;
+    if (layout.collapsed) setCollapsed(false);
+    else bump();
+  };
+  useEffect(() => {
+    if (wantSearch.current && searchRef.current) {
+      wantSearch.current = false;
+      searchRef.current.focus();
+      searchRef.current.select();
+    }
+  });
+
+  useEffect(() => {
+    // Só quando o atalho foi usado de novo, não ao trocar de sessão.
+    if (searchSignal !== lastSearchSignal) {
+      lastSearchSignal = searchSignal;
+      focusSearch();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchSignal]);
+
+  useEffect(() => {
+    if (!query.trim()) {
+      setResults([]);
+      return;
+    }
+    let stale = false;
+    setSearching(true);
+    const timer = window.setTimeout(async () => {
+      const found = await invoke<string[]>("fs_find", { root, query }).catch(() => []);
+      if (stale) return;
+      setResults(found);
+      setPick(0);
+      setSearching(false);
+    }, 120);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, root]);
+
+  const openResult = async (path: string) => {
+    setQuery("");
+    await openFile(path);
+    reveal(path);
+    viewRef.current?.focus();
+  };
+
+  const onSearchKey = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown") setPick((p) => Math.min(p + 1, results.length - 1));
+    else if (e.key === "ArrowUp") setPick((p) => Math.max(p - 1, 0));
+    else if (e.key === "Enter" && results[pick]) openResult(results[pick]);
+    else if (e.key === "Escape") setQuery("");
+    else return;
+    e.preventDefault();
+  };
+
+  // Ctrl+P dentro do painel (fora dele o atalho é do terminal).
+  const onPanelKey = (e: React.KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyP") {
+      e.preventDefault();
+      focusSearch();
+    }
+  };
+
+  // ---------- Divisória entre árvore e editor ----------
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const start = layout.width;
+    const move = (ev: MouseEvent) => {
+      // A coluna fica à direita: arrastar para a esquerda alarga.
+      layout.width = Math.min(600, Math.max(180, start - (ev.clientX - startX)));
+      bump();
+    };
+    const up = () => {
+      localStorage.setItem("codeSideWidth", String(layout.width));
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
+  const changeCount = panel.changes.length;
+  const inChanges = activeTab ? changeOf.get(activeTab.path) : undefined;
+
+  return (
+    <div className="code-panel" onKeyDown={onPanelKey}>
+
+      <div className="code-main">
+        <div className="code-tabs" role="tablist">
+          {panel.tabs.map((t) => (
+            <div key={t.path} className="code-tab" data-selected={t.path === panel.active} data-preview={t.preview || undefined} title={t.path}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={t.path === panel.active}
+                className="code-tab-main"
+                onClick={() => ((panel.active = t.path), bump())}
+                onDoubleClick={() => ((t.preview = false), bump())}
+                onAuxClick={(e) => e.button === 1 && closeTab(t.path)}
+              >
+                {baseName(t.path)}
+                {t.dirty && <span className="code-dirty" aria-label="não salvo" />}
+              </button>
+              <button type="button" className="code-tab-close" aria-label={`Fechar ${baseName(t.path)}`} onClick={() => closeTab(t.path)}>
+                ×
+              </button>
+            </div>
+          ))}
+          <span className="spacer" />
+          <button type="button" className="icon-btn" onClick={onToggleMaximize} title={maximized ? "Mostrar o terminal" : "Esconder o terminal"}>
+            {maximized ? <ShrinkIcon /> : <ExpandIcon />}
+          </button>
+          <button type="button" className="icon-btn" onClick={onClose} title="Fechar o painel de código" aria-label="Fechar o painel de código">
+            ×
+          </button>
+        </div>
+
+        {activeTab && (
+          <div className="code-toolbar">
+            <span className="mono small code-path" title={`${root}/${activeTab.path}`}>
+              {activeTab.path}
+            </span>
+            <span className="spacer" />
+            {activeTab.kind === "text" && (
+              <>
+                {inChanges && inChanges !== "?" && inChanges !== "A" && (
+                  <label className="code-toggle small" title="Marca o que mudou desde o último commit">
+                    <input
+                      type="checkbox"
+                      checked={activeTab.diff}
+                      onChange={(e) => {
+                        activeTab.diff = e.target.checked;
+                        applyDiff(activeTab);
+                      }}
+                    />
+                    Diferenças
+                  </label>
+                )}
+                <span className="muted small">
+                  {activeTab.encoding === "windows-1252" ? "ANSI" : activeTab.encoding === "utf-8-bom" ? "UTF-8 BOM" : "UTF-8"} ·{" "}
+                  {activeTab.eol === "\r\n" ? "CRLF" : "LF"}
+                </span>
+                <button type="button" className="btn btn-ghost btn-small" disabled={!activeTab.dirty} onClick={() => save(activeTab)}>
+                  Salvar
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {closing && activeTab?.path === closing && (
+          <div className="code-banner warning">
+            <span className="code-banner-text">{baseName(closing)} tem alterações não salvas.</span>
+            <span className="code-banner-actions">
+              <button type="button" className="banner-btn banner-btn-main" onClick={async () => (await save(activeTab), closeTab(closing))}>
+                Salvar e fechar
+              </button>
+              <button type="button" className="banner-btn" onClick={() => closeTab(closing, true)}>
+                Descartar
+              </button>
+              <button type="button" className="banner-btn" onClick={() => setClosing(null)}>
+                Cancelar
+              </button>
+            </span>
+          </div>
+        )}
+        {activeTab?.external && (
+          <div className="code-banner warning">
+            <span className="code-banner-text">O arquivo mudou no disco (talvez pelo Claude) e você tem alterações não salvas.</span>
+            <span className="code-banner-actions">
+              <button type="button" className="banner-btn banner-btn-main" onClick={() => checkDisk(activeTab, true)} title="Descarta o que você mudou e mostra a versão do disco">
+                Recarregar
+              </button>
+              <button type="button" className="banner-btn" onClick={() => save(activeTab, true)} title="Grava a sua versão por cima da do disco">
+                Manter a minha
+              </button>
+            </span>
+          </div>
+        )}
+        {problem && (
+          <div className="code-banner error">
+            <span className="code-banner-text">{problem}</span>
+            <span className="code-banner-actions">
+              <button type="button" className="banner-btn" onClick={() => setProblem(null)}>
+                Ok
+              </button>
+            </span>
+          </div>
+        )}
+        {activeTab?.kind === "deleted" && <div className="code-banner muted small">Arquivo apagado. Mostrando a versão do último commit.</div>}
+
+        <div className="code-editor" ref={hostRef} style={{ display: activeTab?.state ? "block" : "none" }} />
+        {!activeTab?.state && (
+          <div className="code-empty muted">
+            {!activeTab && (
+              <>
+                <p>Escolha um arquivo na árvore ou busque pelo nome.</p>
+                <p className="small">Um clique abre uma prévia; dois cliques ou editar fixa a aba. Ctrl+S salva.</p>
+              </>
+            )}
+            {activeTab?.kind === "binary" && <p>Arquivo binário ({formatSize(activeTab.size)}), não dá para mostrar aqui.</p>}
+            {activeTab?.kind === "large" && <p>Arquivo grande demais para o editor ({formatSize(activeTab.size)}).</p>}
+            {activeTab?.kind === "error" && <p>{activeTab.error}</p>}
+          </div>
+        )}
+      </div>
+      {layout.collapsed ? (
+        <div className="code-rail">
+          <button type="button" className="icon-btn" title="Mostrar a coluna de arquivos" aria-label="Mostrar a coluna de arquivos" onClick={() => setCollapsed(false)}>
+            ⇤
+          </button>
+          <button type="button" className="icon-btn" title="Arquivos" aria-label="Arquivos" onClick={() => ((panel.mode = "files"), setCollapsed(false))}>
+            <FilesIcon />
+          </button>
+          <button type="button" className="icon-btn code-rail-changes" title="Alterações" aria-label={`Alterações (${changeCount})`} onClick={() => ((panel.mode = "changes"), setCollapsed(false), refreshChanges())}>
+            <ChangesIcon />
+            {changeCount > 0 && <span className="code-count">{changeCount}</span>}
+          </button>
+          <button type="button" className="icon-btn" title="Buscar arquivo pelo nome (Ctrl+P)" aria-label="Buscar arquivo pelo nome" onClick={focusSearch}>
+            <SearchIcon />
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="code-splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" />
+      <div className="code-side" style={{ width: layout.width }}>
+        <div className="code-side-head">
+          <div className="segmented code-modes" role="group" aria-label="Mostrar">
+            <button type="button" aria-pressed={panel.mode === "files"} onClick={() => ((panel.mode = "files"), bump())}>
+              Arquivos
+            </button>
+            <button type="button" aria-pressed={panel.mode === "changes"} onClick={() => ((panel.mode = "changes"), refreshChanges())}>
+              Alterações{changeCount > 0 && <span className="code-count">{changeCount}</span>}
+            </button>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Atualizar"
+            aria-label="Atualizar"
+            onClick={() => {
+              refreshTree();
+              refreshChanges();
+              checkDisk(activeTab);
+            }}
+          >
+            ↻
+          </button>
+          <button type="button" className="icon-btn" title="Recolher a coluna de arquivos" aria-label="Recolher a coluna de arquivos" onClick={() => setCollapsed(true)}>
+            ⇥
+          </button>
+        </div>
+        <div className="code-search">
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onSearchKey}
+            placeholder="Buscar arquivo pelo nome (Ctrl+P)"
+            spellCheck={false}
+            aria-label="Buscar arquivo pelo nome"
+          />
+        </div>
+
+        {query.trim() ? (
+          <div className="code-list" role="listbox" aria-label="Arquivos encontrados">
+            {searching && results.length === 0 && <div className="code-note">Procurando… (na primeira vez o repositório é indexado)</div>}
+            {!searching && results.length === 0 && <div className="code-note">Nenhum arquivo com esse nome.</div>}
+            {results.map((path, i) => (
+              <button
+                type="button"
+                key={path}
+                role="option"
+                aria-selected={i === pick}
+                className="code-result"
+                onMouseEnter={() => setPick(i)}
+                onClick={() => openResult(path)}
+              >
+                <span className="code-result-name">{baseName(path)}</span>
+                <span className="code-result-dir">{dirName(path)}</span>
+              </button>
+            ))}
+          </div>
+        ) : panel.mode === "changes" ? (
+          <div className="code-list">
+            {changeCount === 0 && <div className="code-note">Nenhuma alteração desde o último commit.</div>}
+            {panel.changes.map((c) => (
+              <button
+                type="button"
+                key={c.path}
+                className="code-result"
+                aria-current={c.path === panel.active || undefined}
+                onClick={() => openFile(c.path, { diff: c.status !== "?" && c.status !== "A" })}
+                title={`${c.path} · ${CHANGE_LABEL[c.status]}`}
+              >
+                <span className="code-result-name" data-change={c.status}>
+                  {baseName(c.path)}
+                  <span className="code-badge">{c.status === "?" ? "N" : c.status}</span>
+                </span>
+                <span className="code-result-dir">{dirName(c.path)}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="code-tree" ref={treeRef} onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
+            <div style={{ height: rows.length * ROW, position: "relative" }}>
+              {rows.slice(first, last).map((row, i) => {
+                const { entry } = row;
+                const status = entry.dir ? (dirtyDirs.has(entry.path) ? "M" : undefined) : changeOf.get(entry.path);
+                return (
+                  <button
+                    type="button"
+                    key={entry.path}
+                    className="code-row"
+                    style={{ top: (first + i) * ROW, paddingLeft: 8 + row.depth * 14 }}
+                    data-ignored={entry.ignored || undefined}
+                    data-change={status}
+                    aria-current={entry.path === panel.active || undefined}
+                    aria-expanded={entry.dir ? row.open : undefined}
+                    title={entry.path}
+                    onClick={() => (entry.dir ? toggleDir(entry.path) : openFile(entry.path, { preview: true }))}
+                    onDoubleClick={() => !entry.dir && openFile(entry.path)}
+                  >
+                    <span className="code-caret">{entry.dir ? (row.open ? "▾" : "▸") : ""}</span>
+                    <span className="code-row-name">{entry.name}</span>
+                    {row.loading && <span className="muted small">…</span>}
+                  </button>
+                );
+              })}
+            </div>
+            {!panel.children.has("") && <div className="code-note">Carregando…</div>}
+          </div>
+        )}
+        <label className="code-ignored small muted">
+          <input
+            type="checkbox"
+            checked={panel.showIgnored}
+            onChange={(e) => {
+              panel.showIgnored = e.target.checked;
+              refreshTree();
+            }}
+          />
+          Mostrar arquivos ignorados pelo git
+        </label>
+      </div>
+        </>
+      )}
+    </div>
+  );
+}
