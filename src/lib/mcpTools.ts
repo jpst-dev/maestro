@@ -94,7 +94,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         return {
           ok: true,
           text:
-            `Tarefa aberta numa aba nova do Claude Workspace: "${s.title}" em ${s.cwd} (branch ${s.branch ?? "?"}).` +
+            `Tarefa aberta numa aba nova do Maestro: "${s.title}" em ${s.cwd} (branch ${s.branch ?? "?"}).` +
             (s.prep ? " A receita de preparo está rodando em segundo plano." : "") +
             (plan.prompt ? " O Claude dessa aba já começa lendo a origem da tarefa." : ""),
         };

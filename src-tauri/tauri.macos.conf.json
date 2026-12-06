@@ -2,7 +2,7 @@
   "app": {
     "windows": [
       {
-        "title": "Claude Workspace",
+        "title": "Maestro",
         "width": 1280,
         "height": 800,
         "minWidth": 900,

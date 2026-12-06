@@ -407,7 +407,7 @@ export default function App() {
       {/* Sem moldura do sistema: a barra arrasta a janela (duplo clique maximiza). */}
       <div className="titlebar" data-tauri-drag-region data-mac={isMac || undefined}>
         <span className="titlebar-name" data-tauri-drag-region>
-          Claude Workspace
+          Maestro
         </span>
         <div className="segmented view-switch" role="group" aria-label="Visão">
           <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>

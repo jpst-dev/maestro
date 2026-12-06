@@ -1,4 +1,4 @@
-# Claude Workspace
+# Maestro
 
 Interface desktop para trabalhar com várias sessões do [Claude Code](https://docs.anthropic.com/en/docs/claude-code) ao mesmo tempo, em vários repositórios.
 
