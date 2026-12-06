@@ -1,4 +1,5 @@
 import { slugify } from "./projects";
+import { EDITION } from "./edition";
 
 /**
  * De onde a tarefa nasce (campo "Criar a partir de", opcional):
@@ -20,7 +21,8 @@ export type Source =
 
 const CARD_KEY = /^[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)?-\d+$/i;
 
-export const DEFAULT_MEPRO_URL = "https://me.pro.mercadoe.rocks";
+/** ME.PRO da edição (vazio no Maestro pessoal: sem ME.PRO até a pessoa configurar). */
+export const DEFAULT_MEPRO_URL = EDITION.defaults.meproUrl;
 
 function hostOf(url: string): string | null {
   try {
@@ -66,8 +68,10 @@ export function parseSource(input: string, branches: string[], opts: SourceOptio
   const branch = branches.find((b) => b === text) ?? branches.find((b) => b === `origin/${text}`);
   if (branch) return { kind: "branch", branch };
 
-  if (keys === "jira" && JIRA_KEY.test(text)) return { kind: "jira", key: text.toUpperCase() };
-  if (CARD_KEY.test(text)) return { kind: "card", key: text.toUpperCase() };
+  // Chave solta vai para o tracker escolhido; sem ele configurado, para o outro.
+  const bare = keys === "jira" ? (jiraUrl ? "jira" : meproUrl ? "card" : null) : meproUrl ? "card" : jiraUrl ? "jira" : null;
+  if (bare === "jira" && JIRA_KEY.test(text)) return { kind: "jira", key: text.toUpperCase() };
+  if (bare === "card" && CARD_KEY.test(text)) return { kind: "card", key: text.toUpperCase() };
 
   return { kind: "name", text };
 }

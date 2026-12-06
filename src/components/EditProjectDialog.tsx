@@ -3,6 +3,7 @@ import type { Project } from "../types";
 import { PROJECT_COLORS } from "../lib/projects";
 import { Monogram } from "./Monogram";
 import { invoke } from "@tauri-apps/api/core";
+import { EDITION } from "../lib/edition";
 import { EMPTY_RECIPE, MEWEB_DRAFT, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "../lib/recipe";
 
 type Props = {
@@ -116,9 +117,11 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
           <div className="advanced-body">
             <div className="recipe-head">
               <span />
-              <button type="button" className="link-btn" onClick={() => setRecipe(MEWEB_DRAFT)}>
-                Usar rascunho do meweb
-              </button>
+              {EDITION.mewebRecipe && (
+                <button type="button" className="link-btn" onClick={() => setRecipe(MEWEB_DRAFT)}>
+                  Usar rascunho do meweb
+                </button>
+              )}
             </div>
             <p className="muted small hint">
               Roda em segundo plano quando uma tarefa abre numa worktree nova. Uma linha por item; <span className="mono">#</span> comenta.

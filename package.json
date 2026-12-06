@@ -5,9 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:me": "vite --mode me",
     "build": "tsc && vite build",
+    "build:me": "tsc && vite build --mode me",
     "preview": "vite preview",
     "tauri": "tauri",
+    "tauri:dev:me": "tauri dev --config src-tauri/tauri.me.conf.json",
+    "tauri:build:me": "tauri build --config src-tauri/tauri.me.conf.json",
     "test": "vitest run"
   },
   "dependencies": {

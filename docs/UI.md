@@ -176,9 +176,13 @@ para com `prefers-reduced-motion: reduce`.
 Português do Brasil, frases curtas, verbo no início das ações ("Abrir sessão",
 "Copiar o nome da branch"). Sem jargão interno na interface.
 
+O nome do app vem da edição (`EDITION.name` em `src/lib/edition.ts`: Maestro ou
+ME.Maestro); não escreva "Maestro" solto na tela. Coisas da ME (ME.PRO, meweb)
+só aparecem na edição ME ou quando a pessoa já configurou.
+
 ## Conferir a tela
 
-`npm run dev` e abra `http://localhost:1420/dev/preview.html`: a interface roda
+`npm run dev` (ou `npm run dev:me`, para o ME.Maestro) e abra `http://localhost:1420/dev/preview.html`: a interface roda
 no navegador com projetos de exemplo, sem o Tauri. No console, `preview.task(...)`,
 `preview.activity(...)` e `preview.usage(...)` criam sessões e mudam o estado
 (veja `dev/mock.ts`). Antes de abrir um PR visual, confira:

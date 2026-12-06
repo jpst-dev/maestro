@@ -147,7 +147,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           list="task-branches"
           autoComplete="off"
           spellCheck={false}
-          placeholder={settings.jiraUrl ? "Card do ME.PRO, issue do Jira, branch, #issue ou link" : "Card do ME.PRO (PF-123 ou link), branch, #issue ou link"}
+          placeholder={sourcePlaceholder(meproUrl, settings.jiraUrl)}
           value={from}
           onChange={(e) => setFrom(e.target.value)}
         />
@@ -236,4 +236,12 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
       </form>
     </dialog>
   );
+}
+
+/** Exemplos do campo "Criar a partir de", só com os trackers configurados. */
+function sourcePlaceholder(meproUrl: string, jiraUrl: string): string {
+  if (meproUrl && jiraUrl) return "Card do ME.PRO, issue do Jira, branch, #issue ou link";
+  if (meproUrl) return "Card do ME.PRO (PF-123 ou link), branch, #issue ou link";
+  if (jiraUrl) return "Issue do Jira (ABC-123 ou link), branch, #issue ou link";
+  return "Branch, #issue ou link";
 }

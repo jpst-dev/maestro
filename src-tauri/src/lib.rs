@@ -23,6 +23,12 @@ pub fn run() {
         .setup(|app| {
             use tauri::Manager;
             mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
+            // O título da janela (barra de tarefas, Alt+Tab) segue o nome da
+            // edição (productName), sem repetir a lista de janelas em
+            // tauri.me.conf.json, que apagaria o ajuste do macOS.
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_title(&app.package_info().name);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- ME.Maestro: o M do Maestro com a etiqueta "ME" no lugar do ponto laranja. -->
+  <rect width="512" height="512" rx="112" fill="#131317"/>
+  <path d="M100 340L202 124L262 262L350 124L356 232" fill="none" stroke="#9db4ff" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="268" y="300" width="200" height="132" rx="36" fill="#f5b14c"/>
+  <g fill="none" stroke="#131317" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M304 398V334L337 372L370 334V398"/>
+    <path d="M436 334H398V398H436M398 366H428"/>
+  </g>
+</svg>

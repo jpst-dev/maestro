@@ -38,9 +38,32 @@ npm run tauri build    # gera o instalador
 
 Para mexer só na interface, `npm run dev` e abra `http://localhost:1420/dev/preview.html`: o app roda no navegador com dados de exemplo, sem o Tauri. As regras visuais estão em [docs/UI.md](docs/UI.md).
 
+## Edições: Maestro e ME.Maestro
+
+O mesmo código gera duas edições, escolhidas na hora do build:
+
+| | Maestro | ME.Maestro |
+| --- | --- | --- |
+| Para quem | qualquer pessoa | time da ME |
+| ME.PRO | escondido (aparece se houver endereço salvo) | `https://me.pro.mercadoe.rocks`; chave solta (PF-123) abre o card |
+| GitLab | `https://gitlab.com` | `https://gitlab.miisy.me` (token `read_api` no cofre do sistema) |
+| Rascunho de receita do meweb | não | sim, no lápis do projeto |
+| Ícone | M com ponto laranja | M com etiqueta laranja "ME" |
+| Identificador | `com.claudeworkspace.app` | `com.claudeworkspace.me` (instala ao lado do Maestro, dados separados) |
+
+Em ambas, branch de card/issue é `feature/<CHAVE>-<descrição>` e as worktrees vão para `C:\wt\<tarefa>\<repo>` no Windows. Os endereços são só o valor inicial: o que a pessoa salva nas Configurações vale mais.
+
+```bash
+npm run tauri:dev:me      # ME.Maestro em desenvolvimento
+npm run tauri:build:me    # instalador do ME.Maestro
+npm run dev:me            # só a interface, no navegador
+```
+
+O que muda por edição fica em `src/lib/edition.ts` (valores do app) e `src-tauri/tauri.me.conf.json` (nome, identificador e ícones em `src-tauri/icons-me`, gerados de `src-tauri/icons/source/maestro-me.svg` com `npx tauri icon ... -o src-tauri/icons-me`).
+
 ## Instaladores para o time
 
-O workflow [Release](.github/workflows/release.yml) gera instaladores para macOS (Apple Silicon e Intel), Windows e Linux:
+O workflow [Release](.github/workflows/release.yml) gera instaladores do Maestro para macOS (Apple Silicon e Intel), Windows e Linux, e do ME.Maestro para Windows e macOS (Apple Silicon), todos no mesmo rascunho de Release:
 
 1. Atualize `version` em `src-tauri/tauri.conf.json` e `package.json`.
 2. Crie e envie uma tag: `git tag v0.2.0 && git push origin v0.2.0` (ou rode o workflow manualmente na aba Actions).

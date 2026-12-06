@@ -16,6 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Maestro (genérico)
           - platform: macos-latest
             args: --target aarch64-apple-darwin
           - platform: macos-latest
@@ -24,6 +25,11 @@ jobs:
             args: ""
           - platform: windows-latest
             args: ""
+          # ME.Maestro (edição da empresa): mesmo código, src-tauri/tauri.me.conf.json
+          - platform: windows-latest
+            args: --config src-tauri/tauri.me.conf.json
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin --config src-tauri/tauri.me.conf.json
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +55,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: Maestro v__VERSION__
-          releaseBody: "Baixe o instalador do seu sistema abaixo."
+          releaseBody: "Baixe o instalador do seu sistema abaixo. ME.Maestro é a edição da ME (ME.PRO e GitLab da empresa já configurados)."
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

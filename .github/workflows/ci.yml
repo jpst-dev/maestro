@@ -30,6 +30,8 @@ jobs:
         run: npm test
       - name: Build do frontend
         run: npm run build
+      - name: Build do frontend (ME.Maestro)
+        run: npm run build:me
       - name: Testes do backend
         working-directory: src-tauri
         run: cargo test
