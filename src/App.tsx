@@ -46,7 +46,7 @@ export default function App() {
   // Saída dos terminais, estado vindo dos hooks e fim dos processos.
   useEffect(() => {
     const setStatus = (id: string, status: Session["status"]) =>
-      setSessions((prev) => prev.map((s) => (s.id === id && s.status !== "done" ? { ...s, status } : s)));
+      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status } : s)));
     const unlisteners = [
       listen<{ id: string; data: string }>("pty://output", ({ payload }) => {
         writeToTerminal(payload.id, payload.data);
