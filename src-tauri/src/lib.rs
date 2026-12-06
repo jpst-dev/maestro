@@ -1,5 +1,6 @@
 mod activity;
 mod git;
+mod gitlab;
 mod mcp;
 mod prepare;
 mod pty;
@@ -32,6 +33,10 @@ pub fn run() {
             prepare::repo_config_read,
             prepare::repo_config_write,
             mcp::mcp_respond,
+            gitlab::gitlab_connect,
+            gitlab::gitlab_disconnect,
+            gitlab::gitlab_status,
+            gitlab::gitlab_mr,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Claude Workspace");

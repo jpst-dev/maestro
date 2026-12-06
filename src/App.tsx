@@ -24,6 +24,8 @@ import { Monogram } from "./components/Monogram";
 import { StatusBadge } from "./components/StatusBadge";
 import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
 import { PrepInfo } from "./components/PrepInfo";
+import { Board } from "./components/Board";
+import { expiryWarning, STAGES, stageOf, type MergeRequest, type MrState, type TokenInfo } from "./lib/board";
 import { FolderIcon, GearIcon } from "./components/Icons";
 
 export default function App() {
@@ -37,12 +39,21 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [view, setView] = useState<"sessions" | "board">("sessions");
+  // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
+  const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
+  const [mrs, setMrs] = useState<Record<string, MrState>>({});
+  const [mrsAt, setMrsAt] = useState<number | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     Promise.all([loadProjects(), loadSettings()]).then(([p, st]) => {
       setProjects(p);
       setSettings(st);
       setLoaded(true);
+      invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
+        .then(setGitlab)
+        .catch(() => setGitlab(null));
     });
   }, []);
 
@@ -182,6 +193,35 @@ export default function App() {
     };
   }, []);
 
+  // MRs das sessões no GitLab: ao conectar, quando muda a branch de alguma
+  // sessão e a cada minuto.
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const refreshMrs = useCallback(async () => {
+    const list = sessionsRef.current.filter((s) => s.branch);
+    setRefreshing(true);
+    const results = await Promise.all(
+      list.map(async (s): Promise<[string, MrState]> => {
+        try {
+          const mr = await invoke<MergeRequest | null>("gitlab_mr", { baseUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch });
+          return [s.id, { mr }];
+        } catch (e) {
+          return [s.id, { error: String(e) }];
+        }
+      }),
+    );
+    setMrs(Object.fromEntries(results));
+    setMrsAt(Date.now());
+    setRefreshing(false);
+  }, [settings.gitlabUrl]);
+  const branchKey = sessions.map((s) => `${s.id}:${s.branch}`).join("|");
+  useEffect(() => {
+    if (!gitlab) return;
+    refreshMrs();
+    const timer = window.setInterval(refreshMrs, 60_000);
+    return () => window.clearInterval(timer);
+  }, [gitlab, branchKey, refreshMrs]);
+
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
@@ -236,6 +276,7 @@ export default function App() {
       if (action.type === "close-session" && selectedId) closeSession(selectedId);
       if (action.type === "toggle-attention") setFilter((f) => (f === "all" ? "attention" : "all"));
       if (action.type === "next-attention") goToNext();
+      if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
       if (action.type === "select-tab") {
         const target = sessions[action.index];
         if (target) setSelectedId(target.id);
@@ -252,12 +293,27 @@ export default function App() {
   const working = sessions.filter((s) => s.status === "working").length;
   const pending = attentionQueue(sessions).length;
   const nextProject = next ? projects.find((p) => p.id === next.projectId) : undefined;
+  const tokenWarning = gitlab ? expiryWarning(gitlab.expiresAt) : null;
+  const currentMr = current && mrs[current.id] && "mr" in mrs[current.id] ? (mrs[current.id] as { mr: MergeRequest | null }).mr : null;
 
   return (
     <div className="app">
       <div className="titlebar">
         <span className="titlebar-name">Claude Workspace</span>
+        <div className="segmented view-switch" role="group" aria-label="Visão">
+          <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>
+            Sessões
+          </button>
+          <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")} title={`Sessões por estágio do MR (${shortcutLabel("B")})`}>
+            Quadro
+          </button>
+        </div>
         <span className="spacer" />
+        {tokenWarning && (
+          <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
+            {tokenWarning}
+          </button>
+        )}
         <LimitsMeter sessions={sessions} />
         <span className="muted small">
           {working} trabalhando · {pending} {pending === 1 ? "precisa" : "precisam"} de você
@@ -280,7 +336,26 @@ export default function App() {
         </button>
       </div>
 
-      <div className="body">
+      {view === "board" && (
+        <div className="body">
+          <Board
+            projects={projects}
+            sessions={sessions}
+            mrs={mrs}
+            connected={!!gitlab}
+            updatedAt={mrsAt}
+            refreshing={refreshing}
+            onRefresh={refreshMrs}
+            onOpen={(id) => {
+              setSelectedId(id);
+              setView("sessions");
+            }}
+            onConnect={() => setSettingsOpen(true)}
+          />
+        </div>
+      )}
+
+      <div className="body" style={view === "board" ? { display: "none" } : undefined}>
         <Sidebar
           projects={projects}
           sessions={sessions}
@@ -323,6 +398,16 @@ export default function App() {
                   )}
                   {currentProject.name} · <span className="mono">{current.branch ?? "sem git"}</span> ·{" "}
                   {current.worktreePath ? "worktree própria" : "pasta principal"}
+                  {currentMr && (
+                    <>
+                      {" "}
+                      ·{" "}
+                      <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
+                        MR !{currentMr.iid}
+                      </button>{" "}
+                      {STAGES.find((x) => x.id === stageOf(currentMr))?.label.toLowerCase()}
+                    </>
+                  )}
                 </div>
               </div>
               <span className="spacer" />
@@ -403,6 +488,14 @@ export default function App() {
       {settingsOpen && (
         <SettingsDialog
           settings={settings}
+          gitlab={gitlab ?? null}
+          onGitlab={(info, url) => {
+            const next = { ...settings, gitlabUrl: url };
+            setSettings(next);
+            saveSettings(next);
+            setGitlab(info);
+            if (!info) setMrs({});
+          }}
           onSave={(next) => {
             setSettings(next);
             saveSettings(next);
