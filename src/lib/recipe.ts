@@ -26,20 +26,42 @@ export const DEFAULT_WORKTREE_TEMPLATE =
  * fica mesmo dois níveis acima do repositório.
  */
 export const MEWEB_DRAFT: Recipe = {
+  // Dois níveis abaixo da pasta da tarefa: o MEBuild (..\..\MEBuild) fica em
+  // C:/wt/<CHAVE>/MEBuild, um por tarefa, sem subst.
   worktreePath: "C:/wt/{tarefa}/s/meweb",
   copy: [
-    "# Código gerado fora do git (confira os caminhos exatos)",
+    "# Só copia o que falta na worktree (gerados/ignorados); bin, obj e packages ficam de fora",
+    "# Código gerado usado na compilação .NET",
     "dotNET/Data",
-    "dotNET/Flags",
-    "dotNET/BrokerWebService/Model",
+    "dotNET/Common/Flags",
+    "# Proxies de WSDL (ou regere com o build.references.from.wsdl.proj de cada pasta)",
+    "dotNET/Services/ME.Services.MEBrokerProcessadores/ME.Services.MEBrokerProcessadores.Implementation/WSDLs",
+    "dotNET/Services/Core/Logos/WSDL",
+    "dotNET/Services/Repro/Implementation/WSDL",
+    "dotNET/Services/ME.Services.MEBrokerWebService/ME.Services.MEBrokerWebService.Implementation",
+    "# Para rodar o site: .wdproj (sln2wdproj), bundles .compress e ASP gerado",
+    "dotNET/Web",
+    "dotNET/PDM",
+    "ASP",
+    "Common/MEProcedures_chamadas.asp",
   ].join("\n"),
-  link: ["# Pacotes NuGet (1,7 GB): junction para o checkout principal", "dotNET/packages", "dotNET/Web/packages"].join("\n"),
+  link: [
+    "# Pacotes NuGet (1,7 GB): junction para o checkout principal",
+    "# Evite restore/UpdateNuget em duas worktrees ao mesmo tempo",
+    "dotNET/packages",
+    "dotNET/Web/packages",
+  ].join("\n"),
   env: [
-    "# MEBuild fica dois níveis acima do repo: com a pasta em C:/wt/<CHAVE>/s/meweb, ele vai para C:/wt/<CHAVE>/MEBuild",
+    "# ME_HOME = pasta da tarefa, para @mehome@\\MEBuild ser o MEBuild desta worktree",
+    "# O target Config grava no registro (HKLM\\SOFTWARE\\ME), que é um só na máquina:",
+    "# rode o Config só na worktree que for executar o site",
     "ME_HOME={raiz}",
     "ME_MEWEB={worktree}",
   ].join("\n"),
-  setup: "# Para regenerar em vez de copiar (3,5 a 8 min):\n# msbuild schema.MEProd.proj",
+  setup: [
+    "# Para regenerar o código gerado em vez de copiar (3,5 a 8 min):",
+    "# msbuild schema.MEProd.proj /p:ME_SQLSERVER=<pasta do SQLCMD>",
+  ].join("\n"),
 };
 
 export function recipeLines(text: string): string[] {

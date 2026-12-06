@@ -15,6 +15,10 @@ describe("receita", () => {
   it("rascunho do meweb copia, liga e não roda nada por padrão", () => {
     const r = backendRecipe(MEWEB_DRAFT, vars);
     expect(r.copy).toContain("dotNET/Data");
+    // Caminhos conferidos no checkout do meweb (2026-12-06).
+    expect(r.copy).toContain("dotNET/Common/Flags");
+    expect(r.copy).not.toContain("dotNET/Flags");
+    expect(r.copy.some((c) => c.endsWith("/BrokerWebService/Model"))).toBe(false);
     expect(r.link).toEqual(["dotNET/packages", "dotNET/Web/packages"]);
     expect(r.setup).toEqual([]);
     expect(hasPrepareSteps(MEWEB_DRAFT)).toBe(true);
