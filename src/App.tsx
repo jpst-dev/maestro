@@ -8,7 +8,7 @@ import type { TaskPlan } from "./lib/source";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
-import { folderName, monogram, nextColor } from "./lib/projects";
+import { projectsFromPaths } from "./lib/projects";
 import { applyActivity, attentionQueue, nextInQueue } from "./lib/attention";
 import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
@@ -19,6 +19,7 @@ import { TerminalView } from "./components/TerminalView";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog } from "./components/CloseSessionDialog";
 import { EditProjectDialog } from "./components/EditProjectDialog";
+import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
 import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
@@ -132,12 +133,17 @@ export default function App() {
     };
   }, []);
 
+  // Pasta escolhida em "Adicionar projeto": um repositório vira projeto na hora;
+  // uma pasta com vários (a "www") abre a lista para escolher.
+  const [importRoot, setImportRoot] = useState<string | null>(null);
   const addProject = async () => {
-    const path = await open({ directory: true, multiple: false, title: "Escolha a pasta do projeto" });
+    const path = await open({ directory: true, multiple: false, title: "Escolha um projeto ou a pasta com seus projetos" });
     if (typeof path !== "string") return;
-    if (projects.some((p) => p.path === path)) return;
-    const name = folderName(path);
-    setProjects((prev) => [...prev, { id: crypto.randomUUID(), name, path, mono: monogram(name), color: nextColor(prev) }]);
+    setImportRoot(path);
+  };
+  const addProjects = (paths: string[]) => {
+    setImportRoot(null);
+    setProjects((prev) => [...prev, ...projectsFromPaths(prev, paths)]);
   };
 
   const removeProject = (id: string) => setProjects((prev) => prev.filter((p) => p.id !== id));
@@ -356,7 +362,7 @@ export default function App() {
     window.addEventListener("mouseup", up);
   };
 
-  const anyDialog = dialogOpen || closing !== null || editingId !== null || settingsOpen;
+  const anyDialog = dialogOpen || closing !== null || editingId !== null || settingsOpen || importRoot !== null;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
   useEffect(() => {
@@ -581,7 +587,7 @@ export default function App() {
               {projects.length === 0 ? (
                 <>
                   <h1>Comece adicionando um projeto</h1>
-                  <p className="muted">Escolha a pasta de um repositório. Cada projeto ganha uma cor e uma sigla.</p>
+                  <p className="muted">Escolha a pasta de um repositório, ou a pasta onde ficam todos (ex.: www) para adicionar vários de uma vez. Cada projeto ganha uma cor e uma sigla.</p>
                   <button type="button" className="btn btn-accent" onClick={addProject}>
                     <FolderIcon /> Adicionar projeto
                   </button>
@@ -640,6 +646,7 @@ export default function App() {
         </main>
       </div>
 
+      {importRoot && <ImportReposDialog root={importRoot} projects={projects} onAdd={addProjects} onCancel={() => setImportRoot(null)} />}
       {dialogOpen && (
         <NewTaskDialog
           projects={projects}

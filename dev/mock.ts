@@ -69,6 +69,16 @@ mockIPC(
             ];
       case "git_changes":
         return [{ path: "src/App.tsx", status: "M" }, { path: "src/novo.ts", status: "?" }];
+      case "plugin:dialog|open":
+        return "C:/www";
+      case "repos_scan":
+        return {
+          isRepo: false,
+          truncated: false,
+          repos: ["admin-panel", "loja-web", "meweb", "service-sheet-api", "clientes/acme-site", "clientes/acme-api", "estudos/rust-cli"].map(
+            (rel) => ({ path: `C:/${rel.startsWith("clientes") || rel.startsWith("estudos") ? "www" : rel === "meweb" || rel === "service-sheet-api" ? "repos" : "www"}/${rel}`, name: rel.split("/").pop(), relative: rel }),
+          ),
+        };
       case "fs_read_file":
         return { text: `// ${a.path}\nexport function exemplo() {\n  return "olá";\n}\n`, encoding: "utf-8", mtime: 1, size: 60, binary: false, tooLarge: false };
       default:

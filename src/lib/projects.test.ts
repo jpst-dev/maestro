@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { folderName, monogram, nextColor, PROJECT_COLORS, slugify } from "./projects";
+import { folderName, monogram, nextColor, PROJECT_COLORS, projectsFromPaths, samePath, slugify } from "./projects";
 
 describe("monogram", () => {
   it("usa a inicial das duas primeiras palavras", () => {
@@ -36,5 +36,27 @@ describe("slugify", () => {
   it("tem um nome padrão e limite de tamanho", () => {
     expect(slugify("!!!")).toBe("tarefa");
     expect(slugify("a".repeat(60)).length).toBe(40);
+  });
+});
+
+describe("samePath", () => {
+  it("ignora barras e maiúsculas no Windows", () => {
+    expect(samePath("C:\\www\\Loja\\", "c:/www/loja")).toBe(true);
+  });
+  it("respeita maiúsculas fora do Windows", () => {
+    expect(samePath("/home/joao/Loja", "/home/joao/loja")).toBe(false);
+    expect(samePath("/home/joao/loja/", "/home/joao/loja")).toBe(true);
+  });
+});
+
+describe("projectsFromPaths", () => {
+  it("pula os já adicionados e repetidos, e dá cores diferentes", () => {
+    const existing = [{ id: "1", name: "api", path: "C:\\www\\api", mono: "AP", color: PROJECT_COLORS[0] }];
+    const added = projectsFromPaths(existing, ["c:/www/api", "C:\\www\\loja-web", "C:\\www\\loja-web", "C:\\www\\admin"]);
+    expect(added.map((p) => [p.name, p.mono])).toEqual([
+      ["loja-web", "LW"],
+      ["admin", "AD"],
+    ]);
+    expect(added.map((p) => p.color)).toEqual([PROJECT_COLORS[1], PROJECT_COLORS[2]]);
   });
 });
