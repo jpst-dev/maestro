@@ -70,6 +70,8 @@ export type Session = {
   /** Card do ME.PRO de onde a tarefa nasceu. */
   /** Card do ME.PRO ou issue do Jira de onde a tarefa nasceu. */
   card?: { key: string; url: string; tracker?: "jira" } | null;
+  /** Último aviso do PR mandado ao Claude (CI, review, conflito). */
+  feedback?: { key: string; at: number };
   /** Texto da issue de origem, entregue ao Claude num arquivo ao abrir. */
   context?: string | null;
   /** Primeiro pedido enviado ao Claude ao abrir a sessão. */

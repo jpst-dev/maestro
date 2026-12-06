@@ -44,7 +44,7 @@ mockIPC(
       case "repo_issue":
         return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
-        return (window as any).__review?.(a.branch) ?? null;
+        return ((r: any) => r && { headSha: "abc123", ...r })((window as any).__review?.(a.branch) ?? null);
       case "git_branches":
         return ["main", "develop"];
       case "git_branch":

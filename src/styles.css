@@ -519,3 +519,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* Origem da tarefa lida (Jira, issue do repositório) */
 .source-title { color: var(--text); }
 .source-error { color: var(--danger-text); }
+
+/* Retorno do PR para o Claude, no cartão do quadro */
+.board-feedback { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--bg); }
+.btn-xs { height: 24px; padding: 0 8px; font-size: var(--text-xs); white-space: nowrap; }

@@ -23,6 +23,8 @@ export type ChangeRequest = {
   draft: boolean;
   webUrl: string;
   targetBranch: string;
+  /** Último commit da branch. */
+  headSha: string;
   conflict: boolean;
   /** O que mais segura o merge: "discussions" ou "rebase". */
   blocker: string | null;

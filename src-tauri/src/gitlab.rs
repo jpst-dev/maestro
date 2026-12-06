@@ -144,6 +144,7 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -
         draft: mr.get("draft").and_then(Value::as_bool).unwrap_or(false),
         web_url: s("web_url"),
         target_branch: s("target_branch"),
+        head_sha: s("sha"),
         conflict: mr.get("has_conflicts").and_then(Value::as_bool).unwrap_or(false) || status == "conflict",
         blocker: match status.as_str() {
             "discussions_not_resolved" => Some("discussions".into()),

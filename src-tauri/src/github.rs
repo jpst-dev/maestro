@@ -173,6 +173,7 @@ pub fn pull_request(base_url: &str, token: &str, repo: &str, branch: &str) -> Re
         draft: pr.get("draft").and_then(Value::as_bool).unwrap_or(false),
         web_url: s("html_url"),
         target_branch: pr.pointer("/base/ref").and_then(Value::as_str).unwrap_or("").to_string(),
+        head_sha: sha.clone(),
         conflict: mergeable_state == "dirty",
         blocker: match mergeable_state.as_str() {
             "behind" => Some("rebase".into()),
@@ -339,6 +340,7 @@ mod tests {
         assert_eq!(pr.ci, Ci::Failed);
         assert_eq!(pr.comments, 3);
         assert_eq!(pr.target_branch, "main");
+        assert_eq!(pr.head_sha, "abc");
         assert_eq!(pull_request(&base, "tok", "jp/app", "sem-pr").unwrap(), None);
     }
 }

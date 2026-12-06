@@ -42,6 +42,8 @@ pub struct ChangeRequest {
     pub draft: bool,
     pub web_url: String,
     pub target_branch: String,
+    /// Último commit da branch, para não repetir o mesmo aviso ao Claude.
+    pub head_sha: String,
     pub conflict: bool,
     /// O que mais segura o merge, se houver: "discussions", "rebase", "blocked".
     pub blocker: Option<String>,

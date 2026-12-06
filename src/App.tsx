@@ -25,6 +25,7 @@ import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
+import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { cardStatus, crKind, crOf, crRef, expiryWarning, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
 import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon } from "./components/Icons";
 import { ActionMenu } from "./components/ActionMenu";
@@ -253,6 +254,24 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [gitlab, github, branchKey, refreshMrs]);
 
+  // Retorno do PR: manda o pedido pronto ao Claude da sessão dona da branch.
+  const sendFeedback = useCallback((id: string, fb: Feedback) => {
+    invoke("pty_write", { id, data: fb.message })
+      // O Enter vai separado para a TUI não tratar o texto como colagem com quebra de linha.
+      .then(() => new Promise((r) => window.setTimeout(r, 150)))
+      .then(() => invoke("pty_write", { id, data: "\r" }))
+      .catch(() => {});
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, feedback: { key: fb.key, at: Date.now() } } : s)));
+  }, []);
+  // No modo automático, a cada leitura dos PRs, avisa quem está parado.
+  useEffect(() => {
+    if (settings.feedbackMode !== "auto") return;
+    for (const s of sessionsRef.current) {
+      const fb = feedbackFor(crOf(mrs[s.id]));
+      if (shouldAutoSend(s, fb, settings.feedbackMode)) sendFeedback(s.id, fb);
+    }
+  }, [mrs, settings.feedbackMode, sendFeedback]);
+
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
@@ -423,6 +442,8 @@ export default function App() {
               setView("sessions");
             }}
             onConnect={() => setSettingsOpen(true)}
+            feedbackMode={settings.feedbackMode}
+            onFeedback={sendFeedback}
           />
         </div>
       )}

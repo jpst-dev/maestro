@@ -10,6 +10,7 @@ const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
   draft: false,
   webUrl: "u",
   targetBranch: "main",
+  headSha: "abc",
   conflict: false,
   blocker: null,
   review: "pending",

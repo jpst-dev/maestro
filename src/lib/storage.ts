@@ -3,6 +3,7 @@ import type { Project } from "../types";
 import { DEFAULT_MEPRO_URL } from "./source";
 import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "./board";
+import type { FeedbackMode } from "./feedback";
 
 const FILE = "workspace.json";
 
@@ -21,9 +22,11 @@ export type Settings = {
   jiraUrl: string;
   /** Chave solta (ABC-123) no "Criar a partir de" é card do ME.PRO ou issue do Jira. */
   keySource: "mepro" | "jira";
+  /** Avisar o Claude quando o PR pede algo (CI falhou, mudanças, conflito). */
+  feedbackMode: FeedbackMode;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", keySource: "mepro" };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", keySource: "mepro", feedbackMode: "auto" };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
