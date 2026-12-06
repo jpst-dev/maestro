@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, TaskTarget, Usage, Worktree } from "./types";
 import type { TaskPlan } from "./lib/source";
+import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { folderName, monogram, nextColor } from "./lib/projects";
@@ -104,9 +105,10 @@ export default function App() {
 
   const removeProject = (id: string) => setProjects((prev) => prev.filter((p) => p.id !== id));
 
-  const createSession = async (projectId: string, plan: TaskPlan, target: TaskTarget) => {
+  /** Abre uma sessão. Pelo diálogo ela vai para a tela; pelo MCP, só aparece na lista. */
+  const createSession = async (projectId: string, plan: TaskPlan, target: TaskTarget, select = true): Promise<Session> => {
     const project = projects.find((p) => p.id === projectId);
-    if (!project) return;
+    if (!project) throw new Error("Projeto não encontrado");
     let cwd = project.path;
     let branch: string | null;
     let worktreePath: string | undefined;
@@ -140,14 +142,45 @@ export default function App() {
     const prepare = target.kind === "new-worktree" && recipe && hasPrepareSteps(recipe);
     const links = recipe && worktreePath ? backendRecipe(recipe, vars).link : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
-    setSessions((prev) => [
-      ...prev,
-      { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, env, links, root, prep },
-    ]);
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, env, links, root, prep };
+    setSessions((prev) => [...prev, session]);
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backendRecipe(recipe, vars) });
-    setSelectedId(id);
-    setDialogOpen(false);
+    if (select) {
+      setSelectedId(id);
+      setDialogOpen(false);
+    }
+    return session;
   };
+
+  // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
+  // é registrado uma vez; o estado atual vem por esta ref.
+  const mcpRef = useRef<Omit<McpContext, "sessionId">>(null!);
+  mcpRef.current = {
+    projects,
+    sessions,
+    meproUrl: settings.meproUrl,
+    worktreeTemplate: settings.worktreeTemplate,
+    readRepoConfig: (repo) => invoke<RepoConfig | null>("repo_config_read", { repo }),
+    writeRepoConfig: (repo, config) => invoke("repo_config_write", { repo, config }),
+    branches: (repo) => invoke<string[]>("git_branches", { repo }),
+    createTask: (projectId, plan, target) => createSession(projectId, plan, target, false),
+    saveProjectRecipe: (projectId, recipe) => setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, recipe } : p))),
+    renameSession: (id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s))),
+  };
+  useEffect(() => {
+    const off = listen<{ requestId: number; sessionId: string; tool: string; args: Record<string, unknown> }>(
+      "mcp://call",
+      async ({ payload }) => {
+        const result = await runTool(payload.tool, payload.args ?? {}, { ...mcpRef.current, sessionId: payload.sessionId }).catch(
+          (e) => ({ ok: false, text: String(e) }),
+        );
+        invoke("mcp_respond", { requestId: payload.requestId, ok: result.ok, text: result.text });
+      },
+    );
+    return () => {
+      off.then((f) => f());
+    };
+  }, []);
 
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
@@ -344,7 +377,9 @@ export default function App() {
           projects={projects}
           defaultProjectId={currentProject?.id}
           meproUrl={settings.meproUrl}
-          onCreate={createSession}
+          onCreate={async (projectId, plan, target) => {
+            await createSession(projectId, plan, target);
+          }}
           onCancel={() => setDialogOpen(false)}
         />
       )}

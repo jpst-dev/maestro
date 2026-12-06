@@ -107,9 +107,13 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
           </div>
         </fieldset>
 
-        <div className="recipe">
+        <details className="recipe advanced">
+          <summary>
+            Avançado: preparo das worktrees
+            {repoState === "file" && <span className="muted small"> · do repositório</span>}
+          </summary>
           <div className="recipe-head">
-            <h3 className="section-title">Preparo das worktrees</h3>
+            <span />
             <button type="button" className="link-btn" onClick={() => setRecipe(MEWEB_DRAFT)}>
               Usar rascunho do meweb
             </button>
@@ -154,7 +158,7 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
 
           <label htmlFor="rc-setup">Comandos depois de preparar</label>
           <textarea id="rc-setup" placeholder="Rodam na worktree, no PowerShell (Windows) ou sh" {...field("setup")} />
-        </div>
+        </details>
 
         {error && (
           <p className="error" role="alert">
