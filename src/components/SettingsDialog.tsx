@@ -3,9 +3,15 @@ import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
 type Props = {
   settings: Settings;
+  /** Token do GitLab guardado (null = não conectado). */
+  gitlab: TokenInfo | null;
+  onGitlab: (info: TokenInfo | null, url: string) => void;
   onSave: (settings: Settings) => void;
   onCancel: () => void;
 };
@@ -16,13 +22,41 @@ const SHORTCUTS: [string, string][] = [
   ["1…9", "Ir para a aba 1 a 9"],
   ["U", "Ir para a próxima sessão que precisa de você"],
   ["E", "Mostrar só o que precisa de você"],
+  ["B", "Alternar entre sessões e quadro"],
 ];
 
-export function SettingsDialog({ settings, onSave, onCancel }: Props) {
+export function SettingsDialog({ settings, gitlab, onGitlab, onSave, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
   const [worktreeTemplate, setWorktreeTemplate] = useState(settings.worktreeTemplate);
+  const [gitlabUrl, setGitlabUrl] = useState(settings.gitlabUrl);
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [gitlabError, setGitlabError] = useState<string | null>(null);
+  const baseUrl = gitlabUrl.trim().replace(/\/+$/, "") || DEFAULT_GITLAB_URL;
+
+  const connect = async () => {
+    setBusy(true);
+    setGitlabError(null);
+    try {
+      const info = await invoke<TokenInfo>("gitlab_connect", { baseUrl, token });
+      setToken("");
+      onGitlab(info, baseUrl);
+    } catch (e) {
+      setGitlabError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async () => {
+    await invoke("gitlab_disconnect", { baseUrl: settings.gitlabUrl }).catch(() => {});
+    onGitlab(null, baseUrl);
+  };
+
+  const warning = gitlab ? expiryWarning(gitlab.expiresAt) : null;
+  const extraScopes = gitlab ? gitlab.scopes.filter((s) => s !== "read_api") : [];
 
   useEffect(() => {
     ref.current?.showModal();
@@ -39,6 +73,7 @@ export function SettingsDialog({ settings, onSave, onCancel }: Props) {
             claudeArgs: claudeArgs.trim(),
             meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL,
             worktreeTemplate: worktreeTemplate.trim() || DEFAULT_WORKTREE_TEMPLATE,
+            gitlabUrl: baseUrl,
           });
         }}
       >
@@ -76,6 +111,68 @@ export function SettingsDialog({ settings, onSave, onCancel }: Props) {
           onChange={(e) => setMeproUrl(e.target.value)}
         />
         <p className="muted small hint">Para reconhecer links de card em "Criar a partir de" e abrir o card pelo cabeçalho da sessão.</p>
+
+        <h3 className="section-title">GitLab (quadro)</h3>
+        <label htmlFor="gitlab-url">Endereço</label>
+        <input
+          id="gitlab-url"
+          className="mono"
+          placeholder={DEFAULT_GITLAB_URL}
+          value={gitlabUrl}
+          onChange={(e) => setGitlabUrl(e.target.value)}
+          disabled={gitlab !== null}
+        />
+        {gitlab ? (
+          <>
+            <div className="gitlab-status">
+              <span className="ok">Conectado{gitlab.username ? ` como @${gitlab.username}` : ""}</span>
+              <span className="muted">
+                {gitlab.scopes.length > 0 && gitlab.scopes.join(", ")}
+                {gitlab.expiresAt && ` · vence em ${new Date(`${gitlab.expiresAt}T12:00:00`).toLocaleDateString("pt-BR")}`}
+              </span>
+              <span className="spacer" />
+              <button type="button" className="link-btn" onClick={disconnect}>
+                Desconectar
+              </button>
+            </div>
+            {warning && <p className="warning hint">{warning}. Crie outro e conecte de novo.</p>}
+            {extraScopes.length > 0 && (
+              <p className="warning hint">
+                Este token tem mais permissões que o necessário ({extraScopes.join(", ")}). O quadro só precisa de read_api.
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <label htmlFor="gitlab-token">Token pessoal</label>
+            <div className="row">
+              <input
+                id="gitlab-token"
+                type="password"
+                className="mono grow"
+                placeholder="glpat-…"
+                value={token}
+                autoComplete="off"
+                onChange={(e) => setToken(e.target.value)}
+              />
+              <button type="button" className="btn btn-primary" disabled={!token.trim() || busy} onClick={connect}>
+                {busy ? "Conferindo…" : "Conectar"}
+              </button>
+            </div>
+            <p className="muted small hint">
+              Crie em{" "}
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => openUrl(`${baseUrl}/-/user_settings/personal_access_tokens?name=claude-workspace&scopes=read_api`)}
+              >
+                Preferências › Tokens de acesso
+              </button>{" "}
+              marcando só <span className="mono">read_api</span>. Ele fica guardado no cofre do sistema, não em arquivo.
+            </p>
+            {gitlabError && <p className="error hint">{gitlabError}</p>}
+          </>
+        )}
 
         <h3 className="section-title">Atalhos</h3>
         <dl className="shortcuts">
