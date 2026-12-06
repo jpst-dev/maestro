@@ -308,3 +308,15 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .code-rail { width: 36px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; background: var(--panel); border-left: 1px solid var(--border); }
 .code-rail-changes { position: relative; }
 .code-rail-changes .code-count { position: absolute; top: -4px; right: -6px; padding: 0 4px; }
+
+/* Ações do cabeçalho da sessão: só ícones, com dica imediata */
+.header-actions { display: flex; gap: 4px; }
+.header-icon { width: 34px; height: 34px; border: 1px solid transparent; }
+.header-icon svg { width: 18px; height: 18px; }
+.header-icon[aria-pressed="true"] { color: var(--accent); background: #1a1f33; border-color: #2a3150; }
+[data-tip] { position: relative; }
+[data-tip]:hover::after, [data-tip]:focus-visible::after {
+  content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; z-index: 20;
+  padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--raised);
+  color: var(--text); font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none;
+}

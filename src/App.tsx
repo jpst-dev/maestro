@@ -461,18 +461,27 @@ export default function App() {
               <PrepInfo prep={current.prep} />
               <SessionMeta session={current} />
               <StatusBadge look={lookOf(current)} />
-              <button
-                type="button"
-                className="btn btn-ghost"
-                aria-pressed={codeOpen}
-                onClick={toggleCode}
-                title={`Ver e editar os arquivos da sessão (${shortcutLabel("O")})`}
-              >
-                <CodeIcon /> Código
-              </button>
-              <button type="button" className="btn btn-ghost" onClick={() => revealItemInDir(current.cwd)}>
-                <FolderIcon /> Mostrar pasta
-              </button>
+              <span className="header-actions">
+                <button
+                  type="button"
+                  className="icon-btn header-icon"
+                  aria-pressed={codeOpen}
+                  onClick={toggleCode}
+                  aria-label={codeOpen ? "Esconder o código" : "Ver o código"}
+                  data-tip={`${codeOpen ? "Esconder" : "Ver"} o código da sessão (${shortcutLabel("O")})`}
+                >
+                  <CodeIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn header-icon"
+                  onClick={() => revealItemInDir(current.cwd)}
+                  aria-label={`Abrir a pasta no ${isMac ? "Finder" : "Explorer"}`}
+                  data-tip={`Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`}
+                >
+                  <FolderIcon />
+                </button>
+              </span>
             </div>
           ) : (
             <div className="empty">
