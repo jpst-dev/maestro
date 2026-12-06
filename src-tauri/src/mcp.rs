@@ -148,17 +148,17 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "list_projects",
-            "description": "Lista os projetos (repositórios) abertos no Claude Workspace, com caminho e se têm receita de preparo de worktree.",
+            "description": "Lista os projetos (repositórios) abertos no Maestro, com caminho e se têm receita de preparo de worktree.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "list_sessions",
-            "description": "Lista as sessões abertas no Claude Workspace: projeto, título, estado, resumo do último pedido, branch, pasta e card do ME.PRO.",
+            "description": "Lista as sessões abertas no Maestro: projeto, título, estado, resumo do último pedido, branch, pasta e card do ME.PRO.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "create_task",
-            "description": "Abre uma tarefa nova no Claude Workspace, numa aba própria com o Claude Code. Por padrão cria uma worktree (pasta e branch novas) e roda a receita de preparo do projeto. Use quando o usuário pedir para abrir/começar outra tarefa, card ou worktree.",
+            "description": "Abre uma tarefa nova no Maestro, numa aba própria com o Claude Code. Por padrão cria uma worktree (pasta e branch novas) e roda a receita de preparo do projeto. Use quando o usuário pedir para abrir/começar outra tarefa, card ou worktree.",
             "inputSchema": { "type": "object", "properties": {
                 "project": project,
                 "from": { "type": "string", "description": "Opcional. Chave ou link de card do ME.PRO (ex.: PF-123), branch existente, #issue ou link." },
@@ -186,7 +186,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "rename_session",
-            "description": "Muda o título desta sessão (a aba) no Claude Workspace.",
+            "description": "Muda o título desta sessão (a aba) no Maestro.",
             "inputSchema": { "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }
         }
     ])
@@ -205,7 +205,7 @@ pub fn handle_rpc(msg: &Value, call: impl FnOnce(&str, &Value) -> (bool, String)
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Ferramentas do Claude Workspace, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees."
+                "instructions": "Ferramentas do Maestro, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees."
             }))
         }
         "ping" => ok(json!({})),
@@ -293,7 +293,7 @@ pub fn start(app: AppHandle, state: &McpState) {
         let _ = app.emit("mcp://call", event);
         let answer = rx
             .recv_timeout(Duration::from_secs(120))
-            .unwrap_or((false, "O Claude Workspace não respondeu a tempo.".into()));
+            .unwrap_or((false, "O Maestro não respondeu a tempo.".into()));
         pending.lock().unwrap().remove(&request_id);
         answer
     });

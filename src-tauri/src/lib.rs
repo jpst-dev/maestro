@@ -63,5 +63,5 @@ pub fn run() {
             issues::repo_issue,
         ])
         .run(tauri::generate_context!())
-        .expect("erro ao iniciar o Claude Workspace");
+        .expect("erro ao iniciar o Maestro");
 }

@@ -1,4 +1,4 @@
-# Guia de UI do Claude Workspace
+# Guia de UI do Maestro
 
 Regras para toda tela nova ou mudança visual. Se uma regra atrapalhar, mude o
 guia no mesmo PR e explique o porquê.

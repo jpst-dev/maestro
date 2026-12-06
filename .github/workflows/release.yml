@@ -48,7 +48,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: Claude Workspace v__VERSION__
+          releaseName: Maestro v__VERSION__
           releaseBody: "Baixe o instalador do seu sistema abaixo."
           releaseDraft: true
           prerelease: false

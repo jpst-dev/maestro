@@ -297,8 +297,8 @@ const FORGE = {
     placeholder: "github_pat_… ou ghp_…",
     tokenUrl: (base: string) =>
       base === DEFAULT_GITHUB_URL
-        ? "https://github.com/settings/personal-access-tokens/new?name=claude-workspace&pull_requests=read&checks=read&statuses=read&actions=read"
-        : `${base}/settings/tokens/new?description=claude-workspace&scopes=repo`,
+        ? "https://github.com/settings/personal-access-tokens/new?name=maestro&pull_requests=read&checks=read&statuses=read&actions=read"
+        : `${base}/settings/tokens/new?description=maestro&scopes=repo`,
     help: "O link já abre com as permissões de leitura certas.",
   },
   gitlab: {
@@ -307,7 +307,7 @@ const FORGE = {
     server: "GitLab da empresa",
     fallback: DEFAULT_GITLAB_URL,
     placeholder: "glpat-…",
-    tokenUrl: (base: string) => `${base}/-/user_settings/personal_access_tokens?name=claude-workspace&scopes=read_api`,
+    tokenUrl: (base: string) => `${base}/-/user_settings/personal_access_tokens?name=maestro&scopes=read_api`,
     help: "O link já abre com read_api marcado, que é o que basta.",
   },
 } as const;
