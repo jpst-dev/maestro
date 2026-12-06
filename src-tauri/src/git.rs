@@ -32,6 +32,9 @@ pub struct Worktree {
     pub branch: Option<String>,
     /// `true` para a pasta principal do repositório.
     pub main: bool,
+    /// Pasta da tarefa (`{raiz}` da receita), quando criada por modelo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
 }
 
 /// Lê a saída de `git worktree list --porcelain`.
@@ -52,7 +55,7 @@ pub fn parse_worktrees(porcelain: &str) -> Vec<Worktree> {
         }
         if let (Some(path), false) = (path, bare) {
             let main = list.is_empty();
-            list.push(Worktree { path, branch, main });
+            list.push(Worktree { path, branch, main, root: None });
         }
     }
     list
@@ -100,12 +103,34 @@ pub fn local_branch_name(branch: &str, remotes: &[&str]) -> String {
 ///   Se o nome já existir, tenta `-2`, `-3`… na pasta e na branch.
 /// - Com `existing`: abre a branch que já existe (local ou remota; uma
 ///   remota ganha uma branch local de mesmo nome que a acompanha).
+///
+/// Com `path_template` (ex.: `C:/wt/{tarefa}/{repo}`), a pasta segue o
+/// modelo; `task` preenche `{tarefa}` (padrão: `name`).
 #[tauri::command]
-pub fn worktree_create(repo: String, name: String, branch: Option<String>, existing: Option<bool>) -> Result<Worktree, String> {
+pub fn worktree_create(
+    repo: String,
+    name: String,
+    branch: Option<String>,
+    existing: Option<bool>,
+    path_template: Option<String>,
+    task: Option<String>,
+) -> Result<Worktree, String> {
     let repo = Path::new(&repo);
     let root = PathBuf::from(git(repo, &["rev-parse", "--show-toplevel"])?);
     let dir = worktrees_dir(&root);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let template = path_template.filter(|t| !t.trim().is_empty());
+    let task = task.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| name.clone());
+    let repo_name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let place = |n: u32| -> (PathBuf, Option<PathBuf>) {
+        match &template {
+            Some(t) => {
+                let (p, r) = crate::prepare::resolve_path(t, &task, &repo_name, home.as_deref(), n);
+                (p, Some(r))
+            }
+            None => (dir.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }), None),
+        }
+    };
     let branch = branch.filter(|b| !b.trim().is_empty()).unwrap_or_else(|| name.clone());
     let existing_branch = existing.unwrap_or(false).then(|| {
         let remotes = git(&root, &["remote"]).unwrap_or_default();
@@ -113,22 +138,28 @@ pub fn worktree_create(repo: String, name: String, branch: Option<String>, exist
     });
     for n in 1..100 {
         let suffix = |s: &str| if n == 1 { s.to_string() } else { format!("{s}-{n}") };
-        let path = dir.join(suffix(&name));
+        let (path, task_root) = place(n);
         if path.exists() {
             continue;
         }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Não foi possível criar {}: {e}", parent.display()))?;
+        }
         let path_str = path.to_string_lossy().into_owned();
+        let root_str = task_root.map(|r| r.to_string_lossy().into_owned());
+        // Caminhos longos no Windows (repos grandes como o meweb).
+        let longpaths: &[&str] = if cfg!(windows) { &["-c", "core.longpaths=true"] } else { &[] };
         if let Some(b) = &existing_branch {
             // `git worktree add <pasta> <branch>` cria a local a partir da remota se precisar.
-            git(&root, &["worktree", "add", &path_str, b])?;
-            return Ok(Worktree { path: path_str, branch: Some(b.clone()), main: false });
+            git(&root, &[longpaths, &["worktree", "add", &path_str, b]].concat())?;
+            return Ok(Worktree { path: path_str, branch: Some(b.clone()), main: false, root: root_str });
         }
         let candidate = suffix(&branch);
         if git(&root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{candidate}")]).is_ok() {
             continue;
         }
-        git(&root, &["worktree", "add", "-b", &candidate, &path_str])?;
-        return Ok(Worktree { path: path_str, branch: Some(candidate), main: false });
+        git(&root, &[longpaths, &["worktree", "add", "-b", &candidate, &path_str]].concat())?;
+        return Ok(Worktree { path: path_str, branch: Some(candidate), main: false, root: root_str });
     }
     Err("Não encontrei um nome livre para a worktree".into())
 }
@@ -141,14 +172,34 @@ pub fn worktree_is_dirty(path: String) -> Result<bool, String> {
 
 /// Remove a worktree. Com `force`, descarta alterações não commitadas.
 /// A branch é mantida, para não perder commits.
+///
+/// Antes, desfaz os links da receita (`links`), para o git não seguir uma
+/// junction e apagar o conteúdo do checkout principal. Depois, apaga a
+/// pasta da tarefa (`root`) se tiver ficado vazia.
 #[tauri::command]
-pub fn worktree_remove(repo: String, path: String, force: bool) -> Result<(), String> {
+pub fn worktree_remove(repo: String, path: String, force: bool, links: Option<Vec<String>>, root: Option<String>) -> Result<(), String> {
+    crate::prepare::remove_links(Path::new(&path), &links.unwrap_or_default());
     let mut args = vec!["worktree", "remove"];
     if force {
         args.push("--force");
     }
     args.push(&path);
-    git(Path::new(&repo), &args).map(|_| ())
+    git(Path::new(&repo), &args)?;
+    if let Some(root) = root {
+        // Só apaga pastas vazias, subindo de dentro da worktree até a raiz.
+        let root = PathBuf::from(root);
+        let mut dir = Path::new(&path).parent().map(Path::to_path_buf);
+        while let Some(d) = dir {
+            if !d.starts_with(&root) || std::fs::remove_dir(&d).is_err() {
+                break;
+            }
+            if d == root {
+                break;
+            }
+            dir = d.parent().map(Path::to_path_buf);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -174,7 +225,7 @@ mod tests {
         let txt = "worktree /r\nHEAD abc\nbranch refs/heads/main\n\nworktree /r.worktrees/x\nHEAD def\nbranch refs/heads/x\n\nworktree /r.worktrees/y\nHEAD 123\ndetached\n";
         let list = parse_worktrees(txt);
         assert_eq!(list.len(), 3);
-        assert_eq!(list[0], Worktree { path: "/r".into(), branch: Some("main".into()), main: true });
+        assert_eq!(list[0], Worktree { path: "/r".into(), branch: Some("main".into()), main: true, root: None });
         assert_eq!(list[1].branch.as_deref(), Some("x"));
         assert_eq!(list[2].branch, None);
     }
@@ -184,7 +235,7 @@ mod tests {
         let repo = temp_repo("ciclo");
         let repo_s = repo.to_string_lossy().into_owned();
 
-        let wt = worktree_create(repo_s.clone(), "corrigir-login".into(), None, None).unwrap();
+        let wt = worktree_create(repo_s.clone(), "corrigir-login".into(), None, None, None, None).unwrap();
         assert_eq!(wt.branch.as_deref(), Some("corrigir-login"));
         // Compara por componentes: no Windows o git devolve `C:/...` e o
         // resto do caminho vem com `\`.
@@ -192,7 +243,7 @@ mod tests {
         assert_eq!(git_branch(wt.path.clone()).as_deref(), Some("corrigir-login"));
 
         // Mesmo nome de novo: ganha sufixo.
-        let wt2 = worktree_create(repo_s.clone(), "corrigir-login".into(), None, None).unwrap();
+        let wt2 = worktree_create(repo_s.clone(), "corrigir-login".into(), None, None, None, None).unwrap();
         assert_eq!(wt2.branch.as_deref(), Some("corrigir-login-2"));
 
         assert_eq!(worktree_list(repo_s.clone()).unwrap().len(), 3);
@@ -200,8 +251,8 @@ mod tests {
         // Com alteração pendente, só remove com force.
         std::fs::write(Path::new(&wt.path).join("novo.txt"), "x").unwrap();
         assert!(worktree_is_dirty(wt.path.clone()).unwrap());
-        assert!(worktree_remove(repo_s.clone(), wt.path.clone(), false).is_err());
-        worktree_remove(repo_s.clone(), wt.path.clone(), true).unwrap();
+        assert!(worktree_remove(repo_s.clone(), wt.path.clone(), false, None, None).is_err());
+        worktree_remove(repo_s.clone(), wt.path.clone(), true, None, None).unwrap();
         assert!(!Path::new(&wt.path).exists());
 
         // A branch continua existindo.
@@ -215,13 +266,13 @@ mod tests {
         let repo_s = repo.to_string_lossy().into_owned();
 
         // Branch com barra (padrão feature/CHAVE-desc) e pasta com nome simples.
-        let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), None).unwrap();
+        let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), None, None, None).unwrap();
         assert_eq!(wt.branch.as_deref(), Some("feature/PF-123-login"));
         assert!(Path::new(&wt.path).ends_with(Path::new("meu-repo.worktrees").join("PF-123-login")), "{}", wt.path);
-        worktree_remove(repo_s.clone(), wt.path.clone(), true).unwrap();
+        worktree_remove(repo_s.clone(), wt.path.clone(), true, None, None).unwrap();
 
         // Abrir a branch que já existe, sem criar outra.
-        let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), Some(true)).unwrap();
+        let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), Some(true), None, None).unwrap();
         assert_eq!(wt.branch.as_deref(), Some("feature/PF-123-login"));
         assert_eq!(git_branch(wt.path.clone()).as_deref(), Some("feature/PF-123-login"));
 
@@ -234,5 +285,35 @@ mod tests {
     fn nome_local_de_branch_remota() {
         assert_eq!(local_branch_name("origin/feature/x", &["origin"]), "feature/x");
         assert_eq!(local_branch_name("feature/x", &["origin"]), "feature/x");
+    }
+
+    #[test]
+    fn worktree_por_modelo_de_pasta_com_junction_segura() {
+        let repo = temp_repo("modelo");
+        let repo_s = repo.to_string_lossy().into_owned();
+        let base = repo.parent().unwrap().join("wt");
+        let template = format!("{}/{{tarefa}}/s/{{repo}}", base.to_string_lossy());
+
+        // Pasta do checkout principal que vai ser ligada (fora do git).
+        std::fs::create_dir_all(repo.join("packages/lib")).unwrap();
+        std::fs::write(repo.join("packages/lib/x.dll"), "pacote").unwrap();
+
+        let wt = worktree_create(repo_s.clone(), "login".into(), Some("feature/PF-9-login".into()), None, Some(template.clone()), Some("PF-9".into())).unwrap();
+        assert!(Path::new(&wt.path).ends_with(Path::new("PF-9").join("s").join("meu-repo")), "{}", wt.path);
+        assert!(Path::new(wt.root.as_deref().unwrap()).ends_with("PF-9"));
+
+        // Mesma tarefa de novo: PF-9-2.
+        let wt2 = worktree_create(repo_s.clone(), "login".into(), Some("feature/PF-9-login".into()), None, Some(template), Some("PF-9".into())).unwrap();
+        assert!(Path::new(&wt2.path).ends_with(Path::new("PF-9-2").join("s").join("meu-repo")), "{}", wt2.path);
+
+        let recipe = crate::prepare::Recipe { link: vec!["packages".into()], ..Default::default() };
+        let problems = crate::prepare::apply(&repo, Path::new(&wt.path), &recipe, |_| {});
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(crate::prepare::is_link(&Path::new(&wt.path).join("packages")));
+
+        worktree_remove(repo_s.clone(), wt.path.clone(), true, Some(vec!["packages".into()]), wt.root.clone()).unwrap();
+        assert!(repo.join("packages/lib/x.dll").exists(), "o checkout principal não pode perder nada");
+        assert!(!Path::new(wt.root.as_deref().unwrap()).exists(), "pasta da tarefa vazia é apagada");
+        let _ = std::fs::remove_dir_all(repo.parent().unwrap());
     }
 }

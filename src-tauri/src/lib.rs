@@ -1,5 +1,6 @@
 mod activity;
 mod git;
+mod prepare;
 mod pty;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -20,6 +21,7 @@ pub fn run() {
             git::worktree_create,
             git::worktree_is_dirty,
             git::worktree_remove,
+            prepare::worktree_prepare,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Claude Workspace");

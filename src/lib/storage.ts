@@ -1,6 +1,7 @@
 import { load } from "@tauri-apps/plugin-store";
 import type { Project } from "../types";
 import { DEFAULT_MEPRO_URL } from "./source";
+import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
 
 const FILE = "workspace.json";
 
@@ -9,9 +10,11 @@ export type Settings = {
   claudeArgs: string;
   /** Endereço do ME.PRO, para reconhecer links de card e abrir o card. */
   meproUrl: string;
+  /** Modelo da pasta das worktrees novas ({tarefa}, {repo}). */
+  worktreeTemplate: string;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
