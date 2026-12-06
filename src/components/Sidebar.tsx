@@ -23,6 +23,9 @@ type Props = {
   onEditProject: (id: string) => void;
   onRevealProject: (id: string) => void;
   onRemoveProject: (id: string) => void;
+  /** Recolhida: só um trilho com a sigla e o estado de cada sessão. */
+  railOnly?: boolean;
+  width?: number;
 };
 
 /** Projetos com as sessões recolhidas (fica salvo entre aberturas do app). */
@@ -47,8 +50,10 @@ export function Sidebar(p: Props) {
   const pending = p.sessions.filter(needsYou).length;
   const visible = p.sessions.filter((s) => p.filter === "all" || needsYou(s));
 
+  if (p.railOnly) return <SidebarRail {...p} />;
+
   return (
-    <nav className="sidebar" aria-label="Projetos e sessões">
+    <nav className="sidebar" aria-label="Projetos e sessões" style={p.width ? { width: p.width } : undefined}>
       <button type="button" className="btn btn-primary" onClick={p.onNewTask} disabled={p.projects.length === 0}>
         <PlusIcon /> Nova tarefa
       </button>
@@ -149,6 +154,55 @@ export function Sidebar(p: Props) {
 
       <button type="button" className="btn btn-ghost" onClick={p.onAddProject}>
         <FolderIcon /> Adicionar projeto
+      </button>
+    </nav>
+  );
+}
+
+/** Barra lateral recolhida: nova tarefa, uma sigla por sessão e adicionar projeto. */
+function SidebarRail(p: Props) {
+  return (
+    <nav className="sidebar" data-collapsed aria-label="Projetos e sessões">
+      <button
+        type="button"
+        className="icon-btn rail-new"
+        aria-label="Nova tarefa"
+        data-tip={`Nova tarefa (${shortcutLabel("T")})`}
+        data-tip-side="right"
+        onClick={p.onNewTask}
+        disabled={p.projects.length === 0}
+      >
+        <PlusIcon />
+      </button>
+      {p.projects.map((proj) => {
+        const own = p.sessions.filter((s) => s.projectId === proj.id && (p.filter === "all" || needsYou(s)));
+        if (own.length === 0) return null;
+        return (
+          <div key={proj.id} className="rail-group" role="group" aria-label={proj.name}>
+            {own.map((s) => {
+              const look = lookOf(s);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="rail-session"
+                  aria-current={s.id === p.selectedId ? "page" : undefined}
+                  aria-label={`${proj.name} · ${s.title}: ${LOOK_LABEL[look]}`}
+                  data-tip={`${proj.name} · ${s.title}`}
+                  data-tip-side="right"
+                  onClick={() => p.onSelect(s.id)}
+                >
+                  <Monogram project={proj} size={24} />
+                  {look !== "ready" && <StatusIcon look={look} size={12} label="" />}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })}
+      <span className="spacer" />
+      <button type="button" className="icon-btn" aria-label="Adicionar projeto" data-tip="Adicionar projeto" data-tip-side="right" onClick={p.onAddProject}>
+        <FolderIcon />
       </button>
     </nav>
   );

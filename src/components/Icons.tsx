@@ -13,6 +13,8 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
@@ -59,5 +61,11 @@ export const ChevronIcon = ({ open }: { open: boolean }) => (
 /** Coluna lateral direita: recolher ou mostrar. */
 export const SidePanelIcon = ({ open }: { open: boolean }) => {
   const Icon = open ? PanelRightClose : PanelRightOpen;
+  return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
+};
+
+/** Barra lateral esquerda: recolher ou mostrar. */
+export const SidebarIcon = ({ open }: { open: boolean }) => {
+  const Icon = open ? PanelLeftClose : PanelLeftOpen;
   return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
 };

@@ -1,0 +1,57 @@
+/**
+ * Medidas do layout que a pessoa ajusta (barra lateral, terminal/código,
+ * coluna de arquivos) e o arrasto das divisórias. Tudo fica salvo no
+ * localStorage e volta igual na próxima abertura.
+ */
+
+export const SIDEBAR = { min: 220, max: 480, initial: 280, /** Abaixo disto, soltar recolhe. */ collapseBelow: 160 };
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/** Número salvo, ou o padrão quando não há valor válido. */
+export function loadNumber(key: string, fallback: number): number {
+  const value = Number(localStorage.getItem(key));
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export function loadFlag(key: string): boolean {
+  return localStorage.getItem(key) === "1";
+}
+
+export function saveFlag(key: string, value: boolean) {
+  localStorage.setItem(key, value ? "1" : "0");
+}
+
+/**
+ * Arrasta uma divisória: chama `onMove` com o deslocamento desde o clique e
+ * `onEnd` ao soltar. Marca o body para o cursor não piscar e o terminal não
+ * roubar o mouse no caminho.
+ */
+export function startDrag(e: React.MouseEvent, onMove: (dx: number) => void, onEnd?: () => void) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const startX = e.clientX;
+  const target = e.currentTarget as HTMLElement;
+  document.body.dataset.resizing = "";
+  target.dataset.dragging = "";
+  const move = (ev: MouseEvent) => onMove(ev.clientX - startX);
+  const up = () => {
+    delete document.body.dataset.resizing;
+    delete target.dataset.dragging;
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", up);
+    onEnd?.();
+  };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", up);
+}
+
+/** Setas mexem a divisória pelo teclado (16 px; 64 px com Shift). */
+export function keyStep(e: React.KeyboardEvent): number {
+  const step = e.shiftKey ? 64 : 16;
+  if (e.key === "ArrowLeft") return -step;
+  if (e.key === "ArrowRight") return step;
+  return 0;
+}

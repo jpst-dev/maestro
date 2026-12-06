@@ -27,7 +27,8 @@ import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { cardStatus, crKind, crOf, crRef, expiryWarning, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
-import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon } from "./components/Icons";
+import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon, SidebarIcon } from "./components/Icons";
+import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu } from "./components/ActionMenu";
 
 // O editor só é baixado quando o painel de código abre pela primeira vez.
@@ -339,21 +340,54 @@ export default function App() {
   /** Arrasta a divisória entre o terminal e o código. */
   const workspaceRef = useRef<HTMLDivElement>(null);
   const startSplit = (e: React.MouseEvent) => {
-    e.preventDefault();
     const box = workspaceRef.current?.getBoundingClientRect();
     if (!box) return;
-    let width = codeWidth;
-    const move = (ev: MouseEvent) => {
-      width = Math.min(0.85, Math.max(0.25, (box.right - ev.clientX) / box.width));
-      setCodeWidth(width);
-    };
-    const up = () => {
-      localStorage.setItem("codeWidth", String(width));
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-    };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
+    const start = codeWidth;
+    let width = start;
+    startDrag(
+      e,
+      (dx) => {
+        width = clamp(start - dx / box.width, 0.25, 0.85);
+        setCodeWidth(width);
+      },
+      () => localStorage.setItem("codeWidth", String(width)),
+    );
+  };
+
+  /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
+  const [sidebarWidth, setSidebarWidth] = useState(() => clamp(loadNumber("sidebarWidth", SIDEBAR.initial), SIDEBAR.min, SIDEBAR.max));
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => loadFlag("sidebarCollapsed"));
+  const setCollapsedSaved = (value: boolean) => {
+    setSidebarCollapsed(value);
+    saveFlag("sidebarCollapsed", value);
+  };
+  const toggleSidebar = () => setCollapsedSaved(!sidebarCollapsed);
+  const resizeSidebar = (width: number) => {
+    const next = clamp(width, SIDEBAR.min, SIDEBAR.max);
+    setSidebarWidth(next);
+    localStorage.setItem("sidebarWidth", String(next));
+  };
+  const startSidebarDrag = (e: React.MouseEvent) => {
+    const start = sidebarCollapsed ? 0 : sidebarWidth;
+    let raw = start;
+    startDrag(
+      e,
+      (dx) => {
+        raw = start + dx;
+        // Arrastar até quase sumir recolhe; puxar o trilho para fora abre.
+        if (raw < SIDEBAR.collapseBelow) {
+          if (!sidebarCollapsed) setSidebarCollapsed(true);
+        } else {
+          setSidebarCollapsed(false);
+          setSidebarWidth(clamp(raw, SIDEBAR.min, SIDEBAR.max));
+        }
+      },
+      () => {
+        const collapse = raw < SIDEBAR.collapseBelow;
+        saveFlag("sidebarCollapsed", collapse);
+        if (!collapse) localStorage.setItem("sidebarWidth", String(clamp(raw, SIDEBAR.min, SIDEBAR.max)));
+      },
+    );
   };
 
   const anyDialog = dialogOpen || closing !== null || editingId !== null || settingsOpen;
@@ -370,6 +404,7 @@ export default function App() {
       if (action.type === "next-attention") goToNext();
       if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
       if (action.type === "toggle-code") toggleCode();
+      if (action.type === "toggle-sidebar") toggleSidebar();
       if (action.type === "find-file" && selectedId) {
         setView("sessions");
         setCodeOpen(true);
@@ -406,10 +441,20 @@ export default function App() {
     <div className="app">
       {/* Sem moldura do sistema: a barra arrasta a janela (duplo clique maximiza). */}
       <div className="titlebar" data-tauri-drag-region data-mac={isMac || undefined}>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={sidebarCollapsed ? "Mostrar a barra lateral" : "Recolher a barra lateral"}
+          data-tip={`${sidebarCollapsed ? "Mostrar" : "Recolher"} a barra lateral (${shortcutLabel("L")})`}
+          data-tip-side="below-start"
+          onClick={toggleSidebar}
+        >
+          <SidebarIcon open={!sidebarCollapsed} />
+        </button>
         <span className="titlebar-name" data-tauri-drag-region>
           Maestro
         </span>
-        <div className="segmented view-switch" role="group" aria-label="Visão">
+        <div className="segmented segmented-sm" role="group" aria-label="Visão">
           <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>
             Sessões
           </button>
@@ -471,6 +516,8 @@ export default function App() {
 
       <div className="body" style={view === "board" ? { display: "none" } : undefined}>
         <Sidebar
+          railOnly={sidebarCollapsed}
+          width={sidebarWidth}
           projects={projects}
           sessions={sessions}
           selectedId={selectedId}
@@ -492,6 +539,29 @@ export default function App() {
             if (project) revealItemInDir(project.path);
           }}
           onRemoveProject={removeProject}
+        />
+        <div
+          className="splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Largura da barra lateral"
+          aria-valuemin={SIDEBAR.min}
+          aria-valuemax={SIDEBAR.max}
+          aria-valuenow={sidebarCollapsed ? 0 : sidebarWidth}
+          tabIndex={0}
+          title="Arraste para mudar a largura · duplo clique volta ao padrão"
+          onMouseDown={startSidebarDrag}
+          onDoubleClick={() => {
+            setCollapsedSaved(false);
+            resizeSidebar(SIDEBAR.initial);
+          }}
+          onKeyDown={(e) => {
+            const step = keyStep(e);
+            if (!step) return;
+            e.preventDefault();
+            if (sidebarCollapsed) setCollapsedSaved(false);
+            else resizeSidebar(sidebarWidth + step);
+          }}
         />
 
         <main className="main">
@@ -617,7 +687,7 @@ export default function App() {
           </div>
           {codeOpen && current && (
             <>
-              {!codeOnly && <div className="workspace-splitter" onMouseDown={startSplit} role="separator" aria-orientation="vertical" />}
+              {!codeOnly && <div className="splitter" onMouseDown={startSplit} role="separator" aria-orientation="vertical" aria-label="Divisória entre terminal e código" />}
               <div className="workspace-code" style={codeOnly ? { flex: 1 } : { width: `${codeWidth * 100}%` }}>
                 <Suspense fallback={<div className="code-empty muted">Abrindo o editor…</div>}>
                   <CodePanel
