@@ -2,7 +2,8 @@ export type ShortcutAction =
   | { type: "new-task" }
   | { type: "close-session" }
   | { type: "select-tab"; index: number }
-  | { type: "toggle-waiting" };
+  | { type: "toggle-attention" }
+  | { type: "next-attention" };
 
 type KeyLike = Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">;
 
@@ -17,7 +18,8 @@ export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
   if (!mod || e.altKey) return null;
   if (e.code === "KeyT") return { type: "new-task" };
   if (e.code === "KeyW") return { type: "close-session" };
-  if (e.code === "KeyE") return { type: "toggle-waiting" };
+  if (e.code === "KeyE") return { type: "toggle-attention" };
+  if (e.code === "KeyU") return { type: "next-attention" };
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (digit) return { type: "select-tab", index: Number(digit[1]) - 1 };
   return null;

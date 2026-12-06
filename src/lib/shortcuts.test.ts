@@ -19,7 +19,8 @@ describe("matchShortcut", () => {
   it("usa Ctrl+Shift no Windows/Linux e deixa Ctrl puro para o terminal", () => {
     expect(matchShortcut(key("KeyW", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "close-session" });
     expect(matchShortcut(key("KeyW", { ctrlKey: true }), false)).toBeNull();
-    expect(matchShortcut(key("KeyE", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "toggle-waiting" });
+    expect(matchShortcut(key("KeyE", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "toggle-attention" });
+    expect(matchShortcut(key("KeyU", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "next-attention" });
   });
   it("ignora outras teclas", () => {
     expect(matchShortcut(key("KeyX", { metaKey: true }), true)).toBeNull();

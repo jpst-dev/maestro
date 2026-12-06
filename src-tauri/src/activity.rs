@@ -1,0 +1,503 @@
+//! O que cada sessão do Claude Code está fazendo, a partir dos hooks e da
+//! statusLine que o app injeta com `--settings`.
+//!
+//! Os hooks só anexam o JSON que recebem num arquivo por sessão (uma linha
+//! por evento) e a statusLine grava o último JSON num outro arquivo. Toda a
+//! interpretação fica aqui, em Rust, para não depender de `jq` nem de
+//! scripts no shell do usuário.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// Comando de hook que anexa o evento (JSON do stdin) ao arquivo da sessão.
+/// Roda no `sh` (macOS/Linux) ou no Git Bash (Windows).
+const APPEND_EVENT: &str = r#"{ cat; echo; } >> "$CLAUDE_WORKSPACE_EVENTS""#;
+
+/// Estado de uma sessão. Os nomes vão como texto para o frontend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// Aberta, sem pedido em andamento.
+    Idle,
+    Working,
+    /// Pediu aprovação ou fez uma pergunta.
+    Input,
+    /// Terminou de responder.
+    Finished,
+    /// A rodada terminou com erro da API (limite de uso, autenticação...).
+    Error,
+    /// O Claude saiu; o terminal continua aberto.
+    Exited,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Activity {
+    pub status: Status,
+    /// Resumo de uma linha do último pedido.
+    pub summary: Option<String>,
+    /// Ferramenta em uso ou pedindo aprovação.
+    pub tool: Option<String>,
+    pub subagents: usize,
+    /// Texto do erro quando `status` é `Error`.
+    pub error: Option<String>,
+    #[serde(skip)]
+    agents: BTreeSet<String>,
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self { status: Status::Idle, summary: None, tool: None, subagents: 0, error: None, agents: BTreeSet::new() }
+    }
+}
+
+/// Configuração passada ao `claude --settings`: hooks que registram os
+/// eventos e uma statusLine que guarda modelo, esforço, contexto e limites.
+///
+/// `user_status_line` é a statusLine que o usuário já usa (das configurações
+/// dele); ela continua aparecendo no terminal, recebendo o mesmo JSON.
+pub fn hooks_settings(user_status_line: Option<&Value>) -> String {
+    let hook = |extra: Value| {
+        let mut h = json!({ "type": "command", "command": APPEND_EVENT });
+        if let (Some(h), Some(extra)) = (h.as_object_mut(), extra.as_object()) {
+            h.extend(extra.clone());
+        }
+        json!([{ "hooks": [h] }])
+    };
+    let sync = || hook(json!({}));
+    let mut status_line = json!({ "type": "command", "command": status_line_command(user_status_line) });
+    if let Some(user) = user_status_line {
+        for key in ["padding", "refreshInterval"] {
+            if let Some(v) = user.get(key) {
+                status_line[key] = v.clone();
+            }
+        }
+    }
+    json!({
+        "hooks": {
+            "SessionStart": sync(),
+            "UserPromptSubmit": sync(),
+            "PreToolUse": sync(),
+            // Depois da aprovação: volta de "precisa de você" para "trabalhando".
+            // Em segundo plano para não atrasar cada ferramenta.
+            "PostToolUse": hook(json!({ "async": true })),
+            "PermissionRequest": sync(),
+            "Notification": sync(),
+            "Stop": sync(),
+            "StopFailure": sync(),
+            "SubagentStart": sync(),
+            "SubagentStop": sync(),
+            "SessionEnd": sync(),
+        },
+        "statusLine": status_line,
+    })
+    .to_string()
+}
+
+/// Grava o JSON da statusLine (troca atômica, para o app nunca ler pela
+/// metade) e, se o usuário tem uma statusLine própria, roda ela com o mesmo
+/// JSON para o terminal continuar mostrando o que ele já via.
+pub fn status_line_command(user: Option<&Value>) -> String {
+    let save = r#"f="$CLAUDE_WORKSPACE_STATUSLINE"; cat > "$f.tmp" && mv -f "$f.tmp" "$f""#;
+    match user.and_then(|u| u.get("command")).and_then(Value::as_str) {
+        Some(cmd) if !cmd.trim().is_empty() => format!("{save}; ( {cmd}\n) < \"$f\""),
+        _ => save.to_string(),
+    }
+}
+
+/// statusLine que vale para o usuário fora do app, na ordem de precedência
+/// do Claude Code: `.claude/settings.local.json` e `.claude/settings.json`
+/// do projeto, depois `~/.claude/settings.json`.
+pub fn user_status_line(cwd: &Path, home: Option<&Path>) -> Option<Value> {
+    let mut files = vec![cwd.join(".claude/settings.local.json"), cwd.join(".claude/settings.json")];
+    if let Some(home) = home {
+        files.push(home.join(".claude/settings.json"));
+    }
+    files.into_iter().find_map(|f| {
+        let text = std::fs::read_to_string(f).ok()?;
+        let v: Value = serde_json::from_str(&text).ok()?;
+        let sl = v.get("statusLine")?;
+        (sl.get("type").and_then(Value::as_str) == Some("command")).then(|| sl.clone())
+    })
+}
+
+/// Atualiza o estado com um evento de hook. Devolve `true` se algo mudou.
+pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
+    let before = a.clone();
+    let s = |k: &str| ev.get(k).and_then(Value::as_str);
+    match s("hook_event_name").unwrap_or("") {
+        "SessionStart" => {
+            if s("source") == Some("clear") {
+                a.summary = None;
+            }
+            a.status = Status::Idle;
+            a.tool = None;
+            a.error = None;
+        }
+        "UserPromptSubmit" => {
+            a.status = Status::Working;
+            a.tool = None;
+            a.error = None;
+            if let Some(sum) = s("prompt").and_then(summarize) {
+                a.summary = Some(sum);
+            }
+        }
+        "PreToolUse" => {
+            a.status = Status::Working;
+            a.tool = s("tool_name").map(String::from);
+        }
+        "PostToolUse" | "PostToolUseFailure" => {
+            // Chega em segundo plano: só desfaz o "precisa de você".
+            if a.status == Status::Input {
+                a.status = Status::Working;
+            }
+        }
+        "PermissionRequest" => {
+            a.status = Status::Input;
+            a.tool = s("tool_name").map(String::from);
+        }
+        "Notification" => {
+            let asks = matches!(
+                s("notification_type"),
+                Some("permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input")
+            );
+            if asks && a.status != Status::Exited {
+                a.status = Status::Input;
+            }
+        }
+        "Stop" => {
+            a.status = Status::Finished;
+            a.tool = None;
+        }
+        "StopFailure" => {
+            a.status = Status::Error;
+            a.tool = None;
+            a.error = Some(error_label(s("error").unwrap_or("unknown"), s("last_assistant_message")));
+        }
+        "SubagentStart" => {
+            if let Some(id) = s("agent_id") {
+                a.agents.insert(id.to_string());
+            }
+        }
+        "SubagentStop" => {
+            // Também dispara para agentes internos (sugestões, /btw) que não
+            // tiveram SubagentStart: só conta os que foram abertos.
+            if let Some(id) = s("agent_id") {
+                a.agents.remove(id);
+            }
+        }
+        "SessionEnd" => {
+            a.status = Status::Exited;
+            a.tool = None;
+            a.agents.clear();
+        }
+        _ => {}
+    }
+    a.subagents = a.agents.len();
+    *a != before
+}
+
+/// Primeira linha útil do pedido, até 100 caracteres. Texto colado vira
+/// "[texto colado]".
+pub fn summarize(prompt: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut pasted = false;
+    for line in prompt.lines() {
+        let t = line.trim();
+        if t.starts_with("<pasted_content") {
+            pasted = true;
+            if out.is_empty() {
+                out.push_str("[texto colado]");
+            }
+            continue;
+        }
+        if t.starts_with("</pasted_content") {
+            pasted = false;
+            continue;
+        }
+        if pasted || t.is_empty() {
+            continue;
+        }
+        if out == "[texto colado]" {
+            out.push(' ');
+        } else if !out.is_empty() {
+            break;
+        }
+        out.push_str(&t.split_whitespace().collect::<Vec<_>>().join(" "));
+        break;
+    }
+    if out.is_empty() {
+        return None;
+    }
+    const MAX: usize = 100;
+    if out.chars().count() > MAX {
+        out = out.chars().take(MAX - 1).collect::<String>().trim_end().to_string() + "…";
+    }
+    Some(out)
+}
+
+fn error_label(kind: &str, message: Option<&str>) -> String {
+    let label = match kind {
+        "rate_limit" => "Limite de uso atingido",
+        "authentication_failed" | "oauth_org_not_allowed" => "Falha de login",
+        "billing_error" | "account_on_hold" => "Problema na conta",
+        "server_error" => "API sobrecarregada ou fora do ar",
+        "max_output_tokens" => "Resposta passou do tamanho máximo",
+        "model_not_found" => "Modelo não encontrado",
+        _ => return message.unwrap_or("Erro na API").to_string(),
+    };
+    label.to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    pub used_percentage: f64,
+    /// Segundos Unix.
+    pub resets_at: Option<i64>,
+}
+
+/// O que a statusLine informa sobre a sessão e os limites do plano.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub context_percent: Option<f64>,
+    pub five_hour: Option<Limit>,
+    pub seven_day: Option<Limit>,
+}
+
+pub fn parse_status_line(v: &Value) -> Usage {
+    let limit = |k: &str| {
+        let l = v.get("rate_limits")?.get(k)?;
+        Some(Limit {
+            used_percentage: l.get("used_percentage")?.as_f64()?,
+            resets_at: l.get("resets_at").and_then(Value::as_i64),
+        })
+    };
+    Usage {
+        model: v.pointer("/model/display_name").and_then(Value::as_str).map(String::from),
+        effort: v.pointer("/effort/level").and_then(Value::as_str).map(String::from),
+        context_percent: v.pointer("/context_window/used_percentage").and_then(Value::as_f64),
+        five_hour: limit("five_hour"),
+        seven_day: limit("seven_day"),
+    }
+}
+
+/// Lê as linhas completas novas de um arquivo que só cresce. `offset` avança
+/// até o fim da última linha completa; uma linha pela metade fica para depois.
+pub fn read_new_lines(path: &Path, offset: &mut u64) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return vec![] };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len < *offset {
+        *offset = 0; // arquivo recriado
+    }
+    if len == *offset || f.seek(SeekFrom::Start(*offset)).is_err() {
+        return vec![];
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return vec![];
+    }
+    let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { return vec![] };
+    *offset += end as u64 + 1;
+    String::from_utf8_lossy(&buf[..end]).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fluxo_com_aprovacao() {
+        let mut a = Activity::default();
+        assert!(apply_event(&mut a, &json!({"hook_event_name":"UserPromptSubmit","prompt":"Corrige o login\nmais detalhes"})));
+        assert_eq!(a.status, Status::Working);
+        assert_eq!(a.summary.as_deref(), Some("Corrige o login"));
+        apply_event(&mut a, &json!({"hook_event_name":"PreToolUse","tool_name":"Bash"}));
+        apply_event(&mut a, &json!({"hook_event_name":"PermissionRequest","tool_name":"Bash"}));
+        assert_eq!(a.status, Status::Input);
+        assert_eq!(a.tool.as_deref(), Some("Bash"));
+        apply_event(&mut a, &json!({"hook_event_name":"PostToolUse","tool_name":"Bash"}));
+        assert_eq!(a.status, Status::Working);
+        apply_event(&mut a, &json!({"hook_event_name":"Stop"}));
+        assert_eq!(a.status, Status::Finished);
+        assert_eq!(a.tool, None);
+        // PostToolUse atrasado (assíncrono) não reabre a sessão.
+        assert!(!apply_event(&mut a, &json!({"hook_event_name":"PostToolUse"})));
+        assert_eq!(a.status, Status::Finished);
+        assert_eq!(a.summary.as_deref(), Some("Corrige o login"));
+    }
+
+    #[test]
+    fn eventos_reais_do_claude_code_sem_login() {
+        // Capturados do Claude Code 2.1.337 com estes hooks (caminhos e ids removidos).
+        let lines = [
+            r#"{"hook_event_name": "SessionStart", "source": "startup"}"#,
+            r#"{"permission_mode": "default", "hook_event_name": "UserPromptSubmit", "prompt": "diga oi"}"#,
+            r#"{"effort": {"level": "medium"}, "hook_event_name": "StopFailure", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"}"#,
+        ];
+        let mut a = Activity::default();
+        for l in lines {
+            apply_event(&mut a, &serde_json::from_str(l).unwrap());
+        }
+        assert_eq!(a.status, Status::Error);
+        assert_eq!(a.summary.as_deref(), Some("diga oi"));
+        assert_eq!(a.error.as_deref(), Some("Falha de login"));
+        apply_event(&mut a, &serde_json::from_str(r#"{"hook_event_name": "SessionEnd", "reason": "other"}"#).unwrap());
+        assert_eq!(a.status, Status::Exited);
+    }
+
+    #[test]
+    fn notificacao_so_conta_quando_pede_algo() {
+        let mut a = Activity { status: Status::Finished, ..Default::default() };
+        assert!(!apply_event(&mut a, &json!({"hook_event_name":"Notification","notification_type":"idle_prompt"})));
+        assert!(apply_event(&mut a, &json!({"hook_event_name":"Notification","notification_type":"permission_prompt"})));
+        assert_eq!(a.status, Status::Input);
+    }
+
+    #[test]
+    fn erro_de_limite_e_subagentes() {
+        let mut a = Activity::default();
+        apply_event(&mut a, &json!({"hook_event_name":"SubagentStart","agent_id":"a1","agent_type":"Explore"}));
+        apply_event(&mut a, &json!({"hook_event_name":"SubagentStart","agent_id":"a2","agent_type":"Plan"}));
+        assert_eq!(a.subagents, 2);
+        // Agente interno sem SubagentStart não desconta.
+        apply_event(&mut a, &json!({"hook_event_name":"SubagentStop","agent_id":"interno","agent_type":""}));
+        apply_event(&mut a, &json!({"hook_event_name":"SubagentStop","agent_id":"a1"}));
+        assert_eq!(a.subagents, 1);
+        apply_event(&mut a, &json!({"hook_event_name":"StopFailure","error":"rate_limit"}));
+        assert_eq!(a.status, Status::Error);
+        assert_eq!(a.error.as_deref(), Some("Limite de uso atingido"));
+        apply_event(&mut a, &json!({"hook_event_name":"StopFailure","error":"unknown","last_assistant_message":"API Error: x"}));
+        assert_eq!(a.error.as_deref(), Some("API Error: x"));
+        apply_event(&mut a, &json!({"hook_event_name":"UserPromptSubmit","prompt":"de novo"}));
+        assert_eq!(a.error, None);
+        apply_event(&mut a, &json!({"hook_event_name":"SessionEnd"}));
+        assert_eq!((a.status, a.subagents), (Status::Exited, 0));
+    }
+
+    #[test]
+    fn clear_limpa_o_resumo() {
+        let mut a = Activity { summary: Some("x".into()), status: Status::Finished, ..Default::default() };
+        apply_event(&mut a, &json!({"hook_event_name":"SessionStart","source":"resume"}));
+        assert_eq!((a.status, a.summary.as_deref()), (Status::Idle, Some("x")));
+        apply_event(&mut a, &json!({"hook_event_name":"SessionStart","source":"clear"}));
+        assert_eq!(a.summary, None);
+    }
+
+    #[test]
+    fn resumo_de_uma_linha() {
+        assert_eq!(summarize("\n\n  Ajusta   o   CSS  \nresto").as_deref(), Some("Ajusta o CSS"));
+        assert_eq!(summarize("   \n"), None);
+        let colado = "<pasted_content id=\"1\">\nlog enorme\n</pasted_content id=\"1\">\npor que falhou?";
+        assert_eq!(summarize(colado).as_deref(), Some("[texto colado] por que falhou?"));
+        let longo = "ação ".repeat(40);
+        let s = summarize(&longo).unwrap();
+        assert_eq!(s.chars().count(), 100);
+        assert!(s.ends_with('…'));
+    }
+
+    #[test]
+    fn le_statusline() {
+        let v = json!({
+            "model": {"id": "claude-opus-5-5", "display_name": "Opus"},
+            "effort": {"level": "high"},
+            "context_window": {"used_percentage": 42.5},
+            "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": 1738425600}, "seven_day": {"used_percentage": 41}}
+        });
+        let u = parse_status_line(&v);
+        assert_eq!(u.model.as_deref(), Some("Opus"));
+        assert_eq!(u.effort.as_deref(), Some("high"));
+        assert_eq!(u.context_percent, Some(42.5));
+        assert_eq!(u.five_hour, Some(Limit { used_percentage: 23.5, resets_at: Some(1738425600) }));
+        assert_eq!(u.seven_day, Some(Limit { used_percentage: 41.0, resets_at: None }));
+        // Campos ausentes (API key, início da sessão) ficam vazios.
+        assert_eq!(parse_status_line(&json!({"context_window": {"used_percentage": null}})), Usage::default());
+    }
+
+    #[test]
+    fn settings_tem_hooks_e_statusline() {
+        let v: Value = serde_json::from_str(&hooks_settings(None)).unwrap();
+        for e in ["UserPromptSubmit", "PermissionRequest", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
+            assert_eq!(v["hooks"][e][0]["hooks"][0]["command"], APPEND_EVENT, "{e}");
+        }
+        assert_eq!(v["hooks"]["PostToolUse"][0]["hooks"][0]["async"], true);
+        assert_eq!(v["statusLine"]["type"], "command");
+        assert!(!v["statusLine"]["command"].as_str().unwrap().contains("( "));
+
+        let user = json!({"type": "command", "command": "bash ~/.claude/sl.sh", "padding": 1});
+        let v: Value = serde_json::from_str(&hooks_settings(Some(&user))).unwrap();
+        assert_eq!(v["statusLine"]["padding"], 1);
+        assert!(v["statusLine"]["command"].as_str().unwrap().ends_with("( bash ~/.claude/sl.sh\n) < \"$f\""));
+    }
+
+    #[test]
+    fn acha_statusline_do_usuario_pela_precedencia() {
+        let base = std::env::temp_dir().join(format!("cw-sl-{}", std::process::id()));
+        let (proj, home) = (base.join("proj"), base.join("home"));
+        std::fs::create_dir_all(proj.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        assert_eq!(user_status_line(&proj, Some(&home)), None);
+        std::fs::write(home.join(".claude/settings.json"), r#"{"statusLine":{"type":"command","command":"home"}}"#).unwrap();
+        assert_eq!(user_status_line(&proj, Some(&home)).unwrap()["command"], "home");
+        std::fs::write(proj.join(".claude/settings.json"), r#"{"statusLine":{"type":"command","command":"proj"}}"#).unwrap();
+        assert_eq!(user_status_line(&proj, Some(&home)).unwrap()["command"], "proj");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn hooks_e_statusline_de_verdade_no_shell() {
+        let dir = std::env::temp_dir().join(format!("cw-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let events = dir.join("e.jsonl");
+        let sl = dir.join("sl.json");
+        let run = |cmd: &str, input: &str| {
+            use std::io::Write;
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", cmd])
+                .env("CLAUDE_WORKSPACE_EVENTS", &events)
+                .env("CLAUDE_WORKSPACE_STATUSLINE", &sl)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        // Dois eventos, o primeiro sem quebra de linha no fim.
+        run(APPEND_EVENT, r#"{"hook_event_name":"UserPromptSubmit","prompt":"oi"}"#);
+        let mut offset = 0;
+        assert_eq!(read_new_lines(&events, &mut offset).len(), 1);
+        run(APPEND_EVENT, "{\"hook_event_name\":\"Stop\"}\n");
+        let lines = read_new_lines(&events, &mut offset);
+        assert_eq!(lines, [r#"{"hook_event_name":"Stop"}"#]);
+        assert!(read_new_lines(&events, &mut offset).is_empty());
+
+        // statusLine guarda o JSON e encadeia a do usuário.
+        let user = json!({"type": "command", "command": "printf 'minha:'; cat"});
+        let out = run(&status_line_command(Some(&user)), r#"{"model":{"display_name":"Opus"}}"#);
+        assert_eq!(out, r#"minha:{"model":{"display_name":"Opus"}}"#);
+        assert_eq!(std::fs::read_to_string(&sl).unwrap(), r#"{"model":{"display_name":"Opus"}}"#);
+        assert_eq!(run(&status_line_command(None), "{}"), "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn linha_pela_metade_fica_para_depois() {
+        let f = std::env::temp_dir().join(format!("cw-lines-{}.jsonl", std::process::id()));
+        std::fs::write(&f, "{\"a\":1}\n{\"b\"").unwrap();
+        let mut off = 0;
+        assert_eq!(read_new_lines(&f, &mut off), ["{\"a\":1}"]);
+        std::fs::write(&f, "{\"a\":1}\n{\"b\":2}\n").unwrap();
+        assert_eq!(read_new_lines(&f, &mut off), ["{\"b\":2}"]);
+        let _ = std::fs::remove_file(f);
+    }
+}

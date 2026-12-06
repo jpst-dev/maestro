@@ -54,14 +54,6 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 /* Status */
 .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
 .badge-working { background: #1e2a4a; color: #9db4ff; }
-.badge-waiting { background: #3a2b12; color: #f5c97a; }
-.badge-done { background: #24242a; color: var(--muted); }
-.dot { width: 8px; height: 8px; border-radius: 4px; flex-shrink: 0; }
-.dot-working { background: #6e8ef5; animation: pulse 1.2s ease-in-out infinite; }
-.dot-waiting { background: #f5b14c; }
-.dot-done { background: #5a5a64; }
-@keyframes pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .dot-working { animation: none; } }
 
 /* Botões */
 .btn { height: 40px; padding: 0 14px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
@@ -129,3 +121,51 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .titlebar .icon-btn { width: 28px; height: 28px; }
 .project-header:hover .icon-btn, .project-header:focus-within .icon-btn { opacity: 1; }
 .project-header .icon-btn { opacity: 0.6; }
+
+/* Atenção: ícones de estado com forma, fila e limites */
+.status-icon { flex-shrink: 0; display: block; }
+.status-working { color: #8fa8ff; }
+.status-input { color: #f5b14c; }
+.status-error { color: #f08080; }
+.status-finished { color: #5fd3a0; }
+.status-ready { color: #6b6b76; }
+.status-exited { color: #4a4a54; }
+.status-icon .spin { transform-origin: 8px 8px; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .status-icon .spin { animation: none; } }
+
+.badge { display: inline-flex; align-items: center; gap: 6px; }
+.badge-input { background: #3a2b12; color: #f5c97a; }
+.badge-error { background: #3a1616; color: #ff9b9b; }
+.badge-finished { background: #12301f; color: #7fe0b2; }
+.badge-ready, .badge-exited { background: #24242a; color: var(--muted); }
+.badge .status-icon { color: currentColor; }
+
+.segmented .count { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: #f5b14c; color: #1a1206; font-size: 11px; font-weight: 700; line-height: 18px; }
+.empty-filter { margin: 0; padding: 8px; }
+
+.session-row[data-attention="true"] .session-title { font-weight: 700; }
+.session-summary { color: #c4c4cc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.tab-text { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 220px; line-height: 1.2; }
+.tab-title, .tab-summary { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-summary { font-size: 11px; color: var(--muted); font-weight: 400; }
+.tab[data-attention="true"] .tab-title { color: var(--text); font-weight: 700; }
+
+.session-header-summary { font-size: 13px; color: #c4c4cc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60vw; }
+.session-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.session-error { color: #ff9b9b; font-size: 12px; font-weight: 600; }
+
+.btn-next { height: 26px; padding: 0 10px; border: 1px solid var(--border-strong); background: var(--raised); font-size: 12px; gap: 6px; }
+.btn-next:not(:disabled) { border-color: #f5b14c; }
+.btn-next .mono { color: var(--muted); font-size: 10px; }
+
+.limits { display: inline-flex; gap: 10px; }
+.meter { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.meter-bar { width: 48px; height: 4px; border-radius: 2px; background: var(--border-strong); overflow: hidden; }
+.meter-bar > span { display: block; height: 100%; background: #8fa8ff; }
+.meter[data-level="warn"] .meter-bar > span { background: #f5b14c; }
+.meter[data-level="high"] .meter-bar > span { background: #f08080; }
+.meter[data-level="high"] .meter-value { color: #ff9b9b; font-weight: 600; }
+.meter-value { font-variant-numeric: tabular-nums; min-width: 28px; }
+.segmented button { white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; }

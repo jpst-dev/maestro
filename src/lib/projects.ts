@@ -1,4 +1,4 @@
-import type { Project, SessionStatus } from "../types";
+import type { Project } from "../types";
 
 /** Cores dos projetos: claras o bastante para ler texto escuro por cima. */
 export const PROJECT_COLORS = [
@@ -44,18 +44,3 @@ export function slugify(title: string): string {
     .replace(/-+$/g, "");
   return slug || "tarefa";
 }
-
-/**
- * Converte o estado gravado pelos hooks do Claude Code: "working", "waiting"
- * ou "done" (o Claude saiu e o terminal da sessão continua aberto).
- * Qualquer outro valor é ignorado.
- */
-export function parseHookStatus(raw: string): SessionStatus | null {
-  return raw === "working" || raw === "waiting" || raw === "done" ? raw : null;
-}
-
-export const STATUS_LABEL: Record<SessionStatus, string> = {
-  working: "Trabalhando",
-  waiting: "Esperando você",
-  done: "Concluída",
-};
