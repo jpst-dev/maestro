@@ -125,7 +125,7 @@ mod tests {
         ] {
             git(&repo, &args).unwrap();
         }
-        repo.canonicalize().unwrap()
+        repo
     }
 
     #[test]
@@ -145,7 +145,9 @@ mod tests {
 
         let wt = worktree_create(repo_s.clone(), "corrigir-login".into()).unwrap();
         assert_eq!(wt.branch.as_deref(), Some("corrigir-login"));
-        assert!(wt.path.ends_with("meu-repo.worktrees/corrigir-login"));
+        // Compara por componentes: no Windows o git devolve `C:/...` e o
+        // resto do caminho vem com `\`.
+        assert!(Path::new(&wt.path).ends_with(Path::new("meu-repo.worktrees").join("corrigir-login")), "{}", wt.path);
         assert_eq!(git_branch(wt.path.clone()).as_deref(), Some("corrigir-login"));
 
         // Mesmo nome de novo: ganha sufixo.

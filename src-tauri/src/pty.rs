@@ -184,7 +184,22 @@ pub fn pty_spawn(
         let sessions = state.sessions.clone();
         thread::spawn(move || {
             let mut last = String::new();
-            while sessions.lock().unwrap().contains_key(&id) {
+            loop {
+                // Detecta o fim do processo aqui também: no Windows a leitura
+                // do terminal não termina sozinha quando o processo sai.
+                let exited = {
+                    let mut map = sessions.lock().unwrap();
+                    match map.get_mut(&id) {
+                        None => break,
+                        Some(s) => matches!(s.child.try_wait(), Ok(Some(_))),
+                    }
+                };
+                if exited {
+                    if sessions.lock().unwrap().remove(&id).is_some() {
+                        let _ = app.emit("pty://exit", ExitEvent { id: id.clone() });
+                    }
+                    break;
+                }
                 if let Ok(status) = std::fs::read_to_string(&status_file) {
                     let status = status.trim().to_string();
                     if !status.is_empty() && status != last {
@@ -213,10 +228,12 @@ pub fn pty_spawn(
                 }
             }
         }
-        if let Some(mut s) = sessions.lock().unwrap().remove(&id) {
+        // Só quem tira a sessão do mapa avisa o fim, para não avisar duas vezes.
+        let removed = sessions.lock().unwrap().remove(&id);
+        if let Some(mut s) = removed {
             let _ = s.child.wait();
+            let _ = app.emit("pty://exit", ExitEvent { id });
         }
-        let _ = app.emit("pty://exit", ExitEvent { id });
     });
     Ok(())
 }
@@ -328,6 +345,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn windows_caminho_com_espaco_e_acento_chega_inteiro() {
+        use std::sync::mpsc;
         let dir = std::env::temp_dir().join("cw teste João");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("x y.json");
@@ -338,12 +356,27 @@ mod tests {
             .unwrap();
         let mut child = pair.slave.spawn_command(build_command(dir.to_str().unwrap(), &argv)).unwrap();
         drop(pair.slave);
+        // No Windows (ConPTY) a leitura não recebe fim de arquivo quando o
+        // processo termina, então lemos numa thread e só esperamos pelo "ok".
         let mut reader = pair.master.try_clone_reader().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut out = String::new();
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                out.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if out.contains("ok") {
+                    let _ = tx.send(out.clone());
+                }
+            }
+        });
         let status = child.wait().unwrap();
-        drop(pair.master);
-        let mut out = String::new();
-        let _ = reader.read_to_string(&mut out);
-        assert!(status.success(), "saída: {out}");
+        let out = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_default();
+        assert!(status.success(), "processo falhou; saída: {out}");
+        assert!(out.contains("ok"), "saída: {out}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
