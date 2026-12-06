@@ -196,7 +196,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .dialog details.advanced > summary::-webkit-details-marker { display: none; }
 .dialog details.advanced > summary::before { content: "▸"; color: var(--muted); transition: transform 0.15s; }
 .dialog details.advanced[open] > summary::before { transform: rotate(90deg); }
-.dialog details.advanced[open] { display: flex; flex-direction: column; }
+.dialog details.advanced { display: block; }
+.dialog .advanced-body { display: flex; flex-direction: column; }
 
 /* Quadro */
 .view-switch { padding: 2px; gap: 2px; }
