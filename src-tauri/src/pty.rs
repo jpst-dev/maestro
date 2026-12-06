@@ -1,0 +1,276 @@
+//! Gerencia os terminais (PTYs) onde cada sessão do Claude Code roda.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+struct Session {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+}
+
+#[derive(Default)]
+pub struct PtyManager {
+    sessions: Arc<Mutex<HashMap<String, Session>>>,
+}
+
+#[derive(Clone, Serialize)]
+struct OutputEvent {
+    id: String,
+    data: String,
+}
+
+#[derive(Clone, Serialize)]
+struct StatusEvent {
+    id: String,
+    status: String,
+}
+
+#[derive(Clone, Serialize)]
+struct ExitEvent {
+    id: String,
+}
+
+/// Monta o comando que abre o Claude Code na pasta do projeto.
+///
+/// Apps de desktop costumam herdar um PATH mínimo, então no macOS/Linux
+/// rodamos pelo shell de login do usuário para enxergar o `claude` instalado.
+fn build_command(cwd: &str, program: &str) -> CommandBuilder {
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = CommandBuilder::new("cmd.exe");
+        c.args(["/C", program]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+        let mut c = CommandBuilder::new(shell);
+        c.args(["-l", "-c", &format!("exec {program}")]);
+        c
+    };
+    cmd.cwd(cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd
+}
+
+/// Configuração de hooks do Claude Code que grava o estado da sessão num
+/// arquivo: "working" quando você manda um pedido ou ele usa uma ferramenta,
+/// "waiting" quando ele termina ou pede sua aprovação.
+pub fn hooks_settings() -> String {
+    let write = |status: &str| {
+        serde_json::json!([{ "hooks": [{
+            "type": "command",
+            "command": format!("printf {status} > \"$CLAUDE_WORKSPACE_STATUS\"")
+        }]}])
+    };
+    serde_json::json!({ "hooks": {
+        "UserPromptSubmit": write("working"),
+        "PreToolUse": write("working"),
+        "Stop": write("waiting"),
+        "Notification": write("waiting"),
+    }})
+    .to_string()
+}
+
+/// Coloca um texto entre aspas simples para o shell.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Decodifica UTF-8 em pedaços, guardando bytes de um caractere cortado
+/// no fim da leitura para juntar com a próxima.
+pub fn decode_chunk(pending: &mut Vec<u8>, bytes: &[u8]) -> String {
+    pending.extend_from_slice(bytes);
+    match std::str::from_utf8(pending) {
+        Ok(s) => {
+            let out = s.to_string();
+            pending.clear();
+            out
+        }
+        Err(e) if e.error_len().is_none() => {
+            let valid = e.valid_up_to();
+            let out = String::from_utf8_lossy(&pending[..valid]).into_owned();
+            pending.drain(..valid);
+            out
+        }
+        Err(_) => {
+            let out = String::from_utf8_lossy(pending).into_owned();
+            pending.clear();
+            out
+        }
+    }
+}
+
+#[tauri::command]
+pub fn pty_spawn(
+    app: AppHandle,
+    state: State<'_, PtyManager>,
+    id: String,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    program: Option<String>,
+) -> Result<(), String> {
+    let pair = native_pty_system()
+        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(|e| e.to_string())?;
+    let dir = std::env::temp_dir().join("claude-workspace");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let status_file = dir.join(format!("{id}.status"));
+    let _ = std::fs::remove_file(&status_file);
+    let program = match program {
+        Some(p) => p,
+        None => {
+            let settings = dir.join(format!("{id}.settings.json"));
+            std::fs::write(&settings, hooks_settings()).map_err(|e| e.to_string())?;
+            format!("claude --settings {}", shell_quote(&settings.to_string_lossy()))
+        }
+    };
+    let mut cmd = build_command(&cwd, &program);
+    cmd.env("CLAUDE_WORKSPACE_STATUS", status_file.to_string_lossy().as_ref());
+    let child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| format!("Não foi possível iniciar `{program}`: {e}"))?;
+    drop(pair.slave);
+
+    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(id.clone(), Session { master: pair.master, writer, child });
+
+    // Observa o arquivo de estado escrito pelos hooks.
+    {
+        let app = app.clone();
+        let id = id.clone();
+        let sessions = state.sessions.clone();
+        thread::spawn(move || {
+            let mut last = String::new();
+            while sessions.lock().unwrap().contains_key(&id) {
+                if let Ok(status) = std::fs::read_to_string(&status_file) {
+                    let status = status.trim().to_string();
+                    if !status.is_empty() && status != last {
+                        let _ = app.emit("pty://status", StatusEvent { id: id.clone(), status: status.clone() });
+                        last = status;
+                    }
+                }
+                thread::sleep(Duration::from_millis(300));
+            }
+            let _ = std::fs::remove_file(&status_file);
+        });
+    }
+
+    let sessions = state.sessions.clone();
+    thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut pending = Vec::new();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let data = decode_chunk(&mut pending, &buf[..n]);
+                    if !data.is_empty() {
+                        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data });
+                    }
+                }
+            }
+        }
+        if let Some(mut s) = sessions.lock().unwrap().remove(&id) {
+            let _ = s.child.wait();
+        }
+        let _ = app.emit("pty://exit", ExitEvent { id });
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn pty_write(state: State<'_, PtyManager>, id: String, data: String) -> Result<(), String> {
+    let mut sessions = state.sessions.lock().unwrap();
+    let s = sessions.get_mut(&id).ok_or("sessão não encontrada")?;
+    s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+    s.writer.flush().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pty_resize(state: State<'_, PtyManager>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+    let sessions = state.sessions.lock().unwrap();
+    let s = sessions.get(&id).ok_or("sessão não encontrada")?;
+    s.master
+        .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> {
+    if let Some(s) = state.sessions.lock().unwrap().get_mut(&id) {
+        s.child.kill().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_junta_caractere_cortado() {
+        let bytes = "ação".as_bytes();
+        let mut pending = Vec::new();
+        let a = decode_chunk(&mut pending, &bytes[..2]); // "a" + 1º byte de "ç"
+        let b = decode_chunk(&mut pending, &bytes[2..]);
+        assert_eq!(a, "a");
+        assert_eq!(b, "ção");
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn abre_programa_na_pasta_pedida() {
+        let dir = std::env::temp_dir();
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut child = pair.slave.spawn_command(build_command(dir.to_str().unwrap(), "pwd")).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        child.wait().unwrap();
+        drop(pair.master);
+        let mut out = String::new();
+        let _ = reader.read_to_string(&mut out);
+        let expected = dir.canonicalize().unwrap();
+        assert!(out.contains(expected.to_str().unwrap().trim_end_matches('/')), "saída: {out}");
+    }
+
+    #[test]
+    fn hook_grava_estado_no_arquivo() {
+        let v: serde_json::Value = serde_json::from_str(&hooks_settings()).unwrap();
+        let cmd = v["hooks"]["Stop"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let file = std::env::temp_dir().join("cw-hook-test.status");
+        let status = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .env("CLAUDE_WORKSPACE_STATUS", &file)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "waiting");
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn decode_texto_completo() {
+        let mut pending = Vec::new();
+        assert_eq!(decode_chunk(&mut pending, b"ok"), "ok");
+    }
+}

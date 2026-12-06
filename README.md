@@ -1,0 +1,44 @@
+# Claude Workspace
+
+Interface desktop para trabalhar com várias sessões do [Claude Code](https://docs.anthropic.com/en/docs/claude-code) ao mesmo tempo, em vários repositórios.
+
+- Cada projeto tem uma **cor e uma sigla** que aparecem na barra lateral, nas abas e no cabeçalho, para você saber de cara qual sessão é de qual projeto.
+- Cada sessão roda o **próprio CLI do Claude Code** num terminal embutido. Login, comandos, MCPs e `CLAUDE.md` funcionam como no terminal.
+- O status de cada sessão (**Trabalhando**, **Esperando você**, **Concluída**) vem dos *hooks* do Claude Code, e o filtro "Esperando você" mostra só o que precisa da sua atenção.
+
+Feito com [Tauri 2](https://tauri.app) (Rust + React/TypeScript), bem mais leve que apps em Electron.
+
+## Requisitos
+
+- Claude Code instalado e logado (`claude` no PATH do seu shell de login)
+- Node.js 20+ e Rust (stable)
+- Dependências do Tauri para o seu sistema: https://tauri.app/start/prerequisites/
+
+## Rodando
+
+```bash
+npm install
+npm run tauri dev      # desenvolvimento
+npm run tauri build    # gera o instalador
+```
+
+## Testes
+
+```bash
+npm test                         # frontend (Vitest)
+cd src-tauri && cargo test       # backend (Rust)
+```
+
+## Como o status funciona
+
+Ao abrir uma sessão, o app inicia `claude --settings <arquivo>` com hooks que gravam o estado num arquivo temporário:
+`UserPromptSubmit`/`PreToolUse` → trabalhando, `Stop`/`Notification` → esperando você. Quando o processo termina, a sessão fica como concluída.
+As configurações do seu projeto e do usuário continuam valendo; os hooks são somados a elas.
+
+> Por enquanto o status por hooks funciona no macOS e Linux. No Windows a sessão abre normalmente, mas o status ainda não é atualizado.
+
+## Próximos passos
+
+- Criar e limpar git worktrees por tarefa direto pelo app
+- Mostrar limites de uso do plano, modelo e esforço de cada sessão
+- Instalador e configurações para o time
