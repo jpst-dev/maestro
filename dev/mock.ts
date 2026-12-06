@@ -16,6 +16,7 @@ if (new URLSearchParams(location.search).has("builds")) {
   store.settings = { teamcityUrl: "https://teamcity.miisy.me", jenkinsUrl: "https://jenkins.miisy.me" };
 }
 let mcpRequest = 0;
+const usageById: Record<string, Record<string, unknown>> = {};
 // Ids previsíveis (s1, s2…) para simular eventos de cada sessão.
 let nextId = 0;
 crypto.randomUUID = () => `s${++nextId}` as ReturnType<Crypto["randomUUID"]>;
@@ -70,6 +71,18 @@ mockIPC(
       case "pty_spawn":
         setTimeout(() => emit("pty://output", { id: a.id, data: banner(a.cwd) }), 50);
         return null;
+      case "pty_write": {
+        // "/model x" e "/effort x" mudam o que a statusLine simulada informa.
+        const [cmd, value] = String(a.data).split(" ");
+        const names: Record<string, string> = { fable: "Fable 5.2", opus: "Opus 5.5", sonnet: "Sonnet 5.5", haiku: "Haiku 5.5" };
+        const u = (usageById[a.id] ??= { model: "Opus 5.5", effort: "medium" });
+        if (cmd === "/model") u.model = names[value] ?? "Opus 5.5";
+        else if (cmd === "/effort") u.effort = value === "auto" ? "medium" : value;
+        else return null;
+        emit("pty://output", { id: a.id, data: `${a.data}\r\n` });
+        setTimeout(() => emit("pty://usage", { id: a.id, ...u }), 50);
+        return null;
+      }
       case "worktree_list":
         return [{ path: a.repo, branch: "develop", main: true }];
       case "fs_list_dir":
