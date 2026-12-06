@@ -27,8 +27,16 @@ const SHORTCUTS: [string, string][] = [
   ["P", "Buscar arquivo da sessão pelo nome"],
 ];
 
+type Section = "general" | "integrations" | "shortcuts";
+const SECTIONS: [Section, string][] = [
+  ["general", "Geral"],
+  ["integrations", "Integrações"],
+  ["shortcuts", "Atalhos"],
+];
+
 export function SettingsDialog({ settings, gitlab, onGitlab, onSave, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [section, setSection] = useState<Section>("general");
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
   const [worktreeTemplate, setWorktreeTemplate] = useState(settings.worktreeTemplate);
@@ -65,7 +73,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, onSave, onCancel }:
   }, []);
 
   return (
-    <dialog ref={ref} className="dialog" onClose={onCancel}>
+    <dialog ref={ref} className="dialog dialog-settings" onClose={onCancel}>
       <form
         method="dialog"
         onSubmit={(e) => {
@@ -80,7 +88,15 @@ export function SettingsDialog({ settings, gitlab, onGitlab, onSave, onCancel }:
         }}
       >
         <h2>Configurações</h2>
+        <div className="segmented dialog-sections" role="tablist" aria-label="Seções">
+          {SECTIONS.map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={section === id} aria-pressed={section === id} onClick={() => setSection(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
 
+        <div className="dialog-section" role="tabpanel" hidden={section !== "general"}>
         <label htmlFor="claude-args">Argumentos extras do Claude Code</label>
         <input
           id="claude-args"
@@ -101,10 +117,14 @@ export function SettingsDialog({ settings, gitlab, onGitlab, onSave, onCancel }:
         />
         <p className="muted small hint">
           <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome da tarefa) e <span className="mono">{"{repo}"}</span> o nome do
-          repositório. Cada projeto pode ter a sua no lápis ao lado do nome.
+          repositório. Cada projeto pode ter a sua em "…" › Configurações do projeto.
         </p>
 
-        <label htmlFor="mepro-url">Endereço do ME.PRO</label>
+        </div>
+
+        <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>
+        <h3 className="section-title">ME.PRO</h3>
+        <label htmlFor="mepro-url">Endereço</label>
         <input
           id="mepro-url"
           className="mono"
@@ -176,7 +196,9 @@ export function SettingsDialog({ settings, gitlab, onGitlab, onSave, onCancel }:
           </>
         )}
 
-        <h3 className="section-title">Atalhos</h3>
+        </div>
+
+        <div className="dialog-section" role="tabpanel" hidden={section !== "shortcuts"}>
         <dl className="shortcuts">
           {SHORTCUTS.map(([key, label]) => (
             <div key={key}>
@@ -185,6 +207,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, onSave, onCancel }:
             </div>
           ))}
         </dl>
+        </div>
 
         <div className="dialog-actions">
           <button type="button" className="btn btn-ghost" onClick={onCancel}>

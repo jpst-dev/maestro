@@ -26,8 +26,11 @@ export const EditIcon = () => (
 
 export const GearIcon = () => (
   <svg {...base}>
-    <circle cx="8" cy="8" r="2.2" />
-    <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />
+    <circle cx="8" cy="8" r="2" />
+    <path
+      strokeLinejoin="round"
+      d="M6.9 1.5h2.2l.4 1.8 1.2.7 1.8-.6 1.1 1.9-1.4 1.2v1.4l1.4 1.2-1.1 1.9-1.8-.6-1.2.7-.4 1.8H6.9l-.4-1.8-1.2-.7-1.8.6-1.1-1.9 1.4-1.2V7.3L2.4 6.1l1.1-1.9 1.8.6 1.2-.7z"
+    />
   </svg>
 );
 
@@ -100,5 +103,21 @@ export const CopyIcon = () => (
 export const LinkIcon = () => (
   <svg {...base} width={14} height={14}>
     <path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5" />
+  </svg>
+);
+
+export const RefreshIcon = () => (
+  <svg {...base}>
+    <path d="M13 8a5 5 0 1 1-1.5-3.6" />
+    <path d="M13 2.5v3h-3" />
+  </svg>
+);
+
+/** Coluna lateral direita: recolher (seta para fora) ou mostrar (seta para dentro). */
+export const SidePanelIcon = ({ open }: { open: boolean }) => (
+  <svg {...base}>
+    <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+    <path d="M10 2.5v11" />
+    <path d={open ? "M5 6.2 6.8 8 5 9.8" : "M6.8 6.2 5 8l1.8 1.8"} />
   </svg>
 );

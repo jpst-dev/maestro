@@ -17,7 +17,7 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { ChangesIcon, ExpandIcon, FilesIcon, SearchIcon, ShrinkIcon } from "../Icons";
+import { ChangesIcon, CloseIcon, ExpandIcon, FilesIcon, RefreshIcon, SearchIcon, ShrinkIcon, SidePanelIcon } from "../Icons";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 
 type OpenFile = {
@@ -540,16 +540,22 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
                 {t.dirty && <span className="code-dirty" aria-label="não salvo" />}
               </button>
               <button type="button" className="code-tab-close" aria-label={`Fechar ${baseName(t.path)}`} onClick={() => closeTab(t.path)}>
-                ×
+                <CloseIcon />
               </button>
             </div>
           ))}
           <span className="spacer" />
-          <button type="button" className="icon-btn" onClick={onToggleMaximize} title={maximized ? "Mostrar o terminal" : "Esconder o terminal"}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onToggleMaximize}
+            aria-label={maximized ? "Mostrar o terminal" : "Esconder o terminal"}
+            data-tip={maximized ? "Mostrar o terminal" : "Esconder o terminal"}
+          >
             {maximized ? <ShrinkIcon /> : <ExpandIcon />}
           </button>
-          <button type="button" className="icon-btn" onClick={onClose} title="Fechar o painel de código" aria-label="Fechar o painel de código">
-            ×
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar o painel de código" data-tip="Fechar o painel de código">
+            <CloseIcon />
           </button>
         </div>
 
@@ -644,17 +650,17 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
       </div>
       {layout.collapsed ? (
         <div className="code-rail">
-          <button type="button" className="icon-btn" title="Mostrar a coluna de arquivos" aria-label="Mostrar a coluna de arquivos" onClick={() => setCollapsed(false)}>
-            ⇤
+          <button type="button" className="icon-btn" data-tip="Mostrar a coluna de arquivos" data-tip-side="left" aria-label="Mostrar a coluna de arquivos" onClick={() => setCollapsed(false)}>
+            <SidePanelIcon open={false} />
           </button>
-          <button type="button" className="icon-btn" title="Arquivos" aria-label="Arquivos" onClick={() => ((panel.mode = "files"), setCollapsed(false))}>
+          <button type="button" className="icon-btn" data-tip="Arquivos" data-tip-side="left" aria-label="Arquivos" onClick={() => ((panel.mode = "files"), setCollapsed(false))}>
             <FilesIcon />
           </button>
-          <button type="button" className="icon-btn code-rail-changes" title="Alterações" aria-label={`Alterações (${changeCount})`} onClick={() => ((panel.mode = "changes"), setCollapsed(false), refreshChanges())}>
+          <button type="button" className="icon-btn code-rail-changes" data-tip="Alterações" data-tip-side="left" aria-label={`Alterações (${changeCount})`} onClick={() => ((panel.mode = "changes"), setCollapsed(false), refreshChanges())}>
             <ChangesIcon />
             {changeCount > 0 && <span className="code-count">{changeCount}</span>}
           </button>
-          <button type="button" className="icon-btn" title="Buscar arquivo pelo nome (Ctrl+P)" aria-label="Buscar arquivo pelo nome" onClick={focusSearch}>
+          <button type="button" className="icon-btn" data-tip="Buscar arquivo pelo nome (Ctrl+P)" data-tip-side="left" aria-label="Buscar arquivo pelo nome" onClick={focusSearch}>
             <SearchIcon />
           </button>
         </div>
@@ -674,18 +680,18 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
           <button
             type="button"
             className="icon-btn"
-            title="Atualizar"
-            aria-label="Atualizar"
+            data-tip="Atualizar árvore e alterações"
+            aria-label="Atualizar árvore e alterações"
             onClick={() => {
               refreshTree();
               refreshChanges();
               checkDisk(activeTab);
             }}
           >
-            ↻
+            <RefreshIcon />
           </button>
-          <button type="button" className="icon-btn" title="Recolher a coluna de arquivos" aria-label="Recolher a coluna de arquivos" onClick={() => setCollapsed(true)}>
-            ⇥
+          <button type="button" className="icon-btn" data-tip="Recolher a coluna de arquivos" aria-label="Recolher a coluna de arquivos" onClick={() => setCollapsed(true)}>
+            <SidePanelIcon open />
           </button>
         </div>
         <div className="code-search">

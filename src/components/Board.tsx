@@ -46,7 +46,7 @@ export function Board(p: Props) {
         {STAGES.map((stage) => {
           const items = byStage(stage.id);
           return (
-            <section key={stage.id} className="board-column" aria-label={stage.label} data-stage={stage.id}>
+            <section key={stage.id} className="board-column" aria-label={stage.label} data-stage={stage.id} data-empty={items.length === 0 || undefined}>
               <header title={stage.hint}>
                 <span className="board-dot" />
                 {stage.label}

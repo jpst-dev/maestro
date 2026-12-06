@@ -9,7 +9,7 @@ import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { folderName, monogram, nextColor } from "./lib/projects";
-import { applyActivity, attentionQueue, lookOf, nextInQueue } from "./lib/attention";
+import { applyActivity, attentionQueue, nextInQueue } from "./lib/attention";
 import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
@@ -21,7 +21,6 @@ import { CloseSessionDialog } from "./components/CloseSessionDialog";
 import { EditProjectDialog } from "./components/EditProjectDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
-import { StatusBadge } from "./components/StatusBadge";
 import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
@@ -356,7 +355,7 @@ export default function App() {
           <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>
             Sessões
           </button>
-          <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")} title={`Sessões por estágio do MR (${shortcutLabel("B")})`}>
+          <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")} data-tip={`Sessões por estágio do MR (${shortcutLabel("B")})`} data-tip-side="below-start">
             Quadro
           </button>
         </div>
@@ -367,10 +366,12 @@ export default function App() {
           </button>
         )}
         <LimitsMeter sessions={sessions} />
-        <span className="muted small">
-          {working} trabalhando · {pending} {pending === 1 ? "precisa" : "precisam"} de você
-        </span>
-        <button
+        {sessions.length > 0 && (
+          <span className="muted small">
+            {working} trabalhando · {pending} {pending === 1 ? "precisa" : "precisam"} de você
+          </span>
+        )}
+        {sessions.length > 0 && <button
           type="button"
           className="btn btn-next"
           disabled={!next}
@@ -382,8 +383,8 @@ export default function App() {
           }
         >
           Próxima <span className="mono small">{shortcutLabel("U")}</span>
-        </button>
-        <button type="button" className="icon-btn" aria-label="Configurações" onClick={() => setSettingsOpen(true)}>
+        </button>}
+        <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" onClick={() => setSettingsOpen(true)}>
           <GearIcon />
         </button>
         {!isMac && <WindowControls />}
@@ -434,25 +435,29 @@ export default function App() {
         />
 
         <main className="main">
-          <Tabs
-            sessions={sessions}
-            projects={projects}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-            onClose={closeSession}
-          />
+          {sessions.length > 0 && (
+            <Tabs
+              sessions={sessions}
+              projects={projects}
+              selectedId={selectedId}
+              onSelect={setSelectedId}
+              onClose={closeSession}
+            />
+          )}
 
           {current && currentProject ? (
             <div className="session-header">
-              <Monogram project={currentProject} size={36} />
+              <Monogram project={currentProject} size={32} />
               <div className="session-header-text">
-                <div className="session-header-title">{current.title}</div>
-                {current.summary && (
-                  <div className="session-header-summary" title={current.summary}>
-                    {current.summary}
-                  </div>
-                )}
-                <div className="muted small">
+                <div className="session-header-line">
+                  <span className="session-header-title">{current.title}</span>
+                  {current.summary && (
+                    <span className="session-header-summary" title={current.summary}>
+                      {current.summary}
+                    </span>
+                  )}
+                </div>
+                <div className="muted small session-header-meta">
                   {current.card && (
                     <>
                       <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title="Abrir o card no ME.PRO">
@@ -478,7 +483,6 @@ export default function App() {
               <span className="spacer" />
               <PrepInfo prep={current.prep} />
               <SessionMeta session={current} />
-              <StatusBadge look={lookOf(current)} />
               <span className="header-actions">
                 <button
                   type="button"
