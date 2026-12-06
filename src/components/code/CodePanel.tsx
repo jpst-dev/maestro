@@ -680,38 +680,41 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
 
         {closing && activeTab?.path === closing && (
           <div className="code-banner warning">
-            <span>{baseName(closing)} tem alterações não salvas.</span>
-            <span className="spacer" />
-            <button type="button" className="btn btn-small btn-primary" onClick={async () => (await save(activeTab), closeTab(closing))}>
-              Salvar e fechar
-            </button>
-            <button type="button" className="btn btn-small btn-ghost" onClick={() => closeTab(closing, true)}>
-              Descartar
-            </button>
-            <button type="button" className="btn btn-small btn-ghost" onClick={() => setClosing(null)}>
-              Cancelar
-            </button>
+            <span className="code-banner-text">{baseName(closing)} tem alterações não salvas.</span>
+            <span className="code-banner-actions">
+              <button type="button" className="banner-btn banner-btn-main" onClick={async () => (await save(activeTab), closeTab(closing))}>
+                Salvar e fechar
+              </button>
+              <button type="button" className="banner-btn" onClick={() => closeTab(closing, true)}>
+                Descartar
+              </button>
+              <button type="button" className="banner-btn" onClick={() => setClosing(null)}>
+                Cancelar
+              </button>
+            </span>
           </div>
         )}
         {activeTab?.external && (
           <div className="code-banner warning">
-            <span>O arquivo mudou no disco (talvez pelo Claude) e você tem alterações não salvas.</span>
-            <span className="spacer" />
-            <button type="button" className="btn btn-small btn-primary" onClick={() => checkDisk(activeTab, true)}>
-              Recarregar do disco
-            </button>
-            <button type="button" className="btn btn-small btn-ghost" onClick={() => save(activeTab, true)}>
-              Salvar o meu por cima
-            </button>
+            <span className="code-banner-text">O arquivo mudou no disco (talvez pelo Claude) e você tem alterações não salvas.</span>
+            <span className="code-banner-actions">
+              <button type="button" className="banner-btn banner-btn-main" onClick={() => checkDisk(activeTab, true)} title="Descarta o que você mudou e mostra a versão do disco">
+                Recarregar
+              </button>
+              <button type="button" className="banner-btn" onClick={() => save(activeTab, true)} title="Grava a sua versão por cima da do disco">
+                Manter a minha
+              </button>
+            </span>
           </div>
         )}
         {problem && (
           <div className="code-banner error">
-            <span>{problem}</span>
-            <span className="spacer" />
-            <button type="button" className="btn btn-small btn-ghost" onClick={() => setProblem(null)}>
-              Ok
-            </button>
+            <span className="code-banner-text">{problem}</span>
+            <span className="code-banner-actions">
+              <button type="button" className="banner-btn" onClick={() => setProblem(null)}>
+                Ok
+              </button>
+            </span>
           </div>
         )}
         {activeTab?.kind === "deleted" && <div className="code-banner muted small">Arquivo apagado. Mostrando a versão do último commit.</div>}

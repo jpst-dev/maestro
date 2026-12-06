@@ -292,10 +292,15 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .code-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); direction: rtl; text-align: left; }
 .code-toggle { white-space: nowrap; display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .code-toggle input, .code-ignored input { accent-color: var(--accent); }
-.code-banner { display: flex; align-items: center; gap: 8px; margin: 6px 8px 0; border-radius: 6px; padding: 6px 10px; font-size: 12px; }
+.code-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 6px 8px 0; border-radius: 6px; padding: 6px 6px 6px 10px; font-size: 12px; line-height: 1.4; }
+.code-banner-text { flex: 1 1 220px; }
+.code-banner-actions { display: flex; gap: 6px; margin-left: auto; }
+.banner-btn { height: 24px; padding: 0 10px; border-radius: 5px; border: 1px solid currentColor; background: transparent; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; opacity: 0.9; }
+.banner-btn:hover { opacity: 1; background: rgba(255, 255, 255, 0.06); }
+.banner-btn-main { background: #f5c97a; border-color: #f5c97a; color: #2a1d05; opacity: 1; }
+.banner-btn-main:hover { background: #f8d796; }
 .code-editor { flex: 1; min-height: 0; overflow: hidden; }
 .code-editor .cm-editor { height: 100%; }
 .code-editor .cm-editor.cm-focused { outline: none; }
 .code-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
 .code-empty p { margin: 4px 0; }
-.code-banner .btn { white-space: nowrap; flex-shrink: 0; }
