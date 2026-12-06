@@ -1,5 +1,6 @@
 import type { Limit, Session } from "../types";
-import { effortLabel, latestLimits, resetLabel, usageLevel } from "../lib/attention";
+import { latestLimits, resetLabel, usageLevel } from "../lib/attention";
+import { ModelMenu } from "./ModelMenu";
 
 function Meter({ pct, label, title }: { pct: number; label: string; title: string }) {
   const rounded = Math.round(pct);
@@ -29,19 +30,20 @@ export function LimitsMeter({ sessions }: { sessions: Session[] }) {
   );
 }
 
-/** Modelo, esforço, contexto, subagentes e ferramenta da sessão. */
-export function SessionMeta({ session }: { session: Session }) {
+/** Modelo e esforço (com troca), contexto, subagentes e ferramenta da sessão. */
+export function SessionMeta({ session, onCommand }: { session: Session; onCommand: (command: string) => void }) {
   const u = session.usage;
   const bits: string[] = [];
-  if (u?.model) bits.push(u.model);
-  if (u?.effort) bits.push(effortLabel(u.effort));
   const busy = session.status === "working" || session.status === "input";
   if (session.subagents) bits.push(session.subagents === 1 ? "1 subagente" : `${session.subagents} subagentes`);
   if (busy && session.tool) bits.push(session.status === "input" ? `aprovar ${session.tool}` : `usando ${session.tool}`);
   return (
     <div className="session-meta">
       {session.status === "error" && session.error && <span className="session-error">{session.error}</span>}
-      {bits.length > 0 && <span className="muted small">{bits.join(" · ")}</span>}
+      <span className="session-meta-line">
+        {bits.length > 0 && <span className="muted small">{bits.join(" · ")}</span>}
+        {session.status !== "exited" && <ModelMenu session={session} onCommand={onCommand} />}
+      </span>
       {u?.contextPercent != null && (
         <Meter pct={u.contextPercent} label="contexto" title="Contexto usado até a compactação automática" />
       )}
