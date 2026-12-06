@@ -35,3 +35,18 @@ jobs:
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy -- -D warnings
+
+  # O app roda no Windows também: garante que o backend compila e que os
+  # caminhos (com espaço e acento) chegam inteiros ao processo.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: mkdir dist
+      - name: Testes do backend
+        working-directory: src-tauri
+        run: cargo test
