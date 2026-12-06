@@ -70,3 +70,35 @@ export const ShrinkIcon = () => (
     <path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5L14 2M6.5 9.5L2 14" />
   </svg>
 );
+
+export const MoreIcon = () => (
+  <svg {...base} fill="currentColor" stroke="none">
+    <circle cx="3.5" cy="8" r="1.3" />
+    <circle cx="8" cy="8" r="1.3" />
+    <circle cx="12.5" cy="8" r="1.3" />
+  </svg>
+);
+
+export const ChevronIcon = ({ open }: { open: boolean }) => (
+  <svg {...base} width={14} height={14} style={{ transform: open ? "none" : "rotate(-90deg)", transition: "transform 120ms" }}>
+    <path d="M4 6l4 4 4-4" />
+  </svg>
+);
+
+export const TrashIcon = () => (
+  <svg {...base} width={14} height={14}>
+    <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9" />
+  </svg>
+);
+
+export const CopyIcon = () => (
+  <svg {...base} width={14} height={14}>
+    <path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" />
+  </svg>
+);
+
+export const LinkIcon = () => (
+  <svg {...base} width={14} height={14}>
+    <path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5" />
+  </svg>
+);

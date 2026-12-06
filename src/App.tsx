@@ -27,7 +27,8 @@ import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { expiryWarning, STAGES, stageOf, type MergeRequest, type MrState, type TokenInfo } from "./lib/board";
-import { CodeIcon, FolderIcon, GearIcon } from "./components/Icons";
+import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon } from "./components/Icons";
+import { ActionMenu } from "./components/ActionMenu";
 
 // O editor só é baixado quando o painel de código abre pela primeira vez.
 const CodePanel = lazy(() => import("./components/code/CodePanel"));
@@ -40,6 +41,11 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [dialogOpen, setDialogOpen] = useState(false);
+  // Projeto já escolhido ao abrir a nova tarefa pelo "+" do projeto.
+  const [dialogProjectId, setDialogProjectId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!dialogOpen) setDialogProjectId(null);
+  }, [dialogOpen]);
   const [closing, setClosing] = useState<Session | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -410,9 +416,21 @@ export default function App() {
           filter={filter}
           onFilter={setFilter}
           onSelect={setSelectedId}
-          onNewTask={() => setDialogOpen(true)}
+          onNewTask={() => {
+            setDialogProjectId(null);
+            setDialogOpen(true);
+          }}
+          onNewTaskIn={(projectId) => {
+            setDialogProjectId(projectId);
+            setDialogOpen(true);
+          }}
           onAddProject={addProject}
           onEditProject={setEditingId}
+          onRevealProject={(id) => {
+            const project = projects.find((x) => x.id === id);
+            if (project) revealItemInDir(project.path);
+          }}
+          onRemoveProject={removeProject}
         />
 
         <main className="main">
@@ -472,15 +490,26 @@ export default function App() {
                 >
                   <CodeIcon />
                 </button>
-                <button
-                  type="button"
-                  className="icon-btn header-icon"
-                  onClick={() => revealItemInDir(current.cwd)}
-                  aria-label={`Abrir a pasta no ${isMac ? "Finder" : "Explorer"}`}
-                  data-tip={`Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`}
-                >
-                  <FolderIcon />
-                </button>
+                <ActionMenu
+                  label="Opções da sessão"
+                  tip="Opções da sessão"
+                  buttonClass="icon-btn header-icon"
+                  items={[
+                    {
+                      icon: <FolderIcon />,
+                      label: `Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`,
+                      note: current.worktreePath ? "Pasta da worktree desta tarefa" : "Pasta principal do projeto",
+                      onClick: () => revealItemInDir(current.cwd),
+                    },
+                    ...(current.branch
+                      ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
+                      : []),
+                    ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o MR !${currentMr.iid} no GitLab`, onClick: () => openUrl(currentMr.webUrl) }] : []),
+                    ...(current.card ? [{ icon: <LinkIcon />, label: `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
+                    "separator",
+                    { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },
+                  ]}
+                />
               </span>
             </div>
           ) : (
@@ -548,7 +577,7 @@ export default function App() {
       {dialogOpen && (
         <NewTaskDialog
           projects={projects}
-          defaultProjectId={currentProject?.id}
+          defaultProjectId={dialogProjectId ?? currentProject?.id}
           meproUrl={settings.meproUrl}
           onCreate={async (projectId, plan, target) => {
             await createSession(projectId, plan, target);
