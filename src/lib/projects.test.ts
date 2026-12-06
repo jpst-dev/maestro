@@ -32,6 +32,7 @@ describe("parseHookStatus", () => {
   it("aceita só os estados conhecidos", () => {
     expect(parseHookStatus("working")).toBe("working");
     expect(parseHookStatus("waiting")).toBe("waiting");
+    expect(parseHookStatus("done")).toBe("done");
     expect(parseHookStatus("outra coisa")).toBeNull();
   });
 });

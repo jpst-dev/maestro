@@ -3,7 +3,7 @@
 Interface desktop para trabalhar com várias sessões do [Claude Code](https://docs.anthropic.com/en/docs/claude-code) ao mesmo tempo, em vários repositórios.
 
 - Cada projeto tem uma **cor e uma sigla** que aparecem na barra lateral, nas abas e no cabeçalho, para você saber de cara qual sessão é de qual projeto.
-- Cada sessão roda o **próprio CLI do Claude Code** num terminal embutido. Login, comandos, MCPs e `CLAUDE.md` funcionam como no terminal.
+- Cada sessão é um **terminal de verdade** (PowerShell no Windows, o seu shell no macOS/Linux) que já abre rodando o Claude Code. Login, comandos, MCPs e `CLAUDE.md` funcionam como sempre, e ao sair do Claude (Ctrl+C, `/exit`) você continua no terminal, na pasta da tarefa.
 - O status de cada sessão (**Trabalhando**, **Esperando você**, **Concluída**) vem dos *hooks* do Claude Code, e o filtro "Esperando você" mostra só o que precisa da sua atenção.
 
 - Cada tarefa pode rodar numa **worktree própria**: o app cria a branch e a pasta (`<repo>.worktrees/<tarefa>`, ao lado do repositório) e, ao fechar a sessão, pergunta se deve remover a pasta. A branch e os commits sempre ficam. Também dá para abrir uma sessão numa worktree que já existe.
@@ -46,7 +46,7 @@ cd src-tauri && cargo test       # backend (Rust)
 ## Como o status funciona
 
 Ao abrir uma sessão, o app inicia `claude --settings <arquivo>` com hooks que gravam o estado num arquivo temporário:
-`UserPromptSubmit`/`PreToolUse` → trabalhando, `Stop`/`Notification` → esperando você. Quando o processo termina, a sessão fica como concluída.
+`UserPromptSubmit`/`PreToolUse` → trabalhando, `Stop`/`Notification` → esperando você, `SessionEnd` → concluída (o terminal continua aberto). Se você rodar `claude` de novo no terminal da sessão, essa nova execução não atualiza o status.
 As configurações do seu projeto e do usuário continuam valendo; os hooks são somados a elas.
 
 > No Windows, o Claude Code roda os hooks pelo Git Bash (que ele já exige). O app grava o caminho do estado com barras normais (`C:/...`) para funcionar nesse shell.

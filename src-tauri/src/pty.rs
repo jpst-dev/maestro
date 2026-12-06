@@ -67,6 +67,46 @@ fn build_command(cwd: &str, argv: &[String]) -> CommandBuilder {
     cmd
 }
 
+/// Comando de uma sessão: um terminal de verdade (PowerShell no Windows, o
+/// shell do usuário no macOS/Linux) que já abre rodando o Claude. Quando o
+/// Claude sai (Ctrl+C, /exit), o terminal continua aberto na mesma pasta.
+///
+/// Devolve `[programa, args...]` para iniciar direto, sem outro shell em volta.
+pub fn session_argv(claude: &[String], windows: bool, unix_shell: &str, powershell: &str) -> Vec<String> {
+    if windows {
+        // Get-Command -CommandType Application acha claude.exe/claude.cmd e
+        // ignora claude.ps1, que a política de execução pode bloquear.
+        let args = claude[1..].iter().map(|a| ps_quote(a)).collect::<Vec<_>>().join(" ");
+        let line = format!(
+            "$c = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; \
+             if ($c) {{ & $c.Source {args} }} else {{ Write-Host 'Claude Code não encontrado no PATH. Instale com: npm install -g @anthropic-ai/claude-code' }}"
+        );
+        vec![powershell.into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), line]
+    } else {
+        let line = claude.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
+        vec![
+            unix_shell.into(),
+            "-l".into(),
+            "-c".into(),
+            format!("{line}; exec {} -l", sh_quote(unix_shell)),
+        ]
+    }
+}
+
+/// Aspas simples do PowerShell (literal; `'` vira `''`).
+pub fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// PowerShell 7 (`pwsh`) se estiver instalado; senão o Windows PowerShell.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_powershell() -> String {
+    let found = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file()))
+        .unwrap_or(false);
+    if found { "pwsh.exe".into() } else { "powershell.exe".into() }
+}
+
 /// Configuração de hooks do Claude Code que grava o estado da sessão num
 /// arquivo: "working" quando você manda um pedido ou ele usa uma ferramenta,
 /// "waiting" quando ele termina ou pede sua aprovação.
@@ -82,6 +122,7 @@ pub fn hooks_settings() -> String {
         "PreToolUse": write("working"),
         "Stop": write("waiting"),
         "Notification": write("waiting"),
+        "SessionEnd": write("done"),
     }})
     .to_string()
 }
@@ -151,16 +192,27 @@ pub fn pty_spawn(
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let status_file = dir.join(format!("{id}.status"));
     let _ = std::fs::remove_file(&status_file);
-    let argv: Vec<String> = match program {
-        Some(p) => p.split_whitespace().map(String::from).collect(),
+    let mut cmd = match program {
+        Some(p) => build_command(&cwd, &p.split_whitespace().map(String::from).collect::<Vec<_>>()),
         None => {
             let settings = dir.join(format!("{id}.settings.json"));
             std::fs::write(&settings, hooks_settings()).map_err(|e| e.to_string())?;
-            claude_argv(extra_args.as_deref().unwrap_or(""), &settings.to_string_lossy())
+            let claude = claude_argv(extra_args.as_deref().unwrap_or(""), &settings.to_string_lossy());
+            let unix_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+            #[cfg(windows)]
+            let powershell = find_powershell();
+            #[cfg(not(windows))]
+            let powershell = String::new();
+            let argv = session_argv(&claude, cfg!(windows), &unix_shell, &powershell);
+            let mut c = CommandBuilder::new(&argv[0]);
+            c.args(&argv[1..]);
+            c.cwd(&cwd);
+            c.env("TERM", "xterm-256color");
+            c.env("COLORTERM", "truecolor");
+            c
         }
     };
-    let program = argv.first().cloned().unwrap_or_default();
-    let mut cmd = build_command(&cwd, &argv);
+    let program = "o terminal da sessão";
     cmd.env("CLAUDE_WORKSPACE_STATUS", hook_path(&status_file, cfg!(windows)));
     let child = pair
         .slave
@@ -396,6 +448,114 @@ mod tests {
         let status = status.unwrap_or_else(|| panic!("processo não terminou em 30s; saída: {out:?}"));
         assert!(status.success(), "processo falhou; saída: {out:?}");
         assert!(out.contains("ok"), "saída: {out:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sessao_abre_terminal_que_continua_depois_do_claude() {
+        let claude = claude_argv("--model opus", r"C:\Temp\x.settings.json");
+        let win = session_argv(&claude, true, "", "pwsh.exe");
+        assert_eq!(win[..4], ["pwsh.exe", "-NoLogo", "-NoExit", "-Command"]);
+        assert!(win[4].contains(r"& $c.Source '--model' 'opus' '--settings' 'C:\Temp\x.settings.json'"), "{}", win[4]);
+        assert!(win[4].contains("-CommandType Application"));
+
+        let unix = session_argv(&claude, false, "/bin/zsh", "");
+        assert_eq!(unix[..3], ["/bin/zsh", "-l", "-c"]);
+        assert!(unix[3].starts_with("'claude' '--model' 'opus' '--settings'"), "{}", unix[3]);
+        assert!(unix[3].ends_with("; exec '/bin/zsh' -l"), "{}", unix[3]);
+        assert_eq!(ps_quote("it's"), "'it''s'");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn terminal_continua_aberto_depois_que_o_programa_sai() {
+        // Simula: "claude" imprime e sai; o shell seguinte responde a um comando.
+        let argv = vec!["/bin/sh".to_string(), "-c".to_string(), "echo claude-saiu; exec /bin/sh".to_string()];
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut c = CommandBuilder::new(&argv[0]);
+        c.args(&argv[1..]);
+        let mut child = pair.slave.spawn_command(c).unwrap();
+        drop(pair.slave);
+        let mut writer = pair.master.take_writer().unwrap();
+        writer.write_all(b"echo shell-vivo; exit\n").unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        child.wait().unwrap();
+        drop(pair.master);
+        drop(writer);
+        let mut out = String::new();
+        let _ = reader.read_to_string(&mut out);
+        assert!(out.contains("claude-saiu") && out.contains("shell-vivo"), "saída: {out}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_powershell_roda_claude_e_continua_aberto() {
+        use std::sync::mpsc;
+        // Um "claude" falso (claude.cmd) numa pasta com espaço e acento.
+        let dir = std::env::temp_dir().join("cw teste PS João");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claude.cmd"), "@echo claude-falso %*\r\n").unwrap();
+        let claude = claude_argv("", r"C:\x y\s.json");
+        let argv = session_argv(&claude, true, "", &find_powershell());
+        let mut cmd = CommandBuilder::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        cmd.cwd(&dir);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![dir.clone()];
+        paths.extend(std::env::split_paths(&path));
+        cmd.env("PATH", std::env::join_paths(paths).unwrap());
+
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 120, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let mut out = String::new();
+            let mut sent_exit = false;
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let chunk = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if chunk.contains("\x1b[6n") {
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                }
+                out.push_str(&chunk);
+                // O claude falso rodou e o PowerShell continuou: pede para sair.
+                if !sent_exit && out.contains("claude-falso") && out.contains("PS ") {
+                    sent_exit = true;
+                    let _ = writer.write_all(b"exit\r");
+                }
+                let _ = writer.flush();
+                let _ = tx.send(out.clone());
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break Some(st);
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let mut out = String::new();
+        while let Ok(o) = rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            out = o;
+        }
+        assert!(status.is_some(), "PowerShell não saiu em 60s; saída: {out:?}");
+        assert!(out.contains("claude-falso"), "claude não rodou; saída: {out:?}");
+        assert!(out.contains("--settings"), "argumentos não chegaram; saída: {out:?}");
+        assert!(out.contains("PS "), "não caiu no prompt do PowerShell; saída: {out:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
