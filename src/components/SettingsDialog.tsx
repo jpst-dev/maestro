@@ -50,6 +50,16 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [jiraUrl, setJiraUrl] = useState(settings.jiraUrl);
   const [keySource, setKeySource] = useState(settings.keySource);
   const [feedbackMode, setFeedbackMode] = useState(settings.feedbackMode);
+  const [mcp, setMcp] = useState(settings.mcp);
+  const mcpCheck = (kind: keyof Settings["mcp"], label: string, hint: React.ReactNode) => (
+    <>
+      <label className="check">
+        <input type="checkbox" checked={mcp[kind]} onChange={(e) => setMcp({ ...mcp, [kind]: e.target.checked })} />
+        <span>{label}</span>
+      </label>
+      <p className="muted small hint">{hint}</p>
+    </>
+  );
   const clean = (url: string, fallback: string) => url.trim().replace(/\/+$/, "") || fallback;
 
   useEffect(() => {
@@ -72,6 +82,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             jiraUrl: jira ? settings.jiraUrl : clean(jiraUrl, ""),
             keySource,
             feedbackMode,
+            mcp,
           });
         }}
       >
@@ -132,6 +143,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         <p className="muted small hint">Para reconhecer links de card em "Criar a partir de" e abrir o card pelo cabeçalho da sessão.</p>
 
         <JiraConnect url={jiraUrl} onUrl={setJiraUrl} savedUrl={settings.jiraUrl} info={jira} onChange={(info) => onJira(info, clean(jiraUrl, ""))} />
+        {mcpCheck(
+          "jira",
+          "Dar ao Claude das sessões o MCP do Jira (Atlassian)",
+          <>Só Jira Cloud. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">atlassian</span> e autorize no navegador. O Claude passa a ler e comentar issues e mudar status.</>,
+        )}
         <label htmlFor="key-source">Chave solta em "Criar a partir de" (ex.: ABC-123)</label>
         <select id="key-source" value={keySource} onChange={(e) => setKeySource(e.target.value as "mepro" | "jira")}>
           <option value="mepro">É card do ME.PRO</option>
@@ -147,6 +163,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           info={github}
           onChange={(info) => onGithub(info, clean(githubUrl, DEFAULT_GITHUB_URL))}
         />
+        {mcpCheck(
+          "github",
+          "Dar ao Claude das sessões o MCP do GitHub",
+          <>Usa o token acima, sem gravá-lo em arquivo: o Claude lê PRs, checks, logs e issues dos repositórios do GitHub. Para comentar ou abrir PR pelo MCP, o token precisa de escrita.</>,
+        )}
         <ForgeConnect
           kind="gitlab"
           url={gitlabUrl}
@@ -155,6 +176,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           info={gitlab}
           onChange={(info) => onGitlab(info, clean(gitlabUrl, DEFAULT_GITLAB_URL))}
         />
+        {mcpCheck(
+          "gitlab",
+          "Dar ao Claude das sessões o MCP do GitLab",
+          <>O GitLab só aceita login OAuth no MCP: na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">gitlab</span> e autorize no navegador. Dá ao Claude MRs, pipelines, issues e comentários.</>,
+        )}
 
         </div>
 

@@ -171,6 +171,25 @@ pub fn decode_chunk(pending: &mut Vec<u8>, bytes: &[u8]) -> String {
     }
 }
 
+/// MCP de serviço que a sessão pode receber: `kind` (github, gitlab, jira) e
+/// o endereço configurado.
+#[derive(serde::Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMcpRequest {
+    pub kind: String,
+    pub base_url: String,
+}
+
+/// GitHub e GitLab só entram se o remoto do repositório for deles; o Jira entra sempre.
+fn external_mcps(cwd: &str, wanted: Vec<ExternalMcpRequest>) -> Vec<crate::mcp::ExternalMcp> {
+    let remote = crate::review::origin(cwd).and_then(|r| crate::gitlab::parse_remote(&r)).map(|(host, _)| host);
+    wanted
+        .into_iter()
+        .filter(|w| w.kind == "jira" || remote.as_deref() == Some(crate::gitlab::host_of(&w.base_url).as_str()))
+        .filter_map(|w| crate::mcp::ExternalMcp::for_kind(&w.kind, &w.base_url))
+        .collect()
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn pty_spawn(
@@ -186,6 +205,7 @@ pub fn pty_spawn(
     prompt: Option<String>,
     context: Option<String>,
     env: Option<std::collections::HashMap<String, String>>,
+    external_mcp: Option<Vec<ExternalMcpRequest>>,
 ) -> Result<(), String> {
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -207,7 +227,8 @@ pub fn pty_spawn(
             let mcp_file = match *mcp.port.lock().unwrap() {
                 Some(port) => {
                     let f = dir.join(format!("{id}.mcp.json"));
-                    std::fs::write(&f, crate::mcp::mcp_config(port, &mcp.token, &id)).map_err(|e| e.to_string())?;
+                    let external = external_mcps(&cwd, external_mcp.unwrap_or_default());
+                    std::fs::write(&f, crate::mcp::mcp_config(port, &mcp.token, &id, &external)).map_err(|e| e.to_string())?;
                     Some(f.to_string_lossy().into_owned())
                 }
                 None => None,
