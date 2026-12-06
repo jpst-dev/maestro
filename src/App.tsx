@@ -27,7 +27,8 @@ import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { expiryWarning, STAGES, stageOf, type MergeRequest, type MrState, type TokenInfo } from "./lib/board";
-import { CodeIcon, FolderIcon, GearIcon } from "./components/Icons";
+import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon } from "./components/Icons";
+import { ActionMenu } from "./components/ActionMenu";
 
 // O editor só é baixado quando o painel de código abre pela primeira vez.
 const CodePanel = lazy(() => import("./components/code/CodePanel"));
@@ -489,15 +490,26 @@ export default function App() {
                 >
                   <CodeIcon />
                 </button>
-                <button
-                  type="button"
-                  className="icon-btn header-icon"
-                  onClick={() => revealItemInDir(current.cwd)}
-                  aria-label={`Abrir a pasta no ${isMac ? "Finder" : "Explorer"}`}
-                  data-tip={`Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`}
-                >
-                  <FolderIcon />
-                </button>
+                <ActionMenu
+                  label="Opções da sessão"
+                  tip="Opções da sessão"
+                  buttonClass="icon-btn header-icon"
+                  items={[
+                    {
+                      icon: <FolderIcon />,
+                      label: `Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`,
+                      note: current.worktreePath ? "Pasta da worktree desta tarefa" : "Pasta principal do projeto",
+                      onClick: () => revealItemInDir(current.cwd),
+                    },
+                    ...(current.branch
+                      ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
+                      : []),
+                    ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o MR !${currentMr.iid} no GitLab`, onClick: () => openUrl(currentMr.webUrl) }] : []),
+                    ...(current.card ? [{ icon: <LinkIcon />, label: `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
+                    "separator",
+                    { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },
+                  ]}
+                />
               </span>
             </div>
           ) : (

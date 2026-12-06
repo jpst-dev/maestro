@@ -90,3 +90,15 @@ export const TrashIcon = () => (
     <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9" />
   </svg>
 );
+
+export const CopyIcon = () => (
+  <svg {...base} width={14} height={14}>
+    <path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" />
+  </svg>
+);
+
+export const LinkIcon = () => (
+  <svg {...base} width={14} height={14}>
+    <path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5" />
+  </svg>
+);
