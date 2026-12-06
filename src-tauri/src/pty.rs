@@ -357,8 +357,11 @@ mod tests {
         let mut child = pair.slave.spawn_command(build_command(dir.to_str().unwrap(), &argv)).unwrap();
         drop(pair.slave);
         // No Windows (ConPTY) a leitura não recebe fim de arquivo quando o
-        // processo termina, então lemos numa thread e só esperamos pelo "ok".
+        // processo termina, e o ConPTY pergunta a posição do cursor (ESC[6n)
+        // e espera a resposta antes de rodar o programa. No app o xterm.js
+        // responde; aqui a thread de leitura responde no lugar dele.
         let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = [0u8; 1024];
@@ -367,16 +370,32 @@ mod tests {
                 if n == 0 {
                     break;
                 }
-                out.push_str(&String::from_utf8_lossy(&buf[..n]));
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                if chunk.contains("\x1b[6n") {
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                    let _ = writer.flush();
+                }
+                out.push_str(&chunk);
                 if out.contains("ok") {
                     let _ = tx.send(out.clone());
                 }
             }
         });
-        let status = child.wait().unwrap();
-        let out = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_default();
-        assert!(status.success(), "processo falhou; saída: {out}");
-        assert!(out.contains("ok"), "saída: {out}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let status = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break Some(st);
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let out = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_default();
+        let status = status.unwrap_or_else(|| panic!("processo não terminou em 30s; saída: {out:?}"));
+        assert!(status.success(), "processo falhou; saída: {out:?}");
+        assert!(out.contains("ok"), "saída: {out:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
