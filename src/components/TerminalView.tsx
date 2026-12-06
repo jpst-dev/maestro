@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getTerminal } from "../lib/terminals";
+import { enableGpu, getTerminal } from "../lib/terminals";
 import { isMac, matchShortcut } from "../lib/shortcuts";
 
 type Props = {
@@ -22,6 +22,7 @@ export function TerminalView({ sessionId, cwd, visible, claudeArgs, onSpawnError
       host.appendChild(entry.term.element);
     } else {
       entry.term.open(host);
+      enableGpu(entry);
     }
     const fitSafely = () => {
       if (host.offsetWidth > 0 && host.offsetHeight > 0) entry.fit.fit();
