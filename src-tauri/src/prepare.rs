@@ -81,17 +81,15 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<u64> {
 /// `true` se o caminho é um link (symlink ou junction), sem segui-lo.
 pub fn is_link(p: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(p) else { return false };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
-    {
+    let reparse = {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    }
-    #[allow(unreachable_code)]
-    false
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = false;
+    meta.file_type().is_symlink() || reparse
 }
 
 /// Liga `dst` a `src`: junction no Windows (não precisa de administrador),
