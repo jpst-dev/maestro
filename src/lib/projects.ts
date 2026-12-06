@@ -32,6 +32,19 @@ export function folderName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** Nome de branch/pasta a partir do título: "Corrigir login SSO" -> "corrigir-login-sso". */
+export function slugify(title: string): string {
+  const slug = title
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+  return slug || "tarefa";
+}
+
 /**
  * Converte o estado gravado pelos hooks do Claude Code ("working"/"waiting").
  * Qualquer outro valor é ignorado.

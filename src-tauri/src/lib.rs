@@ -14,6 +14,10 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_kill,
             git::git_branch,
+            git::worktree_list,
+            git::worktree_create,
+            git::worktree_is_dirty,
+            git::worktree_remove,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Claude Workspace");
