@@ -25,6 +25,7 @@ import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
+import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { cardStatus, crKind, crOf, crRef, expiryWarning, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
 import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon } from "./components/Icons";
 import { ActionMenu } from "./components/ActionMenu";
@@ -253,6 +254,39 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [gitlab, github, branchKey, refreshMrs]);
 
+  // Retorno do PR: manda o pedido pronto ao Claude da sessão dona da branch.
+  const sendFeedback = useCallback((id: string, fb: Feedback) => {
+    const s = sessionsRef.current.find((x) => x.id === id);
+    // Como no orchestrator, o aviso leva o conteúdo: checks com o fim do log ou
+    // os comentários de review, num arquivo que o Claude lê (o terminal só recebe uma linha).
+    const details =
+      s?.branch && fb.kind !== "conflict"
+        ? invoke<string>("review_details", { githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind })
+            .then((text) => (text.trim() ? invoke<string>("session_note", { id, name: `retorno-${fb.kind}`, text: `# ${fb.label}\n\n${text}\n` }) : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+    details
+      .then((path) =>
+        invoke("pty_write", {
+          id,
+          data: path ? `${fb.message} ${fb.kind === "ci" ? "Os checks que falharam e o fim dos logs" : "Os comentários de review"} estão em ${path}.` : fb.message,
+        }),
+      )
+      // O Enter vai separado para a TUI não tratar o texto como colagem com quebra de linha.
+      .then(() => new Promise((r) => window.setTimeout(r, 150)))
+      .then(() => invoke("pty_write", { id, data: "\r" }))
+      .catch(() => {});
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, feedback: { key: fb.key, at: Date.now() } } : s)));
+  }, [settings.githubUrl, settings.gitlabUrl]);
+  // No modo automático, a cada leitura dos PRs, avisa quem está parado.
+  useEffect(() => {
+    if (settings.feedbackMode !== "auto") return;
+    for (const s of sessionsRef.current) {
+      const fb = feedbackFor(crOf(mrs[s.id]));
+      if (shouldAutoSend(s, fb, settings.feedbackMode)) sendFeedback(s.id, fb);
+    }
+  }, [mrs, settings.feedbackMode, sendFeedback]);
+
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
@@ -423,6 +457,8 @@ export default function App() {
               setView("sessions");
             }}
             onConnect={() => setSettingsOpen(true)}
+            feedbackMode={settings.feedbackMode}
+            onFeedback={sendFeedback}
           />
         </div>
       )}

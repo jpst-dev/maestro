@@ -10,6 +10,7 @@ const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
   draft: false,
   webUrl: "u",
   targetBranch: "main",
+  headSha: "abc",
   conflict: false,
   blocker: null,
   review: "pending",
@@ -40,6 +41,15 @@ describe("cardStatus", () => {
   it("Claude corrigindo um PR com CI falho conta como precisa de você só pelo PR", () => {
     expect(lane({ status: "working" }, cr({ ci: "failed" }))).toBe("action");
     expect(lane({ status: "working" }, cr({ review: "approved" }))).toBe("working");
+  });
+  it("depois do aviso, o Claude corrigindo fica em Trabalhando", () => {
+    const failed = cr({ ci: "failed" });
+    expect(cardStatus({ status: "working", feedback: { key: "ci:52:abc", at: 1 } }, failed)).toEqual({ lane: "working", label: "Corrigindo CI", tone: "working" });
+    // Terminou sem resolver: volta para você.
+    expect(cardStatus({ status: "finished", feedback: { key: "ci:52:abc", at: 1 } }, failed).lane).toBe("action");
+    // Aviso de outro commit não conta.
+    expect(cardStatus({ status: "working", feedback: { key: "ci:52:old", at: 1 } }, failed).lane).toBe("action");
+    expect(cardStatus({ status: "working", feedback: { key: "conflict:52:abc", at: 1 } }, cr({ conflict: true })).label).toBe("Resolvendo conflito");
   });
   it("PR aberto: revisão, pronto e mergeado", () => {
     expect(cardStatus(idle, cr())).toMatchObject({ lane: "review", label: "Esperando review" });

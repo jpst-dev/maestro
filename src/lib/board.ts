@@ -23,6 +23,8 @@ export type ChangeRequest = {
   draft: boolean;
   webUrl: string;
   targetBranch: string;
+  /** Último commit da branch. */
+  headSha: string;
   conflict: boolean;
   /** O que mais segura o merge: "discussions" ou "rebase". */
   blocker: string | null;
@@ -67,8 +69,13 @@ export function crFooter(cr: ChangeRequest | null): string {
   return `${crKind(cr.provider)} ${crRef(cr)} · ${state}`;
 }
 
+/** Chave de um aviso ao Claude: tipo + PR + commit (um push novo gera outra). */
+export const feedbackKey = (kind: "ci" | "changes" | "conflict", cr: Pick<ChangeRequest, "number" | "headSha">) => `${kind}:${cr.number}:${cr.headSha}`;
+
+const FIXING: Record<"ci" | "changes" | "conflict", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito" };
+
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
-export function cardStatus(session: Pick<Session, "status" | "unseen">, cr: ChangeRequest | null): CardStatus {
+export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback">, cr: ChangeRequest | null): CardStatus {
   if (cr?.state === "merged") return { lane: "merged", label: "Mergeado", tone: "merged" };
   const look = lookOf(session);
   if (look === "input") return { lane: "action", label: "Precisa de você", tone: "attention" };
@@ -76,6 +83,9 @@ export function cardStatus(session: Pick<Session, "status" | "unseen">, cr: Chan
 
   const open = cr?.state === "open" ? cr : null;
   if (open) {
+    // O Claude recebeu o aviso e está corrigindo: a vez é dele, não sua.
+    const kind = open.ci === "failed" ? "ci" : open.review === "changes" ? "changes" : open.conflict ? "conflict" : null;
+    if (kind && look === "working" && session.feedback?.key === feedbackKey(kind, open)) return { lane: "working", label: FIXING[kind], tone: "working" };
     if (open.ci === "failed") return { lane: "action", label: "CI falhou", tone: "danger" };
     if (open.conflict) return { lane: "action", label: "Conflito", tone: "attention" };
     if (open.review === "changes") return { lane: "action", label: "Mudanças pedidas", tone: "attention" };

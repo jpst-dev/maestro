@@ -3,6 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { cardStatus, crFooter, crOf, crKind, LANES, laneSessions, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
+import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 
 type Props = {
   projects: Project[];
@@ -15,6 +16,9 @@ type Props = {
   onRefresh: () => void;
   onOpen: (id: string) => void;
   onConnect: () => void;
+  feedbackMode: FeedbackMode;
+  /** Manda ao Claude o que o PR pede (CI, review, conflito). */
+  onFeedback: (id: string, fb: Feedback) => void;
 };
 
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
@@ -83,7 +87,17 @@ export function Board(p: Props) {
                 </header>
                 {items.map((s) => {
                   const project = p.projects.find((x) => x.id === s.projectId);
-                  return project ? <BoardCard key={s.id} session={s} project={project} state={p.states[s.id]} onOpen={() => p.onOpen(s.id)} /> : null;
+                  return project ? (
+                    <BoardCard
+                      key={s.id}
+                      session={s}
+                      project={project}
+                      state={p.states[s.id]}
+                      feedbackMode={p.feedbackMode}
+                      onOpen={() => p.onOpen(s.id)}
+                      onFeedback={(fb) => p.onFeedback(s.id, fb)}
+                    />
+                  ) : null;
                 })}
                 {items.length === 0 && <p className="muted small board-empty">Nada aqui</p>}
               </section>
@@ -95,8 +109,20 @@ export function Board(p: Props) {
   );
 }
 
-function BoardCard({ session, project, state, onOpen }: { session: Session; project: Project; state?: ChangeState; onOpen: () => void }) {
+type CardProps = {
+  session: Session;
+  project: Project;
+  state?: ChangeState;
+  feedbackMode: FeedbackMode;
+  onOpen: () => void;
+  onFeedback: (fb: Feedback) => void;
+};
+
+function BoardCard({ session, project, state, feedbackMode, onOpen, onFeedback }: CardProps) {
   const cr = crOf(state);
+  const fb = feedbackMode === "off" ? null : feedbackFor(cr);
+  const sent = fb && session.feedback?.key === fb.key ? session.feedback.at : null;
+  const busy = !canSendNow(session);
   const status = cardStatus(session, cr);
   const activity = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const error = state && "error" in state ? state.error : null;
@@ -125,6 +151,23 @@ function BoardCard({ session, project, state, onOpen }: { session: Session; proj
           {session.branch ?? "sem git"}
         </span>
       </button>
+      {fb && (
+        <div className="board-feedback small">
+          {sent ? (
+            <span className="muted">
+              Enviado ao Claude às {new Date(sent).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+            </span>
+          ) : (
+            <span className="muted">
+              {busy ? "O Claude está ocupado; mande quando ele parar." : feedbackMode === "auto" ? "Vai para o Claude na próxima leitura." : `${fb.label}: o Claude pode corrigir.`}
+            </span>
+          )}
+          <span className="spacer" />
+          <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => onFeedback(fb)} data-tip="Escreve o pedido de correção no terminal do Claude e envia" data-tip-side="left">
+            {sent ? "Mandar de novo" : "Mandar ao Claude"}
+          </button>
+        </div>
+      )}
       <footer className="board-card-foot mono small">
         {cr ? (
           <button type="button" className="board-pr" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir o ${crKind(cr.provider)}: ${cr.title}`}>

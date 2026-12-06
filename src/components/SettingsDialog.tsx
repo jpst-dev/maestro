@@ -4,6 +4,7 @@ import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { invoke } from "@tauri-apps/api/core";
+import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
@@ -48,6 +49,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [githubUrl, setGithubUrl] = useState(settings.githubUrl);
   const [jiraUrl, setJiraUrl] = useState(settings.jiraUrl);
   const [keySource, setKeySource] = useState(settings.keySource);
+  const [feedbackMode, setFeedbackMode] = useState(settings.feedbackMode);
   const clean = (url: string, fallback: string) => url.trim().replace(/\/+$/, "") || fallback;
 
   useEffect(() => {
@@ -69,6 +71,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             githubUrl: clean(githubUrl, DEFAULT_GITHUB_URL),
             jiraUrl: jira ? settings.jiraUrl : clean(jiraUrl, ""),
             keySource,
+            feedbackMode,
           });
         }}
       >
@@ -105,6 +108,15 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           repositório. Cada projeto pode ter a sua em "…" › Configurações do projeto.
         </p>
 
+        <label htmlFor="feedback-mode">Quando o PR pedir algo (CI falhou, mudanças pedidas, conflito)</label>
+        <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
+          {FEEDBACK_MODES.map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <p className="muted small hint">O app escreve no terminal da sessão um pedido de correção com o número do PR. Cada falha é avisada uma vez; um push novo conta como nova.</p>
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>
@@ -177,12 +189,12 @@ const FORGE = {
     placeholder: "github_pat_… ou ghp_…",
     tokenUrl: (base: string) =>
       base === DEFAULT_GITHUB_URL
-        ? "https://github.com/settings/personal-access-tokens/new?name=claude-workspace&pull_requests=read&checks=read&statuses=read"
+        ? "https://github.com/settings/personal-access-tokens/new?name=claude-workspace&pull_requests=read&checks=read&statuses=read&actions=read"
         : `${base}/settings/tokens/new?description=claude-workspace&scopes=repo`,
     help: (
       <>
         Fine-grained só leitura em <span className="mono">Pull requests</span>, <span className="mono">Checks</span> e{" "}
-        <span className="mono">Commit statuses</span>.
+        <span className="mono">Commit statuses</span> (e <span className="mono">Actions</span>, para mandar o log do CI ao Claude).
       </>
     ),
   },
