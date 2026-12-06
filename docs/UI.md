@@ -61,7 +61,7 @@ sintaxe são uma paleta à parte.
   `btn-primary` = ação comum; `btn-ghost` = secundária; `btn-danger` = destrutiva,
   sempre com confirmação. Alturas: 40 (diálogo), 28–30 (`btn-small`, barras).
 - **Botão de ícone:** `icon-btn`, 28×28 (34×34 no cabeçalho da sessão), ícone
-  SVG de `Icons.tsx` (nunca caractere como ⇤ ↻ ×), `aria-label` obrigatório e
+  do Lucide exportado em `Icons.tsx` (lucide.dev; nada de SVG desenhado à mão) (nunca caractere como ⇤ ↻ ×), `aria-label` obrigatório e
   `data-tip` com o nome da ação e o atalho. `data-tip-side="left"` em colunas
   encostadas na direita, `"below-start"` à esquerda da tela.
 - **Dicas:** `data-tip` em controles (aparece em 0,3 s, no tema do app);
