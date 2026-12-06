@@ -515,3 +515,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .code-rail .icon-btn svg, .code-side-head .icon-btn svg { width: 16px; height: 16px; }
 .code-side-head { min-width: 0; }
 .code-side-head .icon-btn { flex-shrink: 0; }
+
+/* Origem da tarefa lida (Jira, issue do repositório) */
+.source-title { color: var(--text); }
+.source-error { color: var(--danger-text); }

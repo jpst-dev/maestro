@@ -3,6 +3,7 @@ mod files;
 mod git;
 mod github;
 mod gitlab;
+mod issues;
 mod mcp;
 mod prepare;
 mod pty;
@@ -52,6 +53,11 @@ pub fn run() {
             github::github_status,
             github::github_cli_token,
             review::review_status,
+            issues::jira_connect,
+            issues::jira_disconnect,
+            issues::jira_status,
+            issues::jira_issue,
+            issues::repo_issue,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Claude Workspace");

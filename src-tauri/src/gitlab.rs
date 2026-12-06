@@ -45,7 +45,7 @@ fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())
 }
 
-fn get(base_url: &str, token: &str, path: &str) -> Result<Value, String> {
+pub(crate) fn get(base_url: &str, token: &str, path: &str) -> Result<Value, String> {
     let resp = client()?
         .get(format!("{}{path}", api(base_url)))
         .header("PRIVATE-TOKEN", token)
@@ -61,7 +61,7 @@ fn get(base_url: &str, token: &str, path: &str) -> Result<Value, String> {
 }
 
 /// Codifica o caminho do projeto para a URL (`grupo/repo` -> `grupo%2Frepo`).
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),

@@ -1,7 +1,7 @@
 import type { Project, Session, TaskTarget } from "../types";
 import { lookOf, LOOK_LABEL } from "./attention";
 import { EMPTY_RECIPE, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "./recipe";
-import { parseSource, planTask, type TaskPlan } from "./source";
+import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./source";
 
 /** O que as ferramentas do MCP precisam do app. */
 export type McpContext = {
@@ -10,6 +10,8 @@ export type McpContext = {
   projects: Project[];
   sessions: Session[];
   meproUrl: string;
+  /** Jira e de quem é a chave solta, para "from". */
+  sourceOptions?: SourceOptions;
   worktreeTemplate: string;
   readRepoConfig: (repo: string) => Promise<RepoConfig | null>;
   writeRepoConfig: (repo: string, config: RepoConfig) => Promise<void>;
@@ -81,7 +83,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       const project = findProject(args.project, ctx);
       if (!project) return notFound(args.project, ctx);
       const branches = await ctx.branches(project.path).catch(() => []);
-      const source = parseSource(str(args.from), branches, ctx.meproUrl);
+      const source = parseSource(str(args.from), branches, ctx.sourceOptions ?? { meproUrl: ctx.meproUrl });
       const plan = planTask(str(args.name), source, ctx.meproUrl);
       const target: TaskTarget =
         str(args.where) === "main"

@@ -17,9 +17,13 @@ export type Settings = {
   gitlabUrl: string;
   /** Endereço do GitHub (github.com ou Enterprise). O token fica no cofre do sistema. */
   githubUrl: string;
+  /** Endereço do Jira (vazio = sem Jira). A credencial fica no cofre do sistema. */
+  jiraUrl: string;
+  /** Chave solta (ABC-123) no "Criar a partir de" é card do ME.PRO ou issue do Jira. */
+  keySource: "mepro" | "jira";
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", keySource: "mepro" };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

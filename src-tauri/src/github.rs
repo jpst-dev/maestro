@@ -44,12 +44,12 @@ fn send(base_url: &str, token: &str, path: &str) -> Result<reqwest::blocking::Re
     }
 }
 
-fn get(base_url: &str, token: &str, path: &str) -> Result<Value, String> {
+pub(crate) fn get(base_url: &str, token: &str, path: &str) -> Result<Value, String> {
     send(base_url, token, path)?.json().map_err(|e| e.to_string())
 }
 
 /// Codifica um valor de query (`feature/x` -> `feature%2Fx`).
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
