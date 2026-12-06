@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { Project, Session } from "../types";
 import { LOOK_LABEL, lookOf, needsYou } from "../lib/attention";
 import { CloseIcon } from "./Icons";
@@ -13,8 +14,14 @@ type Props = {
 };
 
 export function Tabs({ sessions, projects, selectedId, onSelect, onClose }: Props) {
+  // A aba escolhida (pela barra lateral, atalho ou "Próxima") sempre fica à vista.
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selectedId]);
+
   return (
-    <div className="tabs" role="tablist" aria-label="Sessões abertas">
+    <div className="tabs" role="tablist" aria-label="Sessões abertas" ref={listRef}>
       {sessions.map((s) => {
         const proj = projects.find((p) => p.id === s.projectId);
         if (!proj) return null;

@@ -114,7 +114,7 @@ export function Sidebar(p: Props) {
                   </button>
                 </span>
                 <span className="muted small project-count" aria-label={`${all.length} sessões`}>
-                  {all.length}
+                  {all.length > 0 ? all.length : null}
                 </span>
               </header>
               {!folded && shown.map((s) => {

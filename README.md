@@ -33,6 +33,8 @@ npm run tauri dev      # desenvolvimento
 npm run tauri build    # gera o instalador
 ```
 
+Para mexer só na interface, `npm run dev` e abra `http://localhost:1420/dev/preview.html`: o app roda no navegador com dados de exemplo, sem o Tauri. As regras visuais estão em [docs/UI.md](docs/UI.md).
+
 ## Instaladores para o time
 
 O workflow [Release](.github/workflows/release.yml) gera instaladores para macOS (Apple Silicon e Intel), Windows e Linux:

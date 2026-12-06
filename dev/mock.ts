@@ -1,0 +1,88 @@
+// Prévia da interface no navegador, sem o Tauri: simula o backend com dados
+// de exemplo. Uso: `npm run dev` e abrir http://localhost:1420/dev/preview.html
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+
+const projects = [
+  { id: "p1", name: "meweb", path: "C:/repos/meweb", mono: "ME", color: "#8fa8ff" },
+  { id: "p2", name: "service-sheet-api", path: "C:/repos/service-sheet-api", mono: "SS", color: "#f29b6b" },
+  { id: "p3", name: "claude-workspace", path: "C:/repos/claude-workspace", mono: "CW", color: "#5fd3a0" },
+];
+const store: Record<string, unknown> = { projects, settings: {} };
+let mcpRequest = 0;
+// Ids previsíveis (s1, s2…) para simular eventos de cada sessão.
+let nextId = 0;
+crypto.randomUUID = () => `s${++nextId}` as ReturnType<Crypto["randomUUID"]>;
+
+const banner = (cwd: string) =>
+  "\x1b[38;5;174m╭───────────────────────────────────────────╮\r\n" +
+  "│\x1b[0m ✻ Welcome to \x1b[1mClaude Code\x1b[0m!                    \x1b[38;5;174m│\r\n" +
+  `│\x1b[0m   cwd: ${cwd.padEnd(36)}\x1b[38;5;174m│\r\n` +
+  "╰───────────────────────────────────────────╯\x1b[0m\r\n\r\n> ";
+
+mockWindows("main");
+mockIPC(
+  (cmd, args) => {
+    const a = (args ?? {}) as Record<string, any>;
+    switch (cmd) {
+      case "plugin:store|load":
+        return 1;
+      case "plugin:store|get":
+        return [store[a.key], a.key in store];
+      case "plugin:store|set":
+        store[a.key] = a.value;
+        return null;
+      case "gitlab_status":
+        return { username: "joao", name: "João", scopes: ["read_api"], expiresAt: null };
+      case "gitlab_mr":
+        return null;
+      case "git_branches":
+        return ["main", "develop"];
+      case "git_branch":
+        return "develop";
+      case "repo_config_read":
+        return null;
+      case "worktree_create":
+        return { path: `C:/wt/${a.task}/${a.repo.split("/").pop()}`, branch: a.branch, main: false };
+      case "pty_spawn":
+        setTimeout(() => emit("pty://output", { id: a.id, data: banner(a.cwd) }), 50);
+        return null;
+      case "worktree_list":
+        return [{ path: a.repo, branch: "develop", main: true }];
+      case "fs_list_dir":
+        return a.dir
+          ? [{ name: "App.tsx", path: `${a.dir}/App.tsx`, dir: false, ignored: false }, { name: "styles.css", path: `${a.dir}/styles.css`, dir: false, ignored: false }]
+          : [
+              { name: "src", path: "src", dir: true, ignored: false },
+              { name: "node_modules", path: "node_modules", dir: true, ignored: true },
+              { name: "package.json", path: "package.json", dir: false, ignored: false },
+              { name: "README.md", path: "README.md", dir: false, ignored: false },
+            ];
+      case "git_changes":
+        return [{ path: "src/App.tsx", status: "M" }, { path: "src/novo.ts", status: "?" }];
+      case "fs_read_file":
+        return { text: `// ${a.path}\nexport function exemplo() {\n  return "olá";\n}\n`, encoding: "utf-8", mtime: 1, size: 60, binary: false, tooLarge: false };
+      default:
+        return null;
+    }
+  },
+  { shouldMockEvents: true },
+);
+
+declare global {
+  interface Window {
+    preview: {
+      task: (project: string, name: string, from?: string) => Promise<void>;
+      activity: (id: string, status: string, summary?: string, error?: string) => Promise<void>;
+      usage: (id: string, usage: Record<string, unknown>) => Promise<void>;
+    };
+  }
+}
+
+window.preview = {
+  task: (project, name, from = "") =>
+    emit("mcp://call", { requestId: ++mcpRequest, sessionId: "", tool: "create_task", args: { project, name, from } }),
+  activity: (id, status, summary, error) =>
+    emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
+  usage: (id, usage) => emit("pty://usage", { id, ...usage }),
+};

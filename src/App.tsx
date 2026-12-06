@@ -367,9 +367,11 @@ export default function App() {
           </button>
         )}
         <LimitsMeter sessions={sessions} />
-        <span className="muted small">
-          {working} trabalhando · {pending} {pending === 1 ? "precisa" : "precisam"} de você
-        </span>
+        {sessions.length > 0 && (
+          <span className="muted small">
+            {working} trabalhando · {pending} {pending === 1 ? "precisa" : "precisam"} de você
+          </span>
+        )}
         <button
           type="button"
           className="btn btn-next"
@@ -383,7 +385,7 @@ export default function App() {
         >
           Próxima <span className="mono small">{shortcutLabel("U")}</span>
         </button>
-        <button type="button" className="icon-btn" aria-label="Configurações" onClick={() => setSettingsOpen(true)}>
+        <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" onClick={() => setSettingsOpen(true)}>
           <GearIcon />
         </button>
         {!isMac && <WindowControls />}
@@ -434,13 +436,15 @@ export default function App() {
         />
 
         <main className="main">
-          <Tabs
-            sessions={sessions}
-            projects={projects}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-            onClose={closeSession}
-          />
+          {sessions.length > 0 && (
+            <Tabs
+              sessions={sessions}
+              projects={projects}
+              selectedId={selectedId}
+              onSelect={setSelectedId}
+              onClose={closeSession}
+            />
+          )}
 
           {current && currentProject ? (
             <div className="session-header">
