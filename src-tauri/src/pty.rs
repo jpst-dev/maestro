@@ -119,11 +119,15 @@ fn find_powershell() -> String {
 
 /// Argumentos do `claude`: os extras das configurações, o arquivo de hooks
 /// e, se houver, o primeiro pedido da sessão (ex.: "leia o card PF-123").
-pub fn claude_argv(extra: &str, settings_path: &str, prompt: Option<&str>) -> Vec<String> {
+pub fn claude_argv(extra: &str, settings_path: &str, mcp_config: Option<&str>, prompt: Option<&str>) -> Vec<String> {
     let mut argv = vec!["claude".to_string()];
     argv.extend(extra.split_whitespace().map(String::from));
     argv.push("--settings".into());
     argv.push(settings_path.into());
+    if let Some(m) = mcp_config {
+        argv.push("--mcp-config".into());
+        argv.push(m.into());
+    }
     if let Some(p) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
         argv.push(p.into());
     }
@@ -172,6 +176,7 @@ pub fn decode_chunk(pending: &mut Vec<u8>, bytes: &[u8]) -> String {
 pub fn pty_spawn(
     app: AppHandle,
     state: State<'_, PtyManager>,
+    mcp: State<'_, crate::mcp::McpState>,
     id: String,
     cwd: String,
     cols: u16,
@@ -197,7 +202,21 @@ pub fn pty_spawn(
             let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
             let user_sl = activity::user_status_line(std::path::Path::new(&cwd), home.as_deref());
             std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref())).map_err(|e| e.to_string())?;
-            let claude = claude_argv(extra_args.as_deref().unwrap_or(""), &settings.to_string_lossy(), prompt.as_deref());
+            // MCP do app: o Claude da sessão pode abrir tarefas, ver sessões e ajustar receitas.
+            let mcp_file = match *mcp.port.lock().unwrap() {
+                Some(port) => {
+                    let f = dir.join(format!("{id}.mcp.json"));
+                    std::fs::write(&f, crate::mcp::mcp_config(port, &mcp.token, &id)).map_err(|e| e.to_string())?;
+                    Some(f.to_string_lossy().into_owned())
+                }
+                None => None,
+            };
+            let claude = claude_argv(
+                extra_args.as_deref().unwrap_or(""),
+                &settings.to_string_lossy(),
+                mcp_file.as_deref(),
+                prompt.as_deref(),
+            );
             let unix_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
             #[cfg(windows)]
             let powershell = find_powershell();
@@ -371,7 +390,7 @@ mod tests {
     #[test]
     fn caminho_do_settings_vai_como_argumento_separado() {
         let win = r"C:\Users\JOOTEI~1\AppData\Local\Temp\claude-workspace\x.settings.json";
-        assert_eq!(claude_argv(" --model opus ", win, None), ["claude", "--model", "opus", "--settings", win]);
+        assert_eq!(claude_argv(" --model opus ", win, None, None), ["claude", "--model", "opus", "--settings", win]);
         assert_eq!(sh_quote("/tmp/it's"), r"'/tmp/it'\''s'");
         assert_eq!(hook_path(std::path::Path::new(r"C:\Temp\x.status"), true), "C:/Temp/x.status");
     }
@@ -457,10 +476,10 @@ mod tests {
 
     #[test]
     fn sessao_abre_terminal_que_continua_depois_do_claude() {
-        let claude = claude_argv("--model opus", r"C:\Temp\x.settings.json", None);
+        let claude = claude_argv("--model opus", r"C:\Temp\x.settings.json", Some(r"C:\Temp\x.mcp.json"), None);
         let win = session_argv(&claude, true, "", "pwsh.exe");
         assert_eq!(win[..4], ["pwsh.exe", "-NoLogo", "-NoExit", "-Command"]);
-        assert!(win[4].contains(r"& $c.Source '--model' 'opus' '--settings' 'C:\Temp\x.settings.json'"), "{}", win[4]);
+        assert!(win[4].contains(r"& $c.Source '--model' 'opus' '--settings' 'C:\Temp\x.settings.json' '--mcp-config' 'C:\Temp\x.mcp.json'"), "{}", win[4]);
         assert!(win[4].contains("-CommandType Application"));
 
         let unix = session_argv(&claude, false, "/bin/zsh", "");
@@ -470,11 +489,11 @@ mod tests {
         assert_eq!(ps_quote("it's"), "'it''s'");
 
         // Primeiro pedido vai como último argumento, inteiro, com aspas e acentos.
-        let claude = claude_argv("", "/tmp/s.json", Some("  Leia o card PF-123 e diga o que é 'urgente'  "));
+        let claude = claude_argv("", "/tmp/s.json", None, Some("  Leia o card PF-123 e diga o que é 'urgente'  "));
         assert_eq!(claude.last().unwrap(), "Leia o card PF-123 e diga o que é 'urgente'");
         let win = session_argv(&claude, true, "", "pwsh.exe");
         assert!(win[4].contains("'Leia o card PF-123 e diga o que é ''urgente'''"), "{}", win[4]);
-        assert_eq!(claude_argv("", "/s", Some("  ")).len(), 3);
+        assert_eq!(claude_argv("", "/s", None, Some("  ")).len(), 3);
     }
 
     #[test]
@@ -508,7 +527,7 @@ mod tests {
         let dir = std::env::temp_dir().join("cw teste PS João");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("claude.cmd"), "@echo claude-falso %*\r\n").unwrap();
-        let claude = claude_argv("", r"C:\x y\s.json", None);
+        let claude = claude_argv("", r"C:\x y\s.json", None, None);
         let argv = session_argv(&claude, true, "", &find_powershell());
         let mut cmd = CommandBuilder::new(&argv[0]);
         cmd.args(&argv[1..]);

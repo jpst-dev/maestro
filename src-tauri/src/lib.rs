@@ -1,5 +1,6 @@
 mod activity;
 mod git;
+mod mcp;
 mod prepare;
 mod pty;
 
@@ -10,6 +11,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(pty::PtyManager::default())
+        .manage(mcp::McpState::new())
+        .setup(|app| {
+            use tauri::Manager;
+            mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
@@ -24,6 +31,7 @@ pub fn run() {
             prepare::worktree_prepare,
             prepare::repo_config_read,
             prepare::repo_config_write,
+            mcp::mcp_respond,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Claude Workspace");
