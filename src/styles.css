@@ -233,3 +233,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .dialog .row { display: flex; gap: 8px; align-items: center; }
 .dialog .row .grow { flex-grow: 1; min-width: 0; }
 .dialog .row .btn { height: 40px; }
+
+/* Barra do app no lugar da moldura do sistema */
+.titlebar { height: 40px; padding-right: 0; user-select: none; -webkit-user-select: none; }
+.titlebar[data-mac] { padding-left: 80px; padding-right: 16px; } /* botões nativos do macOS à esquerda */
+.window-controls { display: flex; align-self: stretch; margin-left: 4px; }
+.window-controls button { width: 46px; border: none; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; cursor: default; }
+.window-controls button:hover { background: var(--raised); color: var(--text); }
+.window-controls .window-close:hover { background: #c42b1c; color: #fff; }

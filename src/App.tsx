@@ -25,6 +25,7 @@ import { StatusBadge } from "./components/StatusBadge";
 import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
+import { WindowControls } from "./components/WindowControls";
 import { expiryWarning, STAGES, stageOf, type MergeRequest, type MrState, type TokenInfo } from "./lib/board";
 import { FolderIcon, GearIcon } from "./components/Icons";
 
@@ -298,8 +299,11 @@ export default function App() {
 
   return (
     <div className="app">
-      <div className="titlebar">
-        <span className="titlebar-name">Claude Workspace</span>
+      {/* Sem moldura do sistema: a barra arrasta a janela (duplo clique maximiza). */}
+      <div className="titlebar" data-tauri-drag-region data-mac={isMac || undefined}>
+        <span className="titlebar-name" data-tauri-drag-region>
+          Claude Workspace
+        </span>
         <div className="segmented view-switch" role="group" aria-label="Visão">
           <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>
             Sessões
@@ -308,7 +312,7 @@ export default function App() {
             Quadro
           </button>
         </div>
-        <span className="spacer" />
+        <span className="spacer" data-tauri-drag-region />
         {tokenWarning && (
           <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
             {tokenWarning}
@@ -334,6 +338,7 @@ export default function App() {
         <button type="button" className="icon-btn" aria-label="Configurações" onClick={() => setSettingsOpen(true)}>
           <GearIcon />
         </button>
+        {!isMac && <WindowControls />}
       </div>
 
       {view === "board" && (
