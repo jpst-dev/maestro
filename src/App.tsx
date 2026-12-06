@@ -40,6 +40,11 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [dialogOpen, setDialogOpen] = useState(false);
+  // Projeto já escolhido ao abrir a nova tarefa pelo "+" do projeto.
+  const [dialogProjectId, setDialogProjectId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!dialogOpen) setDialogProjectId(null);
+  }, [dialogOpen]);
   const [closing, setClosing] = useState<Session | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -410,7 +415,14 @@ export default function App() {
           filter={filter}
           onFilter={setFilter}
           onSelect={setSelectedId}
-          onNewTask={() => setDialogOpen(true)}
+          onNewTask={() => {
+            setDialogProjectId(null);
+            setDialogOpen(true);
+          }}
+          onNewTaskIn={(projectId) => {
+            setDialogProjectId(projectId);
+            setDialogOpen(true);
+          }}
           onAddProject={addProject}
           onEditProject={setEditingId}
         />
@@ -548,7 +560,7 @@ export default function App() {
       {dialogOpen && (
         <NewTaskDialog
           projects={projects}
-          defaultProjectId={currentProject?.id}
+          defaultProjectId={dialogProjectId ?? currentProject?.id}
           meproUrl={settings.meproUrl}
           onCreate={async (projectId, plan, target) => {
             await createSession(projectId, plan, target);

@@ -15,6 +15,8 @@ type Props = {
   onFilter: (f: Filter) => void;
   onSelect: (id: string) => void;
   onNewTask: () => void;
+  /** Nova tarefa já com o projeto escolhido. */
+  onNewTaskIn: (projectId: string) => void;
   onAddProject: () => void;
   onEditProject: (id: string) => void;
 };
@@ -64,7 +66,17 @@ export function Sidebar(p: Props) {
                 <button
                   type="button"
                   className="icon-btn"
+                  aria-label={`Nova tarefa em ${proj.name}`}
+                  data-tip={`Nova tarefa em ${proj.name}`}
+                  onClick={() => p.onNewTaskIn(proj.id)}
+                >
+                  <PlusIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
                   aria-label={`Editar ${proj.name}`}
+                  data-tip="Editar projeto"
                   onClick={() => p.onEditProject(proj.id)}
                 >
                   <EditIcon />
