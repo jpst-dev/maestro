@@ -40,20 +40,25 @@ struct ExitEvent {
 
 /// Monta o comando que abre o Claude Code na pasta do projeto.
 ///
-/// Apps de desktop costumam herdar um PATH mínimo, então no macOS/Linux
-/// rodamos pelo shell de login do usuário para enxergar o `claude` instalado.
-fn build_command(cwd: &str, program: &str) -> CommandBuilder {
+/// `argv[0]` é o programa. Apps de desktop costumam herdar um PATH mínimo,
+/// então no macOS/Linux rodamos pelo shell de login do usuário para enxergar
+/// o `claude` instalado. No Windows usamos `cmd.exe /C` (para achar
+/// `claude.cmd`/`claude.exe` no PATH), passando cada argumento separado para
+/// que o próprio sistema cuide das aspas.
+fn build_command(cwd: &str, argv: &[String]) -> CommandBuilder {
     #[cfg(windows)]
     let mut cmd = {
         let mut c = CommandBuilder::new("cmd.exe");
-        c.args(["/C", program]);
+        c.arg("/C");
+        c.args(argv);
         c
     };
     #[cfg(not(windows))]
     let mut cmd = {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+        let line = argv.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
         let mut c = CommandBuilder::new(shell);
-        c.args(["-l", "-c", &format!("exec {program}")]);
+        c.args(["-l", "-c", &format!("exec {line}")]);
         c
     };
     cmd.cwd(cwd);
@@ -81,9 +86,26 @@ pub fn hooks_settings() -> String {
     .to_string()
 }
 
-/// Coloca um texto entre aspas simples para o shell.
-fn shell_quote(s: &str) -> String {
+/// Argumentos do `claude`: os extras das configurações e o arquivo de hooks.
+pub fn claude_argv(extra: &str, settings_path: &str) -> Vec<String> {
+    let mut argv = vec!["claude".to_string()];
+    argv.extend(extra.split_whitespace().map(String::from));
+    argv.push("--settings".into());
+    argv.push(settings_path.into());
+    argv
+}
+
+/// Coloca um argumento entre aspas simples para `sh`/`bash`.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Caminho que os hooks vão usar para gravar o estado. No Windows os hooks
+/// rodam no Git Bash, que aceita `C:/...` sem problema com barras normais.
+pub fn hook_path(p: &std::path::Path, windows: bool) -> String {
+    let s = p.to_string_lossy().into_owned();
+    if windows { s.replace('\\', "/") } else { s }
 }
 
 /// Decodifica UTF-8 em pedaços, guardando bytes de um caractere cortado
@@ -129,17 +151,17 @@ pub fn pty_spawn(
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let status_file = dir.join(format!("{id}.status"));
     let _ = std::fs::remove_file(&status_file);
-    let program = match program {
-        Some(p) => p,
+    let argv: Vec<String> = match program {
+        Some(p) => p.split_whitespace().map(String::from).collect(),
         None => {
             let settings = dir.join(format!("{id}.settings.json"));
             std::fs::write(&settings, hooks_settings()).map_err(|e| e.to_string())?;
-            let extra = extra_args.unwrap_or_default();
-            format!("claude {} --settings {}", extra.trim(), shell_quote(&settings.to_string_lossy()))
+            claude_argv(extra_args.as_deref().unwrap_or(""), &settings.to_string_lossy())
         }
     };
-    let mut cmd = build_command(&cwd, &program);
-    cmd.env("CLAUDE_WORKSPACE_STATUS", status_file.to_string_lossy().as_ref());
+    let program = argv.first().cloned().unwrap_or_default();
+    let mut cmd = build_command(&cwd, &argv);
+    cmd.env("CLAUDE_WORKSPACE_STATUS", hook_path(&status_file, cfg!(windows)));
     let child = pair
         .slave
         .spawn_command(cmd)
@@ -162,7 +184,22 @@ pub fn pty_spawn(
         let sessions = state.sessions.clone();
         thread::spawn(move || {
             let mut last = String::new();
-            while sessions.lock().unwrap().contains_key(&id) {
+            loop {
+                // Detecta o fim do processo aqui também: no Windows a leitura
+                // do terminal não termina sozinha quando o processo sai.
+                let exited = {
+                    let mut map = sessions.lock().unwrap();
+                    match map.get_mut(&id) {
+                        None => break,
+                        Some(s) => matches!(s.child.try_wait(), Ok(Some(_))),
+                    }
+                };
+                if exited {
+                    if sessions.lock().unwrap().remove(&id).is_some() {
+                        let _ = app.emit("pty://exit", ExitEvent { id: id.clone() });
+                    }
+                    break;
+                }
                 if let Ok(status) = std::fs::read_to_string(&status_file) {
                     let status = status.trim().to_string();
                     if !status.is_empty() && status != last {
@@ -191,10 +228,12 @@ pub fn pty_spawn(
                 }
             }
         }
-        if let Some(mut s) = sessions.lock().unwrap().remove(&id) {
+        // Só quem tira a sessão do mapa avisa o fim, para não avisar duas vezes.
+        let removed = sessions.lock().unwrap().remove(&id);
+        if let Some(mut s) = removed {
             let _ = s.child.wait();
+            let _ = app.emit("pty://exit", ExitEvent { id });
         }
-        let _ = app.emit("pty://exit", ExitEvent { id });
     });
     Ok(())
 }
@@ -240,12 +279,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn abre_programa_na_pasta_pedida() {
         let dir = std::env::temp_dir();
         let pair = native_pty_system()
             .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
             .unwrap();
-        let mut child = pair.slave.spawn_command(build_command(dir.to_str().unwrap(), "pwd")).unwrap();
+        let mut child = pair.slave.spawn_command(build_command(dir.to_str().unwrap(), &["pwd".to_string()])).unwrap();
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().unwrap();
         child.wait().unwrap();
@@ -257,6 +297,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn hook_grava_estado_no_arquivo() {
         let v: serde_json::Value = serde_json::from_str(&hooks_settings()).unwrap();
         let cmd = v["hooks"]["Stop"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
@@ -269,6 +310,93 @@ mod tests {
         assert!(status.success());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "waiting");
         let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn caminho_do_settings_vai_como_argumento_separado() {
+        let win = r"C:\Users\JOOTEI~1\AppData\Local\Temp\claude-workspace\x.settings.json";
+        assert_eq!(claude_argv(" --model opus ", win), ["claude", "--model", "opus", "--settings", win]);
+        assert_eq!(sh_quote("/tmp/it's"), r"'/tmp/it'\''s'");
+        assert_eq!(hook_path(std::path::Path::new(r"C:\Temp\x.status"), true), "C:/Temp/x.status");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn caminho_com_espaco_e_acento_chega_inteiro() {
+        let dir = std::env::temp_dir().join("cw teste João");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("x y.json");
+        std::fs::write(&file, "ok").unwrap();
+        let argv = vec!["cat".to_string(), file.to_string_lossy().into_owned()];
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut child = pair.slave.spawn_command(build_command(dir.to_str().unwrap(), &argv)).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        child.wait().unwrap();
+        drop(pair.master);
+        let mut out = String::new();
+        let _ = reader.read_to_string(&mut out);
+        assert!(out.contains("ok"), "saída: {out}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_caminho_com_espaco_e_acento_chega_inteiro() {
+        use std::sync::mpsc;
+        let dir = std::env::temp_dir().join("cw teste João");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("x y.json");
+        std::fs::write(&file, "ok").unwrap();
+        let argv = vec!["type".to_string(), file.to_string_lossy().into_owned()];
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut child = pair.slave.spawn_command(build_command(dir.to_str().unwrap(), &argv)).unwrap();
+        drop(pair.slave);
+        // No Windows (ConPTY) a leitura não recebe fim de arquivo quando o
+        // processo termina, e o ConPTY pergunta a posição do cursor (ESC[6n)
+        // e espera a resposta antes de rodar o programa. No app o xterm.js
+        // responde; aqui a thread de leitura responde no lugar dele.
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut out = String::new();
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                if chunk.contains("\x1b[6n") {
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                    let _ = writer.flush();
+                }
+                out.push_str(&chunk);
+                if out.contains("ok") {
+                    let _ = tx.send(out.clone());
+                }
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let status = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break Some(st);
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let out = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_default();
+        let status = status.unwrap_or_else(|| panic!("processo não terminou em 30s; saída: {out:?}"));
+        assert!(status.success(), "processo falhou; saída: {out:?}");
+        assert!(out.contains("ok"), "saída: {out:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

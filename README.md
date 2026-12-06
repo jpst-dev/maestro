@@ -49,7 +49,7 @@ Ao abrir uma sessão, o app inicia `claude --settings <arquivo>` com hooks que g
 `UserPromptSubmit`/`PreToolUse` → trabalhando, `Stop`/`Notification` → esperando você. Quando o processo termina, a sessão fica como concluída.
 As configurações do seu projeto e do usuário continuam valendo; os hooks são somados a elas.
 
-> Por enquanto o status por hooks funciona no macOS e Linux. No Windows a sessão abre normalmente, mas o status ainda não é atualizado.
+> No Windows, o Claude Code roda os hooks pelo Git Bash (que ele já exige). O app grava o caminho do estado com barras normais (`C:/...`) para funcionar nesse shell.
 
 ## Próximos passos
 
