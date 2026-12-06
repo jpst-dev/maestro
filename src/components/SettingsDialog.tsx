@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
+import { DEFAULT_MEPRO_URL } from "../lib/source";
 
 type Props = {
   settings: Settings;
@@ -19,6 +20,7 @@ const SHORTCUTS: [string, string][] = [
 export function SettingsDialog({ settings, onSave, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
+  const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
 
   useEffect(() => {
     ref.current?.showModal();
@@ -30,7 +32,7 @@ export function SettingsDialog({ settings, onSave, onCancel }: Props) {
         method="dialog"
         onSubmit={(e) => {
           e.preventDefault();
-          onSave({ ...settings, claudeArgs: claudeArgs.trim() });
+          onSave({ ...settings, claudeArgs: claudeArgs.trim(), meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL });
         }}
       >
         <h2>Configurações</h2>
@@ -44,6 +46,16 @@ export function SettingsDialog({ settings, onSave, onCancel }: Props) {
           onChange={(e) => setClaudeArgs(e.target.value)}
         />
         <p className="muted small hint">Usados em toda sessão nova. As sessões abertas não mudam.</p>
+
+        <label htmlFor="mepro-url">Endereço do ME.PRO</label>
+        <input
+          id="mepro-url"
+          className="mono"
+          placeholder={DEFAULT_MEPRO_URL}
+          value={meproUrl}
+          onChange={(e) => setMeproUrl(e.target.value)}
+        />
+        <p className="muted small hint">Para reconhecer links de card em "Criar a partir de" e abrir o card pelo cabeçalho da sessão.</p>
 
         <h3 className="section-title">Atalhos</h3>
         <dl className="shortcuts">

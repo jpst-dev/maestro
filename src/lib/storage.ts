@@ -1,14 +1,17 @@
 import { load } from "@tauri-apps/plugin-store";
 import type { Project } from "../types";
+import { DEFAULT_MEPRO_URL } from "./source";
 
 const FILE = "workspace.json";
 
 export type Settings = {
   /** Argumentos extras passados ao `claude` em toda sessão nova (ex.: --model opus). */
   claudeArgs: string;
+  /** Endereço do ME.PRO, para reconhecer links de card e abrir o card. */
+  meproUrl: string;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "" };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

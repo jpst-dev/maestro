@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, TaskTarget, Usage, Worktree } from "./types";
-import { folderName, monogram, nextColor, slugify } from "./lib/projects";
+import type { TaskPlan } from "./lib/source";
+import { folderName, monogram, nextColor } from "./lib/projects";
 import { applyActivity, attentionQueue, lookOf, nextInQueue } from "./lib/attention";
 import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
@@ -96,14 +97,19 @@ export default function App() {
 
   const removeProject = (id: string) => setProjects((prev) => prev.filter((p) => p.id !== id));
 
-  const createSession = async (projectId: string, title: string, target: TaskTarget) => {
+  const createSession = async (projectId: string, plan: TaskPlan, target: TaskTarget) => {
     const project = projects.find((p) => p.id === projectId);
     if (!project) return;
     let cwd = project.path;
     let branch: string | null;
     let worktreePath: string | undefined;
     if (target.kind === "new-worktree") {
-      const wt = await invoke<Worktree>("worktree_create", { repo: project.path, name: slugify(title) });
+      const wt = await invoke<Worktree>("worktree_create", {
+        repo: project.path,
+        name: target.dirName,
+        branch: target.branch,
+        existing: target.existing,
+      });
       cwd = worktreePath = wt.path;
       branch = wt.branch;
     } else if (target.kind === "existing") {
@@ -113,7 +119,8 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    setSessions((prev) => [...prev, { id, projectId, title, branch, cwd, worktreePath, status: "idle" }]);
+    const { title, card, prompt } = plan;
+    setSessions((prev) => [...prev, { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt }]);
     setSelectedId(id);
     setDialogOpen(false);
   };
@@ -243,6 +250,14 @@ export default function App() {
                   </div>
                 )}
                 <div className="muted small">
+                  {current.card && (
+                    <>
+                      <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title="Abrir o card no ME.PRO">
+                        {current.card.key}
+                      </button>{" "}
+                      ·{" "}
+                    </>
+                  )}
                   {currentProject.name} · <span className="mono">{current.branch ?? "sem git"}</span> ·{" "}
                   {current.worktreePath ? "worktree própria" : "pasta principal"}
                 </div>
@@ -283,6 +298,7 @@ export default function App() {
                 sessionId={s.id}
                 cwd={s.cwd}
                 claudeArgs={settings.claudeArgs}
+                prompt={s.prompt}
                 visible={s.id === selectedId}
                 onSpawnError={onSpawnError}
               />
@@ -295,6 +311,7 @@ export default function App() {
         <NewTaskDialog
           projects={projects}
           defaultProjectId={currentProject?.id}
+          meproUrl={settings.meproUrl}
           onCreate={createSession}
           onCancel={() => setDialogOpen(false)}
         />

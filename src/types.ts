@@ -60,12 +60,16 @@ export type Session = {
   /** Quando passou a precisar de você (ms), para ordenar a fila. */
   attentionAt?: number;
   usage?: Usage;
+  /** Card do ME.PRO de onde a tarefa nasceu. */
+  card?: { key: string; url: string } | null;
+  /** Primeiro pedido enviado ao Claude ao abrir a sessão. */
+  prompt?: string | null;
 };
 
 export type Worktree = { path: string; branch: string | null; main: boolean };
 
 /** Onde a nova tarefa vai rodar. */
 export type TaskTarget =
-  | { kind: "new-worktree" }
+  | { kind: "new-worktree"; dirName: string; branch: string; existing: boolean }
   | { kind: "main" }
   | { kind: "existing"; path: string; branch: string | null };
