@@ -79,7 +79,7 @@ export function Board(p: Props) {
             const items = laneSessions(sessions, lane.id, p.states);
             if (lane.id === "merged" && items.length === 0) return null;
             return (
-              <section key={lane.id} className="board-column" aria-label={lane.label} data-lane={lane.id} data-empty={items.length === 0 || undefined}>
+              <section key={lane.id} className="board-column" aria-label={lane.label} data-lane={lane.id}>
                 <header data-tip={lane.hint} data-tip-side="below-start">
                   <span className="board-dot" />
                   <span className="board-lane-name">{lane.label}</span>

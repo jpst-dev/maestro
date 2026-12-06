@@ -94,7 +94,8 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   }
   if (look === "working") return { lane: "working", label: "Trabalhando", tone: "working" };
   if (needsYou(session)) return { lane: "action", label: "Terminou", tone: "attention" };
-  if (!open) return { lane: "working", label: LOOK_LABEL[look], tone: "neutral" };
+  // Sem PR ainda, a tarefa segue em andamento; "Pronta" ali parecia "terminada".
+  if (!open) return { lane: "working", label: look === "ready" ? "Parada" : LOOK_LABEL[look], tone: "neutral" };
   if (open.draft) return { lane: "review", label: "Rascunho", tone: "neutral" };
   if (open.ci === "running") return { lane: "review", label: "CI rodando", tone: "neutral" };
   if (open.review === "approved") return { lane: "ready", label: open.ci === "passed" ? "Pronto" : "Aprovado", tone: "success" };
