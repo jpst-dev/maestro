@@ -81,7 +81,12 @@ sintaxe são uma paleta à parte.
   branch · pasta · MR. O estado não se repete aqui (já está na aba e na lateral).
 - **Diálogos longos:** dividir em seções com `segmented` (ex.: Configurações:
   Geral, Integrações, Atalhos) em vez de rolar. 16 px entre grupos de campos.
-- **Quadro:** colunas vazias ficam estreitas; as com cartões dividem o resto.
+- **Quadro:** raias no estilo do agent-orchestrator (Trabalhando, Precisa de
+  você, Em revisão, Pronto para merge, Mergeado só quando tiver cartão). A cor
+  da raia aparece só no ponto, no nome em caixa alta e num brilho suave no
+  topo; o cartão é neutro e leva a sigla do projeto. O rótulo de estado do
+  cartão é ponto + texto (nunca só o ponto). Raias vazias ficam estreitas; as
+  com cartões dividem o resto. Lógica em `src/lib/board.ts` (`cardStatus`).
 
 ## Estados de tela
 

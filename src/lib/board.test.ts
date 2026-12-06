@@ -1,43 +1,64 @@
 import { describe, expect, it } from "vitest";
-import { changesReason, daysToExpire, expiryWarning, stageOf, type MergeRequest } from "./board";
+import { cardStatus, crFooter, daysToExpire, expiryWarning, laneSessions, type ChangeRequest } from "./board";
+import type { Session } from "../types";
 
-const mr = (over: Partial<MergeRequest> = {}): MergeRequest => ({
-  iid: 1,
+const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
+  provider: "github",
+  number: 52,
   title: "t",
-  state: "opened",
+  state: "open",
   draft: false,
   webUrl: "u",
-  hasConflicts: false,
-  mergeStatus: "mergeable",
-  comments: 0,
+  targetBranch: "main",
+  conflict: false,
+  blocker: null,
+  review: "pending",
   approvedBy: [],
-  targetBranch: "master",
+  comments: 0,
+  ci: "none",
   ...over,
 });
 
-describe("stageOf", () => {
-  it("sem MR ou MR fechado é construindo", () => {
-    expect(stageOf(null)).toBe("building");
-    expect(stageOf(undefined)).toBe("building");
-    expect(stageOf(mr({ state: "closed" }))).toBe("building");
+const idle = { status: "finished", unseen: false } as const;
+const lane = (s: Pick<Session, "status" | "unseen">, c: ChangeRequest | null) => cardStatus(s, c).lane;
+
+describe("cardStatus", () => {
+  it("sem PR fica em Trabalhando, com o estado do Claude", () => {
+    expect(cardStatus({ status: "working" }, null)).toEqual({ lane: "working", label: "Trabalhando", tone: "working" });
+    expect(cardStatus(idle, null)).toEqual({ lane: "working", label: "Pronta", tone: "neutral" });
+    expect(lane(idle, cr({ state: "closed" }))).toBe("working");
   });
-  it("MR aberto sem nada é revisão", () => {
-    expect(stageOf(mr())).toBe("review");
+  it("o que pede ação vai para Precisa de você, mesmo com PR aprovado", () => {
+    expect(cardStatus({ status: "input" }, cr({ review: "approved" })).label).toBe("Precisa de você");
+    expect(cardStatus({ status: "error" }, null)).toMatchObject({ lane: "action", tone: "danger" });
+    expect(cardStatus(idle, cr({ ci: "failed", review: "approved" }))).toMatchObject({ lane: "action", label: "CI falhou" });
+    expect(cardStatus(idle, cr({ conflict: true })).label).toBe("Conflito");
+    expect(cardStatus(idle, cr({ review: "changes" })).label).toBe("Mudanças pedidas");
+    expect(cardStatus(idle, cr({ blocker: "discussions" })).label).toBe("Discussões abertas");
+    expect(cardStatus({ status: "finished", unseen: true }, null)).toMatchObject({ lane: "action", label: "Terminou" });
   });
-  it("conflito, rascunho e discussões são ajustes, mesmo aprovado", () => {
-    expect(stageOf(mr({ hasConflicts: true, approvedBy: ["Maria"] }))).toBe("changes");
-    expect(stageOf(mr({ draft: true }))).toBe("changes");
-    expect(stageOf(mr({ mergeStatus: "discussions_not_resolved" }))).toBe("changes");
+  it("Claude corrigindo um PR com CI falho conta como precisa de você só pelo PR", () => {
+    expect(lane({ status: "working" }, cr({ ci: "failed" }))).toBe("action");
+    expect(lane({ status: "working" }, cr({ review: "approved" }))).toBe("working");
   });
-  it("aprovado e mergeado", () => {
-    expect(stageOf(mr({ approvedBy: ["Maria"] }))).toBe("approved");
-    expect(stageOf(mr({ state: "merged", hasConflicts: true }))).toBe("merged");
+  it("PR aberto: revisão, pronto e mergeado", () => {
+    expect(cardStatus(idle, cr())).toMatchObject({ lane: "review", label: "Esperando review" });
+    expect(cardStatus(idle, cr({ draft: true })).label).toBe("Rascunho");
+    expect(cardStatus(idle, cr({ ci: "running" })).label).toBe("CI rodando");
+    expect(cardStatus(idle, cr({ review: "approved", ci: "passed" }))).toMatchObject({ lane: "ready", label: "Pronto" });
+    expect(cardStatus(idle, cr({ review: "approved" }))).toMatchObject({ lane: "ready", label: "Aprovado" });
+    expect(lane({ status: "input" }, cr({ state: "merged" }))).toBe("merged");
   });
-  it("motivo dos ajustes", () => {
-    expect(changesReason(mr({ hasConflicts: true }))).toBe("Conflito");
-    expect(changesReason(mr({ mergeStatus: "discussions_not_resolved" }))).toBe("Discussões abertas");
-    expect(changesReason(mr({ draft: true }))).toBe("Rascunho");
-    expect(changesReason(mr())).toBeNull();
+  it("rodapé do cartão", () => {
+    expect(crFooter(null)).toBe("sem PR ainda");
+    expect(crFooter(cr())).toBe("PR #52 · aberto");
+    expect(crFooter(cr({ provider: "gitlab", number: 42, draft: true }))).toBe("MR !42 · rascunho");
+    expect(crFooter(cr({ state: "merged" }))).toBe("PR #52 · mergeado");
+  });
+  it("Precisa de você em ordem de chegada", () => {
+    const s = (id: string, attentionAt?: number) => ({ id, status: "input", attentionAt }) as Session;
+    const list = [s("b", 20), s("a", 10), s("c")];
+    expect(laneSessions(list, "action", {}).map((x) => x.id)).toEqual(["a", "b", "c"]);
   });
 });
 
@@ -53,5 +74,6 @@ describe("vencimento do token", () => {
     expect(expiryWarning("2026-12-07", now)).toBe("O token do GitLab vence em 1 dia");
     expect(expiryWarning("2026-12-06", now)).toBe("O token do GitLab vence hoje");
     expect(expiryWarning("2026-12-01", now)).toBe("O token do GitLab venceu");
+    expect(expiryWarning("2026-12-06", now, "GitHub")).toBe("O token do GitHub vence hoje");
   });
 });

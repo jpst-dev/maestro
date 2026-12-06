@@ -2,7 +2,7 @@ import { load } from "@tauri-apps/plugin-store";
 import type { Project } from "../types";
 import { DEFAULT_MEPRO_URL } from "./source";
 import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
-import { DEFAULT_GITLAB_URL } from "./board";
+import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "./board";
 
 const FILE = "workspace.json";
 
@@ -15,9 +15,11 @@ export type Settings = {
   worktreeTemplate: string;
   /** Endereço do GitLab do quadro. O token fica no cofre do sistema. */
   gitlabUrl: string;
+  /** Endereço do GitHub (github.com ou Enterprise). O token fica no cofre do sistema. */
+  githubUrl: string;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
