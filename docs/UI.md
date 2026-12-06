@@ -19,6 +19,8 @@ guia no mesmo PR e explique o porquê.
    pequeno, mas com respiro e alinhamento consistentes.
 5. **Teclado primeiro.** Tudo o que se faz com o mouse tem foco visível e,
    se for frequente, um atalho (`src/lib/shortcuts.ts`).
+6. **Modular.** A pessoa ajusta o layout (barra lateral, terminal/código,
+   coluna de arquivos) e ele volta igual na próxima abertura.
 
 ## Tokens (em `src/styles.css`, `:root`)
 
@@ -31,7 +33,12 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 | Texto | `--text` `--text-secondary` `--muted` | principal / resumo / metadados. `--faint` só em ícone, nunca em texto |
 | Ação | `--accent` `--accent-ink` `--accent-soft*` | foco, link, botão principal, item escolhido |
 | Estados | `--working` `--attention*` `--danger*` `--success*` `--merged` `--exited` | sempre com forma ou texto junto (ver abaixo) |
-| Raio | `--radius-sm` 6 · `--radius` 8 · `--radius-lg` 12 | controle pequeno / botão, campo, cartão / diálogo |
+| Interação | `--hover` `--pressed` | camadas translúcidas por cima do fundo que já existe (ver "Hover") |
+| Espaço | `--space-1` 4 · `-2` 8 · `-3` 12 · `-4` 16 · `-5` 20 · `-6` 24 · `-8` 32 (`--space-0` 2 só dentro de controle) | todo `padding`, `margin` e `gap`. Grade de 4 px: nada de 5, 6, 10, 14, 18 |
+| Controle | `--control-xs` 24 · `-sm` 28 · `-md` 32 · `-lg` 40 | altura de botão, campo, segmento, ícone |
+| Layout | `--titlebar-h` 40 · `--sidebar-w` 280 · `--sidebar-rail-w` 56 | medidas fixas do esqueleto |
+| Raio | `--radius-xs` 4 · `-sm` 6 · `--radius` 8 · `-lg` 12 · `-pill` | dentro de controle / controle pequeno / botão, campo, cartão / diálogo, raia / etiqueta |
+| Movimento | `--fast` (120 ms) | toda transição de hover e abertura |
 | Fonte | `--font-ui` `--font-mono` | interface / branch, caminho, atalho, código |
 | Tamanho | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 · `--text-lg` 16 · `--text-xl` 22 | metadado / secundário / corpo / título de área e de diálogo / estado vazio. Campos herdam 14 do `:root`. Nada fora da escala |
 
@@ -55,15 +62,70 @@ sintaxe são uma paleta à parte.
 - **Fundo suave + texto claro** para etiquetas de estado (`--x-soft` +
   `--x-text`). Cor cheia só para o botão principal e para o ícone de estado.
 
+## Espaçamento
+
+Use a grade de 4 px, sempre por token. Os valores mais comuns:
+
+| Onde | Valor |
+| --- | --- |
+| Entre ícone e texto num botão ou linha | `--space-1` (4) a `--space-2` (8) |
+| Padding interno de linha, cartão, item de menu | `--space-2`/`--space-3` (8/12) |
+| Padding de painel (barra lateral, coluna) | `--space-3` (12) |
+| Padding horizontal de cabeçalho de área (sessão, quadro) | `--space-5` (20) |
+| Diálogo | `--space-6` (24) nas bordas, `--space-4` (16) entre grupos de campos, `--space-6` antes das ações |
+| Rótulo → campo / campo → dica | `--space-2` (8) / `--space-1` (4) |
+| Entre blocos de uma coluna (projetos, raias, cartões) | `--space-3` (12) |
+
+Alinhamento: a faixa colorida da sessão fica sob o centro da sigla do
+projeto; o botão da barra lateral na barra do app fica sobre o trilho.
+
+## Hover, ativo e foco
+
+Um padrão só para tudo que é neutro e clicável (linhas, abas, ícones, itens de
+menu, botões `btn-primary`/`btn-ghost`, filtros, cartões):
+
+- **Hover:** `background-image: linear-gradient(var(--hover), var(--hover))`,
+  uma camada por cima do fundo atual. Nunca troque o `background-color` no
+  hover: assim funciona igual sobre `--panel`, `--raised` ou `--bg`. O texto
+  sobe de `--muted` para `--text`.
+- **Pressionado:** a mesma camada com `--pressed`.
+- **Selecionado:** `--selected` como fundo; não muda no hover.
+- **Botões coloridos** (`btn-accent`, `btn-danger`): `filter: brightness(1.08)`
+  no hover e `0.95` pressionado.
+- **Campos:** a borda sobe para `--faint` no hover e o foco mostra o contorno
+  `--accent` de 2 px.
+- **Transição:** `var(--fast)` em cor, fundo e borda. Nada de mover o
+  elemento no hover.
+
+A lista de elementos que recebem o hover padrão fica no começo de
+`styles.css` ("Base"); um componente novo clicável entra nela.
+
+## Layout ajustável
+
+- **Barra lateral:** arraste a divisória (220 a 480 px); soltar abaixo de
+  160 px recolhe para um trilho de 56 px com a sigla e o estado de cada
+  sessão. Ctrl+Shift+L (⌘L) ou o botão na barra do app alterna. Duplo clique na
+  divisória volta a 280 px; setas mexem 16 px (Shift: 64).
+- **Terminal × código** e **coluna de arquivos:** mesmas divisórias.
+- **Divisórias:** classe `.splitter`: linha de 1 px, área de pegar de 9 px e
+  destaque `--accent` de 3 px no hover. Use `startDrag` de `src/lib/layout.ts`
+  (marca o body para o terminal não roubar o mouse) e salve no `localStorage`
+  ao soltar.
+
 ## Componentes
 
 - **Botões:** `btn-accent` = a ação principal da tela (no máximo uma por área);
   `btn-primary` = ação comum; `btn-ghost` = secundária; `btn-danger` = destrutiva,
-  sempre com confirmação. Alturas: 40 (diálogo), 28–30 (`btn-small`, barras).
-- **Botão de ícone:** `icon-btn`, 28×28 (34×34 no cabeçalho da sessão), ícone
+  sempre com confirmação. Alturas: `--control-lg` (diálogo, ação principal),
+  `btn-small` = `--control-sm` (barras), `btn-xs` = `--control-xs` (dentro de
+  cartão).
+- **Botão de ícone:** `icon-btn`, `--control-sm` (`--control-md` no cabeçalho da sessão), ícone
   do Lucide exportado em `Icons.tsx` (lucide.dev; nada de SVG desenhado à mão) (nunca caractere como ⇤ ↻ ×), `aria-label` obrigatório e
   `data-tip` com o nome da ação e o atalho. `data-tip-side="left"` em colunas
-  encostadas na direita, `"below-start"` à esquerda da tela.
+  encostadas na direita, `"below-start"` à esquerda da tela, `"right"` no
+  trilho da barra lateral.
+- **Segmentos:** `.segmented` (`--control-sm`; `--control-md` na barra
+  lateral); `.segmented-sm` para barras (Sessões/Quadro, Arquivos/Alterações).
 - **Dicas:** `data-tip` em controles (aparece em 0,3 s, no tema do app);
   `title` só para mostrar o texto inteiro de algo cortado com reticências.
 - **Menus:** `ActionMenu`. Ação destrutiva por último, depois de um separador,
@@ -121,7 +183,8 @@ no navegador com projetos de exemplo, sem o Tauri. No console, `preview.task(...
 `preview.activity(...)` e `preview.usage(...)` criam sessões e mudam o estado
 (veja `dev/mock.ts`). Antes de abrir um PR visual, confira:
 
-- [ ] Só tokens, nenhuma cor/tamanho solto novo
+- [ ] Só tokens, nenhuma cor/tamanho/espaço solto novo
+- [ ] Hover pelo padrão (camada `--hover`), nada de fundo trocado à mão
 - [ ] Tab percorre tudo, com foco visível; Esc fecha diálogos e menus
 - [ ] Ícones com `aria-label` e dica
 - [ ] Vazio, carregando, erro e nomes longos testados

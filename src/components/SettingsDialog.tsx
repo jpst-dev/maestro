@@ -30,6 +30,7 @@ const SHORTCUTS: [string, string][] = [
   ["B", "Alternar entre sessões e quadro"],
   ["O", "Mostrar ou esconder o código da sessão"],
   ["P", "Buscar arquivo da sessão pelo nome"],
+  ["L", "Recolher ou mostrar a barra lateral"],
 ];
 
 type Section = "general" | "integrations" | "shortcuts";

@@ -17,7 +17,8 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { ChangesIcon, CloseIcon, ExpandIcon, FilesIcon, RefreshIcon, SearchIcon, ShrinkIcon, SidePanelIcon } from "../Icons";
+import { ChangesIcon, ChevronIcon, CloseIcon, ExpandIcon, FilesIcon, RefreshIcon, SearchIcon, ShrinkIcon, SidePanelIcon } from "../Icons";
+import { clamp, startDrag } from "../../lib/layout";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 
 type OpenFile = {
@@ -500,21 +501,16 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   // ---------- Divisória entre árvore e editor ----------
 
   const startResize = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
     const start = layout.width;
-    const move = (ev: MouseEvent) => {
-      // A coluna fica à direita: arrastar para a esquerda alarga.
-      layout.width = Math.min(600, Math.max(180, start - (ev.clientX - startX)));
-      bump();
-    };
-    const up = () => {
-      localStorage.setItem("codeSideWidth", String(layout.width));
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-    };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
+    startDrag(
+      e,
+      (dx) => {
+        // A coluna fica à direita: arrastar para a esquerda alarga.
+        layout.width = clamp(start - dx, 180, 600);
+        bump();
+      },
+      () => localStorage.setItem("codeSideWidth", String(layout.width)),
+    );
   };
 
   const changeCount = panel.changes.length;
@@ -666,10 +662,10 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
         </div>
       ) : (
         <>
-          <div className="code-splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" />
+          <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura da coluna de arquivos" />
       <div className="code-side" style={{ width: layout.width }}>
         <div className="code-side-head">
-          <div className="segmented code-modes" role="group" aria-label="Mostrar">
+          <div className="segmented segmented-sm code-modes" role="group" aria-label="Mostrar">
             <button type="button" aria-pressed={panel.mode === "files"} onClick={() => ((panel.mode = "files"), bump())}>
               Arquivos
             </button>
@@ -765,7 +761,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
                     onClick={() => (entry.dir ? toggleDir(entry.path) : openFile(entry.path, { preview: true }))}
                     onDoubleClick={() => !entry.dir && openFile(entry.path)}
                   >
-                    <span className="code-caret">{entry.dir ? (row.open ? "▾" : "▸") : ""}</span>
+                    <span className="code-caret">{entry.dir ? <ChevronIcon open={row.open} /> : null}</span>
                     <span className="code-row-name">{entry.name}</span>
                     {row.loading && <span className="muted small">…</span>}
                   </button>
