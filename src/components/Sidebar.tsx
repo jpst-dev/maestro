@@ -1,7 +1,9 @@
 import type { Project, Session } from "../types";
 import { aggregateLook, LOOK_LABEL, lookOf, needsYou } from "../lib/attention";
 import { shortcutLabel } from "../lib/shortcuts";
-import { EditIcon, FolderIcon, PlusIcon } from "./Icons";
+import { useState } from "react";
+import { ChevronIcon, FolderIcon, PlusIcon } from "./Icons";
+import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
 
@@ -19,9 +21,29 @@ type Props = {
   onNewTaskIn: (projectId: string) => void;
   onAddProject: () => void;
   onEditProject: (id: string) => void;
+  onRevealProject: (id: string) => void;
+  onRemoveProject: (id: string) => void;
 };
 
+/** Projetos com as sessões recolhidas (fica salvo entre aberturas do app). */
+function loadCollapsed(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem("collapsedProjects") ?? "[]"));
+  } catch {
+    return new Set();
+  }
+}
+
 export function Sidebar(p: Props) {
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const toggle = (id: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      localStorage.setItem("collapsedProjects", JSON.stringify([...next]));
+      return next;
+    });
+
   const pending = p.sessions.filter(needsYou).length;
   const visible = p.sessions.filter((s) => p.filter === "all" || needsYou(s));
 
@@ -54,35 +76,48 @@ export function Sidebar(p: Props) {
           const shown = visible.filter((s) => s.projectId === proj.id);
           if (p.filter === "attention" && shown.length === 0) return null;
           const look = aggregateLook(all);
+          // No filtro "Precisa de você" o projeto sempre abre.
+          const folded = collapsed.has(proj.id) && p.filter === "all";
           return (
             <section key={proj.id} className="project" aria-label={proj.name}>
-              <header className="project-header" title={proj.path}>
-                <Monogram project={proj} />
-                <span className="project-name">{proj.name}</span>
+              <header className="project-header" data-folded={folded || undefined}>
+                <button
+                  type="button"
+                  className="project-toggle"
+                  aria-expanded={!folded}
+                  title={`${proj.path}\n${folded ? "Mostrar" : "Recolher"} as sessões`}
+                  onClick={() => toggle(proj.id)}
+                >
+                  <Monogram project={proj} />
+                  <span className="project-name">{proj.name}</span>
+                  <span className="project-chevron">
+                    <ChevronIcon open={!folded} />
+                  </span>
+                </button>
                 {look && <StatusIcon look={look} label={`${proj.name}: ${LOOK_LABEL[look]}`} />}
-                <span className="muted small" aria-label={`${all.length} sessões`}>
+                <span className="project-actions">
+                  <ProjectMenu
+                    name={proj.name}
+                    sessions={all.length}
+                    onEdit={() => p.onEditProject(proj.id)}
+                    onReveal={() => p.onRevealProject(proj.id)}
+                    onRemove={() => p.onRemoveProject(proj.id)}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Nova tarefa em ${proj.name}`}
+                    data-tip={`Nova tarefa em ${proj.name}`}
+                    onClick={() => p.onNewTaskIn(proj.id)}
+                  >
+                    <PlusIcon />
+                  </button>
+                </span>
+                <span className="muted small project-count" aria-label={`${all.length} sessões`}>
                   {all.length}
                 </span>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label={`Nova tarefa em ${proj.name}`}
-                  data-tip={`Nova tarefa em ${proj.name}`}
-                  onClick={() => p.onNewTaskIn(proj.id)}
-                >
-                  <PlusIcon />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label={`Editar ${proj.name}`}
-                  data-tip="Editar projeto"
-                  onClick={() => p.onEditProject(proj.id)}
-                >
-                  <EditIcon />
-                </button>
               </header>
-              {shown.map((s) => {
+              {!folded && shown.map((s) => {
                 const sLook = lookOf(s);
                 return (
                   <button

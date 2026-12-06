@@ -425,6 +425,11 @@ export default function App() {
           }}
           onAddProject={addProject}
           onEditProject={setEditingId}
+          onRevealProject={(id) => {
+            const project = projects.find((x) => x.id === id);
+            if (project) revealItemInDir(project.path);
+          }}
+          onRemoveProject={removeProject}
         />
 
         <main className="main">
