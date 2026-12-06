@@ -9,6 +9,12 @@ const projects = [
   { id: "p3", name: "claude-workspace", path: "C:/repos/claude-workspace", mono: "CW", color: "#5fd3a0" },
 ];
 const store: Record<string, unknown> = { projects, settings: {} };
+// ?builds na URL: TeamCity e Jenkins conectados e o meweb acompanhando builds.
+if (new URLSearchParams(location.search).has("builds")) {
+  (projects[0] as any).builds = { teamcity: ["MeWeb_Build"], jenkins: [] };
+  (projects[1] as any).builds = { teamcity: [], jenkins: ["grpc/core-deploy"] };
+  store.settings = { teamcityUrl: "https://teamcity.miisy.me", jenkinsUrl: "https://jenkins.miisy.me" };
+}
 let mcpRequest = 0;
 // Ids previsíveis (s1, s2…) para simular eventos de cada sessão.
 let nextId = 0;
@@ -45,6 +51,14 @@ mockIPC(
         return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
         return ((r: any) => r && { headSha: "abc123", ...r })((window as any).__review?.(a.branch) ?? null);
+      case "teamcity_status":
+        return { username: "joao", name: "João Teixeira", scopes: [], expiresAt: null };
+      case "jenkins_status":
+        return { username: "joao", name: "joao", scopes: [], expiresAt: null };
+      case "build_status":
+        return { builds: (window as any).__builds?.(a.branch) ?? [], error: null };
+      case "build_details":
+        return "## TeamCity \"MeWeb Build\" falhou\nhttps://tc/981";
       case "git_branches":
         return ["main", "develop"];
       case "git_branch":

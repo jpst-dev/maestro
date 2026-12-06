@@ -1,6 +1,6 @@
 /**
  * Quadro: em que raia está cada sessão, juntando o estado do Claude (hooks)
- * com o do PR/MR da branch (GitHub ou GitLab), no estilo do agent-orchestrator:
+ * com o do PR/MR da branch (GitHub ou GitLab) e os builds do TeamCity/Jenkins, no estilo do agent-orchestrator:
  * Trabalhando → Precisa de você → Em revisão → Pronto para merge.
  */
 import { needsYou, lookOf, LOOK_LABEL } from "./attention";
@@ -41,6 +41,47 @@ export type ChangeState = { loading: true } | { cr: ChangeRequest | null } | { e
 
 export const crOf = (state: ChangeState | undefined): ChangeRequest | null => (state && "cr" in state ? state.cr : null);
 
+export type BuildProvider = "teamcity" | "jenkins";
+
+/** Último build da branch no TeamCity ou no Jenkins (`build_status`). */
+export type Build = {
+  provider: BuildProvider;
+  /** O que está configurado no projeto (id da configuração ou caminho do job). */
+  config: string;
+  name: string;
+  /** Id do build no TeamCity, URL do build no Jenkins. */
+  id: string;
+  number: string;
+  ci: Ci;
+  webUrl: string;
+  revision: string | null;
+  statusText: string | null;
+};
+
+/** Builds de uma sessão: carregando, os achados (e o primeiro erro) ou nada configurado. */
+export type BuildState = { loading: true } | { builds: Build[]; error: string | null };
+
+export const buildsOf = (state: BuildState | undefined): Build[] => (state && "builds" in state ? state.builds : []);
+
+export const BUILD_NAME: Record<BuildProvider, string> = { teamcity: "TeamCity", jenkins: "Jenkins" };
+
+/** O pior entre vários resultados: falhou > rodando > passou > nada. */
+export function worstCi(...list: Ci[]): Ci {
+  for (const ci of ["failed", "running", "passed"] as const) if (list.includes(ci)) return ci;
+  return "none";
+}
+
+/**
+ * Chave do aviso de CI: PR + commit, mais os builds de fora que falharam
+ * (um build novo no TeamCity/Jenkins gera aviso novo). `null` se nada falhou.
+ */
+export function ciKey(cr: Pick<ChangeRequest, "number" | "headSha" | "ci"> | null, builds: Build[] = []): string | null {
+  const failed = builds.filter((b) => b.ci === "failed");
+  if (cr?.ci !== "failed" && failed.length === 0) return null;
+  const base = cr ? feedbackKey("ci", cr) : "ci:-:-";
+  return failed.length ? `${base}:b=${failed.map((b) => `${b.provider}#${b.id}`).join(",")}` : base;
+}
+
 export type Lane = "working" | "action" | "review" | "ready" | "merged";
 
 export const LANES: { id: Lane; label: string; hint: string }[] = [
@@ -75,18 +116,25 @@ export const feedbackKey = (kind: "ci" | "changes" | "conflict", cr: Pick<Change
 const FIXING: Record<"ci" | "changes" | "conflict", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito" };
 
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
-export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback">, cr: ChangeRequest | null): CardStatus {
+export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback">, cr: ChangeRequest | null, builds: Build[] = []): CardStatus {
   if (cr?.state === "merged") return { lane: "merged", label: "Mergeado", tone: "merged" };
   const look = lookOf(session);
   if (look === "input") return { lane: "action", label: "Precisa de você", tone: "attention" };
   if (look === "error") return { lane: "action", label: "Erro", tone: "danger" };
 
   const open = cr?.state === "open" ? cr : null;
+  // CI do PR somado aos builds do TeamCity/Jenkins da mesma branch.
+  const ci = worstCi(open?.ci ?? "none", ...builds.map((b) => b.ci));
+  const ciFailed = ciKey(open, builds);
+  const ciLabel = open?.ci === "failed" ? "CI falhou" : "Build falhou";
+  // O Claude recebeu o aviso e está corrigindo: a vez é dele, não sua.
+  if (ciFailed) {
+    if (look === "working" && session.feedback?.key === ciFailed) return { lane: "working", label: open?.ci === "failed" ? FIXING.ci : "Corrigindo build", tone: "working" };
+    return { lane: "action", label: ciLabel, tone: "danger" };
+  }
   if (open) {
-    // O Claude recebeu o aviso e está corrigindo: a vez é dele, não sua.
-    const kind = open.ci === "failed" ? "ci" : open.review === "changes" ? "changes" : open.conflict ? "conflict" : null;
+    const kind = open.review === "changes" ? "changes" : open.conflict ? "conflict" : null;
     if (kind && look === "working" && session.feedback?.key === feedbackKey(kind, open)) return { lane: "working", label: FIXING[kind], tone: "working" };
-    if (open.ci === "failed") return { lane: "action", label: "CI falhou", tone: "danger" };
     if (open.conflict) return { lane: "action", label: "Conflito", tone: "attention" };
     if (open.review === "changes") return { lane: "action", label: "Mudanças pedidas", tone: "attention" };
     if (open.blocker === "discussions") return { lane: "action", label: "Discussões abertas", tone: "attention" };
@@ -97,14 +145,14 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   // Sem PR ainda, a tarefa segue em andamento; "Pronta" ali parecia "terminada".
   if (!open) return { lane: "working", label: look === "ready" ? "Parada" : LOOK_LABEL[look], tone: "neutral" };
   if (open.draft) return { lane: "review", label: "Rascunho", tone: "neutral" };
-  if (open.ci === "running") return { lane: "review", label: "CI rodando", tone: "neutral" };
-  if (open.review === "approved") return { lane: "ready", label: open.ci === "passed" ? "Pronto" : "Aprovado", tone: "success" };
+  if (ci === "running") return { lane: "review", label: "CI rodando", tone: "neutral" };
+  if (open.review === "approved") return { lane: "ready", label: ci === "passed" ? "Pronto" : "Aprovado", tone: "success" };
   return { lane: "review", label: "Esperando review", tone: "neutral" };
 }
 
 /** Sessões de uma raia; em "Precisa de você", da mais antiga para a mais nova. */
-export function laneSessions<T extends Session>(sessions: T[], lane: Lane, states: Record<string, ChangeState>): T[] {
-  const list = sessions.filter((s) => cardStatus(s, crOf(states[s.id])).lane === lane);
+export function laneSessions<T extends Session>(sessions: T[], lane: Lane, states: Record<string, ChangeState>, builds: Record<string, BuildState> = {}): T[] {
+  const list = sessions.filter((s) => cardStatus(s, crOf(states[s.id]), buildsOf(builds[s.id])).lane === lane);
   return lane === "action" ? list.sort((a, b) => (a.attentionAt ?? Infinity) - (b.attentionAt ?? Infinity)) : list;
 }
 

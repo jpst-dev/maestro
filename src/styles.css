@@ -464,6 +464,8 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-card-foot > .board-card-error { flex-shrink: 1; }
 .board-pr { border: none; background: none; padding: 0; color: var(--text-secondary); font: inherit; cursor: pointer; white-space: nowrap; }
 .board-pr:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.board-build { border: none; background: none; padding: 0; font: inherit; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.board-build:hover { text-decoration: underline; text-underline-offset: 2px; }
 .board-comments { display: inline-flex; align-items: center; gap: var(--space-1); }
 .board-ci[data-ci="passed"] { color: var(--success-text); }
 .board-ci[data-ci="failed"] { color: var(--danger-text); }
