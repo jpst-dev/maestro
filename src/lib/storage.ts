@@ -28,7 +28,7 @@ export type Settings = {
   mcp: { github: boolean; gitlab: boolean; jira: boolean };
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: true, gitlab: false, jira: false } };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false } };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

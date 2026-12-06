@@ -180,14 +180,62 @@ pub struct ExternalMcpRequest {
     pub base_url: String,
 }
 
-/// GitHub e GitLab só entram se o remoto do repositório for deles; o Jira entra sempre.
+/// GitHub e GitLab só entram se o remoto do repositório for deles; o Jira entra
+/// sempre. Nenhum entra se a pessoa já tem um MCP com o mesmo nome ou endereço
+/// no Claude Code (o dela vale mais e não pode ser sobrescrito nem duplicado).
 fn external_mcps(cwd: &str, wanted: Vec<ExternalMcpRequest>) -> Vec<crate::mcp::ExternalMcp> {
     let remote = crate::review::origin(cwd).and_then(|r| crate::gitlab::parse_remote(&r)).map(|(host, _)| host);
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
+    let existing = existing_mcps(std::path::Path::new(cwd), home.as_deref());
     wanted
         .into_iter()
         .filter(|w| w.kind == "jira" || remote.as_deref() == Some(crate::gitlab::host_of(&w.base_url).as_str()))
         .filter_map(|w| crate::mcp::ExternalMcp::for_kind(&w.kind, &w.base_url))
+        .filter(|e| !existing.iter().any(|(name, url)| name.eq_ignore_ascii_case(&e.name) || same_url(url, &e.url)))
         .collect()
+}
+
+fn same_url(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('/').to_lowercase();
+    !a.is_empty() && norm(a) == norm(b)
+}
+
+/// MCPs que a pessoa já configurou no Claude Code: (nome, url). Lê o escopo de
+/// usuário e o local (~/.claude.json) e o do projeto (.mcp.json). Conectores
+/// da conta claude.ai não ficam em arquivo e não aparecem aqui.
+pub fn existing_mcps(cwd: &std::path::Path, home: Option<&std::path::Path>) -> Vec<(String, String)> {
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let collect = |v: Option<&serde_json::Value>, out: &mut Vec<(String, String)>| {
+        if let Some(map) = v.and_then(|v| v.as_object()) {
+            for (name, cfg) in map {
+                let url = cfg.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
+                out.push((name.clone(), url));
+            }
+        }
+    };
+    let mut out = Vec::new();
+    if let Some(cfg) = home.and_then(|h| read(h.join(".claude.json"))) {
+        collect(cfg.get("mcpServers"), &mut out);
+        // Escopo local: por pasta de projeto (a sessão pode estar numa subpasta ou worktree).
+        if let Some(projects) = cfg.get("projects").and_then(|p| p.as_object()) {
+            let here = cwd.to_string_lossy().replace('\\', "/").to_lowercase();
+            for (path, p) in projects {
+                let path = path.replace('\\', "/").to_lowercase();
+                if here == path || here.starts_with(&format!("{path}/")) {
+                    collect(p.get("mcpServers"), &mut out);
+                }
+            }
+        }
+    }
+    let mut dir = Some(cwd);
+    while let Some(d) = dir {
+        if let Some(cfg) = read(d.join(".mcp.json")) {
+            collect(cfg.get("mcpServers"), &mut out);
+            break;
+        }
+        dir = d.parent();
+    }
+    out
 }
 
 #[tauri::command]
@@ -390,6 +438,28 @@ pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn le_mcps_ja_configurados() {
+        let base = std::env::temp_dir().join(format!("cw-mcp-{}", std::process::id()));
+        let home = base.join("home");
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let repo_s = repo.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            home.join(".claude.json"),
+            format!(r#"{{"mcpServers":{{"meu-github":{{"type":"http","url":"https://api.githubcopilot.com/mcp"}}}},"projects":{{"{repo_s}":{{"mcpServers":{{"gitlab":{{"type":"http","url":"https://g/api/v4/mcp"}}}}}},"/outro":{{"mcpServers":{{"x":{{}}}}}}}}}}"#),
+        )
+        .unwrap();
+        std::fs::write(repo.join(".mcp.json"), r#"{"mcpServers":{"atlassian":{"type":"http","url":"https://mcp.atlassian.com/v2/mcp"}}}"#).unwrap();
+        let found = existing_mcps(&repo.join("sub"), Some(&home));
+        let names: Vec<_> = found.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["meu-github", "gitlab", "atlassian"]);
+        assert!(same_url("https://api.githubcopilot.com/mcp", "https://api.githubcopilot.com/mcp/"));
+        assert!(!same_url("", "https://x"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn decode_junta_caractere_cortado() {

@@ -146,7 +146,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         {mcpCheck(
           "jira",
           "Dar ao Claude das sessões o MCP do Jira (Atlassian)",
-          <>Só Jira Cloud. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">atlassian</span> e autorize no navegador. O Claude passa a ler e comentar issues e mudar status.</>,
+          <>Para quem ainda não tem o MCP do Jira no Claude Code (só Jira Cloud). Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">atlassian</span> e autorize no navegador. Se você já tem um configurado, o seu continua valendo.</>,
         )}
         <label htmlFor="key-source">Chave solta em "Criar a partir de" (ex.: ABC-123)</label>
         <select id="key-source" value={keySource} onChange={(e) => setKeySource(e.target.value as "mepro" | "jira")}>
@@ -166,7 +166,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         {mcpCheck(
           "github",
           "Dar ao Claude das sessões o MCP do GitHub",
-          <>Usa o token acima, sem gravá-lo em arquivo: o Claude lê PRs, checks, logs e issues dos repositórios do GitHub. Para comentar ou abrir PR pelo MCP, o token precisa de escrita.</>,
+          <>Para quem ainda não tem o MCP do GitHub no Claude Code. Usa o token acima, sem gravá-lo em arquivo. Se você já tem um MCP do GitHub configurado, o seu continua valendo e este não entra. Para comentar ou abrir PR pelo MCP, o token precisa de escrita.</>,
         )}
         <ForgeConnect
           kind="gitlab"
@@ -179,7 +179,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         {mcpCheck(
           "gitlab",
           "Dar ao Claude das sessões o MCP do GitLab",
-          <>O GitLab só aceita login OAuth no MCP: na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">gitlab</span> e autorize no navegador. Dá ao Claude MRs, pipelines, issues e comentários.</>,
+          <>Para quem ainda não tem o MCP do GitLab no Claude Code. O GitLab só aceita login OAuth: na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">gitlab</span> e autorize no navegador. Se você já tem um configurado, o seu continua valendo.</>,
         )}
 
         </div>
