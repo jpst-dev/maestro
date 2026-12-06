@@ -79,3 +79,48 @@ export function backendRecipe(recipe: Recipe, vars: RecipeVars) {
 export function hasPrepareSteps(recipe: Recipe | undefined): boolean {
   return !!recipe && [recipe.copy, recipe.link, recipe.setup].some((t) => recipeLines(t).length > 0);
 }
+
+/** Formato de `.claude-workspace.json` (versionado no repositório). */
+export type RepoConfig = {
+  worktree?: {
+    path?: string;
+    copy?: string[];
+    link?: string[];
+    env?: Record<string, string>;
+    setup?: string[];
+  };
+};
+
+const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/** Receita a partir do arquivo do repositório (campos ausentes ficam vazios). */
+export function recipeFromRepo(config: RepoConfig | null | undefined): Recipe | null {
+  const wt = config?.worktree;
+  if (!wt || typeof wt !== "object") return null;
+  const env = wt.env && typeof wt.env === "object" ? Object.entries(wt.env).map(([k, v]) => `${k}=${String(v)}`) : [];
+  return {
+    worktreePath: typeof wt.path === "string" ? wt.path : "",
+    copy: strList(wt.copy).join("\n"),
+    link: strList(wt.link).join("\n"),
+    env: env.join("\n"),
+    setup: strList(wt.setup).join("\n"),
+  };
+}
+
+/** Arquivo do repositório a partir da receita (comentários `#` ficam de fora). */
+export function recipeToRepo(recipe: Recipe): RepoConfig {
+  const env: Record<string, string> = {};
+  for (const line of recipeLines(recipe.env)) {
+    const eq = line.indexOf("=");
+    if (eq > 0) env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return {
+    worktree: {
+      path: recipe.worktreePath.trim() || undefined,
+      copy: recipeLines(recipe.copy),
+      link: recipeLines(recipe.link),
+      env,
+      setup: recipeLines(recipe.setup),
+    },
+  };
+}

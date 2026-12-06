@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backendRecipe, EMPTY_RECIPE, hasPrepareSteps, MEWEB_DRAFT, recipeEnv, recipeLines } from "./recipe";
+import { backendRecipe, EMPTY_RECIPE, hasPrepareSteps, MEWEB_DRAFT, recipeEnv, recipeFromRepo, recipeLines, recipeToRepo } from "./recipe";
 
 const vars = { worktree: "C:/wt/PF-1/s/meweb", main: "C:/ME/Sandboxes/MEWeb", raiz: "C:/wt/PF-1", tarefa: "PF-1" };
 
@@ -22,5 +22,22 @@ describe("receita", () => {
   });
   it("comandos recebem os marcadores", () => {
     expect(backendRecipe({ ...EMPTY_RECIPE, setup: "echo {main}" }, vars).setup).toEqual(["echo C:/ME/Sandboxes/MEWeb"]);
+  });
+});
+
+describe("arquivo .claude-workspace.json", () => {
+  it("ida e volta sem os comentários", () => {
+    const file = recipeToRepo(MEWEB_DRAFT);
+    expect(file.worktree?.link).toEqual(["dotNET/packages", "dotNET/Web/packages"]);
+    expect(file.worktree?.env).toEqual({ ME_HOME: "{raiz}", ME_MEWEB: "{worktree}" });
+    const back = recipeFromRepo(JSON.parse(JSON.stringify(file)))!;
+    expect(back.worktreePath).toBe("C:/wt/{tarefa}/s/meweb");
+    expect(recipeEnv(back, vars)).toEqual(recipeEnv(MEWEB_DRAFT, vars));
+    expect(backendRecipe(back, vars)).toEqual(backendRecipe(MEWEB_DRAFT, vars));
+  });
+  it("arquivo sem worktree ou com tipos errados", () => {
+    expect(recipeFromRepo(null)).toBeNull();
+    expect(recipeFromRepo({})).toBeNull();
+    expect(recipeFromRepo({ worktree: { copy: ["a", 3 as unknown as string] } })).toMatchObject({ copy: "a", link: "" });
   });
 });

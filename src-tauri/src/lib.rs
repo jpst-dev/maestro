@@ -22,6 +22,8 @@ pub fn run() {
             git::worktree_is_dirty,
             git::worktree_remove,
             prepare::worktree_prepare,
+            prepare::repo_config_read,
+            prepare::repo_config_write,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Claude Workspace");

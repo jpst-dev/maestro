@@ -241,6 +241,28 @@ pub fn worktree_prepare(app: AppHandle, id: String, main: String, worktree: Stri
     });
 }
 
+/// Arquivo versionado com a receita, na raiz do repositório. O time
+/// compartilha pelo git e o Claude da sessão pode ler e editar.
+pub const REPO_FILE: &str = ".claude-workspace.json";
+
+/// Conteúdo de `.claude-workspace.json` do projeto, se existir.
+#[tauri::command]
+pub fn repo_config_read(repo: String) -> Result<Option<serde_json::Value>, String> {
+    let file = Path::new(&repo).join(REPO_FILE);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| format!("{REPO_FILE} inválido: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Grava `.claude-workspace.json` (formatado, com quebra de linha no fim).
+#[tauri::command]
+pub fn repo_config_write(repo: String, config: serde_json::Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())? + "\n";
+    std::fs::write(Path::new(&repo).join(REPO_FILE), text).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +326,19 @@ mod tests {
         assert!(!wt.join("packages").exists());
         assert!(main.join("packages/lib/x.dll").exists(), "o checkout principal não pode perder nada");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn arquivo_do_repo_ida_e_volta() {
+        let dir = std::env::temp_dir().join(format!("cw-repocfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = dir.to_string_lossy().into_owned();
+        assert_eq!(repo_config_read(repo.clone()).unwrap(), None);
+        let cfg = serde_json::json!({"worktree": {"path": "C:/wt/{tarefa}/{repo}", "link": ["packages"]}});
+        repo_config_write(repo.clone(), cfg.clone()).unwrap();
+        assert_eq!(repo_config_read(repo.clone()).unwrap(), Some(cfg));
+        std::fs::write(dir.join(REPO_FILE), "{ quebrado").unwrap();
+        assert!(repo_config_read(repo).unwrap_err().contains("inválido"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

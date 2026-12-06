@@ -5,7 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, TaskTarget, Usage, Worktree } from "./types";
 import type { TaskPlan } from "./lib/source";
-import { backendRecipe, hasPrepareSteps, recipeEnv, type RecipeVars } from "./lib/recipe";
+import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { folderName, monogram, nextColor } from "./lib/projects";
 import { applyActivity, attentionQueue, lookOf, nextInQueue } from "./lib/attention";
@@ -111,13 +111,16 @@ export default function App() {
     let branch: string | null;
     let worktreePath: string | undefined;
     let root: string | undefined;
+    // Receita do repositório (.claude-workspace.json) vale mais que a do app.
+    const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
+    const recipe = recipeFromRepo(repoConfig) ?? project.recipe;
     if (target.kind === "new-worktree") {
       const wt = await invoke<Worktree>("worktree_create", {
         repo: project.path,
         name: target.dirName,
         branch: target.branch,
         existing: target.existing,
-        pathTemplate: project.recipe?.worktreePath.trim() || settings.worktreeTemplate,
+        pathTemplate: recipe?.worktreePath.trim() || settings.worktreeTemplate,
         task: plan.card?.key ?? target.dirName,
       });
       cwd = worktreePath = wt.path;
@@ -131,7 +134,6 @@ export default function App() {
     }
     const id = crypto.randomUUID();
     const { title, card, prompt } = plan;
-    const recipe = project.recipe;
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
     // A receita prepara só worktrees novas; as variáveis valem para todas.
