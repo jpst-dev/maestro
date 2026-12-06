@@ -1,4 +1,5 @@
 mod activity;
+mod files;
 mod git;
 mod gitlab;
 mod mcp;
@@ -13,6 +14,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(pty::PtyManager::default())
         .manage(mcp::McpState::new())
+        .manage(files::FileIndex::default())
         .setup(|app| {
             use tauri::Manager;
             mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
@@ -23,6 +25,13 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            files::fs_list_dir,
+            files::fs_read_file,
+            files::fs_mtime,
+            files::fs_write_file,
+            files::fs_find,
+            files::git_changes,
+            files::git_head_file,
             git::git_branch,
             git::git_branches,
             git::worktree_list,

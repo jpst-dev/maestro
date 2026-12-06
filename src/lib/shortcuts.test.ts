@@ -22,6 +22,9 @@ describe("matchShortcut", () => {
     expect(matchShortcut(key("KeyE", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "toggle-attention" });
     expect(matchShortcut(key("KeyU", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "next-attention" });
     expect(matchShortcut(key("KeyB", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "toggle-board" });
+    expect(matchShortcut(key("KeyO", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "toggle-code" });
+    expect(matchShortcut(key("KeyP", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "find-file" });
+    expect(matchShortcut(key("KeyP", { ctrlKey: true }), false)).toBeNull();
   });
   it("ignora outras teclas", () => {
     expect(matchShortcut(key("KeyX", { metaKey: true }), true)).toBeNull();

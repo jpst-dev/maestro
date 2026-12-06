@@ -23,6 +23,8 @@ const SHORTCUTS: [string, string][] = [
   ["U", "Ir para a próxima sessão que precisa de você"],
   ["E", "Mostrar só o que precisa de você"],
   ["B", "Alternar entre sessões e quadro"],
+  ["O", "Mostrar ou esconder o código da sessão"],
+  ["P", "Buscar arquivo da sessão pelo nome"],
 ];
 
 export function SettingsDialog({ settings, gitlab, onGitlab, onSave, onCancel }: Props) {

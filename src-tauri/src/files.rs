@@ -1,0 +1,513 @@
+//! Arquivos da sessão para o painel de código: árvore carregada pasta a pasta
+//! (respeitando o .gitignore), leitura e gravação de arquivos, busca por nome
+//! e as alterações em relação ao último commit.
+//!
+//! Todo caminho vem relativo à pasta da sessão (`root`) e é conferido para não
+//! sair dela.
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, UNIX_EPOCH};
+
+use ignore::WalkBuilder;
+use serde::Serialize;
+
+/// Arquivos maiores que isso não abrem no editor.
+const MAX_FILE: u64 = 5 * 1024 * 1024;
+/// A lista de arquivos para a busca por nome é refeita depois disso.
+const INDEX_TTL_SECS: u64 = 30;
+/// Limite da lista para a busca, para repositórios gigantes.
+const INDEX_MAX: usize = 300_000;
+
+/// Junta `rel` à pasta da sessão sem deixar sair dela (`..`, caminho absoluto).
+fn resolve(root: &str, rel: &str) -> Result<PathBuf, String> {
+    let mut path = PathBuf::from(root);
+    for part in Path::new(rel).components() {
+        match part {
+            Component::Normal(p) => path.push(p),
+            Component::CurDir => {}
+            _ => return Err(format!("Caminho fora da pasta da sessão: {rel}")),
+        }
+    }
+    Ok(path)
+}
+
+/// Caminho relativo com `/`, como o git e o frontend usam.
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn walker(dir: &Path, respect_ignore: bool) -> WalkBuilder {
+    let mut b = WalkBuilder::new(dir);
+    b.hidden(false)
+        .git_ignore(respect_ignore)
+        .git_global(respect_ignore)
+        .git_exclude(respect_ignore)
+        .ignore(respect_ignore)
+        .parents(respect_ignore)
+        // Funciona também fora de um repositório git.
+        .require_git(false)
+        .filter_entry(|e| e.file_name() != ".git");
+    b
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct DirEntry {
+    pub name: String,
+    /// Relativo à pasta da sessão, com `/`.
+    pub path: String,
+    pub dir: bool,
+    /// Ignorado pelo .gitignore (só aparece quando pedido).
+    pub ignored: bool,
+}
+
+pub fn list_dir(root: &str, rel: &str, show_ignored: bool) -> Result<Vec<DirEntry>, String> {
+    let root_path = PathBuf::from(root);
+    let dir = resolve(root, rel)?;
+    if !dir.is_dir() {
+        return Err(format!("Pasta não encontrada: {rel}"));
+    }
+    let children = |respect: bool| -> HashMap<PathBuf, bool> {
+        walker(&dir, respect)
+            .max_depth(Some(1))
+            .build()
+            .filter_map(Result::ok)
+            .filter(|e| e.depth() == 1)
+            .map(|e| {
+                let is_dir = e.file_type().is_some_and(|t| t.is_dir())
+                    // Junction/link para pasta (ex.: packages do meweb).
+                    || (e.path_is_symlink() && e.path().is_dir());
+                (e.into_path(), is_dir)
+            })
+            .collect()
+    };
+    let kept = children(true);
+    let all = if show_ignored { children(false) } else { HashMap::new() };
+    let mut list: Vec<DirEntry> = if show_ignored { &all } else { &kept }
+        .iter()
+        .map(|(p, &dir)| DirEntry {
+            name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            path: relative(&root_path, p),
+            dir,
+            ignored: !kept.contains_key(p),
+        })
+        .collect();
+    list.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(list)
+}
+
+#[tauri::command]
+pub async fn fs_list_dir(root: String, dir: String, show_ignored: bool) -> Result<Vec<DirEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_dir(&root, &dir, show_ignored))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum Encoding {
+    Utf8,
+    Utf8Bom,
+    /// Arquivos antigos do Windows (acentos em ANSI).
+    Windows1252,
+}
+
+/// Texto do arquivo e a codificação em que estava.
+pub fn decode(bytes: &[u8]) -> (String, Encoding) {
+    if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
+        return (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8Bom);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => (s.to_string(), Encoding::Utf8),
+        Err(_) => {
+            let (text, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+            (text.into_owned(), Encoding::Windows1252)
+        }
+    }
+}
+
+pub fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
+    match encoding {
+        Encoding::Utf8 => text.as_bytes().to_vec(),
+        Encoding::Utf8Bom => [b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat(),
+        Encoding::Windows1252 => encoding_rs::WINDOWS_1252.encode(text).0.into_owned(),
+    }
+}
+
+fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8000).any(|&b| b == 0)
+}
+
+fn mtime(path: &Path) -> Result<u64, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    Ok(meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0))
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FileContent {
+    /// `None` quando o arquivo é binário ou grande demais.
+    pub text: Option<String>,
+    pub encoding: Encoding,
+    pub mtime: u64,
+    pub size: u64,
+    pub binary: bool,
+    pub too_large: bool,
+}
+
+pub fn read_file(root: &str, rel: &str) -> Result<FileContent, String> {
+    let path = resolve(root, rel)?;
+    let size = std::fs::metadata(&path).map_err(|e| format!("Não foi possível abrir {rel}: {e}"))?.len();
+    let mtime = mtime(&path)?;
+    if size > MAX_FILE {
+        return Ok(FileContent { text: None, encoding: Encoding::Utf8, mtime, size, binary: false, too_large: true });
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Não foi possível ler {rel}: {e}"))?;
+    if looks_binary(&bytes) {
+        return Ok(FileContent { text: None, encoding: Encoding::Utf8, mtime, size, binary: true, too_large: false });
+    }
+    let (text, encoding) = decode(&bytes);
+    Ok(FileContent { text: Some(text), encoding, mtime, size, binary: false, too_large: false })
+}
+
+#[tauri::command]
+pub async fn fs_read_file(root: String, path: String) -> Result<FileContent, String> {
+    tauri::async_runtime::spawn_blocking(move || read_file(&root, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Data de modificação (ms), para saber se o Claude mexeu no arquivo aberto.
+#[tauri::command]
+pub fn fs_mtime(root: String, path: String) -> Result<u64, String> {
+    mtime(&resolve(&root, &path)?)
+}
+
+/// Grava o arquivo. Se `expected_mtime` não bate (alguém mexeu desde que foi
+/// aberto), devolve erro `conflito` e não grava.
+pub fn write_file(root: &str, rel: &str, text: &str, encoding: Encoding, expected_mtime: Option<u64>) -> Result<u64, String> {
+    let path = resolve(root, rel)?;
+    if let Some(expected) = expected_mtime
+        && path.exists()
+        && mtime(&path)? != expected
+    {
+        return Err("conflito".into());
+    }
+    std::fs::write(&path, encode(text, encoding)).map_err(|e| format!("Não foi possível salvar {rel}: {e}"))?;
+    mtime(&path)
+}
+
+#[tauri::command]
+pub fn fs_write_file(root: String, path: String, text: String, encoding: String, expected_mtime: Option<u64>) -> Result<u64, String> {
+    let encoding = match encoding.as_str() {
+        "utf-8-bom" => Encoding::Utf8Bom,
+        "windows-1252" => Encoding::Windows1252,
+        _ => Encoding::Utf8,
+    };
+    write_file(&root, &path, &text, encoding, expected_mtime)
+}
+
+/// Lista de arquivos e quando foi feita.
+type Indexed = (Instant, Arc<Vec<String>>);
+
+/// Lista de arquivos de cada pasta, para a busca por nome.
+#[derive(Default)]
+pub struct FileIndex(Mutex<HashMap<String, Indexed>>);
+
+fn index_files(root: &str) -> Vec<String> {
+    let root_path = PathBuf::from(root);
+    walker(&root_path, true)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .take(INDEX_MAX)
+        .map(|e| relative(&root_path, e.path()))
+        .collect()
+}
+
+/// Pontua `path` para a busca: as letras de `query` precisam aparecer em
+/// ordem. Vale mais acertar no nome do arquivo, em sequência e no começo de
+/// palavras. `None` se não casa.
+pub fn score(path: &str, query: &str) -> Option<i64> {
+    let lower = path.to_lowercase();
+    let hay: Vec<char> = lower.chars().collect();
+    let name_start = lower.rfind('/').map(|i| lower[..=i].chars().count()).unwrap_or(0);
+    let mut score = 0i64;
+    let mut pos = 0usize;
+    let mut last: Option<usize> = None;
+    for q in query.to_lowercase().chars().filter(|c| !c.is_whitespace()) {
+        let q = if q == '\\' { '/' } else { q };
+        let found = (pos..hay.len()).find(|&i| hay[i] == q)?;
+        score += 1;
+        if last == Some(found.wrapping_sub(1)) {
+            score += 5;
+        }
+        if found == 0 || matches!(hay[found - 1], '/' | '_' | '-' | '.' | ' ') {
+            score += 3;
+        }
+        if found >= name_start {
+            score += 4;
+        }
+        last = Some(found);
+        pos = found + 1;
+    }
+    // Caminhos curtos primeiro, entre parecidos.
+    Some(score * 100 - hay.len() as i64)
+}
+
+pub fn find(files: &[String], query: &str, limit: usize) -> Vec<String> {
+    let mut hits: Vec<(i64, &String)> = files.iter().filter_map(|f| score(f, query).map(|s| (s, f))).collect();
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    hits.into_iter().take(limit).map(|(_, f)| f.clone()).collect()
+}
+
+#[tauri::command]
+pub async fn fs_find(index: tauri::State<'_, FileIndex>, root: String, query: String) -> Result<Vec<String>, String> {
+    let cached = index
+        .0
+        .lock()
+        .unwrap()
+        .get(&root)
+        .filter(|(at, _)| at.elapsed().as_secs() < INDEX_TTL_SECS)
+        .map(|(_, files)| files.clone());
+    let files = match cached {
+        Some(f) => f,
+        None => {
+            let r = root.clone();
+            let files = Arc::new(
+                tauri::async_runtime::spawn_blocking(move || index_files(&r)).await.map_err(|e| e.to_string())?,
+            );
+            index.0.lock().unwrap().insert(root, (Instant::now(), files.clone()));
+            files
+        }
+    };
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(find(&files, &query, 60))
+}
+
+fn git_cmd(dir: &str) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir);
+    // Sem janela de console piscando no Windows.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Change {
+    pub path: String,
+    /// M alterado, A novo, D apagado, R renomeado, U em conflito, ? fora do git.
+    pub status: String,
+}
+
+/// Lê `git status --porcelain -z`.
+pub fn parse_status(out: &str) -> Vec<Change> {
+    let mut list = Vec::new();
+    let mut parts = out.split('\0').filter(|p| !p.is_empty());
+    while let Some(item) = parts.next() {
+        if item.len() < 4 {
+            continue;
+        }
+        let (xy, path) = item.split_at(3);
+        let xy: Vec<char> = xy.chars().take(2).collect();
+        let (x, y) = (xy[0], xy[1]);
+        let status = if x == '?' {
+            "?"
+        } else if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
+            "U"
+        } else if x == 'R' || x == 'C' {
+            // Depois vem o caminho antigo.
+            parts.next();
+            "R"
+        } else if x == 'D' || y == 'D' {
+            "D"
+        } else if x == 'A' {
+            "A"
+        } else {
+            "M"
+        };
+        list.push(Change { path: path.to_string(), status: status.into() });
+    }
+    list.sort_by(|a, b| a.path.cmp(&b.path));
+    list
+}
+
+/// Arquivos alterados em relação ao último commit (vazio fora do git).
+#[tauri::command]
+pub async fn git_changes(root: String) -> Result<Vec<Change>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = git_cmd(&root)
+            .args(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            .output()
+            .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+        if !out.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(parse_status(&String::from_utf8_lossy(&out.stdout)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Conteúdo do arquivo no último commit, para mostrar as diferenças. `None`
+/// se o arquivo é novo.
+#[tauri::command]
+pub async fn git_head_file(root: String, path: String) -> Result<Option<String>, String> {
+    resolve(&root, &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = git_cmd(&root)
+            .args(["show", &format!("HEAD:./{path}")])
+            .output()
+            .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+        if !out.status.success() || looks_binary(&out.stdout) {
+            return Ok(None);
+        }
+        Ok(Some(decode(&out.stdout).0))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("cw-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn nao_sai_da_pasta_da_sessao() {
+        assert!(resolve("/r", "../x").is_err());
+        assert!(resolve("/r", "/etc/passwd").is_err());
+        assert_eq!(resolve("/r", "a/./b.txt").unwrap(), PathBuf::from("/r/a/b.txt"));
+        assert_eq!(resolve("/r", "").unwrap(), PathBuf::from("/r"));
+    }
+
+    #[test]
+    fn lista_pasta_respeitando_gitignore() {
+        let root = temp_dir("lista");
+        std::fs::write(root.join(".gitignore"), "bin/\n*.log\n").unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("src/sub")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("src/b.cs"), "x").unwrap();
+        std::fs::write(root.join("src/A.cs"), "x").unwrap();
+        std::fs::write(root.join("src/x.log"), "x").unwrap();
+        std::fs::write(root.join("README.md"), "x").unwrap();
+        let r = root.to_str().unwrap();
+
+        let names = |l: Vec<DirEntry>| l.into_iter().map(|e| (e.path, e.dir, e.ignored)).collect::<Vec<_>>();
+        assert_eq!(
+            names(list_dir(r, "", false).unwrap()),
+            vec![("src".into(), true, false), (".gitignore".into(), false, false), ("README.md".into(), false, false)]
+        );
+        // O .gitignore da pasta de cima vale dentro da subpasta.
+        assert_eq!(
+            names(list_dir(r, "src", false).unwrap()),
+            vec![("src/sub".into(), true, false), ("src/A.cs".into(), false, false), ("src/b.cs".into(), false, false)]
+        );
+        let with_ignored = names(list_dir(r, "", true).unwrap());
+        assert!(with_ignored.contains(&("bin".into(), true, true)));
+        assert!(!with_ignored.iter().any(|(p, _, _)| p == ".git"));
+    }
+
+    #[test]
+    fn le_e_grava_mantendo_a_codificacao() {
+        let root = temp_dir("codif");
+        let r = root.to_str().unwrap();
+        // "ação" em ANSI.
+        std::fs::write(root.join("velho.cs"), b"a\xe7\xe3o\r\n").unwrap();
+        std::fs::write(root.join("bom.txt"), b"\xEF\xBB\xBFoi").unwrap();
+        std::fs::write(root.join("img.png"), b"\x89PNG\0\0").unwrap();
+
+        let f = read_file(r, "velho.cs").unwrap();
+        assert_eq!(f.text.as_deref(), Some("ação\r\n"));
+        assert_eq!(f.encoding, Encoding::Windows1252);
+        write_file(r, "velho.cs", "ações\r\n", f.encoding, Some(f.mtime)).unwrap();
+        assert_eq!(std::fs::read(root.join("velho.cs")).unwrap(), b"a\xe7\xf5es\r\n");
+
+        let f = read_file(r, "bom.txt").unwrap();
+        assert_eq!((f.text.as_deref(), f.encoding), (Some("oi"), Encoding::Utf8Bom));
+        write_file(r, "bom.txt", "olá", f.encoding, None).unwrap();
+        assert_eq!(std::fs::read(root.join("bom.txt")).unwrap(), "\u{feff}olá".as_bytes());
+
+        assert!(read_file(r, "img.png").unwrap().binary);
+    }
+
+    #[test]
+    fn nao_grava_por_cima_de_alteracao_de_fora() {
+        let root = temp_dir("conflito");
+        let r = root.to_str().unwrap();
+        std::fs::write(root.join("a.txt"), "1").unwrap();
+        let f = read_file(r, "a.txt").unwrap();
+        assert_eq!(write_file(r, "a.txt", "2", f.encoding, Some(f.mtime + 1)), Err("conflito".into()));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "1");
+    }
+
+    #[test]
+    fn busca_por_nome_prefere_o_nome_do_arquivo() {
+        let files: Vec<String> = [
+            "dotNET/Web/Controllers/PedidoController.cs",
+            "dotNET/Web/Views/Pedido/Index.cshtml",
+            "docs/planejamento.md",
+            "src/pc.ts",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(find(&files, "pedidocontroller", 5)[0], "dotNET/Web/Controllers/PedidoController.cs");
+        assert_eq!(find(&files, "pc", 5)[0], "src/pc.ts");
+        assert_eq!(find(&files, "views\\pedido", 5)[0], "dotNET/Web/Views/Pedido/Index.cshtml");
+        assert!(find(&files, "zzz", 5).is_empty());
+    }
+
+    #[test]
+    fn le_status_do_git() {
+        let out = " M src/a.cs\0?? novo.txt\0R  novo-nome.cs\0velho.cs\0D  apagado.cs\0UU conflito.cs\0A  add.cs\0";
+        let list = parse_status(out);
+        let got: Vec<(&str, &str)> = list.iter().map(|c| (c.path.as_str(), c.status.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![("add.cs", "A"), ("apagado.cs", "D"), ("conflito.cs", "U"), ("novo-nome.cs", "R"), ("novo.txt", "?"), ("src/a.cs", "M")]
+        );
+    }
+
+    #[test]
+    fn status_e_versao_do_commit_num_repositorio_real() {
+        let root = temp_dir("git");
+        let r = root.to_str().unwrap();
+        let run = |args: &[&str]| assert!(git_cmd(r).args(args).output().unwrap().status.success());
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("pasta com espaço")).unwrap();
+        std::fs::write(root.join("pasta com espaço/ação.txt"), "antes\n").unwrap();
+        run(&["add", "."]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+        std::fs::write(root.join("pasta com espaço/ação.txt"), "depois\n").unwrap();
+
+        let changes = tauri::async_runtime::block_on(git_changes(r.into())).unwrap();
+        assert_eq!(changes, vec![Change { path: "pasta com espaço/ação.txt".into(), status: "M".into() }]);
+        let head = tauri::async_runtime::block_on(git_head_file(r.into(), "pasta com espaço/ação.txt".into())).unwrap();
+        assert_eq!(head.as_deref(), Some("antes\n"));
+    }
+}
