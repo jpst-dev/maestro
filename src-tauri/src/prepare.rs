@@ -59,16 +59,32 @@ fn safe_rel(rel: &str) -> Option<PathBuf> {
     ok.then_some(p)
 }
 
+/// Pastas que nunca são copiadas: saída de build, pacotes (vão por link) e
+/// arquivos de IDE.
+const SKIP_DIRS: &[&str] = &["bin", "obj", "packages", "node_modules", ".vs", ".idea", ".git", "logs"];
+
+/// Copia só o que falta na worktree. Arquivos versionados já vieram no
+/// checkout da branch e não podem ser trocados pela versão do principal;
+/// sobram os gerados e ignorados pelo git. Links do principal são pulados.
 fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<u64> {
     let meta = std::fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() || is_link(src) {
+        return Ok(0);
+    }
     if meta.is_dir() {
-        std::fs::create_dir_all(dst)?;
         let mut n = 0;
         for entry in std::fs::read_dir(src)? {
             let entry = entry?;
-            n += copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+            let name = entry.file_name();
+            let skip = entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                && SKIP_DIRS.iter().any(|d| name.to_string_lossy().eq_ignore_ascii_case(d));
+            if !skip {
+                n += copy_recursive(&entry.path(), &dst.join(&name))?;
+            }
         }
         Ok(n)
+    } else if dst.exists() || src.extension().is_some_and(|e| e == "cache") {
+        Ok(0)
     } else {
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
@@ -295,6 +311,13 @@ mod tests {
         let (main, wt) = (base.join("main"), base.join("wt"));
         std::fs::create_dir_all(main.join("gen/Model")).unwrap();
         std::fs::write(main.join("gen/Model/a.cs"), "gerado").unwrap();
+        // Versionado: já existe na worktree com o conteúdo da branch.
+        std::fs::write(main.join("gen/Data.csproj"), "do principal").unwrap();
+        std::fs::create_dir_all(wt.join("gen")).unwrap();
+        std::fs::write(wt.join("gen/Data.csproj"), "da branch").unwrap();
+        // Saída de build não vem junto.
+        std::fs::create_dir_all(main.join("gen/bin/Debug")).unwrap();
+        std::fs::write(main.join("gen/bin/Debug/x.dll"), "build").unwrap();
         std::fs::create_dir_all(main.join("packages/lib")).unwrap();
         std::fs::write(main.join("packages/lib/x.dll"), "pacote").unwrap();
         std::fs::create_dir_all(&wt).unwrap();
@@ -313,6 +336,8 @@ mod tests {
         assert_eq!(problems, ["nao-existe não existe no checkout principal"]);
         assert_eq!(steps.len(), 4);
         assert_eq!(std::fs::read_to_string(wt.join("gen/Model/a.cs")).unwrap(), "gerado");
+        assert_eq!(std::fs::read_to_string(wt.join("gen/Data.csproj")).unwrap(), "da branch");
+        assert!(!wt.join("gen/bin").exists());
         assert!(is_link(&wt.join("packages")));
         assert_eq!(std::fs::read_to_string(wt.join("packages/lib/x.dll")).unwrap(), "pacote");
         assert_eq!(std::fs::read_to_string(wt.join("home.txt")).unwrap(), "/raiz");

@@ -147,6 +147,10 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
 
             <label htmlFor="rc-copy">Copiar do checkout principal</label>
             <textarea id="rc-copy" placeholder="Ex.: arquivos gerados que não estão no git" {...field("copy")} />
+            <p className="muted small hint">
+              Copia só o que falta na worktree: os arquivos do git ficam como estão na branch. Pastas bin, obj, packages e node_modules
+              ficam de fora.
+            </p>
 
             <label htmlFor="rc-link">Ligar ao checkout principal (junction)</label>
             <textarea id="rc-link" placeholder="Ex.: pastas grandes de pacotes" {...field("link")} />
