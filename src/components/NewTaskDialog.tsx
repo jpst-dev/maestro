@@ -1,18 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project, TaskTarget, Worktree } from "../types";
-import { parseSource, planTask, SOURCE_HINT, type TaskPlan } from "../lib/source";
+import { parseSource, planTask, SOURCE_HINT, type IssueDetails, type TaskPlan } from "../lib/source";
+import type { Settings } from "../lib/storage";
 
 type Props = {
   projects: Project[];
   defaultProjectId?: string;
-  meproUrl: string;
+  settings: Settings;
+  /** Jira conectado: dá para ler a issue antes de abrir. */
+  jiraConnected: boolean;
   /** Rejeita com uma mensagem de erro para mostrar no diálogo. */
   onCreate: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<void>;
   onCancel: () => void;
 };
 
-export function NewTaskDialog({ projects, defaultProjectId, meproUrl, onCreate, onCancel }: Props) {
+/** O que foi lido da origem: nada a ler, lendo, lido ou erro. */
+type Details = { key: string } & ({ loading: true } | { issue: IssueDetails | null } | { error: string });
+
+export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, onCreate, onCancel }: Props) {
+  const meproUrl = settings.meproUrl;
   const ref = useRef<HTMLDialogElement>(null);
   const sourceRef = useRef<HTMLInputElement>(null);
   const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? "");
@@ -51,8 +58,44 @@ export function NewTaskDialog({ projects, defaultProjectId, meproUrl, onCreate, 
 
   const isGit = (worktrees?.length ?? 0) > 0;
   const existing = (worktrees ?? []).filter((w) => !w.main);
-  const source = useMemo(() => parseSource(from, branches, meproUrl), [from, branches, meproUrl]);
-  const plan = planTask(title, source, meproUrl);
+  const source = useMemo(
+    () => parseSource(from, branches, { meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource }),
+    [from, branches, meproUrl, settings.jiraUrl, settings.keySource],
+  );
+  const project = projects.find((p) => p.id === projectId);
+
+  // Lê a issue (Jira ou do repositório) para trazer título e descrição.
+  const detailsKey = source?.kind === "jira" ? `jira:${source.key}` : source?.kind === "issue" ? `${projectId}#${source.number}` : null;
+  const [details, setDetails] = useState<Details | null>(null);
+  useEffect(() => {
+    if (!detailsKey || !source || !project) return setDetails(null);
+    if (source.kind === "jira" && !jiraConnected) return setDetails(null);
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      setDetails({ key: detailsKey, loading: true });
+      const req =
+        source.kind === "jira"
+          ? invoke<IssueDetails>("jira_issue", { baseUrl: settings.jiraUrl, key: source.key })
+          : invoke<IssueDetails | null>("repo_issue", {
+              githubUrl: settings.githubUrl,
+              gitlabUrl: settings.gitlabUrl,
+              path: project.path,
+              number: source.kind === "issue" ? source.number : 0,
+            });
+      req
+        .then((issue) => alive && setDetails({ key: detailsKey, issue }))
+        .catch((e) => alive && setDetails({ key: detailsKey, error: String(e) }));
+    }, 350);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailsKey, jiraConnected, settings.jiraUrl, settings.githubUrl, settings.gitlabUrl]);
+  const current = details && details.key === detailsKey ? details : null;
+  const issue = current && "issue" in current ? current.issue : null;
+  const reading = !!current && "loading" in current;
+  const plan = planTask(title, source, meproUrl, issue);
   const fromBranch = source?.kind === "branch";
 
   const submit = async () => {
@@ -104,7 +147,7 @@ export function NewTaskDialog({ projects, defaultProjectId, meproUrl, onCreate, 
           list="task-branches"
           autoComplete="off"
           spellCheck={false}
-          placeholder="Card do ME.PRO (PF-123 ou link), branch, #issue ou link"
+          placeholder={settings.jiraUrl ? "Card do ME.PRO, issue do Jira, branch, #issue ou link" : "Card do ME.PRO (PF-123 ou link), branch, #issue ou link"}
           value={from}
           onChange={(e) => setFrom(e.target.value)}
         />
@@ -118,7 +161,16 @@ export function NewTaskDialog({ projects, defaultProjectId, meproUrl, onCreate, 
             <span className="source-kind">{SOURCE_HINT[source.kind]}</span>{" "}
             {source.kind === "card" && <>· o Claude abre lendo o card {source.key} e espera você confirmar o plano.</>}
             {source.kind === "branch" && <>· a worktree abre na branch <span className="mono">{source.branch}</span>.</>}
-            {source.kind === "issue" && <>· o Claude abre lendo a issue #{source.number}.</>}
+            {source.kind === "jira" && !issue && <>· o Claude abre lendo a issue {source.key}{jiraConnected ? "" : " (conecte o Jira nas Configurações para trazer o texto)"}.</>}
+            {source.kind === "issue" && !issue && <>· o Claude abre lendo a issue #{source.number}.</>}
+            {issue && (
+              <>
+                · <span className="source-title">{issue.title}</span>
+                {(issue.kind || issue.status) && <span className="muted"> ({[issue.kind, issue.status].filter(Boolean).join(" · ")})</span>}. O Claude abre com o texto dela.
+              </>
+            )}
+            {reading && <> · lendo…</>}
+            {current && "error" in current && <span className="source-error"> · {current.error}</span>}
             {source.kind === "link" && <>· o Claude abre lendo o link.</>}
           </p>
         )}
@@ -126,7 +178,7 @@ export function NewTaskDialog({ projects, defaultProjectId, meproUrl, onCreate, 
         <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
         <input
           id="task-title"
-          placeholder={source?.kind === "name" ? source.text : "Ex.: Corrigir login SSO"}
+          placeholder={source?.kind === "name" ? source.text : issue?.title || "Ex.: Corrigir login SSO"}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />

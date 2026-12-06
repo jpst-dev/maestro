@@ -14,6 +14,20 @@ describe("parseSource", () => {
     expect(parseSource("https://me.pro.mercadoe.rocks/pi-45/", branches)).toEqual({ kind: "card", key: "PI-45" });
     expect(parseSource("https://outro.site/pi-45", branches)).toEqual({ kind: "link", url: "https://outro.site/pi-45" });
   });
+  it("reconhece issue do Jira por link ou, se configurado, pela chave", () => {
+    const jira = { jiraUrl: "https://acme.atlassian.net" };
+    expect(parseSource("https://acme.atlassian.net/browse/app-7", branches, jira)).toEqual({ kind: "jira", key: "APP-7" });
+    expect(parseSource("https://acme.atlassian.net/jira/software/projects/APP/boards/1?selectedIssue=APP-9", branches, jira)).toEqual({
+      kind: "jira",
+      key: "APP-9",
+    });
+    expect(parseSource("APP-7", branches, jira)).toEqual({ kind: "card", key: "APP-7" });
+    expect(parseSource("APP-7", branches, { ...jira, keys: "jira" })).toEqual({ kind: "jira", key: "APP-7" });
+  });
+  it("reconhece link de issue do GitHub e do GitLab", () => {
+    expect(parseSource("https://github.com/jp/app/issues/12", branches)).toEqual({ kind: "issue", number: 12 });
+    expect(parseSource("https://gitlab.miisy.me/g/r/-/issues/3", branches)).toEqual({ kind: "issue", number: 3 });
+  });
   it("reconhece branch existente, local ou remota", () => {
     expect(parseSource("develop", branches)).toEqual({ kind: "branch", branch: "develop" });
     expect(parseSource("feature/PI-9-api", branches)).toEqual({ kind: "branch", branch: "origin/feature/PI-9-api" });
@@ -49,6 +63,25 @@ describe("planTask", () => {
     expect(planTask("Corrigir login", null)).toMatchObject({ title: "Corrigir login", branch: "corrigir-login", prompt: null, card: null });
     expect(planTask("", { kind: "name", text: "Ajustar CSS" })).toMatchObject({ title: "Ajustar CSS", branch: "ajustar-css" });
     expect(planTask("", null).title).toBe("Nova sessão");
+  });
+  it("Jira: com a issue lida, o título vira o nome e o texto vai no contexto", () => {
+    const details = { key: "APP-7", title: "Login com SSO", body: "Passos", url: "https://acme.atlassian.net/browse/APP-7", kind: "Bug", status: "To Do" };
+    const p = planTask("", { kind: "jira", key: "APP-7" }, undefined, details);
+    expect(p).toMatchObject({ title: "APP-7 · Login com SSO", branch: "feature/APP-7-login-com-sso" });
+    expect(p.card).toEqual({ key: "APP-7", url: details.url, tracker: "jira" });
+    expect(p.context).toContain("Passos");
+    expect(p.context).toContain("Bug · To Do");
+    expect(p.prompt).toContain("Leia o texto dela");
+    const semDetalhes = planTask("", { kind: "jira", key: "APP-7" });
+    expect(semDetalhes).toMatchObject({ title: "APP-7", context: null, card: null });
+    expect(semDetalhes.prompt).toContain("MCP do Jira");
+  });
+  it("issue do repositório lida vira o nome da tarefa", () => {
+    const details = { key: "#12", title: "Quebra no Safari", body: "", url: "u", kind: null, status: "open" };
+    const p = planTask("", { kind: "issue", number: 12 }, undefined, details);
+    expect(p).toMatchObject({ title: "Quebra no Safari", branch: "issue-12-quebra-no-safari" });
+    expect(p.context).toContain("(sem descrição)");
+    expect(p.prompt).toContain("Closes #12");
   });
   it("issue pede para ler a issue", () => {
     expect(planTask("", { kind: "issue", number: 7 }).prompt).toContain("issue #7");

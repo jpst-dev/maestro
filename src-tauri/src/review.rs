@@ -51,7 +51,7 @@ pub struct ChangeRequest {
     pub ci: Ci,
 }
 
-fn origin(path: &str) -> Option<String> {
+pub(crate) fn origin(path: &str) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.args(["remote", "get-url", "origin"]).current_dir(Path::new(path));
     #[cfg(windows)]

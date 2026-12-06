@@ -68,7 +68,10 @@ export type Session = {
   attentionAt?: number;
   usage?: Usage;
   /** Card do ME.PRO de onde a tarefa nasceu. */
-  card?: { key: string; url: string } | null;
+  /** Card do ME.PRO ou issue do Jira de onde a tarefa nasceu. */
+  card?: { key: string; url: string; tracker?: "jira" } | null;
+  /** Texto da issue de origem, entregue ao Claude num arquivo ao abrir. */
+  context?: string | null;
   /** Primeiro pedido enviado ao Claude ao abrir a sessão. */
   prompt?: string | null;
   /** Variáveis da receita do projeto para o terminal da sessão. */

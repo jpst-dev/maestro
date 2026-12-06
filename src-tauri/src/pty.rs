@@ -184,6 +184,7 @@ pub fn pty_spawn(
     program: Option<String>,
     extra_args: Option<String>,
     prompt: Option<String>,
+    context: Option<String>,
     env: Option<std::collections::HashMap<String, String>>,
 ) -> Result<(), String> {
     let pair = native_pty_system()
@@ -210,6 +211,17 @@ pub fn pty_spawn(
                     Some(f.to_string_lossy().into_owned())
                 }
                 None => None,
+            };
+            // Descrição da origem (issue do Jira/GitHub) vai num arquivo, não
+            // na linha de comando: pode ser longa e ter várias linhas.
+            let prompt = match context.filter(|c| !c.trim().is_empty()) {
+                Some(text) => {
+                    let f = dir.join(format!("{id}.task.md"));
+                    std::fs::write(&f, text).map_err(|e| e.to_string())?;
+                    let path = hook_path(&f, cfg!(windows));
+                    Some(format!("{} O texto da origem está em {path}.", prompt.unwrap_or_default()).trim().to_string())
+                }
+                None => prompt,
             };
             let claude = claude_argv(
                 extra_args.as_deref().unwrap_or(""),

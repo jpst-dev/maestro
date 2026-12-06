@@ -53,6 +53,7 @@ export default function App() {
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
   const [github, setGithub] = useState<TokenInfo | null | undefined>(undefined);
+  const [jira, setJira] = useState<TokenInfo | null | undefined>(undefined);
   const [mrs, setMrs] = useState<Record<string, ChangeState>>({});
   const [mrsAt, setMrsAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -73,6 +74,11 @@ export default function App() {
       invoke<TokenInfo | null>("github_status", { baseUrl: st.githubUrl })
         .then(setGithub)
         .catch(() => setGithub(null));
+      if (st.jiraUrl)
+        invoke<TokenInfo | null>("jira_status", { baseUrl: st.jiraUrl })
+          .then(setJira)
+          .catch(() => setJira(null));
+      else setJira(null);
     });
   }, []);
 
@@ -165,14 +171,14 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    const { title, card, prompt } = plan;
+    const { title, card, prompt, context } = plan;
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
     // A receita prepara só worktrees novas; as variáveis valem para todas.
     const prepare = target.kind === "new-worktree" && recipe && hasPrepareSteps(recipe);
     const links = recipe && worktreePath ? backendRecipe(recipe, vars).link : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, env, links, root, prep };
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, context, env, links, root, prep };
     setSessions((prev) => [...prev, session]);
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backendRecipe(recipe, vars) });
     if (select) {
@@ -189,6 +195,7 @@ export default function App() {
     projects,
     sessions,
     meproUrl: settings.meproUrl,
+    sourceOptions: { meproUrl: settings.meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource },
     worktreeTemplate: settings.worktreeTemplate,
     readRepoConfig: (repo) => invoke<RepoConfig | null>("repo_config_read", { repo }),
     writeRepoConfig: (repo, config) => invoke("repo_config_write", { repo, config }),
@@ -471,7 +478,7 @@ export default function App() {
                 <div className="muted small session-header-meta">
                   {current.card && (
                     <>
-                      <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title="Abrir o card no ME.PRO">
+                      <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title={current.card.tracker === "jira" ? "Abrir a issue no Jira" : "Abrir o card no ME.PRO"}>
                         {current.card.key}
                       </button>{" "}
                       ·{" "}
@@ -520,7 +527,7 @@ export default function App() {
                       ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
                       : []),
                     ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(currentMr.provider)} ${crRef(currentMr)} no ${currentMr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(currentMr.webUrl) }] : []),
-                    ...(current.card ? [{ icon: <LinkIcon />, label: `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
+                    ...(current.card ? [{ icon: <LinkIcon />, label: current.card.tracker === "jira" ? `Abrir a issue ${current.card.key} no Jira` : `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
                     "separator",
                     { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },
                   ]}
@@ -558,6 +565,7 @@ export default function App() {
                 cwd={s.cwd}
                 claudeArgs={settings.claudeArgs}
                 prompt={s.prompt}
+                context={s.context}
                 env={s.env}
                 visible={s.id === selectedId}
                 onSpawnError={onSpawnError}
@@ -593,7 +601,8 @@ export default function App() {
         <NewTaskDialog
           projects={projects}
           defaultProjectId={dialogProjectId ?? currentProject?.id}
-          meproUrl={settings.meproUrl}
+          settings={settings}
+          jiraConnected={!!jira}
           onCreate={async (projectId, plan, target) => {
             await createSession(projectId, plan, target);
           }}
@@ -627,6 +636,13 @@ export default function App() {
             saveSettings(next);
             setGitlab(info);
             if (!info) setMrs({});
+          }}
+          jira={jira ?? null}
+          onJira={(info, url) => {
+            const next = { ...settings, jiraUrl: url };
+            setSettings(next);
+            saveSettings(next);
+            setJira(info);
           }}
           github={github ?? null}
           onGithub={(info, url) => {

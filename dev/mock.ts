@@ -36,6 +36,13 @@ mockIPC(
         return { username: "joao", name: "João", scopes: ["read_api"], expiresAt: null };
       case "github_status":
         return { username: "jpst-dev", name: null, scopes: [], expiresAt: null };
+      case "jira_connect":
+      case "jira_status":
+        return { username: "joao@exemplo.com", name: "João", scopes: [], expiresAt: null };
+      case "jira_issue":
+        return { key: a.key, title: "Login com SSO quebra no Safari", body: "Passos para reproduzir…", url: `https://acme.atlassian.net/browse/${a.key}`, kind: "Bug", status: "To Do" };
+      case "repo_issue":
+        return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
         return (window as any).__review?.(a.branch) ?? null;
       case "git_branches":
