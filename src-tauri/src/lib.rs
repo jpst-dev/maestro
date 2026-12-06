@@ -8,6 +8,7 @@ mod issues;
 mod mcp;
 mod prepare;
 mod pty;
+mod repos;
 mod review;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -61,6 +62,7 @@ pub fn run() {
             issues::jira_status,
             issues::jira_issue,
             issues::repo_issue,
+            repos::repos_scan,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Maestro");

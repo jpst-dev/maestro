@@ -44,3 +44,26 @@ export function slugify(title: string): string {
     .replace(/-+$/g, "");
   return slug || "tarefa";
 }
+
+/** Compara caminhos ignorando barras e, em caminhos do Windows, maiúsculas. */
+export function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    const s = p.replace(/[\\/]+/g, "/").replace(/\/$/, "");
+    return /^[a-z]:/i.test(s) || p.includes("\\") ? s.toLowerCase() : s;
+  };
+  return norm(a) === norm(b);
+}
+
+/** Projetos novos para as pastas escolhidas, pulando as já adicionadas e cada uma com uma cor. */
+export function projectsFromPaths(existing: Project[], paths: string[]): Project[] {
+  const all = [...existing];
+  const added: Project[] = [];
+  for (const path of paths) {
+    if (all.some((p) => samePath(p.path, path))) continue;
+    const name = folderName(path);
+    const project = { id: crypto.randomUUID(), name, path, mono: monogram(name), color: nextColor(all) };
+    all.push(project);
+    added.push(project);
+  }
+  return added;
+}
