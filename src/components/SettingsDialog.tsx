@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
+import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { invoke } from "@tauri-apps/api/core";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
@@ -194,11 +195,13 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 </>
               }
             />
+            {/* ME.PRO é o tracker da ME: no Maestro pessoal só aparece se já tiver endereço salvo. */}
+            {(EDITION.mepro || settings.meproUrl) && (
             <Integration
               id="mepro"
               name="ME.PRO"
               purpose="Comece uma tarefa a partir de um card"
-              status={{ ok: true, text: "Pronto" }}
+              status={meproUrl.trim() || DEFAULT_MEPRO_URL ? { ok: true, text: "Pronto" } : { ok: false, text: "Sem endereço" }}
               action="Editar"
               open={open === "mepro"}
               onToggle={() => toggle("mepro")}
@@ -208,6 +211,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <p className="muted small hint">Não precisa de token: o Claude lê o card pelo conector ME.PRO da sua conta.</p>
               {!jira && keySourceField}
             </Integration>
+            )}
           </div>
         </div>
 

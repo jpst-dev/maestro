@@ -5,8 +5,9 @@
  */
 import { needsYou, lookOf, LOOK_LABEL } from "./attention";
 import type { Session } from "../types";
+import { EDITION } from "./edition";
 
-export const DEFAULT_GITLAB_URL = "https://gitlab.miisy.me";
+export const DEFAULT_GITLAB_URL = EDITION.defaults.gitlabUrl;
 export const DEFAULT_GITHUB_URL = "https://github.com";
 
 export type Provider = "github" | "gitlab";

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { cardUrl, parseSource, planTask } from "./source";
+import { ME_MEPRO_URL } from "./edition";
+
+/** Como no ME.Maestro: ME.PRO configurado. */
+const me = { meproUrl: ME_MEPRO_URL };
 
 const branches = ["main", "develop", "feature/PF-77-relatorio", "origin/feature/PI-9-api", "origin/main"];
 
@@ -8,14 +12,14 @@ describe("parseSource", () => {
     expect(parseSource("  ", branches)).toBeNull();
   });
   it("reconhece chave e link de card do ME.PRO", () => {
-    expect(parseSource("pf-123", branches)).toEqual({ kind: "card", key: "PF-123" });
-    expect(parseSource("MW-91140", branches)).toEqual({ kind: "card", key: "MW-91140" });
-    expect(parseSource("PF-MW-91140", branches)).toEqual({ kind: "card", key: "PF-MW-91140" });
-    expect(parseSource("https://me.pro.mercadoe.rocks/pi-45/", branches)).toEqual({ kind: "card", key: "PI-45" });
-    expect(parseSource("https://outro.site/pi-45", branches)).toEqual({ kind: "link", url: "https://outro.site/pi-45" });
+    expect(parseSource("pf-123", branches, me)).toEqual({ kind: "card", key: "PF-123" });
+    expect(parseSource("MW-91140", branches, me)).toEqual({ kind: "card", key: "MW-91140" });
+    expect(parseSource("PF-MW-91140", branches, me)).toEqual({ kind: "card", key: "PF-MW-91140" });
+    expect(parseSource("https://me.pro.mercadoe.rocks/pi-45/", branches, me)).toEqual({ kind: "card", key: "PI-45" });
+    expect(parseSource("https://outro.site/pi-45", branches, me)).toEqual({ kind: "link", url: "https://outro.site/pi-45" });
   });
   it("reconhece issue do Jira por link ou, se configurado, pela chave", () => {
-    const jira = { jiraUrl: "https://acme.atlassian.net" };
+    const jira = { ...me, jiraUrl: "https://acme.atlassian.net" };
     expect(parseSource("https://acme.atlassian.net/browse/app-7", branches, jira)).toEqual({ kind: "jira", key: "APP-7" });
     expect(parseSource("https://acme.atlassian.net/jira/software/projects/APP/boards/1?selectedIssue=APP-9", branches, jira)).toEqual({
       kind: "jira",
@@ -32,6 +36,14 @@ describe("parseSource", () => {
     expect(parseSource("develop", branches)).toEqual({ kind: "branch", branch: "develop" });
     expect(parseSource("feature/PI-9-api", branches)).toEqual({ kind: "branch", branch: "origin/feature/PI-9-api" });
   });
+  it("sem ME.PRO configurado (Maestro pessoal), chave solta vai para o Jira ou vira nome", () => {
+    expect(parseSource("PF-123", branches, { meproUrl: "" })).toEqual({ kind: "name", text: "PF-123" });
+    expect(parseSource("APP-7", branches, { meproUrl: "", jiraUrl: "https://acme.atlassian.net" })).toEqual({ kind: "jira", key: "APP-7" });
+    expect(parseSource("https://me.pro.mercadoe.rocks/pi-45", branches, { meproUrl: "" })).toEqual({ kind: "link", url: "https://me.pro.mercadoe.rocks/pi-45" });
+  });
+  it("chave solta do Jira sem Jira configurado vai para o ME.PRO", () => {
+    expect(parseSource("PF-123", branches, { ...me, keys: "jira" })).toEqual({ kind: "card", key: "PF-123" });
+  });
   it("issue e texto livre", () => {
     expect(parseSource("#42", branches)).toEqual({ kind: "issue", number: 42 });
     expect(parseSource("Corrigir login", branches)).toEqual({ kind: "name", text: "Corrigir login" });
@@ -40,7 +52,7 @@ describe("parseSource", () => {
 
 describe("planTask", () => {
   it("card: branch no padrão da empresa e pedido para ler o card", () => {
-    const p = planTask("Login SSO", { kind: "card", key: "PF-123" });
+    const p = planTask("Login SSO", { kind: "card", key: "PF-123" }, ME_MEPRO_URL);
     expect(p.title).toBe("PF-123 · Login SSO");
     expect(p.branch).toBe("feature/PF-123-login-sso");
     expect(p.dirName).toBe("PF-123-login-sso");

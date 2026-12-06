@@ -10,6 +10,7 @@ import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeV
 import type { PrepState } from "./types";
 import { projectsFromPaths } from "./lib/projects";
 import { applyActivity, attentionQueue, nextInQueue } from "./lib/attention";
+import { EDITION } from "./lib/edition";
 import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
@@ -458,7 +459,7 @@ export default function App() {
           <SidebarIcon open={!sidebarCollapsed} />
         </button>
         <span className="titlebar-name" data-tauri-drag-region>
-          Maestro
+          {EDITION.name}
         </span>
         <div className="segmented segmented-sm" role="group" aria-label="Visão">
           <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>

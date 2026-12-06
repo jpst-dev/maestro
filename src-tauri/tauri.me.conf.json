@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ME.Maestro",
+  "identifier": "com.claudeworkspace.me",
+  "build": {
+    "beforeDevCommand": "npm run dev:me",
+    "beforeBuildCommand": "npm run build:me"
+  },
+  "bundle": {
+    "icon": [
+      "icons-me/32x32.png",
+      "icons-me/128x128.png",
+      "icons-me/128x128@2x.png",
+      "icons-me/icon.icns",
+      "icons-me/icon.ico"
+    ]
+  }
+}
