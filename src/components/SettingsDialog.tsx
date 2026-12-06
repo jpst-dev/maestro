@@ -18,6 +18,10 @@ type Props = {
   onJira: (info: TokenInfo | null, url: string) => void;
   github: TokenInfo | null;
   onGithub: (info: TokenInfo | null, url: string) => void;
+  teamcity: TokenInfo | null;
+  onTeamcity: (info: TokenInfo | null, url: string) => void;
+  jenkins: TokenInfo | null;
+  onJenkins: (info: TokenInfo | null, url: string) => void;
   onSave: (settings: Settings) => void;
   onCancel: () => void;
 };
@@ -41,7 +45,7 @@ const SECTIONS: [Section, string][] = [
   ["shortcuts", "Atalhos"],
 ];
 
-export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, onSave, onCancel }: Props) {
+export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, onSave, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [section, setSection] = useState<Section>("general");
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
@@ -176,6 +180,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 <>Só se você ainda não tem um no Claude Code. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">gitlab</span> e autorize no navegador.</>,
               )}
             />
+            <BuildServerConnect kind="teamcity" open={open === "teamcity"} onToggle={() => toggle("teamcity")} savedUrl={settings.teamcityUrl} info={teamcity} onChange={onTeamcity} />
+            <BuildServerConnect kind="jenkins" open={open === "jenkins"} onToggle={() => toggle("jenkins")} savedUrl={settings.jenkinsUrl} info={jenkins} onChange={onJenkins} />
             <JiraConnect
               open={open === "jira"}
               onToggle={() => toggle("jira")}
@@ -527,6 +533,113 @@ function JiraConnect(p: {
         </>
       )}
       <Advanced>{p.advanced}</Advanced>
+    </Integration>
+  );
+}
+
+const BUILD_SERVER = {
+  teamcity: {
+    name: "TeamCity",
+    placeholder: "https://teamcity.sua-empresa.com",
+    tokenLabel: "Token de acesso",
+    tokenUrl: (base: string) => `${base}/profile.html?item=accessTokens`,
+    tokenHelp: "Em Perfil › Access Tokens. O app só lê os builds.",
+  },
+  jenkins: {
+    name: "Jenkins",
+    placeholder: "https://jenkins.sua-empresa.com",
+    tokenLabel: "API token",
+    tokenUrl: (base: string) => `${base}/me/configure`,
+    tokenHelp: "Em seu usuário › Configurar (ou Segurança) › API Token. O app só lê os builds.",
+  },
+} as const;
+
+/**
+ * TeamCity ou Jenkins: endereço + token (no Jenkins, também o usuário). Os
+ * jobs de cada projeto ficam nas configurações do projeto.
+ */
+function BuildServerConnect(p: {
+  kind: "teamcity" | "jenkins";
+  open: boolean;
+  onToggle: () => void;
+  savedUrl: string;
+  info: TokenInfo | null;
+  onChange: (info: TokenInfo | null, url: string) => void;
+}) {
+  const f = BUILD_SERVER[p.kind];
+  const [url, setUrl] = useState(p.savedUrl);
+  const [user, setUser] = useState("");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const baseUrl = url.trim().replace(/\/+$/, "");
+  const jenkins = p.kind === "jenkins";
+
+  const connect = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const info = await invoke<TokenInfo>(`${p.kind}_connect`, jenkins ? { baseUrl, user: user.trim(), token } : { baseUrl, token });
+      setToken("");
+      p.onChange(info, baseUrl);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async () => {
+    await invoke(`${p.kind}_disconnect`, { baseUrl: p.savedUrl }).catch(() => {});
+    p.onChange(null, p.savedUrl);
+  };
+
+  const who = p.info?.username || p.info?.name;
+  const status = p.info ? { ok: true, text: who ? `${who} · ${host(p.savedUrl)}` : host(p.savedUrl) } : { ok: false, text: "Não conectado" };
+
+  return (
+    <Integration id={p.kind} name={f.name} purpose="Builds da branch no quadro" status={status} open={p.open} onToggle={p.onToggle}>
+      {p.info ? (
+        <>
+          <div className="forge-status">
+            <span className="muted">{p.savedUrl}</span>
+            <span className="spacer" />
+            <button type="button" className="link-btn" onClick={disconnect}>
+              Desconectar
+            </button>
+          </div>
+          <p className="muted small hint">Diga quais {jenkins ? "jobs" : "configurações de build"} acompanhar em cada projeto: "…" do projeto › Configurações do projeto.</p>
+        </>
+      ) : (
+        <>
+          <label htmlFor={`${p.kind}-url`}>Endereço do {f.name}</label>
+          <input id={`${p.kind}-url`} className="mono" placeholder={f.placeholder} value={url} onChange={(e) => setUrl(e.target.value)} />
+          {baseUrl && (
+            <>
+              {jenkins && (
+                <>
+                  <label htmlFor="jenkins-user">Usuário</label>
+                  <input id="jenkins-user" autoComplete="off" value={user} onChange={(e) => setUser(e.target.value)} />
+                </>
+              )}
+              <label htmlFor={`${p.kind}-token`}>{f.tokenLabel}</label>
+              <div className="row">
+                <input id={`${p.kind}-token`} type="password" className="mono grow" value={token} autoComplete="off" onChange={(e) => setToken(e.target.value)} />
+                <button type="button" className="btn btn-primary" disabled={!token.trim() || (jenkins && !user.trim()) || busy} onClick={connect}>
+                  {busy ? "Conferindo…" : "Conectar"}
+                </button>
+              </div>
+              <p className="muted small hint">
+                <button type="button" className="link-btn" onClick={() => openUrl(f.tokenUrl(baseUrl))}>
+                  Criar um token
+                </button>
+                . {f.tokenHelp}
+              </p>
+              {error && <p className="error hint">{error}</p>}
+            </>
+          )}
+        </>
+      )}
     </Integration>
   );
 }

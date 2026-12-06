@@ -28,7 +28,7 @@ import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
-import { cardStatus, crKind, crOf, crRef, expiryWarning, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
+import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
 import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon, SidebarIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu } from "./components/ActionMenu";
@@ -58,6 +58,10 @@ export default function App() {
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
   const [github, setGithub] = useState<TokenInfo | null | undefined>(undefined);
   const [jira, setJira] = useState<TokenInfo | null | undefined>(undefined);
+  const [teamcity, setTeamcity] = useState<TokenInfo | null | undefined>(undefined);
+  const [jenkins, setJenkins] = useState<TokenInfo | null | undefined>(undefined);
+  // Builds do TeamCity/Jenkins de cada sessão, pela branch.
+  const [builds, setBuilds] = useState<Record<string, BuildState>>({});
   const [mrs, setMrs] = useState<Record<string, ChangeState>>({});
   const [mrsAt, setMrsAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -83,6 +87,16 @@ export default function App() {
           .then(setJira)
           .catch(() => setJira(null));
       else setJira(null);
+      for (const [cmd, url, set] of [
+        ["teamcity_status", st.teamcityUrl, setTeamcity],
+        ["jenkins_status", st.jenkinsUrl, setJenkins],
+      ] as const) {
+        if (url)
+          invoke<TokenInfo | null>(cmd, { baseUrl: url })
+            .then(set)
+            .catch(() => set(null));
+        else set(null);
+      }
     });
   }, []);
 
@@ -232,52 +246,84 @@ export default function App() {
   // sessão e a cada minuto.
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   const refreshMrs = useCallback(async () => {
     const list = sessionsRef.current.filter((s) => s.branch);
     setRefreshing(true);
+    const forge = !!(github || gitlab);
     const results = await Promise.all(
-      list.map(async (s): Promise<[string, ChangeState]> => {
-        try {
-          const cr = await invoke<ChangeRequest | null>("review_status", {
-            githubUrl: settings.githubUrl,
-            gitlabUrl: settings.gitlabUrl,
-            path: s.cwd,
-            branch: s.branch,
-          });
-          return [s.id, { cr }];
-        } catch (e) {
-          return [s.id, { error: String(e) }];
-        }
+      list.map(async (s): Promise<[string, ChangeState | null, BuildState | null]> => {
+        const cfg = projectsRef.current.find((p) => p.id === s.projectId)?.builds;
+        const teamcityJobs = teamcity ? (cfg?.teamcity ?? []) : [];
+        const jenkinsJobs = jenkins ? (cfg?.jenkins ?? []) : [];
+        const [change, build] = await Promise.all([
+          forge
+            ? invoke<ChangeRequest | null>("review_status", {
+                githubUrl: settings.githubUrl,
+                gitlabUrl: settings.gitlabUrl,
+                path: s.cwd,
+                branch: s.branch,
+              })
+                .then((cr): ChangeState => ({ cr }))
+                .catch((e): ChangeState => ({ error: String(e) }))
+            : Promise.resolve(null),
+          teamcityJobs.length || jenkinsJobs.length
+            ? invoke<{ builds: Build[]; error: string | null }>("build_status", {
+                teamcityUrl: settings.teamcityUrl,
+                jenkinsUrl: settings.jenkinsUrl,
+                teamcity: teamcityJobs,
+                jenkins: jenkinsJobs,
+                branch: s.branch,
+              })
+                .then((r): BuildState => ({ builds: r.builds, error: r.error }))
+                .catch((e): BuildState => ({ builds: [], error: String(e) }))
+            : Promise.resolve(null),
+        ]);
+        return [s.id, change, build];
       }),
     );
-    setMrs(Object.fromEntries(results));
+    setMrs(Object.fromEntries(results.filter((r) => r[1]).map((r) => [r[0], r[1] as ChangeState])));
+    setBuilds(Object.fromEntries(results.filter((r) => r[2]).map((r) => [r[0], r[2] as BuildState])));
     setMrsAt(Date.now());
     setRefreshing(false);
-  }, [settings.gitlabUrl, settings.githubUrl]);
+  }, [settings.gitlabUrl, settings.githubUrl, settings.teamcityUrl, settings.jenkinsUrl, github, gitlab, teamcity, jenkins]);
   const branchKey = sessions.map((s) => `${s.id}:${s.branch}`).join("|");
+  // Mudar os jobs de um projeto também pede leitura nova.
+  const buildsKey = JSON.stringify(projects.map((p) => p.builds ?? null));
   useEffect(() => {
-    if (!gitlab && !github) return;
+    if (!gitlab && !github && !teamcity && !jenkins) return;
     refreshMrs();
     const timer = window.setInterval(refreshMrs, 60_000);
     return () => window.clearInterval(timer);
-  }, [gitlab, github, branchKey, refreshMrs]);
+  }, [gitlab, github, teamcity, jenkins, branchKey, buildsKey, refreshMrs]);
 
   // Retorno do PR: manda o pedido pronto ao Claude da sessão dona da branch.
+  const buildsRef = useRef(builds);
+  buildsRef.current = builds;
+  const mrsRef = useRef(mrs);
+  mrsRef.current = mrs;
   const sendFeedback = useCallback((id: string, fb: Feedback) => {
     const s = sessionsRef.current.find((x) => x.id === id);
     // Como no orchestrator, o aviso leva o conteúdo: checks com o fim do log ou
     // os comentários de review, num arquivo que o Claude lê (o terminal só recebe uma linha).
-    const details =
-      s?.branch && fb.kind !== "conflict"
-        ? invoke<string>("review_details", { githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind })
-            .then((text) => (text.trim() ? invoke<string>("session_note", { id, name: `retorno-${fb.kind}`, text: `# ${fb.label}\n\n${text}\n` }) : null))
-            .catch(() => null)
-        : Promise.resolve(null);
+    const failedBuilds = fb.kind === "ci" ? buildsOf(buildsRef.current[id]).filter((b) => b.ci === "failed") : [];
+    const fromPr =
+      s?.branch && fb.kind !== "conflict" && crOf(mrsRef.current[id])
+        ? invoke<string>("review_details", { githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind }).catch(() => "")
+        : Promise.resolve("");
+    const fromBuilds = failedBuilds.length
+      ? invoke<string>("build_details", { teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl, builds: failedBuilds }).catch(() => "")
+      : Promise.resolve("");
+    const details = Promise.all([fromPr, fromBuilds])
+      .then((parts) => parts.filter((t) => t.trim()).join("\n\n"))
+      .then((text) => (text.trim() ? invoke<string>("session_note", { id, name: `retorno-${fb.kind}`, text: `# ${fb.label}\n\n${text}\n` }) : null))
+      .catch(() => null);
     details
       .then((path) =>
         invoke("pty_write", {
           id,
-          data: path ? `${fb.message} ${fb.kind === "ci" ? "Os checks que falharam e o fim dos logs" : "Os comentários de review"} estão em ${path}.` : fb.message,
+          data: path ? `${fb.message} ${fb.kind === "ci" ? "O que falhou e o fim dos logs" : "Os comentários de review"} estão em ${path}.` : fb.message,
         }),
       )
       // O Enter vai separado para a TUI não tratar o texto como colagem com quebra de linha.
@@ -285,15 +331,15 @@ export default function App() {
       .then(() => invoke("pty_write", { id, data: "\r" }))
       .catch(() => {});
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, feedback: { key: fb.key, at: Date.now() } } : s)));
-  }, [settings.githubUrl, settings.gitlabUrl]);
+  }, [settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
   // No modo automático, a cada leitura dos PRs, avisa quem está parado.
   useEffect(() => {
     if (settings.feedbackMode !== "auto") return;
     for (const s of sessionsRef.current) {
-      const fb = feedbackFor(crOf(mrs[s.id]));
+      const fb = feedbackFor(crOf(mrs[s.id]), buildsOf(builds[s.id]));
       if (shouldAutoSend(s, fb, settings.feedbackMode)) sendFeedback(s.id, fb);
     }
-  }, [mrs, settings.feedbackMode, sendFeedback]);
+  }, [mrs, builds, settings.feedbackMode, sendFeedback]);
 
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
@@ -442,7 +488,7 @@ export default function App() {
     settings.mcp.gitlab ? { kind: "gitlab", baseUrl: settings.gitlabUrl } : null,
     settings.mcp.jira && /\.atlassian\.net\/?$/i.test(settings.jiraUrl) ? { kind: "jira", baseUrl: settings.jiraUrl } : null,
   ].filter((x): x is { kind: string; baseUrl: string } => !!x);
-  const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null].filter((x): x is string => !!x);
+  const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null, teamcity ? "TeamCity" : null, jenkins ? "Jenkins" : null].filter((x): x is string => !!x);
 
   return (
     <div className="app">
@@ -506,6 +552,7 @@ export default function App() {
             projects={projects}
             sessions={sessions}
             states={mrs}
+            builds={builds}
             connected={connected}
             updatedAt={mrsAt}
             refreshing={refreshing}
@@ -612,7 +659,7 @@ export default function App() {
                       <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
                         {crKind(currentMr.provider)} {crRef(currentMr)}
                       </button>{" "}
-                      {cardStatus(current, currentMr).label.toLowerCase()}
+                      {cardStatus(current, currentMr, buildsOf(builds[current.id])).label.toLowerCase()}
                     </>
                   )}
                 </div>
@@ -764,6 +811,22 @@ export default function App() {
             setSettings(next);
             saveSettings(next);
             setJira(info);
+          }}
+          teamcity={teamcity ?? null}
+          onTeamcity={(info, url) => {
+            const next = { ...settings, teamcityUrl: url };
+            setSettings(next);
+            saveSettings(next);
+            setTeamcity(info);
+            if (!info) setBuilds({});
+          }}
+          jenkins={jenkins ?? null}
+          onJenkins={(info, url) => {
+            const next = { ...settings, jenkinsUrl: url };
+            setSettings(next);
+            saveSettings(next);
+            setJenkins(info);
+            if (!info) setBuilds({});
           }}
           github={github ?? null}
           onGithub={(info, url) => {

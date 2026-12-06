@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
-import { cardStatus, crFooter, crOf, crKind, LANES, laneSessions, type ChangeState } from "../lib/board";
+import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crKind, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { CommentIcon } from "./Icons";
@@ -10,7 +10,9 @@ type Props = {
   projects: Project[];
   sessions: Session[];
   states: Record<string, ChangeState>;
-  /** Provedores conectados (GitHub, GitLab). Vazio = nenhum. */
+  /** Builds do TeamCity/Jenkins de cada sessão. */
+  builds: Record<string, BuildState>;
+  /** Serviços conectados (GitHub, GitLab, TeamCity, Jenkins). Vazio = nenhum. */
   connected: string[];
   updatedAt: number | null;
   refreshing: boolean;
@@ -23,6 +25,11 @@ type Props = {
 };
 
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
+const BUILD_STATE = { none: "sem resultado", running: "rodando", passed: "passou", failed: "falhou" } as const;
+const mark = (ci: Build["ci"]) => (ci === "passed" ? "✓" : ci === "failed" ? "✗" : ci === "running" ? "…" : "–");
+
+/** "GitHub, TeamCity e Jenkins" */
+const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} e ${names[names.length - 1]}`);
 
 /**
  * Sessões em raias, do trabalho ao merge, juntando o estado do Claude com o
@@ -34,7 +41,7 @@ export function Board(p: Props) {
   const filter = projectId && withSessions.some((x) => x.id === projectId) ? projectId : null;
   const sessions = filter ? p.sessions.filter((s) => s.projectId === filter) : p.sessions;
   const time = p.updatedAt ? new Date(p.updatedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
-  const providers = p.connected.join(" e ");
+  const providers = joinNames(p.connected);
 
   return (
     <div className="board">
@@ -43,7 +50,7 @@ export function Board(p: Props) {
         <span className="muted small">Sessões do trabalho à revisão e ao merge</span>
         <span className="spacer" />
         <span className="muted small">
-          {p.connected.length > 0 ? (time ? `${providers} · atualizado às ${time}` : `Buscando os PRs no ${providers}…`) : "Sem GitHub ou GitLab, só o estado do Claude"}
+          {p.connected.length > 0 ? (time ? `${providers} · atualizado às ${time}` : `Buscando no ${providers}…`) : "Sem GitHub, GitLab ou servidor de build, só o estado do Claude"}
         </span>
         {p.connected.length > 0 ? (
           <button type="button" className="btn btn-ghost btn-small" onClick={p.onRefresh} disabled={p.refreshing}>
@@ -77,7 +84,7 @@ export function Board(p: Props) {
       ) : (
         <div className="board-columns">
           {LANES.map((lane) => {
-            const items = laneSessions(sessions, lane.id, p.states);
+            const items = laneSessions(sessions, lane.id, p.states, p.builds);
             if (lane.id === "merged" && items.length === 0) return null;
             return (
               <section key={lane.id} className="board-column" aria-label={lane.label} data-lane={lane.id}>
@@ -94,6 +101,7 @@ export function Board(p: Props) {
                       session={s}
                       project={project}
                       state={p.states[s.id]}
+                      builds={p.builds[s.id]}
                       feedbackMode={p.feedbackMode}
                       onOpen={() => p.onOpen(s.id)}
                       onFeedback={(fb) => p.onFeedback(s.id, fb)}
@@ -114,17 +122,20 @@ type CardProps = {
   session: Session;
   project: Project;
   state?: ChangeState;
+  builds?: BuildState;
   feedbackMode: FeedbackMode;
   onOpen: () => void;
   onFeedback: (fb: Feedback) => void;
 };
 
-function BoardCard({ session, project, state, feedbackMode, onOpen, onFeedback }: CardProps) {
+function BoardCard({ session, project, state, builds: buildState, feedbackMode, onOpen, onFeedback }: CardProps) {
   const cr = crOf(state);
-  const fb = feedbackMode === "off" ? null : feedbackFor(cr);
+  const builds = buildsOf(buildState);
+  const buildError = buildState && "error" in buildState ? buildState.error : null;
+  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds);
   const sent = fb && session.feedback?.key === fb.key ? session.feedback.at : null;
   const busy = !canSendNow(session);
-  const status = cardStatus(session, cr);
+  const status = cardStatus(session, cr, builds);
   const activity = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const error = state && "error" in state ? state.error : null;
   return (
@@ -174,9 +185,9 @@ function BoardCard({ session, project, state, feedbackMode, onOpen, onFeedback }
           <button type="button" className="board-pr" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir o ${crKind(cr.provider)}: ${cr.title}`}>
             {crFooter(cr)}
           </button>
-        ) : error ? (
-          <span className="board-card-error" title={error}>
-            {error}
+        ) : error || (buildError && builds.length === 0) ? (
+          <span className="board-card-error" title={error ?? buildError ?? undefined}>
+            {error ?? buildError}
           </span>
         ) : (
           <span className="muted">{state && "loading" in state ? "buscando PR…" : crFooter(null)}</span>
@@ -187,6 +198,19 @@ function BoardCard({ session, project, state, feedbackMode, onOpen, onFeedback }
             CI {cr.ci === "passed" ? "✓" : cr.ci === "failed" ? "✗" : "…"}
           </span>
         )}
+        {builds.map((b) => (
+          <button
+            key={`${b.provider}:${b.config}`}
+            type="button"
+            className="board-ci board-build"
+            data-ci={b.ci}
+            onClick={() => b.webUrl && openUrl(b.webUrl)}
+            data-tip={`${b.name} #${b.number} no ${BUILD_NAME[b.provider]}: ${BUILD_STATE[b.ci]}${b.statusText ? ` · ${b.statusText}` : ""}`}
+            data-tip-side="left"
+          >
+            {BUILD_NAME[b.provider]} {mark(b.ci)}
+          </button>
+        ))}
         {cr && cr.approvedBy.length > 0 && (
           <span className="tag tag-ok" title={`Aprovado por ${cr.approvedBy.join(", ")}`}>
             ✓ {cr.approvedBy.length}

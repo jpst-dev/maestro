@@ -20,6 +20,10 @@ export type Settings = {
   githubUrl: string;
   /** Endereço do Jira (vazio = sem Jira). A credencial fica no cofre do sistema. */
   jiraUrl: string;
+  /** Endereço do TeamCity (vazio = sem TeamCity). O token fica no cofre do sistema. */
+  teamcityUrl: string;
+  /** Endereço do Jenkins (vazio = sem Jenkins). Usuário e API token ficam no cofre do sistema. */
+  jenkinsUrl: string;
   /** Chave solta (ABC-123) no "Criar a partir de" é card do ME.PRO ou issue do Jira. */
   keySource: "mepro" | "jira";
   /** Avisar o Claude quando o PR pede algo (CI falhou, mudanças, conflito). */
@@ -28,7 +32,7 @@ export type Settings = {
   mcp: { github: boolean; gitlab: boolean; jira: boolean };
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false } };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false } };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

@@ -8,7 +8,12 @@ export type Project = {
   mono: string;
   /** Preparo das worktrees deste projeto. */
   recipe?: Recipe;
+  /** Builds de fora do GitHub/GitLab que o quadro acompanha pela branch. */
+  builds?: ProjectBuilds;
 };
+
+/** Ids de configuração do TeamCity e caminhos de job do Jenkins, um por item. */
+export type ProjectBuilds = { teamcity: string[]; jenkins: string[] };
 
 /** Andamento do preparo da worktree. */
 export type PrepState = { step: string; done: boolean; problems: string[] };

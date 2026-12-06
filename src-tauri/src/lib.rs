@@ -1,4 +1,5 @@
 mod activity;
+mod builds;
 mod details;
 mod files;
 mod git;
@@ -69,6 +70,14 @@ pub fn run() {
             issues::jira_issue,
             issues::repo_issue,
             repos::repos_scan,
+            builds::build_status,
+            builds::build_details,
+            builds::teamcity_connect,
+            builds::teamcity_disconnect,
+            builds::teamcity_status,
+            builds::jenkins_connect,
+            builds::jenkins_disconnect,
+            builds::jenkins_status,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Maestro");

@@ -15,12 +15,21 @@ type Props = {
   onCancel: () => void;
 };
 
+/** Uma entrada por linha; `#` comenta. */
+const lines = (text: string) =>
+  text
+    .split("\n")
+    .map((l) => l.replace(/#.*/, "").trim())
+    .filter(Boolean);
+
 export function EditProjectDialog({ project, openSessions, onSave, onRemove, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState(project.name);
   const [mono, setMono] = useState(project.mono);
   const [color, setColor] = useState(project.color);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [teamcity, setTeamcity] = useState((project.builds?.teamcity ?? []).join("\n"));
+  const [jenkins, setJenkins] = useState((project.builds?.jenkins ?? []).join("\n"));
   const [recipe, setRecipe] = useState<Recipe>({ ...EMPTY_RECIPE, ...project.recipe });
   // Receita no repositório: null = lendo; o arquivo, se existir, manda.
   const [repoState, setRepoState] = useState<"loading" | "none" | "file" | "invalid">("loading");
@@ -73,6 +82,7 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
             mono: (mono.trim() || project.mono).toUpperCase(),
             color,
             recipe,
+            builds: { teamcity: lines(teamcity), jenkins: lines(jenkins) },
           });
         }}
       >
@@ -167,6 +177,21 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
 
             <label htmlFor="rc-setup">Comandos depois de preparar</label>
             <textarea id="rc-setup" placeholder="Rodam na worktree, no PowerShell (Windows) ou sh" {...field("setup")} />
+          </div>
+        </details>
+
+        <details className="advanced" open={!!(project.builds?.teamcity.length || project.builds?.jenkins.length) || undefined}>
+          <summary>Avançado: builds no TeamCity e Jenkins</summary>
+          <div className="advanced-body">
+            <p className="muted small hint">
+              O quadro mostra o último build da branch de cada sessão e, se falhar, avisa o Claude com os testes e o fim do log. Conecte os
+              servidores em Configurações › Integrações. Um por linha.
+            </p>
+            <label htmlFor="bd-teamcity">Configurações de build do TeamCity</label>
+            <textarea id="bd-teamcity" className="mono" placeholder="Ex.: MeWeb_Build (o id em Edit configuration › General)" value={teamcity} onChange={(e) => setTeamcity(e.target.value)} />
+            <label htmlFor="bd-jenkins">Jobs do Jenkins</label>
+            <textarea id="bd-jenkins" className="mono" placeholder="Ex.: grpc/core-deploy, ou o endereço do job" value={jenkins} onChange={(e) => setJenkins(e.target.value)} />
+            <p className="muted small hint">Multibranch: o app abre o job da branch. Job comum: procura entre os últimos 30 builds o que rodou nesta branch (pelo git ou pelo parâmetro).</p>
           </div>
         </details>
 
