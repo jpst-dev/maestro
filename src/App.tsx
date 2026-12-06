@@ -5,16 +5,19 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { Project, Session, TaskTarget, Worktree } from "./types";
 import { folderName, monogram, nextColor, parseHookStatus, slugify } from "./lib/projects";
-import { loadProjects, saveProjects } from "./lib/storage";
+import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
+import { isMac, matchShortcut } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar } from "./components/Sidebar";
 import { Tabs } from "./components/Tabs";
 import { TerminalView } from "./components/TerminalView";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog } from "./components/CloseSessionDialog";
+import { EditProjectDialog } from "./components/EditProjectDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
 import { StatusBadge } from "./components/StatusBadge";
-import { FolderIcon } from "./components/Icons";
+import { FolderIcon, GearIcon } from "./components/Icons";
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -24,10 +27,14 @@ export default function App() {
   const [filter, setFilter] = useState<"all" | "waiting">("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [closing, setClosing] = useState<Session | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
-    loadProjects().then((p) => {
+    Promise.all([loadProjects(), loadSettings()]).then(([p, st]) => {
       setProjects(p);
+      setSettings(st);
       setLoaded(true);
     });
   }, []);
@@ -118,6 +125,28 @@ export default function App() {
 
   const onSpawnError = useCallback(() => {}, []);
 
+  const anyDialog = dialogOpen || closing !== null || editingId !== null || settingsOpen;
+
+  // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const action = matchShortcut(e, isMac);
+      if (!action || anyDialog) return;
+      e.preventDefault();
+      if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
+      if (action.type === "close-session" && selectedId) closeSession(selectedId);
+      if (action.type === "toggle-waiting") setFilter((f) => (f === "all" ? "waiting" : "all"));
+      if (action.type === "select-tab") {
+        const target = sessions[action.index];
+        if (target) setSelectedId(target.id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const editingProject = projects.find((p) => p.id === editingId);
+
   const current = sessions.find((s) => s.id === selectedId) ?? null;
   const currentProject = current ? projects.find((p) => p.id === current.projectId) : undefined;
   const working = sessions.filter((s) => s.status === "working").length;
@@ -131,6 +160,9 @@ export default function App() {
         <span className="muted small">
           {working} trabalhando · {waiting} esperando você
         </span>
+        <button type="button" className="icon-btn" aria-label="Configurações" onClick={() => setSettingsOpen(true)}>
+          <GearIcon />
+        </button>
       </div>
 
       <div className="body">
@@ -143,7 +175,7 @@ export default function App() {
           onSelect={setSelectedId}
           onNewTask={() => setDialogOpen(true)}
           onAddProject={addProject}
-          onRemoveProject={removeProject}
+          onEditProject={setEditingId}
         />
 
         <main className="main">
@@ -199,6 +231,7 @@ export default function App() {
                 key={s.id}
                 sessionId={s.id}
                 cwd={s.cwd}
+                claudeArgs={settings.claudeArgs}
                 visible={s.id === selectedId}
                 onSpawnError={onSpawnError}
               />
@@ -213,6 +246,34 @@ export default function App() {
           defaultProjectId={currentProject?.id}
           onCreate={createSession}
           onCancel={() => setDialogOpen(false)}
+        />
+      )}
+
+      {editingProject && (
+        <EditProjectDialog
+          project={editingProject}
+          openSessions={sessions.filter((s) => s.projectId === editingProject.id).length}
+          onRemove={() => {
+            removeProject(editingProject.id);
+            setEditingId(null);
+          }}
+          onSave={(updated) => {
+            setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            setEditingId(null);
+          }}
+          onCancel={() => setEditingId(null)}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsDialog
+          settings={settings}
+          onSave={(next) => {
+            setSettings(next);
+            saveSettings(next);
+            setSettingsOpen(false);
+          }}
+          onCancel={() => setSettingsOpen(false)}
         />
       )}
 

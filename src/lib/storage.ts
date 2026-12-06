@@ -3,12 +3,27 @@ import type { Project } from "../types";
 
 const FILE = "workspace.json";
 
+export type Settings = {
+  /** Argumentos extras passados ao `claude` em toda sessão nova (ex.: --model opus). */
+  claudeArgs: string;
+};
+
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "" };
+
+const store = () => load(FILE, { autoSave: true, defaults: {} });
+
 export async function loadProjects(): Promise<Project[]> {
-  const store = await load(FILE, { autoSave: true, defaults: {} });
-  return (await store.get<Project[]>("projects")) ?? [];
+  return (await (await store()).get<Project[]>("projects")) ?? [];
 }
 
 export async function saveProjects(projects: Project[]) {
-  const store = await load(FILE, { autoSave: true, defaults: {} });
-  await store.set("projects", projects);
+  await (await store()).set("projects", projects);
+}
+
+export async function loadSettings(): Promise<Settings> {
+  return { ...DEFAULT_SETTINGS, ...((await (await store()).get<Partial<Settings>>("settings")) ?? {}) };
+}
+
+export async function saveSettings(settings: Settings) {
+  await (await store()).set("settings", settings);
 }

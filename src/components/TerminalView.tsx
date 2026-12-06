@@ -1,15 +1,17 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getTerminal } from "../lib/terminals";
+import { isMac, matchShortcut } from "../lib/shortcuts";
 
 type Props = {
   sessionId: string;
   cwd: string;
   visible: boolean;
+  claudeArgs: string;
   onSpawnError: (message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, claudeArgs, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -26,9 +28,12 @@ export function TerminalView({ sessionId, cwd, visible, onSpawnError }: Props) {
     };
     fitSafely();
 
+    // Atalhos do app passam direto pelo terminal até a janela.
+    entry.term.attachCustomKeyEventHandler((e) => !(e.type === "keydown" && matchShortcut(e, isMac)));
+
     if (!entry.spawned) {
       entry.spawned = true;
-      invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows }).catch((e) => {
+      invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs }).catch((e) => {
         entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
         onSpawnError(String(e));
       });
@@ -37,6 +42,7 @@ export function TerminalView({ sessionId, cwd, visible, onSpawnError }: Props) {
     const observer = new ResizeObserver(fitSafely);
     observer.observe(host);
     return () => observer.disconnect();
+    // claudeArgs só vale na criação da sessão.
   }, [sessionId, cwd, onSpawnError]);
 
   useEffect(() => {

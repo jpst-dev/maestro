@@ -1,5 +1,5 @@
 import type { Project, Session } from "../types";
-import { CloseIcon, FolderIcon, PlusIcon } from "./Icons";
+import { EditIcon, FolderIcon, PlusIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { StatusBadge } from "./StatusBadge";
 
@@ -12,7 +12,7 @@ type Props = {
   onSelect: (id: string) => void;
   onNewTask: () => void;
   onAddProject: () => void;
-  onRemoveProject: (id: string) => void;
+  onEditProject: (id: string) => void;
 };
 
 export function Sidebar(p: Props) {
@@ -44,17 +44,15 @@ export function Sidebar(p: Props) {
               <header className="project-header" title={proj.path}>
                 <Monogram project={proj} />
                 <span className="project-name">{proj.name}</span>
-                <span className="muted small">{all.length}</span>
-                {all.length === 0 && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={`Remover ${proj.name}`}
-                    onClick={() => p.onRemoveProject(proj.id)}
-                  >
-                    <CloseIcon />
-                  </button>
-                )}
+                <span className="muted small" aria-label={`${all.length} sessões`}>{all.length}</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Editar ${proj.name}`}
+                  onClick={() => p.onEditProject(proj.id)}
+                >
+                  <EditIcon />
+                </button>
               </header>
               {shown.map((s) => (
                 <button
