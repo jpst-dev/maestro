@@ -12,7 +12,8 @@ const SHORTCUTS: [string, string][] = [
   ["T", "Nova tarefa"],
   ["W", "Fechar sessão atual"],
   ["1…9", "Ir para a aba 1 a 9"],
-  ["E", "Mostrar só o que espera você"],
+  ["U", "Ir para a próxima sessão que precisa de você"],
+  ["E", "Mostrar só o que precisa de você"],
 ];
 
 export function SettingsDialog({ settings, onSave, onCancel }: Props) {

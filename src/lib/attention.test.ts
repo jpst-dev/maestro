@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import type { ActivityPayload, Session } from "../types";
+import { aggregateLook, applyActivity, attentionQueue, latestLimits, lookOf, nextInQueue, usageLevel } from "./attention";
+
+const base: Session = { id: "a", projectId: "p", title: "t", status: "idle", branch: null, cwd: "/" };
+const s = (over: Partial<Session>): Session => ({ ...base, ...over });
+const ev = (status: ActivityPayload["status"], over: Partial<ActivityPayload> = {}): ActivityPayload => ({
+  id: "a",
+  status,
+  summary: null,
+  tool: null,
+  subagents: 0,
+  error: null,
+  ...over,
+});
+
+describe("lookOf", () => {
+  it("terminou só fica destacado até você ver", () => {
+    expect(lookOf({ status: "finished", unseen: true })).toBe("finished");
+    expect(lookOf({ status: "finished", unseen: false })).toBe("ready");
+    expect(lookOf({ status: "idle" })).toBe("ready");
+  });
+});
+
+describe("aggregateLook", () => {
+  it("o projeto herda o estado mais urgente", () => {
+    expect(aggregateLook([])).toBeNull();
+    expect(aggregateLook([{ status: "working" }, { status: "finished", unseen: true }])).toBe("finished");
+    expect(aggregateLook([{ status: "working" }, { status: "finished", unseen: false }])).toBe("working");
+    expect(aggregateLook([{ status: "error", unseen: false }, { status: "input" }])).toBe("input");
+  });
+});
+
+describe("applyActivity", () => {
+  it("terminou fora da tela fica marcado e entra na fila", () => {
+    const working = applyActivity(base, ev("working", { summary: "Corrige login" }), false, 1);
+    expect(working).toMatchObject({ status: "working", unseen: false, summary: "Corrige login" });
+    const done = applyActivity(working, ev("finished", { summary: "Corrige login" }), false, 5);
+    expect(done).toMatchObject({ status: "finished", unseen: true, attentionAt: 5 });
+  });
+  it("terminou na sua frente não fica marcado", () => {
+    expect(applyActivity(base, ev("finished"), true).unseen).toBe(false);
+  });
+  it("repetir o mesmo estado mantém a hora de entrada na fila", () => {
+    const first = applyActivity(base, ev("input"), false, 10);
+    const again = applyActivity(first, ev("input", { subagents: 1 }), false, 20);
+    expect(again).toMatchObject({ attentionAt: 10, unseen: true, subagents: 1 });
+  });
+  it("novo pedido tira da fila", () => {
+    const done = applyActivity(base, ev("finished"), false, 1);
+    expect(applyActivity(done, ev("working"), false)).toMatchObject({ unseen: false, attentionAt: undefined });
+  });
+});
+
+describe("fila", () => {
+  const sessions = [
+    s({ id: "1", status: "finished", unseen: true, attentionAt: 30 }),
+    s({ id: "2", status: "input", attentionAt: 10 }),
+    s({ id: "3", status: "finished", unseen: false, attentionAt: 5 }),
+    s({ id: "4", status: "working" }),
+    s({ id: "5", status: "error", unseen: true, attentionAt: 20 }),
+  ];
+  it("ordena da mais antiga para a mais nova e ignora o que já foi visto", () => {
+    expect(attentionQueue(sessions).map((x) => x.id)).toEqual(["2", "5", "1"]);
+  });
+  it("próxima pula a sessão atual", () => {
+    expect(nextInQueue(sessions, "2")?.id).toBe("5");
+    expect(nextInQueue(sessions, null)?.id).toBe("2");
+    expect(nextInQueue([s({ id: "2", status: "input" })], "2")).toBeNull();
+  });
+});
+
+describe("limites", () => {
+  it("usa os limites mais recentes de qualquer sessão", () => {
+    const lim = (p: number) => ({ usedPercentage: p, resetsAt: null });
+    const usage = (p: number, at: number) => ({ model: null, effort: null, contextPercent: null, fiveHour: lim(p), sevenDay: null, receivedAt: at });
+    expect(latestLimits([s({})])).toBeNull();
+    expect(latestLimits([s({ usage: usage(10, 1) }), s({ usage: usage(30, 2) })])?.fiveHour?.usedPercentage).toBe(30);
+  });
+  it("nível de alerta", () => {
+    expect([usageLevel(10), usageLevel(80), usageLevel(95)]).toEqual(["ok", "warn", "high"]);
+  });
+});

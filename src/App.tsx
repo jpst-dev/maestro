@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { Project, Session, TaskTarget, Worktree } from "./types";
-import { folderName, monogram, nextColor, parseHookStatus, slugify } from "./lib/projects";
+import type { ActivityPayload, Project, Session, TaskTarget, Usage, Worktree } from "./types";
+import { folderName, monogram, nextColor, slugify } from "./lib/projects";
+import { applyActivity, attentionQueue, lookOf, nextInQueue } from "./lib/attention";
 import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
-import { isMac, matchShortcut } from "./lib/shortcuts";
+import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, type Filter } from "./components/Sidebar";
 import { Tabs } from "./components/Tabs";
 import { TerminalView } from "./components/TerminalView";
 import { NewTaskDialog } from "./components/NewTaskDialog";
@@ -17,6 +18,7 @@ import { EditProjectDialog } from "./components/EditProjectDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
 import { StatusBadge } from "./components/StatusBadge";
+import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
 import { FolderIcon, GearIcon } from "./components/Icons";
 
 export default function App() {
@@ -24,7 +26,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | "waiting">("all");
+  const [filter, setFilter] = useState<Filter>("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [closing, setClosing] = useState<Session | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -43,19 +45,41 @@ export default function App() {
     if (loaded) saveProjects(projects);
   }, [projects, loaded]);
 
-  // Saída dos terminais, estado vindo dos hooks e fim dos processos.
+  // Sessão na tela: os eventos chegam fora do ciclo do React.
+  const selectedRef = useRef(selectedId);
+  selectedRef.current = selectedId;
+
+  // Abrir a sessão (ou voltar para a janela com ela na tela) conta como ver.
   useEffect(() => {
-    const setStatus = (id: string, status: Session["status"]) =>
-      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status } : s)));
+    const markSeen = () => {
+      const id = selectedRef.current;
+      if (!id || !document.hasFocus()) return;
+      setSessions((prev) => (prev.some((s) => s.id === id && s.unseen) ? prev.map((s) => (s.id === id ? { ...s, unseen: false } : s)) : prev));
+    };
+    markSeen();
+    window.addEventListener("focus", markSeen);
+    return () => window.removeEventListener("focus", markSeen);
+  }, [selectedId]);
+
+  // Saída dos terminais, estado vindo dos hooks e da statusLine, fim dos processos.
+  useEffect(() => {
+    const update = (id: string, fn: (s: Session) => Session) =>
+      setSessions((prev) => prev.map((s) => (s.id === id ? fn(s) : s)));
     const unlisteners = [
       listen<{ id: string; data: string }>("pty://output", ({ payload }) => {
         writeToTerminal(payload.id, payload.data);
       }),
-      listen<{ id: string; status: string }>("pty://status", ({ payload }) => {
-        const status = parseHookStatus(payload.status);
-        if (status) setStatus(payload.id, status);
+      listen<ActivityPayload>("pty://activity", ({ payload }) => {
+        const watching = payload.id === selectedRef.current && document.hasFocus();
+        update(payload.id, (s) => applyActivity(s, payload, watching));
       }),
-      listen<{ id: string }>("pty://exit", ({ payload }) => setStatus(payload.id, "done")),
+      listen<Omit<Usage, "receivedAt"> & { id: string }>("pty://usage", ({ payload }) => {
+        const { id, ...usage } = payload;
+        update(id, (s) => ({ ...s, usage: { ...usage, receivedAt: Date.now() } }));
+      }),
+      listen<{ id: string }>("pty://exit", ({ payload }) =>
+        update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false })),
+      ),
     ];
     return () => {
       unlisteners.forEach((p) => p.then((off) => off()));
@@ -89,7 +113,7 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    setSessions((prev) => [...prev, { id, projectId, title, branch, cwd, worktreePath, status: "waiting" }]);
+    setSessions((prev) => [...prev, { id, projectId, title, branch, cwd, worktreePath, status: "idle" }]);
     setSelectedId(id);
     setDialogOpen(false);
   };
@@ -125,6 +149,11 @@ export default function App() {
 
   const onSpawnError = useCallback(() => {}, []);
 
+  const next = nextInQueue(sessions, selectedId);
+  const goToNext = () => {
+    if (next) setSelectedId(next.id);
+  };
+
   const anyDialog = dialogOpen || closing !== null || editingId !== null || settingsOpen;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
@@ -135,7 +164,8 @@ export default function App() {
       e.preventDefault();
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
       if (action.type === "close-session" && selectedId) closeSession(selectedId);
-      if (action.type === "toggle-waiting") setFilter((f) => (f === "all" ? "waiting" : "all"));
+      if (action.type === "toggle-attention") setFilter((f) => (f === "all" ? "attention" : "all"));
+      if (action.type === "next-attention") goToNext();
       if (action.type === "select-tab") {
         const target = sessions[action.index];
         if (target) setSelectedId(target.id);
@@ -150,16 +180,31 @@ export default function App() {
   const current = sessions.find((s) => s.id === selectedId) ?? null;
   const currentProject = current ? projects.find((p) => p.id === current.projectId) : undefined;
   const working = sessions.filter((s) => s.status === "working").length;
-  const waiting = sessions.filter((s) => s.status === "waiting").length;
+  const pending = attentionQueue(sessions).length;
+  const nextProject = next ? projects.find((p) => p.id === next.projectId) : undefined;
 
   return (
     <div className="app">
       <div className="titlebar">
         <span className="titlebar-name">Claude Workspace</span>
         <span className="spacer" />
+        <LimitsMeter sessions={sessions} />
         <span className="muted small">
-          {working} trabalhando · {waiting} esperando você
+          {working} trabalhando · {pending} {pending === 1 ? "precisa" : "precisam"} de você
         </span>
+        <button
+          type="button"
+          className="btn btn-next"
+          disabled={!next}
+          onClick={goToNext}
+          title={
+            next
+              ? `Ir para ${nextProject?.name ?? ""} · ${next.title} (${shortcutLabel("U")})`
+              : "Nenhuma outra sessão precisa de você"
+          }
+        >
+          Próxima <span className="mono small">{shortcutLabel("U")}</span>
+        </button>
         <button type="button" className="icon-btn" aria-label="Configurações" onClick={() => setSettingsOpen(true)}>
           <GearIcon />
         </button>
@@ -192,13 +237,19 @@ export default function App() {
               <Monogram project={currentProject} size={36} />
               <div className="session-header-text">
                 <div className="session-header-title">{current.title}</div>
+                {current.summary && (
+                  <div className="session-header-summary" title={current.summary}>
+                    {current.summary}
+                  </div>
+                )}
                 <div className="muted small">
                   {currentProject.name} · <span className="mono">{current.branch ?? "sem git"}</span> ·{" "}
                   {current.worktreePath ? "worktree própria" : "pasta principal"}
                 </div>
               </div>
               <span className="spacer" />
-              <StatusBadge status={current.status} />
+              <SessionMeta session={current} />
+              <StatusBadge look={lookOf(current)} />
               <button type="button" className="btn btn-ghost" onClick={() => revealItemInDir(current.cwd)}>
                 <FolderIcon /> Mostrar pasta
               </button>

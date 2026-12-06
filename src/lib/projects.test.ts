@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { folderName, monogram, nextColor, parseHookStatus, PROJECT_COLORS, slugify } from "./projects";
+import { folderName, monogram, nextColor, PROJECT_COLORS, slugify } from "./projects";
 
 describe("monogram", () => {
   it("usa a inicial das duas primeiras palavras", () => {
@@ -25,15 +25,6 @@ describe("folderName", () => {
   it("funciona com caminhos Unix e Windows", () => {
     expect(folderName("/home/joao/dev/portal-cliente/")).toBe("portal-cliente");
     expect(folderName("C:\\dev\\infra")).toBe("infra");
-  });
-});
-
-describe("parseHookStatus", () => {
-  it("aceita só os estados conhecidos", () => {
-    expect(parseHookStatus("working")).toBe("working");
-    expect(parseHookStatus("waiting")).toBe("waiting");
-    expect(parseHookStatus("done")).toBe("done");
-    expect(parseHookStatus("outra coisa")).toBeNull();
   });
 });
 

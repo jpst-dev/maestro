@@ -6,7 +6,39 @@ export type Project = {
   mono: string;
 };
 
-export type SessionStatus = "working" | "waiting" | "done";
+/**
+ * Estado vindo dos hooks do Claude Code:
+ * - idle: aberta, sem pedido em andamento
+ * - working: trabalhando
+ * - input: pediu aprovação ou fez uma pergunta
+ * - finished: terminou de responder
+ * - error: a rodada parou com erro da API (ex.: limite de uso)
+ * - exited: o Claude saiu; o terminal continua aberto
+ */
+export type SessionStatus = "idle" | "working" | "input" | "finished" | "error" | "exited";
+
+export type Limit = { usedPercentage: number; resetsAt: number | null };
+
+/** O que a statusLine do Claude Code informa. */
+export type Usage = {
+  model: string | null;
+  effort: string | null;
+  contextPercent: number | null;
+  fiveHour: Limit | null;
+  sevenDay: Limit | null;
+  /** Quando chegou (ms), para saber qual sessão tem os limites mais novos. */
+  receivedAt: number;
+};
+
+/** Evento `pty://activity` enviado pelo backend. */
+export type ActivityPayload = {
+  id: string;
+  status: SessionStatus;
+  summary: string | null;
+  tool: string | null;
+  subagents: number;
+  error: string | null;
+};
 
 export type Session = {
   id: string;
@@ -18,6 +50,16 @@ export type Session = {
   cwd: string;
   /** Preenchido quando a sessão roda numa worktree separada. */
   worktreePath?: string;
+  /** Resumo de uma linha do último pedido. */
+  summary?: string | null;
+  tool?: string | null;
+  subagents?: number;
+  error?: string | null;
+  /** Terminou/errou/pediu algo e você ainda não abriu a sessão. */
+  unseen?: boolean;
+  /** Quando passou a precisar de você (ms), para ordenar a fila. */
+  attentionAt?: number;
+  usage?: Usage;
 };
 
 export type Worktree = { path: string; branch: string | null; main: boolean };

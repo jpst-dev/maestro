@@ -4,11 +4,13 @@ Interface desktop para trabalhar com várias sessões do [Claude Code](https://d
 
 - Cada projeto tem uma **cor e uma sigla** que aparecem na barra lateral, nas abas e no cabeçalho, para você saber de cara qual sessão é de qual projeto.
 - Cada sessão é um **terminal de verdade** (PowerShell no Windows, o seu shell no macOS/Linux) que já abre rodando o Claude Code. Login, comandos, MCPs e `CLAUDE.md` funcionam como sempre, e ao sair do Claude (Ctrl+C, `/exit`) você continua no terminal, na pasta da tarefa.
-- O status de cada sessão (**Trabalhando**, **Esperando você**, **Concluída**) vem dos *hooks* do Claude Code, e o filtro "Esperando você" mostra só o que precisa da sua atenção.
+- O status de cada sessão vem dos *hooks* do Claude Code e tem ícone com forma própria, não só cor: **Trabalhando** (arco girando), **Precisa de você** (?), **Terminou** (✓, fica marcado até você abrir a sessão), **Erro** (! em triângulo, ex.: limite de uso), **Pronta** (círculo vazado) e **Claude encerrado** (quadrado).
+- Cada projeto na barra lateral mostra o estado mais urgente das suas sessões. O filtro "Precisa de você" e o botão **Próxima** (⌘/Ctrl+Shift+U) levam à sessão que espera há mais tempo.
+- Cada aba mostra o resumo de uma linha do último pedido. O cabeçalho da sessão mostra modelo, esforço, contexto usado, subagentes e a ferramenta em uso; a barra do topo mostra os limites de 5 horas e 7 dias do plano.
 
 - Cada tarefa pode rodar numa **worktree própria**: o app cria a branch e a pasta (`<repo>.worktrees/<tarefa>`, ao lado do repositório) e, ao fechar a sessão, pergunta se deve remover a pasta. A branch e os commits sempre ficam. Também dá para abrir uma sessão numa worktree que já existe.
 
-- **Personalizável**: edite nome, sigla e cor de cada projeto (lápis ao lado do projeto), defina argumentos extras para o `claude` (ex.: `--model opus`) e use atalhos de teclado: ⌘/Ctrl+Shift + T (nova tarefa), W (fechar), 1…9 (abas), E (só o que espera você). No macOS os atalhos usam ⌘; no Windows/Linux, Ctrl+Shift, para não brigar com o terminal.
+- **Personalizável**: edite nome, sigla e cor de cada projeto (lápis ao lado do projeto), defina argumentos extras para o `claude` (ex.: `--model opus`) e use atalhos de teclado: ⌘/Ctrl+Shift + T (nova tarefa), W (fechar), 1…9 (abas), U (próxima que precisa de você), E (só o que precisa de você). No macOS os atalhos usam ⌘; no Windows/Linux, Ctrl+Shift, para não brigar com o terminal.
 
 Feito com [Tauri 2](https://tauri.app) (Rust + React/TypeScript), bem mais leve que apps em Electron.
 
@@ -45,8 +47,12 @@ cd src-tauri && cargo test       # backend (Rust)
 
 ## Como o status funciona
 
-Ao abrir uma sessão, o app inicia `claude --settings <arquivo>` com hooks que gravam o estado num arquivo temporário:
-`UserPromptSubmit`/`PreToolUse` → trabalhando, `Stop`/`Notification` → esperando você, `SessionEnd` → concluída (o terminal continua aberto). Se você rodar `claude` de novo no terminal da sessão, essa nova execução não atualiza o status.
+Ao abrir uma sessão, o app inicia `claude --settings <arquivo>` com:
+
+- **Hooks** que só anexam o evento recebido (JSON) a um arquivo temporário da sessão. O app interpreta: `UserPromptSubmit` (trabalhando + resumo do pedido), `PreToolUse`/`PostToolUse` (ferramenta em uso), `PermissionRequest` e `Notification` de permissão/pergunta (precisa de você), `Stop` (terminou), `StopFailure` (erro da API, como limite de uso), `SubagentStart`/`SubagentStop` (subagentes) e `SessionEnd` (Claude encerrado; o terminal continua aberto).
+- Uma **statusLine** que guarda o JSON que o Claude Code envia (modelo, esforço, % de contexto, limites de 5h e 7d). Se você já usa uma statusLine (no `~/.claude/settings.json` ou no projeto), ela continua aparecendo no terminal: o app repassa o mesmo JSON para ela. Os limites só aparecem para assinantes Pro/Max e depois da primeira resposta.
+
+Se você rodar `claude` de novo no terminal da sessão, essa nova execução não atualiza o status. Interromper com Esc não dispara hook, então a sessão segue como "Trabalhando" até o próximo pedido.
 As configurações do seu projeto e do usuário continuam valendo; os hooks são somados a elas.
 
 > No Windows, o Claude Code roda os hooks pelo Git Bash (que ele já exige). O app grava o caminho do estado com barras normais (`C:/...`) para funcionar nesse shell.

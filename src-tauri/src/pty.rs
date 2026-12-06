@@ -10,6 +10,8 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::activity::{self, Activity, Usage};
+
 struct Session {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -28,9 +30,17 @@ struct OutputEvent {
 }
 
 #[derive(Clone, Serialize)]
-struct StatusEvent {
+struct ActivityEvent {
     id: String,
-    status: String,
+    #[serde(flatten)]
+    activity: Activity,
+}
+
+#[derive(Clone, Serialize)]
+struct UsageEvent {
+    id: String,
+    #[serde(flatten)]
+    usage: Usage,
 }
 
 #[derive(Clone, Serialize)]
@@ -107,26 +117,6 @@ fn find_powershell() -> String {
     if found { "pwsh.exe".into() } else { "powershell.exe".into() }
 }
 
-/// Configuração de hooks do Claude Code que grava o estado da sessão num
-/// arquivo: "working" quando você manda um pedido ou ele usa uma ferramenta,
-/// "waiting" quando ele termina ou pede sua aprovação.
-pub fn hooks_settings() -> String {
-    let write = |status: &str| {
-        serde_json::json!([{ "hooks": [{
-            "type": "command",
-            "command": format!("printf {status} > \"$CLAUDE_WORKSPACE_STATUS\"")
-        }]}])
-    };
-    serde_json::json!({ "hooks": {
-        "UserPromptSubmit": write("working"),
-        "PreToolUse": write("working"),
-        "Stop": write("waiting"),
-        "Notification": write("waiting"),
-        "SessionEnd": write("done"),
-    }})
-    .to_string()
-}
-
 /// Argumentos do `claude`: os extras das configurações e o arquivo de hooks.
 pub fn claude_argv(extra: &str, settings_path: &str) -> Vec<String> {
     let mut argv = vec!["claude".to_string()];
@@ -142,7 +132,7 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Caminho que os hooks vão usar para gravar o estado. No Windows os hooks
+/// Caminho que os hooks vão usar para gravar os eventos. No Windows os hooks
 /// rodam no Git Bash, que aceita `C:/...` sem problema com barras normais.
 pub fn hook_path(p: &std::path::Path, windows: bool) -> String {
     let s = p.to_string_lossy().into_owned();
@@ -190,13 +180,17 @@ pub fn pty_spawn(
         .map_err(|e| e.to_string())?;
     let dir = std::env::temp_dir().join("claude-workspace");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let status_file = dir.join(format!("{id}.status"));
-    let _ = std::fs::remove_file(&status_file);
+    let events_file = dir.join(format!("{id}.events.jsonl"));
+    let status_line_file = dir.join(format!("{id}.statusline.json"));
+    let _ = std::fs::remove_file(&events_file);
+    let _ = std::fs::remove_file(&status_line_file);
     let mut cmd = match program {
         Some(p) => build_command(&cwd, &p.split_whitespace().map(String::from).collect::<Vec<_>>()),
         None => {
             let settings = dir.join(format!("{id}.settings.json"));
-            std::fs::write(&settings, hooks_settings()).map_err(|e| e.to_string())?;
+            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
+            let user_sl = activity::user_status_line(std::path::Path::new(&cwd), home.as_deref());
+            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref())).map_err(|e| e.to_string())?;
             let claude = claude_argv(extra_args.as_deref().unwrap_or(""), &settings.to_string_lossy());
             let unix_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
             #[cfg(windows)]
@@ -213,7 +207,8 @@ pub fn pty_spawn(
         }
     };
     let program = "o terminal da sessão";
-    cmd.env("CLAUDE_WORKSPACE_STATUS", hook_path(&status_file, cfg!(windows)));
+    cmd.env("CLAUDE_WORKSPACE_EVENTS", hook_path(&events_file, cfg!(windows)));
+    cmd.env("CLAUDE_WORKSPACE_STATUSLINE", hook_path(&status_line_file, cfg!(windows)));
     let child = pair
         .slave
         .spawn_command(cmd)
@@ -229,13 +224,15 @@ pub fn pty_spawn(
         .unwrap()
         .insert(id.clone(), Session { master: pair.master, writer, child });
 
-    // Observa o arquivo de estado escrito pelos hooks.
+    // Observa os arquivos escritos pelos hooks e pela statusLine.
     {
         let app = app.clone();
         let id = id.clone();
         let sessions = state.sessions.clone();
         thread::spawn(move || {
-            let mut last = String::new();
+            let mut offset = 0u64;
+            let mut current = Activity::default();
+            let mut last_sl: Option<std::time::SystemTime> = None;
             loop {
                 // Detecta o fim do processo aqui também: no Windows a leitura
                 // do terminal não termina sozinha quando o processo sai.
@@ -252,16 +249,29 @@ pub fn pty_spawn(
                     }
                     break;
                 }
-                if let Ok(status) = std::fs::read_to_string(&status_file) {
-                    let status = status.trim().to_string();
-                    if !status.is_empty() && status != last {
-                        let _ = app.emit("pty://status", StatusEvent { id: id.clone(), status: status.clone() });
-                        last = status;
+                let mut changed = false;
+                for line in activity::read_new_lines(&events_file, &mut offset) {
+                    if let Ok(ev) = serde_json::from_str(&line) {
+                        changed |= activity::apply_event(&mut current, &ev);
                     }
                 }
-                thread::sleep(Duration::from_millis(300));
+                if changed {
+                    let _ = app.emit("pty://activity", ActivityEvent { id: id.clone(), activity: current.clone() });
+                }
+                let modified = std::fs::metadata(&status_line_file).and_then(|m| m.modified()).ok();
+                if modified.is_some() && modified != last_sl {
+                    last_sl = modified;
+                    let parsed = std::fs::read_to_string(&status_line_file)
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                    if let Some(v) = parsed {
+                        let _ = app.emit("pty://usage", UsageEvent { id: id.clone(), usage: activity::parse_status_line(&v) });
+                    }
+                }
+                thread::sleep(Duration::from_millis(250));
             }
-            let _ = std::fs::remove_file(&status_file);
+            let _ = std::fs::remove_file(&events_file);
+            let _ = std::fs::remove_file(&status_line_file);
         });
     }
 
@@ -346,22 +356,6 @@ mod tests {
         let _ = reader.read_to_string(&mut out);
         let expected = dir.canonicalize().unwrap();
         assert!(out.contains(expected.to_str().unwrap().trim_end_matches('/')), "saída: {out}");
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn hook_grava_estado_no_arquivo() {
-        let v: serde_json::Value = serde_json::from_str(&hooks_settings()).unwrap();
-        let cmd = v["hooks"]["Stop"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
-        let file = std::env::temp_dir().join("cw-hook-test.status");
-        let status = std::process::Command::new("sh")
-            .args(["-c", &cmd])
-            .env("CLAUDE_WORKSPACE_STATUS", &file)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "waiting");
-        let _ = std::fs::remove_file(file);
     }
 
     #[test]
