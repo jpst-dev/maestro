@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { folderName, monogram, nextColor, parseHookStatus, PROJECT_COLORS } from "./projects";
+import { folderName, monogram, nextColor, parseHookStatus, PROJECT_COLORS, slugify } from "./projects";
 
 describe("monogram", () => {
   it("usa a inicial das duas primeiras palavras", () => {
@@ -33,5 +33,16 @@ describe("parseHookStatus", () => {
     expect(parseHookStatus("working")).toBe("working");
     expect(parseHookStatus("waiting")).toBe("waiting");
     expect(parseHookStatus("outra coisa")).toBeNull();
+  });
+});
+
+describe("slugify", () => {
+  it("gera nome de branch sem acentos nem espaços", () => {
+    expect(slugify("Corrigir login SSO")).toBe("corrigir-login-sso");
+    expect(slugify("  Ação: revisão #142! ")).toBe("acao-revisao-142");
+  });
+  it("tem um nome padrão e limite de tamanho", () => {
+    expect(slugify("!!!")).toBe("tarefa");
+    expect(slugify("a".repeat(60)).length).toBe(40);
   });
 });

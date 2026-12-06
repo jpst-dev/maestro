@@ -6,6 +6,8 @@ Interface desktop para trabalhar com várias sessões do [Claude Code](https://d
 - Cada sessão roda o **próprio CLI do Claude Code** num terminal embutido. Login, comandos, MCPs e `CLAUDE.md` funcionam como no terminal.
 - O status de cada sessão (**Trabalhando**, **Esperando você**, **Concluída**) vem dos *hooks* do Claude Code, e o filtro "Esperando você" mostra só o que precisa da sua atenção.
 
+- Cada tarefa pode rodar numa **worktree própria**: o app cria a branch e a pasta (`<repo>.worktrees/<tarefa>`, ao lado do repositório) e, ao fechar a sessão, pergunta se deve remover a pasta. A branch e os commits sempre ficam. Também dá para abrir uma sessão numa worktree que já existe.
+
 Feito com [Tauri 2](https://tauri.app) (Rust + React/TypeScript), bem mais leve que apps em Electron.
 
 ## Requisitos
@@ -39,6 +41,5 @@ As configurações do seu projeto e do usuário continuam valendo; os hooks são
 
 ## Próximos passos
 
-- Criar e limpar git worktrees por tarefa direto pelo app
 - Mostrar limites de uso do plano, modelo e esforço de cada sessão
 - Instalador e configurações para o time

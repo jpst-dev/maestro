@@ -3,14 +3,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { Project, Session } from "./types";
-import { folderName, monogram, nextColor, parseHookStatus } from "./lib/projects";
+import type { Project, Session, TaskTarget, Worktree } from "./types";
+import { folderName, monogram, nextColor, parseHookStatus, slugify } from "./lib/projects";
 import { loadProjects, saveProjects } from "./lib/storage";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar } from "./components/Sidebar";
 import { Tabs } from "./components/Tabs";
 import { TerminalView } from "./components/TerminalView";
 import { NewTaskDialog } from "./components/NewTaskDialog";
+import { CloseSessionDialog } from "./components/CloseSessionDialog";
 import { Monogram } from "./components/Monogram";
 import { StatusBadge } from "./components/StatusBadge";
 import { FolderIcon } from "./components/Icons";
@@ -22,6 +23,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "waiting">("all");
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [closing, setClosing] = useState<Session | null>(null);
 
   useEffect(() => {
     loadProjects().then((p) => {
@@ -63,24 +65,55 @@ export default function App() {
 
   const removeProject = (id: string) => setProjects((prev) => prev.filter((p) => p.id !== id));
 
-  const createSession = async (projectId: string, title: string) => {
+  const createSession = async (projectId: string, title: string, target: TaskTarget) => {
     const project = projects.find((p) => p.id === projectId);
     if (!project) return;
-    const branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
+    let cwd = project.path;
+    let branch: string | null;
+    let worktreePath: string | undefined;
+    if (target.kind === "new-worktree") {
+      const wt = await invoke<Worktree>("worktree_create", { repo: project.path, name: slugify(title) });
+      cwd = worktreePath = wt.path;
+      branch = wt.branch;
+    } else if (target.kind === "existing") {
+      cwd = worktreePath = target.path;
+      branch = target.branch;
+    } else {
+      branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
+    }
     const id = crypto.randomUUID();
-    setSessions((prev) => [...prev, { id, projectId, title, branch, status: "waiting" }]);
+    setSessions((prev) => [...prev, { id, projectId, title, branch, cwd, worktreePath, status: "waiting" }]);
     setSelectedId(id);
     setDialogOpen(false);
   };
 
-  const closeSession = (id: string) => {
+  const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
-      if (selectedId === id) setSelectedId(next[next.length - 1]?.id ?? null);
+      setSelectedId((sel) => (sel === id ? (next[next.length - 1]?.id ?? null) : sel));
       return next;
     });
+  };
+
+  // Sessão em worktree pergunta se a worktree deve ser removida.
+  const closeSession = (id: string) => {
+    const session = sessions.find((s) => s.id === id);
+    if (session?.worktreePath) setClosing(session);
+    else removeSession(id);
+  };
+
+  const confirmClose = async (removeWorktree: boolean, force: boolean) => {
+    if (!closing) return;
+    const project = projects.find((p) => p.id === closing.projectId);
+    if (removeWorktree && project && closing.worktreePath) {
+      // Encerra o Claude antes, para a pasta não estar em uso.
+      await invoke("pty_kill", { id: closing.id }).catch(() => {});
+      await invoke("worktree_remove", { repo: project.path, path: closing.worktreePath, force });
+    }
+    removeSession(closing.id);
+    setClosing(null);
   };
 
   const onSpawnError = useCallback(() => {}, []);
@@ -128,12 +161,13 @@ export default function App() {
               <div className="session-header-text">
                 <div className="session-header-title">{current.title}</div>
                 <div className="muted small">
-                  {currentProject.name} · <span className="mono">{current.branch ?? "sem git"}</span>
+                  {currentProject.name} · <span className="mono">{current.branch ?? "sem git"}</span> ·{" "}
+                  {current.worktreePath ? "worktree própria" : "pasta principal"}
                 </div>
               </div>
               <span className="spacer" />
               <StatusBadge status={current.status} />
-              <button type="button" className="btn btn-ghost" onClick={() => revealItemInDir(currentProject.path)}>
+              <button type="button" className="btn btn-ghost" onClick={() => revealItemInDir(current.cwd)}>
                 <FolderIcon /> Mostrar pasta
               </button>
             </div>
@@ -160,18 +194,15 @@ export default function App() {
           )}
 
           <div className="terminals" style={{ display: current ? "flex" : "none" }}>
-            {sessions.map((s) => {
-              const proj = projects.find((p) => p.id === s.projectId);
-              return proj ? (
-                <TerminalView
-                  key={s.id}
-                  sessionId={s.id}
-                  cwd={proj.path}
-                  visible={s.id === selectedId}
-                  onSpawnError={onSpawnError}
-                />
-              ) : null;
-            })}
+            {sessions.map((s) => (
+              <TerminalView
+                key={s.id}
+                sessionId={s.id}
+                cwd={s.cwd}
+                visible={s.id === selectedId}
+                onSpawnError={onSpawnError}
+              />
+            ))}
           </div>
         </main>
       </div>
@@ -184,6 +215,8 @@ export default function App() {
           onCancel={() => setDialogOpen(false)}
         />
       )}
+
+      {closing && <CloseSessionDialog session={closing} onConfirm={confirmClose} onCancel={() => setClosing(null)} />}
     </div>
   );
 }
