@@ -523,3 +523,23 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* Retorno do PR para o Claude, no cartão do quadro */
 .board-feedback { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--bg); }
 .btn-xs { height: 24px; padding: 0 8px; font-size: var(--text-xs); white-space: nowrap; }
+
+/* Configurações › Integrações: uma linha por serviço, detalhes abrem embaixo */
+.integrations-intro { margin: 0 0 12px; }
+.integrations { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+.integration + .integration { border-top: 1px solid var(--border); }
+.integration.open { background: var(--bg); }
+.integration-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+.integration-text { display: flex; flex-direction: column; gap: 2px; flex-grow: 1; min-width: 0; }
+.integration-name { font-size: var(--text-md); font-weight: 600; }
+.integration-status { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); white-space: nowrap; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.integration-status .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.integration-status.ok { color: var(--success-text); }
+.integration-status.ok .dot { background: var(--success); }
+.integration-status.off { color: var(--muted); }
+.integration-status.off .dot { border: 1.5px solid var(--faint); }
+.integration-head .btn { flex-shrink: 0; min-width: 84px; }
+.integration-body { display: flex; flex-direction: column; padding: 0 14px 14px; }
+.integration-body > label:first-child, .integration-body > .forge-status:first-child { margin-top: 0 !important; }
+.integration-cta { align-self: flex-start; }
+.integration-body details.advanced > summary { padding-top: 16px; }

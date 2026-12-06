@@ -11,11 +11,13 @@ type Props = {
   /** Primeiro pedido ao Claude (ex.: ler o card). */
   prompt?: string | null;
   context?: string | null;
+  /** MCPs de serviço (GitHub, GitLab, Jira) para esta sessão. */
+  externalMcp?: { kind: string; baseUrl: string }[];
   env?: Record<string, string>;
   onSpawnError: (message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, env, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, externalMcp, env, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -38,7 +40,7 @@ export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, cont
 
     if (!entry.spawned) {
       entry.spawned = true;
-      invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs, prompt: prompt ?? null, context: context ?? null, env: env ?? null }).catch((e) => {
+      invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs, prompt: prompt ?? null, context: context ?? null, env: env ?? null, externalMcp: externalMcp ?? [] }).catch((e) => {
         entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
         onSpawnError(String(e));
       });

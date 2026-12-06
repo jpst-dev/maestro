@@ -49,13 +49,96 @@ fn random_token() -> String {
 }
 
 /// Configuração para `claude --mcp-config`.
-pub fn mcp_config(port: u16, token: &str, session_id: &str) -> String {
-    json!({ "mcpServers": { SERVER_NAME: {
-        "type": "http",
-        "url": format!("http://127.0.0.1:{port}/mcp"),
-        "headers": { "Authorization": format!("Bearer {token}"), SESSION_HEADER: session_id },
-    }}})
-    .to_string()
+pub fn mcp_config(port: u16, token: &str, session_id: &str, external: &[ExternalMcp]) -> String {
+    let mut servers = serde_json::Map::new();
+    servers.insert(
+        SERVER_NAME.into(),
+        json!({
+            "type": "http",
+            "url": format!("http://127.0.0.1:{port}/mcp"),
+            "headers": { "Authorization": format!("Bearer {token}"), SESSION_HEADER: session_id },
+        }),
+    );
+    for e in external {
+        servers.insert(e.name.clone(), e.server(port, token));
+    }
+    json!({ "mcpServers": servers }).to_string()
+}
+
+/// MCP oficial de um serviço, dado ao Claude da sessão.
+/// - GitHub: servidor remoto do GitHub com o token do cofre. O token não vai
+///   para o arquivo: o `headersHelper` pede o cabeçalho ao app na hora de conectar.
+/// - GitLab e Jira (Atlassian): login OAuth do próprio Claude Code, feito uma
+///   vez pelo `/mcp` da sessão.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalMcp {
+    pub name: String,
+    pub url: String,
+    /// URL base do GitHub cujo token o app entrega (só no GitHub).
+    pub github_base: Option<String>,
+}
+
+impl ExternalMcp {
+    /// O MCP de um serviço conectado, se houver um para ele.
+    pub fn for_kind(kind: &str, base_url: &str) -> Option<Self> {
+        let base = base_url.trim_end_matches('/');
+        match kind {
+            // O servidor remoto atende o github.com; Enterprise Server fica de fora.
+            "github" if crate::gitlab::host_of(base) == "github.com" => {
+                Some(ExternalMcp { name: "github".into(), url: "https://api.githubcopilot.com/mcp/".into(), github_base: Some(base.into()) })
+            }
+            "gitlab" if !base.is_empty() => Some(ExternalMcp { name: "gitlab".into(), url: format!("{base}/api/v4/mcp"), github_base: None }),
+            "jira" => Some(ExternalMcp { name: "atlassian".into(), url: "https://mcp.atlassian.com/v2/mcp".into(), github_base: None }),
+            _ => None,
+        }
+    }
+
+    fn server(&self, port: u16, token: &str) -> Value {
+        match &self.github_base {
+            Some(base) => json!({
+                "type": "http",
+                "url": self.url,
+                // Roda no shell (Git Bash no Windows); curl existe nos dois.
+                "headersHelper": format!(
+                    "curl -sf -H \"Authorization: Bearer {token}\" \"http://127.0.0.1:{port}/headers/github?base={}\"",
+                    crate::github::encode(base)
+                ),
+            }),
+            None => json!({ "type": "http", "url": self.url }),
+        }
+    }
+}
+
+/// Cabeçalhos que o `headersHelper` pede: `GET /headers/github?base=...`.
+fn helper_headers(path: &str) -> Value {
+    let Some(rest) = path.strip_prefix("/headers/github") else { return json!({}) };
+    let base = rest
+        .strip_prefix("?base=")
+        .map(decode)
+        .unwrap_or_else(|| "https://github.com".into());
+    match crate::github::stored_token(&base) {
+        Ok(t) => json!({ "Authorization": format!("Bearer {t}") }),
+        Err(_) => json!({}),
+    }
+}
+
+fn decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Ferramentas oferecidas ao Claude. Os nomes ficam em inglês (padrão do
@@ -170,6 +253,10 @@ pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall) {
             if header("Authorization").as_deref() != Some(&format!("Bearer {token}")) {
                 return respond(req, 401, None);
             }
+            if req.method() == &tiny_http::Method::Get && req.url().starts_with("/headers/") {
+                let body = helper_headers(req.url());
+                return respond(req, 200, Some(body));
+            }
             if req.method() != &tiny_http::Method::Post {
                 return respond(req, 405, None);
             }
@@ -250,7 +337,7 @@ mod tests {
 
     #[test]
     fn config_por_sessao() {
-        let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1")).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &[])).unwrap();
         let s = &v["mcpServers"][SERVER_NAME];
         assert_eq!(s["type"], "http");
         assert_eq!(s["url"], "http://127.0.0.1:4321/mcp");
@@ -258,6 +345,26 @@ mod tests {
         assert_eq!(s["headers"][SESSION_HEADER], "s1");
         assert_ne!(random_token(), random_token());
         assert_eq!(random_token().len(), 32);
+    }
+
+    #[test]
+    fn mcps_de_servicos() {
+        let ext: Vec<_> = [("github", "https://github.com"), ("gitlab", "https://gitlab.miisy.me/"), ("jira", "https://acme.atlassian.net")]
+            .iter()
+            .filter_map(|(k, u)| ExternalMcp::for_kind(k, u))
+            .collect();
+        assert_eq!(ExternalMcp::for_kind("github", "https://ghe.empresa.com"), None);
+        let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &ext)).unwrap();
+        let s = &v["mcpServers"];
+        assert_eq!(s["github"]["url"], "https://api.githubcopilot.com/mcp/");
+        let helper = s["github"]["headersHelper"].as_str().unwrap();
+        assert!(helper.contains("http://127.0.0.1:4321/headers/github?base=https%3A%2F%2Fgithub.com"), "{helper}");
+        assert!(helper.contains("Bearer tok"));
+        assert!(s["github"].get("headers").is_none(), "o token do GitHub não pode ir para o arquivo");
+        assert_eq!(s["gitlab"], json!({ "type": "http", "url": "https://gitlab.miisy.me/api/v4/mcp" }));
+        assert_eq!(s["atlassian"]["url"], "https://mcp.atlassian.com/v2/mcp");
+        assert_eq!(decode("https%3A%2F%2Fgithub.com"), "https://github.com");
+        assert_eq!(helper_headers("/headers/outro"), json!({}));
     }
 
     /// Requisição HTTP simples, sem dependências.
@@ -300,7 +407,7 @@ mod tests {
         let server = Arc::new(tiny_http::Server::http(("127.0.0.1", port)).unwrap());
         let call: ToolCall = Arc::new(|session, tool, args| (true, format!("ok {session} {tool} {args}")));
         std::thread::spawn(move || serve(server, "manual".into(), call));
-        println!("{}", mcp_config(port, "manual", "sess-manual"));
+        println!("{}", mcp_config(port, "manual", "sess-manual", &[]));
         std::thread::sleep(Duration::from_secs(60));
     }
 }

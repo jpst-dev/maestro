@@ -24,9 +24,11 @@ export type Settings = {
   keySource: "mepro" | "jira";
   /** Avisar o Claude quando o PR pede algo (CI falhou, mudanças, conflito). */
   feedbackMode: FeedbackMode;
+  /** MCP oficial de cada serviço dado ao Claude das sessões. */
+  mcp: { github: boolean; gitlab: boolean; jira: boolean };
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", keySource: "mepro", feedbackMode: "auto" };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false } };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
@@ -39,7 +41,8 @@ export async function saveProjects(projects: Project[]) {
 }
 
 export async function loadSettings(): Promise<Settings> {
-  return { ...DEFAULT_SETTINGS, ...((await (await store()).get<Partial<Settings>>("settings")) ?? {}) };
+  const saved = (await (await store()).get<Partial<Settings>>("settings")) ?? {};
+  return { ...DEFAULT_SETTINGS, ...saved, mcp: { ...DEFAULT_SETTINGS.mcp, ...saved.mcp } };
 }
 
 export async function saveSettings(settings: Settings) {

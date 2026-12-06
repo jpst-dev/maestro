@@ -71,6 +71,10 @@ sintaxe são uma paleta à parte.
 - **Diálogos:** `<dialog>` com `.dialog`; título em `h2`; ações à direita,
   principal por último; Esc cancela. Opções avançadas recolhidas em
   `details.advanced`.
+- **Integrações:** uma linha por serviço (`Integration` em SettingsDialog):
+  nome, para que serve em poucas palavras, estado com bolinha + texto e um
+  botão que abre os detalhes embaixo. Detalhes: o jeito mais fácil de conectar
+  primeiro; servidor próprio e MCP em "Avançado".
 - **Campos:** rótulo acima, dica abaixo (`.hint`, `--muted`), "[Opcional]" no
   rótulo quando for o caso. Erro em `.error` logo acima das ações.
 - **Abas de sessão:** sigla colorida em todas; a faixa superior na cor do

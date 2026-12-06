@@ -394,6 +394,12 @@ export default function App() {
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
+  // MCPs de serviço dados ao Claude das sessões novas (o backend filtra GitHub/GitLab pelo remoto).
+  const externalMcp = [
+    settings.mcp.github && github ? { kind: "github", baseUrl: settings.githubUrl } : null,
+    settings.mcp.gitlab ? { kind: "gitlab", baseUrl: settings.gitlabUrl } : null,
+    settings.mcp.jira && /\.atlassian\.net\/?$/i.test(settings.jiraUrl) ? { kind: "jira", baseUrl: settings.jiraUrl } : null,
+  ].filter((x): x is { kind: string; baseUrl: string } => !!x);
   const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null].filter((x): x is string => !!x);
 
   return (
@@ -602,6 +608,7 @@ export default function App() {
                 claudeArgs={settings.claudeArgs}
                 prompt={s.prompt}
                 context={s.context}
+                externalMcp={externalMcp}
                 env={s.env}
                 visible={s.id === selectedId}
                 onSpawnError={onSpawnError}

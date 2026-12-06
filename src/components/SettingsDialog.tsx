@@ -50,6 +50,27 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [jiraUrl, setJiraUrl] = useState(settings.jiraUrl);
   const [keySource, setKeySource] = useState(settings.keySource);
   const [feedbackMode, setFeedbackMode] = useState(settings.feedbackMode);
+  const [mcp, setMcp] = useState(settings.mcp);
+  const mcpCheck = (kind: keyof Settings["mcp"], label: string, hint: React.ReactNode) => (
+    <>
+      <label className="check">
+        <input type="checkbox" checked={mcp[kind]} onChange={(e) => setMcp({ ...mcp, [kind]: e.target.checked })} />
+        <span>{label}</span>
+      </label>
+      <p className="muted small hint">{hint}</p>
+    </>
+  );
+  const [open, setOpen] = useState<string | null>(null);
+  const toggle = (id: string) => setOpen((cur) => (cur === id ? null : id));
+  const keySourceField = (
+    <>
+      <label htmlFor="key-source">Uma chave solta (ex.: ABC-123) em Nova tarefa é</label>
+      <select id="key-source" value={keySource} onChange={(e) => setKeySource(e.target.value as "mepro" | "jira")}>
+        <option value="mepro">Card do ME.PRO</option>
+        <option value="jira">Issue do Jira</option>
+      </select>
+    </>
+  );
   const clean = (url: string, fallback: string) => url.trim().replace(/\/+$/, "") || fallback;
 
   useEffect(() => {
@@ -72,6 +93,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             jiraUrl: jira ? settings.jiraUrl : clean(jiraUrl, ""),
             keySource,
             feedbackMode,
+            mcp,
           });
         }}
       >
@@ -120,42 +142,72 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>
-        <h3 className="section-title">ME.PRO</h3>
-        <label htmlFor="mepro-url">Endereço</label>
-        <input
-          id="mepro-url"
-          className="mono"
-          placeholder={DEFAULT_MEPRO_URL}
-          value={meproUrl}
-          onChange={(e) => setMeproUrl(e.target.value)}
-        />
-        <p className="muted small hint">Para reconhecer links de card em "Criar a partir de" e abrir o card pelo cabeçalho da sessão.</p>
-
-        <JiraConnect url={jiraUrl} onUrl={setJiraUrl} savedUrl={settings.jiraUrl} info={jira} onChange={(info) => onJira(info, clean(jiraUrl, ""))} />
-        <label htmlFor="key-source">Chave solta em "Criar a partir de" (ex.: ABC-123)</label>
-        <select id="key-source" value={keySource} onChange={(e) => setKeySource(e.target.value as "mepro" | "jira")}>
-          <option value="mepro">É card do ME.PRO</option>
-          <option value="jira">É issue do Jira</option>
-        </select>
-        <p className="muted small hint">Links sempre valem pelo endereço, seja do ME.PRO, do Jira, do GitHub ou do GitLab.</p>
-
-        <ForgeConnect
-          kind="github"
-          url={githubUrl}
-          onUrl={setGithubUrl}
-          savedUrl={settings.githubUrl}
-          info={github}
-          onChange={(info) => onGithub(info, clean(githubUrl, DEFAULT_GITHUB_URL))}
-        />
-        <ForgeConnect
-          kind="gitlab"
-          url={gitlabUrl}
-          onUrl={setGitlabUrl}
-          savedUrl={settings.gitlabUrl}
-          info={gitlab}
-          onChange={(info) => onGitlab(info, clean(gitlabUrl, DEFAULT_GITLAB_URL))}
-        />
-
+          <p className="muted small hint integrations-intro">Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo.</p>
+          <div className="integrations">
+            <ForgeConnect
+              kind="github"
+              open={open === "github"}
+              onToggle={() => toggle("github")}
+              url={githubUrl}
+              onUrl={setGithubUrl}
+              savedUrl={settings.githubUrl}
+              info={github}
+              onChange={(info) => onGithub(info, clean(githubUrl, DEFAULT_GITHUB_URL))}
+              mcp={mcpCheck(
+                "github",
+                "Dar o MCP do GitHub ao Claude das sessões",
+                <>Só se você ainda não tem um no Claude Code (o seu sempre vale mais). Usa este token; para comentar ou abrir PR, ele precisa de escrita.</>,
+              )}
+            />
+            <ForgeConnect
+              kind="gitlab"
+              open={open === "gitlab"}
+              onToggle={() => toggle("gitlab")}
+              url={gitlabUrl}
+              onUrl={setGitlabUrl}
+              savedUrl={settings.gitlabUrl}
+              info={gitlab}
+              onChange={(info) => onGitlab(info, clean(gitlabUrl, DEFAULT_GITLAB_URL))}
+              mcp={mcpCheck(
+                "gitlab",
+                "Dar o MCP do GitLab ao Claude das sessões",
+                <>Só se você ainda não tem um no Claude Code. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">gitlab</span> e autorize no navegador.</>,
+              )}
+            />
+            <JiraConnect
+              open={open === "jira"}
+              onToggle={() => toggle("jira")}
+              url={jiraUrl}
+              onUrl={setJiraUrl}
+              savedUrl={settings.jiraUrl}
+              info={jira}
+              onChange={(info) => onJira(info, clean(jiraUrl, ""))}
+              advanced={
+                <>
+                  {mcpCheck(
+                    "jira",
+                    "Dar o MCP do Jira ao Claude das sessões",
+                    <>Só Jira Cloud, e só se você ainda não tem um. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">atlassian</span> e autorize no navegador.</>,
+                  )}
+                  {keySourceField}
+                </>
+              }
+            />
+            <Integration
+              id="mepro"
+              name="ME.PRO"
+              purpose="Comece uma tarefa a partir de um card"
+              status={{ ok: true, text: "Pronto" }}
+              action="Editar"
+              open={open === "mepro"}
+              onToggle={() => toggle("mepro")}
+            >
+              <label htmlFor="mepro-url">Endereço</label>
+              <input id="mepro-url" className="mono" placeholder={DEFAULT_MEPRO_URL} value={meproUrl} onChange={(e) => setMeproUrl(e.target.value)} />
+              <p className="muted small hint">Não precisa de token: o Claude lê o card pelo conector ME.PRO da sua conta.</p>
+              {!jira && keySourceField}
+            </Integration>
+          </div>
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "shortcuts"}>
@@ -182,49 +234,104 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   );
 }
 
+/** Uma linha da lista de integrações: nome, para que serve, estado e um botão que abre os detalhes logo abaixo. */
+function Integration(p: {
+  id: string;
+  name: string;
+  purpose: string;
+  status: { ok: boolean; text: string };
+  action?: string;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  const action = p.open ? "Fechar" : (p.action ?? (p.status.ok ? "Gerenciar" : "Conectar"));
+  return (
+    <section className={`integration${p.open ? " open" : ""}`} aria-labelledby={`int-${p.id}`}>
+      <div className="integration-head">
+        <div className="integration-text">
+          <span id={`int-${p.id}`} className="integration-name">
+            {p.name}
+          </span>
+          <span className="muted small">{p.purpose}</span>
+        </div>
+        <span className={`integration-status ${p.status.ok ? "ok" : "off"}`} title={p.status.text}>
+          <span className="dot" aria-hidden="true" />
+          {p.status.text}
+        </span>
+        <button
+          type="button"
+          className="btn btn-small btn-ghost"
+          aria-expanded={p.open}
+          aria-controls={`int-${p.id}-body`}
+          onClick={p.onToggle}
+        >
+          {action}
+        </button>
+      </div>
+      {p.open && (
+        <div id={`int-${p.id}-body`} className="integration-body">
+          {p.children}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Opções que quase ninguém mexe ficam recolhidas. */
+function Advanced(p: { children: React.ReactNode }) {
+  return (
+    <details className="advanced">
+      <summary>Avançado</summary>
+      <div className="advanced-body">{p.children}</div>
+    </details>
+  );
+}
+
 const FORGE = {
   github: {
     name: "GitHub",
+    purpose: "PRs, checks e reviews no quadro",
+    server: "GitHub Enterprise",
     fallback: DEFAULT_GITHUB_URL,
     placeholder: "github_pat_… ou ghp_…",
     tokenUrl: (base: string) =>
       base === DEFAULT_GITHUB_URL
         ? "https://github.com/settings/personal-access-tokens/new?name=claude-workspace&pull_requests=read&checks=read&statuses=read&actions=read"
         : `${base}/settings/tokens/new?description=claude-workspace&scopes=repo`,
-    help: (
-      <>
-        Fine-grained só leitura em <span className="mono">Pull requests</span>, <span className="mono">Checks</span> e{" "}
-        <span className="mono">Commit statuses</span> (e <span className="mono">Actions</span>, para mandar o log do CI ao Claude).
-      </>
-    ),
+    help: "O link já abre com as permissões de leitura certas.",
   },
   gitlab: {
     name: "GitLab",
+    purpose: "MRs, pipelines e reviews no quadro",
+    server: "GitLab da empresa",
     fallback: DEFAULT_GITLAB_URL,
     placeholder: "glpat-…",
     tokenUrl: (base: string) => `${base}/-/user_settings/personal_access_tokens?name=claude-workspace&scopes=read_api`,
-    help: (
-      <>
-        Marque só <span className="mono">read_api</span>.
-      </>
-    ),
+    help: "O link já abre com read_api marcado, que é o que basta.",
   },
 } as const;
 
-/** Endereço + token de um provedor de código (GitHub ou GitLab) para o quadro. */
+const host = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+
+/** GitHub ou GitLab: token primeiro; servidor próprio e MCP em Avançado. */
 function ForgeConnect(p: {
   kind: "github" | "gitlab";
+  open: boolean;
+  onToggle: () => void;
   url: string;
   onUrl: (url: string) => void;
   savedUrl: string;
   info: TokenInfo | null;
   onChange: (info: TokenInfo | null) => void;
+  mcp: React.ReactNode;
 }) {
   const f = FORGE[p.kind];
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const baseUrl = p.url.trim().replace(/\/+$/, "") || f.fallback;
+  const custom = baseUrl !== f.fallback;
 
   const connect = async (value = token) => {
     setBusy(true);
@@ -256,18 +363,18 @@ function ForgeConnect(p: {
 
   const warning = p.info ? expiryWarning(p.info.expiresAt, Date.now(), f.name) : null;
   const extraScopes = p.kind === "gitlab" && p.info ? p.info.scopes.filter((s) => s !== "read_api") : [];
+  const who = p.info?.username ? `@${p.info.username}` : "Conectado";
+  const status = p.info
+    ? { ok: true, text: custom ? `${who} · ${host(baseUrl)}` : who }
+    : { ok: false, text: "Não conectado" };
 
   return (
-    <>
-      <h3 className="section-title">{f.name} (quadro)</h3>
-      <label htmlFor={`${p.kind}-url`}>Endereço</label>
-      <input id={`${p.kind}-url`} className="mono" placeholder={f.fallback} value={p.url} onChange={(e) => p.onUrl(e.target.value)} disabled={p.info !== null} />
+    <Integration id={p.kind} name={f.name} purpose={f.purpose} status={status} open={p.open} onToggle={p.onToggle}>
       {p.info ? (
         <>
           <div className="forge-status">
-            <span className="ok">Conectado{p.info.username ? ` como @${p.info.username}` : ""}</span>
             <span className="muted">
-              {p.info.scopes.length > 0 && p.info.scopes.join(", ")}
+              {p.info.scopes.length > 0 ? `Permissões: ${p.info.scopes.join(", ")}` : "Token fine-grained"}
               {p.info.expiresAt && ` · vence em ${new Date(`${p.info.expiresAt}T12:00:00`).toLocaleDateString("pt-BR")}`}
             </span>
             <span className="spacer" />
@@ -277,11 +384,19 @@ function ForgeConnect(p: {
           </div>
           {warning && <p className="warning hint">{warning}. Crie outro e conecte de novo.</p>}
           {extraScopes.length > 0 && (
-            <p className="warning hint">Este token tem mais permissões que o necessário ({extraScopes.join(", ")}). O quadro só precisa de read_api.</p>
+            <p className="warning hint">Este token pode mais do que precisa ({extraScopes.join(", ")}). O quadro só precisa de read_api.</p>
           )}
         </>
       ) : (
         <>
+          {p.kind === "github" && (
+            <>
+              <button type="button" className="btn btn-primary integration-cta" onClick={fromCli} disabled={busy}>
+                Usar o login do GitHub CLI (gh)
+              </button>
+              <p className="muted small hint">Se você já rodou <span className="mono">gh auth login</span>, é só clicar. Ou cole um token:</p>
+            </>
+          )}
           <label htmlFor={`${p.kind}-token`}>Token pessoal</label>
           <div className="row">
             <input
@@ -293,41 +408,46 @@ function ForgeConnect(p: {
               autoComplete="off"
               onChange={(e) => setToken(e.target.value)}
             />
-            <button type="button" className="btn btn-primary" disabled={!token.trim() || busy} onClick={() => connect()}>
+            <button type="button" className={`btn ${p.kind === "github" ? "" : "btn-primary"}`} disabled={!token.trim() || busy} onClick={() => connect()}>
               {busy ? "Conferindo…" : "Conectar"}
             </button>
           </div>
           <p className="muted small hint">
-            Crie em{" "}
             <button type="button" className="link-btn" onClick={() => openUrl(f.tokenUrl(baseUrl))}>
-              Configurações › Tokens
+              Criar um token{custom ? ` em ${host(baseUrl)}` : ""}
             </button>
-            . {f.help} Fica guardado no cofre do sistema, não em arquivo.
-            {p.kind === "github" && (
-              <>
-                {" "}
-                Já usa o GitHub CLI?{" "}
-                <button type="button" className="link-btn" onClick={fromCli} disabled={busy}>
-                  Usar o login do gh
-                </button>
-              </>
-            )}
+            . {f.help}
           </p>
           {error && <p className="error hint">{error}</p>}
         </>
       )}
-    </>
+      <Advanced>
+        <label htmlFor={`${p.kind}-url`}>Endereço ({f.server})</label>
+        <input id={`${p.kind}-url`} className="mono" placeholder={f.fallback} value={p.url} onChange={(e) => p.onUrl(e.target.value)} disabled={p.info !== null} />
+        <p className="muted small hint">{p.info ? "Para trocar, desconecte antes." : `Deixe vazio para ${host(f.fallback)}.`}</p>
+        {p.mcp}
+      </Advanced>
+    </Integration>
   );
 }
 
-/** Endereço + credencial do Jira: e-mail + API token no Cloud, só o token pessoal no Server/Data Center. */
-function JiraConnect(p: { url: string; onUrl: (url: string) => void; savedUrl: string; info: TokenInfo | null; onChange: (info: TokenInfo | null) => void }) {
+/** Jira: endereço + e-mail e API token no Cloud, só o token pessoal no Server/Data Center. */
+function JiraConnect(p: {
+  open: boolean;
+  onToggle: () => void;
+  url: string;
+  onUrl: (url: string) => void;
+  savedUrl: string;
+  info: TokenInfo | null;
+  onChange: (info: TokenInfo | null) => void;
+  advanced: React.ReactNode;
+}) {
   const [email, setEmail] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const baseUrl = p.url.trim().replace(/\/+$/, "");
-  const cloud = /\.atlassian\.net$/i.test(baseUrl.replace(/^https?:\/\//, ""));
+  const cloud = /\.atlassian\.net$/i.test(host(baseUrl));
 
   const connect = async () => {
     setBusy(true);
@@ -348,59 +468,60 @@ function JiraConnect(p: { url: string; onUrl: (url: string) => void; savedUrl: s
     p.onChange(null);
   };
 
+  const who = p.info?.name || p.info?.username;
+  const status = p.info ? { ok: true, text: who ? `${who} · ${host(p.savedUrl)}` : host(p.savedUrl) } : { ok: false, text: "Não conectado" };
+
   return (
-    <>
-      <h3 className="section-title">Jira (origem de tarefa)</h3>
-      <label htmlFor="jira-url">Endereço</label>
-      <input id="jira-url" className="mono" placeholder="https://sua-empresa.atlassian.net" value={p.url} onChange={(e) => p.onUrl(e.target.value)} disabled={p.info !== null} />
+    <Integration id="jira" name="Jira" purpose="Comece uma tarefa a partir de uma issue" status={status} open={p.open} onToggle={p.onToggle}>
       {p.info ? (
         <div className="forge-status">
-          <span className="ok">Conectado{p.info.name ? ` como ${p.info.name}` : p.info.username ? ` como ${p.info.username}` : ""}</span>
+          <span className="muted">{p.savedUrl}</span>
           <span className="spacer" />
           <button type="button" className="link-btn" onClick={disconnect}>
             Desconectar
           </button>
         </div>
       ) : (
-        baseUrl && (
-          <>
-            {cloud && (
-              <>
-                <label htmlFor="jira-email">E-mail da conta Atlassian</label>
-                <input id="jira-email" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} />
-              </>
-            )}
-            <label htmlFor="jira-token">{cloud ? "API token" : "Token pessoal"}</label>
-            <div className="row">
-              <input id="jira-token" type="password" className="mono grow" value={token} autoComplete="off" onChange={(e) => setToken(e.target.value)} />
-              <button type="button" className="btn btn-primary" disabled={!token.trim() || (cloud && !email.trim()) || busy} onClick={connect}>
-                {busy ? "Conferindo…" : "Conectar"}
-              </button>
-            </div>
-            <p className="muted small hint">
-              {cloud ? (
+        <>
+          <label htmlFor="jira-url">Endereço do Jira</label>
+          <input id="jira-url" className="mono" placeholder="https://sua-empresa.atlassian.net" value={p.url} onChange={(e) => p.onUrl(e.target.value)} />
+          {baseUrl && (
+            <>
+              {cloud && (
                 <>
-                  Crie em{" "}
-                  <button type="button" className="link-btn" onClick={() => openUrl("https://id.atlassian.com/manage-profile/security/api-tokens")}>
-                    Atlassian › Tokens de API
-                  </button>
-                  .
+                  <label htmlFor="jira-email">E-mail da conta Atlassian</label>
+                  <input id="jira-email" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} />
                 </>
-              ) : (
-                <>
-                  Crie em{" "}
-                  <button type="button" className="link-btn" onClick={() => openUrl(`${baseUrl}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`)}>
-                    Perfil › Tokens de acesso pessoal
-                  </button>
-                  .
-                </>
-              )}{" "}
-              Só leitura das issues; fica guardado no cofre do sistema, não em arquivo.
-            </p>
-            {error && <p className="error hint">{error}</p>}
-          </>
-        )
+              )}
+              <label htmlFor="jira-token">{cloud ? "API token" : "Token pessoal"}</label>
+              <div className="row">
+                <input id="jira-token" type="password" className="mono grow" value={token} autoComplete="off" onChange={(e) => setToken(e.target.value)} />
+                <button type="button" className="btn btn-primary" disabled={!token.trim() || (cloud && !email.trim()) || busy} onClick={connect}>
+                  {busy ? "Conferindo…" : "Conectar"}
+                </button>
+              </div>
+              <p className="muted small hint">
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() =>
+                    openUrl(
+                      cloud
+                        ? "https://id.atlassian.com/manage-profile/security/api-tokens"
+                        : `${baseUrl}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`,
+                    )
+                  }
+                >
+                  Criar um token
+                </button>
+                . O app só lê as issues.
+              </p>
+              {error && <p className="error hint">{error}</p>}
+            </>
+          )}
+        </>
       )}
-    </>
+      <Advanced>{p.advanced}</Advanced>
+    </Integration>
   );
 }
