@@ -4,6 +4,7 @@ import type { Project, Session } from "../types";
 import { cardStatus, crFooter, crOf, crKind, LANES, laneSessions, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
+import { CommentIcon } from "./Icons";
 
 type Props = {
   projects: Project[];
@@ -193,9 +194,7 @@ function BoardCard({ session, project, state, feedbackMode, onOpen, onFeedback }
         )}
         {cr && cr.comments > 0 && (
           <span className="board-comments muted" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}`}>
-            <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-            </svg>
+            <CommentIcon />
             {cr.comments}
           </span>
         )}
