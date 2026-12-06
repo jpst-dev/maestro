@@ -17,6 +17,7 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
+import { ChangesIcon, ExpandIcon, FilesIcon, SearchIcon, ShrinkIcon } from "../Icons";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 
 type OpenFile = {
@@ -50,7 +51,6 @@ type PanelState = {
   mode: "files" | "changes";
   showIgnored: boolean;
   changes: Change[];
-  treeWidth: number;
   /** Chamados pelo editor; trocados a cada montagem do painel. */
   handlers: { save: () => void; change: (doc: Text) => void };
 };
@@ -68,7 +68,6 @@ function panelOf(id: string): PanelState {
       mode: "files",
       showIgnored: false,
       changes: [],
-      treeWidth: 260,
       handlers: { save: () => {}, change: () => {} },
     };
     panels.set(id, p);
@@ -82,6 +81,12 @@ export function disposeCodePanel(id: string) {
 }
 
 const ROW = 24;
+
+/** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
+const layout = {
+  width: Number(localStorage.getItem("codeSideWidth")) || 280,
+  collapsed: localStorage.getItem("codeSideCollapsed") === "1",
+};
 let lastSearchSignal = 0;
 
 type Props = {
@@ -418,13 +423,34 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   const [searching, setSearching] = useState(false);
   const [pick, setPick] = useState(0);
 
+  const setCollapsed = (collapsed: boolean) => {
+    layout.collapsed = collapsed;
+    localStorage.setItem("codeSideCollapsed", collapsed ? "1" : "0");
+    bump();
+  };
+
+  /** Abre a coluna (se recolhida) e foca a busca. */
+  const wantSearch = useRef(false);
+  const focusSearch = () => {
+    wantSearch.current = true;
+    if (layout.collapsed) setCollapsed(false);
+    else bump();
+  };
+  useEffect(() => {
+    if (wantSearch.current && searchRef.current) {
+      wantSearch.current = false;
+      searchRef.current.focus();
+      searchRef.current.select();
+    }
+  });
+
   useEffect(() => {
     // Só quando o atalho foi usado de novo, não ao trocar de sessão.
     if (searchSignal !== lastSearchSignal) {
       lastSearchSignal = searchSignal;
-      searchRef.current?.focus();
-      searchRef.current?.select();
+      focusSearch();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchSignal]);
 
   useEffect(() => {
@@ -467,8 +493,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   const onPanelKey = (e: React.KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyP") {
       e.preventDefault();
-      searchRef.current?.focus();
-      searchRef.current?.select();
+      focusSearch();
     }
   };
 
@@ -477,12 +502,14 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const start = panel.treeWidth;
+    const start = layout.width;
     const move = (ev: MouseEvent) => {
-      panel.treeWidth = Math.min(600, Math.max(160, start + ev.clientX - startX));
+      // A coluna fica à direita: arrastar para a esquerda alarga.
+      layout.width = Math.min(600, Math.max(180, start - (ev.clientX - startX)));
       bump();
     };
     const up = () => {
+      localStorage.setItem("codeSideWidth", String(layout.width));
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
     };
@@ -495,125 +522,6 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
 
   return (
     <div className="code-panel" onKeyDown={onPanelKey}>
-      <div className="code-side" style={{ width: panel.treeWidth }}>
-        <div className="code-side-head">
-          <div className="segmented code-modes" role="group" aria-label="Mostrar">
-            <button type="button" aria-pressed={panel.mode === "files"} onClick={() => ((panel.mode = "files"), bump())}>
-              Arquivos
-            </button>
-            <button type="button" aria-pressed={panel.mode === "changes"} onClick={() => ((panel.mode = "changes"), refreshChanges())}>
-              Alterações{changeCount > 0 && <span className="code-count">{changeCount}</span>}
-            </button>
-          </div>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Atualizar"
-            aria-label="Atualizar"
-            onClick={() => {
-              refreshTree();
-              refreshChanges();
-              checkDisk(activeTab);
-            }}
-          >
-            ↻
-          </button>
-        </div>
-        <div className="code-search">
-          <input
-            ref={searchRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onSearchKey}
-            placeholder="Buscar arquivo pelo nome (Ctrl+P)"
-            spellCheck={false}
-            aria-label="Buscar arquivo pelo nome"
-          />
-        </div>
-
-        {query.trim() ? (
-          <div className="code-list" role="listbox" aria-label="Arquivos encontrados">
-            {searching && results.length === 0 && <div className="code-note">Procurando… (na primeira vez o repositório é indexado)</div>}
-            {!searching && results.length === 0 && <div className="code-note">Nenhum arquivo com esse nome.</div>}
-            {results.map((path, i) => (
-              <button
-                type="button"
-                key={path}
-                role="option"
-                aria-selected={i === pick}
-                className="code-result"
-                onMouseEnter={() => setPick(i)}
-                onClick={() => openResult(path)}
-              >
-                <span className="code-result-name">{baseName(path)}</span>
-                <span className="code-result-dir">{dirName(path)}</span>
-              </button>
-            ))}
-          </div>
-        ) : panel.mode === "changes" ? (
-          <div className="code-list">
-            {changeCount === 0 && <div className="code-note">Nenhuma alteração desde o último commit.</div>}
-            {panel.changes.map((c) => (
-              <button
-                type="button"
-                key={c.path}
-                className="code-result"
-                aria-current={c.path === panel.active || undefined}
-                onClick={() => openFile(c.path, { diff: c.status !== "?" && c.status !== "A" })}
-                title={`${c.path} · ${CHANGE_LABEL[c.status]}`}
-              >
-                <span className="code-result-name" data-change={c.status}>
-                  {baseName(c.path)}
-                  <span className="code-badge">{c.status === "?" ? "N" : c.status}</span>
-                </span>
-                <span className="code-result-dir">{dirName(c.path)}</span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="code-tree" ref={treeRef} onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
-            <div style={{ height: rows.length * ROW, position: "relative" }}>
-              {rows.slice(first, last).map((row, i) => {
-                const { entry } = row;
-                const status = entry.dir ? (dirtyDirs.has(entry.path) ? "M" : undefined) : changeOf.get(entry.path);
-                return (
-                  <button
-                    type="button"
-                    key={entry.path}
-                    className="code-row"
-                    style={{ top: (first + i) * ROW, paddingLeft: 8 + row.depth * 14 }}
-                    data-ignored={entry.ignored || undefined}
-                    data-change={status}
-                    aria-current={entry.path === panel.active || undefined}
-                    aria-expanded={entry.dir ? row.open : undefined}
-                    title={entry.path}
-                    onClick={() => (entry.dir ? toggleDir(entry.path) : openFile(entry.path, { preview: true }))}
-                    onDoubleClick={() => !entry.dir && openFile(entry.path)}
-                  >
-                    <span className="code-caret">{entry.dir ? (row.open ? "▾" : "▸") : ""}</span>
-                    <span className="code-row-name">{entry.name}</span>
-                    {row.loading && <span className="muted small">…</span>}
-                  </button>
-                );
-              })}
-            </div>
-            {!panel.children.has("") && <div className="code-note">Carregando…</div>}
-          </div>
-        )}
-        <label className="code-ignored small muted">
-          <input
-            type="checkbox"
-            checked={panel.showIgnored}
-            onChange={(e) => {
-              panel.showIgnored = e.target.checked;
-              refreshTree();
-            }}
-          />
-          Mostrar arquivos ignorados pelo git
-        </label>
-      </div>
-
-      <div className="code-splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" />
 
       <div className="code-main">
         <div className="code-tabs" role="tablist">
@@ -638,7 +546,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
           ))}
           <span className="spacer" />
           <button type="button" className="icon-btn" onClick={onToggleMaximize} title={maximized ? "Mostrar o terminal" : "Esconder o terminal"}>
-            {maximized ? "⇥" : "⇤"}
+            {maximized ? <ShrinkIcon /> : <ExpandIcon />}
           </button>
           <button type="button" className="icon-btn" onClick={onClose} title="Fechar o painel de código" aria-label="Fechar o painel de código">
             ×
@@ -734,6 +642,147 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
           </div>
         )}
       </div>
+      {layout.collapsed ? (
+        <div className="code-rail">
+          <button type="button" className="icon-btn" title="Mostrar a coluna de arquivos" aria-label="Mostrar a coluna de arquivos" onClick={() => setCollapsed(false)}>
+            ⇤
+          </button>
+          <button type="button" className="icon-btn" title="Arquivos" aria-label="Arquivos" onClick={() => ((panel.mode = "files"), setCollapsed(false))}>
+            <FilesIcon />
+          </button>
+          <button type="button" className="icon-btn code-rail-changes" title="Alterações" aria-label={`Alterações (${changeCount})`} onClick={() => ((panel.mode = "changes"), setCollapsed(false), refreshChanges())}>
+            <ChangesIcon />
+            {changeCount > 0 && <span className="code-count">{changeCount}</span>}
+          </button>
+          <button type="button" className="icon-btn" title="Buscar arquivo pelo nome (Ctrl+P)" aria-label="Buscar arquivo pelo nome" onClick={focusSearch}>
+            <SearchIcon />
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="code-splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" />
+      <div className="code-side" style={{ width: layout.width }}>
+        <div className="code-side-head">
+          <div className="segmented code-modes" role="group" aria-label="Mostrar">
+            <button type="button" aria-pressed={panel.mode === "files"} onClick={() => ((panel.mode = "files"), bump())}>
+              Arquivos
+            </button>
+            <button type="button" aria-pressed={panel.mode === "changes"} onClick={() => ((panel.mode = "changes"), refreshChanges())}>
+              Alterações{changeCount > 0 && <span className="code-count">{changeCount}</span>}
+            </button>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Atualizar"
+            aria-label="Atualizar"
+            onClick={() => {
+              refreshTree();
+              refreshChanges();
+              checkDisk(activeTab);
+            }}
+          >
+            ↻
+          </button>
+          <button type="button" className="icon-btn" title="Recolher a coluna de arquivos" aria-label="Recolher a coluna de arquivos" onClick={() => setCollapsed(true)}>
+            ⇥
+          </button>
+        </div>
+        <div className="code-search">
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onSearchKey}
+            placeholder="Buscar arquivo pelo nome (Ctrl+P)"
+            spellCheck={false}
+            aria-label="Buscar arquivo pelo nome"
+          />
+        </div>
+
+        {query.trim() ? (
+          <div className="code-list" role="listbox" aria-label="Arquivos encontrados">
+            {searching && results.length === 0 && <div className="code-note">Procurando… (na primeira vez o repositório é indexado)</div>}
+            {!searching && results.length === 0 && <div className="code-note">Nenhum arquivo com esse nome.</div>}
+            {results.map((path, i) => (
+              <button
+                type="button"
+                key={path}
+                role="option"
+                aria-selected={i === pick}
+                className="code-result"
+                onMouseEnter={() => setPick(i)}
+                onClick={() => openResult(path)}
+              >
+                <span className="code-result-name">{baseName(path)}</span>
+                <span className="code-result-dir">{dirName(path)}</span>
+              </button>
+            ))}
+          </div>
+        ) : panel.mode === "changes" ? (
+          <div className="code-list">
+            {changeCount === 0 && <div className="code-note">Nenhuma alteração desde o último commit.</div>}
+            {panel.changes.map((c) => (
+              <button
+                type="button"
+                key={c.path}
+                className="code-result"
+                aria-current={c.path === panel.active || undefined}
+                onClick={() => openFile(c.path, { diff: c.status !== "?" && c.status !== "A" })}
+                title={`${c.path} · ${CHANGE_LABEL[c.status]}`}
+              >
+                <span className="code-result-name" data-change={c.status}>
+                  {baseName(c.path)}
+                  <span className="code-badge">{c.status === "?" ? "N" : c.status}</span>
+                </span>
+                <span className="code-result-dir">{dirName(c.path)}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="code-tree" ref={treeRef} onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
+            <div style={{ height: rows.length * ROW, position: "relative" }}>
+              {rows.slice(first, last).map((row, i) => {
+                const { entry } = row;
+                const status = entry.dir ? (dirtyDirs.has(entry.path) ? "M" : undefined) : changeOf.get(entry.path);
+                return (
+                  <button
+                    type="button"
+                    key={entry.path}
+                    className="code-row"
+                    style={{ top: (first + i) * ROW, paddingLeft: 8 + row.depth * 14 }}
+                    data-ignored={entry.ignored || undefined}
+                    data-change={status}
+                    aria-current={entry.path === panel.active || undefined}
+                    aria-expanded={entry.dir ? row.open : undefined}
+                    title={entry.path}
+                    onClick={() => (entry.dir ? toggleDir(entry.path) : openFile(entry.path, { preview: true }))}
+                    onDoubleClick={() => !entry.dir && openFile(entry.path)}
+                  >
+                    <span className="code-caret">{entry.dir ? (row.open ? "▾" : "▸") : ""}</span>
+                    <span className="code-row-name">{entry.name}</span>
+                    {row.loading && <span className="muted small">…</span>}
+                  </button>
+                );
+              })}
+            </div>
+            {!panel.children.has("") && <div className="code-note">Carregando…</div>}
+          </div>
+        )}
+        <label className="code-ignored small muted">
+          <input
+            type="checkbox"
+            checked={panel.showIgnored}
+            onChange={(e) => {
+              panel.showIgnored = e.target.checked;
+              refreshTree();
+            }}
+          />
+          Mostrar arquivos ignorados pelo git
+        </label>
+      </div>
+        </>
+      )}
     </div>
   );
 }

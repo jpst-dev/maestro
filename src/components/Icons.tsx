@@ -36,3 +36,37 @@ export const CodeIcon = () => (
     <path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" />
   </svg>
 );
+
+export const FilesIcon = () => (
+  <svg {...base}>
+    <path d="M4 2h5l3 3v9H4zM9 2v3h3" />
+  </svg>
+);
+
+export const ChangesIcon = () => (
+  <svg {...base}>
+    <circle cx="4.5" cy="4" r="1.5" />
+    <circle cx="4.5" cy="12" r="1.5" />
+    <circle cx="11.5" cy="6" r="1.5" />
+    <path d="M4.5 5.5v5M11.5 7.5c0 2-2 2.5-5.5 3.5" />
+  </svg>
+);
+
+export const SearchIcon = () => (
+  <svg {...base}>
+    <circle cx="7" cy="7" r="4" />
+    <path d="M10 10l3.5 3.5" />
+  </svg>
+);
+
+export const ExpandIcon = () => (
+  <svg {...base}>
+    <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5L9 7M2.5 13.5L7 9" />
+  </svg>
+);
+
+export const ShrinkIcon = () => (
+  <svg {...base}>
+    <path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5L14 2M6.5 9.5L2 14" />
+  </svg>
+);
