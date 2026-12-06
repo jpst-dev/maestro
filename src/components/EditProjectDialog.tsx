@@ -112,52 +112,55 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
             Avançado: preparo das worktrees
             {repoState === "file" && <span className="muted small"> · do repositório</span>}
           </summary>
-          <div className="recipe-head">
-            <span />
-            <button type="button" className="link-btn" onClick={() => setRecipe(MEWEB_DRAFT)}>
-              Usar rascunho do meweb
-            </button>
-          </div>
-          <p className="muted small hint">
-            Roda em segundo plano quando uma tarefa abre numa worktree nova. Uma linha por item; <span className="mono">#</span> comenta.
-          </p>
-          {repoState === "file" && (
-            <p className="note small">
-              Esta receita vem do <span className="mono">.claude-workspace.json</span> do repositório. O que você salvar aqui vai para esse
-              arquivo, e o Claude da sessão também pode editá-lo.
+          {/* O conteúdo fica numa div: o WebView2 do Windows ignora display:flex no <details>. */}
+          <div className="advanced-body">
+            <div className="recipe-head">
+              <span />
+              <button type="button" className="link-btn" onClick={() => setRecipe(MEWEB_DRAFT)}>
+                Usar rascunho do meweb
+              </button>
+            </div>
+            <p className="muted small hint">
+              Roda em segundo plano quando uma tarefa abre numa worktree nova. Uma linha por item; <span className="mono">#</span> comenta.
             </p>
-          )}
-          {repoState === "none" && (
-            <label className="check">
-              <input type="checkbox" checked={saveInRepo} onChange={(e) => setSaveInRepo(e.target.checked)} />
-              <span>
-                Salvar no repositório (<span className="mono">.claude-workspace.json</span>), para o time e o Claude usarem
-              </span>
-            </label>
-          )}
+            {repoState === "file" && (
+              <p className="note small">
+                Esta receita vem do <span className="mono">.claude-workspace.json</span> do repositório. O que você salvar aqui vai para esse
+                arquivo, e o Claude da sessão também pode editá-lo.
+              </p>
+            )}
+            {repoState === "none" && (
+              <label className="check">
+                <input type="checkbox" checked={saveInRepo} onChange={(e) => setSaveInRepo(e.target.checked)} />
+                <span>
+                  Salvar no repositório (<span className="mono">.claude-workspace.json</span>), para o time e o Claude usarem
+                </span>
+              </label>
+            )}
 
-          <label htmlFor="rc-path">Pasta da worktree</label>
-          <input id="rc-path" className="mono" placeholder="Padrão das Configurações" {...field("worktreePath")} />
-          <p className="muted small hint">
-            <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome da tarefa) e{" "}
-            <span className="mono">{"{repo}"}</span> o nome da pasta do repositório.
-          </p>
+            <label htmlFor="rc-path">Pasta da worktree</label>
+            <input id="rc-path" className="mono" placeholder="Padrão das Configurações" {...field("worktreePath")} />
+            <p className="muted small hint">
+              <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome da tarefa) e{" "}
+              <span className="mono">{"{repo}"}</span> o nome da pasta do repositório.
+            </p>
 
-          <label htmlFor="rc-copy">Copiar do checkout principal</label>
-          <textarea id="rc-copy" placeholder="Ex.: arquivos gerados que não estão no git" {...field("copy")} />
+            <label htmlFor="rc-copy">Copiar do checkout principal</label>
+            <textarea id="rc-copy" placeholder="Ex.: arquivos gerados que não estão no git" {...field("copy")} />
 
-          <label htmlFor="rc-link">Ligar ao checkout principal (junction)</label>
-          <textarea id="rc-link" placeholder="Ex.: pastas grandes de pacotes" {...field("link")} />
+            <label htmlFor="rc-link">Ligar ao checkout principal (junction)</label>
+            <textarea id="rc-link" placeholder="Ex.: pastas grandes de pacotes" {...field("link")} />
 
-          <label htmlFor="rc-env">Variáveis da sessão</label>
-          <textarea id="rc-env" placeholder="NOME=valor" {...field("env")} />
-          <p className="muted small hint">
-            Marcadores: <span className="mono">{"{worktree}"}</span>, <span className="mono">{"{main}"}</span> (checkout principal),{" "}
-            <span className="mono">{"{raiz}"}</span> (pasta da tarefa) e <span className="mono">{"{tarefa}"}</span>.
-          </p>
+            <label htmlFor="rc-env">Variáveis da sessão</label>
+            <textarea id="rc-env" placeholder="NOME=valor" {...field("env")} />
+            <p className="muted small hint">
+              Marcadores: <span className="mono">{"{worktree}"}</span>, <span className="mono">{"{main}"}</span> (checkout principal),{" "}
+              <span className="mono">{"{raiz}"}</span> (pasta da tarefa) e <span className="mono">{"{tarefa}"}</span>.
+            </p>
 
-          <label htmlFor="rc-setup">Comandos depois de preparar</label>
-          <textarea id="rc-setup" placeholder="Rodam na worktree, no PowerShell (Windows) ou sh" {...field("setup")} />
+            <label htmlFor="rc-setup">Comandos depois de preparar</label>
+            <textarea id="rc-setup" placeholder="Rodam na worktree, no PowerShell (Windows) ou sh" {...field("setup")} />
+          </div>
         </details>
 
         {error && (
