@@ -26,7 +26,7 @@ const lane = (s: Pick<Session, "status" | "unseen">, c: ChangeRequest | null) =>
 describe("cardStatus", () => {
   it("sem PR fica em Trabalhando, com o estado do Claude", () => {
     expect(cardStatus({ status: "working" }, null)).toEqual({ lane: "working", label: "Trabalhando", tone: "working" });
-    expect(cardStatus(idle, null)).toEqual({ lane: "working", label: "Pronta", tone: "neutral" });
+    expect(cardStatus(idle, null)).toEqual({ lane: "working", label: "Parada", tone: "neutral" });
     expect(lane(idle, cr({ state: "closed" }))).toBe("working");
   });
   it("o que pede ação vai para Precisa de você, mesmo com PR aprovado", () => {

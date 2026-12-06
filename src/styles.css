@@ -503,8 +503,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .shortcuts dt { min-width: 140px; }
 
 /* Quadro: colunas com cartões ganham espaço; vazias ficam estreitas */
-.board-column { flex: 1 1 0; min-width: 240px; }
-.board-column[data-empty] { flex: 0 0 180px; min-width: 180px; }
+/* Raias com a mesma largura, cheias ou vazias, e sem esticar além de 340px. */
+.board-column { flex: 1 1 0; min-width: 240px; max-width: 340px; }
+.board-column > header { white-space: nowrap; }
 .board-card { transition: border-color 0.12s, background-color 0.12s; }
 .board-card:hover { border-color: var(--border-strong); background: var(--selected); }
 
