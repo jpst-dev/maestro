@@ -11,12 +11,24 @@ type Entry = { term: Terminal; fit: FitAddon; spawned: boolean; gpu: boolean };
 
 const registry = new Map<string, Entry>();
 
+/** Cores do terminal a partir dos tokens de src/styles.css (docs/UI.md). */
+function themeFromTokens() {
+  const css = getComputedStyle(document.documentElement);
+  const token = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+  return {
+    background: token("--bg", "#0f0f12"),
+    foreground: token("--text", "#ededf0"),
+    cursor: token("--accent", "#9db4ff"),
+    selectionBackground: token("--border-strong", "#34343c"),
+  };
+}
+
 export function getTerminal(id: string): Entry {
   let entry = registry.get(id);
   if (!entry) {
     const term = new Terminal({
       // Fontes de terminal que já vêm com cada sistema (Windows, macOS, Linux).
-      fontFamily: "'Cascadia Mono', 'Cascadia Code', Menlo, 'DejaVu Sans Mono', Consolas, monospace",
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "monospace",
       fontSize: 13,
       lineHeight: 1,
       // Desenha blocos e linhas (como o boneco do Claude) sem depender da fonte.
@@ -24,7 +36,7 @@ export function getTerminal(id: string): Entry {
       rescaleOverlappingGlyphs: true,
       cursorBlink: true,
       allowProposedApi: true,
-      theme: { background: "#0F0F12", foreground: "#EDEDF0", cursor: "#9DB4FF", selectionBackground: "#34343C" },
+      theme: themeFromTokens(),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

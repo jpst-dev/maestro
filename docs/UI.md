@@ -9,7 +9,9 @@ guia no mesmo PR e explique o porquê.
    que mostra uma sessão (barra lateral, aba, cabeçalho, quadro). É a razão de
    existir do app; nada pode competir com isso.
 2. **A atenção vai para o que precisa de você.** Só "Precisa de você" (âmbar) e
-   "Erro" (vermelho) chamam o olho. O resto é calmo.
+   "Erro" (vermelho) têm cor de estado. Trabalhando, terminou e pronta ficam
+   neutros (`--text-secondary`/`--faint`) e se distinguem pela forma do ícone.
+   A cor do resto da tela é do projeto.
 3. **Ações frequentes à vista, raras no menu "…".** Ícone com dica
    (`data-tip`) para o que se usa toda hora; o menu `ActionMenu` para o resto.
    Na barra lateral, ações do projeto aparecem só no hover/foco.
@@ -31,13 +33,18 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 | Estados | `--working` `--attention*` `--danger*` `--success*` `--merged` `--exited` | sempre com forma ou texto junto (ver abaixo) |
 | Raio | `--radius-sm` 6 · `--radius` 8 · `--radius-lg` 12 | controle pequeno / botão, campo, cartão / diálogo |
 | Fonte | `--font-ui` `--font-mono` | interface / branch, caminho, atalho, código |
-| Tamanho | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 · `--text-lg` 16 · `--text-xl` 22 | metadado / secundário / corpo / título de área / estado vazio |
+| Tamanho | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 · `--text-lg` 16 · `--text-xl` 22 | metadado / secundário / corpo / título de área e de diálogo / estado vazio. Campos herdam 14 do `:root`. Nada fora da escala |
 
 Cores de projeto ficam em `PROJECT_COLORS` (`src/lib/projects.ts`). Texto sobre
 a cor do projeto usa `--bg`.
 
-O terminal (`src/lib/terminals.ts`) e o editor (`src/components/code/editor.ts`)
-repetem os valores em JS porque não leem CSS; ao mudar um token, mude lá também.
+Fontes do sistema, sem empacotar nada (app leve): Segoe UI Variable/Segoe UI no
+Windows, San Francisco no macOS; Cascadia Mono no código, igual ao terminal.
+
+O editor (`src/components/code/editor.ts`) usa `var(--token)` no tema do
+CodeMirror e o terminal (`src/lib/terminals.ts`) lê os tokens com
+`getComputedStyle`; mudar um token muda os dois. Só as cores de realce de
+sintaxe são uma paleta à parte.
 
 ## Cor e estado
 
@@ -53,8 +60,12 @@ repetem os valores em JS porque não leem CSS; ao mudar um token, mude lá tamb�
 - **Botões:** `btn-accent` = a ação principal da tela (no máximo uma por área);
   `btn-primary` = ação comum; `btn-ghost` = secundária; `btn-danger` = destrutiva,
   sempre com confirmação. Alturas: 40 (diálogo), 28–30 (`btn-small`, barras).
-- **Botão de ícone:** `icon-btn`, 28×28 (34×34 no cabeçalho da sessão),
-  `aria-label` obrigatório e `data-tip` com o nome da ação e o atalho.
+- **Botão de ícone:** `icon-btn`, 28×28 (34×34 no cabeçalho da sessão), ícone
+  SVG de `Icons.tsx` (nunca caractere como ⇤ ↻ ×), `aria-label` obrigatório e
+  `data-tip` com o nome da ação e o atalho. `data-tip-side="left"` em colunas
+  encostadas na direita, `"below-start"` à esquerda da tela.
+- **Dicas:** `data-tip` em controles (aparece em 0,3 s, no tema do app);
+  `title` só para mostrar o texto inteiro de algo cortado com reticências.
 - **Menus:** `ActionMenu`. Ação destrutiva por último, depois de um separador,
   em vermelho e com o atalho à direita.
 - **Diálogos:** `<dialog>` com `.dialog`; título em `h2`; ações à direita,
@@ -62,8 +73,15 @@ repetem os valores em JS porque não leem CSS; ao mudar um token, mude lá tamb�
   `details.advanced`.
 - **Campos:** rótulo acima, dica abaixo (`.hint`, `--muted`), "[Opcional]" no
   rótulo quando for o caso. Erro em `.error` logo acima das ações.
-- **Abas de sessão:** borda superior na cor do projeto + sigla; a aba escolhida
-  sempre rolada para a vista.
+- **Abas de sessão:** sigla colorida em todas; a faixa superior na cor do
+  projeto só na aba escolhida, que se funde ao cabeçalho. O × aparece no hover e
+  na escolhida. Abas além da largura: sombra na borda, roda do mouse rola na
+  horizontal, e a escolhida sempre rola para a vista.
+- **Cabeçalho da sessão:** duas linhas: título + resumo; depois card · projeto ·
+  branch · pasta · MR. O estado não se repete aqui (já está na aba e na lateral).
+- **Diálogos longos:** dividir em seções com `segmented` (ex.: Configurações:
+  Geral, Integrações, Atalhos) em vez de rolar. 16 px entre grupos de campos.
+- **Quadro:** colunas vazias ficam estreitas; as com cartões dividem o resto.
 
 ## Estados de tela
 

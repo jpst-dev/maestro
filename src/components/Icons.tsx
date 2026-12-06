@@ -105,3 +105,19 @@ export const LinkIcon = () => (
     <path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5" />
   </svg>
 );
+
+export const RefreshIcon = () => (
+  <svg {...base}>
+    <path d="M13 8a5 5 0 1 1-1.5-3.6" />
+    <path d="M13 2.5v3h-3" />
+  </svg>
+);
+
+/** Coluna lateral direita: recolher (seta para fora) ou mostrar (seta para dentro). */
+export const SidePanelIcon = ({ open }: { open: boolean }) => (
+  <svg {...base}>
+    <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+    <path d="M10 2.5v11" />
+    <path d={open ? "M5 6.2 6.8 8 5 9.8" : "M6.8 6.2 5 8l1.8 1.8"} />
+  </svg>
+);
