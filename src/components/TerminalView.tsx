@@ -8,10 +8,12 @@ type Props = {
   cwd: string;
   visible: boolean;
   claudeArgs: string;
+  /** Primeiro pedido ao Claude (ex.: ler o card). */
+  prompt?: string | null;
   onSpawnError: (message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, claudeArgs, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -34,7 +36,7 @@ export function TerminalView({ sessionId, cwd, visible, claudeArgs, onSpawnError
 
     if (!entry.spawned) {
       entry.spawned = true;
-      invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs }).catch((e) => {
+      invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs, prompt: prompt ?? null }).catch((e) => {
         entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
         onSpawnError(String(e));
       });
@@ -43,7 +45,7 @@ export function TerminalView({ sessionId, cwd, visible, claudeArgs, onSpawnError
     const observer = new ResizeObserver(fitSafely);
     observer.observe(host);
     return () => observer.disconnect();
-    // claudeArgs só vale na criação da sessão.
+    // claudeArgs e prompt só valem na criação da sessão.
   }, [sessionId, cwd, onSpawnError]);
 
   useEffect(() => {

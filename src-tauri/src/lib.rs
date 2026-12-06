@@ -15,6 +15,7 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_kill,
             git::git_branch,
+            git::git_branches,
             git::worktree_list,
             git::worktree_create,
             git::worktree_is_dirty,

@@ -117,12 +117,16 @@ fn find_powershell() -> String {
     if found { "pwsh.exe".into() } else { "powershell.exe".into() }
 }
 
-/// Argumentos do `claude`: os extras das configurações e o arquivo de hooks.
-pub fn claude_argv(extra: &str, settings_path: &str) -> Vec<String> {
+/// Argumentos do `claude`: os extras das configurações, o arquivo de hooks
+/// e, se houver, o primeiro pedido da sessão (ex.: "leia o card PF-123").
+pub fn claude_argv(extra: &str, settings_path: &str, prompt: Option<&str>) -> Vec<String> {
     let mut argv = vec!["claude".to_string()];
     argv.extend(extra.split_whitespace().map(String::from));
     argv.push("--settings".into());
     argv.push(settings_path.into());
+    if let Some(p) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
+        argv.push(p.into());
+    }
     argv
 }
 
@@ -174,6 +178,7 @@ pub fn pty_spawn(
     rows: u16,
     program: Option<String>,
     extra_args: Option<String>,
+    prompt: Option<String>,
 ) -> Result<(), String> {
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -191,7 +196,7 @@ pub fn pty_spawn(
             let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
             let user_sl = activity::user_status_line(std::path::Path::new(&cwd), home.as_deref());
             std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref())).map_err(|e| e.to_string())?;
-            let claude = claude_argv(extra_args.as_deref().unwrap_or(""), &settings.to_string_lossy());
+            let claude = claude_argv(extra_args.as_deref().unwrap_or(""), &settings.to_string_lossy(), prompt.as_deref());
             let unix_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
             #[cfg(windows)]
             let powershell = find_powershell();
@@ -361,7 +366,7 @@ mod tests {
     #[test]
     fn caminho_do_settings_vai_como_argumento_separado() {
         let win = r"C:\Users\JOOTEI~1\AppData\Local\Temp\claude-workspace\x.settings.json";
-        assert_eq!(claude_argv(" --model opus ", win), ["claude", "--model", "opus", "--settings", win]);
+        assert_eq!(claude_argv(" --model opus ", win, None), ["claude", "--model", "opus", "--settings", win]);
         assert_eq!(sh_quote("/tmp/it's"), r"'/tmp/it'\''s'");
         assert_eq!(hook_path(std::path::Path::new(r"C:\Temp\x.status"), true), "C:/Temp/x.status");
     }
@@ -447,7 +452,7 @@ mod tests {
 
     #[test]
     fn sessao_abre_terminal_que_continua_depois_do_claude() {
-        let claude = claude_argv("--model opus", r"C:\Temp\x.settings.json");
+        let claude = claude_argv("--model opus", r"C:\Temp\x.settings.json", None);
         let win = session_argv(&claude, true, "", "pwsh.exe");
         assert_eq!(win[..4], ["pwsh.exe", "-NoLogo", "-NoExit", "-Command"]);
         assert!(win[4].contains(r"& $c.Source '--model' 'opus' '--settings' 'C:\Temp\x.settings.json'"), "{}", win[4]);
@@ -458,6 +463,13 @@ mod tests {
         assert!(unix[3].starts_with("'claude' '--model' 'opus' '--settings'"), "{}", unix[3]);
         assert!(unix[3].ends_with("; exec '/bin/zsh' -l"), "{}", unix[3]);
         assert_eq!(ps_quote("it's"), "'it''s'");
+
+        // Primeiro pedido vai como último argumento, inteiro, com aspas e acentos.
+        let claude = claude_argv("", "/tmp/s.json", Some("  Leia o card PF-123 e diga o que é 'urgente'  "));
+        assert_eq!(claude.last().unwrap(), "Leia o card PF-123 e diga o que é 'urgente'");
+        let win = session_argv(&claude, true, "", "pwsh.exe");
+        assert!(win[4].contains("'Leia o card PF-123 e diga o que é ''urgente'''"), "{}", win[4]);
+        assert_eq!(claude_argv("", "/s", Some("  ")).len(), 3);
     }
 
     #[test]
@@ -491,7 +503,7 @@ mod tests {
         let dir = std::env::temp_dir().join("cw teste PS João");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("claude.cmd"), "@echo claude-falso %*\r\n").unwrap();
-        let claude = claude_argv("", r"C:\x y\s.json");
+        let claude = claude_argv("", r"C:\x y\s.json", None);
         let argv = session_argv(&claude, true, "", &find_powershell());
         let mut cmd = CommandBuilder::new(&argv[0]);
         cmd.args(&argv[1..]);

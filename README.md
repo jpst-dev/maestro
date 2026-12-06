@@ -9,6 +9,7 @@ Interface desktop para trabalhar com várias sessões do [Claude Code](https://d
 - Cada aba mostra o resumo de uma linha do último pedido. O cabeçalho da sessão mostra modelo, esforço, contexto usado, subagentes e a ferramenta em uso; a barra do topo mostra os limites de 5 horas e 7 dias do plano.
 
 - Cada tarefa pode rodar numa **worktree própria**: o app cria a branch e a pasta (`<repo>.worktrees/<tarefa>`, ao lado do repositório) e, ao fechar a sessão, pergunta se deve remover a pasta. A branch e os commits sempre ficam. Também dá para abrir uma sessão numa worktree que já existe.
+- **Criar a partir de [Opcional]**: na nova tarefa, cole a chave ou o link de um card do ME.PRO (`PF-123`, `MW-91140`…), o nome de uma branch existente (local ou remota), `#123` de uma issue ou qualquer link. Com um card, a branch segue o padrão `feature/<CHAVE>-<nome>` e o Claude já abre lendo o card pelo MCP do ME.PRO, trazendo um resumo e um plano e esperando sua confirmação antes de mexer no código ou no status do card. A chave aparece no cabeçalho da sessão e abre o card. O endereço do ME.PRO fica nas Configurações.
 
 - **Personalizável**: edite nome, sigla e cor de cada projeto (lápis ao lado do projeto), defina argumentos extras para o `claude` (ex.: `--model opus`) e use atalhos de teclado: ⌘/Ctrl+Shift + T (nova tarefa), W (fechar), 1…9 (abas), U (próxima que precisa de você), E (só o que precisa de você). No macOS os atalhos usam ⌘; no Windows/Linux, Ctrl+Shift, para não brigar com o terminal.
 

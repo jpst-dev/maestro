@@ -1,36 +1,40 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project, TaskTarget, Worktree } from "../types";
-import { slugify } from "../lib/projects";
+import { parseSource, planTask, SOURCE_HINT, type TaskPlan } from "../lib/source";
 
 type Props = {
   projects: Project[];
   defaultProjectId?: string;
+  meproUrl: string;
   /** Rejeita com uma mensagem de erro para mostrar no diálogo. */
-  onCreate: (projectId: string, title: string, target: TaskTarget) => Promise<void>;
+  onCreate: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<void>;
   onCancel: () => void;
 };
 
-export function NewTaskDialog({ projects, defaultProjectId, onCreate, onCancel }: Props) {
+export function NewTaskDialog({ projects, defaultProjectId, meproUrl, onCreate, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
-  const titleRef = useRef<HTMLInputElement>(null);
+  const sourceRef = useRef<HTMLInputElement>(null);
   const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? "");
+  const [from, setFrom] = useState("");
   const [title, setTitle] = useState("");
   // null = ainda carregando; [] = não é repositório git.
   const [worktrees, setWorktrees] = useState<Worktree[] | null>(null);
+  const [branches, setBranches] = useState<string[]>([]);
   const [target, setTarget] = useState<string>("new-worktree");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     ref.current?.showModal();
-    titleRef.current?.focus();
+    sourceRef.current?.focus();
   }, []);
 
   useEffect(() => {
     const project = projects.find((p) => p.id === projectId);
     if (!project) return;
     setWorktrees(null);
+    setBranches([]);
     invoke<Worktree[]>("worktree_list", { repo: project.path })
       .then((list) => {
         setWorktrees(list);
@@ -40,16 +44,21 @@ export function NewTaskDialog({ projects, defaultProjectId, onCreate, onCancel }
         setWorktrees([]);
         setTarget("main");
       });
+    invoke<string[]>("git_branches", { repo: project.path })
+      .then(setBranches)
+      .catch(() => setBranches([]));
   }, [projectId, projects]);
 
   const isGit = (worktrees?.length ?? 0) > 0;
   const existing = (worktrees ?? []).filter((w) => !w.main);
-  const slug = slugify(title);
+  const source = useMemo(() => parseSource(from, branches, meproUrl), [from, branches, meproUrl]);
+  const plan = planTask(title, source, meproUrl);
+  const fromBranch = source?.kind === "branch";
 
   const submit = async () => {
     if (!projectId || busy) return;
     let t: TaskTarget;
-    if (target === "new-worktree") t = { kind: "new-worktree" };
+    if (target === "new-worktree") t = { kind: "new-worktree", dirName: plan.dirName, branch: plan.branch, existing: plan.existingBranch };
     else if (target === "main") t = { kind: "main" };
     else {
       const wt = existing.find((w) => w.path === target);
@@ -59,7 +68,7 @@ export function NewTaskDialog({ projects, defaultProjectId, onCreate, onCancel }
     setBusy(true);
     setError(null);
     try {
-      await onCreate(projectId, title.trim() || "Nova sessão", t);
+      await onCreate(projectId, plan, t);
     } catch (e) {
       setError(String(e));
       setBusy(false);
@@ -76,14 +85,6 @@ export function NewTaskDialog({ projects, defaultProjectId, onCreate, onCancel }
         }}
       >
         <h2>Nova tarefa</h2>
-        <label htmlFor="task-title">Nome da tarefa</label>
-        <input
-          id="task-title"
-          ref={titleRef}
-          placeholder="Ex.: Corrigir login SSO"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
 
         <label htmlFor="task-project">Projeto</label>
         <select id="task-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
@@ -94,6 +95,42 @@ export function NewTaskDialog({ projects, defaultProjectId, onCreate, onCancel }
           ))}
         </select>
 
+        <label htmlFor="task-from">
+          Criar a partir de <span className="optional">[Opcional]</span>
+        </label>
+        <input
+          id="task-from"
+          ref={sourceRef}
+          list="task-branches"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="Card do ME.PRO (PF-123 ou link), branch, #issue ou link"
+          value={from}
+          onChange={(e) => setFrom(e.target.value)}
+        />
+        <datalist id="task-branches">
+          {branches.map((b) => (
+            <option key={b} value={b} />
+          ))}
+        </datalist>
+        {source && source.kind !== "name" && (
+          <p className="muted small hint source-hint">
+            <span className="source-kind">{SOURCE_HINT[source.kind]}</span>{" "}
+            {source.kind === "card" && <>· o Claude abre lendo o card {source.key} e espera você confirmar o plano.</>}
+            {source.kind === "branch" && <>· a worktree abre na branch <span className="mono">{source.branch}</span>.</>}
+            {source.kind === "issue" && <>· o Claude abre lendo a issue #{source.number}.</>}
+            {source.kind === "link" && <>· o Claude abre lendo o link.</>}
+          </p>
+        )}
+
+        <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
+        <input
+          id="task-title"
+          placeholder={source?.kind === "name" ? source.text : "Ex.: Corrigir login SSO"}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+
         <fieldset className="choices">
           <legend>Onde trabalhar</legend>
           {worktrees === null && <p className="muted small">Lendo o repositório…</p>}
@@ -103,7 +140,8 @@ export function NewTaskDialog({ projects, defaultProjectId, onCreate, onCancel }
               <span>
                 Nova worktree
                 <span className="muted small block">
-                  Branch <span className="mono">{slug}</span>, numa pasta separada. Ideal para várias tarefas no mesmo repo.
+                  {fromBranch ? "Branch existente " : "Branch nova "}
+                  <span className="mono">{plan.branch}</span>, numa pasta separada. Ideal para várias tarefas no mesmo repo.
                 </span>
               </span>
             </label>
@@ -114,6 +152,7 @@ export function NewTaskDialog({ projects, defaultProjectId, onCreate, onCancel }
               <span>
                 Pasta principal do projeto
                 {!isGit && <span className="muted small block">Esta pasta não é um repositório git.</span>}
+                {isGit && fromBranch && <span className="muted small block">Fica na branch atual da pasta principal.</span>}
               </span>
             </label>
           )}
