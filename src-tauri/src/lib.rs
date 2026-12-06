@@ -1,10 +1,12 @@
 mod activity;
 mod files;
 mod git;
+mod github;
 mod gitlab;
 mod mcp;
 mod prepare;
 mod pty;
+mod review;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -45,7 +47,11 @@ pub fn run() {
             gitlab::gitlab_connect,
             gitlab::gitlab_disconnect,
             gitlab::gitlab_status,
-            gitlab::gitlab_mr,
+            github::github_connect,
+            github::github_disconnect,
+            github::github_status,
+            github::github_cli_token,
+            review::review_status,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Claude Workspace");

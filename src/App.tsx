@@ -25,7 +25,7 @@ import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
-import { expiryWarning, STAGES, stageOf, type MergeRequest, type MrState, type TokenInfo } from "./lib/board";
+import { cardStatus, crKind, crOf, crRef, expiryWarning, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
 import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon } from "./components/Icons";
 import { ActionMenu } from "./components/ActionMenu";
 
@@ -52,7 +52,8 @@ export default function App() {
   const [view, setView] = useState<"sessions" | "board">("sessions");
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
-  const [mrs, setMrs] = useState<Record<string, MrState>>({});
+  const [github, setGithub] = useState<TokenInfo | null | undefined>(undefined);
+  const [mrs, setMrs] = useState<Record<string, ChangeState>>({});
   const [mrsAt, setMrsAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   // Painel de código ao lado do terminal.
@@ -69,6 +70,9 @@ export default function App() {
       invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
         .then(setGitlab)
         .catch(() => setGitlab(null));
+      invoke<TokenInfo | null>("github_status", { baseUrl: st.githubUrl })
+        .then(setGithub)
+        .catch(() => setGithub(null));
     });
   }, []);
 
@@ -216,10 +220,15 @@ export default function App() {
     const list = sessionsRef.current.filter((s) => s.branch);
     setRefreshing(true);
     const results = await Promise.all(
-      list.map(async (s): Promise<[string, MrState]> => {
+      list.map(async (s): Promise<[string, ChangeState]> => {
         try {
-          const mr = await invoke<MergeRequest | null>("gitlab_mr", { baseUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch });
-          return [s.id, { mr }];
+          const cr = await invoke<ChangeRequest | null>("review_status", {
+            githubUrl: settings.githubUrl,
+            gitlabUrl: settings.gitlabUrl,
+            path: s.cwd,
+            branch: s.branch,
+          });
+          return [s.id, { cr }];
         } catch (e) {
           return [s.id, { error: String(e) }];
         }
@@ -228,14 +237,14 @@ export default function App() {
     setMrs(Object.fromEntries(results));
     setMrsAt(Date.now());
     setRefreshing(false);
-  }, [settings.gitlabUrl]);
+  }, [settings.gitlabUrl, settings.githubUrl]);
   const branchKey = sessions.map((s) => `${s.id}:${s.branch}`).join("|");
   useEffect(() => {
-    if (!gitlab) return;
+    if (!gitlab && !github) return;
     refreshMrs();
     const timer = window.setInterval(refreshMrs, 60_000);
     return () => window.clearInterval(timer);
-  }, [gitlab, branchKey, refreshMrs]);
+  }, [gitlab, github, branchKey, refreshMrs]);
 
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
@@ -341,8 +350,10 @@ export default function App() {
   const working = sessions.filter((s) => s.status === "working").length;
   const pending = attentionQueue(sessions).length;
   const nextProject = next ? projects.find((p) => p.id === next.projectId) : undefined;
-  const tokenWarning = gitlab ? expiryWarning(gitlab.expiresAt) : null;
-  const currentMr = current && mrs[current.id] && "mr" in mrs[current.id] ? (mrs[current.id] as { mr: MergeRequest | null }).mr : null;
+  const tokenWarning =
+    (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
+  const currentMr = current ? crOf(mrs[current.id]) : null;
+  const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null].filter((x): x is string => !!x);
 
   return (
     <div className="app">
@@ -355,7 +366,7 @@ export default function App() {
           <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>
             Sessões
           </button>
-          <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")} data-tip={`Sessões por estágio do MR (${shortcutLabel("B")})`} data-tip-side="below-start">
+          <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")} data-tip={`Sessões do trabalho ao merge (${shortcutLabel("B")})`} data-tip-side="below-start">
             Quadro
           </button>
         </div>
@@ -395,8 +406,8 @@ export default function App() {
           <Board
             projects={projects}
             sessions={sessions}
-            mrs={mrs}
-            connected={!!gitlab}
+            states={mrs}
+            connected={connected}
             updatedAt={mrsAt}
             refreshing={refreshing}
             onRefresh={refreshMrs}
@@ -473,9 +484,9 @@ export default function App() {
                       {" "}
                       ·{" "}
                       <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
-                        MR !{currentMr.iid}
+                        {crKind(currentMr.provider)} {crRef(currentMr)}
                       </button>{" "}
-                      {STAGES.find((x) => x.id === stageOf(currentMr))?.label.toLowerCase()}
+                      {cardStatus(current, currentMr).label.toLowerCase()}
                     </>
                   )}
                 </div>
@@ -508,7 +519,7 @@ export default function App() {
                     ...(current.branch
                       ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
                       : []),
-                    ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o MR !${currentMr.iid} no GitLab`, onClick: () => openUrl(currentMr.webUrl) }] : []),
+                    ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(currentMr.provider)} ${crRef(currentMr)} no ${currentMr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(currentMr.webUrl) }] : []),
                     ...(current.card ? [{ icon: <LinkIcon />, label: `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
                     "separator",
                     { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },
@@ -615,6 +626,14 @@ export default function App() {
             setSettings(next);
             saveSettings(next);
             setGitlab(info);
+            if (!info) setMrs({});
+          }}
+          github={github ?? null}
+          onGithub={(info, url) => {
+            const next = { ...settings, githubUrl: url };
+            setSettings(next);
+            saveSettings(next);
+            setGithub(info);
             if (!info) setMrs({});
           }}
           onSave={(next) => {

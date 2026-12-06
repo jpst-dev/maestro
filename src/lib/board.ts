@@ -1,58 +1,100 @@
-/** Quadro: em que estágio está cada sessão, pelo MR da branch no GitLab. */
+/**
+ * Quadro: em que raia está cada sessão, juntando o estado do Claude (hooks)
+ * com o do PR/MR da branch (GitHub ou GitLab), no estilo do agent-orchestrator:
+ * Trabalhando → Precisa de você → Em revisão → Pronto para merge.
+ */
+import { needsYou, lookOf, LOOK_LABEL } from "./attention";
+import type { Session } from "../types";
 
 export const DEFAULT_GITLAB_URL = "https://gitlab.miisy.me";
+export const DEFAULT_GITHUB_URL = "https://github.com";
 
-/** MR como o backend devolve (`gitlab_mr`). */
-export type MergeRequest = {
-  iid: number;
+export type Provider = "github" | "gitlab";
+export type Ci = "none" | "running" | "passed" | "failed";
+export type Review = "pending" | "approved" | "changes";
+
+/** PR do GitHub ou MR do GitLab, como o backend devolve (`review_status`). */
+export type ChangeRequest = {
+  provider: Provider;
+  /** Número do PR (#12) ou iid do MR (!12). */
+  number: number;
   title: string;
-  /** opened, merged, closed, locked */
-  state: string;
+  state: "open" | "merged" | "closed";
   draft: boolean;
   webUrl: string;
-  hasConflicts: boolean;
-  /** `detailed_merge_status` do GitLab. */
-  mergeStatus: string;
-  comments: number;
-  approvedBy: string[];
   targetBranch: string;
+  conflict: boolean;
+  /** O que mais segura o merge: "discussions" ou "rebase". */
+  blocker: string | null;
+  review: Review;
+  approvedBy: string[];
+  comments: number;
+  ci: Ci;
 };
 
 export type TokenInfo = { username: string | null; name: string | null; scopes: string[]; expiresAt: string | null };
 
-/** Situação do MR de uma sessão: carregando, sem MR, com MR ou erro. */
-export type MrState = { loading: true } | { mr: MergeRequest | null } | { error: string };
+/** Situação do PR de uma sessão: carregando, sem PR, com PR ou erro. */
+export type ChangeState = { loading: true } | { cr: ChangeRequest | null } | { error: string };
 
-export type Stage = "building" | "review" | "changes" | "approved" | "merged";
+export const crOf = (state: ChangeState | undefined): ChangeRequest | null => (state && "cr" in state ? state.cr : null);
 
-export const STAGES: { id: Stage; label: string; hint: string }[] = [
-  { id: "building", label: "Construindo", hint: "Ainda sem MR aberto" },
-  { id: "review", label: "Em revisão", hint: "MR aberto esperando revisão" },
-  { id: "changes", label: "Ajustes pedidos", hint: "Conflito, discussões abertas ou MR em rascunho" },
-  { id: "approved", label: "Aprovado", hint: "Alguém aprovou o MR" },
-  { id: "merged", label: "Mergeado", hint: "MR já entrou" },
+export type Lane = "working" | "action" | "review" | "ready" | "merged";
+
+export const LANES: { id: Lane; label: string; hint: string }[] = [
+  { id: "working", label: "Trabalhando", hint: "O Claude está na tarefa, ainda sem PR aberto ou corrigindo algo" },
+  { id: "action", label: "Precisa de você", hint: "O Claude pediu algo, o CI falhou, pediram mudanças ou há conflito" },
+  { id: "review", label: "Em revisão", hint: "PR aberto esperando review ou CI" },
+  { id: "ready", label: "Pronto para merge", hint: "PR aprovado e com o CI em dia" },
+  { id: "merged", label: "Mergeado", hint: "PR já entrou" },
 ];
 
-/** Estados do GitLab que pedem ação de quem abriu o MR. */
-const NEEDS_CHANGES = new Set(["conflict", "discussions_not_resolved", "need_rebase", "requested_changes", "draft_status", "ci_must_pass"]);
+/** Tom do rótulo do cartão (cor + forma). */
+export type Tone = "attention" | "danger" | "working" | "neutral" | "success" | "merged";
 
-export function stageOf(mr: MergeRequest | null | undefined): Stage {
-  if (!mr || mr.state === "closed") return "building";
-  if (mr.state === "merged") return "merged";
-  if (mr.hasConflicts || mr.draft || NEEDS_CHANGES.has(mr.mergeStatus)) return "changes";
-  if (mr.approvedBy.length > 0) return "approved";
-  return "review";
+export type CardStatus = { lane: Lane; label: string; tone: Tone };
+
+/** Prefixo do número: !12 no GitLab, #12 no GitHub. */
+export const crRef = (cr: Pick<ChangeRequest, "provider" | "number">) => `${cr.provider === "gitlab" ? "!" : "#"}${cr.number}`;
+export const crKind = (provider: Provider) => (provider === "gitlab" ? "MR" : "PR");
+
+const STATE_LABEL: Record<ChangeRequest["state"], string> = { open: "aberto", merged: "mergeado", closed: "fechado" };
+
+/** Rodapé do cartão: "PR #52 · aberto", "MR !42 · rascunho" ou "sem PR ainda". */
+export function crFooter(cr: ChangeRequest | null): string {
+  if (!cr) return "sem PR ainda";
+  const state = cr.state === "open" && cr.draft ? "rascunho" : STATE_LABEL[cr.state];
+  return `${crKind(cr.provider)} ${crRef(cr)} · ${state}`;
 }
 
-/** Motivo curto de "Ajustes pedidos", para o cartão. */
-export function changesReason(mr: MergeRequest): string | null {
-  if (mr.hasConflicts || mr.mergeStatus === "conflict") return "Conflito";
-  if (mr.mergeStatus === "discussions_not_resolved") return "Discussões abertas";
-  if (mr.mergeStatus === "requested_changes") return "Mudanças pedidas";
-  if (mr.mergeStatus === "need_rebase") return "Precisa de rebase";
-  if (mr.draft || mr.mergeStatus === "draft_status") return "Rascunho";
-  if (mr.mergeStatus === "ci_must_pass") return "Pipeline precisa passar";
-  return null;
+/** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
+export function cardStatus(session: Pick<Session, "status" | "unseen">, cr: ChangeRequest | null): CardStatus {
+  if (cr?.state === "merged") return { lane: "merged", label: "Mergeado", tone: "merged" };
+  const look = lookOf(session);
+  if (look === "input") return { lane: "action", label: "Precisa de você", tone: "attention" };
+  if (look === "error") return { lane: "action", label: "Erro", tone: "danger" };
+
+  const open = cr?.state === "open" ? cr : null;
+  if (open) {
+    if (open.ci === "failed") return { lane: "action", label: "CI falhou", tone: "danger" };
+    if (open.conflict) return { lane: "action", label: "Conflito", tone: "attention" };
+    if (open.review === "changes") return { lane: "action", label: "Mudanças pedidas", tone: "attention" };
+    if (open.blocker === "discussions") return { lane: "action", label: "Discussões abertas", tone: "attention" };
+    if (open.blocker === "rebase") return { lane: "action", label: "Precisa de rebase", tone: "attention" };
+  }
+  if (look === "working") return { lane: "working", label: "Trabalhando", tone: "working" };
+  if (needsYou(session)) return { lane: "action", label: "Terminou", tone: "attention" };
+  if (!open) return { lane: "working", label: LOOK_LABEL[look], tone: "neutral" };
+  if (open.draft) return { lane: "review", label: "Rascunho", tone: "neutral" };
+  if (open.ci === "running") return { lane: "review", label: "CI rodando", tone: "neutral" };
+  if (open.review === "approved") return { lane: "ready", label: open.ci === "passed" ? "Pronto" : "Aprovado", tone: "success" };
+  return { lane: "review", label: "Esperando review", tone: "neutral" };
+}
+
+/** Sessões de uma raia; em "Precisa de você", da mais antiga para a mais nova. */
+export function laneSessions<T extends Session>(sessions: T[], lane: Lane, states: Record<string, ChangeState>): T[] {
+  const list = sessions.filter((s) => cardStatus(s, crOf(states[s.id])).lane === lane);
+  return lane === "action" ? list.sort((a, b) => (a.attentionAt ?? Infinity) - (b.attentionAt ?? Infinity)) : list;
 }
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -66,10 +108,10 @@ export function daysToExpire(expiresAt: string | null, now = Date.now()): number
 }
 
 /** Aviso de vencimento a partir de 14 dias antes. */
-export function expiryWarning(expiresAt: string | null, now = Date.now()): string | null {
+export function expiryWarning(expiresAt: string | null, now = Date.now(), name = "GitLab"): string | null {
   const days = daysToExpire(expiresAt, now);
   if (days === null || days > 14) return null;
-  if (days < 0) return "O token do GitLab venceu";
-  if (days === 0) return "O token do GitLab vence hoje";
-  return `O token do GitLab vence em ${days} ${days === 1 ? "dia" : "dias"}`;
+  if (days < 0) return `O token do ${name} venceu`;
+  if (days === 0) return `O token do ${name} vence hoje`;
+  return `O token do ${name} vence em ${days} ${days === 1 ? "dia" : "dias"}`;
 }

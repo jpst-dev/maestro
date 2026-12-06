@@ -1,0 +1,106 @@
+//! PR/MR da branch de cada sessão, venha do GitHub ou do GitLab. O provedor
+//! é escolhido pelo remoto `origin` do repositório: o host do GitHub
+//! configurado vai para o GitHub, o do GitLab para o GitLab.
+
+use std::path::Path;
+use std::process::Command;
+
+use serde::Serialize;
+
+use crate::{github, gitlab};
+
+/// Resultado de uma rodada de CI (checks do GitHub ou pipeline do GitLab).
+#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Ci {
+    None,
+    Running,
+    Passed,
+    Failed,
+}
+
+/// Situação das revisões humanas.
+#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Review {
+    Pending,
+    Approved,
+    Changes,
+}
+
+/// PR do GitHub ou MR do GitLab, no mesmo formato.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRequest {
+    /// "github" ou "gitlab"
+    pub provider: &'static str,
+    /// Número do PR (#12) ou iid do MR (!12).
+    pub number: u64,
+    pub title: String,
+    /// "open", "merged" ou "closed"
+    pub state: String,
+    pub draft: bool,
+    pub web_url: String,
+    pub target_branch: String,
+    pub conflict: bool,
+    /// O que mais segura o merge, se houver: "discussions", "rebase", "blocked".
+    pub blocker: Option<String>,
+    pub review: Review,
+    pub approved_by: Vec<String>,
+    pub comments: u64,
+    pub ci: Ci,
+}
+
+fn origin(path: &str) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["remote", "get-url", "origin"]).current_dir(Path::new(path));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Qual provedor atende o remoto (`None` se nenhum dos dois).
+pub fn provider_for(remote: &str, github_url: &str, gitlab_url: &str) -> Option<(&'static str, String)> {
+    let (host, project) = gitlab::parse_remote(remote)?;
+    if host == gitlab::host_of(github_url) {
+        Some(("github", project))
+    } else if host == gitlab::host_of(gitlab_url) {
+        Some(("gitlab", project))
+    } else {
+        None
+    }
+}
+
+/// PR/MR mais recente da branch da pasta `path`.
+#[tauri::command]
+pub async fn review_status(github_url: String, gitlab_url: String, path: String, branch: String) -> Result<Option<ChangeRequest>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(remote) = origin(&path) else { return Ok(None) };
+        match provider_for(&remote, &github_url, &gitlab_url) {
+            Some(("github", repo)) => github::pull_request(&github_url, &github::stored_token(&github_url)?, &repo, &branch),
+            Some((_, project)) => gitlab::merge_request(&gitlab_url, &gitlab::stored_token(&gitlab_url)?, &project, &branch),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escolhe_o_provedor_pelo_remoto() {
+        let gh = "https://github.com";
+        let gl = "https://gitlab.miisy.me";
+        assert_eq!(provider_for("git@github.com:jpst-dev/claude-workspace.git", gh, gl), Some(("github", "jpst-dev/claude-workspace".into())));
+        assert_eq!(provider_for("https://gitlab.miisy.me/meweb/meweb.git", gh, gl), Some(("gitlab", "meweb/meweb".into())));
+        assert_eq!(provider_for("https://ghe.empresa.com/a/b.git", "https://ghe.empresa.com", gl), Some(("github", "a/b".into())));
+        assert_eq!(provider_for("https://bitbucket.org/a/b.git", gh, gl), None);
+    }
+}

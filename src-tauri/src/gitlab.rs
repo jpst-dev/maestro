@@ -3,12 +3,12 @@
 //! guardado no cofre do sistema (Gerenciador de Credenciais no Windows,
 //! Keychain no macOS), nunca em arquivo.
 
-use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
+
+use crate::review::{ChangeRequest, Ci, Review};
 
 const KEYRING_SERVICE: &str = "claude-workspace-gitlab";
 
@@ -97,25 +97,18 @@ pub fn token_info(base_url: &str, token: &str) -> Result<TokenInfo, String> {
     })
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeRequest {
-    pub iid: u64,
-    pub title: String,
-    /// opened, merged, closed, locked
-    pub state: String,
-    pub draft: bool,
-    pub web_url: String,
-    pub has_conflicts: bool,
-    /// `detailed_merge_status` do GitLab (mergeable, discussions_not_resolved…).
-    pub merge_status: String,
-    pub comments: u64,
-    pub approved_by: Vec<String>,
-    pub target_branch: String,
+/// Estado do pipeline do GitLab no formato comum.
+fn ci_of(status: &str) -> Ci {
+    match status {
+        "success" => Ci::Passed,
+        "failed" => Ci::Failed,
+        "running" | "pending" | "created" | "preparing" | "waiting_for_resource" | "scheduled" => Ci::Running,
+        _ => Ci::None,
+    }
 }
 
-/// MR mais recente da branch no projeto (`grupo/repo`), com aprovações.
-pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -> Result<Option<MergeRequest>, String> {
+/// MR mais recente da branch no projeto (`grupo/repo`), com aprovações e pipeline.
+pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -> Result<Option<ChangeRequest>, String> {
     let list = get(
         base_url,
         token,
@@ -125,26 +118,48 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -
             encode(branch)
         ),
     )?;
-    let Some(mr) = list.as_array().and_then(|a| a.first()) else { return Ok(None) };
+    let Some(item) = list.as_array().and_then(|a| a.first()) else { return Ok(None) };
+    let iid = item.get("iid").and_then(Value::as_u64).unwrap_or(0);
+    // O MR sozinho traz o pipeline (`head_pipeline`), que a lista não traz.
+    let one = get(base_url, token, &format!("/projects/{}/merge_requests/{iid}", encode(project))).unwrap_or(Value::Null);
+    let mr = if one.is_object() { &one } else { item };
     let s = |k: &str| mr.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let iid = mr.get("iid").and_then(Value::as_u64).unwrap_or(0);
     let approvals = get(base_url, token, &format!("/projects/{}/merge_requests/{iid}/approvals", encode(project))).unwrap_or(Value::Null);
-    let approved_by = approvals
+    let approved_by: Vec<String> = approvals
         .get("approved_by")
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|x| x.pointer("/user/name").and_then(Value::as_str).map(String::from)).collect())
         .unwrap_or_default();
-    Ok(Some(MergeRequest {
-        iid,
+    let status = s("detailed_merge_status");
+    let state = match s("state").as_str() {
+        "opened" => "open",
+        "merged" => "merged",
+        _ => "closed",
+    };
+    Ok(Some(ChangeRequest {
+        provider: "gitlab",
+        number: iid,
         title: s("title"),
-        state: s("state"),
+        state: state.into(),
         draft: mr.get("draft").and_then(Value::as_bool).unwrap_or(false),
         web_url: s("web_url"),
-        has_conflicts: mr.get("has_conflicts").and_then(Value::as_bool).unwrap_or(false),
-        merge_status: mr.get("detailed_merge_status").and_then(Value::as_str).unwrap_or("").to_string(),
-        comments: mr.get("user_notes_count").and_then(Value::as_u64).unwrap_or(0),
-        approved_by,
         target_branch: s("target_branch"),
+        conflict: mr.get("has_conflicts").and_then(Value::as_bool).unwrap_or(false) || status == "conflict",
+        blocker: match status.as_str() {
+            "discussions_not_resolved" => Some("discussions".into()),
+            "need_rebase" => Some("rebase".into()),
+            _ => None,
+        },
+        review: if status == "requested_changes" {
+            Review::Changes
+        } else if approved_by.is_empty() {
+            Review::Pending
+        } else {
+            Review::Approved
+        },
+        approved_by,
+        comments: mr.get("user_notes_count").and_then(Value::as_u64).unwrap_or(0),
+        ci: ci_of(mr.pointer("/head_pipeline/status").and_then(Value::as_str).unwrap_or("")),
     }))
 }
 
@@ -152,7 +167,7 @@ fn keyring_entry(base_url: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, &host_of(base_url)).map_err(|e| e.to_string())
 }
 
-fn stored_token(base_url: &str) -> Result<String, String> {
+pub fn stored_token(base_url: &str) -> Result<String, String> {
     keyring_entry(base_url)?.get_password().map_err(|_| "Conecte o GitLab nas Configurações".to_string())
 }
 
@@ -182,22 +197,6 @@ pub async fn gitlab_status(base_url: String) -> Result<Option<TokenInfo>, String
     tauri::async_runtime::spawn_blocking(move || {
         let Ok(token) = stored_token(&base_url) else { return Ok(None) };
         token_info(&base_url, &token).map(Some)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// MR da branch da pasta `path`, se o remoto `origin` for deste GitLab.
-#[tauri::command]
-pub async fn gitlab_mr(base_url: String, path: String, branch: String) -> Result<Option<MergeRequest>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let out = Command::new("git").args(["remote", "get-url", "origin"]).current_dir(Path::new(&path)).output();
-        let remote = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string());
-        let Some((host, project)) = remote.as_deref().and_then(parse_remote) else { return Ok(None) };
-        if host != host_of(&base_url) {
-            return Ok(None); // repositório de outro servidor (ex.: GitHub)
-        }
-        merge_request(&base_url, &stored_token(&base_url)?, &project, &branch)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -238,6 +237,8 @@ mod tests {
                     (200, r#"{"name":"claude-workspace","scopes":["read_api"],"expires_at":"2027-01-10"}"#.into())
                 } else if url.starts_with("/api/v4/projects/meweb%2Fmeweb/merge_requests?source_branch=feature%2FPF-1") {
                     (200, r#"[{"iid":42,"title":"PF-1 login","state":"opened","draft":false,"web_url":"https://g/mr/42","has_conflicts":true,"detailed_merge_status":"conflict","user_notes_count":3,"target_branch":"master"}]"#.into())
+                } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42" {
+                    (200, r#"{"iid":42,"title":"PF-1 login","state":"opened","draft":false,"web_url":"https://g/mr/42","has_conflicts":true,"detailed_merge_status":"conflict","user_notes_count":3,"target_branch":"master","head_pipeline":{"status":"failed"}}"#.into())
                 } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42/approvals" {
                     (200, r#"{"approved_by":[{"user":{"name":"Maria"}}]}"#.into())
                 } else if url.contains("/merge_requests?") {
@@ -261,9 +262,11 @@ mod tests {
         assert_eq!(token_info(&base, "errado").unwrap_err(), "Token do GitLab inválido ou vencido");
 
         let mr = merge_request(&base, "tok", "meweb/meweb", "feature/PF-1").unwrap().unwrap();
-        assert_eq!(mr.iid, 42);
-        assert!(mr.has_conflicts);
-        assert_eq!(mr.merge_status, "conflict");
+        assert_eq!(mr.number, 42);
+        assert_eq!(mr.state, "open");
+        assert!(mr.conflict);
+        assert_eq!(mr.ci, Ci::Failed);
+        assert_eq!(mr.review, Review::Approved);
         assert_eq!(mr.comments, 3);
         assert_eq!(mr.approved_by, ["Maria"]);
         assert_eq!(merge_request(&base, "tok", "meweb/meweb", "sem-mr").unwrap(), None);

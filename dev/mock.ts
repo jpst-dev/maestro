@@ -34,8 +34,10 @@ mockIPC(
         return null;
       case "gitlab_status":
         return { username: "joao", name: "João", scopes: ["read_api"], expiresAt: null };
-      case "gitlab_mr":
-        return null;
+      case "github_status":
+        return { username: "jpst-dev", name: null, scopes: [], expiresAt: null };
+      case "review_status":
+        return (window as any).__review?.(a.branch) ?? null;
       case "git_branches":
         return ["main", "develop"];
       case "git_branch":
