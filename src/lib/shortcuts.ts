@@ -8,7 +8,10 @@ export type ShortcutAction =
   | { type: "toggle-code" }
   | { type: "toggle-chat" }
   | { type: "find-file" }
-  | { type: "toggle-sidebar" };
+  | { type: "toggle-sidebar" }
+  | { type: "search" }
+  | { type: "new-terminal" }
+  | { type: "cycle-tab"; step: 1 | -1 };
 
 type KeyLike = Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">;
 
@@ -19,6 +22,12 @@ export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.p
  * roubar atalhos do terminal (Ctrl+W apaga palavra, Ctrl+T etc.).
  */
 export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
+  // Abas da sessão, iguais nos dois sistemas: Ctrl+Tab e Ctrl+Shift+Tab
+  // trocam de aba, Ctrl+Shift+` abre um terminal (como no VS Code).
+  if (e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.code === "Tab") return { type: "cycle-tab", step: e.shiftKey ? -1 : 1 };
+    if (e.shiftKey && e.code === "Backquote") return { type: "new-terminal" };
+  }
   const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey && !e.metaKey;
   if (!mod || e.altKey) return null;
   if (e.code === "KeyT") return { type: "new-task" };
@@ -30,6 +39,7 @@ export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
   if (e.code === "KeyM") return { type: "toggle-chat" };
   if (e.code === "KeyP") return { type: "find-file" };
   if (e.code === "KeyL") return { type: "toggle-sidebar" };
+  if (e.code === "KeyK") return { type: "search" };
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (digit) return { type: "select-tab", index: Number(digit[1]) - 1 };
   return null;

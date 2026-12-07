@@ -95,6 +95,10 @@ mockIPC(
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
         return { path: lastWorktree, branch: a.branch, main: false };
       case "pty_spawn": {
+        if (a.shell) {
+          setTimeout(() => emit("pty://output", { id: a.id, data: `PS ${a.cwd}> ` }), 50);
+          return null;
+        }
         const r = a.resume;
         const text = r
           ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n\r\n` + banner(a.cwd)
@@ -166,6 +170,7 @@ declare global {
       usage: (id: string, usage: Record<string, unknown>) => Promise<void>;
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
       chat: (id: string, ask?: boolean) => Promise<void>;
+      output: (id: string, data: string) => Promise<void>;
     };
   }
 }
@@ -176,6 +181,7 @@ window.preview = {
   activity: (id, status, summary, error) =>
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),
+  output: (id: string, data: string) => emit("pty://output", { id, data }),
   chat: async (id, ask = true) => {
     const root = lastWorktree;
     const t = (uuid: string, type: string, content: unknown) => ({ type, uuid, message: { content } });

@@ -1,13 +1,19 @@
-import type { Project, Session } from "../types";
-import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
-import { shortcutLabel } from "../lib/shortcuts";
-import { useState } from "react";
-import { ChevronIcon, FolderIcon, PlusIcon } from "./Icons";
+import { useEffect, useRef, useState } from "react";
+import type { Limit, Project, Session } from "../types";
+import { aggregateLook, latestLimits, LOOK_LABEL, lookOf, needsYou, resetLabel, statusLabel, usageLevel } from "../lib/attention";
+import { matchesSearch } from "../lib/search";
+import { isMac, shortcutLabel } from "../lib/shortcuts";
+import { EDITION } from "../lib/edition";
+import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, GearIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
+import logoPersonal from "../../src-tauri/icons/32x32.png";
+import logoMe from "../../src-tauri/icons-me/32x32.png";
 
 export type Filter = "all" | "attention";
+
+const LOGO = EDITION.id === "me" ? logoMe : logoPersonal;
 
 type Props = {
   projects: Project[];
@@ -23,6 +29,13 @@ type Props = {
   onEditProject: (id: string) => void;
   onRevealProject: (id: string) => void;
   onRemoveProject: (id: string) => void;
+  /** Quadro aberto no centro. */
+  boardOpen: boolean;
+  onBoard: () => void;
+  onSettings: () => void;
+  onToggle: () => void;
+  /** Muda a cada atalho de busca: foca o campo. */
+  searchSignal: number;
   /** Recolhida: só um trilho com a sigla e o estado de cada sessão. */
   railOnly?: boolean;
   width?: number;
@@ -37,6 +50,24 @@ function loadCollapsed(): Set<string> {
   }
 }
 
+/** Topo da barra: botão de recolher (e espaço para os botões do macOS). */
+function SidebarTop({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <div className="sidebar-top" data-tauri-drag-region data-mac={isMac || undefined}>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label={open ? "Recolher a barra lateral" : "Mostrar a barra lateral"}
+        data-tip={`${open ? "Recolher" : "Mostrar"} a barra lateral (${shortcutLabel("L")})`}
+        data-tip-side={open ? "below-start" : "right"}
+        onClick={onToggle}
+      >
+        <SidebarIcon open={open} />
+      </button>
+    </div>
+  );
+}
+
 export function Sidebar(p: Props) {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const toggle = (id: string) =>
@@ -46,43 +77,100 @@ export function Sidebar(p: Props) {
       localStorage.setItem("collapsedProjects", JSON.stringify([...next]));
       return next;
     });
-
-  const pending = p.sessions.filter(needsYou).length;
-  const visible = p.sessions.filter((s) => p.filter === "all" || needsYou(s));
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (p.searchSignal) searchRef.current?.focus();
+  }, [p.searchSignal]);
 
   if (p.railOnly) return <SidebarRail {...p} />;
 
+  const pending = p.sessions.filter(needsYou).length;
+  const searching = query.trim() !== "";
+  const projectOf = (s: Session) => p.projects.find((x) => x.id === s.projectId);
+  const visible = p.sessions.filter((s) => (p.filter === "all" || needsYou(s)) && matchesSearch(s, projectOf(s), query));
+  const narrowed = p.filter === "attention" || searching;
+
   return (
     <nav className="sidebar" aria-label="Projetos e sessões" style={p.width ? { width: p.width } : undefined}>
-      <button type="button" className="btn btn-primary" onClick={p.onNewTask} disabled={p.projects.length === 0}>
-        <PlusIcon /> Nova tarefa
-      </button>
+      <SidebarTop open onToggle={p.onToggle} />
+      <div className="sidebar-brand">
+        <img src={LOGO} alt="" width={20} height={20} />
+        <span>{EDITION.name}</span>
+      </div>
 
-      <div className="segmented" role="group" aria-label="Filtro">
-        <button type="button" aria-pressed={p.filter === "all"} onClick={() => p.onFilter("all")}>
-          Todas
+      <label className="sidebar-search">
+        <SearchIcon />
+        <input
+          ref={searchRef}
+          type="search"
+          value={query}
+          placeholder="Buscar sessão"
+          aria-label="Buscar sessão por título, branch, chave ou projeto"
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setQuery("");
+              e.currentTarget.blur();
+            }
+            if (e.key === "Enter" && visible[0]) {
+              p.onSelect(visible[0].id);
+              e.currentTarget.blur();
+            }
+          }}
+        />
+        {searching ? (
+          <button type="button" className="icon-btn" aria-label="Limpar a busca" onClick={() => setQuery("")}>
+            <CloseIcon />
+          </button>
+        ) : (
+          <kbd>{shortcutLabel("K")}</kbd>
+        )}
+      </label>
+
+      <div className="sidebar-nav">
+        <button type="button" className="nav-row" onClick={p.onNewTask} disabled={p.projects.length === 0}>
+          <NewTaskIcon /> Nova tarefa <kbd>{shortcutLabel("T")}</kbd>
+        </button>
+        <button type="button" className="nav-row" aria-pressed={p.boardOpen} onClick={p.onBoard}>
+          <BoardIcon /> Quadro <kbd>{shortcutLabel("B")}</kbd>
         </button>
         <button
           type="button"
+          className="nav-row"
           aria-pressed={p.filter === "attention"}
-          onClick={() => p.onFilter("attention")}
-          title={`Sessões que pediram algo ou terminaram e você ainda não viu (${shortcutLabel("E")})`}
+          data-tip={`Sessões que pediram algo ou terminaram e você ainda não viu (${shortcutLabel("E")})`}
+          data-tip-side="right"
+          onClick={() => p.onFilter(p.filter === "all" ? "attention" : "all")}
         >
-          Precisa de você{pending > 0 && <span className="count">{pending}</span>}
+          <AttentionIcon /> Precisa de você
+          {pending > 0 && <span className="nav-count">{pending}</span>}
+        </button>
+      </div>
+
+      <div className="sidebar-section">
+        <span>Projetos</span>
+        <button type="button" className="icon-btn" aria-label="Adicionar projeto" data-tip="Adicionar projeto" onClick={p.onAddProject}>
+          <PlusIcon />
         </button>
       </div>
 
       <div className="project-list">
-        {p.filter === "attention" && visible.length === 0 && (
-          <p className="muted small empty-filter">Nada esperando por você agora.</p>
+        {narrowed && visible.length === 0 && (
+          <p className="muted small empty-filter">{searching ? "Nenhuma sessão com esse nome." : "Nada esperando por você agora."}</p>
+        )}
+        {p.projects.length === 0 && (
+          <button type="button" className="nav-row" onClick={p.onAddProject}>
+            <FolderIcon /> Adicionar projeto
+          </button>
         )}
         {p.projects.map((proj) => {
           const all = p.sessions.filter((s) => s.projectId === proj.id);
           const shown = visible.filter((s) => s.projectId === proj.id);
-          if (p.filter === "attention" && shown.length === 0) return null;
+          if (narrowed && shown.length === 0) return null;
           const look = aggregateLook(all);
-          // No filtro "Precisa de você" o projeto sempre abre.
-          const folded = collapsed.has(proj.id) && p.filter === "all";
+          // Filtro ou busca sempre mostram as sessões achadas.
+          const folded = collapsed.has(proj.id) && !narrowed;
           return (
             <section key={proj.id} className="project" aria-label={proj.name}>
               <header className="project-header" data-folded={folded || undefined}>
@@ -93,21 +181,14 @@ export function Sidebar(p: Props) {
                   title={`${proj.path}\n${folded ? "Mostrar" : "Recolher"} as sessões`}
                   onClick={() => toggle(proj.id)}
                 >
-                  <Monogram project={proj} />
+                  <Monogram project={proj} size={18} />
                   <span className="project-name">{proj.name}</span>
                   <span className="project-chevron">
                     <ChevronIcon open={!folded} />
                   </span>
                 </button>
-                {look && <StatusIcon look={look} label={`${proj.name}: ${LOOK_LABEL[look]}`} />}
+                {folded && look && <StatusIcon look={look} size={12} label={`${proj.name}: ${LOOK_LABEL[look]}`} />}
                 <span className="project-actions">
-                  <ProjectMenu
-                    name={proj.name}
-                    sessions={all.length}
-                    onEdit={() => p.onEditProject(proj.id)}
-                    onReveal={() => p.onRevealProject(proj.id)}
-                    onRemove={() => p.onRemoveProject(proj.id)}
-                  />
                   <button
                     type="button"
                     className="icon-btn"
@@ -117,62 +198,87 @@ export function Sidebar(p: Props) {
                   >
                     <PlusIcon />
                   </button>
-                </span>
-                <span className="muted small project-count" aria-label={`${all.length} sessões`}>
-                  {all.length > 0 ? all.length : null}
+                  <ProjectMenu
+                    name={proj.name}
+                    sessions={all.length}
+                    onEdit={() => p.onEditProject(proj.id)}
+                    onReveal={() => p.onRevealProject(proj.id)}
+                    onRemove={() => p.onRemoveProject(proj.id)}
+                  />
                 </span>
               </header>
-              {!folded && shown.map((s) => {
-                const sLook = lookOf(s);
-                return (
+              {!folded &&
+                shown.map((s) => (
                   <button
                     key={s.id}
                     type="button"
                     className="session-row"
                     data-attention={needsYou(s)}
-                    aria-current={s.id === p.selectedId ? "page" : undefined}
+                    aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
+                    title={[s.title, s.summary, s.branch].filter(Boolean).join("\n")}
                     onClick={() => p.onSelect(s.id)}
                   >
-                    <span className="session-stripe" style={{ background: proj.color }} aria-hidden="true" />
-                    <span className="session-text">
-                      <span className="session-title">{s.title}</span>
-                      {s.summary && (
-                        <span className="session-summary small" title={s.summary}>
-                          {s.summary}
-                        </span>
-                      )}
-                      <span className="mono small muted">{s.branch ?? "sem git"}</span>
-                    </span>
-                    <StatusIcon look={sLook} size={16} label={statusLabel(s)} />
+                    <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
+                    <span className="session-title">{s.title}</span>
+                    {s.card && <span className="session-key mono">{s.card.key}</span>}
                   </button>
-                );
-              })}
+                ))}
             </section>
           );
         })}
       </div>
 
-      <button type="button" className="btn btn-ghost" onClick={p.onAddProject}>
-        <FolderIcon /> Adicionar projeto
-      </button>
+      <SidebarFooter sessions={p.sessions} onSettings={p.onSettings} />
     </nav>
   );
 }
 
-/** Barra lateral recolhida: nova tarefa, uma sigla por sessão e adicionar projeto. */
+/** Anel pequeno de uso do plano, com o detalhe na dica. */
+function UsageRing({ label, name, limit }: { label: string; name: string; limit: Limit }) {
+  const pct = Math.min(100, Math.max(0, limit.usedPercentage));
+  const tip = [`${name}: ${Math.round(pct)}% usado`, resetLabel(limit.resetsAt)].filter(Boolean).join(" · ");
+  return (
+    <span className="usage-ring" data-level={usageLevel(pct)} data-tip={tip} data-tip-side="above-start" aria-label={tip} role="img">
+      <span className="usage-ring-dial" style={{ "--pct": pct } as React.CSSProperties} aria-hidden="true" />
+      <span className="usage-ring-label">{label}</span>
+      <span className="usage-ring-value">{Math.round(pct)}%</span>
+    </span>
+  );
+}
+
+/** Rodapé: uso do plano (5 horas e semana) e as Configurações só como ícone. */
+function SidebarFooter({ sessions, onSettings }: { sessions: Session[]; onSettings: () => void }) {
+  const limits = latestLimits(sessions);
+  return (
+    <div className="sidebar-footer">
+      {limits?.fiveHour && <UsageRing label="5 h" name="Limite de 5 horas" limit={limits.fiveHour} />}
+      {limits?.sevenDay && <UsageRing label="sem." name="Limite semanal" limit={limits.sevenDay} />}
+      <span className="spacer" />
+      <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="above-end" onClick={onSettings}>
+        <GearIcon />
+      </button>
+    </div>
+  );
+}
+
+/** Barra lateral recolhida: nova tarefa, quadro, uma sigla por sessão e configurações. */
 function SidebarRail(p: Props) {
   return (
     <nav className="sidebar" data-collapsed aria-label="Projetos e sessões">
+      <SidebarTop open={false} onToggle={p.onToggle} />
       <button
         type="button"
-        className="icon-btn rail-new"
+        className="icon-btn"
         aria-label="Nova tarefa"
         data-tip={`Nova tarefa (${shortcutLabel("T")})`}
         data-tip-side="right"
         onClick={p.onNewTask}
         disabled={p.projects.length === 0}
       >
-        <PlusIcon />
+        <NewTaskIcon />
+      </button>
+      <button type="button" className="icon-btn" aria-label="Quadro" aria-pressed={p.boardOpen} data-tip={`Quadro (${shortcutLabel("B")})`} data-tip-side="right" onClick={p.onBoard}>
+        <BoardIcon />
       </button>
       {p.projects.map((proj) => {
         const own = p.sessions.filter((s) => s.projectId === proj.id && (p.filter === "all" || needsYou(s)));
@@ -186,7 +292,7 @@ function SidebarRail(p: Props) {
                   key={s.id}
                   type="button"
                   className="rail-session"
-                  aria-current={s.id === p.selectedId ? "page" : undefined}
+                  aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
                   aria-label={`${proj.name} · ${s.title}: ${LOOK_LABEL[look]}`}
                   data-tip={`${proj.name} · ${s.title}`}
                   data-tip-side="right"
@@ -201,8 +307,8 @@ function SidebarRail(p: Props) {
         );
       })}
       <span className="spacer" />
-      <button type="button" className="icon-btn" aria-label="Adicionar projeto" data-tip="Adicionar projeto" data-tip-side="right" onClick={p.onAddProject}>
-        <FolderIcon />
+      <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="right" onClick={p.onSettings}>
+        <GearIcon />
       </button>
     </nav>
   );

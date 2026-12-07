@@ -516,3 +516,35 @@ export function nextMode(mode: string | null | undefined): string {
   if (mode === "plan") return "default";
   return "acceptEdits";
 }
+
+/** Ferramentas só de leitura, juntadas numa linha "Explorou…" como no agent-orchestrator. */
+const EXPLORE = new Set(["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch"]);
+
+export type ToolGroup = { kind: "explore"; key: string; tools: ToolCall[]; label: string } | { kind: "tool"; key: string; tool: ToolCall };
+
+/** Junta leituras e buscas seguidas (2 ou mais) numa linha só; o resto fica uma linha por ferramenta. */
+export function groupTools(tools: ToolCall[]): ToolGroup[] {
+  const out: ToolGroup[] = [];
+  let run: ToolCall[] = [];
+  const flush = () => {
+    if (run.length >= 2) {
+      const files = run.filter((t) => t.name === "Read").length;
+      const searches = run.length - files;
+      const parts = [
+        files ? `${files} arquivo${files > 1 ? "s" : ""}` : "",
+        searches ? `${searches} busca${searches > 1 ? "s" : ""}` : "",
+      ].filter(Boolean);
+      out.push({ kind: "explore", key: run[0].id, tools: run, label: `Explorou ${parts.join(", ")}` });
+    } else for (const t of run) out.push({ kind: "tool", key: t.id, tool: t });
+    run = [];
+  };
+  for (const t of tools) {
+    if (EXPLORE.has(t.name)) run.push(t);
+    else {
+      flush();
+      out.push({ kind: "tool", key: t.id, tool: t });
+    }
+  }
+  flush();
+  return out;
+}

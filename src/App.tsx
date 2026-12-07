@@ -11,13 +11,17 @@ import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { projectsFromPaths } from "./lib/projects";
 import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
-import { EDITION } from "./lib/edition";
 import { DEFAULT_SETTINGS, loadProjects, loadSessions, loadSettings, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
-import { Tabs } from "./components/Tabs";
+import { SessionSummary } from "./components/SessionSummary";
+import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
+import { findLocalUrls } from "./lib/browser";
+import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
+import type { FileRequest, FileTab } from "./components/code/CodePanel";
+import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { appendTranscript, disposeTranscript } from "./lib/chatStore";
@@ -28,14 +32,14 @@ import { EditProjectDialog } from "./components/EditProjectDialog";
 import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
-import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
+import { SessionMeta } from "./components/UsageInfo";
 import { sessionArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
-import { ChatIcon, CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon, SidebarIcon, TerminalIcon } from "./components/Icons";
+import { AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu } from "./components/ActionMenu";
 
@@ -97,9 +101,14 @@ export default function App() {
   // abre ao abrir um arquivo. O painel informa o que está aberto.
   const [codeLayout, setCodeLayout] = useState({ editor: false, expanded: false });
   const [sideSignal, setSideSignal] = useState(0);
-  const [codeOnly, setCodeOnly] = useState(false);
-  const [codeWidth, setCodeWidth] = useState(() => Number(localStorage.getItem("codeWidth")) || 0.6);
+  // Abas do centro de cada sessão: Claude, terminais do "+" e arquivos abertos.
+  const [centers, setCenters] = useState<Record<string, Center>>({});
+  const [fileTabs, setFileTabs] = useState<Record<string, FileTab[]>>({});
+  const [fileRequest, setFileRequest] = useState<(FileRequest & { sessionId: string }) | null>(null);
+  const openedRef = useRef<Record<string, number>>({});
+  const [localUrls, setLocalUrls] = useState<Record<string, string[]>>({});
   const [findSignal, setFindSignal] = useState(0);
+  const [searchSignal, setSearchSignal] = useState(0);
 
   useEffect(() => {
     Promise.all([loadProjects(), loadSettings()]).then(async ([p, st]) => {
@@ -154,6 +163,10 @@ export default function App() {
 
   // Sessão na tela: os eventos chegam fora do ciclo do React.
   const selectedRef = useRef(selectedId);
+  const centersRef = useRef(centers);
+  centersRef.current = centers;
+  // O fim de um terminal comum fecha a aba dele (lido pelo listener de pty://exit).
+  const dropShellRef = useRef<(id: string, n: number) => void>(() => {});
   selectedRef.current = selectedId;
 
   // Abrir a sessão (ou voltar para a janela com ela na tela) conta como ver.
@@ -176,6 +189,17 @@ export default function App() {
     const unlisteners = [
       listen<{ id: string; data: string }>("pty://output", ({ payload }) => {
         writeToTerminal(payload.id, payload.data);
+        // Servidor local no terminal (do Claude ou do "+") vira atalho no Navegador.
+        if (/localhost|127\.0\.0\.1|0\.0\.0\.0/.test(payload.data)) {
+          const urls = findLocalUrls(payload.data);
+          const owner = parseShellId(payload.id)?.sessionId ?? payload.id;
+          if (urls.length)
+            setLocalUrls((prev) => {
+              const known = prev[owner] ?? [];
+              const add = urls.filter((u) => !known.includes(u));
+              return add.length ? { ...prev, [owner]: [...known, ...add].slice(-5) } : prev;
+            });
+        }
       }),
       listen<ActivityPayload>("pty://activity", ({ payload }) => {
         const watching = payload.id === selectedRef.current && document.hasFocus();
@@ -208,6 +232,8 @@ export default function App() {
         appendTranscript(payload.id, payload.entries, payload.reset);
       }),
       listen<{ id: string }>("pty://exit", ({ payload }) => {
+        const shell = parseShellId(payload.id);
+        if (shell) return dropShellRef.current(shell.sessionId, shell.n);
         lastStatus.set(payload.id, "exited");
         update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false }));
       }),
@@ -440,7 +466,12 @@ export default function App() {
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
+    for (const n of centersRef.current[id]?.shells ?? []) {
+      invoke("pty_kill", { id: shellId(id, n) }).catch(() => {});
+      disposeTerminal(shellId(id, n));
+    }
     disposeCodePanel(id);
+    disposeBrowser(id);
     disposeTranscript(id);
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
@@ -531,21 +562,52 @@ export default function App() {
     setSideSignal((n) => n + 1);
   };
 
-  /** Arrasta a divisória entre o terminal e o código. */
-  const workspaceRef = useRef<HTMLDivElement>(null);
-  const startSplit = (e: React.MouseEvent) => {
-    const box = workspaceRef.current?.getBoundingClientRect();
-    if (!box) return;
-    const start = codeWidth;
-    let width = start;
-    startDrag(
-      e,
-      (dx) => {
-        width = clamp(start - dx / box.width, 0.25, 0.7);
-        setCodeWidth(width);
-      },
-      () => localStorage.setItem("codeWidth", String(width)),
-    );
+  /** Abas do centro: muda a de uma sessão. */
+  const centerOf = (id: string): Center => centers[id] ?? NEW_CENTER;
+  const patchCenter = (id: string, fn: (c: Center) => Center) =>
+    setCenters((prev) => ({ ...prev, [id]: fn(prev[id] ?? NEW_CENTER) }));
+  const selectTab = (id: string, tab: CenterTab) => {
+    patchCenter(id, (c) => ({ ...c, active: tab }));
+    if (tab.startsWith("file:")) setFileRequest((r) => ({ sessionId: id, action: "activate", path: tab.slice(5), n: (r?.n ?? 0) + 1 }));
+  };
+  /** "+" das abas: terminal comum na pasta da sessão. */
+  const newTerminal = (id: string) => {
+    setView("sessions");
+    patchCenter(id, (c) => ({ shells: [...c.shells, c.nextShell], nextShell: c.nextShell + 1, active: `sh:${c.nextShell}` }));
+  };
+  const dropShell = (id: string, n: number) => {
+    patchCenter(id, (c) => {
+      const tab: CenterTab = `sh:${n}`;
+      const order = tabOrder(c, fileTabs[id] ?? []);
+      const i = order.indexOf(tab);
+      const active = c.active === tab ? (order[i - 1] ?? "claude") : c.active;
+      return { ...c, shells: c.shells.filter((x) => x !== n), active };
+    });
+    disposeTerminal(shellId(id, n));
+  };
+  dropShellRef.current = dropShell;
+  const closeTab = (id: string, tab: CenterTab) => {
+    if (tab === "claude") return closeSession(id);
+    if (tab.startsWith("sh:")) {
+      const n = Number(tab.slice(3));
+      invoke("pty_kill", { id: shellId(id, n) }).catch(() => {});
+      return dropShell(id, n);
+    }
+    const path = tab.slice(5);
+    // Arquivo com alterações: mostra o aviso de salvar antes de fechar.
+    if (fileTabs[id]?.find((f) => f.path === path)?.dirty) patchCenter(id, (c) => ({ ...c, active: tab }));
+    setFileRequest((r) => ({ sessionId: id, action: "close", path, n: (r?.n ?? 0) + 1 }));
+  };
+  /** O editor avisou dos arquivos abertos: a aba do arquivo acompanha. */
+  const onFiles = (id: string, tabs: FileTab[], active: string | null, opened: number) => {
+    const was = openedRef.current[id] ?? 0;
+    openedRef.current[id] = opened;
+    setFileTabs((prev) => ({ ...prev, [id]: tabs }));
+    patchCenter(id, (c) => {
+      if (opened > was && active) return { ...c, active: `file:${active}` };
+      if (!c.active.startsWith("file:")) return c;
+      return { ...c, active: active ? `file:${active}` : (c.shells.length ? `sh:${c.shells[c.shells.length - 1]}` : "claude") };
+    });
   };
 
   /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
@@ -593,13 +655,25 @@ export default function App() {
       if (!action || anyDialog) return;
       e.preventDefault();
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
-      if (action.type === "close-session" && selectedId) closeSession(selectedId);
+      if (action.type === "close-session" && selectedId) {
+        if (view === "sessions") closeTab(selectedId, centerOf(selectedId).active);
+        else closeSession(selectedId);
+      }
+      if (action.type === "new-terminal" && selectedId) newTerminal(selectedId);
+      if (action.type === "cycle-tab" && selectedId && view === "sessions") {
+        const c = centerOf(selectedId);
+        selectTab(selectedId, cycleTab(tabOrder(c, fileTabs[selectedId] ?? []), c.active, action.step));
+      }
       if (action.type === "toggle-attention") setFilter((f) => (f === "all" ? "attention" : "all"));
       if (action.type === "next-attention") goToNext();
       if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
       if (action.type === "toggle-code") toggleCode();
       if (action.type === "toggle-chat") toggleChat();
       if (action.type === "toggle-sidebar") toggleSidebar();
+      if (action.type === "search") {
+        if (sidebarCollapsed) setCollapsedSaved(false);
+        setSearchSignal((n) => n + 1);
+      }
       if (action.type === "find-file" && selectedId) {
         setView("sessions");
         setFindSignal((n) => n + 1);
@@ -616,8 +690,9 @@ export default function App() {
   const editingProject = projects.find((p) => p.id === editingId);
 
   const current = sessions.find((s) => s.id === selectedId) ?? null;
+  const onClaude = !!current && centerOf(current.id).active === "claude";
+  const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
   const currentProject = current ? projects.find((p) => p.id === current.projectId) : undefined;
-  const working = sessions.filter((s) => s.status === "working").length;
   const pending = attentionQueue(sessions).length;
   const nextProject = next ? projects.find((p) => p.id === next.projectId) : undefined;
   const tokenWarning =
@@ -633,178 +708,194 @@ export default function App() {
 
   return (
     <div className="app">
-      {/* Sem moldura do sistema: a barra arrasta a janela (duplo clique maximiza). */}
-      <div className="titlebar" data-tauri-drag-region data-mac={isMac || undefined}>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={sidebarCollapsed ? "Mostrar a barra lateral" : "Recolher a barra lateral"}
-          data-tip={`${sidebarCollapsed ? "Mostrar" : "Recolher"} a barra lateral (${shortcutLabel("L")})`}
-          data-tip-side="below-start"
-          onClick={toggleSidebar}
-        >
-          <SidebarIcon open={!sidebarCollapsed} />
-        </button>
-        <span className="titlebar-name" data-tauri-drag-region>
-          {EDITION.name}
-        </span>
-        <div className="segmented segmented-sm" role="group" aria-label="Visão">
-          <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>
-            Sessões
-          </button>
-          <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")} data-tip={`Sessões do trabalho ao merge (${shortcutLabel("B")})`} data-tip-side="below-start">
-            Quadro
-          </button>
+      <Sidebar
+        railOnly={sidebarCollapsed}
+        width={sidebarWidth}
+        projects={projects}
+        sessions={sessions}
+        selectedId={selectedId}
+        filter={filter}
+        onFilter={setFilter}
+        onSelect={(id) => {
+          setSelectedId(id);
+          setView("sessions");
+        }}
+        onNewTask={() => {
+          setDialogProjectId(null);
+          setDialogOpen(true);
+        }}
+        onNewTaskIn={(projectId) => {
+          setDialogProjectId(projectId);
+          setDialogOpen(true);
+        }}
+        onAddProject={addProject}
+        onEditProject={setEditingId}
+        onRevealProject={(id) => {
+          const project = projects.find((x) => x.id === id);
+          if (project) revealItemInDir(project.path);
+        }}
+        onRemoveProject={removeProject}
+        boardOpen={view === "board"}
+        onBoard={() => setView((v) => (v === "board" ? "sessions" : "board"))}
+        onSettings={() => setSettingsOpen(true)}
+        onToggle={toggleSidebar}
+        searchSignal={searchSignal}
+      />
+      <div
+        className="splitter splitter-sidebar"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Largura da barra lateral"
+        aria-valuemin={SIDEBAR.min}
+        aria-valuemax={SIDEBAR.max}
+        aria-valuenow={sidebarCollapsed ? 0 : sidebarWidth}
+        tabIndex={0}
+        title="Arraste para mudar a largura · duplo clique volta ao padrão"
+        onMouseDown={startSidebarDrag}
+        onDoubleClick={() => {
+          setCollapsedSaved(false);
+          resizeSidebar(SIDEBAR.initial);
+        }}
+        onKeyDown={(e) => {
+          const step = keyStep(e);
+          if (!step) return;
+          e.preventDefault();
+          if (sidebarCollapsed) setCollapsedSaved(false);
+          else resizeSidebar(sidebarWidth + step);
+        }}
+      />
+
+      <div className="main-column">
+        {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). */}
+        <div className="topbar" data-tauri-drag-region>
+          <span className="spacer" data-tauri-drag-region />
+          {tokenWarning && (
+            <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
+              {tokenWarning}
+            </button>
+          )}
+          {pending > 0 && (
+            <button
+              type="button"
+              className="attention-pill"
+              disabled={!next}
+              onClick={goToNext}
+              data-tip={next ? `Ir para ${nextProject?.name ?? ""} · ${next.title}` : "Nenhuma outra sessão precisa de você"}
+            >
+              <AttentionIcon />
+              <b>{pending}</b> {pending === 1 ? "precisa" : "precisam"} de você
+              <span className="mono">{shortcutLabel("U")}</span>
+            </button>
+          )}
+          {!isMac && <WindowControls />}
         </div>
-        <span className="spacer" data-tauri-drag-region />
-        {tokenWarning && (
-          <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
-            {tokenWarning}
-          </button>
-        )}
-        <LimitsMeter sessions={sessions} />
-        {sessions.length > 0 && (
-          <span className="muted small">
-            {working} trabalhando · {pending} {pending === 1 ? "precisa" : "precisam"} de você
-          </span>
-        )}
-        {sessions.length > 0 && <button
-          type="button"
-          className="btn btn-next"
-          disabled={!next}
-          onClick={goToNext}
-          title={
-            next
-              ? `Ir para ${nextProject?.name ?? ""} · ${next.title} (${shortcutLabel("U")})`
-              : "Nenhuma outra sessão precisa de você"
-          }
-        >
-          Próxima <span className="mono small">{shortcutLabel("U")}</span>
-        </button>}
-        <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" onClick={() => setSettingsOpen(true)}>
-          <GearIcon />
-        </button>
-        {!isMac && <WindowControls />}
-      </div>
 
-      {view === "board" && (
-        <div className="body">
-          <Board
-            projects={projects}
-            sessions={sessions}
-            states={mrs}
-            builds={builds}
-            connected={connected}
-            updatedAt={mrsAt}
-            refreshing={refreshing}
-            onRefresh={refreshMrs}
-            onOpen={(id) => {
-              setSelectedId(id);
-              setView("sessions");
-            }}
-            onConnect={() => setSettingsOpen(true)}
-            feedbackMode={settings.feedbackMode}
-            onFeedback={sendFeedback}
-          />
-        </div>
-      )}
+        <main className="center-panel">
+          {settingsOpen && (
+            <SettingsDialog
+              settings={settings}
+              gitlab={gitlab ?? null}
+              onGitlab={(info, url) => {
+                const next = { ...settings, gitlabUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setGitlab(info);
+                if (!info) setMrs({});
+              }}
+              jira={jira ?? null}
+              onJira={(info, url) => {
+                const next = { ...settings, jiraUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setJira(info);
+              }}
+              teamcity={teamcity ?? null}
+              onTeamcity={(info, url) => {
+                const next = { ...settings, teamcityUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setTeamcity(info);
+                if (!info) setBuilds({});
+              }}
+              jenkins={jenkins ?? null}
+              onJenkins={(info, url) => {
+                const next = { ...settings, jenkinsUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setJenkins(info);
+                if (!info) setBuilds({});
+              }}
+              github={github ?? null}
+              onGithub={(info, url) => {
+                const next = { ...settings, githubUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setGithub(info);
+                if (!info) setMrs({});
+              }}
+              onSave={(next) => {
+                setSettings(next);
+                saveSettings(next);
+              }}
+              onCancel={() => setSettingsOpen(false)}
+            />
+          )}
 
-      <div className="body" style={view === "board" ? { display: "none" } : undefined}>
-        <Sidebar
-          railOnly={sidebarCollapsed}
-          width={sidebarWidth}
-          projects={projects}
-          sessions={sessions}
-          selectedId={selectedId}
-          filter={filter}
-          onFilter={setFilter}
-          onSelect={setSelectedId}
-          onNewTask={() => {
-            setDialogProjectId(null);
-            setDialogOpen(true);
-          }}
-          onNewTaskIn={(projectId) => {
-            setDialogProjectId(projectId);
-            setDialogOpen(true);
-          }}
-          onAddProject={addProject}
-          onEditProject={setEditingId}
-          onRevealProject={(id) => {
-            const project = projects.find((x) => x.id === id);
-            if (project) revealItemInDir(project.path);
-          }}
-          onRemoveProject={removeProject}
-        />
-        <div
-          className="splitter"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Largura da barra lateral"
-          aria-valuemin={SIDEBAR.min}
-          aria-valuemax={SIDEBAR.max}
-          aria-valuenow={sidebarCollapsed ? 0 : sidebarWidth}
-          tabIndex={0}
-          title="Arraste para mudar a largura · duplo clique volta ao padrão"
-          onMouseDown={startSidebarDrag}
-          onDoubleClick={() => {
-            setCollapsedSaved(false);
-            resizeSidebar(SIDEBAR.initial);
-          }}
-          onKeyDown={(e) => {
-            const step = keyStep(e);
-            if (!step) return;
-            e.preventDefault();
-            if (sidebarCollapsed) setCollapsedSaved(false);
-            else resizeSidebar(sidebarWidth + step);
-          }}
-        />
-
-        <main className="main">
-          {sessions.length > 0 && (
-            <Tabs
-              sessions={sessions}
+          {view === "board" && !settingsOpen && (
+            <Board
               projects={projects}
-              selectedId={selectedId}
-              onSelect={setSelectedId}
-              onClose={closeSession}
+              sessions={sessions}
+              states={mrs}
+              builds={builds}
+              connected={connected}
+              updatedAt={mrsAt}
+              refreshing={refreshing}
+              onRefresh={refreshMrs}
+              onOpen={(id) => {
+                setSelectedId(id);
+                setView("sessions");
+              }}
+              onConnect={() => setSettingsOpen(true)}
+              feedbackMode={settings.feedbackMode}
+              onFeedback={sendFeedback}
+            />
+          )}
+
+          <div className="session-area" style={view === "board" || settingsOpen ? { display: "none" } : undefined}>
+          {current && (
+            <SessionTabs
+              session={current}
+              shells={centerOf(current.id).shells}
+              files={fileTabs[current.id] ?? []}
+              active={centerOf(current.id).active}
+              onSelect={(tab) => selectTab(current.id, tab)}
+              onClose={(tab) => closeTab(current.id, tab)}
+              onPin={(path) => setFileRequest((r) => ({ sessionId: current.id, action: "pin", path, n: (r?.n ?? 0) + 1 }))}
+              onNewTerminal={() => newTerminal(current.id)}
             />
           )}
 
           {current && currentProject ? (
-            <div className="session-header">
-              <Monogram project={currentProject} size={32} />
-              <div className="session-header-text">
-                <div className="session-header-line">
-                  <span className="session-header-title">{current.title}</span>
-                  {current.summary && (
-                    <span className="session-header-summary" title={current.summary}>
-                      {current.summary}
-                    </span>
-                  )}
-                </div>
-                <div className="muted small session-header-meta">
-                  {current.card && (
-                    <>
-                      <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title={current.card.tracker === "jira" ? "Abrir a issue no Jira" : "Abrir o card no ME.PRO"}>
-                        {current.card.key}
-                      </button>{" "}
-                      ·{" "}
-                    </>
-                  )}
-                  {currentProject.name} · <span className="mono">{current.branch ?? "sem git"}</span> ·{" "}
-                  {current.worktreePath ? "worktree própria" : "pasta principal"}
-                  {currentMr && (
-                    <>
-                      {" "}
-                      ·{" "}
-                      <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
-                        {crKind(currentMr.provider)} {crRef(currentMr)}
-                      </button>{" "}
-                      {cardStatus(current, currentMr, buildsOf(builds[current.id])).label.toLowerCase()}
-                    </>
-                  )}
-                </div>
-              </div>
+            <div className="session-strip">
+              <Monogram project={currentProject} size={18} />
+              <span className="session-strip-project">{currentProject.name}</span>
+              <span className="session-strip-meta">
+                <span className="mono" title="Branch da sessão">{current.branch ?? "sem git"}</span>
+                <span>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
+                {current.card && (
+                  <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title={current.card.tracker === "jira" ? "Abrir a issue no Jira" : "Abrir o card no ME.PRO"}>
+                    {current.card.key}
+                  </button>
+                )}
+                {currentMr && (
+                  <span>
+                    <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
+                      {crKind(currentMr.provider)} {crRef(currentMr)}
+                    </button>{" "}
+                    {cardStatus(current, currentMr, buildsOf(builds[current.id])).label.toLowerCase()}
+                  </span>
+                )}
+              </span>
               <span className="spacer" />
               <PrepInfo prep={current.prep} />
               <SessionMeta session={current} onCommand={(command) => sendLine(current.id, command)} />
@@ -812,16 +903,22 @@ export default function App() {
                 <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
                   <button
                     type="button"
-                    aria-pressed={current.view !== "chat"}
-                    onClick={() => setSessionView(current.id, "terminal")}
+                    aria-pressed={onClaude && current.view !== "chat"}
+                    onClick={() => {
+                      selectTab(current.id, "claude");
+                      setSessionView(current.id, "terminal");
+                    }}
                     data-tip={`O Claude no terminal (${shortcutLabel("M")})`}
                   >
                     <TerminalIcon /> Terminal
                   </button>
                   <button
                     type="button"
-                    aria-pressed={current.view === "chat"}
-                    onClick={() => setSessionView(current.id, "chat")}
+                    aria-pressed={onClaude && current.view === "chat"}
+                    onClick={() => {
+                      selectTab(current.id, "claude");
+                      setSessionView(current.id, "chat");
+                    }}
                     data-tip={`A mesma conversa em formato de chat (${shortcutLabel("M")})`}
                   >
                     <ChatIcon /> Chat
@@ -829,18 +926,18 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  className="icon-btn header-icon"
+                  className="icon-btn"
                   aria-pressed={codeLayout.expanded}
                   onClick={toggleCode}
-                  aria-label={codeLayout.expanded ? "Recolher os arquivos da sessão" : "Mostrar os arquivos da sessão"}
-                  data-tip={`${codeLayout.expanded ? "Recolher" : "Mostrar"} os arquivos da sessão (${shortcutLabel("O")})`}
+                  aria-label={codeLayout.expanded ? "Recolher o painel da sessão" : "Mostrar o painel da sessão (resumo e arquivos)"}
+                  data-tip={`${codeLayout.expanded ? "Recolher" : "Mostrar"} o painel da sessão (${shortcutLabel("O")})`}
                 >
-                  <CodeIcon />
+                  <SidePanelIcon open={codeLayout.expanded} />
                 </button>
                 <ActionMenu
                   label="Opções da sessão"
                   tip="Opções da sessão"
-                  buttonClass="icon-btn header-icon"
+                  buttonClass="icon-btn"
                   items={[
                     {
                       icon: <FolderIcon />,
@@ -880,9 +977,8 @@ export default function App() {
               )}
             </div>
           )}
-
-          <div className="workspace" ref={workspaceRef} style={{ display: current ? "flex" : "none" }}>
-          <div className="terminals" style={{ display: codeLayout.editor && codeOnly ? "none" : "flex" }}>
+          <div className="workspace" style={{ display: current ? "flex" : "none" }}>
+          <div className="terminals" style={{ display: fileShown ? "none" : "flex" }}>
             {sessions.map((s) => (
               <TerminalView
                 key={s.id}
@@ -896,13 +992,28 @@ export default function App() {
                 hold={!!s.waitForSetup && !!s.prep && !s.prep.done}
                 resume={s.status === "paused" ? resumeRequest(s) : null}
                 deferred={s.status === "paused" && settings.resumeMode === "lazy"}
-                visible={s.id === selectedId && view === "sessions"}
+                visible={s.id === selectedId && view === "sessions" && !settingsOpen && centerOf(s.id).active === "claude"}
                 focus={s.view !== "chat"}
                 onStarted={onStarted}
                 onSpawnError={onSpawnError}
               />
             ))}
-            {current?.view === "chat" && (
+            {sessions.flatMap((s) =>
+              centerOf(s.id).shells.map((n) => (
+                <TerminalView
+                  key={shellId(s.id, n)}
+                  sessionId={shellId(s.id, n)}
+                  cwd={s.cwd}
+                  claudeArgs=""
+                  env={s.env}
+                  shell
+                  visible={s.id === selectedId && view === "sessions" && !settingsOpen && centerOf(s.id).active === `sh:${n}`}
+                  onStarted={() => {}}
+                  onSpawnError={() => {}}
+                />
+              )),
+            )}
+            {current?.view === "chat" && centerOf(current.id).active === "claude" && (
               <ChatView
                 key={current.id}
                 session={current}
@@ -915,26 +1026,39 @@ export default function App() {
             )}
           </div>
           {current && (
-            <>
-              {codeLayout.editor && !codeOnly && <div className="splitter" onMouseDown={startSplit} role="separator" aria-orientation="vertical" aria-label="Divisória entre terminal e código" />}
-              <div className="workspace-code" style={!codeLayout.editor ? undefined : codeOnly ? { flex: 1 } : { width: `${codeWidth * 100}%` }}>
-                <Suspense fallback={null}>
-                  <CodePanel
-                    key={current.id}
-                    sessionId={current.id}
-                    root={current.cwd}
-                    searchSignal={findSignal}
-                    openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
-                    maximized={codeOnly}
-                    onToggleMaximize={() => setCodeOnly((v) => !v)}
-                    sideSignal={sideSignal}
-                    onLayout={setCodeLayout}
-                    onClose={() => setCodeOnly(false)}
-                  />
-                </Suspense>
-              </div>
-            </>
+            <div className="workspace-code" style={fileShown ? { flex: 1 } : undefined}>
+              <Suspense fallback={null}>
+                <CodePanel
+                  key={current.id}
+                  sessionId={current.id}
+                  root={current.cwd}
+                  searchSignal={findSignal}
+                  openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
+                  sideSignal={sideSignal}
+                  onLayout={setCodeLayout}
+                  showEditor={fileShown}
+                  fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
+                  onFiles={(tabs, active, opened) => onFiles(current.id, tabs, active, opened)}
+                  browser={<BrowserPane sessionId={current.id} found={localUrls[current.id] ?? []} />}
+                  summary={
+                    currentProject && (
+                      <SessionSummary
+                        session={current}
+                        project={currentProject}
+                        state={mrs[current.id]}
+                        builds={builds[current.id]}
+                        feedbackMode={settings.feedbackMode}
+                        onFeedback={(fb) => sendFeedback(current.id, fb)}
+                        connected={connected.length > 0}
+                        onConnect={() => setSettingsOpen(true)}
+                      />
+                    )
+                  }
+                />
+              </Suspense>
+            </div>
           )}
+          </div>
           </div>
         </main>
       </div>
@@ -966,57 +1090,6 @@ export default function App() {
             setEditingId(null);
           }}
           onCancel={() => setEditingId(null)}
-        />
-      )}
-
-      {settingsOpen && (
-        <SettingsDialog
-          settings={settings}
-          gitlab={gitlab ?? null}
-          onGitlab={(info, url) => {
-            const next = { ...settings, gitlabUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setGitlab(info);
-            if (!info) setMrs({});
-          }}
-          jira={jira ?? null}
-          onJira={(info, url) => {
-            const next = { ...settings, jiraUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setJira(info);
-          }}
-          teamcity={teamcity ?? null}
-          onTeamcity={(info, url) => {
-            const next = { ...settings, teamcityUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setTeamcity(info);
-            if (!info) setBuilds({});
-          }}
-          jenkins={jenkins ?? null}
-          onJenkins={(info, url) => {
-            const next = { ...settings, jenkinsUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setJenkins(info);
-            if (!info) setBuilds({});
-          }}
-          github={github ?? null}
-          onGithub={(info, url) => {
-            const next = { ...settings, githubUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setGithub(info);
-            if (!info) setMrs({});
-          }}
-          onSave={(next) => {
-            setSettings(next);
-            saveSettings(next);
-            setSettingsOpen(false);
-          }}
-          onCancel={() => setSettingsOpen(false)}
         />
       )}
 

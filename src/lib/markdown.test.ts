@@ -11,6 +11,6 @@ describe("renderMarkdown", () => {
   });
 
   it("bloco de código com linguagem", () => {
-    expect(renderMarkdown("```ts\nconst a = 1 < 2;\n```")).toContain('<span class="chat-code-lang">ts</span><pre><code>const a = 1 &lt; 2;');
+    expect(renderMarkdown("```ts\nconst a = 1 < 2;\n```")).toContain('<span class="chat-code-lang">ts</span><button type="button" class="chat-code-copy">Copiar</button></div><pre><code>const a = 1 &lt; 2;');
   });
 });

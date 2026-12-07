@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildChat,
   describeTool,
+  groupTools,
   filterSlash,
   latestTodos,
   nextMode,
@@ -190,5 +191,17 @@ describe("envio", () => {
     expect(nextMode("default")).toBe("acceptEdits");
     expect(nextMode("acceptEdits")).toBe("plan");
     expect(nextMode("plan")).toBe("default");
+  });
+});
+
+describe("groupTools", () => {
+  const t = (id: string, name: string) => ({ id, name, input: {} });
+  it("junta leituras e buscas seguidas", () => {
+    const g = groupTools([t("1", "Read"), t("2", "Grep"), t("3", "Read"), t("4", "Edit"), t("5", "Read")]);
+    expect(g.map((x) => x.kind)).toEqual(["explore", "tool", "tool"]);
+    expect(g[0].kind === "explore" && g[0].label).toBe("Explorou 2 arquivos, 1 busca");
+  });
+  it("uma leitura sozinha fica como linha", () => {
+    expect(groupTools([t("1", "Read")])[0].kind).toBe("tool");
   });
 });

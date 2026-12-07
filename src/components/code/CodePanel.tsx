@@ -17,7 +17,7 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { ChangesIcon, ChevronIcon, CloseIcon, ExpandIcon, FilesIcon, RefreshIcon, SearchIcon, ShrinkIcon, SidePanelIcon } from "../Icons";
+import { ChangesIcon, ChevronIcon, FilesIcon, RefreshIcon, SearchIcon, SidePanelIcon, SummaryIcon, BrowserIcon } from "../Icons";
 import { clamp, startDrag } from "../../lib/layout";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 
@@ -50,10 +50,14 @@ type PanelState = {
   tabs: OpenFile[];
   active: string | null;
   mode: "files" | "changes";
+  /** Aba do painel da direita: o resumo da sessão ou os arquivos. */
+  inspector: "summary" | "browser" | "files";
   showIgnored: boolean;
   changes: Change[];
   /** A área do editor está aberta (só depois de abrir um arquivo). */
   editor: boolean;
+  /** Conta as aberturas de arquivo: o app mostra a aba do arquivo a cada uma. */
+  opened: number;
   /** Chamados pelo editor; trocados a cada montagem do painel. */
   handlers: { save: () => void; change: (doc: Text) => void };
 };
@@ -69,15 +73,23 @@ function panelOf(id: string): PanelState {
       tabs: [],
       active: null,
       mode: "files",
+      inspector: "summary",
       showIgnored: false,
       changes: [],
       editor: false,
+      opened: 0,
       handlers: { save: () => {}, change: () => {} },
     };
     panels.set(id, p);
   }
   return p;
 }
+
+/** Arquivo aberto, como aparece na barra de abas do app. */
+export type FileTab = { path: string; preview: boolean; dirty: boolean };
+
+/** Pedido do app para um arquivo aberto (a barra de abas fica no app). */
+export type FileRequest = { action: "activate" | "close" | "pin"; path: string; n: number };
 
 /** Esquece o painel de uma sessão fechada. */
 export function disposeCodePanel(id: string) {
@@ -93,9 +105,9 @@ const sideMax = () => Math.max(SIDE_MIN, Math.min(480, window.innerWidth * 0.4))
 
 /** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
 const layout = {
-  width: Math.max(SIDE_MIN, Math.min(480, Number(localStorage.getItem("codeSideWidth")) || 280)),
+  width: Math.max(SIDE_MIN, Number(localStorage.getItem("codeSideWidth")) || 360),
   // Começa recolhida (só o trilho de ícones); a pessoa abre quando quer.
-  collapsed: localStorage.getItem("codeSideCollapsed") !== "0",
+  collapsed: localStorage.getItem("codeSideCollapsed") === "1",
 };
 let lastSearchSignal = 0;
 
@@ -104,18 +116,25 @@ type Props = {
   root: string;
   /** Muda quando o atalho de busca é usado, para focar o campo. */
   searchSignal: number;
-  maximized: boolean;
-  onToggleMaximize: () => void;
-  onClose: () => void;
   /** Arquivo pedido de fora (ex.: "ver diferença" no chat); `n` muda a cada pedido. */
   openRequest?: { path: string; diff: boolean; n: number } | null;
   /** Muda a cada pedido de abrir/recolher a coluna de arquivos (botão </> e atalho). */
   sideSignal?: number;
   /** Avisa o app se o editor está aberto e se a coluna está aberta, para ajustar a largura. */
   onLayout?: (layout: { editor: boolean; expanded: boolean }) => void;
+  /** O editor aparece só quando a aba de um arquivo está escolhida no app. */
+  showEditor: boolean;
+  /** Ativar, fechar ou fixar um arquivo pela barra de abas do app; `n` muda a cada pedido. */
+  fileRequest?: FileRequest | null;
+  /** Arquivos abertos, o escolhido e o contador de aberturas, a cada mudança. */
+  onFiles?: (tabs: FileTab[], active: string | null, opened: number) => void;
+  /** Conteúdo da aba "Resumo" (montado pelo app, que tem o PR e o CI). */
+  summary?: React.ReactNode;
+  /** Conteúdo da aba "Navegador" (fica montado para a página não recarregar). */
+  browser?: React.ReactNode;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, maximized, onToggleMaximize, onClose, openRequest, sideSignal = 0, onLayout }: Props) {
+export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, onLayout, showEditor, fileRequest, onFiles, summary, browser }: Props) {
   const panel = panelOf(sessionId);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -279,6 +298,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
 
   const openFile = async (path: string, opts: { preview?: boolean; diff?: boolean } = {}) => {
     panel.editor = true;
+    panel.opened += 1;
     const existing = panel.tabs.find((t) => t.path === path);
     if (existing) {
       if (!opts.preview) existing.preview = false;
@@ -452,6 +472,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   const wantSearch = useRef(false);
   const focusSearch = () => {
     wantSearch.current = true;
+    panel.inspector = "files";
     if (layout.collapsed) setCollapsed(false);
     else bump();
   };
@@ -486,6 +507,31 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
     void openFile(openRequest.path, { diff: openRequest.diff });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest]);
+
+  const lastFileRequest = useRef(fileRequest?.n ?? 0);
+  useEffect(() => {
+    if (!fileRequest || fileRequest.n === lastFileRequest.current) return;
+    lastFileRequest.current = fileRequest.n;
+    const tab = panel.tabs.find((t) => t.path === fileRequest.path);
+    if (!tab) return;
+    if (fileRequest.action === "close") closeTab(tab.path);
+    else {
+      if (fileRequest.action === "pin") tab.preview = false;
+      panel.active = tab.path;
+      bump();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileRequest]);
+
+  // A barra de abas do app mostra os arquivos abertos.
+  const lastFiles = useRef("");
+  useEffect(() => {
+    const tabs = panel.tabs.map((t) => ({ path: t.path, preview: t.preview, dirty: t.dirty }));
+    const key = JSON.stringify([tabs, panel.active, panel.opened]);
+    if (key === lastFiles.current) return;
+    lastFiles.current = key;
+    onFiles?.(tabs, panel.active, panel.opened);
+  });
 
   useEffect(() => {
     // Só quando o atalho foi usado de novo, não ao trocar de sessão.
@@ -548,7 +594,8 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
       e,
       (dx) => {
         // A coluna fica à direita: arrastar para a esquerda alarga.
-        layout.width = clamp(start - dx, SIDE_MIN, sideMax());
+        // No Navegador dá para alargar bem mais (a página precisa de espaço).
+        layout.width = clamp(start - dx, SIDE_MIN, panel.inspector === "browser" ? Math.max(sideMax(), window.innerWidth * 0.7) : sideMax());
         bump();
       },
       () => localStorage.setItem("codeSideWidth", String(layout.width)),
@@ -561,52 +608,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   return (
     <div className="code-panel" onKeyDown={onPanelKey}>
 
-      <div className="code-main" style={panel.editor ? undefined : { display: "none" }}>
-        <div className="code-tabs" role="tablist">
-          {panel.tabs.map((t) => (
-            <div key={t.path} className="code-tab" data-selected={t.path === panel.active} data-preview={t.preview || undefined} title={t.path}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={t.path === panel.active}
-                className="code-tab-main"
-                onClick={() => ((panel.active = t.path), bump())}
-                onDoubleClick={() => ((t.preview = false), bump())}
-                onAuxClick={(e) => e.button === 1 && closeTab(t.path)}
-              >
-                {baseName(t.path)}
-                {t.dirty && <span className="code-dirty" aria-label="não salvo" />}
-              </button>
-              <button type="button" className="code-tab-close" aria-label={`Fechar ${baseName(t.path)}`} onClick={() => closeTab(t.path)}>
-                <CloseIcon />
-              </button>
-            </div>
-          ))}
-          <span className="spacer" />
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onToggleMaximize}
-            aria-label={maximized ? "Mostrar o terminal" : "Esconder o terminal"}
-            data-tip={maximized ? "Mostrar o terminal" : "Esconder o terminal"}
-          >
-            {maximized ? <ShrinkIcon /> : <ExpandIcon />}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => {
-              panel.editor = false;
-              bump();
-              onClose();
-            }}
-            aria-label="Fechar o editor"
-            data-tip="Fechar o editor (os arquivos continuam na coluna)"
-          >
-            <CloseIcon />
-          </button>
-        </div>
-
+      <div className="code-main" style={panel.editor && showEditor ? undefined : { display: "none" }}>
         {activeTab && (
           <div className="code-toolbar">
             <span className="mono small code-path" title={`${root}/${activeTab.path}`}>
@@ -701,10 +703,16 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
           <button type="button" className="icon-btn" data-tip="Mostrar a coluna de arquivos" data-tip-side="left" aria-label="Mostrar a coluna de arquivos" onClick={() => setCollapsed(false)}>
             <SidePanelIcon open={false} />
           </button>
-          <button type="button" className="icon-btn" data-tip="Arquivos" data-tip-side="left" aria-label="Arquivos" onClick={() => ((panel.mode = "files"), setCollapsed(false))}>
+          <button type="button" className="icon-btn" data-tip="Resumo" data-tip-side="left" aria-label="Resumo" onClick={() => ((panel.inspector = "summary"), setCollapsed(false))}>
+            <SummaryIcon />
+          </button>
+          <button type="button" className="icon-btn" data-tip="Navegador" data-tip-side="left" aria-label="Navegador" onClick={() => ((panel.inspector = "browser"), setCollapsed(false))}>
+            <BrowserIcon />
+          </button>
+          <button type="button" className="icon-btn" data-tip="Arquivos" data-tip-side="left" aria-label="Arquivos" onClick={() => ((panel.inspector = "files"), (panel.mode = "files"), setCollapsed(false))}>
             <FilesIcon />
           </button>
-          <button type="button" className="icon-btn code-rail-changes" data-tip="Alterações" data-tip-side="left" aria-label={`Alterações (${changeCount})`} onClick={() => ((panel.mode = "changes"), setCollapsed(false), refreshChanges())}>
+          <button type="button" className="icon-btn code-rail-changes" data-tip="Alterações" data-tip-side="left" aria-label={`Alterações (${changeCount})`} onClick={() => ((panel.inspector = "files"), (panel.mode = "changes"), setCollapsed(false), refreshChanges())}>
             <ChangesIcon />
             {changeCount > 0 && <span className="code-count">{changeCount}</span>}
           </button>
@@ -715,20 +723,44 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
       ) : (
         <>
           <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura da coluna de arquivos" />
-      <div className="code-side" style={{ width: layout.width }}>
+      <div className="code-side" style={{ width: panel.inspector === "browser" ? layout.width : Math.min(layout.width, sideMax()), maxWidth: panel.inspector === "browser" ? "70vw" : undefined }}>
+        <div className="insp-tabs" role="tablist" aria-label="Painel da sessão">
+          <button type="button" role="tab" className="insp-tab" aria-label="Resumo" data-tip="Resumo" aria-selected={panel.inspector === "summary"} onClick={() => ((panel.inspector = "summary"), bump())}>
+            <SummaryIcon /> <span className="insp-tab-label">Resumo</span>
+          </button>
+          <button type="button" role="tab" className="insp-tab" aria-label="Navegador" data-tip="Navegador" aria-selected={panel.inspector === "browser"} onClick={() => ((panel.inspector = "browser"), bump())}>
+            <BrowserIcon /> <span className="insp-tab-label">Navegador</span>
+          </button>
+          <button type="button" role="tab" className="insp-tab" aria-label="Arquivos" data-tip="Arquivos" aria-selected={panel.inspector === "files"} onClick={() => ((panel.inspector = "files"), bump())}>
+            <FilesIcon /> <span className="insp-tab-label">Arquivos</span>{changeCount > 0 && <span className="code-count">{changeCount}</span>}
+          </button>
+          <span className="spacer" />
+          <button type="button" className="icon-btn" data-tip="Recolher o painel" data-tip-side="left" aria-label="Recolher o painel" onClick={() => setCollapsed(true)}>
+            <SidePanelIcon open />
+          </button>
+        </div>
+        <div className="insp-body insp-browser" style={panel.inspector === "browser" ? undefined : { display: "none" }}>
+          {browser}
+        </div>
+        {panel.inspector === "browser" ? null : panel.inspector === "summary" ? (
+          <div className="insp-body">{summary}</div>
+        ) : (
+        <>
         <div className="code-side-head">
           <div className="segmented segmented-sm code-modes" role="group" aria-label="Mostrar">
             <button type="button" aria-pressed={panel.mode === "files"} onClick={() => ((panel.mode = "files"), bump())}>
-              Arquivos
+              Todos
             </button>
             <button type="button" aria-pressed={panel.mode === "changes"} onClick={() => ((panel.mode = "changes"), refreshChanges())}>
               Alterações{changeCount > 0 && <span className="code-count">{changeCount}</span>}
             </button>
           </div>
+          <span className="spacer" />
           <button
             type="button"
             className="icon-btn"
             data-tip="Atualizar árvore e alterações"
+            data-tip-side="left"
             aria-label="Atualizar árvore e alterações"
             onClick={() => {
               refreshTree();
@@ -737,9 +769,6 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
             }}
           >
             <RefreshIcon />
-          </button>
-          <button type="button" className="icon-btn" data-tip="Recolher a coluna de arquivos" aria-label="Recolher a coluna de arquivos" onClick={() => setCollapsed(true)}>
-            <SidePanelIcon open />
           </button>
         </div>
         <div className="code-search">
@@ -834,6 +863,8 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
           />
           Mostrar arquivos ignorados pelo git
         </label>
+        </>
+        )}
       </div>
         </>
       )}

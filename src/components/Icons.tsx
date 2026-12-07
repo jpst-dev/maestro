@@ -3,6 +3,9 @@
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
   ArrowUp,
+  ArrowLeft,
+  ArrowRight,
+  Asterisk,
   Bot,
   Check,
   CircleHelp,
@@ -10,6 +13,13 @@ import {
   FileText,
   Globe,
   ListChecks,
+  SlidersHorizontal,
+  Keyboard,
+  List,
+  CircleCheck,
+  CircleX,
+  CircleDot,
+  GitPullRequest,
   ListTodo,
   MessagesSquare,
   Plug,
@@ -35,6 +45,8 @@ import {
   Plus,
   RotateCw,
   Search,
+  SquareKanban,
+  SquarePen,
   Settings,
   Trash2,
   X,
@@ -54,6 +66,9 @@ export const CodeIcon = make(Code);
 export const FilesIcon = make(Files);
 export const ChangesIcon = make(GitCompare);
 export const SearchIcon = make(Search);
+export const NewTaskIcon = make(SquarePen);
+export const BoardIcon = make(SquareKanban);
+export const AttentionIcon = make(CircleHelp);
 export const ExpandIcon = make(Maximize2);
 export const ShrinkIcon = make(Minimize2);
 export const MoreIcon = make(Ellipsis);
@@ -69,6 +84,19 @@ export const ChatIcon = make(MessagesSquare);
 export const SendIcon = make(ArrowUp);
 export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
+export const ClaudeIcon = make(Asterisk);
+export const SummaryIcon = make(List);
+export const BrowserIcon = make(Globe);
+export const GeneralIcon = make(SlidersHorizontal);
+export const IntegrationsIcon = make(Plug);
+export const KeyboardIcon = make(Keyboard);
+export const BackIcon = make(ArrowLeft, 14);
+export const ForwardIcon = make(ArrowRight, 14);
+export const PassIcon = make(CircleCheck, 14);
+export const FailIcon = make(CircleX, 14);
+export const RunningIcon = make(CircleDot, 14);
+export const PullRequestIcon = make(GitPullRequest, 14);
+export const FileIcon = make(FileText, 14);
 
 /** Ícone de cada tipo de ferramenta na conversa. */
 const TOOL_ICONS = {
