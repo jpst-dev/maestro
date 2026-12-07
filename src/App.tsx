@@ -11,7 +11,8 @@ import type { PrepState } from "./types";
 import { projectsFromPaths } from "./lib/projects";
 import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
 import { EDITION } from "./lib/edition";
-import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
+import { DEFAULT_SETTINGS, loadProjects, loadSessions, loadSettings, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
+import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
@@ -87,9 +88,14 @@ export default function App() {
   const [findSignal, setFindSignal] = useState(0);
 
   useEffect(() => {
-    Promise.all([loadProjects(), loadSettings()]).then(([p, st]) => {
+    Promise.all([loadProjects(), loadSettings()]).then(async ([p, st]) => {
+      // Abas da última vez voltam pausadas; o Claude retoma cada conversa com --resume.
+      const restored = st.resumeMode === "off" ? [] : await loadSessions(p.map((x) => x.id)).catch(() => []);
+      const lastSelected = localStorage.getItem("selectedSession");
       setProjects(p);
       setSettings(st);
+      setSessions(restored);
+      setSelectedId(restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
       setLoaded(true);
       invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
         .then(setGitlab)
@@ -118,6 +124,19 @@ export default function App() {
   useEffect(() => {
     if (loaded) saveProjects(projects);
   }, [projects, loaded]);
+
+  // Abas abertas e a conversa de cada uma, para retomar ao reabrir o app.
+  // Os hooks mudam as sessões a toda hora: grava no máximo a cada meio segundo.
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = window.setTimeout(() => saveSessions(sessions).catch(() => {}), 500);
+    return () => window.clearTimeout(timer);
+  }, [sessions, loaded]);
+  useEffect(() => {
+    if (!loaded) return;
+    if (selectedId) localStorage.setItem("selectedSession", selectedId);
+    else localStorage.removeItem("selectedSession");
+  }, [selectedId, loaded]);
 
   // Sessão na tela: os eventos chegam fora do ciclo do React.
   const selectedRef = useRef(selectedId);
@@ -406,7 +425,12 @@ export default function App() {
     setClosing(null);
   };
 
-  const onSpawnError = useCallback(() => {}, []);
+  const onStarted = useCallback((id: string) => {
+    setSessions((prev) => prev.map((s) => (s.id === id && s.status === "paused" ? { ...s, status: "idle" } : s)));
+  }, []);
+  const onSpawnError = useCallback((id: string, message: string) => {
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "error", error: message } : s)));
+  }, []);
 
   const next = nextInQueue(sessions, selectedId);
   const goToNext = () => {
@@ -763,7 +787,10 @@ export default function App() {
                 context={s.context}
                 externalMcp={externalMcp}
                 env={s.env}
-                visible={s.id === selectedId}
+                resume={s.status === "paused" ? resumeRequest(s) : null}
+                deferred={s.status === "paused" && settings.resumeMode === "lazy"}
+                visible={s.id === selectedId && view === "sessions"}
+                onStarted={onStarted}
                 onSpawnError={onSpawnError}
               />
             ))}

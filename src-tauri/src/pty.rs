@@ -134,6 +134,60 @@ pub fn claude_argv(extra: &str, settings_path: &str, mcp_config: Option<&str>, p
     argv
 }
 
+/// Conversa a retomar quando o app reabre uma aba (`claude --resume`).
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeRequest {
+    pub session_id: String,
+    /// Arquivo .jsonl informado pelos hooks.
+    pub transcript: Option<String>,
+    /// Id do modelo em uso na aba (da statusLine).
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+}
+
+/// Argumentos que retomam a conversa com o mesmo modelo, esforço e modo de
+/// permissão. Vêm depois dos extras das configurações, então valem mais.
+/// O modo "pular permissões" não volta sozinho: precisa estar nos extras.
+pub fn resume_argv(r: &ResumeRequest) -> Vec<String> {
+    let mut argv = vec!["--resume".to_string(), r.session_id.clone()];
+    let model_ok = |m: &&String| !m.is_empty() && m.len() <= 80 && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c));
+    if let Some(m) = r.model.as_ref().filter(model_ok) {
+        argv.extend(["--model".into(), m.clone()]);
+    }
+    if let Some(e) = r.effort.as_ref().filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")) {
+        argv.extend(["--effort".into(), e.clone()]);
+    }
+    if let Some(p) = r.permission_mode.as_ref().filter(|p| matches!(p.as_str(), "plan" | "acceptEdits" | "auto")) {
+        argv.extend(["--permission-mode".into(), p.clone()]);
+    }
+    argv
+}
+
+/// A conversa ainda existe no disco? O Claude só grava o arquivo depois do
+/// primeiro pedido; sem ele, `--resume` falharia. Procura no caminho dado
+/// pelos hooks e, se ele mudou (pasta movida, outro usuário), em
+/// `<config>/projects/*/<id>.jsonl`.
+pub fn conversation_exists(r: &ResumeRequest, config_dir: Option<&std::path::Path>) -> bool {
+    if r.transcript.as_deref().is_some_and(|t| std::path::Path::new(t).is_file()) {
+        return true;
+    }
+    let Some(projects) = config_dir.map(|c| c.join("projects")) else { return false };
+    let file = format!("{}.jsonl", r.session_id);
+    std::fs::read_dir(projects)
+        .map(|dirs| dirs.flatten().any(|d| d.path().join(&file).is_file()))
+        .unwrap_or(false)
+}
+
+/// Pasta de configuração do Claude Code: `CLAUDE_CONFIG_DIR` ou `~/.claude`.
+fn claude_config_dir() -> Option<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return Some(dir.into());
+    }
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| std::path::PathBuf::from(h).join(".claude"))
+}
+
 /// Coloca um argumento entre aspas simples para `sh`/`bash`.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn sh_quote(s: &str) -> String {
@@ -254,7 +308,12 @@ pub fn pty_spawn(
     context: Option<String>,
     env: Option<std::collections::HashMap<String, String>>,
     external_mcp: Option<Vec<ExternalMcpRequest>>,
+    resume: Option<ResumeRequest>,
 ) -> Result<(), String> {
+    // Aba reaberta cuja worktree foi apagada por fora do app.
+    if !std::path::Path::new(&cwd).is_dir() {
+        return Err(format!("A pasta desta sessão não existe mais: {cwd}"));
+    }
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())?;
@@ -297,12 +356,27 @@ pub fn pty_spawn(
                 }
                 None => prompt,
             };
-            let claude = claude_argv(
+            // Aba reaberta: continua a conversa em vez de começar outra. Sem o
+            // arquivo da conversa (nunca recebeu pedido), abre uma nova, sem
+            // repetir o primeiro pedido.
+            let resume = resume.filter(|r| activity::is_session_id(&r.session_id));
+            let resumed = resume.as_ref().filter(|r| conversation_exists(r, claude_config_dir().as_deref()));
+            if resume.is_some() && resumed.is_none() {
+                let _ = app.emit(
+                    "pty://output",
+                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into() },
+                );
+            }
+            let prompt = if resume.is_some() { None } else { prompt };
+            let mut claude = claude_argv(
                 extra_args.as_deref().unwrap_or(""),
                 &settings.to_string_lossy(),
                 mcp_file.as_deref(),
                 prompt.as_deref(),
             );
+            if let Some(r) = resumed {
+                claude.extend(resume_argv(r));
+            }
             let unix_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
             #[cfg(windows)]
             let powershell = find_powershell();
@@ -463,6 +537,49 @@ mod tests {
         assert_eq!(names, ["meu-github", "gitlab", "atlassian"]);
         assert!(same_url("https://api.githubcopilot.com/mcp", "https://api.githubcopilot.com/mcp/"));
         assert!(!same_url("", "https://x"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn retoma_com_modelo_esforco_e_modo() {
+        let r = ResumeRequest {
+            session_id: "abc-1".into(),
+            model: Some("claude-opus-5-5[1m]".into()),
+            effort: Some("high".into()),
+            permission_mode: Some("plan".into()),
+            ..Default::default()
+        };
+        assert_eq!(resume_argv(&r), ["--resume", "abc-1", "--model", "claude-opus-5-5[1m]", "--effort", "high", "--permission-mode", "plan"]);
+        // Valores estranhos ou perigosos ficam de fora.
+        let r = ResumeRequest {
+            session_id: "abc-1".into(),
+            model: Some("opus; calc".into()),
+            effort: Some("turbo".into()),
+            permission_mode: Some("bypassPermissions".into()),
+            ..Default::default()
+        };
+        assert_eq!(resume_argv(&r), ["--resume", "abc-1"]);
+        // No Windows cada argumento vai entre aspas do PowerShell.
+        let mut claude = claude_argv("", r"C:\Temp\s.json", None, None);
+        claude.extend(resume_argv(&r));
+        let win = session_argv(&claude, true, "", "pwsh.exe");
+        assert!(win[4].contains("& $c.Source '--settings' 'C:\\Temp\\s.json' '--resume' 'abc-1' }"), "{}", win[4]);
+    }
+
+    #[test]
+    fn acha_a_conversa_no_disco() {
+        let base = std::env::temp_dir().join(format!("cw-resume-{}", std::process::id()));
+        let dir = base.join("projects").join("C--wt-PF-1-meweb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut r = ResumeRequest { session_id: "s1".into(), ..Default::default() };
+        assert!(!conversation_exists(&r, Some(&base)));
+        assert!(!conversation_exists(&r, None));
+        std::fs::write(dir.join("s1.jsonl"), "{}").unwrap();
+        // Caminho dos hooks desatualizado: acha pela pasta de projetos.
+        r.transcript = Some(base.join("sumiu.jsonl").to_string_lossy().into_owned());
+        assert!(conversation_exists(&r, Some(&base)));
+        r.transcript = Some(dir.join("s1.jsonl").to_string_lossy().into_owned());
+        assert!(conversation_exists(&r, None));
         let _ = std::fs::remove_dir_all(&base);
     }
 

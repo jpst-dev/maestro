@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityPayload, Session } from "../types";
-import { aggregateLook, applyActivity, attentionQueue, latestLimits, lookOf, nextInQueue, notificationFor, usageLevel } from "./attention";
+import { aggregateLook, applyActivity, attentionQueue, latestLimits, lookOf, nextInQueue, notificationFor, statusLabel, usageLevel } from "./attention";
 
 const base: Session = { id: "a", projectId: "p", title: "t", status: "idle", branch: null, cwd: "/" };
 const s = (over: Partial<Session>): Session => ({ ...base, ...over });
@@ -79,6 +79,28 @@ describe("limites", () => {
   });
   it("nível de alerta", () => {
     expect([usageLevel(10), usageLevel(80), usageLevel(95)]).toEqual(["ok", "warn", "high"]);
+  });
+});
+
+describe("conversa para retomar", () => {
+  const s: Session = { id: "a", projectId: "p", title: "t", status: "paused", branch: null, cwd: "/x", claudeSession: "c1", transcript: "/c1.jsonl", interrupted: true };
+  const ev = { id: "a", status: "idle" as const, summary: null, tool: null, subagents: 0, error: null };
+  it("guarda o id novo e esquece o arquivo do antigo", () => {
+    const out = applyActivity(s, { ...ev, claudeSession: "c2", transcript: null }, false);
+    expect([out.claudeSession, out.transcript, out.interrupted]).toEqual(["c2", null, false]);
+  });
+  it("retomada mantém o resumo; conversa nova limpa", () => {
+    const withSummary = { ...s, summary: "Ajusta o frete" };
+    expect(applyActivity(withSummary, { ...ev, claudeSession: "c1" }, false).summary).toBe("Ajusta o frete");
+    expect(applyActivity(withSummary, { ...ev, claudeSession: "c2" }, false).summary).toBeNull();
+  });
+  it("mantém o que o evento não traz", () => {
+    const out = applyActivity(s, ev, false);
+    expect([out.claudeSession, out.transcript]).toEqual(["c1", "/c1.jsonl"]);
+  });
+  it("pausada aparece como pausada, com dica", () => {
+    expect(lookOf(s)).toBe("paused");
+    expect(statusLabel(s)).toMatch(/continuar/);
   });
 });
 

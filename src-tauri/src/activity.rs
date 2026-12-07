@@ -79,13 +79,31 @@ pub struct Activity {
     pub subagents: usize,
     /// Texto do erro quando `status` é `Error`.
     pub error: Option<String>,
+    /// Id da conversa no Claude Code (`claude --resume <id>`). Muda no /clear.
+    #[serde(rename = "claudeSession")]
+    pub claude_session: Option<String>,
+    /// Arquivo .jsonl da conversa; só existe depois do primeiro pedido.
+    pub transcript: Option<String>,
+    /// Modo de permissão em uso (default, plan, acceptEdits...).
+    #[serde(rename = "permissionMode")]
+    pub permission_mode: Option<String>,
     #[serde(skip)]
     agents: BTreeSet<String>,
 }
 
 impl Default for Activity {
     fn default() -> Self {
-        Self { status: Status::Idle, summary: None, tool: None, subagents: 0, error: None, agents: BTreeSet::new() }
+        Self {
+            status: Status::Idle,
+            summary: None,
+            tool: None,
+            subagents: 0,
+            error: None,
+            claude_session: None,
+            transcript: None,
+            permission_mode: None,
+            agents: BTreeSet::new(),
+        }
     }
 }
 
@@ -178,6 +196,18 @@ pub fn user_status_line(cwd: &Path, home: Option<&Path>) -> Option<Value> {
 pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
     let before = a.clone();
     let s = |k: &str| ev.get(k).and_then(Value::as_str);
+    // Todo hook traz a conversa atual: guardamos para retomar ao reabrir o app.
+    // Subagentes mandam o id da conversa principal, então não atrapalham.
+    if let Some(id) = s("session_id").filter(|id| is_session_id(id) && a.claude_session.as_deref() != Some(*id)) {
+        a.claude_session = Some(id.to_string());
+        a.transcript = None;
+    }
+    if let Some(t) = s("transcript_path").filter(|t| !t.is_empty()) {
+        a.transcript = Some(t.to_string());
+    }
+    if let Some(m) = s("permission_mode").filter(|m| !m.is_empty()) {
+        a.permission_mode = Some(m.to_string());
+    }
     match s("hook_event_name").unwrap_or("") {
         "SessionStart" => {
             if s("source") == Some("clear") {
@@ -250,6 +280,11 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
     *a != before
 }
 
+/// Id de conversa seguro para ir na linha de comando (o Claude usa UUID).
+pub fn is_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Primeira linha útil do pedido, até 100 caracteres. Texto colado vira
 /// "[texto colado]".
 pub fn summarize(prompt: &str) -> Option<String> {
@@ -315,6 +350,8 @@ pub struct Limit {
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub model: Option<String>,
+    /// Id do modelo (ex.: claude-opus-5-5), para retomar com o mesmo `--model`.
+    pub model_id: Option<String>,
     pub effort: Option<String>,
     pub context_percent: Option<f64>,
     pub five_hour: Option<Limit>,
@@ -331,6 +368,7 @@ pub fn parse_status_line(v: &Value) -> Usage {
     };
     Usage {
         model: v.pointer("/model/display_name").and_then(Value::as_str).map(String::from),
+        model_id: v.pointer("/model/id").and_then(Value::as_str).map(String::from),
         effort: v.pointer("/effort/level").and_then(Value::as_str).map(String::from),
         context_percent: v.pointer("/context_window/used_percentage").and_then(Value::as_f64),
         five_hour: limit("five_hour"),
@@ -442,6 +480,24 @@ mod tests {
     }
 
     #[test]
+    fn guarda_a_conversa_para_retomar() {
+        let mut a = Activity::default();
+        assert!(apply_event(&mut a, &json!({"hook_event_name":"SessionStart","source":"startup","session_id":"0b6c-11","transcript_path":"C:\\Users\\j\\.claude\\projects\\x\\0b6c-11.jsonl","permission_mode":"plan"})));
+        assert_eq!(a.claude_session.as_deref(), Some("0b6c-11"));
+        assert!(a.transcript.as_deref().unwrap().ends_with("0b6c-11.jsonl"));
+        assert_eq!(a.permission_mode.as_deref(), Some("plan"));
+        // /clear abre outra conversa: o arquivo antigo não vale mais.
+        apply_event(&mut a, &json!({"hook_event_name":"SessionStart","source":"clear","session_id":"99"}));
+        assert_eq!((a.claude_session.as_deref(), a.transcript.as_deref()), (Some("99"), None));
+        // Id estranho não entra na linha de comando.
+        apply_event(&mut a, &json!({"hook_event_name":"Stop","session_id":"x; rm -rf /"}));
+        assert_eq!(a.claude_session.as_deref(), Some("99"));
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!(v["claudeSession"], "99");
+        assert_eq!(v["permissionMode"], "plan");
+    }
+
+    #[test]
     fn resumo_de_uma_linha() {
         assert_eq!(summarize("\n\n  Ajusta   o   CSS  \nresto").as_deref(), Some("Ajusta o CSS"));
         assert_eq!(summarize("   \n"), None);
@@ -463,6 +519,7 @@ mod tests {
         });
         let u = parse_status_line(&v);
         assert_eq!(u.model.as_deref(), Some("Opus"));
+        assert_eq!(u.model_id.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(u.effort.as_deref(), Some("high"));
         assert_eq!(u.context_percent, Some(42.5));
         assert_eq!(u.five_hour, Some(Limit { used_percentage: 23.5, resets_at: Some(1738425600) }));

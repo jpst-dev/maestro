@@ -3,7 +3,8 @@ import { LOOK_LABEL, type Look } from "../lib/attention";
 /**
  * Ícone de estado com forma própria, para ler sem depender só da cor:
  * arco girando (trabalhando), "?" (precisa de você), "!" em triângulo (erro),
- * ✓ (terminou), círculo vazado (pronta) e quadrado (Claude encerrado).
+ * ✓ (terminou), círculo vazado (pronta), pausa (aba reaberta, conversa
+ * ainda não retomada) e quadrado (Claude encerrado).
  */
 export function StatusIcon({ look, size = 14, label = LOOK_LABEL[look] }: { look: Look; size?: number; label?: string }) {
   return (
@@ -42,6 +43,12 @@ export function StatusIcon({ look, size = 14, label = LOOK_LABEL[look] }: { look
         </>
       )}
       {look === "ready" && <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.6" />}
+      {look === "paused" && (
+        <>
+          <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+          <path d="M6.4 5.6v4.8M9.6 5.6v4.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </>
+      )}
       {look === "exited" && <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />}
     </svg>
   );

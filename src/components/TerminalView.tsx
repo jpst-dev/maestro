@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { enableGpu, getTerminal } from "../lib/terminals";
 import { isMac, matchShortcut } from "../lib/shortcuts";
+import type { resumeRequest } from "../lib/restore";
 
 type Props = {
   sessionId: string;
@@ -14,11 +15,40 @@ type Props = {
   /** MCPs de serviço (GitHub, GitLab, Jira) para esta sessão. */
   externalMcp?: { kind: string; baseUrl: string }[];
   env?: Record<string, string>;
-  onSpawnError: (message: string) => void;
+  /** Conversa a retomar (`claude --resume`), para abas reabertas com o app. */
+  resume?: ReturnType<typeof resumeRequest>;
+  /** Só abre o Claude quando a aba aparecer na tela (abas reabertas). */
+  deferred?: boolean;
+  onStarted: (id: string) => void;
+  onSpawnError: (id: string, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, externalMcp, env, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, externalMcp, env, resume, deferred, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  // Valores da criação: a função é chamada uma vez, na montagem ou ao aparecer.
+  const spawnRef = useRef<() => void>(() => {});
+  spawnRef.current = () => {
+    const entry = getTerminal(sessionId);
+    if (entry.spawned) return;
+    entry.spawned = true;
+    invoke("pty_spawn", {
+      id: sessionId,
+      cwd,
+      cols: entry.term.cols,
+      rows: entry.term.rows,
+      extraArgs: claudeArgs,
+      prompt: prompt ?? null,
+      context: context ?? null,
+      env: env ?? null,
+      externalMcp: externalMcp ?? [],
+      resume: resume ?? null,
+    })
+      .then(() => onStarted(sessionId))
+      .catch((e) => {
+        entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
+        onSpawnError(sessionId, String(e));
+      });
+  };
 
   useEffect(() => {
     const host = ref.current;
@@ -38,23 +68,21 @@ export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, cont
     // Atalhos do app passam direto pelo terminal até a janela.
     entry.term.attachCustomKeyEventHandler((e) => !(e.type === "keydown" && matchShortcut(e, isMac)));
 
-    if (!entry.spawned) {
-      entry.spawned = true;
-      invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs, prompt: prompt ?? null, context: context ?? null, env: env ?? null, externalMcp: externalMcp ?? [] }).catch((e) => {
-        entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
-        onSpawnError(String(e));
-      });
-    }
+    if (!deferred) spawnRef.current();
 
     const observer = new ResizeObserver(fitSafely);
     observer.observe(host);
     return () => observer.disconnect();
-    // claudeArgs e prompt só valem na criação da sessão.
-  }, [sessionId, cwd, onSpawnError]);
+    // claudeArgs, prompt e resume só valem na criação da sessão.
+  }, [sessionId, cwd]);
 
   useEffect(() => {
     if (visible) {
       const entry = getTerminal(sessionId);
+      // Aba reaberta: a conversa volta na primeira vez que ela aparece, já
+      // no tamanho certo (o Claude desenha a conversa antiga na largura dada).
+      if (!entry.spawned && ref.current && ref.current.offsetWidth > 0) entry.fit.fit();
+      spawnRef.current();
       requestAnimationFrame(() => {
         if (ref.current && ref.current.offsetWidth > 0) entry.fit.fit();
         entry.term.focus();
