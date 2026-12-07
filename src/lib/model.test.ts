@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { effortCommand, effortShort, modelAlias, modelCommand, sessionArgs, switchBlocked } from "./model";
+
+describe("modelAlias", () => {
+  it("reconhece o modelo pelo nome da statusLine", () => {
+    expect(modelAlias("Opus 5.5")).toBe("opus");
+    expect(modelAlias("Sonnet 5.5 (1M context)")).toBe("sonnet");
+    expect(modelAlias("Fable 5.2")).toBe("fable");
+    expect(modelAlias("Claude Haiku 5.5")).toBe("haiku");
+    expect(modelAlias("Outro")).toBeNull();
+    expect(modelAlias(null)).toBeNull();
+  });
+});
+
+describe("comandos", () => {
+  it("monta /model e /effort só com valores conhecidos", () => {
+    expect(modelCommand("opus")).toBe("/model opus");
+    expect(modelCommand("default")).toBe("/model default");
+    expect(modelCommand("opus; rm -rf /")).toBeNull();
+    expect(effortCommand("xhigh")).toBe("/effort xhigh");
+    expect(effortCommand("auto")).toBe("/effort auto");
+    expect(effortCommand("turbo")).toBeNull();
+  });
+
+  it("nome curto do esforço", () => {
+    expect(effortShort("medium")).toBe("médio");
+    expect(effortShort("xhigh")).toBe("muito alto");
+    expect(effortShort("novo")).toBe("novo");
+  });
+});
+
+describe("switchBlocked", () => {
+  it("só deixa trocar com o Claude parado", () => {
+    expect(switchBlocked("idle")).toBeNull();
+    expect(switchBlocked("finished")).toBeNull();
+    expect(switchBlocked("error")).toBeNull();
+    expect(switchBlocked("working")).toMatch(/Espere/);
+    expect(switchBlocked("input")).toMatch(/Espere/);
+    expect(switchBlocked("exited")).toMatch(/não está rodando/);
+  });
+});
+
+describe("sessionArgs", () => {
+  it("junta o padrão com os argumentos extras", () => {
+    expect(sessionArgs("", "", "")).toBe("");
+    expect(sessionArgs("", "opus", "high")).toBe("--model opus --effort high");
+    expect(sessionArgs("--verbose", "sonnet", "")).toBe("--model sonnet --verbose");
+  });
+
+  it("os argumentos extras ganham quando escolhem o mesmo", () => {
+    expect(sessionArgs("--model haiku", "opus", "low")).toBe("--effort low --model haiku");
+    expect(sessionArgs("--effort=max", "", "low")).toBe("--effort=max");
+  });
+
+  it("ignora valores desconhecidos", () => {
+    expect(sessionArgs("", "gpt", "turbo")).toBe("");
+  });
+});

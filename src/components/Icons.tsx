@@ -2,6 +2,7 @@
 // Os nomes daqui são os usados no app; para um ícone novo, escolha em
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
+  Check,
   ChevronDown,
   Code,
   Copy,
@@ -48,6 +49,8 @@ export const CopyIcon = make(Copy, 14);
 export const LinkIcon = make(ExternalLink, 14);
 export const RefreshIcon = make(RotateCw);
 export const CommentIcon = make(MessageSquare, 12);
+export const CheckIcon = make(Check, 14);
+export const DropdownIcon = make(ChevronDown, 14);
 
 export const ChevronIcon = ({ open }: { open: boolean }) => (
   <ChevronDown

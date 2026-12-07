@@ -117,18 +117,6 @@ export function usageLevel(pct: number): "ok" | "warn" | "high" {
   return pct >= 90 ? "high" : pct >= 75 ? "warn" : "ok";
 }
 
-const EFFORT_LABEL: Record<string, string> = {
-  low: "esforço baixo",
-  medium: "esforço médio",
-  high: "esforço alto",
-  xhigh: "esforço muito alto",
-  max: "esforço máximo",
-};
-
-export function effortLabel(level: string): string {
-  return EFFORT_LABEL[level] ?? `esforço ${level}`;
-}
-
 /** "renova às 14:30" (hoje) ou "renova sex 09:00". */
 export function resetLabel(resetsAt: number | null, now = new Date()): string {
   if (!resetsAt) return "";
