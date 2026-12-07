@@ -114,6 +114,48 @@ describe("ferramentas", () => {
     expect((await runTool("add_project", { path: "C:/x" }, ctx({ gitBranch: async () => null }))).ok).toBe(false);
   });
 
+  it("read_session traz estado, PR e as últimas mensagens; list_sessions traz o PR", async () => {
+    const sub: Session = { id: "sub", projectId: "p1", title: "PF-1 · Endpoint", status: "finished", branch: "feature/PF-1", cwd: "c", card: { key: "PF-1", url: "u" }, parent: "PI-6024" };
+    const cr = { provider: "gitlab" as const, number: 7, title: "PF-1", state: "open" as const, draft: false, webUrl: "https://gl/mr/7", targetBranch: "develop", headSha: "a", conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "failed" as const };
+    const c = ctx({
+      sessions: [...sessions, sub],
+      changes: { sub: { cr } },
+      transcript: () => [
+        { kind: "user", key: "1", text: "faz o endpoint", images: 0 },
+        { kind: "tools", key: "2", tools: [{ id: "t", name: "Edit", input: {} }] },
+        { kind: "assistant", key: "3", text: "Pronto, MR aberto." },
+      ],
+    });
+    const r = await runTool("read_session", { session: "pf-1" }, c);
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain('"ci": "failed"');
+    expect(r.text).toContain("Usuário: faz o endpoint\n\n(ferramentas: Edit)\n\nClaude: Pronto, MR aberto.");
+    const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
+    expect(list[1]).toMatchObject({ parent: "PI-6024", board: "CI falhou", pr: { ref: "MR !7 · aberto", ci: "failed" } });
+    expect((await runTool("read_session", { session: "nada" }, c)).text).toContain("PF-1 (PF-1 · Endpoint)");
+  });
+
+  it("send_to_session só com a sessão parada, marcando a origem", async () => {
+    const sendText = vi.fn(async () => {});
+    const mk = (status: Session["status"]): Session => ({ id: "alvo", projectId: "p1", title: "Alvo", status, branch: null, cwd: "c" });
+    const c = (status: Session["status"]) => ctx({ sessions: [...sessions, mk(status)], sendText });
+    expect((await runTool("send_to_session", { session: "Alvo", message: "contrato mudou" }, c("finished"))).ok).toBe(true);
+    expect(sendText).toHaveBeenCalledWith("alvo", "[Mensagem da aba API, pelo Maestro] contrato mudou");
+    for (const st of ["working", "input", "paused", "exited"] as const) {
+      expect((await runTool("send_to_session", { session: "Alvo", message: "x" }, c(st))).ok).toBe(false);
+    }
+    expect((await runTool("send_to_session", { session: "API", message: "x" }, c("idle"))).text).toContain("própria sessão");
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("close_task pede ao usuário e não fecha a própria sessão", async () => {
+    const requestClose = vi.fn(async () => "Sessão fechada.");
+    const c = ctx({ sessions: [...sessions, { id: "x", projectId: "p1", title: "Velha", status: "idle", branch: null, cwd: "c" }], requestClose });
+    expect(await runTool("close_task", { session: "velha" }, c)).toEqual({ ok: true, text: "Sessão fechada." });
+    expect((await runTool("close_task", { session: "API" }, c)).ok).toBe(false);
+    expect(requestClose).toHaveBeenCalledTimes(1);
+  });
+
   it("projeto inexistente lista os disponíveis", async () => {
     const r = await runTool("get_recipe", { project: "xyz" }, ctx());
     expect(r.ok).toBe(false);

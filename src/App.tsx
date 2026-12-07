@@ -24,7 +24,7 @@ import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
-import { appendTranscript, disposeTranscript } from "./lib/chatStore";
+import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
@@ -358,6 +358,31 @@ export default function App() {
     createTask: (projectId, plan, target) => createSession(projectId, plan, target, false),
     saveProjectRecipe: (projectId, recipe) => setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, recipe } : p))),
     renameSession: (id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s))),
+    changes: mrs,
+    transcript: transcriptItems,
+    sendText: async (id, text) => {
+      await invoke("pty_write", { id, data: typedText(text) });
+      await pressEnter(id);
+    },
+    // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
+    // (confere o que se perderia); sem, uma pergunta simples.
+    requestClose: async (id) => {
+      const s = sessionsRef.current.find((x) => x.id === id);
+      if (!s) return "Sessão não encontrada.";
+      if (s.worktreePath) {
+        setClosing(s);
+        return `Pedi ao usuário, na janela do Maestro, para confirmar o fechamento de "${s.title}" e decidir se remove a worktree (o app mostra antes o que se perderia).`;
+      }
+      const ok = await ask(`O Claude de outra aba pediu para fechar a sessão "${s.title}". Fechar?`, {
+        title: "Fechar sessão",
+        kind: "warning",
+        okLabel: "Fechar",
+        cancelLabel: "Manter",
+      }).catch(() => false);
+      if (!ok) return `O usuário preferiu manter a sessão "${s.title}" aberta.`;
+      removeSession(id);
+      return `Sessão "${s.title}" fechada.`;
+    },
   };
   useEffect(() => {
     const off = listen<{ requestId: number; sessionId: string; tool: string; args: Record<string, unknown> }>(

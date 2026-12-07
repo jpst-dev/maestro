@@ -153,8 +153,31 @@ pub fn tools() -> Value {
         },
         {
             "name": "list_sessions",
-            "description": "Lista as sessões abertas no Maestro: projeto, título, estado, resumo do último pedido, branch, pasta e card do ME.PRO.",
+            "description": "Lista as sessões abertas no Maestro: projeto, título, estado, resumo do último pedido, branch, pasta, card do ME.PRO, tarefa mãe (parent), raia no quadro e o PR/MR (CI, review, conflito). Use para acompanhar as subtarefas de uma PI.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "read_session",
+            "description": "Lê outra sessão do Maestro: estado, PR/MR e as últimas mensagens da conversa (pedidos, respostas e ferramentas usadas). Use para saber em que pé está uma subtarefa antes de responder sobre ela.",
+            "inputSchema": { "type": "object", "properties": {
+                "session": { "type": "string", "description": "Chave do card (ex.: PF-123), título ou parte do título da sessão." },
+                "last": { "type": "integer", "description": "Quantos itens da conversa trazer (padrão 12, máximo 60)." }
+            }, "required": ["session"] }
+        },
+        {
+            "name": "send_to_session",
+            "description": "Manda uma mensagem ao Claude de outra sessão, como se o usuário digitasse lá (ela vai marcada como vinda desta aba). Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado). Não use para mandar mexer em código que o usuário não aprovou.",
+            "inputSchema": { "type": "object", "properties": {
+                "session": { "type": "string", "description": "Chave do card, título ou parte do título da sessão." },
+                "message": { "type": "string", "description": "O texto a mandar." }
+            }, "required": ["session", "message"] }
+        },
+        {
+            "name": "close_task",
+            "description": "Pede para fechar outra sessão do Maestro (ex.: subtarefa com MR mergeado). O usuário sempre confirma na janela do app; numa worktree, ele também decide se remove a pasta, depois de o app mostrar o que se perderia. A branch e os commits ficam.",
+            "inputSchema": { "type": "object", "properties": {
+                "session": { "type": "string", "description": "Chave do card, título ou parte do título da sessão." }
+            }, "required": ["session"] }
         },
         {
             "name": "create_task",
@@ -349,7 +372,7 @@ mod tests {
 
         let list = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), |_, _| unreachable!()).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["list_projects", "list_sessions", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
+        assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
 
         let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rename_session","arguments":{"title":"x"}}});
         let r = handle_rpc(&call, |name, args| (name == "rename_session" && args["title"] == "x", "ok".into())).unwrap();
