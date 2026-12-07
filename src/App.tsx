@@ -37,7 +37,7 @@ import { SessionMeta } from "./components/UsageInfo";
 import { sessionArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
-import { meproKey, nextStatus, type MeproCard } from "./lib/mepro";
+import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
@@ -350,7 +350,7 @@ export default function App() {
   // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
   const movedRef = useRef(new Set<string>());
   // `manual`: o clique no quadro já é a confirmação, e vale mesmo com o automático desligado.
-  const moveCard = useCallback(async (key: string, event: "open" | "merged", known?: MeproCard, manual = false) => {
+  const moveCard = useCallback(async (key: string, event: MeproEvent, known?: MeproCard, manual = false) => {
     const flow = manual ? "auto" : settingsRef.current.meproFlow;
     const id = `${key}:${event}`;
     if (manual) movedRef.current.delete(id);
@@ -360,7 +360,7 @@ export default function App() {
     const to = nextStatus(card, event);
     if (!card || !to) return;
     if (flow === "ask") {
-      const why = event === "open" ? `Você abriu uma aba para o card ${key}.` : `O MR do card ${key} foi mergeado.`;
+      const why = { open: `Você abriu uma aba para o card ${key}.`, review: `O MR do card ${key} está aberto para revisão.`, merged: `O MR do card ${key} foi mergeado.` }[event];
       const ok = await ask(`${why} Mover de "${card.status}" para "${to}" no ME.PRO?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
       if (!ok) return;
     }
@@ -520,7 +520,8 @@ export default function App() {
     if (!mepro) return;
     for (const s of sessionsRef.current) {
       const key = meproKey(s);
-      if (key && meproCards[key] && crOf(mrs[s.id])?.state === "merged") moveCard(key, "merged", meproCards[key]);
+      const event = mrEvent(crOf(mrs[s.id]));
+      if (key && event && meproCards[key]) moveCard(key, event, meproCards[key]);
     }
   }, [mepro, mrs, meproCards, moveCard]);
 
@@ -959,7 +960,7 @@ export default function App() {
               updatedAt={mrsAt}
               refreshing={refreshing}
               cards={meproCards}
-              onMoveCard={(key) => moveCard(key, "merged", meproCards[key], true)}
+              onMoveCard={(key, event) => moveCard(key, event, meproCards[key], true)}
               onRefresh={() => {
                 refreshMrs();
                 refreshCards();

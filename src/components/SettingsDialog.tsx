@@ -10,7 +10,7 @@ import { EFFORTS, MODELS } from "../lib/model";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BackIcon, GeneralIcon, IntegrationsIcon, KeyboardIcon } from "./Icons";
-import { IN_DEV, MEPRO_FLOWS, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
+import { IN_DEV, IN_REVIEW, MEPRO_FLOWS, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
 type Props = {
@@ -327,7 +327,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <MeproToken connected={mepro} onChange={onMepro} />
               {mepro && (
                 <>
-                  <label htmlFor="mepro-flow">Ao abrir a aba de um card e ao mergear o MR</label>
+                  <label htmlFor="mepro-flow">Quando a aba abre e o MR anda</label>
                   <select id="mepro-flow" value={meproFlow} onChange={(e) => setMeproFlow(e.target.value as MeproFlow)}>
                     {MEPRO_FLOWS.map(([id, label]) => (
                       <option key={id} value={id}>
@@ -336,7 +336,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                     ))}
                   </select>
                   <p className="muted small hint">
-                    Abrir a aba leva o card de To Do para {IN_DEV}; mergear o MR leva para {WAITING_BUILD}. O tempo continua só no commit.
+                    Abrir a aba leva o card de To Do para {IN_DEV}; abrir o MR (fora de rascunho), para {IN_REVIEW}; mergear, para {WAITING_BUILD}. Card que já passou não volta. O tempo continua só no commit.
                   </p>
                 </>
               )}

@@ -5,7 +5,7 @@ import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSes
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { ForwardIcon, CommentIcon } from "./Icons";
-import { meproKey, nextStatus, type MeproCard } from "../lib/mepro";
+import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
 
 type Props = {
   projects: Project[];
@@ -25,8 +25,8 @@ type Props = {
   feedbackMode: FeedbackMode;
   /** Manda ao Claude o que o PR pede (CI, review, conflito). */
   onFeedback: (id: string, fb: Feedback) => void;
-  /** Move o card no ME.PRO para o status que o merge pede. */
-  onMoveCard: (key: string) => void;
+  /** Move o card no ME.PRO para o status que o MR pede (revisão ou merge). */
+  onMoveCard: (key: string, event: MeproEvent) => void;
 };
 
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
@@ -148,7 +148,7 @@ type CardProps = {
   feedbackMode: FeedbackMode;
   onOpen: () => void;
   onFeedback: (fb: Feedback) => void;
-  onMoveCard: (key: string) => void;
+  onMoveCard: (key: string, event: MeproEvent) => void;
 };
 
 const hhmm = (at: number) => new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
@@ -169,8 +169,9 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
   const status = cardStatus(session, cr, builds);
   const activity = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const error = (state && "error" in state ? state.error : null) ?? (builds.length === 0 ? buildError : null);
-  // MR mergeado com o card ainda antes de Waiting for Build no ME.PRO.
-  const stale = cr?.state === "merged" ? nextStatus(card, "merged") : null;
+  // O MR andou (revisão ou merge) e o card no ME.PRO ainda não acompanhou.
+  const event = mrEvent(cr);
+  const stale = event ? nextStatus(card, event) : null;
   // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
   const title = card?.titulo && session.title === session.branch ? card.titulo : session.title;
   const attention = status.tone === "attention" || status.tone === "danger";
@@ -268,7 +269,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
       ) : (
         stale &&
         card && (
-          <button type="button" className="board-action" onClick={() => onMoveCard(card.key)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
+          <button type="button" className="board-action" onClick={() => onMoveCard(card.key, event!)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
             <span className="board-action-text">Mover no ME.PRO para {stale}</span>
             <ForwardIcon />
           </button>

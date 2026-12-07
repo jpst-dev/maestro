@@ -21,9 +21,10 @@ export const MEPRO_FLOWS: [MeproFlow, string][] = [
 ];
 
 export const IN_DEV = "In Development";
+export const IN_REVIEW = "Revisão de Código";
 export const WAITING_BUILD = "Waiting for Build";
 /** Status de onde o merge do MR leva o card para Waiting for Build. */
-const BEFORE_BUILD = [IN_DEV, "Revisão de Código", "Em Andamento"];
+const BEFORE_BUILD = [IN_DEV, IN_REVIEW, "Em Andamento"];
 
 /**
  * Chave do ME.PRO da sessão: a do card de onde nasceu ou, se abriu por uma
@@ -34,11 +35,22 @@ export function meproKey(s: Pick<Session, "card" | "branch">): string | null {
   return s.branch?.match(/(?:^|\/)([A-Z][A-Z0-9]*-\d+)(?![\w])/)?.[1] ?? null;
 }
 
-/** Para onde o card deve ir neste momento, ou null para não mexer. */
-export function nextStatus(card: MeproCard | undefined, event: "open" | "merged"): string | null {
+/** O que aconteceu: aba aberta, MR aberto para revisão ou MR mergeado. */
+export type MeproEvent = "open" | "review" | "merged";
+
+/** Evento do MR (rascunho ainda não é revisão). */
+export function mrEvent(cr: { state: string; draft: boolean } | null | undefined): MeproEvent | null {
+  if (cr?.state === "merged") return "merged";
+  return cr?.state === "open" && !cr.draft ? "review" : null;
+}
+
+/** Para onde o card deve ir neste momento, ou null para não mexer. Nunca volta um card. */
+export function nextStatus(card: MeproCard | undefined, event: MeproEvent): string | null {
   if (!card) return null;
-  if (event === "open") return card.statusCategoria === "todo" ? IN_DEV : null;
-  return card.statusCategoria === "todo" || BEFORE_BUILD.includes(card.status ?? "") ? WAITING_BUILD : null;
+  const todo = card.statusCategoria === "todo";
+  if (event === "open") return todo ? IN_DEV : null;
+  if (event === "review") return todo || card.status === IN_DEV ? IN_REVIEW : null;
+  return todo || BEFORE_BUILD.includes(card.status ?? "") ? WAITING_BUILD : null;
 }
 
 /** "In Development · Ana Souza" */
