@@ -7,6 +7,7 @@ mod github;
 mod gitlab;
 mod issues;
 mod mcp;
+mod notify;
 mod prepare;
 mod pty;
 mod repos;
@@ -18,12 +19,14 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(tauri_plugin_notification::init())
         .manage(pty::PtyManager::default())
         .manage(mcp::McpState::new())
         .manage(files::FileIndex::default())
         .setup(|app| {
             use tauri::Manager;
             mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
+            notify::setup(app.handle());
             // O título da janela (barra de tarefas, Alt+Tab) segue o nome da
             // edição (productName), sem repetir a lista de janelas em
             // tauri.me.conf.json, que apagaria o ajuste do macOS.
@@ -54,6 +57,7 @@ pub fn run() {
             prepare::repo_config_read,
             prepare::repo_config_write,
             mcp::mcp_respond,
+            notify::notify_session,
             gitlab::gitlab_connect,
             gitlab::gitlab_disconnect,
             gitlab::gitlab_status,

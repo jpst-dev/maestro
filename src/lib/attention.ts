@@ -72,6 +72,36 @@ export function applyActivity(s: Session, p: ActivityPayload, watching: boolean,
   };
 }
 
+/**
+ * Aviso do sistema para um evento dos hooks, ou `null` se não precisa: só
+ * quando a sessão passa a terminar, errar ou pedir algo, e não está na tela
+ * com a janela em foco (`watching`).
+ */
+export function notificationFor(
+  s: Session,
+  p: ActivityPayload,
+  watching: boolean,
+  projectName?: string,
+): { title: string; body: string } | null {
+  if (watching || p.status === s.status) return null;
+  const what = p.summary ?? s.summary ?? "";
+  let body: string;
+  switch (p.status) {
+    case "input":
+      body = p.tool ? `Precisa de você: aprovar ${p.tool}` : "Precisa de você";
+      break;
+    case "finished":
+      body = what ? `Terminou: ${what}` : "Terminou";
+      break;
+    case "error":
+      body = `Erro: ${p.error ?? "erro na API"}`;
+      break;
+    default:
+      return null;
+  }
+  return { title: projectName ? `${projectName} · ${s.title}` : s.title, body };
+}
+
 /** Limites do plano mais recentes entre as sessões (são da conta, não da sessão). */
 export function latestLimits(sessions: Session[]): { fiveHour: Limit | null; sevenDay: Limit | null } | null {
   let best: Usage | undefined;
