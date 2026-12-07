@@ -1,13 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, TaskTarget, Usage, Worktree } from "./types";
 import type { TaskPlan } from "./lib/source";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
+import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { projectsFromPaths } from "./lib/projects";
 import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
 import { EDITION } from "./lib/edition";
@@ -19,7 +20,7 @@ import { Sidebar, type Filter } from "./components/Sidebar";
 import { Tabs } from "./components/Tabs";
 import { TerminalView } from "./components/TerminalView";
 import { NewTaskDialog } from "./components/NewTaskDialog";
-import { CloseSessionDialog } from "./components/CloseSessionDialog";
+import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { EditProjectDialog } from "./components/EditProjectDialog";
 import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -224,7 +225,8 @@ export default function App() {
     let root: string | undefined;
     // Receita do repositório (.claude-workspace.json) vale mais que a do app.
     const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
-    const recipe = recipeFromRepo(repoConfig) ?? project.recipe;
+    const fromRepo = recipeFromRepo(repoConfig);
+    const recipe = fromRepo ?? project.recipe;
     if (target.kind === "new-worktree") {
       const wt = await invoke<Worktree>("worktree_create", {
         repo: project.path,
@@ -247,13 +249,42 @@ export default function App() {
     const { title, card, prompt, context } = plan;
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
+    // Formato do Orca: o que copiar/ligar vem do checkout principal; o setup,
+    // da worktree nova (segue a branch), como no Orca.
+    const isNew = target.kind === "new-worktree";
+    const orcaMain = isNew ? await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA) : EMPTY_ORCA;
+    const orcaWt = isNew ? await invoke<OrcaConfig>("orca_config_read", { repo: cwd }).catch(() => EMPTY_ORCA) : EMPTY_ORCA;
+    const orca = { ...orcaMain, setup: orcaWt.setup, waitForSetup: orcaWt.waitForSetup };
+    const base = recipe ? backendRecipe(recipe, vars) : { copy: [], link: [], setup: [], env: {} };
+    const notes = [...new Set([...orcaMain.warnings, ...orcaWt.warnings])];
+    // Comandos versionados no repositório pedem aprovação (o texto aprovado fica guardado).
+    let setupLines = base.setup;
+    let script = orca.setup;
+    const shared = [fromRepo ? setupLines.join("\n") : "", script ?? ""].filter(Boolean).join("\n");
+    if (isNew && shared && !isTrusted(project.path, shared)) {
+      const ok = await ask(approvalText(project.name, "para preparar a worktree", shared), {
+        title: "Comandos de preparo do repositório",
+        kind: "warning",
+        okLabel: "Rodar",
+        cancelLabel: "Pular",
+      }).catch(() => false);
+      if (ok) trustScript(project.path, shared);
+      else {
+        if (fromRepo) setupLines = [];
+        script = null;
+        notes.push("Comandos de preparo do repositório pulados (não aprovados)");
+      }
+    }
+    const backend = { ...base, setup: setupLines, include: orca.include, shared: orca.sharedDirectories, script, notes };
     // A receita prepara só worktrees novas; as variáveis valem para todas.
-    const prepare = target.kind === "new-worktree" && recipe && hasPrepareSteps(recipe);
-    const links = recipe && worktreePath ? backendRecipe(recipe, vars).link : undefined;
+    const prepare = isNew && ((recipe && hasPrepareSteps(recipe)) || hasOrcaSteps(orca) || notes.length > 0);
+    const allLinks = [...base.link, ...orca.sharedDirectories];
+    const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, context, env, links, root, prep };
+    const waitForSetup = prepare && !!script && orca.waitForSetup;
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, context, env, links, root, prep, waitForSetup };
     setSessions((prev) => [...prev, session]);
-    if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backendRecipe(recipe, vars) });
+    if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backend });
     if (select) {
       setSelectedId(id);
       setDialogOpen(false);
@@ -407,17 +438,36 @@ export default function App() {
     else removeSession(id);
   };
 
-  const confirmClose = async (removeWorktree: boolean, force: boolean) => {
+  const confirmClose = async (removeWorktree: boolean, { force, skipArchive, archive }: CloseOptions) => {
     if (!closing) return;
     const project = projects.find((p) => p.id === closing.projectId);
     if (removeWorktree && project && closing.worktreePath) {
+      // scripts.archive do orca.yaml (como no Orca): se falhar, a remoção para
+      // e o diálogo oferece remover sem ele. Comando do repositório pede aprovação.
+      if (archive && !skipArchive) {
+        let run = isTrusted(project.path, archive);
+        if (!run) {
+          run = await ask(approvalText(project.name, "antes de remover a worktree", archive), {
+            title: "Script de arquivamento do repositório",
+            kind: "warning",
+            okLabel: "Rodar",
+            cancelLabel: "Pular",
+          }).catch(() => false);
+          if (run) trustScript(project.path, archive);
+        }
+        if (run) await invoke("worktree_archive", { main: project.path, worktree: closing.worktreePath, script: archive, env: closing.env ?? null });
+      }
       // Encerra o Claude antes, para a pasta não estar em uso.
       await invoke("pty_kill", { id: closing.id }).catch(() => {});
+      // Links da receita e pastas compartilhadas do orca.yaml são desfeitos
+      // antes, para nada do checkout principal ser apagado.
+      const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);
+      const links = [...new Set([...(closing.links ?? []), ...orca.sharedDirectories])];
       await invoke("worktree_remove", {
         repo: project.path,
         path: closing.worktreePath,
         force,
-        links: closing.links ?? null,
+        links,
         root: closing.root ?? null,
       });
     }
@@ -787,6 +837,7 @@ export default function App() {
                 context={s.context}
                 externalMcp={externalMcp}
                 env={s.env}
+                hold={!!s.waitForSetup && !!s.prep && !s.prep.done}
                 resume={s.status === "paused" ? resumeRequest(s) : null}
                 deferred={s.status === "paused" && settings.resumeMode === "lazy"}
                 visible={s.id === selectedId && view === "sessions"}
@@ -901,7 +952,14 @@ export default function App() {
         />
       )}
 
-      {closing && <CloseSessionDialog session={closing} onConfirm={confirmClose} onCancel={() => setClosing(null)} />}
+      {closing && (
+        <CloseSessionDialog
+          session={closing}
+          mainPath={projects.find((p) => p.id === closing.projectId)?.path ?? closing.cwd}
+          onConfirm={confirmClose}
+          onCancel={() => setClosing(null)}
+        />
+      )}
     </div>
   );
 }

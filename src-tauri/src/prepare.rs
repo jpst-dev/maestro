@@ -188,6 +188,18 @@ pub struct Recipe {
     pub setup: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    /// `.worktreeinclude` do Orca: ignorados copiados (só os que o git ignora).
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// `worktree.sharedDirectories` do `orca.yaml`: pastas ignoradas ligadas.
+    #[serde(default)]
+    pub shared: Vec<String>,
+    /// `scripts.setup` do `orca.yaml`, rodado como no Orca depois do resto.
+    #[serde(default)]
+    pub script: Option<String>,
+    /// Avisos de antes do preparo (ex.: `orca.yaml` inválido).
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -203,7 +215,7 @@ pub struct Progress {
 /// Aplica a receita e devolve os problemas encontrados. `report` recebe
 /// a descrição de cada passo.
 pub fn apply(main: &Path, worktree: &Path, recipe: &Recipe, mut report: impl FnMut(&str)) -> Vec<String> {
-    let mut problems = Vec::new();
+    let mut problems = recipe.notes.clone();
     for rel in &recipe.copy {
         let Some(r) = safe_rel(rel) else {
             problems.push(format!("Caminho inválido: {rel}"));
@@ -234,11 +246,50 @@ pub fn apply(main: &Path, worktree: &Path, recipe: &Recipe, mut report: impl FnM
             problems.push(format!("Erro ao ligar {rel}: {e}"));
         }
     }
+    // Regras do Orca: só entra o que existe e o git ignora; o que já está na
+    // worktree (por exemplo, ligado acima) não é tocado.
+    for rel in &recipe.shared {
+        let src = main.join(rel);
+        let dst = worktree.join(rel);
+        if !src.is_dir() || std::fs::symlink_metadata(&dst).is_ok_and(|_| is_link(&dst)) {
+            continue;
+        }
+        if !crate::orca::is_ignored(main, rel) {
+            problems.push(format!("orca.yaml: {rel} não é ignorado pelo git; não foi compartilhado"));
+            continue;
+        }
+        report(&format!("Compartilhando {rel}"));
+        if let Err(e) = make_link(&src, &dst) {
+            problems.push(format!("Erro ao compartilhar {rel}: {e}"));
+        }
+    }
+    for rel in &recipe.include {
+        let src = main.join(rel);
+        if !src.exists() || is_link(&worktree.join(rel)) {
+            continue;
+        }
+        if !crate::orca::is_ignored(main, rel) {
+            problems.push(format!(".worktreeinclude: {rel} não é ignorado pelo git; não foi copiado"));
+            continue;
+        }
+        report(&format!("Copiando {rel}"));
+        if let Err(e) = copy_recursive(&src, &worktree.join(rel)) {
+            problems.push(format!("Erro ao copiar {rel}: {e}"));
+        }
+    }
     for line in &recipe.setup {
         report(&format!("Rodando {line}"));
         if let Err(e) = run_command(line, worktree, &recipe.env) {
             problems.push(e);
-            break; // comandos costumam depender dos anteriores
+            return problems; // comandos costumam depender dos anteriores
+        }
+    }
+    if let Some(script) = recipe.script.as_deref().filter(|s| !s.trim().is_empty()) {
+        report("Rodando o setup do orca.yaml");
+        let mut env = recipe.env.clone();
+        env.extend(crate::orca::script_env(main, worktree));
+        if let Err(e) = crate::orca::run_script("O setup do orca.yaml", script, worktree, &env) {
+            problems.push(e);
         }
     }
     problems
@@ -330,6 +381,7 @@ mod tests {
                 "printf \"$ME_HOME\" > home.txt".into()
             }],
             env: HashMap::from([("ME_HOME".into(), "/raiz".into())]),
+            ..Default::default()
         };
         let mut steps = vec![];
         let problems = apply(&main, &wt, &recipe, |s| steps.push(s.to_string()));
@@ -350,6 +402,36 @@ mod tests {
         remove_links(&wt, &recipe.link);
         assert!(!wt.join("packages").exists());
         assert!(main.join("packages/lib/x.dll").exists(), "o checkout principal não pode perder nada");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn orca_copia_e_compartilha_so_ignorados() {
+        let base = std::env::temp_dir().join(format!("cw-prep-orca-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (main, wt) = (base.join("main"), base.join("wt"));
+        std::fs::create_dir_all(main.join(".cache/x")).unwrap();
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(main.join(".gitignore"), ".env\n.cache/\n").unwrap();
+        std::fs::write(main.join(".env"), "A=1").unwrap();
+        std::fs::write(main.join(".cache/x/c"), "cache").unwrap();
+        std::fs::write(main.join("src/a.ts"), "versionado").unwrap();
+        Command::new("git").args(["init", "-q"]).current_dir(&main).status().unwrap();
+        let recipe = Recipe {
+            include: vec![".env".into(), "src".into(), "nao-existe".into()],
+            shared: vec![".cache".into(), "src".into()],
+            notes: vec!["orca.yaml inválido: x".into()],
+            ..Default::default()
+        };
+        let problems = apply(&main, &wt, &recipe, |_| {});
+        assert_eq!(std::fs::read_to_string(wt.join(".env")).unwrap(), "A=1");
+        assert!(is_link(&wt.join(".cache")));
+        assert!(!wt.join("src").exists(), "não ignorado fica de fora, como no Orca");
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].contains("inválido"));
+        remove_links(&wt, &recipe.shared);
+        assert!(main.join(".cache/x/c").exists());
         let _ = std::fs::remove_dir_all(base);
     }
 

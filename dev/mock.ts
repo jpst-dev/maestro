@@ -75,6 +75,21 @@ mockIPC(
         return "develop";
       case "repo_config_read":
         return null;
+      case "orca_config_read":
+        // O meweb de exemplo tem orca.yaml e .worktreeinclude.
+        return a.repo.includes("meweb")
+          ? { found: true, setup: "dotnet restore", archive: "docker compose down", waitForSetup: false, sharedDirectories: ["dotNET/packages"], include: [".env", ".vscode/settings.json"], warnings: [] }
+          : { found: false, setup: null, archive: null, waitForSetup: false, sharedDirectories: [], include: [], warnings: [] };
+      case "worktree_safety":
+        return {
+          changeCount: 2,
+          changes: [{ status: " M", path: "dotNET/Web/Login.aspx.cs" }, { status: "??", path: "docs/notas.md" }],
+          unpushed: { count: 3, upstream: null, commits: ["a1b2c3d Corrige login com SSO", "d4e5f6a Ajusta testes", "0f9e8d7 Renomeia serviço"] },
+          orphanCommits: 0,
+          localFiles: [".env"],
+          localFilesComplete: true,
+          errors: [],
+        };
       case "worktree_create":
         return { path: `C:/wt/${a.task}/${a.repo.split("/").pop()}`, branch: a.branch, main: false };
       case "pty_spawn": {
@@ -113,6 +128,8 @@ mockIPC(
             ];
       case "git_changes":
         return [{ path: "src/App.tsx", status: "M" }, { path: "src/novo.ts", status: "?" }];
+      case "plugin:dialog|ask":
+        return true;
       case "plugin:dialog|open":
         return "C:/www";
       case "repos_scan":

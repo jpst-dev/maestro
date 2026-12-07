@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
  * Um terminal por sessão, guardado fora do React para manter o histórico
  * quando a aba é trocada ou o componente remonta.
  */
-type Entry = { term: Terminal; fit: FitAddon; spawned: boolean; gpu: boolean };
+type Entry = { term: Terminal; fit: FitAddon; spawned: boolean; gpu: boolean; waiting?: boolean };
 
 const registry = new Map<string, Entry>();
 
