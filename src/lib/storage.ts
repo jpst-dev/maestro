@@ -37,9 +37,11 @@ export type Settings = {
   mcp: { github: boolean; gitlab: boolean; jira: boolean };
   /** Abas ao reabrir o app: retomar ao abrir a aba, todas na hora, ou nenhuma. */
   resumeMode: ResumeMode;
+  /** Notificação do sistema quando uma sessão fora da tela termina ou precisa de você. */
+  notify: boolean;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, resumeMode: "lazy" };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy" };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

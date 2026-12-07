@@ -9,7 +9,7 @@ import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { projectsFromPaths } from "./lib/projects";
-import { applyActivity, attentionQueue, nextInQueue } from "./lib/attention";
+import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
 import { EDITION } from "./lib/edition";
 import { DEFAULT_SETTINGS, loadProjects, loadSessions, loadSettings, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { resumeRequest } from "./lib/restore";
@@ -67,6 +67,8 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const [view, setView] = useState<"sessions" | "board">("sessions");
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
@@ -156,13 +158,28 @@ export default function App() {
   useEffect(() => {
     const update = (id: string, fn: (s: Session) => Session) =>
       setSessions((prev) => prev.map((s) => (s.id === id ? fn(s) : s)));
+    const lastStatus = new Map<string, Session["status"]>();
     const unlisteners = [
       listen<{ id: string; data: string }>("pty://output", ({ payload }) => {
         writeToTerminal(payload.id, payload.data);
       }),
       listen<ActivityPayload>("pty://activity", ({ payload }) => {
         const watching = payload.id === selectedRef.current && document.hasFocus();
+        // Estado anterior guardado aqui: dois eventos seguidos (pedido de
+        // permissão + aviso) chegam antes do React atualizar a lista.
+        const session = sessionsRef.current.find((s) => s.id === payload.id);
+        const previous = lastStatus.get(payload.id) ?? session?.status;
+        lastStatus.set(payload.id, payload.status);
+        if (session && previous && settingsRef.current.notify) {
+          const project = projectsRef.current.find((p) => p.id === session.projectId);
+          const note = notificationFor({ ...session, status: previous }, payload, watching, project?.name);
+          if (note) invoke("notify_session", { sessionId: payload.id, ...note }).catch(() => {});
+        }
         update(payload.id, (s) => applyActivity(s, payload, watching));
+      }),
+      // Clique numa notificação: abre a sessão dela.
+      listen<string>("notification://open", ({ payload }) => {
+        if (sessionsRef.current.some((s) => s.id === payload)) setSelectedId(payload);
       }),
       listen<Omit<Usage, "receivedAt"> & { id: string }>("pty://usage", ({ payload }) => {
         const { id, ...usage } = payload;
@@ -172,9 +189,10 @@ export default function App() {
         const { id, ...prep } = payload;
         update(id, (s) => ({ ...s, prep }));
       }),
-      listen<{ id: string }>("pty://exit", ({ payload }) =>
-        update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false })),
-      ),
+      listen<{ id: string }>("pty://exit", ({ payload }) => {
+        lastStatus.set(payload.id, "exited");
+        update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false }));
+      }),
     ];
     return () => {
       unlisteners.forEach((p) => p.then((off) => off()));

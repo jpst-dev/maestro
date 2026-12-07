@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityPayload, Session } from "../types";
-import { aggregateLook, applyActivity, attentionQueue, latestLimits, lookOf, nextInQueue, statusLabel, usageLevel } from "./attention";
+import { aggregateLook, applyActivity, attentionQueue, latestLimits, lookOf, nextInQueue, notificationFor, statusLabel, usageLevel } from "./attention";
 
 const base: Session = { id: "a", projectId: "p", title: "t", status: "idle", branch: null, cwd: "/" };
 const s = (over: Partial<Session>): Session => ({ ...base, ...over });
@@ -101,5 +101,27 @@ describe("conversa para retomar", () => {
   it("pausada aparece como pausada, com dica", () => {
     expect(lookOf(s)).toBe("paused");
     expect(statusLabel(s)).toMatch(/continuar/);
+  });
+});
+
+describe("notificationFor", () => {
+  const p = (over: Partial<ActivityPayload>): ActivityPayload => ({ id: "a", status: "working", summary: null, tool: null, subagents: 0, error: null, ...over });
+  const working = s({ status: "working", title: "Login", summary: "Corrige login" });
+
+  it("avisa quando termina, pede algo ou erra fora da tela", () => {
+    expect(notificationFor(working, p({ status: "finished" }), false, "meweb")).toEqual({ title: "meweb · Login", body: "Terminou: Corrige login" });
+    expect(notificationFor(working, p({ status: "input", tool: "Bash" }), false)).toEqual({ title: "Login", body: "Precisa de você: aprovar Bash" });
+    expect(notificationFor(working, p({ status: "error", error: "Limite de uso atingido" }), false)?.body).toBe("Erro: Limite de uso atingido");
+  });
+
+  it("não avisa a sessão que você está vendo", () => {
+    expect(notificationFor(working, p({ status: "finished" }), true)).toBeNull();
+  });
+
+  it("não repete nem avisa trabalho, início ou saída", () => {
+    expect(notificationFor(s({ status: "input" }), p({ status: "input" }), false)).toBeNull();
+    expect(notificationFor(s({ status: "idle" }), p({ status: "working" }), false)).toBeNull();
+    expect(notificationFor(working, p({ status: "idle" }), false)).toBeNull();
+    expect(notificationFor(working, p({ status: "exited" }), false)).toBeNull();
   });
 });

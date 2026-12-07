@@ -62,6 +62,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [feedbackMode, setFeedbackMode] = useState(settings.feedbackMode);
   const [resumeMode, setResumeMode] = useState(settings.resumeMode);
   const [mcp, setMcp] = useState(settings.mcp);
+  const [notify, setNotify] = useState(settings.notify);
   const mcpCheck = (kind: keyof Settings["mcp"], label: string, hint: React.ReactNode) => (
     <>
       <label className="check">
@@ -108,6 +109,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             feedbackMode,
             mcp,
             resumeMode,
+            notify,
           });
         }}
       >
@@ -189,6 +191,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           ))}
         </select>
         <p className="muted small hint">As abas voltam como estavam e o Claude continua cada conversa (claude --resume), com o mesmo modelo, esforço e modo. Retomar ao abrir a aba deixa o app leve com muitas abas.</p>
+        <label className="check">
+          <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+          <span>Notificar quando uma sessão terminar ou precisar de você</span>
+        </label>
+        <p className="muted small hint">Notificação do sistema, só para sessões que não estão na tela. Clicar nela abre a sessão.</p>
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>

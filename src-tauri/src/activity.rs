@@ -13,8 +13,44 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 /// Comando de hook que anexa o evento (JSON do stdin) ao arquivo da sessão.
-/// Roda no `sh` (macOS/Linux) ou no Git Bash (Windows).
+/// Roda no `sh` (macOS/Linux) ou no Git Bash (Windows). Só é usado no
+/// `SessionStart` (que não aceita hook HTTP) e quando o servidor local do app
+/// não subiu.
 const APPEND_EVENT: &str = r#"{ cat; echo; } >> "$CLAUDE_WORKSPACE_EVENTS""#;
+
+/// Pasta dos arquivos de cada sessão (eventos, statusLine, settings).
+pub fn session_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("claude-workspace")
+}
+
+/// Arquivo onde os eventos dos hooks de uma sessão são anexados.
+pub fn events_file(id: &str) -> std::path::PathBuf {
+    session_dir().join(format!("{id}.events.jsonl"))
+}
+
+/// Id de sessão aceito pelo servidor local (vira nome de arquivo).
+pub fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Anexa um evento recebido por hook HTTP ao arquivo da sessão, numa linha só.
+pub fn append_event(id: &str, body: &str) -> Result<(), String> {
+    use std::io::Write;
+    if !valid_session_id(id) {
+        return Err("sessão inválida".into());
+    }
+    let ev: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(session_dir()).map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(events_file(id)).map_err(|e| e.to_string())?;
+    f.write_all(format!("{ev}\n").as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Servidor local do app que recebe os hooks por HTTP.
+pub struct HookEndpoint {
+    pub port: u16,
+    pub token: String,
+    pub session_id: String,
+}
 
 /// Estado de uma sessão. Os nomes vão como texto para o frontend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -74,15 +110,30 @@ impl Default for Activity {
 /// Configuração passada ao `claude --settings`: hooks que registram os
 /// eventos e uma statusLine que guarda modelo, esforço, contexto e limites.
 ///
+/// Com `http`, os hooks mandam o evento por HTTP ao servidor local do app
+/// (127.0.0.1 + token). Assim o estado não depende de shell nenhum: no
+/// Windows, sem isso, cada evento abria um Git Bash (lento, e quebra se o
+/// Claude Code cair no PowerShell por não achar o Git Bash). Só o
+/// `SessionStart`, que não aceita HTTP, continua como comando.
+///
 /// `user_status_line` é a statusLine que o usuário já usa (das configurações
 /// dele); ela continua aparecendo no terminal, recebendo o mesmo JSON.
-pub fn hooks_settings(user_status_line: Option<&Value>) -> String {
-    let hook = |extra: Value| {
+pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoint>) -> String {
+    let command = |extra: Value| {
         let mut h = json!({ "type": "command", "command": APPEND_EVENT });
         if let (Some(h), Some(extra)) = (h.as_object_mut(), extra.as_object()) {
             h.extend(extra.clone());
         }
         json!([{ "hooks": [h] }])
+    };
+    let hook = |extra: Value| match http {
+        Some(ep) => json!([{ "hooks": [{
+            "type": "http",
+            "url": format!("http://127.0.0.1:{}/hook/{}", ep.port, ep.session_id),
+            "headers": { "Authorization": format!("Bearer {}", ep.token) },
+            "timeout": 5,
+        }] }]),
+        None => command(extra),
     };
     let sync = || hook(json!({}));
     let mut status_line = json!({ "type": "command", "command": status_line_command(user_status_line) });
@@ -95,7 +146,7 @@ pub fn hooks_settings(user_status_line: Option<&Value>) -> String {
     }
     json!({
         "hooks": {
-            "SessionStart": sync(),
+            "SessionStart": command(json!({})),
             "UserPromptSubmit": sync(),
             "PreToolUse": sync(),
             // Depois da aprovação: volta de "precisa de você" para "trabalhando".
@@ -479,7 +530,7 @@ mod tests {
 
     #[test]
     fn settings_tem_hooks_e_statusline() {
-        let v: Value = serde_json::from_str(&hooks_settings(None)).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(None, None)).unwrap();
         for e in ["UserPromptSubmit", "PermissionRequest", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
             assert_eq!(v["hooks"][e][0]["hooks"][0]["command"], APPEND_EVENT, "{e}");
         }
@@ -488,9 +539,39 @@ mod tests {
         assert!(!v["statusLine"]["command"].as_str().unwrap().contains("( "));
 
         let user = json!({"type": "command", "command": "bash ~/.claude/sl.sh", "padding": 1});
-        let v: Value = serde_json::from_str(&hooks_settings(Some(&user))).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(Some(&user), None)).unwrap();
         assert_eq!(v["statusLine"]["padding"], 1);
         assert!(v["statusLine"]["command"].as_str().unwrap().ends_with("( bash ~/.claude/sl.sh\n) < \"$f\""));
+    }
+
+    #[test]
+    fn hooks_por_http_sem_shell() {
+        let ep = HookEndpoint { port: 4321, token: "tok".into(), session_id: "abc-1".into() };
+        let v: Value = serde_json::from_str(&hooks_settings(None, Some(&ep))).unwrap();
+        for e in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
+            let h = &v["hooks"][e][0]["hooks"][0];
+            assert_eq!(h["type"], "http", "{e}");
+            assert_eq!(h["url"], "http://127.0.0.1:4321/hook/abc-1", "{e}");
+            assert_eq!(h["headers"]["Authorization"], "Bearer tok", "{e}");
+        }
+        // SessionStart só aceita comando.
+        assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], APPEND_EVENT);
+    }
+
+    #[test]
+    fn evento_http_vira_uma_linha_no_arquivo() {
+        let id = format!("teste-http-{}", std::process::id());
+        let f = events_file(&id);
+        let _ = std::fs::remove_file(&f);
+        append_event(&id, "{\n \"hook_event_name\": \"Stop\"\n}").unwrap();
+        append_event(&id, r#"{"hook_event_name":"UserPromptSubmit","prompt":"oi"}"#).unwrap();
+        let mut offset = 0;
+        let lines = read_new_lines(&f, &mut offset);
+        assert_eq!(lines, [r#"{"hook_event_name":"Stop"}"#, r#"{"hook_event_name":"UserPromptSubmit","prompt":"oi"}"#]);
+        assert!(append_event(&id, "não é json").is_err());
+        assert!(append_event("../fora", "{}").is_err());
+        assert!(append_event("", "{}").is_err());
+        let _ = std::fs::remove_file(&f);
     }
 
     #[test]
