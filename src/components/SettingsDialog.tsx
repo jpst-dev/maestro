@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
@@ -56,6 +57,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [jiraUrl, setJiraUrl] = useState(settings.jiraUrl);
   const [keySource, setKeySource] = useState(settings.keySource);
   const [feedbackMode, setFeedbackMode] = useState(settings.feedbackMode);
+  const [resumeMode, setResumeMode] = useState(settings.resumeMode);
   const [mcp, setMcp] = useState(settings.mcp);
   const mcpCheck = (kind: keyof Settings["mcp"], label: string, hint: React.ReactNode) => (
     <>
@@ -100,6 +102,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             keySource,
             feedbackMode,
             mcp,
+            resumeMode,
           });
         }}
       >
@@ -145,6 +148,16 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           ))}
         </select>
         <p className="muted small hint">O app escreve no terminal da sessão um pedido de correção com o número do PR. Cada falha é avisada uma vez; um push novo conta como nova.</p>
+
+        <label htmlFor="resume-mode">Ao abrir o app</label>
+        <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
+          {RESUME_MODES.map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <p className="muted small hint">As abas voltam como estavam e o Claude continua cada conversa (claude --resume), com o mesmo modelo, esforço e modo. Retomar ao abrir a aba deixa o app leve com muitas abas.</p>
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>

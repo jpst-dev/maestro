@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Project, Session } from "../types";
-import { LOOK_LABEL, lookOf, needsYou } from "../lib/attention";
+import { lookOf, needsYou, statusLabel } from "../lib/attention";
 import { CloseIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
@@ -81,7 +81,7 @@ export function Tabs({ sessions, projects, selectedId, onSelect, onClose }: Prop
                 <span className="tab-title">{s.title}</span>
                 {s.summary && <span className="tab-summary">{s.summary}</span>}
               </span>
-              <StatusIcon look={look} label={LOOK_LABEL[look]} />
+              <StatusIcon look={look} label={statusLabel(s)} />
             </button>
             <button type="button" className="icon-btn" aria-label={`Fechar ${s.title}`} onClick={() => onClose(s.id)}>
               <CloseIcon />

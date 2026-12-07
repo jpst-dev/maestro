@@ -1,10 +1,11 @@
+import { pausedLabel } from "./restore";
 import type { ActivityPayload, Limit, Session, Usage } from "../types";
 
 /**
  * Como a sessão aparece na tela. "finished" só enquanto você não abriu a
  * sessão; depois vira "ready" (pronta para o próximo pedido).
  */
-export type Look = "input" | "error" | "finished" | "working" | "ready" | "exited";
+export type Look = "input" | "error" | "finished" | "working" | "ready" | "paused" | "exited";
 
 export const LOOK_LABEL: Record<Look, string> = {
   input: "Precisa de você",
@@ -12,11 +13,12 @@ export const LOOK_LABEL: Record<Look, string> = {
   finished: "Terminou",
   working: "Trabalhando",
   ready: "Pronta",
+  paused: "Pausada",
   exited: "Claude encerrado",
 };
 
 /** Do mais urgente para o menos: o projeto herda o primeiro que tiver. */
-const PRIORITY: Look[] = ["input", "error", "finished", "working", "ready", "exited"];
+const PRIORITY: Look[] = ["input", "error", "finished", "working", "ready", "paused", "exited"];
 
 export function lookOf(s: Pick<Session, "status" | "unseen">): Look {
   switch (s.status) {
@@ -24,12 +26,20 @@ export function lookOf(s: Pick<Session, "status" | "unseen">): Look {
     case "error":
     case "working":
     case "exited":
+    case "paused":
       return s.status;
     case "finished":
       return s.unseen ? "finished" : "ready";
     default:
       return "ready";
   }
+}
+
+/** Dica do ícone de estado: o erro, a explicação da pausa ou o nome do estado. */
+export function statusLabel(s: Session): string {
+  if (s.status === "error" && s.error) return s.error;
+  if (s.status === "paused") return pausedLabel(s);
+  return LOOK_LABEL[lookOf(s)];
 }
 
 /** Estado mais urgente entre as sessões (o do grupo na barra lateral). */
@@ -67,6 +77,10 @@ export function applyActivity(s: Session, p: ActivityPayload, watching: boolean,
     tool: p.tool,
     subagents: p.subagents,
     error: p.error,
+    claudeSession: p.claudeSession ?? s.claudeSession,
+    transcript: p.claudeSession && p.claudeSession !== s.claudeSession ? p.transcript : (p.transcript ?? s.transcript),
+    permissionMode: p.permissionMode ?? s.permissionMode,
+    interrupted: false,
     unseen: asks ? (entered ? !watching : s.unseen) : false,
     attentionAt: entered ? now : asks ? s.attentionAt : undefined,
   };
