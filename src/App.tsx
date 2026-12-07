@@ -24,6 +24,7 @@ import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
+import { markCommitted, trackWork } from "./lib/worktime";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
@@ -183,8 +184,9 @@ export default function App() {
 
   // Saída dos terminais, estado vindo dos hooks e da statusLine, fim dos processos.
   useEffect(() => {
+    // Toda mudança de estado passa pela contagem do tempo trabalhado.
     const update = (id: string, fn: (s: Session) => Session) =>
-      setSessions((prev) => prev.map((s) => (s.id === id ? fn(s) : s)));
+      setSessions((prev) => prev.map((s) => (s.id === id ? trackWork(s, fn(s), Date.now()) : s)));
     const lastStatus = new Map<string, Session["status"]>();
     const unlisteners = [
       listen<{ id: string; data: string }>("pty://output", ({ payload }) => {
@@ -359,6 +361,8 @@ export default function App() {
     saveProjectRecipe: (projectId, recipe) => setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, recipe } : p))),
     renameSession: (id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s))),
     changes: mrs,
+    teamTag: settings.teamTag,
+    markCommitted: (id) => setSessions((prev) => prev.map((s) => (s.id === id ? markCommitted(s, Date.now()) : s))),
     transcript: transcriptItems,
     sendText: async (id, text) => {
       await invoke("pty_write", { id, data: typedText(text) });

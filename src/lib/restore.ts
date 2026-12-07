@@ -10,7 +10,7 @@ export const RESUME_MODES: [ResumeMode, string][] = [
 ];
 
 /** Aba como fica guardada no disco: sem o que só vale com o app aberto. */
-export type SavedSession = Omit<Session, "status" | "unseen" | "attentionAt" | "tool" | "subagents" | "error" | "prep" | "prompt" | "context">;
+export type SavedSession = Omit<Session, "status" | "unseen" | "attentionAt" | "tool" | "subagents" | "error" | "prep" | "prompt" | "context" | "workingSince">;
 
 /** Aba que estava trabalhando ou esperando você quando o app fechou. */
 const busy = (s: Session) => s.status === "working" || s.status === "input" || (s.status === "paused" && !!s.interrupted);
@@ -18,9 +18,11 @@ const busy = (s: Session) => s.status === "working" || s.status === "input" || (
 export function toSaved(sessions: Session[]): SavedSession[] {
   return sessions.map((s) => {
     // O primeiro pedido e o texto da issue nunca são repetidos: a conversa já os tem.
-    const { status: _st, unseen: _u, attentionAt: _a, tool: _t, subagents: _sa, error: _e, prep: _p, prompt: _pr, context: _c, usage, ...rest } = s;
+    const { status: _st, unseen: _u, attentionAt: _a, tool: _t, subagents: _sa, error: _e, prep: _p, prompt: _pr, context: _c, workingSince, usage, ...rest } = s;
     return {
       ...rest,
+      // O trecho em andamento entra no total; o relógio não segue com o app fechado.
+      workedMs: workingSince ? (s.workedMs ?? 0) + Math.max(0, Date.now() - workingSince) : s.workedMs,
       // Limites do plano e contexto envelhecem; modelo e esforço servem para retomar.
       usage: usage ? { model: usage.model, modelId: usage.modelId ?? null, effort: usage.effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 } : undefined,
       interrupted: busy(s) || undefined,

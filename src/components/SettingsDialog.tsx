@@ -66,6 +66,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
+  const [teamTag, setTeamTag] = useState(settings.teamTag);
   const [worktreeTemplate, setWorktreeTemplate] = useState(settings.worktreeTemplate);
   const [gitlabUrl, setGitlabUrl] = useState(settings.gitlabUrl);
   const [githubUrl, setGithubUrl] = useState(settings.githubUrl);
@@ -104,6 +105,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             model,
             effort,
             meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL,
+            teamTag: teamTag.trim().replace(/^\[|\]$/g, ""),
             worktreeTemplate: worktreeTemplate.trim() || DEFAULT_WORKTREE_TEMPLATE,
             gitlabUrl: clean(gitlabUrl, DEFAULT_GITLAB_URL),
             githubUrl: clean(githubUrl, DEFAULT_GITHUB_URL),
@@ -128,7 +130,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [claudeArgs, model, effort, meproUrl, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  }, [claudeArgs, model, effort, meproUrl, teamTag, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
   const back = () => {
     if (timer.current !== undefined) {
       window.clearTimeout(timer.current);
@@ -319,6 +321,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <label htmlFor="mepro-url">Endereço</label>
               <input id="mepro-url" className="mono" placeholder={DEFAULT_MEPRO_URL} value={meproUrl} onChange={(e) => setMeproUrl(e.target.value)} />
               <p className="muted small hint">Não precisa de token: o Claude lê o card pelo conector ME.PRO da sua conta.</p>
+              <label htmlFor="team-tag">Sigla do time nos commits</label>
+              <input id="team-tag" className="mono" placeholder="Ex.: APIA" value={teamTag} onChange={(e) => setTeamTag(e.target.value)} />
+              <p className="muted small hint">
+                Os commits de card saem como <span className="mono">[{teamTag.trim().replace(/^\[|\]$/g, "") || "SIGLA"}] ME.PRO PI-123 - Tempo 02h00 - descrição</span>, com o tempo que o Claude da aba trabalhou.
+              </p>
               {!jira && keySourceField}
             </Integration>
             )}

@@ -173,6 +173,13 @@ pub fn tools() -> Value {
             }, "required": ["session", "message"] }
         },
         {
+            "name": "commit_info",
+            "description": "Começo da mensagem de commit no padrão do time para o card desta sessão: '[SIGLA] ME.PRO PI-123 - Tempo HHhMM - ', com o tempo em que o Claude desta aba trabalhou desde o último commit. Use antes de cada commit e mostre a mensagem ao usuário para ele ajustar o tempo. Depois de commitar, chame de novo com committed: true para zerar a contagem.",
+            "inputSchema": { "type": "object", "properties": {
+                "committed": { "type": "boolean", "description": "true depois que o commit foi feito: zera a contagem de tempo." }
+            }}
+        },
+        {
             "name": "close_task",
             "description": "Pede para fechar outra sessão do Maestro (ex.: subtarefa com MR mergeado). O usuário sempre confirma na janela do app; numa worktree, ele também decide se remove a pasta, depois de o app mostrar o que se perderia. A branch e os commits ficam.",
             "inputSchema": { "type": "object", "properties": {
@@ -226,6 +233,28 @@ pub fn tools() -> Value {
     ])
 }
 
+/// Passo a passo do `/quebrar-pi`, no padrão que o time já usa no ME.PRO:
+/// Iniciativa → histórias (Tarefa, "Como… quero… para" e critérios de aceite)
+/// → uma Tarefa por repositório, com o título `[repo] [camada] descrição`.
+pub fn quebrar_pi(card: &str) -> String {
+    let card = if card.is_empty() { "a PI que eu indicar" } else { card };
+    [
+        format!("Vamos quebrar {card} em tarefas, no padrão do time no ME.PRO."),
+        String::new(),
+        format!("1. Leia {card} pelo MCP do ME.PRO (getIssue com as abas campos, comentarios e anexos; getIssueChildren para os filhos que já existem). Se for uma história (Tarefa filha de uma Iniciativa), leia também a Iniciativa mãe para o contexto."),
+        "2. Descubra quais repositórios a mudança toca: use list_projects do Maestro e, se precisar, leia o código dos projetos abertos. Diga quais repositórios ainda não estão no Maestro.".into(),
+        "3. Proponha a divisão, sem criar nada ainda:".into(),
+        "- Iniciativa → histórias (tipo Tarefa, filhas da Iniciativa), com a descrição no formato 'Como <papel>, quero <o quê>, para <por quê>' e uma seção de critérios de aceite;".into(),
+        "- cada história → uma Tarefa por repositório, filha da história, com o título '[repo] [camada] descrição' (ex.: '[meweb] [Backend] FRS · ...', '[Configurações FAST] [Front] ...'), dizendo o que muda naquele repositório e o contrato combinado com os outros (API, flags, campos).".into(),
+        "Não repita o que já existe nos filhos atuais. Mostre tudo numa tabela e espere eu aprovar ou ajustar.".into(),
+        "4. Depois do meu OK: crie os cards pelo MCP do ME.PRO (createIssues, com o pai certo e eu como responsável) e me mostre as chaves criadas.".into(),
+        "5. Pergunte se quero abrir as abas agora. Se sim, para cada Tarefa de repositório: add_project se o repositório não estiver no Maestro (confirmando comigo antes de clonar) e create_task com from = a chave da tarefa, where = worktree, parent = a história, e instructions com o escopo daquele repositório e o contrato combinado.".into(),
+        String::new(),
+        "Não mude status de card nem código nesta sessão.".into(),
+    ]
+    .join("\n")
+}
+
 /// Responde uma mensagem JSON-RPC. `call` executa uma ferramenta e devolve
 /// (sucesso, texto). Notificações não têm resposta (`None`).
 pub fn handle_rpc(msg: &Value, call: impl FnOnce(&str, &Value) -> (bool, String)) -> Option<Value> {
@@ -237,13 +266,30 @@ pub fn handle_rpc(msg: &Value, call: impl FnOnce(&str, &Value) -> (bool, String)
             let version = msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
             ok(json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": {}, "prompts": {} },
                 "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
                 "instructions": "Ferramentas do Maestro, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees."
             }))
         }
         "ping" => ok(json!({})),
         "tools/list" => ok(json!({ "tools": tools() })),
+        "prompts/list" => ok(json!({ "prompts": [{
+            "name": "quebrar-pi",
+            "title": "Quebrar uma PI em tarefas",
+            "description": "Analisa a PI do ME.PRO e propõe as histórias e as tarefas por repositório, no padrão do time; depois do seu OK, cria os cards e abre as abas no Maestro.",
+            "arguments": [{ "name": "card", "description": "Chave da PI ou da história (ex.: PI-6024)", "required": true }]
+        }] })),
+        "prompts/get" => {
+            let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+            let card = msg.pointer("/params/arguments/card").and_then(Value::as_str).unwrap_or("").trim().to_uppercase();
+            if name != "quebrar-pi" {
+                return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("Prompt desconhecido: {name}") } }));
+            }
+            ok(json!({
+                "description": "Quebrar uma PI em tarefas",
+                "messages": [{ "role": "user", "content": { "type": "text", "text": quebrar_pi(&card) } }]
+            }))
+        }
         "tools/call" => {
             let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
             let args = msg.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
@@ -340,7 +386,8 @@ pub fn start(app: AppHandle, state: &McpState) {
         let event = CallEvent { request_id, session_id: session.into(), tool: tool.into(), args: args.clone() };
         let _ = app.emit("mcp://call", event);
         let answer = rx
-            .recv_timeout(Duration::from_secs(120))
+            // Folga para o add_project clonar um repositório grande.
+            .recv_timeout(Duration::from_secs(20 * 60))
             .unwrap_or((false, "O Maestro não respondeu a tempo.".into()));
         pending.lock().unwrap().remove(&request_id);
         answer
@@ -372,7 +419,16 @@ mod tests {
 
         let list = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), |_, _| unreachable!()).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
+        assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "commit_info", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
+
+        let prompts = handle_rpc(&json!({"jsonrpc":"2.0","id":5,"method":"prompts/list"}), |_, _| unreachable!()).unwrap();
+        assert_eq!(prompts["result"]["prompts"][0]["name"], "quebrar-pi");
+        let got = handle_rpc(&json!({"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"quebrar-pi","arguments":{"card":" pi-6024 "}}}), |_, _| unreachable!()).unwrap();
+        let text = got["result"]["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.starts_with("Vamos quebrar PI-6024 em tarefas"), "{text}");
+        assert!(text.contains("[repo] [camada] descrição") && text.contains("create_task"));
+        let bad = handle_rpc(&json!({"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"x"}}), |_, _| unreachable!()).unwrap();
+        assert!(bad["error"].is_object());
 
         let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rename_session","arguments":{"title":"x"}}});
         let r = handle_rpc(&call, |name, args| (name == "rename_session" && args["title"] == "x", "ok".into())).unwrap();

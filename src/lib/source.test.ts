@@ -54,11 +54,12 @@ describe("planTask", () => {
   it("card: branch no padrão da empresa e pedido para ler o card", () => {
     const p = planTask("Login SSO", { kind: "card", key: "PF-123" }, ME_MEPRO_URL);
     expect(p.title).toBe("PF-123 · Login SSO");
-    expect(p.branch).toBe("feature/PF-123-login-sso");
-    expect(p.dirName).toBe("PF-123-login-sso");
+    expect(p.branch).toBe("feature/PF-123");
+    expect(p.dirName).toBe("PF-123");
     expect(p.existingBranch).toBe(false);
     expect(p.prompt).toContain("card PF-123");
-    expect(p.prompt).toContain("ME.PRO PF-123 - descrição");
+    expect(p.prompt).toContain("[TIME] ME.PRO PF-123 - Tempo HHhMM - descrição");
+    expect(p.prompt).toContain("commit_info");
     expect(p.card).toEqual({ key: "PF-123", url: "https://me.pro.mercadoe.rocks/pf-123" });
     expect(planTask("", { kind: "card", key: "PF-123" })).toMatchObject({ title: "PF-123", branch: "feature/PF-123" });
   });
