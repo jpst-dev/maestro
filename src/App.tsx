@@ -791,7 +791,57 @@ export default function App() {
         </div>
 
         <main className="center-panel">
-          {view === "board" && (
+          {settingsOpen && (
+            <SettingsDialog
+              settings={settings}
+              gitlab={gitlab ?? null}
+              onGitlab={(info, url) => {
+                const next = { ...settings, gitlabUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setGitlab(info);
+                if (!info) setMrs({});
+              }}
+              jira={jira ?? null}
+              onJira={(info, url) => {
+                const next = { ...settings, jiraUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setJira(info);
+              }}
+              teamcity={teamcity ?? null}
+              onTeamcity={(info, url) => {
+                const next = { ...settings, teamcityUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setTeamcity(info);
+                if (!info) setBuilds({});
+              }}
+              jenkins={jenkins ?? null}
+              onJenkins={(info, url) => {
+                const next = { ...settings, jenkinsUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setJenkins(info);
+                if (!info) setBuilds({});
+              }}
+              github={github ?? null}
+              onGithub={(info, url) => {
+                const next = { ...settings, githubUrl: url };
+                setSettings(next);
+                saveSettings(next);
+                setGithub(info);
+                if (!info) setMrs({});
+              }}
+              onSave={(next) => {
+                setSettings(next);
+                saveSettings(next);
+              }}
+              onCancel={() => setSettingsOpen(false)}
+            />
+          )}
+
+          {view === "board" && !settingsOpen && (
             <Board
               projects={projects}
               sessions={sessions}
@@ -811,7 +861,7 @@ export default function App() {
             />
           )}
 
-          <div className="session-area" style={view === "board" ? { display: "none" } : undefined}>
+          <div className="session-area" style={view === "board" || settingsOpen ? { display: "none" } : undefined}>
           {current && (
             <SessionTabs
               session={current}
@@ -942,7 +992,7 @@ export default function App() {
                 hold={!!s.waitForSetup && !!s.prep && !s.prep.done}
                 resume={s.status === "paused" ? resumeRequest(s) : null}
                 deferred={s.status === "paused" && settings.resumeMode === "lazy"}
-                visible={s.id === selectedId && view === "sessions" && centerOf(s.id).active === "claude"}
+                visible={s.id === selectedId && view === "sessions" && !settingsOpen && centerOf(s.id).active === "claude"}
                 focus={s.view !== "chat"}
                 onStarted={onStarted}
                 onSpawnError={onSpawnError}
@@ -957,7 +1007,7 @@ export default function App() {
                   claudeArgs=""
                   env={s.env}
                   shell
-                  visible={s.id === selectedId && view === "sessions" && centerOf(s.id).active === `sh:${n}`}
+                  visible={s.id === selectedId && view === "sessions" && !settingsOpen && centerOf(s.id).active === `sh:${n}`}
                   onStarted={() => {}}
                   onSpawnError={() => {}}
                 />
@@ -1040,57 +1090,6 @@ export default function App() {
             setEditingId(null);
           }}
           onCancel={() => setEditingId(null)}
-        />
-      )}
-
-      {settingsOpen && (
-        <SettingsDialog
-          settings={settings}
-          gitlab={gitlab ?? null}
-          onGitlab={(info, url) => {
-            const next = { ...settings, gitlabUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setGitlab(info);
-            if (!info) setMrs({});
-          }}
-          jira={jira ?? null}
-          onJira={(info, url) => {
-            const next = { ...settings, jiraUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setJira(info);
-          }}
-          teamcity={teamcity ?? null}
-          onTeamcity={(info, url) => {
-            const next = { ...settings, teamcityUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setTeamcity(info);
-            if (!info) setBuilds({});
-          }}
-          jenkins={jenkins ?? null}
-          onJenkins={(info, url) => {
-            const next = { ...settings, jenkinsUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setJenkins(info);
-            if (!info) setBuilds({});
-          }}
-          github={github ?? null}
-          onGithub={(info, url) => {
-            const next = { ...settings, githubUrl: url };
-            setSettings(next);
-            saveSettings(next);
-            setGithub(info);
-            if (!info) setMrs({});
-          }}
-          onSave={(next) => {
-            setSettings(next);
-            saveSettings(next);
-            setSettingsOpen(false);
-          }}
-          onCancel={() => setSettingsOpen(false)}
         />
       )}
 

@@ -13,6 +13,8 @@ import {
   FileText,
   Globe,
   ListChecks,
+  SlidersHorizontal,
+  Keyboard,
   List,
   CircleCheck,
   CircleX,
@@ -85,6 +87,9 @@ export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);
 export const SummaryIcon = make(List);
 export const BrowserIcon = make(Globe);
+export const GeneralIcon = make(SlidersHorizontal);
+export const IntegrationsIcon = make(Plug);
+export const KeyboardIcon = make(Keyboard);
 export const BackIcon = make(ArrowLeft, 14);
 export const ForwardIcon = make(ArrowRight, 14);
 export const PassIcon = make(CircleCheck, 14);

@@ -9,6 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { EFFORTS, MODELS } from "../lib/model";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { BackIcon, GeneralIcon, IntegrationsIcon, KeyboardIcon } from "./Icons";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
 type Props = {
@@ -24,31 +25,42 @@ type Props = {
   onTeamcity: (info: TokenInfo | null, url: string) => void;
   jenkins: TokenInfo | null;
   onJenkins: (info: TokenInfo | null, url: string) => void;
+  /** Cada mudança é salva na hora (como numa página de configurações). */
   onSave: (settings: Settings) => void;
+  /** "Voltar": sai da página. */
   onCancel: () => void;
 };
 
 const SHORTCUTS: [string, string][] = [
   ["T", "Nova tarefa"],
-  ["W", "Fechar sessão atual"],
-  ["1…9", "Ir para a aba 1 a 9"],
+  ["K", "Buscar sessão"],
+  ["W", "Fechar a aba (na do Claude, a sessão)"],
+  ["1…9", "Ir para a sessão 1 a 9"],
+  ["M", "Alternar entre terminal e chat"],
   ["U", "Ir para a próxima sessão que precisa de você"],
   ["E", "Mostrar só o que precisa de você"],
   ["B", "Alternar entre sessões e quadro"],
-  ["O", "Mostrar ou esconder o código da sessão"],
+  ["O", "Mostrar ou esconder o painel da sessão"],
   ["P", "Buscar arquivo da sessão pelo nome"],
   ["L", "Recolher ou mostrar a barra lateral"],
 ];
 
+/** Atalhos que não seguem o padrão Ctrl+Shift / Cmd. */
+const FIXED_SHORTCUTS: [string, string][] = [
+  ["Ctrl+Tab", "Próxima aba da sessão"],
+  ["Ctrl+Shift+Tab", "Aba anterior da sessão"],
+  ["Ctrl+Shift+`", "Novo terminal na pasta da sessão"],
+];
+
 type Section = "general" | "integrations" | "shortcuts";
-const SECTIONS: [Section, string][] = [
-  ["general", "Geral"],
-  ["integrations", "Integrações"],
-  ["shortcuts", "Atalhos"],
+const SECTIONS: [Section, string, () => React.ReactElement][] = [
+  ["general", "Geral", GeneralIcon],
+  ["integrations", "Integrações", IntegrationsIcon],
+  ["shortcuts", "Atalhos", KeyboardIcon],
 ];
 
 export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, onSave, onCancel }: Props) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<Section>("general");
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [model, setModel] = useState(settings.model);
@@ -86,17 +98,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   );
   const clean = (url: string, fallback: string) => url.trim().replace(/\/+$/, "") || fallback;
 
-  useEffect(() => {
-    ref.current?.showModal();
-  }, []);
-
-  return (
-    <dialog ref={ref} className="dialog dialog-settings" onClose={onCancel}>
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSave({
+  const build = (): Settings => ({
             ...settings,
             claudeArgs: claudeArgs.trim(),
             model,
@@ -112,17 +114,51 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             resumeMode,
             notify,
             defaultView,
-          });
-        }}
-      >
-        <h2>Configurações</h2>
-        <div className="segmented dialog-sections" role="tablist" aria-label="Seções">
-          {SECTIONS.map(([id, label]) => (
-            <button key={id} type="button" role="tab" aria-selected={section === id} aria-pressed={section === id} onClick={() => setSection(id)}>
-              {label}
-            </button>
-          ))}
-        </div>
+  });
+  // Salva cada mudança (texto espera o fim da digitação).
+  const buildRef = useRef(build);
+  buildRef.current = build;
+  const first = useRef(true);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [claudeArgs, model, effort, meproUrl, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  const back = () => {
+    if (timer.current !== undefined) {
+      window.clearTimeout(timer.current);
+      onSave(buildRef.current());
+    }
+    onCancel();
+  };
+  // Esc volta, como fechava o diálogo.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !(e.target as HTMLElement).closest("input, select, textarea")) back();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  return (
+    <div ref={ref} className="dialog settings-page">
+      <nav className="settings-nav" aria-label="Seções das configurações">
+        <button type="button" className="settings-nav-item settings-back" onClick={back}>
+          <BackIcon /> Voltar
+        </button>
+        {SECTIONS.map(([id, label, Icon]) => (
+          <button key={id} type="button" className="settings-nav-item" aria-current={section === id || undefined} onClick={() => setSection(id)}>
+            <Icon /> {label}
+          </button>
+        ))}
+      </nav>
+      <form className="settings-content" onSubmit={(e) => e.preventDefault()}>
+        <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "general"}>
         <div className="field-row">
@@ -297,19 +333,17 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <dd>{label}</dd>
             </div>
           ))}
+          {FIXED_SHORTCUTS.map(([key, label]) => (
+            <div key={key}>
+              <dt className="mono">{key}</dt>
+              <dd>{label}</dd>
+            </div>
+          ))}
         </dl>
         </div>
-
-        <div className="dialog-actions">
-          <button type="button" className="btn btn-ghost" onClick={onCancel}>
-            Cancelar
-          </button>
-          <button type="submit" className="btn btn-accent">
-            Salvar
-          </button>
-        </div>
+        <p className="muted small settings-saved">As mudanças são salvas na hora. Sessões já abertas não mudam.</p>
       </form>
-    </dialog>
+    </div>
   );
 }
 

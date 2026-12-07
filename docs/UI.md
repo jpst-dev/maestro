@@ -174,8 +174,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Faixa da sessão:** uma linha de 40 px: sigla + projeto · branch · pasta ·
   tarefa · MR; à direita o preparo, modelo e contexto, Terminal/Chat e ações.
   O estado não se repete aqui (já está na aba e na lateral).
-- **Diálogos longos:** dividir em seções com `segmented` (ex.: Configurações:
-  Geral, Integrações, Atalhos) em vez de rolar. 16 px entre grupos de campos.
+- **Diálogos longos:** dividir em seções com `segmented` em vez de rolar.
+  16 px entre grupos de campos.
+- **Configurações:** página no lugar do conteúdo central (as sessões seguem
+  rodando), seções à esquerda com "Voltar" (ou Esc). Cada mudança salva na
+  hora; não há Salvar/Cancelar.
 - **Quadro:** raias no estilo do agent-orchestrator (Trabalhando, Precisa de
   você, Em revisão, Pronto para merge, Mergeado só quando tiver cartão). As
   raias são uma grade contínua separada por linhas de 1 px; a cor da raia

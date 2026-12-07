@@ -771,8 +771,19 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .swatch-custom input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100% !important; cursor: pointer; }
 
 /* Configurações: seções e atalhos */
-.dialog-settings { width: 520px; }
-.dialog-sections { margin-bottom: var(--space-5); }
+/* Configurações como página (no lugar do conteúdo central), com seções à esquerda. */
+.settings-page { flex: 1; min-height: 0; width: auto; display: flex; padding: 0; border: none; border-radius: 0; box-shadow: none; background: transparent; }
+.settings-nav { width: 220px; flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-0); padding: var(--space-3) var(--space-2); border-right: 1px solid var(--border); }
+.settings-nav-item { display: flex; align-items: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-3); border: none; border-radius: var(--radius); background-color: transparent; color: var(--muted); font-size: var(--text-md); text-align: left; cursor: pointer; }
+.settings-nav-item:hover { color: var(--text); background-image: linear-gradient(var(--hover), var(--hover)); }
+.settings-nav-item[aria-current] { background-color: var(--selected); color: var(--text); }
+.settings-back { margin-bottom: var(--space-2); }
+.settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--space-6) var(--space-8) var(--space-8); }
+.settings-content > * { max-width: 680px; }
+.settings-content h1 { margin: 0 0 var(--space-5); font-size: var(--text-xl); font-weight: 600; }
+.settings-page .dialog-section { min-height: 0; padding: var(--space-5); border-radius: var(--radius-lg); background: var(--raised); }
+.settings-page .dialog-section:has(.integrations) { padding: 0; background: none; }
+.settings-saved { margin: var(--space-4) 0 0; }
 .dialog-section { min-height: 300px; display: flex; flex-direction: column; }
 .dialog-section[hidden] { display: none; }
 .shortcuts { margin: 0; display: grid; gap: var(--space-3); }
