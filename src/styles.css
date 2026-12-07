@@ -350,7 +350,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .menu-check { width: 14px; display: inline-flex; flex-shrink: 0; }
 .menu-check svg { color: var(--accent); }
 .session-error { color: var(--danger-text); font-size: var(--text-sm); font-weight: 600; }
-.header-actions { display: flex; gap: var(--space-1); }
+.header-actions { display: flex; align-items: center; gap: var(--space-1); }
 .header-icon { width: var(--control-md); height: var(--control-md); }
 .header-icon svg { width: 18px; height: 18px; }
 .header-actions .menu { top: calc(100% + var(--space-1)); }
@@ -375,8 +375,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .workspace-code { flex-shrink: 1; min-width: 0; display: flex; }
 
 /* Troca Terminal/Chat no cabeçalho da sessão */
-.view-switch { flex: none; background: var(--bg-deep); }
-.view-switch button { gap: var(--space-1); }
+/* Mesma altura dos ícones do cabeçalho (32 px): 2 px de borda interna + botões de 28 px. */
+.view-switch { flex: none; height: var(--control-md); align-items: center; padding: var(--space-0); gap: var(--space-0); background: var(--bg-deep); }
+.view-switch button { height: var(--control-sm); padding: 0 var(--space-3); gap: var(--space-1); }
 .view-switch svg { width: 14px; height: 14px; }
 
 /* ==========================================================================
