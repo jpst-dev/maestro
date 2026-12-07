@@ -11,6 +11,11 @@ import {
   FileText,
   Globe,
   ListChecks,
+  List,
+  CircleCheck,
+  CircleX,
+  CircleDot,
+  GitPullRequest,
   ListTodo,
   MessagesSquare,
   Plug,
@@ -76,6 +81,11 @@ export const SendIcon = make(ArrowUp);
 export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);
+export const SummaryIcon = make(List);
+export const PassIcon = make(CircleCheck, 14);
+export const FailIcon = make(CircleX, 14);
+export const RunningIcon = make(CircleDot, 14);
+export const PullRequestIcon = make(GitPullRequest, 14);
 export const FileIcon = make(FileText, 14);
 
 /** Ícone de cada tipo de ferramenta na conversa. */

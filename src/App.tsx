@@ -16,6 +16,7 @@ import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
+import { SessionSummary } from "./components/SessionSummary";
 import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
 import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
@@ -36,7 +37,7 @@ import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
-import { AttentionIcon, ChatIcon, CloseIcon, CodeIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
+import { AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu } from "./components/ActionMenu";
 
@@ -863,10 +864,10 @@ export default function App() {
                   className="icon-btn"
                   aria-pressed={codeLayout.expanded}
                   onClick={toggleCode}
-                  aria-label={codeLayout.expanded ? "Recolher os arquivos da sessão" : "Mostrar os arquivos da sessão"}
-                  data-tip={`${codeLayout.expanded ? "Recolher" : "Mostrar"} os arquivos da sessão (${shortcutLabel("O")})`}
+                  aria-label={codeLayout.expanded ? "Recolher o painel da sessão" : "Mostrar o painel da sessão (resumo e arquivos)"}
+                  data-tip={`${codeLayout.expanded ? "Recolher" : "Mostrar"} o painel da sessão (${shortcutLabel("O")})`}
                 >
-                  <CodeIcon />
+                  <SidePanelIcon open={codeLayout.expanded} />
                 </button>
                 <ActionMenu
                   label="Opções da sessão"
@@ -973,6 +974,20 @@ export default function App() {
                   showEditor={fileShown}
                   fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
                   onFiles={(tabs, active, opened) => onFiles(current.id, tabs, active, opened)}
+                  summary={
+                    currentProject && (
+                      <SessionSummary
+                        session={current}
+                        project={currentProject}
+                        state={mrs[current.id]}
+                        builds={builds[current.id]}
+                        feedbackMode={settings.feedbackMode}
+                        onFeedback={(fb) => sendFeedback(current.id, fb)}
+                        connected={connected.length > 0}
+                        onConnect={() => setSettingsOpen(true)}
+                      />
+                    )
+                  }
                 />
               </Suspense>
             </div>
