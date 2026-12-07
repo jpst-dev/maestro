@@ -25,8 +25,14 @@ export const WAITING_BUILD = "Waiting for Build";
 /** Status de onde o merge do MR leva o card para Waiting for Build. */
 const BEFORE_BUILD = [IN_DEV, "Revisão de Código", "Em Andamento"];
 
-/** Chave do ME.PRO da sessão (cards do Jira ficam de fora). */
-export const meproKey = (s: Session) => (s.card && s.card.tracker !== "jira" ? s.card.key : null);
+/**
+ * Chave do ME.PRO da sessão: a do card de onde nasceu ou, se abriu por uma
+ * branch (`feature/PI-6037`), a que está no nome dela. Issues do Jira ficam de fora.
+ */
+export function meproKey(s: Pick<Session, "card" | "branch">): string | null {
+  if (s.card) return s.card.tracker === "jira" ? null : s.card.key;
+  return s.branch?.match(/(?:^|\/)([A-Z][A-Z0-9]*-\d+)(?![\w])/)?.[1] ?? null;
+}
 
 /** Para onde o card deve ir neste momento, ou null para não mexer. */
 export function nextStatus(card: MeproCard | undefined, event: "open" | "merged"): string | null {

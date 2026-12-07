@@ -22,6 +22,10 @@ describe("mepro", () => {
   it("chave só de cards do ME.PRO", () => {
     expect(meproKey({ card: { key: "PI-1", url: "" } } as Session)).toBe("PI-1");
     expect(meproKey({ card: { key: "AB-1", url: "", tracker: "jira" } } as Session)).toBeNull();
+    expect(meproKey({ card: null, branch: "feature/PI-6037" })).toBe("PI-6037");
+    expect(meproKey({ card: null, branch: "PD-10-login" })).toBe("PD-10");
+    expect(meproKey({ card: null, branch: "develop" })).toBeNull();
+    expect(meproKey({ card: { key: "PI-1", url: "" }, branch: "feature/PD-9" })).toBe("PI-1");
     expect(cardLine(card(IN_DEV, "in_progress"))).toBe("In Development · Ana");
   });
 });

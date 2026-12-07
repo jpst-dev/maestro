@@ -22,6 +22,7 @@ if (new URLSearchParams(location.search).has("retomar")) {
     { id: "r0", projectId: "p1", title: "PI-6024 · Preferências do comprador", branch: "develop", cwd: "C:/repos/meweb", card: { key: "PI-6024", url: "https://me.pro.mercadoe.rocks/PI-6024" }, claudeSession: "c-0" },
     { id: "r1", projectId: "p1", parent: "PI-6024", card: { key: "PF-1234", url: "https://me.pro.mercadoe.rocks/PF-1234" }, title: "PF-1234 Corrigir cálculo de frete", branch: "feature/PF-1234-frete", cwd: "C:/wt/PF-1234/meweb", worktreePath: "C:/wt/PF-1234/meweb", summary: "Ajusta o arredondamento do frete", claudeSession: "c-1", usage: u("claude-opus-5-5", "Opus 5.5", "high") },
     { id: "r2", projectId: "p2", parent: "PI-6024", title: "Paginação da API", branch: "feature/paginacao", cwd: "C:/repos/service-sheet-api", summary: "Adiciona cursor na listagem", claudeSession: "c-2", interrupted: true, permissionMode: "plan", usage: u("claude-sonnet-5-5", "Sonnet 5.5", "medium") },
+    { id: "r4", projectId: "p2", title: "feature/PI-6050", branch: "feature/PI-6050", cwd: "C:/wt/PI-6050/service-sheet-api", worktreePath: "C:/wt/PI-6050/service-sheet-api", summary: "pode commitar", claudeSession: "c-4" },
     { id: "r3", projectId: "p3", title: "Retomar conversas", branch: "main", cwd: "C:/repos/claude-workspace", claudeSession: "c-3" },
   ];
 }
@@ -88,8 +89,9 @@ mockIPC(
         return "## TeamCity \"MeWeb Build\" falhou\nhttps://tc/981";
       case "git_branches":
         return ["main", "develop"];
+      // A branch da sessão salva (o quadro relê a cada atualização); senão develop.
       case "git_branch":
-        return "develop";
+        return (store.sessions as any[] | undefined)?.find((x) => x.cwd === a.path)?.branch ?? "develop";
       case "repo_config_read":
         return null;
       case "orca_config_read":

@@ -4,7 +4,7 @@ import type { Project, Session } from "../types";
 import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crKind, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { CommentIcon } from "./Icons";
+import { BranchIcon, CommentIcon } from "./Icons";
 import { cardLine, meproKey, nextStatus, type MeproCard } from "../lib/mepro";
 
 type Props = {
@@ -159,36 +159,38 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
   const error = state && "error" in state ? state.error : null;
   // MR mergeado com o card ainda antes de Waiting for Build no ME.PRO.
   const stale = cr?.state === "merged" && nextStatus(card, "merged");
+  // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
+  const title = card?.titulo && session.title === session.branch ? card.titulo : session.title;
+  const attention = status.tone === "attention" || status.tone === "danger";
   return (
-    <article className="board-card">
+    <article className="board-card" data-attention={attention || undefined}>
       <button type="button" className="board-card-main" onClick={onOpen} data-tip="Abrir a sessão">
-        <span className="board-card-top">
-          <span className="board-status" data-tone={status.tone}>
-            <span className="board-status-dot" aria-hidden="true" />
-            {status.label}
+        <span className="board-card-head">
+          <span title={project.name}>
+            <Monogram project={project} size={20} />
           </span>
-          <span className="spacer" />
-          <span className="board-card-project" title={project.name}>
-            <Monogram project={project} size={16} />
-            <span className="mono">{project.name}</span>
-          </span>
+          <span className="board-card-title">{title}</span>
         </span>
-        <span className="board-card-title">{session.title}</span>
-        {activity && (
-          <span className="board-card-activity small" title={activity}>
-            {activity}
+        <span className="board-card-meta">
+          <span className="board-card-branch mono" title={session.branch ?? undefined}>
+            <BranchIcon />
+            {session.parent ? `${session.parent} › ` : ""}
+            {session.branch ?? "sem git"}
           </span>
-        )}
-        {card && (
-          <span className={`small board-card-mepro${stale ? " warning" : ""}`} title={card.titulo ?? undefined}>
-            ME.PRO: {cardLine(card)}
-            {stale && ` · MR mergeado, mover para ${stale}`}
-          </span>
-        )}
-        <span className="mono small muted board-card-branch" title={session.branch ?? undefined}>
-          {session.parent ? `${session.parent} › ` : ""}
-          {session.card ? `${session.card.key} · ` : ""}
-          {session.branch ?? "sem git"}
+          {activity && (
+            <span className="board-card-activity" title={activity}>
+              {activity}
+            </span>
+          )}
+          {card && (
+            <span className={`board-card-mepro${stale ? " warning" : ""}`} title={card.titulo ?? undefined}>
+              <span className="board-mepro-key mono">{card.key}</span>
+              <span className="board-mepro-text">
+                {cardLine(card)}
+                {stale && ` · MR mergeado, mover para ${stale}`}
+              </span>
+            </span>
+          )}
         </span>
       </button>
       {fb && (
@@ -208,48 +210,56 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
           </button>
         </div>
       )}
-      <footer className="board-card-foot mono small">
-        {cr ? (
-          <button type="button" className="board-pr" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir o ${crKind(cr.provider)}: ${cr.title}`}>
-            {crFooter(cr)}
-          </button>
-        ) : error || (buildError && builds.length === 0) ? (
-          <span className="board-card-error" title={error ?? buildError ?? undefined}>
-            {error ?? buildError}
+      <footer className="board-card-foot small">
+        <div className="board-card-row">
+          <span className="board-status" data-tone={status.tone}>
+            {status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />}
+            {status.label}
           </span>
-        ) : (
-          <span className="muted">{state && "loading" in state ? "buscando PR…" : crFooter(null)}</span>
-        )}
-        <span className="spacer" />
-        {cr?.state === "open" && cr.ci !== "none" && (
-          <span className="board-ci" data-ci={cr.ci} title={CI_LABEL[cr.ci]}>
-            CI {cr.ci === "passed" ? "✓" : cr.ci === "failed" ? "✗" : "…"}
-          </span>
-        )}
-        {builds.map((b) => (
-          <button
-            key={`${b.provider}:${b.config}`}
-            type="button"
-            className="board-ci board-build"
-            data-ci={b.ci}
-            onClick={() => b.webUrl && openUrl(b.webUrl)}
-            data-tip={`${b.name} #${b.number} no ${BUILD_NAME[b.provider]}: ${BUILD_STATE[b.ci]}${b.statusText ? ` · ${b.statusText}` : ""}`}
-            data-tip-side="left"
-          >
-            {BUILD_NAME[b.provider]} {mark(b.ci)}
-          </button>
-        ))}
-        {cr && cr.approvedBy.length > 0 && (
-          <span className="tag tag-ok" title={`Aprovado por ${cr.approvedBy.join(", ")}`}>
-            ✓ {cr.approvedBy.length}
-          </span>
-        )}
-        {cr && cr.comments > 0 && (
-          <span className="board-comments muted" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}`}>
-            <CommentIcon />
-            {cr.comments}
-          </span>
-        )}
+          <span className="spacer" />
+          {cr?.state === "open" && cr.ci !== "none" && (
+            <span className="board-ci mono" data-ci={cr.ci} title={CI_LABEL[cr.ci]}>
+              CI {cr.ci === "passed" ? "✓" : cr.ci === "failed" ? "✗" : "…"}
+            </span>
+          )}
+          {builds.map((b) => (
+            <button
+              key={`${b.provider}:${b.config}`}
+              type="button"
+              className="board-ci board-build mono"
+              data-ci={b.ci}
+              onClick={() => b.webUrl && openUrl(b.webUrl)}
+              data-tip={`${b.name} #${b.number} no ${BUILD_NAME[b.provider]}: ${BUILD_STATE[b.ci]}${b.statusText ? ` · ${b.statusText}` : ""}`}
+              data-tip-side="left"
+            >
+              {BUILD_NAME[b.provider]} {mark(b.ci)}
+            </button>
+          ))}
+          {cr && cr.approvedBy.length > 0 && (
+            <span className="tag tag-ok" title={`Aprovado por ${cr.approvedBy.join(", ")}`}>
+              ✓ {cr.approvedBy.length}
+            </span>
+          )}
+          {cr && cr.comments > 0 && (
+            <span className="board-comments muted" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}`}>
+              <CommentIcon />
+              {cr.comments}
+            </span>
+          )}
+        </div>
+        <div className="board-card-row mono">
+          {cr ? (
+            <button type="button" className="board-pr" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir o ${crKind(cr.provider)}: ${cr.title}`} data-state={cr.state}>
+              {crFooter(cr)}
+            </button>
+          ) : error || (buildError && builds.length === 0) ? (
+            <span className="board-card-error" title={error ?? buildError ?? undefined}>
+              {error ?? buildError}
+            </span>
+          ) : (
+            <span className="muted">{state && "loading" in state ? "buscando PR…" : crFooter(null)}</span>
+          )}
+        </div>
       </footer>
     </article>
   );
