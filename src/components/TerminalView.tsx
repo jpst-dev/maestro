@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { enableGpu, getTerminal } from "../lib/terminals";
 import { isMac, matchShortcut } from "../lib/shortcuts";
+import type { resumeRequest } from "../lib/restore";
 
 type Props = {
   sessionId: string;
@@ -14,13 +15,49 @@ type Props = {
   /** MCPs de serviço (GitHub, GitLab, Jira) para esta sessão. */
   externalMcp?: { kind: string; baseUrl: string }[];
   env?: Record<string, string>;
+  /** Conversa a retomar (`claude --resume`), para abas reabertas com o app. */
+  resume?: ReturnType<typeof resumeRequest>;
+  /** Só abre o Claude quando a aba aparecer na tela (abas reabertas). */
+  deferred?: boolean;
   /** Segura o Claude até o preparo da worktree terminar (wait-for-setup). */
   hold?: boolean;
-  onSpawnError: (message: string) => void;
+  onStarted: (id: string) => void;
+  onSpawnError: (id: string, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, externalMcp, env, hold = false, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  // Valores da criação: a função é chamada uma vez, na montagem ou ao aparecer.
+  const spawnRef = useRef<() => void>(() => {});
+  spawnRef.current = () => {
+    const entry = getTerminal(sessionId);
+    if (entry.spawned) return;
+    if (hold) {
+      if (!entry.waiting) {
+        entry.waiting = true;
+        entry.term.write("\x1b[2mO Claude abre quando o setup do orca.yaml terminar (setupAgentStartupPolicy: wait-for-setup)…\x1b[0m\r\n");
+      }
+      return;
+    }
+    entry.spawned = true;
+    invoke("pty_spawn", {
+      id: sessionId,
+      cwd,
+      cols: entry.term.cols,
+      rows: entry.term.rows,
+      extraArgs: claudeArgs,
+      prompt: prompt ?? null,
+      context: context ?? null,
+      env: env ?? null,
+      externalMcp: externalMcp ?? [],
+      resume: resume ?? null,
+    })
+      .then(() => onStarted(sessionId))
+      .catch((e) => {
+        entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
+        onSpawnError(sessionId, String(e));
+      });
+  };
 
   useEffect(() => {
     const host = ref.current;
@@ -40,34 +77,26 @@ export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, cont
     // Atalhos do app passam direto pelo terminal até a janela.
     entry.term.attachCustomKeyEventHandler((e) => !(e.type === "keydown" && matchShortcut(e, isMac)));
 
+    if (!deferred) spawnRef.current();
+
     const observer = new ResizeObserver(fitSafely);
     observer.observe(host);
     return () => observer.disconnect();
-    // claudeArgs e prompt só valem na criação da sessão.
-  }, [sessionId, cwd, onSpawnError]);
+    // claudeArgs, prompt e resume só valem na criação da sessão.
+  }, [sessionId, cwd]);
 
-  // Abre o terminal com o Claude; com `hold`, espera o preparo terminar.
+  // wait-for-setup: abre o Claude quando o preparo termina.
   useEffect(() => {
-    const entry = getTerminal(sessionId);
-    if (entry.spawned) return;
-    if (hold) {
-      if (!entry.waiting) {
-        entry.waiting = true;
-        entry.term.write("\x1b[2mO Claude abre quando o setup do orca.yaml terminar (setupAgentStartupPolicy: wait-for-setup)…\x1b[0m\r\n");
-      }
-      return;
-    }
-    entry.spawned = true;
-    invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs, prompt: prompt ?? null, context: context ?? null, env: env ?? null, externalMcp: externalMcp ?? [] }).catch((e) => {
-      entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
-      onSpawnError(String(e));
-    });
-    // claudeArgs e prompt só valem na criação da sessão.
-  }, [sessionId, cwd, hold, onSpawnError]);
+    if (!hold && !deferred) spawnRef.current();
+  }, [hold, deferred]);
 
   useEffect(() => {
     if (visible) {
       const entry = getTerminal(sessionId);
+      // Aba reaberta: a conversa volta na primeira vez que ela aparece, já
+      // no tamanho certo (o Claude desenha a conversa antiga na largura dada).
+      if (!entry.spawned && ref.current && ref.current.offsetWidth > 0) entry.fit.fit();
+      spawnRef.current();
       requestAnimationFrame(() => {
         if (ref.current && ref.current.offsetWidth > 0) entry.fit.fit();
         entry.term.focus();

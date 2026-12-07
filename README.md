@@ -4,7 +4,8 @@ Interface desktop para trabalhar com várias sessões do [Claude Code](https://d
 
 - Cada projeto tem uma **cor e uma sigla** que aparecem na barra lateral, nas abas e no cabeçalho, para você saber de cara qual sessão é de qual projeto.
 - Cada sessão é um **terminal de verdade** (PowerShell no Windows, o seu shell no macOS/Linux) que já abre rodando o Claude Code. Login, comandos, MCPs e `CLAUDE.md` funcionam como sempre, e ao sair do Claude (Ctrl+C, `/exit`) você continua no terminal, na pasta da tarefa.
-- O status de cada sessão vem dos *hooks* do Claude Code e tem ícone com forma própria, não só cor: **Trabalhando** (arco girando), **Precisa de você** (?), **Terminou** (✓, fica marcado até você abrir a sessão), **Erro** (! em triângulo, ex.: limite de uso), **Pronta** (círculo vazado) e **Claude encerrado** (quadrado).
+- O status de cada sessão vem dos *hooks* do Claude Code e tem ícone com forma própria, não só cor: **Trabalhando** (arco girando), **Precisa de você** (?), **Terminou** (✓, fica marcado até você abrir a sessão), **Erro** (! em triângulo, ex.: limite de uso), **Pronta** (círculo vazado), **Pausada** (aba reaberta esperando você abrir) e **Claude encerrado** (quadrado).
+- **Retomar ao reabrir o app**: as abas voltam como estavam (projeto, título, branch, worktree, card) e o Claude continua cada conversa com `claude --resume <id>`, no mesmo modelo, esforço e modo de permissão (plano, aceitar edições, auto; "pular permissões" só volta se estiver nos argumentos extras). O id da conversa vem dos hooks e acompanha o `/clear`. Por padrão a aba fica **Pausada** (ícone de pausa) e só retoma quando você abre, para o app abrir leve com muitas abas; quem estava trabalhando quando o app fechou fica marcado. O primeiro pedido e o texto da issue nunca são repetidos. Se a conversa não existe mais (nunca recebeu pedido), abre uma nova; se a worktree foi apagada, a aba mostra o erro. Em Configurações › Geral dá para retomar todas na hora ou começar sem abas.
 - Cada projeto na barra lateral mostra o estado mais urgente das suas sessões. O filtro "Precisa de você" e o botão **Próxima** (⌘/Ctrl+Shift+U) levam à sessão que espera há mais tempo.
 - Cada aba mostra o resumo de uma linha do último pedido. O cabeçalho da sessão mostra modelo, esforço, contexto usado, subagentes e a ferramenta em uso; a barra do topo mostra os limites de 5 horas e 7 dias do plano.
 
@@ -91,7 +92,9 @@ Ao abrir uma sessão, o app inicia `claude --settings <arquivo>` com:
 Se você rodar `claude` de novo no terminal da sessão, essa nova execução não atualiza o status. Interromper com Esc não dispara hook, então a sessão segue como "Trabalhando" até o próximo pedido.
 As configurações do seu projeto e do usuário continuam valendo; os hooks são somados a elas.
 
-> No Windows, o Claude Code roda os hooks pelo Git Bash (que ele já exige). O app grava o caminho do estado com barras normais (`C:/...`) para funcionar nesse shell.
+> Os hooks mandam cada evento por HTTP ao servidor local do app (127.0.0.1, com token), sem passar por shell. Assim o estado funciona igual no Windows, com ou sem Git Bash. Só o `SessionStart`, que não aceita HTTP, ainda roda como comando (Git Bash no Windows); se ele falhar, a sessão só perde o reinício do resumo no `/clear`.
+>
+> Quando uma sessão que não está na tela termina, erra ou pede aprovação, o app mostra uma notificação do sistema; clicar nela traz a janela e abre a sessão. Dá para desligar em Configurações › Geral.
 
 ## Próximos passos
 

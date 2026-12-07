@@ -10,9 +10,10 @@ import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeV
 import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { projectsFromPaths } from "./lib/projects";
-import { applyActivity, attentionQueue, nextInQueue } from "./lib/attention";
+import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
 import { EDITION } from "./lib/edition";
-import { DEFAULT_SETTINGS, loadProjects, loadSettings, saveProjects, saveSettings, type Settings } from "./lib/storage";
+import { DEFAULT_SETTINGS, loadProjects, loadSessions, loadSettings, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
+import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
@@ -67,6 +68,8 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const [view, setView] = useState<"sessions" | "board">("sessions");
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
@@ -86,9 +89,14 @@ export default function App() {
   const [findSignal, setFindSignal] = useState(0);
 
   useEffect(() => {
-    Promise.all([loadProjects(), loadSettings()]).then(([p, st]) => {
+    Promise.all([loadProjects(), loadSettings()]).then(async ([p, st]) => {
+      // Abas da última vez voltam pausadas; o Claude retoma cada conversa com --resume.
+      const restored = st.resumeMode === "off" ? [] : await loadSessions(p.map((x) => x.id)).catch(() => []);
+      const lastSelected = localStorage.getItem("selectedSession");
       setProjects(p);
       setSettings(st);
+      setSessions(restored);
+      setSelectedId(restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
       setLoaded(true);
       invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
         .then(setGitlab)
@@ -118,6 +126,19 @@ export default function App() {
     if (loaded) saveProjects(projects);
   }, [projects, loaded]);
 
+  // Abas abertas e a conversa de cada uma, para retomar ao reabrir o app.
+  // Os hooks mudam as sessões a toda hora: grava no máximo a cada meio segundo.
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = window.setTimeout(() => saveSessions(sessions).catch(() => {}), 500);
+    return () => window.clearTimeout(timer);
+  }, [sessions, loaded]);
+  useEffect(() => {
+    if (!loaded) return;
+    if (selectedId) localStorage.setItem("selectedSession", selectedId);
+    else localStorage.removeItem("selectedSession");
+  }, [selectedId, loaded]);
+
   // Sessão na tela: os eventos chegam fora do ciclo do React.
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
@@ -138,13 +159,28 @@ export default function App() {
   useEffect(() => {
     const update = (id: string, fn: (s: Session) => Session) =>
       setSessions((prev) => prev.map((s) => (s.id === id ? fn(s) : s)));
+    const lastStatus = new Map<string, Session["status"]>();
     const unlisteners = [
       listen<{ id: string; data: string }>("pty://output", ({ payload }) => {
         writeToTerminal(payload.id, payload.data);
       }),
       listen<ActivityPayload>("pty://activity", ({ payload }) => {
         const watching = payload.id === selectedRef.current && document.hasFocus();
+        // Estado anterior guardado aqui: dois eventos seguidos (pedido de
+        // permissão + aviso) chegam antes do React atualizar a lista.
+        const session = sessionsRef.current.find((s) => s.id === payload.id);
+        const previous = lastStatus.get(payload.id) ?? session?.status;
+        lastStatus.set(payload.id, payload.status);
+        if (session && previous && settingsRef.current.notify) {
+          const project = projectsRef.current.find((p) => p.id === session.projectId);
+          const note = notificationFor({ ...session, status: previous }, payload, watching, project?.name);
+          if (note) invoke("notify_session", { sessionId: payload.id, ...note }).catch(() => {});
+        }
         update(payload.id, (s) => applyActivity(s, payload, watching));
+      }),
+      // Clique numa notificação: abre a sessão dela.
+      listen<string>("notification://open", ({ payload }) => {
+        if (sessionsRef.current.some((s) => s.id === payload)) setSelectedId(payload);
       }),
       listen<Omit<Usage, "receivedAt"> & { id: string }>("pty://usage", ({ payload }) => {
         const { id, ...usage } = payload;
@@ -154,9 +190,10 @@ export default function App() {
         const { id, ...prep } = payload;
         update(id, (s) => ({ ...s, prep }));
       }),
-      listen<{ id: string }>("pty://exit", ({ payload }) =>
-        update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false })),
-      ),
+      listen<{ id: string }>("pty://exit", ({ payload }) => {
+        lastStatus.set(payload.id, "exited");
+        update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false }));
+      }),
     ];
     return () => {
       unlisteners.forEach((p) => p.then((off) => off()));
@@ -438,7 +475,12 @@ export default function App() {
     setClosing(null);
   };
 
-  const onSpawnError = useCallback(() => {}, []);
+  const onStarted = useCallback((id: string) => {
+    setSessions((prev) => prev.map((s) => (s.id === id && s.status === "paused" ? { ...s, status: "idle" } : s)));
+  }, []);
+  const onSpawnError = useCallback((id: string, message: string) => {
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "error", error: message } : s)));
+  }, []);
 
   const next = nextInQueue(sessions, selectedId);
   const goToNext = () => {
@@ -796,7 +838,10 @@ export default function App() {
                 externalMcp={externalMcp}
                 env={s.env}
                 hold={!!s.waitForSetup && !!s.prep && !s.prep.done}
-                visible={s.id === selectedId}
+                resume={s.status === "paused" ? resumeRequest(s) : null}
+                deferred={s.status === "paused" && settings.resumeMode === "lazy"}
+                visible={s.id === selectedId && view === "sessions"}
+                onStarted={onStarted}
                 onSpawnError={onSpawnError}
               />
             ))}
