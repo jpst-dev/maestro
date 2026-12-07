@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
-import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crKind, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
+import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { BranchIcon, CommentIcon } from "./Icons";
-import { cardLine, meproKey, nextStatus, type MeproCard } from "../lib/mepro";
+import { ForwardIcon, CommentIcon } from "./Icons";
+import { meproKey, nextStatus, type MeproCard } from "../lib/mepro";
 
 type Props = {
   projects: Project[];
@@ -25,6 +25,8 @@ type Props = {
   feedbackMode: FeedbackMode;
   /** Manda ao Claude o que o PR pede (CI, review, conflito). */
   onFeedback: (id: string, fb: Feedback) => void;
+  /** Move o card no ME.PRO para o status que o merge pede. */
+  onMoveCard: (key: string) => void;
 };
 
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
@@ -123,6 +125,7 @@ export function Board(p: Props) {
                       feedbackMode={p.feedbackMode}
                       onOpen={() => p.onOpen(s.id)}
                       onFeedback={(fb) => p.onFeedback(s.id, fb)}
+                      onMoveCard={p.onMoveCard}
                     />
                   ) : null;
                 })}
@@ -145,9 +148,18 @@ type CardProps = {
   feedbackMode: FeedbackMode;
   onOpen: () => void;
   onFeedback: (fb: Feedback) => void;
+  onMoveCard: (key: string) => void;
 };
 
-function BoardCard({ session, project, state, builds: buildState, card, feedbackMode, onOpen, onFeedback }: CardProps) {
+const hhmm = (at: number) => new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+
+/**
+ * Um card responde, de cima para baixo: de quem é (projeto e card do ME.PRO),
+ * o que é (título), o que está acontecendo (último passo do Claude), como está
+ * o MR (estado e sinais) e, só quando há, a ação a tomar. Cada informação
+ * aparece uma vez; branch, responsável e aprovadores ficam no tooltip.
+ */
+function BoardCard({ session, project, state, builds: buildState, card, feedbackMode, onOpen, onFeedback, onMoveCard }: CardProps) {
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
@@ -156,69 +168,60 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
   const busy = !canSendNow(session);
   const status = cardStatus(session, cr, builds);
   const activity = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
-  const error = state && "error" in state ? state.error : null;
+  const error = (state && "error" in state ? state.error : null) ?? (builds.length === 0 ? buildError : null);
   // MR mergeado com o card ainda antes de Waiting for Build no ME.PRO.
-  const stale = cr?.state === "merged" && nextStatus(card, "merged");
+  const stale = cr?.state === "merged" ? nextStatus(card, "merged") : null;
   // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
   const title = card?.titulo && session.title === session.branch ? card.titulo : session.title;
   const attention = status.tone === "attention" || status.tone === "danger";
+  const context = [
+    project.name,
+    session.branch ? `branch ${session.branch}` : "sem git",
+    session.parent ? `tarefa de ${session.parent}` : null,
+    card?.responsavelNome ? `responsável: ${card.responsavelNome}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
   return (
     <article className="board-card" data-attention={attention || undefined}>
-      <button type="button" className="board-card-main" onClick={onOpen} data-tip="Abrir a sessão">
-        <span className="board-card-head">
-          <span title={project.name}>
-            <Monogram project={project} size={20} />
-          </span>
-          <span className="board-card-title">{title}</span>
-        </span>
-        <span className="board-card-meta">
-          <span className="board-card-branch mono" title={session.branch ?? undefined}>
-            <BranchIcon />
-            {session.parent ? `${session.parent} › ` : ""}
-            {session.branch ?? "sem git"}
-          </span>
-          {activity && (
-            <span className="board-card-activity" title={activity}>
-              {activity}
-            </span>
-          )}
+      <button type="button" className="board-card-main" onClick={onOpen} title={context}>
+        <span className="board-card-ctx">
+          <Monogram project={project} size={16} />
+          {/* Com card, o ícone basta para o projeto (o nome fica no tooltip) e o espaço vai ao card. */}
+          {!card && <span className="board-ctx-project">{project.name}</span>}
           {card && (
-            <span className={`board-card-mepro${stale ? " warning" : ""}`} title={card.titulo ?? undefined}>
-              <span className="board-mepro-key mono">{card.key}</span>
-              <span className="board-mepro-text">
-                {cardLine(card)}
-                {stale && ` · MR mergeado, mover para ${stale}`}
-              </span>
-            </span>
+            <>
+              <span className="board-ctx-key mono">{card.key}</span>
+              {card.status && (
+                <span className="board-pill" data-cat={stale ? "stale" : (card.statusCategoria ?? "")}>
+                  {card.status}
+                </span>
+              )}
+            </>
           )}
         </span>
+        <span className="board-card-title">{title}</span>
+        {activity && <span className="board-card-activity">{activity}</span>}
       </button>
-      {fb && (
-        <div className="board-feedback small">
-          {sent ? (
-            <span className="muted">
-              Enviado ao Claude às {new Date(sent).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+      <footer className="board-card-foot small">
+        <span className="board-status" data-tone={status.tone}>
+          {status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />}
+          <span className="board-status-text">{status.label}</span>
+        </span>
+        <span className="board-signals mono">
+          {cr ? (
+            <button type="button" className="board-pr" data-state={cr.state} onClick={() => openUrl(cr.webUrl)} data-tip={`${crFooter(cr)}: ${cr.title}`} data-tip-side="left">
+              {crRef(cr)}
+            </button>
+          ) : error ? (
+            <span className="board-card-error" title={error}>
+              erro
             </span>
           ) : (
-            <span className="muted">
-              {busy ? "O Claude está ocupado; mande quando ele parar." : feedbackMode === "auto" ? "Vai para o Claude na próxima leitura." : `${fb.label}: o Claude pode corrigir.`}
-            </span>
+            <span className="muted">{state && "loading" in state ? "…" : `sem ${session.branch ? "MR" : "git"}`}</span>
           )}
-          <span className="spacer" />
-          <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => onFeedback(fb)} data-tip="Escreve o pedido de correção no terminal do Claude e envia" data-tip-side="left">
-            {sent ? "Mandar de novo" : "Mandar ao Claude"}
-          </button>
-        </div>
-      )}
-      <footer className="board-card-foot small">
-        <div className="board-card-row">
-          <span className="board-status" data-tone={status.tone}>
-            {status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />}
-            {status.label}
-          </span>
-          <span className="spacer" />
           {cr?.state === "open" && cr.ci !== "none" && (
-            <span className="board-ci mono" data-ci={cr.ci} title={CI_LABEL[cr.ci]}>
+            <span className="board-ci" data-ci={cr.ci} title={CI_LABEL[cr.ci]}>
               CI {cr.ci === "passed" ? "✓" : cr.ci === "failed" ? "✗" : "…"}
             </span>
           )}
@@ -226,7 +229,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
             <button
               key={`${b.provider}:${b.config}`}
               type="button"
-              className="board-ci board-build mono"
+              className="board-ci board-build"
               data-ci={b.ci}
               onClick={() => b.webUrl && openUrl(b.webUrl)}
               data-tip={`${b.name} #${b.number} no ${BUILD_NAME[b.provider]}: ${BUILD_STATE[b.ci]}${b.statusText ? ` · ${b.statusText}` : ""}`}
@@ -236,31 +239,41 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
             </button>
           ))}
           {cr && cr.approvedBy.length > 0 && (
-            <span className="tag tag-ok" title={`Aprovado por ${cr.approvedBy.join(", ")}`}>
+            <span className="board-approved" title={`Aprovado por ${cr.approvedBy.join(", ")}`}>
               ✓ {cr.approvedBy.length}
             </span>
           )}
           {cr && cr.comments > 0 && (
-            <span className="board-comments muted" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}`}>
+            <span className="board-comments" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}`}>
               <CommentIcon />
               {cr.comments}
             </span>
           )}
-        </div>
-        <div className="board-card-row mono">
-          {cr ? (
-            <button type="button" className="board-pr" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir o ${crKind(cr.provider)}: ${cr.title}`} data-state={cr.state}>
-              {crFooter(cr)}
-            </button>
-          ) : error || (buildError && builds.length === 0) ? (
-            <span className="board-card-error" title={error ?? buildError ?? undefined}>
-              {error ?? buildError}
-            </span>
-          ) : (
-            <span className="muted">{state && "loading" in state ? "buscando PR…" : crFooter(null)}</span>
-          )}
-        </div>
+        </span>
       </footer>
+      {fb ? (
+        <button
+          type="button"
+          className="board-action"
+          data-tone="attention"
+          disabled={busy}
+          onClick={() => onFeedback(fb)}
+          title={busy ? "O Claude está ocupado; o botão volta quando ele parar." : "Escreve o pedido de correção no terminal do Claude e envia"}
+        >
+          <span className="board-action-text">
+            {busy ? "O Claude está ocupado" : sent ? `Enviado às ${hhmm(sent)} · mandar de novo` : feedbackMode === "auto" ? `${fb.label}: vai ao Claude na próxima leitura` : `Mandar ao Claude: ${fb.label.toLowerCase()}`}
+          </span>
+          {!busy && <ForwardIcon />}
+        </button>
+      ) : (
+        stale &&
+        card && (
+          <button type="button" className="board-action" onClick={() => onMoveCard(card.key)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
+            <span className="board-action-text">Mover no ME.PRO para {stale}</span>
+            <ForwardIcon />
+          </button>
+        )
+      )}
     </article>
   );
 }

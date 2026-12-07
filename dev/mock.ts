@@ -23,6 +23,7 @@ if (new URLSearchParams(location.search).has("retomar")) {
     { id: "r1", projectId: "p1", parent: "PI-6024", card: { key: "PF-1234", url: "https://me.pro.mercadoe.rocks/PF-1234" }, title: "PF-1234 Corrigir cálculo de frete", branch: "feature/PF-1234-frete", cwd: "C:/wt/PF-1234/meweb", worktreePath: "C:/wt/PF-1234/meweb", summary: "Ajusta o arredondamento do frete", claudeSession: "c-1", usage: u("claude-opus-5-5", "Opus 5.5", "high") },
     { id: "r2", projectId: "p2", parent: "PI-6024", title: "Paginação da API", branch: "feature/paginacao", cwd: "C:/repos/service-sheet-api", summary: "Adiciona cursor na listagem", claudeSession: "c-2", interrupted: true, permissionMode: "plan", usage: u("claude-sonnet-5-5", "Sonnet 5.5", "medium") },
     { id: "r4", projectId: "p2", title: "feature/PI-6050", branch: "feature/PI-6050", cwd: "C:/wt/PI-6050/service-sheet-api", worktreePath: "C:/wt/PI-6050/service-sheet-api", summary: "pode commitar", claudeSession: "c-4" },
+    { id: "r5", projectId: "p1", parent: "PI-6024", title: "Revisar a regra de aprovação de pedidos acima do limite do comprador quando há rateio entre centros de custo", branch: "feature/PI-6024-uma-branch-com-nome-muito-longo-para-testar-o-corte", cwd: "C:/wt/longa/meweb", worktreePath: "C:/wt/longa/meweb", summary: "Leu ApprovalService.cs, PurchaseOrderRules.cs e mais 14 arquivos; propõe separar a validação de rateio da de limite e criar testes para os três centros de custo", claudeSession: "c-5" },
     { id: "r3", projectId: "p3", title: "Retomar conversas", branch: "main", cwd: "C:/repos/claude-workspace", claudeSession: "c-3" },
   ];
 }
@@ -162,7 +163,7 @@ mockIPC(
       // ask/message: guarda o texto em window.__dialogs e responde "sim".
       case "plugin:dialog|message":
         ((window as any).__dialogs ??= []).push(a.message);
-        return a.buttons?.OkCancelCustom?.[0] ?? "Yes";
+        return (window as any).__dialogNo ? "No" : (a.buttons?.OkCancelCustom?.[0] ?? "Yes");
       case "plugin:dialog|ask":
         return true;
       case "plugin:dialog|open":

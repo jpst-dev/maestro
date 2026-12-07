@@ -349,9 +349,11 @@ export default function App() {
   // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
   // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
   const movedRef = useRef(new Set<string>());
-  const moveCard = useCallback(async (key: string, event: "open" | "merged", known?: MeproCard) => {
-    const flow = settingsRef.current.meproFlow;
+  // `manual`: o clique no quadro já é a confirmação, e vale mesmo com o automático desligado.
+  const moveCard = useCallback(async (key: string, event: "open" | "merged", known?: MeproCard, manual = false) => {
+    const flow = manual ? "auto" : settingsRef.current.meproFlow;
     const id = `${key}:${event}`;
+    if (manual) movedRef.current.delete(id);
     if (flow === "off" || movedRef.current.has(id)) return;
     movedRef.current.add(id);
     const card = known ?? (await invoke<MeproCard[]>("mepro_cards", { keys: [key] }).catch(() => []))[0];
@@ -957,6 +959,7 @@ export default function App() {
               updatedAt={mrsAt}
               refreshing={refreshing}
               cards={meproCards}
+              onMoveCard={(key) => moveCard(key, "merged", meproCards[key], true)}
               onRefresh={() => {
                 refreshMrs();
                 refreshCards();

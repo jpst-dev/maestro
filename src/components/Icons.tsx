@@ -51,7 +51,6 @@ import {
   Trash2,
   X,
   type LucideIcon,
-  GitBranch,
 } from "lucide-react";
 
 const STROKE = 1.75;
@@ -97,7 +96,6 @@ export const PassIcon = make(CircleCheck, 14);
 export const FailIcon = make(CircleX, 14);
 export const RunningIcon = make(CircleDot, 14);
 export const PullRequestIcon = make(GitPullRequest, 14);
-export const BranchIcon = make(GitBranch, 12);
 export const FileIcon = make(FileText, 14);
 
 /** Ícone de cada tipo de ferramenta na conversa. */
