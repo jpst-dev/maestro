@@ -149,6 +149,15 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 .optional { color: var(--muted); }
 .error { color: var(--danger-text); background: var(--danger-soft); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-md); white-space: pre-wrap; }
 .warning { color: var(--attention-text); background: var(--attention-soft); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-md); }
+.warning-text { color: var(--attention-text); }
+/* Diálogo de remoção de worktree: o que se perderia, do mais grave ao mais leve. */
+.removal-risks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.risk { border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-md); }
+.risk-loss { color: var(--danger-text); background: var(--danger-soft); }
+.risk-warn { color: var(--attention-text); background: var(--attention-soft); }
+.risk-ok { color: var(--success-text); background: var(--success-soft); }
+.risk summary { cursor: pointer; }
+.risk details ul { margin: var(--space-1) 0 0; padding-left: var(--space-3); max-height: 10rem; overflow-y: auto; font-size: var(--text-sm); color: var(--text); list-style: none; }
 .tag { padding: 1px var(--space-1); border-radius: var(--radius-sm); background: var(--neutral-soft); color: var(--muted); font-weight: 600; font-size: var(--text-xs); }
 .tag-warn { background: var(--attention-soft); color: var(--attention-text); }
 .tag-ok { background: var(--success-soft); color: var(--success-text); }
@@ -609,7 +618,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .dialog > p { margin: 0 0 var(--space-3); line-height: 1.5; }
 .dialog-scroll { max-height: 86vh; overflow-y: auto; }
 .dialog-title-row { display: flex; align-items: center; gap: var(--space-3); }
-.dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-6); }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-6); }
 .dialog-actions .btn { padding: 0 var(--space-4); }
 
 /* Campos: rótulo acima (8 px), dica abaixo (4 px), 16 px entre grupos. */

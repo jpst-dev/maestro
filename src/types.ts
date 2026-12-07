@@ -95,6 +95,8 @@ export type Session = {
   /** Pasta da tarefa ({raiz}), apagada se ficar vazia. */
   root?: string;
   prep?: PrepState;
+  /** `setupAgentStartupPolicy: wait-for-setup`: o Claude só abre depois do preparo. */
+  waitForSetup?: boolean;
   /** Conversa do Claude Code nesta aba, para retomar ao reabrir o app. */
   claudeSession?: string | null;
   /** Arquivo .jsonl da conversa (existe depois do primeiro pedido). */

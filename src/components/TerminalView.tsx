@@ -21,17 +21,26 @@ type Props = {
   resume?: ReturnType<typeof resumeRequest>;
   /** Só abre o Claude quando a aba aparecer na tela (abas reabertas). */
   deferred?: boolean;
+  /** Segura o Claude até o preparo da worktree terminar (wait-for-setup). */
+  hold?: boolean;
   onStarted: (id: string) => void;
   onSpawnError: (id: string, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, onStarted, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   // Valores da criação: a função é chamada uma vez, na montagem ou ao aparecer.
   const spawnRef = useRef<() => void>(() => {});
   spawnRef.current = () => {
     const entry = getTerminal(sessionId);
     if (entry.spawned) return;
+    if (hold) {
+      if (!entry.waiting) {
+        entry.waiting = true;
+        entry.term.write("\x1b[2mO Claude abre quando o setup do orca.yaml terminar (setupAgentStartupPolicy: wait-for-setup)…\x1b[0m\r\n");
+      }
+      return;
+    }
     entry.spawned = true;
     invoke("pty_spawn", {
       id: sessionId,
@@ -77,6 +86,11 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
     return () => observer.disconnect();
     // claudeArgs, prompt e resume só valem na criação da sessão.
   }, [sessionId, cwd]);
+
+  // wait-for-setup: abre o Claude quando o preparo termina.
+  useEffect(() => {
+    if (!hold && !deferred) spawnRef.current();
+  }, [hold, deferred]);
 
   useEffect(() => {
     if (visible) {

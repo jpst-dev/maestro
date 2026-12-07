@@ -4,6 +4,7 @@ import { PROJECT_COLORS } from "../lib/projects";
 import { Monogram } from "./Monogram";
 import { invoke } from "@tauri-apps/api/core";
 import { EDITION } from "../lib/edition";
+import { EMPTY_ORCA, orcaSummary, type OrcaConfig } from "../lib/orca";
 import { EMPTY_RECIPE, MEWEB_DRAFT, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "../lib/recipe";
 
 type Props = {
@@ -50,6 +51,15 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
         setError(String(e));
       });
   }, [project.path]);
+  // orca.yaml e .worktreeinclude do repositório (formato do Orca).
+  const [orca, setOrca] = useState<OrcaConfig>(EMPTY_ORCA);
+  useEffect(() => {
+    invoke<OrcaConfig>("orca_config_read", { repo: project.path })
+      .then(setOrca)
+      .catch(() => {});
+  }, [project.path]);
+  const orcaNote = orcaSummary(orca);
+  const orcaWarnings = orca.warnings;
   const field = (k: keyof Recipe) => ({
     value: recipe[k],
     onChange: (e: { target: { value: string } }) => setRecipe((r) => ({ ...r, [k]: e.target.value })),
@@ -140,6 +150,17 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
               <p className="note small">
                 Esta receita vem do <span className="mono">.claude-workspace.json</span> do repositório. O que você salvar aqui vai para esse
                 arquivo, e o Claude da sessão também pode editá-lo.
+              </p>
+            )}
+            {orcaNote && (
+              <p className="note small">
+                Também vale o formato do Orca deste repositório (<span className="mono">orca.yaml</span>/<span className="mono">.worktreeinclude</span>
+                ): {orcaNote}. Ele soma com a receita abaixo, e os comandos do repositório pedem sua aprovação na primeira vez.
+                {orcaWarnings.map((w) => (
+                  <span key={w} className="block warning-text">
+                    {w}
+                  </span>
+                ))}
               </p>
             )}
             {repoState === "none" && (

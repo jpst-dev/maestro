@@ -8,10 +8,12 @@ mod gitlab;
 mod issues;
 mod mcp;
 mod notify;
+mod orca;
 mod prepare;
 mod pty;
 mod repos;
 mod review;
+mod safety;
 mod transcript;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -57,6 +59,9 @@ pub fn run() {
             git::worktree_remove,
             prepare::worktree_prepare,
             prepare::repo_config_read,
+            orca::orca_config_read,
+            orca::worktree_archive,
+            safety::worktree_safety,
             prepare::repo_config_write,
             mcp::mcp_respond,
             notify::notify_session,
