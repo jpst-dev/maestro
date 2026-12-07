@@ -688,8 +688,10 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-card-project { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 50%; color: var(--muted); font-size: var(--text-xs); }
 .board-card-project .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-card-title { font-size: var(--text-md); font-weight: 500; color: var(--text); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.board-card-activity, .board-card-branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-card-activity, .board-card-branch, .board-card-mepro { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-card-activity { color: var(--text-secondary); }
+.board-card-mepro { color: var(--text-secondary); }
+.board-card-mepro.warning { color: var(--attention-text); }
 .board-card-foot { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); color: var(--muted); }
 .board-card-foot > * { white-space: nowrap; flex-shrink: 0; }
 .board-card-foot > .board-card-error { flex-shrink: 1; }

@@ -39,6 +39,8 @@ const banner = (cwd: string) =>
   "╰───────────────────────────────────────────╯\x1b[0m\r\n\r\n> ";
 
 mockWindows("main");
+// Status movidos no ME.PRO simulado.
+const moved: Record<string, string> = {};
 mockIPC(
   (cmd, args) => {
     const a = (args ?? {}) as Record<string, any>;
@@ -52,6 +54,19 @@ mockIPC(
         return null;
       case "gitlab_status":
         return { username: "joao", name: "João", scopes: ["read_api"], expiresAt: null };
+      case "mepro_status":
+        return true;
+      case "mepro_cards":
+      case "mepro_my_cards":
+        return [
+          { key: "PI-6024", titulo: "Preferências do comprador", tipo: "Iniciativa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "João Teixeira", paiKey: null },
+          { key: "PF-1234", titulo: "Corrigir cálculo de frete", tipo: "Tarefa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "Ana Souza", paiKey: "PI-6024" },
+          { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
+        ]
+          .map((c) => ({ ...c, status: moved[c.key] ?? c.status }))
+          .filter((c) => !a.keys || a.keys.includes(c.key));
+      case "mepro_transition":
+        return (moved[a.key] = a.status);
       case "github_status":
         return { username: "jpst-dev", name: null, scopes: [], expiresAt: null };
       case "jira_connect":
@@ -142,6 +157,10 @@ mockIPC(
             ];
       case "git_changes":
         return [{ path: "src/App.tsx", status: "M" }, { path: "src/novo.ts", status: "?" }];
+      // ask/message: guarda o texto em window.__dialogs e responde "sim".
+      case "plugin:dialog|message":
+        ((window as any).__dialogs ??= []).push(a.message);
+        return a.buttons?.OkCancelCustom?.[0] ?? "Yes";
       case "plugin:dialog|ask":
         return true;
       case "plugin:dialog|open":

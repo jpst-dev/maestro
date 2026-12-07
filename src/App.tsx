@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import type { TaskPlan } from "./lib/source";
@@ -37,6 +37,7 @@ import { SessionMeta } from "./components/UsageInfo";
 import { sessionArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
+import { meproKey, nextStatus, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
@@ -92,6 +93,11 @@ export default function App() {
   const [jira, setJira] = useState<TokenInfo | null | undefined>(undefined);
   const [teamcity, setTeamcity] = useState<TokenInfo | null | undefined>(undefined);
   const [jenkins, setJenkins] = useState<TokenInfo | null | undefined>(undefined);
+  // ME.PRO: token guardado e os cards das sessões (status e responsável).
+  const [mepro, setMepro] = useState(false);
+  const meproRef = useRef(mepro);
+  meproRef.current = mepro;
+  const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
   // Builds do TeamCity/Jenkins de cada sessão, pela branch.
   const [builds, setBuilds] = useState<Record<string, BuildState>>({});
   const [mrs, setMrs] = useState<Record<string, ChangeState>>({});
@@ -124,6 +130,7 @@ export default function App() {
       invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
         .then(setGitlab)
         .catch(() => setGitlab(null));
+      invoke<boolean>("mepro_status").then(setMepro).catch(() => {});
       invoke<TokenInfo | null>("github_status", { baseUrl: st.githubUrl })
         .then(setGithub)
         .catch(() => setGithub(null));
@@ -329,6 +336,8 @@ export default function App() {
     const waitForSetup = prepare && !!script && orca.waitForSetup;
     const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView };
     setSessions((prev) => [...prev, session]);
+    const key = meproKey(session);
+    if (key && meproRef.current) moveCard(key, "open");
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backend });
     if (select) {
       setSelectedId(id);
@@ -336,6 +345,31 @@ export default function App() {
     }
     return session;
   };
+
+  // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
+  // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
+  const movedRef = useRef(new Set<string>());
+  const moveCard = useCallback(async (key: string, event: "open" | "merged", known?: MeproCard) => {
+    const flow = settingsRef.current.meproFlow;
+    const id = `${key}:${event}`;
+    if (flow === "off" || movedRef.current.has(id)) return;
+    movedRef.current.add(id);
+    const card = known ?? (await invoke<MeproCard[]>("mepro_cards", { keys: [key] }).catch(() => []))[0];
+    const to = nextStatus(card, event);
+    if (!card || !to) return;
+    if (flow === "ask") {
+      const why = event === "open" ? `Você abriu uma aba para o card ${key}.` : `O MR do card ${key} foi mergeado.`;
+      const ok = await ask(`${why} Mover de "${card.status}" para "${to}" no ME.PRO?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
+      if (!ok) return;
+    }
+    try {
+      const status = await invoke<string>("mepro_transition", { key, status: to });
+      setMeproCards((prev) => ({ ...prev, [key]: { ...card, status, statusCategoria: "in_progress" } }));
+    } catch (e) {
+      movedRef.current.delete(id);
+      message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
+    }
+  }, []);
 
   // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
   // é registrado uma vez; o estado atual vem por esta ref.
@@ -467,6 +501,26 @@ export default function App() {
     const timer = window.setInterval(refreshMrs, 60_000);
     return () => window.clearInterval(timer);
   }, [gitlab, github, teamcity, jenkins, branchKey, buildsKey, refreshMrs]);
+
+  // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: 1 chamada só.
+  const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent]).filter((k): k is string => !!k))].sort().join(",");
+  const refreshCards = useCallback(async () => {
+    if (!mepro || !meproKeys) return;
+    const list = await invoke<MeproCard[]>("mepro_cards", { keys: meproKeys.split(",") }).catch(() => null);
+    if (list) setMeproCards(Object.fromEntries(list.map((c) => [c.key, c])));
+  }, [mepro, meproKeys]);
+  useEffect(() => {
+    refreshCards();
+    const timer = window.setInterval(refreshCards, 120_000);
+    return () => window.clearInterval(timer);
+  }, [refreshCards]);
+  useEffect(() => {
+    if (!mepro) return;
+    for (const s of sessionsRef.current) {
+      const key = meproKey(s);
+      if (key && meproCards[key] && crOf(mrs[s.id])?.state === "merged") moveCard(key, "merged", meproCards[key]);
+    }
+  }, [mepro, mrs, meproCards, moveCard]);
 
   // Retorno do PR: manda o pedido pronto ao Claude da sessão dona da branch.
   const buildsRef = useRef(builds);
@@ -880,6 +934,11 @@ export default function App() {
                 setGithub(info);
                 if (!info) setMrs({});
               }}
+              mepro={mepro}
+              onMepro={(connected) => {
+                setMepro(connected);
+                if (!connected) setMeproCards({});
+              }}
               onSave={(next) => {
                 setSettings(next);
                 saveSettings(next);
@@ -897,7 +956,11 @@ export default function App() {
               connected={connected}
               updatedAt={mrsAt}
               refreshing={refreshing}
-              onRefresh={refreshMrs}
+              cards={meproCards}
+              onRefresh={() => {
+                refreshMrs();
+                refreshCards();
+              }}
               onOpen={(id) => {
                 setSelectedId(id);
                 setView("sessions");
@@ -1117,6 +1180,7 @@ export default function App() {
           defaultProjectId={dialogProjectId ?? currentProject?.id}
           settings={settings}
           jiraConnected={!!jira}
+          meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
             await createSession(projectId, plan, target);
           }}

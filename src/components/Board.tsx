@@ -5,6 +5,7 @@ import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crKind, LANES, laneSe
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { CommentIcon } from "./Icons";
+import { cardLine, meproKey, nextStatus, type MeproCard } from "../lib/mepro";
 
 type Props = {
   projects: Project[];
@@ -12,6 +13,8 @@ type Props = {
   states: Record<string, ChangeState>;
   /** Builds do TeamCity/Jenkins de cada sessão. */
   builds: Record<string, BuildState>;
+  /** Cards do ME.PRO pela chave (vazio sem token). */
+  cards: Record<string, MeproCard>;
   /** Serviços conectados (GitHub, GitLab, TeamCity, Jenkins). Vazio = nenhum. */
   connected: string[];
   updatedAt: number | null;
@@ -116,6 +119,7 @@ export function Board(p: Props) {
                       project={project}
                       state={p.states[s.id]}
                       builds={p.builds[s.id]}
+                      card={meproKey(s) ? p.cards[meproKey(s)!] : undefined}
                       feedbackMode={p.feedbackMode}
                       onOpen={() => p.onOpen(s.id)}
                       onFeedback={(fb) => p.onFeedback(s.id, fb)}
@@ -137,12 +141,13 @@ type CardProps = {
   project: Project;
   state?: ChangeState;
   builds?: BuildState;
+  card?: MeproCard;
   feedbackMode: FeedbackMode;
   onOpen: () => void;
   onFeedback: (fb: Feedback) => void;
 };
 
-function BoardCard({ session, project, state, builds: buildState, feedbackMode, onOpen, onFeedback }: CardProps) {
+function BoardCard({ session, project, state, builds: buildState, card, feedbackMode, onOpen, onFeedback }: CardProps) {
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
@@ -152,6 +157,8 @@ function BoardCard({ session, project, state, builds: buildState, feedbackMode, 
   const status = cardStatus(session, cr, builds);
   const activity = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const error = state && "error" in state ? state.error : null;
+  // MR mergeado com o card ainda antes de Waiting for Build no ME.PRO.
+  const stale = cr?.state === "merged" && nextStatus(card, "merged");
   return (
     <article className="board-card">
       <button type="button" className="board-card-main" onClick={onOpen} data-tip="Abrir a sessão">
@@ -170,6 +177,12 @@ function BoardCard({ session, project, state, builds: buildState, feedbackMode, 
         {activity && (
           <span className="board-card-activity small" title={activity}>
             {activity}
+          </span>
+        )}
+        {card && (
+          <span className={`small board-card-mepro${stale ? " warning" : ""}`} title={card.titulo ?? undefined}>
+            ME.PRO: {cardLine(card)}
+            {stale && ` · MR mergeado, mover para ${stale}`}
           </span>
         )}
         <span className="mono small muted board-card-branch" title={session.branch ?? undefined}>
