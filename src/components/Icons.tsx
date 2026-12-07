@@ -3,6 +3,8 @@
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
   ArrowUp,
+  ArrowLeft,
+  ArrowRight,
   Asterisk,
   Bot,
   Check,
@@ -82,6 +84,9 @@ export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);
 export const SummaryIcon = make(List);
+export const BrowserIcon = make(Globe);
+export const BackIcon = make(ArrowLeft, 14);
+export const ForwardIcon = make(ArrowRight, 14);
 export const PassIcon = make(CircleCheck, 14);
 export const FailIcon = make(CircleX, 14);
 export const RunningIcon = make(CircleDot, 14);

@@ -17,7 +17,7 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { ChangesIcon, ChevronIcon, FilesIcon, RefreshIcon, SearchIcon, SidePanelIcon, SummaryIcon } from "../Icons";
+import { ChangesIcon, ChevronIcon, FilesIcon, RefreshIcon, SearchIcon, SidePanelIcon, SummaryIcon, BrowserIcon } from "../Icons";
 import { clamp, startDrag } from "../../lib/layout";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 
@@ -51,7 +51,7 @@ type PanelState = {
   active: string | null;
   mode: "files" | "changes";
   /** Aba do painel da direita: o resumo da sessão ou os arquivos. */
-  inspector: "summary" | "files";
+  inspector: "summary" | "browser" | "files";
   showIgnored: boolean;
   changes: Change[];
   /** A área do editor está aberta (só depois de abrir um arquivo). */
@@ -100,7 +100,7 @@ const ROW = 24;
 
 /** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
 const layout = {
-  width: Number(localStorage.getItem("codeSideWidth")) || 280,
+  width: Number(localStorage.getItem("codeSideWidth")) || 360,
   // Começa recolhida (só o trilho de ícones); a pessoa abre quando quer.
   collapsed: localStorage.getItem("codeSideCollapsed") === "1",
 };
@@ -125,9 +125,11 @@ type Props = {
   onFiles?: (tabs: FileTab[], active: string | null, opened: number) => void;
   /** Conteúdo da aba "Resumo" (montado pelo app, que tem o PR e o CI). */
   summary?: React.ReactNode;
+  /** Conteúdo da aba "Navegador" (fica montado para a página não recarregar). */
+  browser?: React.ReactNode;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, onLayout, showEditor, fileRequest, onFiles, summary }: Props) {
+export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, onLayout, showEditor, fileRequest, onFiles, summary, browser }: Props) {
   const panel = panelOf(sessionId);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -587,7 +589,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       e,
       (dx) => {
         // A coluna fica à direita: arrastar para a esquerda alarga.
-        layout.width = clamp(start - dx, 180, 600);
+        // No Navegador dá para alargar bem mais (a página precisa de espaço).
+        layout.width = clamp(start - dx, 180, panel.inspector === "browser" ? 1600 : 600);
         bump();
       },
       () => localStorage.setItem("codeSideWidth", String(layout.width)),
@@ -698,6 +701,9 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
           <button type="button" className="icon-btn" data-tip="Resumo" data-tip-side="left" aria-label="Resumo" onClick={() => ((panel.inspector = "summary"), setCollapsed(false))}>
             <SummaryIcon />
           </button>
+          <button type="button" className="icon-btn" data-tip="Navegador" data-tip-side="left" aria-label="Navegador" onClick={() => ((panel.inspector = "browser"), setCollapsed(false))}>
+            <BrowserIcon />
+          </button>
           <button type="button" className="icon-btn" data-tip="Arquivos" data-tip-side="left" aria-label="Arquivos" onClick={() => ((panel.inspector = "files"), (panel.mode = "files"), setCollapsed(false))}>
             <FilesIcon />
           </button>
@@ -712,20 +718,26 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       ) : (
         <>
           <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura da coluna de arquivos" />
-      <div className="code-side" style={{ width: layout.width }}>
+      <div className="code-side" style={{ width: panel.inspector === "browser" ? layout.width : Math.min(layout.width, 600), maxWidth: panel.inspector === "browser" ? "70vw" : undefined }}>
         <div className="insp-tabs" role="tablist" aria-label="Painel da sessão">
-          <button type="button" role="tab" className="insp-tab" aria-selected={panel.inspector === "summary"} onClick={() => ((panel.inspector = "summary"), bump())}>
-            <SummaryIcon /> Resumo
+          <button type="button" role="tab" className="insp-tab" aria-label="Resumo" data-tip="Resumo" aria-selected={panel.inspector === "summary"} onClick={() => ((panel.inspector = "summary"), bump())}>
+            <SummaryIcon /> <span className="insp-tab-label">Resumo</span>
           </button>
-          <button type="button" role="tab" className="insp-tab" aria-selected={panel.inspector === "files"} onClick={() => ((panel.inspector = "files"), bump())}>
-            <FilesIcon /> Arquivos{changeCount > 0 && <span className="code-count">{changeCount}</span>}
+          <button type="button" role="tab" className="insp-tab" aria-label="Navegador" data-tip="Navegador" aria-selected={panel.inspector === "browser"} onClick={() => ((panel.inspector = "browser"), bump())}>
+            <BrowserIcon /> <span className="insp-tab-label">Navegador</span>
+          </button>
+          <button type="button" role="tab" className="insp-tab" aria-label="Arquivos" data-tip="Arquivos" aria-selected={panel.inspector === "files"} onClick={() => ((panel.inspector = "files"), bump())}>
+            <FilesIcon /> <span className="insp-tab-label">Arquivos</span>{changeCount > 0 && <span className="code-count">{changeCount}</span>}
           </button>
           <span className="spacer" />
           <button type="button" className="icon-btn" data-tip="Recolher o painel" data-tip-side="left" aria-label="Recolher o painel" onClick={() => setCollapsed(true)}>
             <SidePanelIcon open />
           </button>
         </div>
-        {panel.inspector === "summary" ? (
+        <div className="insp-body insp-browser" style={panel.inspector === "browser" ? undefined : { display: "none" }}>
+          {browser}
+        </div>
+        {panel.inspector === "browser" ? null : panel.inspector === "summary" ? (
           <div className="insp-body">{summary}</div>
         ) : (
         <>

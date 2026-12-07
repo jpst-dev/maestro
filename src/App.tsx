@@ -17,6 +17,8 @@ import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
 import { SessionSummary } from "./components/SessionSummary";
+import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
+import { findLocalUrls } from "./lib/browser";
 import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
 import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
@@ -104,6 +106,7 @@ export default function App() {
   const [fileTabs, setFileTabs] = useState<Record<string, FileTab[]>>({});
   const [fileRequest, setFileRequest] = useState<(FileRequest & { sessionId: string }) | null>(null);
   const openedRef = useRef<Record<string, number>>({});
+  const [localUrls, setLocalUrls] = useState<Record<string, string[]>>({});
   const [findSignal, setFindSignal] = useState(0);
   const [searchSignal, setSearchSignal] = useState(0);
 
@@ -186,6 +189,17 @@ export default function App() {
     const unlisteners = [
       listen<{ id: string; data: string }>("pty://output", ({ payload }) => {
         writeToTerminal(payload.id, payload.data);
+        // Servidor local no terminal (do Claude ou do "+") vira atalho no Navegador.
+        if (/localhost|127\.0\.0\.1|0\.0\.0\.0/.test(payload.data)) {
+          const urls = findLocalUrls(payload.data);
+          const owner = parseShellId(payload.id)?.sessionId ?? payload.id;
+          if (urls.length)
+            setLocalUrls((prev) => {
+              const known = prev[owner] ?? [];
+              const add = urls.filter((u) => !known.includes(u));
+              return add.length ? { ...prev, [owner]: [...known, ...add].slice(-5) } : prev;
+            });
+        }
       }),
       listen<ActivityPayload>("pty://activity", ({ payload }) => {
         const watching = payload.id === selectedRef.current && document.hasFocus();
@@ -457,6 +471,7 @@ export default function App() {
       disposeTerminal(shellId(id, n));
     }
     disposeCodePanel(id);
+    disposeBrowser(id);
     disposeTranscript(id);
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
@@ -974,6 +989,7 @@ export default function App() {
                   showEditor={fileShown}
                   fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
                   onFiles={(tabs, active, opened) => onFiles(current.id, tabs, active, opened)}
+                  browser={<BrowserPane sessionId={current.id} found={localUrls[current.id] ?? []} />}
                   summary={
                     currentProject && (
                       <SessionSummary

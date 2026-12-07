@@ -164,11 +164,13 @@ A lista de elementos que recebem o hover padrão fica no começo de
   ponto = não salvo. Sublinhado de 2 px só na escolhida; × no hover e na
   escolhida; botão do meio fecha. Ctrl+Tab / Ctrl+Shift+Tab trocam de aba e
   Ctrl+Shift+W (⌘W) fecha a aba (na do Claude, fecha a sessão).
-- **Painel da direita:** abas Resumo e Arquivos (Navegador entra depois)
-  no topo do painel, recolhível em trilho de ícones. Resumo: tarefa, PR/MR
+- **Painel da direita:** abas Resumo, Navegador e Arquivos (só ícones
+  quando o painel é estreito) no topo do painel, recolhível em trilho de ícones. Resumo: tarefa, PR/MR
   (só o estado que vem do PR; o do Claude fica em Atividade), CI e builds,
   "Mandar ao Claude", atividade e uso. Arquivos: Todos/Alterações, busca e
-  árvore; abrir arquivo vira aba no topo.
+  árvore; abrir arquivo vira aba no topo. Navegador: iframe com voltar,
+  avançar, recarregar e "abrir no navegador do sistema"; servidores locais
+  que aparecem no terminal viram atalho; no Navegador o painel alarga até 70vw.
 - **Faixa da sessão:** uma linha de 40 px: sigla + projeto · branch · pasta ·
   tarefa · MR; à direita o preparo, modelo e contexto, Terminal/Chat e ações.
   O estado não se repete aqui (já está na aba e na lateral).

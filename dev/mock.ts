@@ -170,6 +170,7 @@ declare global {
       usage: (id: string, usage: Record<string, unknown>) => Promise<void>;
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
       chat: (id: string, ask?: boolean) => Promise<void>;
+      output: (id: string, data: string) => Promise<void>;
     };
   }
 }
@@ -180,6 +181,7 @@ window.preview = {
   activity: (id, status, summary, error) =>
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),
+  output: (id: string, data: string) => emit("pty://output", { id, data }),
   chat: async (id, ask = true) => {
     const root = lastWorktree;
     const t = (uuid: string, type: string, content: unknown) => ({ type, uuid, message: { content } });
