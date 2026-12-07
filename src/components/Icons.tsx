@@ -3,6 +3,7 @@
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
   ArrowUp,
+  Asterisk,
   Bot,
   Check,
   CircleHelp,
@@ -74,6 +75,8 @@ export const ChatIcon = make(MessagesSquare);
 export const SendIcon = make(ArrowUp);
 export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
+export const ClaudeIcon = make(Asterisk);
+export const FileIcon = make(FileText, 14);
 
 /** Ícone de cada tipo de ferramenta na conversa. */
 const TOOL_ICONS = {

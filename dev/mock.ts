@@ -95,6 +95,10 @@ mockIPC(
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
         return { path: lastWorktree, branch: a.branch, main: false };
       case "pty_spawn": {
+        if (a.shell) {
+          setTimeout(() => emit("pty://output", { id: a.id, data: `PS ${a.cwd}> ` }), 50);
+          return null;
+        }
         const r = a.resume;
         const text = r
           ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n\r\n` + banner(a.cwd)

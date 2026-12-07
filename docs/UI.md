@@ -156,10 +156,14 @@ A lista de elementos que recebem o hover padrão fica no começo de
   chave da tarefa. Rodapé numa linha: anéis de uso (5 h e semana, detalhe na
   dica) e a engrenagem só como ícone. Nada de cartão, botão cheio ou caixa
   alta na barra lateral.
-- **Abas de sessão:** uma linha só; sublinhado de 2 px na cor do projeto só na
-  aba escolhida. O × aparece no hover e na escolhida. Abas além da largura:
-  sombra na borda, roda do mouse rola na horizontal, e a escolhida sempre rola
-  para a vista.
+- **Abas da sessão (como num navegador):** troca de sessão é pela barra
+  lateral; as abas de cima são da sessão escolhida. Primeiro o Claude (ícone
+  do Claude em `--claude`, título e estado), depois os terminais abertos pelo
+  "+" (Ctrl+Shift+\`) e os arquivos abertos pela coluna da direita. Arquivo
+  em prévia fica em itálico e é trocado pelo próximo (duplo clique fixa);
+  ponto = não salvo. Sublinhado de 2 px só na escolhida; × no hover e na
+  escolhida; botão do meio fecha. Ctrl+Tab / Ctrl+Shift+Tab trocam de aba e
+  Ctrl+Shift+W (⌘W) fecha a aba (na do Claude, fecha a sessão).
 - **Faixa da sessão:** uma linha de 40 px: sigla + projeto · branch · pasta ·
   tarefa · MR; à direita o preparo, modelo e contexto, Terminal/Chat e ações.
   O estado não se repete aqui (já está na aba e na lateral).

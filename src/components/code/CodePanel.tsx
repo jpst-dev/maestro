@@ -17,7 +17,7 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { ChangesIcon, ChevronIcon, CloseIcon, ExpandIcon, FilesIcon, RefreshIcon, SearchIcon, ShrinkIcon, SidePanelIcon } from "../Icons";
+import { ChangesIcon, ChevronIcon, FilesIcon, RefreshIcon, SearchIcon, SidePanelIcon } from "../Icons";
 import { clamp, startDrag } from "../../lib/layout";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 
@@ -54,6 +54,8 @@ type PanelState = {
   changes: Change[];
   /** A área do editor está aberta (só depois de abrir um arquivo). */
   editor: boolean;
+  /** Conta as aberturas de arquivo: o app mostra a aba do arquivo a cada uma. */
+  opened: number;
   /** Chamados pelo editor; trocados a cada montagem do painel. */
   handlers: { save: () => void; change: (doc: Text) => void };
 };
@@ -72,12 +74,19 @@ function panelOf(id: string): PanelState {
       showIgnored: false,
       changes: [],
       editor: false,
+      opened: 0,
       handlers: { save: () => {}, change: () => {} },
     };
     panels.set(id, p);
   }
   return p;
 }
+
+/** Arquivo aberto, como aparece na barra de abas do app. */
+export type FileTab = { path: string; preview: boolean; dirty: boolean };
+
+/** Pedido do app para um arquivo aberto (a barra de abas fica no app). */
+export type FileRequest = { action: "activate" | "close" | "pin"; path: string; n: number };
 
 /** Esquece o painel de uma sessão fechada. */
 export function disposeCodePanel(id: string) {
@@ -99,18 +108,21 @@ type Props = {
   root: string;
   /** Muda quando o atalho de busca é usado, para focar o campo. */
   searchSignal: number;
-  maximized: boolean;
-  onToggleMaximize: () => void;
-  onClose: () => void;
   /** Arquivo pedido de fora (ex.: "ver diferença" no chat); `n` muda a cada pedido. */
   openRequest?: { path: string; diff: boolean; n: number } | null;
   /** Muda a cada pedido de abrir/recolher a coluna de arquivos (botão </> e atalho). */
   sideSignal?: number;
   /** Avisa o app se o editor está aberto e se a coluna está aberta, para ajustar a largura. */
   onLayout?: (layout: { editor: boolean; expanded: boolean }) => void;
+  /** O editor aparece só quando a aba de um arquivo está escolhida no app. */
+  showEditor: boolean;
+  /** Ativar, fechar ou fixar um arquivo pela barra de abas do app; `n` muda a cada pedido. */
+  fileRequest?: FileRequest | null;
+  /** Arquivos abertos, o escolhido e o contador de aberturas, a cada mudança. */
+  onFiles?: (tabs: FileTab[], active: string | null, opened: number) => void;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, maximized, onToggleMaximize, onClose, openRequest, sideSignal = 0, onLayout }: Props) {
+export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, onLayout, showEditor, fileRequest, onFiles }: Props) {
   const panel = panelOf(sessionId);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -274,6 +286,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
 
   const openFile = async (path: string, opts: { preview?: boolean; diff?: boolean } = {}) => {
     panel.editor = true;
+    panel.opened += 1;
     const existing = panel.tabs.find((t) => t.path === path);
     if (existing) {
       if (!opts.preview) existing.preview = false;
@@ -482,6 +495,31 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest]);
 
+  const lastFileRequest = useRef(fileRequest?.n ?? 0);
+  useEffect(() => {
+    if (!fileRequest || fileRequest.n === lastFileRequest.current) return;
+    lastFileRequest.current = fileRequest.n;
+    const tab = panel.tabs.find((t) => t.path === fileRequest.path);
+    if (!tab) return;
+    if (fileRequest.action === "close") closeTab(tab.path);
+    else {
+      if (fileRequest.action === "pin") tab.preview = false;
+      panel.active = tab.path;
+      bump();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileRequest]);
+
+  // A barra de abas do app mostra os arquivos abertos.
+  const lastFiles = useRef("");
+  useEffect(() => {
+    const tabs = panel.tabs.map((t) => ({ path: t.path, preview: t.preview, dirty: t.dirty }));
+    const key = JSON.stringify([tabs, panel.active, panel.opened]);
+    if (key === lastFiles.current) return;
+    lastFiles.current = key;
+    onFiles?.(tabs, panel.active, panel.opened);
+  });
+
   useEffect(() => {
     // Só quando o atalho foi usado de novo, não ao trocar de sessão.
     if (searchSignal !== lastSearchSignal) {
@@ -556,52 +594,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   return (
     <div className="code-panel" onKeyDown={onPanelKey}>
 
-      <div className="code-main" style={panel.editor ? undefined : { display: "none" }}>
-        <div className="code-tabs" role="tablist">
-          {panel.tabs.map((t) => (
-            <div key={t.path} className="code-tab" data-selected={t.path === panel.active} data-preview={t.preview || undefined} title={t.path}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={t.path === panel.active}
-                className="code-tab-main"
-                onClick={() => ((panel.active = t.path), bump())}
-                onDoubleClick={() => ((t.preview = false), bump())}
-                onAuxClick={(e) => e.button === 1 && closeTab(t.path)}
-              >
-                {baseName(t.path)}
-                {t.dirty && <span className="code-dirty" aria-label="não salvo" />}
-              </button>
-              <button type="button" className="code-tab-close" aria-label={`Fechar ${baseName(t.path)}`} onClick={() => closeTab(t.path)}>
-                <CloseIcon />
-              </button>
-            </div>
-          ))}
-          <span className="spacer" />
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onToggleMaximize}
-            aria-label={maximized ? "Mostrar o terminal" : "Esconder o terminal"}
-            data-tip={maximized ? "Mostrar o terminal" : "Esconder o terminal"}
-          >
-            {maximized ? <ShrinkIcon /> : <ExpandIcon />}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => {
-              panel.editor = false;
-              bump();
-              onClose();
-            }}
-            aria-label="Fechar o editor"
-            data-tip="Fechar o editor (os arquivos continuam na coluna)"
-          >
-            <CloseIcon />
-          </button>
-        </div>
-
+      <div className="code-main" style={panel.editor && showEditor ? undefined : { display: "none" }}>
         {activeTab && (
           <div className="code-toolbar">
             <span className="mono small code-path" title={`${root}/${activeTab.path}`}>

@@ -32,6 +32,7 @@
   /* --- Cor de ação (foco, link, botão principal) --- */
   --accent: #e0dfde;
   --accent-ink: #1c1b1a;
+  --claude: #d97757;
   --accent-soft: rgba(255, 255, 255, 0.08);
   --accent-soft-border: rgba(255, 255, 255, 0.16);
   --accent-soft-text: #f6f5f4;
@@ -121,13 +122,13 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 /* Hover padrão de tudo que é neutro e clicável: uma camada translúcida por
    cima do fundo que já existe. Não troque a cor de fundo no hover. */
 .hoverable, .icon-btn, .btn-primary, .btn-ghost, .session-row, .project-header, .tab,
-.menu button, .code-row, .code-result, .code-tab, .code-tab-close, .window-controls button,
+.menu button, .code-row, .code-result, .window-controls button,
 .board-filter button, .board-card, .segmented button, .integration-head .btn, .swatch {
   transition: background-color var(--fast), color var(--fast), border-color var(--fast), filter var(--fast);
 }
 .icon-btn:hover:not(:disabled), .btn-primary:hover:not(:disabled), .btn-ghost:hover:not(:disabled), .model-btn:hover,
 .session-row:hover, .project-header:hover, .tab:not([data-selected="true"]):hover, .menu button:hover:not(:disabled),
-.code-row:hover, .code-result:hover, .code-tab:not([data-selected="true"]):hover, .code-tab-close:hover,
+.code-row:hover, .code-result:hover,
 .board-filter button:hover, .board-card:hover, .segmented button:not([aria-pressed="true"]):hover {
   background-image: linear-gradient(var(--hover), var(--hover));
 }
@@ -345,11 +346,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 
 /* Abas: só a escolhida tem a faixa do projeto e se funde ao cabeçalho;
    as outras mostram a sigla colorida e o × só no hover. */
-.tabs-wrap { position: relative; flex-shrink: 0; }
-.tabs-wrap::before, .tabs-wrap::after { content: ""; position: absolute; top: 0; bottom: 1px; width: 48px; pointer-events: none; z-index: 2; opacity: 0; transition: opacity var(--fast); }
-.tabs-wrap::before { left: 0; background: linear-gradient(to right, var(--panel), transparent); }
-.tabs-wrap::after { right: 0; background: linear-gradient(to left, var(--panel), transparent); }
-.tabs-wrap[data-more-left]::before, .tabs-wrap[data-more-right]::after { opacity: 1; }
 .tabs { position: relative; display: flex; gap: var(--space-0); padding: 0 var(--space-1); height: 40px; background: var(--panel); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
 .tab { position: relative; display: flex; align-items: center; flex-shrink: 0; gap: var(--space-0); padding-right: var(--space-1); color: var(--muted); }
@@ -360,8 +356,13 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .tab-text { display: flex; min-width: 0; max-width: 220px; }
 .tab-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab[data-attention="true"] .tab-title { color: var(--text); font-weight: 600; }
-.tab .icon-btn { width: var(--control-xs); height: var(--control-xs); visibility: hidden; }
-.tab:hover .icon-btn, .tab[data-selected="true"] .icon-btn, .tab .icon-btn:focus-visible { visibility: visible; }
+.tab > .icon-btn { width: var(--control-xs); height: var(--control-xs); visibility: hidden; }
+.tab-claude { display: inline-flex; color: var(--claude); }
+.tab[data-preview] .tab-title { font-style: italic; }
+.tab-dirty { width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--text); }
+.tab svg { flex-shrink: 0; }
+.tabs-new { align-self: center; flex-shrink: 0; margin-left: var(--space-1); }
+.tab:hover > .icon-btn, .tab[data-selected="true"] > .icon-btn, .tab > .icon-btn:focus-visible { visibility: visible; }
 
 /* Faixa da sessão: projeto, branch, tarefa e MR numa linha; ações à direita */
 .session-strip { display: flex; align-items: center; gap: var(--space-2); height: 40px; flex-shrink: 0; padding: 0 var(--space-2) 0 var(--space-4); border-bottom: 1px solid var(--border); font-size: var(--text-sm); color: var(--muted); white-space: nowrap; }
@@ -556,13 +557,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .code-rail-changes .code-count { position: absolute; top: -4px; right: -6px; }
 
 /* Abas de arquivo e barra do editor */
-.code-tabs { display: flex; align-items: center; gap: var(--space-0); min-height: 36px; padding: var(--space-1) var(--space-1) 0; background: var(--bg-deep); border-bottom: 1px solid var(--border); overflow-x: auto; }
-.code-tab { display: flex; align-items: center; flex-shrink: 0; border-radius: var(--radius-sm) var(--radius-sm) 0 0; color: var(--muted); }
-.code-tab[data-selected="true"] { background-color: var(--bg); color: var(--text); }
-.code-tab[data-preview] .code-tab-main { font-style: italic; }
-.code-tab-main { height: 30px; display: flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-1) 0 var(--space-3); border: none; background: transparent; font-size: var(--text-md); cursor: pointer; white-space: nowrap; }
-.code-tab-close { width: 20px; height: 20px; margin-right: var(--space-1); display: inline-flex; align-items: center; justify-content: center; border: none; border-radius: var(--radius-xs); background-color: transparent; color: var(--muted); cursor: pointer; }
-.code-tab-close:hover { color: var(--text); }
 .code-dirty { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .code-toolbar { display: flex; align-items: center; gap: var(--space-3); min-height: 36px; padding: var(--space-1) var(--space-3); border-bottom: 1px solid var(--border); white-space: nowrap; }
 .code-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); direction: rtl; text-align: left; }

@@ -16,7 +16,9 @@ import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
-import { Tabs } from "./components/Tabs";
+import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
+import type { FileRequest, FileTab } from "./components/code/CodePanel";
+import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { appendTranscript, disposeTranscript } from "./lib/chatStore";
@@ -96,8 +98,11 @@ export default function App() {
   // abre ao abrir um arquivo. O painel informa o que está aberto.
   const [codeLayout, setCodeLayout] = useState({ editor: false, expanded: false });
   const [sideSignal, setSideSignal] = useState(0);
-  const [codeOnly, setCodeOnly] = useState(false);
-  const [codeWidth, setCodeWidth] = useState(() => Number(localStorage.getItem("codeWidth")) || 0.6);
+  // Abas do centro de cada sessão: Claude, terminais do "+" e arquivos abertos.
+  const [centers, setCenters] = useState<Record<string, Center>>({});
+  const [fileTabs, setFileTabs] = useState<Record<string, FileTab[]>>({});
+  const [fileRequest, setFileRequest] = useState<(FileRequest & { sessionId: string }) | null>(null);
+  const openedRef = useRef<Record<string, number>>({});
   const [findSignal, setFindSignal] = useState(0);
   const [searchSignal, setSearchSignal] = useState(0);
 
@@ -154,6 +159,10 @@ export default function App() {
 
   // Sessão na tela: os eventos chegam fora do ciclo do React.
   const selectedRef = useRef(selectedId);
+  const centersRef = useRef(centers);
+  centersRef.current = centers;
+  // O fim de um terminal comum fecha a aba dele (lido pelo listener de pty://exit).
+  const dropShellRef = useRef<(id: string, n: number) => void>(() => {});
   selectedRef.current = selectedId;
 
   // Abrir a sessão (ou voltar para a janela com ela na tela) conta como ver.
@@ -208,6 +217,8 @@ export default function App() {
         appendTranscript(payload.id, payload.entries, payload.reset);
       }),
       listen<{ id: string }>("pty://exit", ({ payload }) => {
+        const shell = parseShellId(payload.id);
+        if (shell) return dropShellRef.current(shell.sessionId, shell.n);
         lastStatus.set(payload.id, "exited");
         update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false }));
       }),
@@ -440,6 +451,10 @@ export default function App() {
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
+    for (const n of centersRef.current[id]?.shells ?? []) {
+      invoke("pty_kill", { id: shellId(id, n) }).catch(() => {});
+      disposeTerminal(shellId(id, n));
+    }
     disposeCodePanel(id);
     disposeTranscript(id);
     setSessions((prev) => {
@@ -531,21 +546,52 @@ export default function App() {
     setSideSignal((n) => n + 1);
   };
 
-  /** Arrasta a divisória entre o terminal e o código. */
-  const workspaceRef = useRef<HTMLDivElement>(null);
-  const startSplit = (e: React.MouseEvent) => {
-    const box = workspaceRef.current?.getBoundingClientRect();
-    if (!box) return;
-    const start = codeWidth;
-    let width = start;
-    startDrag(
-      e,
-      (dx) => {
-        width = clamp(start - dx / box.width, 0.25, 0.85);
-        setCodeWidth(width);
-      },
-      () => localStorage.setItem("codeWidth", String(width)),
-    );
+  /** Abas do centro: muda a de uma sessão. */
+  const centerOf = (id: string): Center => centers[id] ?? NEW_CENTER;
+  const patchCenter = (id: string, fn: (c: Center) => Center) =>
+    setCenters((prev) => ({ ...prev, [id]: fn(prev[id] ?? NEW_CENTER) }));
+  const selectTab = (id: string, tab: CenterTab) => {
+    patchCenter(id, (c) => ({ ...c, active: tab }));
+    if (tab.startsWith("file:")) setFileRequest((r) => ({ sessionId: id, action: "activate", path: tab.slice(5), n: (r?.n ?? 0) + 1 }));
+  };
+  /** "+" das abas: terminal comum na pasta da sessão. */
+  const newTerminal = (id: string) => {
+    setView("sessions");
+    patchCenter(id, (c) => ({ shells: [...c.shells, c.nextShell], nextShell: c.nextShell + 1, active: `sh:${c.nextShell}` }));
+  };
+  const dropShell = (id: string, n: number) => {
+    patchCenter(id, (c) => {
+      const tab: CenterTab = `sh:${n}`;
+      const order = tabOrder(c, fileTabs[id] ?? []);
+      const i = order.indexOf(tab);
+      const active = c.active === tab ? (order[i - 1] ?? "claude") : c.active;
+      return { ...c, shells: c.shells.filter((x) => x !== n), active };
+    });
+    disposeTerminal(shellId(id, n));
+  };
+  dropShellRef.current = dropShell;
+  const closeTab = (id: string, tab: CenterTab) => {
+    if (tab === "claude") return closeSession(id);
+    if (tab.startsWith("sh:")) {
+      const n = Number(tab.slice(3));
+      invoke("pty_kill", { id: shellId(id, n) }).catch(() => {});
+      return dropShell(id, n);
+    }
+    const path = tab.slice(5);
+    // Arquivo com alterações: mostra o aviso de salvar antes de fechar.
+    if (fileTabs[id]?.find((f) => f.path === path)?.dirty) patchCenter(id, (c) => ({ ...c, active: tab }));
+    setFileRequest((r) => ({ sessionId: id, action: "close", path, n: (r?.n ?? 0) + 1 }));
+  };
+  /** O editor avisou dos arquivos abertos: a aba do arquivo acompanha. */
+  const onFiles = (id: string, tabs: FileTab[], active: string | null, opened: number) => {
+    const was = openedRef.current[id] ?? 0;
+    openedRef.current[id] = opened;
+    setFileTabs((prev) => ({ ...prev, [id]: tabs }));
+    patchCenter(id, (c) => {
+      if (opened > was && active) return { ...c, active: `file:${active}` };
+      if (!c.active.startsWith("file:")) return c;
+      return { ...c, active: active ? `file:${active}` : (c.shells.length ? `sh:${c.shells[c.shells.length - 1]}` : "claude") };
+    });
   };
 
   /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
@@ -593,7 +639,15 @@ export default function App() {
       if (!action || anyDialog) return;
       e.preventDefault();
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
-      if (action.type === "close-session" && selectedId) closeSession(selectedId);
+      if (action.type === "close-session" && selectedId) {
+        if (view === "sessions") closeTab(selectedId, centerOf(selectedId).active);
+        else closeSession(selectedId);
+      }
+      if (action.type === "new-terminal" && selectedId) newTerminal(selectedId);
+      if (action.type === "cycle-tab" && selectedId && view === "sessions") {
+        const c = centerOf(selectedId);
+        selectTab(selectedId, cycleTab(tabOrder(c, fileTabs[selectedId] ?? []), c.active, action.step));
+      }
       if (action.type === "toggle-attention") setFilter((f) => (f === "all" ? "attention" : "all"));
       if (action.type === "next-attention") goToNext();
       if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
@@ -620,6 +674,8 @@ export default function App() {
   const editingProject = projects.find((p) => p.id === editingId);
 
   const current = sessions.find((s) => s.id === selectedId) ?? null;
+  const onClaude = !!current && centerOf(current.id).active === "claude";
+  const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
   const currentProject = current ? projects.find((p) => p.id === current.projectId) : undefined;
   const pending = attentionQueue(sessions).length;
   const nextProject = next ? projects.find((p) => p.id === next.projectId) : undefined;
@@ -740,13 +796,16 @@ export default function App() {
           )}
 
           <div className="session-area" style={view === "board" ? { display: "none" } : undefined}>
-          {sessions.length > 0 && (
-            <Tabs
-              sessions={sessions}
-              projects={projects}
-              selectedId={selectedId}
-              onSelect={setSelectedId}
-              onClose={closeSession}
+          {current && (
+            <SessionTabs
+              session={current}
+              shells={centerOf(current.id).shells}
+              files={fileTabs[current.id] ?? []}
+              active={centerOf(current.id).active}
+              onSelect={(tab) => selectTab(current.id, tab)}
+              onClose={(tab) => closeTab(current.id, tab)}
+              onPin={(path) => setFileRequest((r) => ({ sessionId: current.id, action: "pin", path, n: (r?.n ?? 0) + 1 }))}
+              onNewTerminal={() => newTerminal(current.id)}
             />
           )}
 
@@ -778,16 +837,22 @@ export default function App() {
                 <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
                   <button
                     type="button"
-                    aria-pressed={current.view !== "chat"}
-                    onClick={() => setSessionView(current.id, "terminal")}
+                    aria-pressed={onClaude && current.view !== "chat"}
+                    onClick={() => {
+                      selectTab(current.id, "claude");
+                      setSessionView(current.id, "terminal");
+                    }}
                     data-tip={`O Claude no terminal (${shortcutLabel("M")})`}
                   >
                     <TerminalIcon /> Terminal
                   </button>
                   <button
                     type="button"
-                    aria-pressed={current.view === "chat"}
-                    onClick={() => setSessionView(current.id, "chat")}
+                    aria-pressed={onClaude && current.view === "chat"}
+                    onClick={() => {
+                      selectTab(current.id, "claude");
+                      setSessionView(current.id, "chat");
+                    }}
                     data-tip={`A mesma conversa em formato de chat (${shortcutLabel("M")})`}
                   >
                     <ChatIcon /> Chat
@@ -846,8 +911,8 @@ export default function App() {
               )}
             </div>
           )}
-          <div className="workspace" ref={workspaceRef} style={{ display: current ? "flex" : "none" }}>
-          <div className="terminals" style={{ display: codeLayout.editor && codeOnly ? "none" : "flex" }}>
+          <div className="workspace" style={{ display: current ? "flex" : "none" }}>
+          <div className="terminals" style={{ display: fileShown ? "none" : "flex" }}>
             {sessions.map((s) => (
               <TerminalView
                 key={s.id}
@@ -861,13 +926,28 @@ export default function App() {
                 hold={!!s.waitForSetup && !!s.prep && !s.prep.done}
                 resume={s.status === "paused" ? resumeRequest(s) : null}
                 deferred={s.status === "paused" && settings.resumeMode === "lazy"}
-                visible={s.id === selectedId && view === "sessions"}
+                visible={s.id === selectedId && view === "sessions" && centerOf(s.id).active === "claude"}
                 focus={s.view !== "chat"}
                 onStarted={onStarted}
                 onSpawnError={onSpawnError}
               />
             ))}
-            {current?.view === "chat" && (
+            {sessions.flatMap((s) =>
+              centerOf(s.id).shells.map((n) => (
+                <TerminalView
+                  key={shellId(s.id, n)}
+                  sessionId={shellId(s.id, n)}
+                  cwd={s.cwd}
+                  claudeArgs=""
+                  env={s.env}
+                  shell
+                  visible={s.id === selectedId && view === "sessions" && centerOf(s.id).active === `sh:${n}`}
+                  onStarted={() => {}}
+                  onSpawnError={() => {}}
+                />
+              )),
+            )}
+            {current?.view === "chat" && centerOf(current.id).active === "claude" && (
               <ChatView
                 key={current.id}
                 session={current}
@@ -880,25 +960,22 @@ export default function App() {
             )}
           </div>
           {current && (
-            <>
-              {codeLayout.editor && !codeOnly && <div className="splitter" onMouseDown={startSplit} role="separator" aria-orientation="vertical" aria-label="Divisória entre terminal e código" />}
-              <div className="workspace-code" style={!codeLayout.editor ? undefined : codeOnly ? { flex: 1 } : { width: `${codeWidth * 100}%` }}>
-                <Suspense fallback={null}>
-                  <CodePanel
-                    key={current.id}
-                    sessionId={current.id}
-                    root={current.cwd}
-                    searchSignal={findSignal}
-                    openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
-                    maximized={codeOnly}
-                    onToggleMaximize={() => setCodeOnly((v) => !v)}
-                    sideSignal={sideSignal}
-                    onLayout={setCodeLayout}
-                    onClose={() => setCodeOnly(false)}
-                  />
-                </Suspense>
-              </div>
-            </>
+            <div className="workspace-code" style={fileShown ? { flex: 1 } : undefined}>
+              <Suspense fallback={null}>
+                <CodePanel
+                  key={current.id}
+                  sessionId={current.id}
+                  root={current.cwd}
+                  searchSignal={findSignal}
+                  openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
+                  sideSignal={sideSignal}
+                  onLayout={setCodeLayout}
+                  showEditor={fileShown}
+                  fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
+                  onFiles={(tabs, active, opened) => onFiles(current.id, tabs, active, opened)}
+                />
+              </Suspense>
+            </div>
           )}
           </div>
           </div>

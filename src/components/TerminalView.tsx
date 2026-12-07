@@ -23,11 +23,13 @@ type Props = {
   deferred?: boolean;
   /** Segura o Claude até o preparo da worktree terminar (wait-for-setup). */
   hold?: boolean;
+  /** Terminal comum (shell do sistema), aberto pelo "+" das abas: sem Claude. */
+  shell?: boolean;
   onStarted: (id: string) => void;
   onSpawnError: (id: string, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, onStarted, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   // Valores da criação: a função é chamada uma vez, na montagem ou ao aparecer.
   const spawnRef = useRef<() => void>(() => {});
@@ -53,6 +55,7 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       env: env ?? null,
       externalMcp: externalMcp ?? [],
       resume: resume ?? null,
+      shell,
     })
       .then(() => onStarted(sessionId))
       .catch((e) => {

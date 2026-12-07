@@ -111,6 +111,16 @@ pub fn session_argv(claude: &[String], windows: bool, unix_shell: &str, powershe
     }
 }
 
+/// Terminal simples (aba "+"): PowerShell no Windows, o shell de login no
+/// macOS/Linux.
+pub fn shell_argv(windows: bool, unix_shell: &str, powershell: &str) -> Vec<String> {
+    if windows {
+        vec![powershell.into(), "-NoLogo".into()]
+    } else {
+        vec![unix_shell.into(), "-l".into()]
+    }
+}
+
 /// Aspas simples do PowerShell (literal; `'` vira `''`).
 pub fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -317,6 +327,7 @@ pub fn pty_spawn(
     env: Option<std::collections::HashMap<String, String>>,
     external_mcp: Option<Vec<ExternalMcpRequest>>,
     resume: Option<ResumeRequest>,
+    shell: Option<bool>,
 ) -> Result<(), String> {
     // Aba reaberta cuja worktree foi apagada por fora do app.
     if !std::path::Path::new(&cwd).is_dir() {
@@ -333,6 +344,19 @@ pub fn pty_spawn(
     let _ = std::fs::remove_file(&status_line_file);
     let mut cmd = match program {
         Some(p) => build_command(&cwd, &p.split_whitespace().map(String::from).collect::<Vec<_>>()),
+        // Aba "+": só o terminal na pasta da sessão, sem o Claude.
+        None if shell.unwrap_or(false) => {
+            #[cfg(windows)]
+            let argv = shell_argv(true, "", &find_powershell());
+            #[cfg(not(windows))]
+            let argv = shell_argv(false, &std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into()), "");
+            let mut c = CommandBuilder::new(&argv[0]);
+            c.args(&argv[1..]);
+            c.cwd(&cwd);
+            c.env("TERM", "xterm-256color");
+            c.env("COLORTERM", "truecolor");
+            c
+        }
         None => {
             let settings = dir.join(format!("{id}.settings.json"));
             let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
@@ -546,6 +570,12 @@ pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_simples_sem_claude() {
+        assert_eq!(shell_argv(true, "", "pwsh.exe"), vec!["pwsh.exe", "-NoLogo"]);
+        assert_eq!(shell_argv(false, "/bin/zsh", ""), vec!["/bin/zsh", "-l"]);
+    }
 
     #[test]
     fn le_mcps_ja_configurados() {
