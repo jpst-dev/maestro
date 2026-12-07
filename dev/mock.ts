@@ -15,6 +15,15 @@ if (new URLSearchParams(location.search).has("builds")) {
   (projects[1] as any).builds = { teamcity: [], jenkins: ["grpc/core-deploy"] };
   store.settings = { teamcityUrl: "https://teamcity.miisy.me", jenkinsUrl: "https://jenkins.miisy.me" };
 }
+// ?retomar na URL: o app reabre com abas da última vez (pausadas).
+if (new URLSearchParams(location.search).has("retomar")) {
+  const u = (modelId: string, model: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
+  store.sessions = [
+    { id: "r1", projectId: "p1", title: "PF-1234 Corrigir cálculo de frete", branch: "feature/PF-1234-frete", cwd: "C:/wt/PF-1234/meweb", worktreePath: "C:/wt/PF-1234/meweb", summary: "Ajusta o arredondamento do frete", claudeSession: "c-1", usage: u("claude-opus-5-5", "Opus 5.5", "high") },
+    { id: "r2", projectId: "p2", title: "Paginação da API", branch: "feature/paginacao", cwd: "C:/repos/service-sheet-api", summary: "Adiciona cursor na listagem", claudeSession: "c-2", interrupted: true, permissionMode: "plan", usage: u("claude-sonnet-5-5", "Sonnet 5.5", "medium") },
+    { id: "r3", projectId: "p3", title: "Retomar conversas", branch: "main", cwd: "C:/repos/claude-workspace", claudeSession: "c-3" },
+  ];
+}
 let mcpRequest = 0;
 let lastWorktree = "C:/repos/meweb";
 const usageById: Record<string, Record<string, unknown>> = {};
@@ -70,8 +79,16 @@ mockIPC(
       case "worktree_create":
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
         return { path: lastWorktree, branch: a.branch, main: false };
-      case "pty_spawn":
-        setTimeout(() => emit("pty://output", { id: a.id, data: banner(a.cwd) }), 50);
+      case "pty_spawn": {
+        const r = a.resume;
+        const text = r
+          ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n\r\n` + banner(a.cwd)
+          : banner(a.cwd);
+        setTimeout(() => emit("pty://output", { id: a.id, data: text }), 50);
+        if (r) setTimeout(() => emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId }), 120);
+        return null;
+      }
+      case "__unused_pty_spawn":
         return null;
       case "pty_write": {
         // "/model x" e "/effort x" mudam o que a statusLine simulada informa.
@@ -183,9 +200,9 @@ window.preview = {
         "╰──────────────────────────────────────────────────────────────╯",
       ];
       await emit("pty://output", { id, data: box.join("\r\n") });
-      await emit("pty://activity", { id, status: "input", summary: "Corrigir desconto no total", tool: "Bash", subagents: 0, error: null, mode: "default" });
+      await emit("pty://activity", { id, status: "input", summary: "Corrigir desconto no total", tool: "Bash", subagents: 0, error: null, permissionMode: "default" });
     } else {
-      await emit("pty://activity", { id, status: "working", summary: "Corrigir desconto no total", tool: "Bash", subagents: 0, error: null, mode: "acceptEdits" });
+      await emit("pty://activity", { id, status: "working", summary: "Corrigir desconto no total", tool: "Bash", subagents: 0, error: null, permissionMode: "acceptEdits" });
     }
   },
 };

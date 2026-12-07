@@ -1,0 +1,57 @@
+import type { Session } from "../types";
+
+/** O que fazer com as abas ao reabrir o app. */
+export type ResumeMode = "lazy" | "all" | "off";
+
+export const RESUME_MODES: [ResumeMode, string][] = [
+  ["lazy", "Reabrir as abas e retomar cada conversa quando eu abrir a aba"],
+  ["all", "Reabrir as abas e retomar todas as conversas na hora"],
+  ["off", "Começar sem abas"],
+];
+
+/** Aba como fica guardada no disco: sem o que só vale com o app aberto. */
+export type SavedSession = Omit<Session, "status" | "unseen" | "attentionAt" | "tool" | "subagents" | "error" | "prep" | "prompt" | "context">;
+
+/** Aba que estava trabalhando ou esperando você quando o app fechou. */
+const busy = (s: Session) => s.status === "working" || s.status === "input" || (s.status === "paused" && !!s.interrupted);
+
+export function toSaved(sessions: Session[]): SavedSession[] {
+  return sessions.map((s) => {
+    // O primeiro pedido e o texto da issue nunca são repetidos: a conversa já os tem.
+    const { status: _st, unseen: _u, attentionAt: _a, tool: _t, subagents: _sa, error: _e, prep: _p, prompt: _pr, context: _c, usage, ...rest } = s;
+    return {
+      ...rest,
+      // Limites do plano e contexto envelhecem; modelo e esforço servem para retomar.
+      usage: usage ? { model: usage.model, modelId: usage.modelId ?? null, effort: usage.effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 } : undefined,
+      interrupted: busy(s) || undefined,
+    };
+  });
+}
+
+/** Abas guardadas voltam pausadas; as de projetos removidos ficam de fora. */
+export function restoreSessions(saved: unknown, projectIds: string[]): Session[] {
+  if (!Array.isArray(saved)) return [];
+  return saved
+    .filter((s): s is SavedSession => !!s && typeof s === "object" && typeof s.id === "string" && typeof s.cwd === "string" && projectIds.includes(s.projectId))
+    .map((s) => ({ ...s, status: "paused" as const, unseen: false }));
+}
+
+/** Pedido de retomada para o backend (`claude --resume`), ou null para abrir uma conversa nova. */
+export function resumeRequest(s: Session) {
+  if (!s.claudeSession) return null;
+  return {
+    sessionId: s.claudeSession,
+    transcript: s.transcript ?? null,
+    model: s.usage?.modelId ?? null,
+    effort: s.usage?.effort ?? null,
+    permissionMode: s.permissionMode ?? null,
+  };
+}
+
+/** Texto da dica de uma aba pausada. */
+export function pausedLabel(s: Pick<Session, "interrupted" | "claudeSession">): string {
+  if (!s.claudeSession) return "Pausada: abre o Claude quando você abrir a aba";
+  return s.interrupted
+    ? "Pausada: o app fechou com o Claude trabalhando. A conversa volta quando você abrir a aba; peça para ele continuar."
+    : "Pausada: a conversa volta quando você abrir a aba";
+}

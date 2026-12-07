@@ -193,7 +193,7 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 /* Etiquetas de estado */
 .badge { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: 600; white-space: nowrap; }
 .badge .status-icon { color: currentColor; }
-.badge-working, .badge-finished, .badge-ready, .badge-exited { background: var(--neutral-soft); color: var(--text-secondary); }
+.badge-working, .badge-finished, .badge-ready, .badge-paused, .badge-exited { background: var(--neutral-soft); color: var(--text-secondary); }
 .badge-input { background: var(--attention-soft); color: var(--attention-text); }
 .badge-error { background: var(--danger-soft); color: var(--danger-text); }
 
@@ -202,7 +202,7 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 .status-working, .status-finished { color: var(--text-secondary); }
 .status-input { color: var(--attention); }
 .status-error { color: var(--danger); }
-.status-ready { color: var(--faint); }
+.status-ready, .status-paused { color: var(--faint); }
 .status-exited { color: var(--exited); }
 .status-icon .spin { transform-origin: 8px 8px; animation: spin 1s linear infinite; }
 

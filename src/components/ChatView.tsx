@@ -427,8 +427,8 @@ function Composer({
   };
   const ref = useRef<HTMLTextAreaElement>(null);
   const [menu, setMenu] = useState<Menu>(null);
-  const [mode, setMode] = useState<string | null>(session.mode ?? null);
-  useEffect(() => setMode(session.mode ?? null), [session.mode]);
+  const [mode, setMode] = useState<string | null>(session.permissionMode ?? null);
+  useEffect(() => setMode(session.permissionMode ?? null), [session.permissionMode]);
 
   useEffect(() => {
     if (active && !locked) ref.current?.focus();

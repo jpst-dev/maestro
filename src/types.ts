@@ -26,14 +26,17 @@ export type PrepState = { step: string; done: boolean; problems: string[] };
  * - finished: terminou de responder
  * - error: a rodada parou com erro da API (ex.: limite de uso)
  * - exited: o Claude saiu; o terminal continua aberto
+ * - paused: aba reaberta com o app; o Claude volta (--resume) quando você abre a aba
  */
-export type SessionStatus = "idle" | "working" | "input" | "finished" | "error" | "exited";
+export type SessionStatus = "idle" | "working" | "input" | "finished" | "error" | "exited" | "paused";
 
 export type Limit = { usedPercentage: number; resetsAt: number | null };
 
 /** O que a statusLine do Claude Code informa. */
 export type Usage = {
   model: string | null;
+  /** Id do modelo (ex.: claude-opus-5-5), usado para retomar a conversa. */
+  modelId?: string | null;
   effort: string | null;
   contextPercent: number | null;
   fiveHour: Limit | null;
@@ -50,8 +53,10 @@ export type ActivityPayload = {
   tool: string | null;
   subagents: number;
   error: string | null;
-  /** Modo de permissão do Claude (`default`, `acceptEdits`, `plan`...). */
-  mode?: string | null;
+  /** Conversa do Claude Code (dos hooks), para retomar com --resume. */
+  claudeSession?: string | null;
+  transcript?: string | null;
+  permissionMode?: string | null;
 };
 
 export type Session = {
@@ -90,8 +95,13 @@ export type Session = {
   /** Pasta da tarefa ({raiz}), apagada se ficar vazia. */
   root?: string;
   prep?: PrepState;
-  /** Modo de permissão do Claude, do último evento dos hooks. */
-  mode?: string | null;
+  /** Conversa do Claude Code nesta aba, para retomar ao reabrir o app. */
+  claudeSession?: string | null;
+  /** Arquivo .jsonl da conversa (existe depois do primeiro pedido). */
+  transcript?: string | null;
+  permissionMode?: string | null;
+  /** O app fechou com o Claude trabalhando ou esperando você nesta aba. */
+  interrupted?: boolean;
   /** Visão da aba: o terminal do Claude ou a conversa em formato de chat. */
   view?: SessionView;
 };

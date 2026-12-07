@@ -1,5 +1,5 @@
 import type { Project, Session } from "../types";
-import { aggregateLook, LOOK_LABEL, lookOf, needsYou } from "../lib/attention";
+import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
 import { shortcutLabel } from "../lib/shortcuts";
 import { useState } from "react";
 import { ChevronIcon, FolderIcon, PlusIcon } from "./Icons";
@@ -143,7 +143,7 @@ export function Sidebar(p: Props) {
                       )}
                       <span className="mono small muted">{s.branch ?? "sem git"}</span>
                     </span>
-                    <StatusIcon look={sLook} size={16} label={s.status === "error" && s.error ? s.error : LOOK_LABEL[sLook]} />
+                    <StatusIcon look={sLook} size={16} label={statusLabel(s)} />
                   </button>
                 );
               })}
