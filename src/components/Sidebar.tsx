@@ -22,6 +22,7 @@ type Props = {
   filter: Filter;
   onFilter: (f: Filter) => void;
   onSelect: (id: string) => void;
+  onRename: (id: string, title: string) => void;
   onNewTask: () => void;
   /** Nova tarefa já com o projeto escolhido. */
   onNewTaskIn: (projectId: string) => void;
@@ -78,6 +79,16 @@ export function Sidebar(p: Props) {
       return next;
     });
   const [query, setQuery] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const cancelRename = useRef(false);
+  const startRename = (id: string) => {
+    cancelRename.current = false;
+    setRenaming(id);
+  };
+  const finishRename = (id: string, title: string) => {
+    if (!cancelRename.current && title.trim()) p.onRename(id, title.trim());
+    setRenaming(null);
+  };
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (p.searchSignal) searchRef.current?.focus();
@@ -208,21 +219,44 @@ export function Sidebar(p: Props) {
                 </span>
               </header>
               {!folded &&
-                shown.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className="session-row"
-                    data-attention={needsYou(s)}
-                    aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
-                    title={[s.title, s.summary, s.branch].filter(Boolean).join("\n")}
-                    onClick={() => p.onSelect(s.id)}
-                  >
-                    <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
-                    <span className="session-title">{s.title}</span>
-                    {s.card && <span className="session-key mono">{s.card.key}</span>}
-                  </button>
-                ))}
+                shown.map((s) =>
+                  s.id === renaming ? (
+                    <div key={s.id} className="session-row" aria-current="page">
+                      <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
+                      <input
+                        className="session-title"
+                        autoFocus
+                        defaultValue={s.title}
+                        aria-label="Nome da sessão"
+                        onFocus={(e) => e.currentTarget.select()}
+                        onBlur={(e) => finishRename(s.id, e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") e.currentTarget.blur();
+                          if (e.key === "Escape") {
+                            cancelRename.current = true;
+                            e.currentTarget.blur();
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className="session-row"
+                      data-attention={needsYou(s)}
+                      aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
+                      title={[s.title, s.summary, s.branch, "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
+                      onClick={() => p.onSelect(s.id)}
+                      onDoubleClick={() => startRename(s.id)}
+                      onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
+                    >
+                      <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
+                      <span className="session-title">{s.title}</span>
+                      {s.card && <span className="session-key mono">{s.card.key}</span>}
+                    </button>
+                  ),
+                )}
             </section>
           );
         })}

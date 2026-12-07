@@ -1,12 +1,11 @@
 //! Consultas ao git do projeto e gerenciamento de worktrees.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Serialize;
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = crate::hidden_command("git")
         .args(args)
         .current_dir(dir)
         .output()

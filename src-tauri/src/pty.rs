@@ -95,9 +95,18 @@ pub fn session_argv(claude: &[String], windows: bool, unix_shell: &str, powershe
         // Get-Command -CommandType Application acha claude.exe/claude.cmd e
         // ignora claude.ps1, que a política de execução pode bloquear.
         let args = claude[1..].iter().map(|a| ps_quote(a)).collect::<Vec<_>>().join(" ");
+        // `claude` digitado depois no terminal (ex.: `claude --resume <id>`)
+        // também leva os hooks e o MCP do app, para a aba seguir a conversa.
+        let hooks = claude
+            .windows(2)
+            .filter(|w| w[0] == "--settings" || w[0] == "--mcp-config")
+            .flat_map(|w| [ps_quote(&w[0]), ps_quote(&w[1])])
+            .collect::<Vec<_>>()
+            .join(" ");
         let line = format!(
             "$c = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; \
-             if ($c) {{ & $c.Source {args} }} else {{ Write-Host 'Claude Code não encontrado no PATH. Instale com: npm install -g @anthropic-ai/claude-code' }}"
+             if ($c) {{ $__cw = $c.Source; function global:claude {{ & $__cw @args {hooks} }}; & $c.Source {args} }} \
+             else {{ Write-Host 'Claude Code não encontrado no PATH. Instale com: npm install -g @anthropic-ai/claude-code' }}"
         );
         vec![powershell.into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), line]
     } else {
@@ -146,10 +155,17 @@ pub fn claude_argv(extra: &str, settings_path: &str, mcp_config: Option<&str>, p
         argv.push("--mcp-config".into());
         argv.push(m.into());
     }
+    push_prompt(&mut argv, prompt);
+    argv
+}
+
+/// Põe o pedido no fim, depois de `--`: opções como `--mcp-config` aceitam
+/// vários valores e engoliriam o pedido como mais um arquivo.
+pub fn push_prompt(argv: &mut Vec<String>, prompt: Option<&str>) {
     if let Some(p) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
+        argv.push("--".into());
         argv.push(p.into());
     }
-    argv
 }
 
 /// Conversa a retomar quando o app reabre uma aba (`claude --resume`).
@@ -404,11 +420,12 @@ pub fn pty_spawn(
                 extra_args.as_deref().unwrap_or(""),
                 &settings.to_string_lossy(),
                 mcp_file.as_deref(),
-                prompt.as_deref(),
+                None,
             );
             if let Some(r) = resumed {
                 claude.extend(resume_argv(r));
             }
+            push_prompt(&mut claude, prompt.as_deref());
             let unix_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
             #[cfg(windows)]
             let powershell = find_powershell();
@@ -778,6 +795,9 @@ mod tests {
         let win = session_argv(&claude, true, "", "pwsh.exe");
         assert!(win[4].contains("'Leia o card PF-123 e diga o que é ''urgente'''"), "{}", win[4]);
         assert_eq!(claude_argv("", "/s", None, Some("  ")).len(), 3);
+        // O pedido vem depois de `--`, senão o --mcp-config (variádico) o engole.
+        let c = claude_argv("", "/s", Some("/m.json"), Some("oi"));
+        assert_eq!(c[c.len() - 4..], ["--mcp-config", "/m.json", "--", "oi"]);
     }
 
     #[test]
@@ -833,6 +853,7 @@ mod tests {
             let mut buf = [0u8; 4096];
             let mut out = String::new();
             let mut sent_exit = false;
+            let mut sent_resume = false;
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
                     break;
@@ -842,8 +863,13 @@ mod tests {
                     let _ = writer.write_all(b"\x1b[1;1R");
                 }
                 out.push_str(&chunk);
-                // O claude falso rodou e o PowerShell continuou: pede para sair.
-                if !sent_exit && out.contains("claude-falso") && out.contains("PS ") {
+                // O claude falso rodou e o PowerShell continuou: digita outro
+                // `claude` (deve levar os hooks) e depois sai.
+                if !sent_resume && out.contains("claude-falso") && out.contains("PS ") {
+                    sent_resume = true;
+                    let _ = writer.write_all(b"claude --resume abc\r");
+                }
+                if !sent_exit && out.contains("claude-falso --resume") {
                     sent_exit = true;
                     let _ = writer.write_all(b"exit\r");
                 }
@@ -870,6 +896,7 @@ mod tests {
         assert!(out.contains("claude-falso"), "claude não rodou; saída: {out:?}");
         assert!(out.contains("--settings"), "argumentos não chegaram; saída: {out:?}");
         assert!(out.contains("PS "), "não caiu no prompt do PowerShell; saída: {out:?}");
+        assert!(out.contains("claude-falso --resume abc --settings"), "claude digitado sem os hooks; saída: {out:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -125,7 +124,7 @@ fn make_link(src: &Path, dst: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let out = Command::new("cmd")
+        let out = crate::hidden_command("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(dst)
             .arg(src)
@@ -159,13 +158,13 @@ pub fn remove_links(worktree: &Path, links: &[String]) {
 fn run_command(line: &str, cwd: &Path, env: &HashMap<String, String>) -> Result<(), String> {
     #[cfg(windows)]
     let mut cmd = {
-        let mut c = Command::new("powershell.exe");
+        let mut c = crate::hidden_command("powershell.exe");
         c.args(["-NoProfile", "-NonInteractive", "-Command", line]);
         c
     };
     #[cfg(not(windows))]
     let mut cmd = {
-        let mut c = Command::new("sh");
+        let mut c = crate::hidden_command("sh");
         c.args(["-c", line]);
         c
     };
@@ -333,6 +332,7 @@ pub fn repo_config_write(repo: String, config: serde_json::Value) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn modelo_de_pasta() {

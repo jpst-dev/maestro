@@ -317,6 +317,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-row[aria-current="page"] { background-color: var(--selected); color: var(--text); }
 .session-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-md); }
 .session-row[data-attention="true"] { color: var(--text); }
+.session-row input.session-title { height: 22px; padding: 0 var(--space-1); border: 1px solid var(--accent); border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; font-size: var(--text-md); }
 .session-row[data-attention="true"] .session-title { font-weight: 600; }
 .session-key { flex-shrink: 0; font-size: var(--text-xs); color: var(--faint); }
 
