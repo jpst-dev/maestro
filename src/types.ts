@@ -50,6 +50,8 @@ export type ActivityPayload = {
   tool: string | null;
   subagents: number;
   error: string | null;
+  /** Modo de permissão do Claude (`default`, `acceptEdits`, `plan`...). */
+  mode?: string | null;
 };
 
 export type Session = {
@@ -88,7 +90,13 @@ export type Session = {
   /** Pasta da tarefa ({raiz}), apagada se ficar vazia. */
   root?: string;
   prep?: PrepState;
+  /** Modo de permissão do Claude, do último evento dos hooks. */
+  mode?: string | null;
+  /** Visão da aba: o terminal do Claude ou a conversa em formato de chat. */
+  view?: SessionView;
 };
+
+export type SessionView = "terminal" | "chat";
 
 export type Worktree = { path: string; branch: string | null; main: boolean; root?: string };
 

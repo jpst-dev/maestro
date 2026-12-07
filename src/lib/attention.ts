@@ -67,6 +67,7 @@ export function applyActivity(s: Session, p: ActivityPayload, watching: boolean,
     tool: p.tool,
     subagents: p.subagents,
     error: p.error,
+    mode: p.mode ?? s.mode,
     unseen: asks ? (entered ? !watching : s.unseen) : false,
     attentionAt: entered ? now : asks ? s.attentionAt : undefined,
   };

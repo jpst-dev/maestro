@@ -98,9 +98,11 @@ type Props = {
   maximized: boolean;
   onToggleMaximize: () => void;
   onClose: () => void;
+  /** Arquivo pedido de fora (ex.: "ver diferença" no chat); `n` muda a cada pedido. */
+  openRequest?: { path: string; diff: boolean; n: number } | null;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, maximized, onToggleMaximize, onClose }: Props) {
+export default function CodePanel({ sessionId, root, searchSignal, maximized, onToggleMaximize, onClose, openRequest }: Props) {
   const panel = panelOf(sessionId);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -444,6 +446,14 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
       searchRef.current.select();
     }
   });
+
+  const lastOpenRequest = useRef(0);
+  useEffect(() => {
+    if (!openRequest || openRequest.n === lastOpenRequest.current) return;
+    lastOpenRequest.current = openRequest.n;
+    void openFile(openRequest.path, { diff: openRequest.diff });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest]);
 
   useEffect(() => {
     // Só quando o atalho foi usado de novo, não ao trocar de sessão.

@@ -29,6 +29,14 @@ struct OutputEvent {
     data: String,
 }
 
+/// Linhas novas do histórico da conversa (`reset`: começou outra conversa).
+#[derive(Clone, Serialize)]
+struct TranscriptEvent {
+    id: String,
+    reset: bool,
+    entries: Vec<serde_json::Value>,
+}
+
 #[derive(Clone, Serialize)]
 struct ActivityEvent {
     id: String,
@@ -348,6 +356,9 @@ pub fn pty_spawn(
             let mut offset = 0u64;
             let mut current = Activity::default();
             let mut last_sl: Option<std::time::SystemTime> = None;
+            // Histórico da conversa (visão de chat): arquivo e posição lida.
+            let mut transcript: Option<std::path::PathBuf> = None;
+            let mut transcript_offset = 0u64;
             loop {
                 // Detecta o fim do processo aqui também: no Windows a leitura
                 // do terminal não termina sozinha quando o processo sai.
@@ -367,7 +378,25 @@ pub fn pty_spawn(
                 let mut changed = false;
                 for line in activity::read_new_lines(&events_file, &mut offset) {
                     if let Ok(ev) = serde_json::from_str(&line) {
+                        // `/clear` e `--resume` trocam de arquivo: o chat recomeça.
+                        if let Some(path) = crate::transcript::transcript_path(&ev)
+                            && transcript.as_ref() != Some(&path)
+                        {
+                            transcript = Some(path);
+                            transcript_offset = 0;
+                            let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: true, entries: vec![] });
+                        }
                         changed |= activity::apply_event(&mut current, &ev);
+                    }
+                }
+                if let Some(path) = &transcript {
+                    let entries: Vec<serde_json::Value> = activity::read_new_lines(path, &mut transcript_offset)
+                        .iter()
+                        .filter_map(|l| crate::transcript::compact_line(l))
+                        .collect();
+                    // Em lotes, para o histórico de um --resume longo não travar a tela.
+                    for chunk in entries.chunks(200) {
+                        let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: false, entries: chunk.to_vec() });
                     }
                 }
                 if changed {

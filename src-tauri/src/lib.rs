@@ -12,6 +12,7 @@ mod prepare;
 mod pty;
 mod repos;
 mod review;
+mod transcript;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -40,6 +41,7 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            transcript::chat_commands,
             files::fs_list_dir,
             files::fs_read_file,
             files::fs_mtime,

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { ActivityPayload, Project, Session, TaskTarget, Usage, Worktree } from "./types";
+import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import type { TaskPlan } from "./lib/source";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
@@ -17,6 +17,9 @@ import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
 import { Tabs } from "./components/Tabs";
 import { TerminalView } from "./components/TerminalView";
+import { ChatView } from "./components/ChatView";
+import { appendTranscript, disposeTranscript } from "./lib/chatStore";
+import { opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog } from "./components/CloseSessionDialog";
 import { EditProjectDialog } from "./components/EditProjectDialog";
@@ -30,7 +33,7 @@ import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
-import { CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon, SidebarIcon } from "./components/Icons";
+import { ChatIcon, CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon, SidebarIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu } from "./components/ActionMenu";
 
@@ -41,6 +44,13 @@ const disposeCodePanel = (id: string) => import("./components/code/CodePanel").t
 /** O Enter vai separado para a TUI não tratar o texto como colagem com quebra de linha. */
 function pressEnter(id: string) {
   return new Promise((r) => window.setTimeout(r, 150)).then(() => invoke("pty_write", { id, data: "\r" }));
+}
+
+/** Mensagem do chat: digitada no terminal (várias linhas vão como colagem) e enviada. */
+function sendChatText(id: string, text: string) {
+  invoke("pty_write", { id, data: typedText(text) })
+    .then(() => pressEnter(id))
+    .catch(() => {});
 }
 
 /** Digita uma linha no Claude da sessão, como se a pessoa tivesse digitado. */
@@ -170,6 +180,10 @@ export default function App() {
         const { id, ...prep } = payload;
         update(id, (s) => ({ ...s, prep }));
       }),
+      // Histórico da conversa para a visão de chat (chega desde o começo da sessão).
+      listen<{ id: string; reset: boolean; entries: TranscriptEntry[] }>("pty://transcript", ({ payload }) => {
+        appendTranscript(payload.id, payload.entries, payload.reset);
+      }),
       listen<{ id: string }>("pty://exit", ({ payload }) => {
         lastStatus.set(payload.id, "exited");
         update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false }));
@@ -232,7 +246,7 @@ export default function App() {
     const prepare = target.kind === "new-worktree" && recipe && hasPrepareSteps(recipe);
     const links = recipe && worktreePath ? backendRecipe(recipe, vars).link : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, context, env, links, root, prep };
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, context, env, links, root, prep, view: settings.defaultView };
     setSessions((prev) => [...prev, session]);
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backendRecipe(recipe, vars) });
     if (select) {
@@ -374,6 +388,7 @@ export default function App() {
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
     disposeCodePanel(id);
+    disposeTranscript(id);
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
       setSelectedId((sel) => (sel === id ? (next[next.length - 1]?.id ?? null) : sel));
@@ -411,6 +426,27 @@ export default function App() {
   const next = nextInQueue(sessions, selectedId);
   const goToNext = () => {
     if (next) setSelectedId(next.id);
+  };
+
+  /** Troca a aba entre o terminal e o chat (o Claude é o mesmo). */
+  const setSessionView = (id: string, v: SessionView) => {
+    setView("sessions");
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, view: v } : s)));
+  };
+  const toggleChat = () => {
+    const cur = sessionsRef.current.find((s) => s.id === selectedId);
+    if (cur) setSessionView(cur.id, cur.view === "chat" ? "terminal" : "chat");
+  };
+  /** Mensagem do chat; comandos que abrem tela interativa mostram o terminal. */
+  const sendFromChat = (id: string, text: string) => {
+    if (opensTerminal(text, slashItems([]))) setSessionView(id, "terminal");
+    sendChatText(id, text);
+  };
+  /** Pedido do chat para abrir um arquivo (ou a diferença dele) no editor. */
+  const [codeRequest, setCodeRequest] = useState<{ sessionId: string; path: string; diff: boolean; n: number } | null>(null);
+  const openFromChat = (sessionId: string, path: string, diff: boolean) => {
+    setCodeOpen(true);
+    setCodeRequest((r) => ({ sessionId, path, diff, n: (r?.n ?? 0) + 1 }));
   };
 
   const toggleCode = () => {
@@ -486,6 +522,7 @@ export default function App() {
       if (action.type === "next-attention") goToNext();
       if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
       if (action.type === "toggle-code") toggleCode();
+      if (action.type === "toggle-chat") toggleChat();
       if (action.type === "toggle-sidebar") toggleSidebar();
       if (action.type === "find-file" && selectedId) {
         setView("sessions");
@@ -697,6 +734,24 @@ export default function App() {
               <PrepInfo prep={current.prep} />
               <SessionMeta session={current} onCommand={(command) => sendLine(current.id, command)} />
               <span className="header-actions">
+                <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
+                  <button
+                    type="button"
+                    aria-pressed={current.view !== "chat"}
+                    onClick={() => setSessionView(current.id, "terminal")}
+                    data-tip={`O Claude no terminal (${shortcutLabel("M")})`}
+                  >
+                    <TerminalIcon /> Terminal
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={current.view === "chat"}
+                    onClick={() => setSessionView(current.id, "chat")}
+                    data-tip={`A mesma conversa em formato de chat (${shortcutLabel("M")})`}
+                  >
+                    <ChatIcon /> Chat
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="icon-btn header-icon"
@@ -764,9 +819,21 @@ export default function App() {
                 externalMcp={externalMcp}
                 env={s.env}
                 visible={s.id === selectedId}
+                focus={s.view !== "chat"}
                 onSpawnError={onSpawnError}
               />
             ))}
+            {current?.view === "chat" && (
+              <ChatView
+                key={current.id}
+                session={current}
+                active={view === "sessions"}
+                onSend={(text) => sendFromChat(current.id, text)}
+                onKeys={(data) => invoke("pty_write", { id: current.id, data }).catch(() => {})}
+                onShowTerminal={() => setSessionView(current.id, "terminal")}
+                onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
+              />
+            )}
           </div>
           {codeOpen && current && (
             <>
@@ -778,6 +845,7 @@ export default function App() {
                     sessionId={current.id}
                     root={current.cwd}
                     searchSignal={findSignal}
+                    openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
                     maximized={codeOnly}
                     onToggleMaximize={() => setCodeOnly((v) => !v)}
                     onClose={() => {

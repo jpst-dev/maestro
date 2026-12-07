@@ -61,6 +61,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [feedbackMode, setFeedbackMode] = useState(settings.feedbackMode);
   const [mcp, setMcp] = useState(settings.mcp);
   const [notify, setNotify] = useState(settings.notify);
+  const [defaultView, setDefaultView] = useState(settings.defaultView);
   const mcpCheck = (kind: keyof Settings["mcp"], label: string, hint: React.ReactNode) => (
     <>
       <label className="check">
@@ -107,6 +108,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             feedbackMode,
             mcp,
             notify,
+            defaultView,
           });
         }}
       >
@@ -145,6 +147,21 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           </div>
         </div>
         <p className="muted small hint">Para trocar numa sessão aberta, clique no modelo no cabeçalho dela.</p>
+
+        <label id="default-view-label">Sessões novas abrem em</label>
+        <div className="segmented" role="group" aria-labelledby="default-view-label">
+          {(
+            [
+              ["terminal", "Terminal"],
+              ["chat", "Chat"],
+            ] as const
+          ).map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={defaultView === id} onClick={() => setDefaultView(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="muted small hint">Nas duas é o mesmo Claude. Troque em cada aba pelo cabeçalho ({shortcutLabel("M")}).</p>
 
         <label htmlFor="claude-args">Argumentos extras do Claude Code</label>
         <input

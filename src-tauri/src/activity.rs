@@ -79,13 +79,15 @@ pub struct Activity {
     pub subagents: usize,
     /// Texto do erro quando `status` é `Error`.
     pub error: Option<String>,
+    /// Modo de permissão (`default`, `acceptEdits`, `plan`...), do último evento.
+    pub mode: Option<String>,
     #[serde(skip)]
     agents: BTreeSet<String>,
 }
 
 impl Default for Activity {
     fn default() -> Self {
-        Self { status: Status::Idle, summary: None, tool: None, subagents: 0, error: None, agents: BTreeSet::new() }
+        Self { status: Status::Idle, summary: None, tool: None, subagents: 0, error: None, mode: None, agents: BTreeSet::new() }
     }
 }
 
@@ -178,6 +180,9 @@ pub fn user_status_line(cwd: &Path, home: Option<&Path>) -> Option<Value> {
 pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
     let before = a.clone();
     let s = |k: &str| ev.get(k).and_then(Value::as_str);
+    if let Some(mode) = s("permission_mode") {
+        a.mode = Some(mode.to_string());
+    }
     match s("hook_event_name").unwrap_or("") {
         "SessionStart" => {
             if s("source") == Some("clear") {

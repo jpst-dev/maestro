@@ -16,6 +16,7 @@ if (new URLSearchParams(location.search).has("builds")) {
   store.settings = { teamcityUrl: "https://teamcity.miisy.me", jenkinsUrl: "https://jenkins.miisy.me" };
 }
 let mcpRequest = 0;
+let lastWorktree = "C:/repos/meweb";
 const usageById: Record<string, Record<string, unknown>> = {};
 // Ids previsíveis (s1, s2…) para simular eventos de cada sessão.
 let nextId = 0;
@@ -67,7 +68,8 @@ mockIPC(
       case "repo_config_read":
         return null;
       case "worktree_create":
-        return { path: `C:/wt/${a.task}/${a.repo.split("/").pop()}`, branch: a.branch, main: false };
+        lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
+        return { path: lastWorktree, branch: a.branch, main: false };
       case "pty_spawn":
         setTimeout(() => emit("pty://output", { id: a.id, data: banner(a.cwd) }), 50);
         return null;
@@ -83,6 +85,13 @@ mockIPC(
         setTimeout(() => emit("pty://usage", { id: a.id, ...u }), 50);
         return null;
       }
+      case "chat_commands":
+        return [
+          { name: "meweb-setup", description: "Prepara a worktree do meweb", scope: "projeto" },
+          { name: "release-notes", description: "Escreve as notas da versão", scope: "pessoal" },
+        ];
+      case "fs_find":
+        return ["src/Controllers/PedidoController.cs", "src/Models/Cliente.cs", "src/Models/Pedido.cs"].filter((f) => f.toLowerCase().includes(String(a.query).toLowerCase()));
       case "worktree_list":
         return [{ path: a.repo, branch: "develop", main: true }];
       case "fs_list_dir":
@@ -121,6 +130,8 @@ declare global {
       task: (project: string, name: string, from?: string) => Promise<void>;
       activity: (id: string, status: string, summary?: string, error?: string) => Promise<void>;
       usage: (id: string, usage: Record<string, unknown>) => Promise<void>;
+      /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
+      chat: (id: string, ask?: boolean) => Promise<void>;
     };
   }
 }
@@ -131,4 +142,50 @@ window.preview = {
   activity: (id, status, summary, error) =>
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),
+  chat: async (id, ask = true) => {
+    const root = lastWorktree;
+    const t = (uuid: string, type: string, content: unknown) => ({ type, uuid, message: { content } });
+    const entries = [
+      t("u1", "user", "O total do pedido está ignorando o desconto do cliente. Corrige e roda os testes."),
+      t("a1", "assistant", [{ type: "thinking", text: "O total vem do PedidoController; vou ver onde o desconto é calculado." }]),
+      t("a2", "assistant", [{ type: "text", text: "Achei a causa: `PedidoController.Total()` soma os itens mas não aplica `Cliente.Desconto`." }]),
+      t("a3", "assistant", [{ type: "tool_use", id: "t1", name: "Grep", input: { pattern: "Desconto", path: `${root}/src` } }]),
+      t("a4", "assistant", [{ type: "tool_use", id: "t2", name: "Read", input: { file_path: `${root}/src/Models/Cliente.cs` } }]),
+      t("a5", "assistant", [{ type: "tool_use", id: "t3", name: "Edit", input: { file_path: `${root}/src/Controllers/PedidoController.cs`, old_string: "public decimal Total() => Itens.Sum(i => i.Preco * i.Qtd);", new_string: "public decimal Total() =>\n    Itens.Sum(i => i.Preco * i.Qtd)\n    * (1 - Cliente.Desconto);" } }]),
+      t("a6", "assistant", [{ type: "tool_use", id: "t4", name: "Bash", input: { command: "dotnet test" } }]),
+      t("r1", "user", [
+        { type: "tool_result", tool_use_id: "t1", content: "src/Models/Cliente.cs:12\nsrc/Models/Pedido.cs:30", is_error: false },
+        { type: "tool_result", tool_use_id: "t2", content: "public class Cliente { … }", is_error: false },
+        { type: "tool_result", tool_use_id: "t3", content: "ok", is_error: false },
+        { type: "tool_result", tool_use_id: "t4", content: "Aprovado! Com falha: 0, Aprovado: 128", is_error: false },
+      ]),
+      t("a7", "assistant", [{ type: "tool_use", id: "t5", name: "TodoWrite", input: { todos: [
+        { content: "Aplicar o desconto no total", status: "completed" },
+        { content: "Teste para o caso com desconto", status: "in_progress", activeForm: "Escrevendo o teste do desconto" },
+        { content: "Commitar com a chave do card", status: "pending" },
+      ] } }]),
+      t("r2", "user", [{ type: "tool_result", tool_use_id: "t5", content: "ok", is_error: false }]),
+      t("a8", "assistant", [{ type: "text", text: "Testes passando (128). Vou adicionar um teste para o caso de desconto e commitar:\n\n```csharp\npublic decimal Total() => Itens.Sum(i => i.Preco * i.Qtd) * (1 - Cliente.Desconto);\n```" }]),
+      t("a9", "assistant", [{ type: "tool_use", id: "t6", name: "Bash", input: { command: 'git commit -am "PF-123 aplica desconto do cliente no total"' } }]),
+    ];
+    await emit("pty://transcript", { id, reset: true, entries: ask ? entries : entries.slice(0, -1) });
+    if (ask) {
+      const box = [
+        "",
+        "╭──────────────────────────────────────────────────────────────╮",
+        "│ Bash command                                                  │",
+        "│   git commit -am \"PF-123 aplica desconto do cliente no total\" │",
+        "│ Do you want to proceed?                                       │",
+        "│ ❯ 1. Yes                                                      │",
+        "│   2. Yes, and don't ask again for git commit commands in      │",
+        "│      C:\\wt\\PF-123\\meweb                                     │",
+        "│   3. No, and tell Claude what to do differently (esc)         │",
+        "╰──────────────────────────────────────────────────────────────╯",
+      ];
+      await emit("pty://output", { id, data: box.join("\r\n") });
+      await emit("pty://activity", { id, status: "input", summary: "Corrigir desconto no total", tool: "Bash", subagents: 0, error: null, mode: "default" });
+    } else {
+      await emit("pty://activity", { id, status: "working", summary: "Corrigir desconto no total", tool: "Bash", subagents: 0, error: null, mode: "acceptEdits" });
+    }
+  },
 };

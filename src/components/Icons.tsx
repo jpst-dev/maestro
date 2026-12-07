@@ -2,7 +2,20 @@
 // Os nomes daqui são os usados no app; para um ícone novo, escolha em
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
+  ArrowUp,
+  Bot,
   Check,
+  CircleHelp,
+  FilePen,
+  FileText,
+  Globe,
+  ListChecks,
+  ListTodo,
+  MessagesSquare,
+  Plug,
+  Square,
+  SquareTerminal,
+  Wrench,
   ChevronDown,
   Code,
   Copy,
@@ -51,6 +64,30 @@ export const RefreshIcon = make(RotateCw);
 export const CommentIcon = make(MessageSquare, 12);
 export const CheckIcon = make(Check, 14);
 export const DropdownIcon = make(ChevronDown, 14);
+export const TerminalIcon = make(SquareTerminal);
+export const ChatIcon = make(MessagesSquare);
+export const SendIcon = make(ArrowUp);
+export const StopIcon = make(Square, 12);
+export const TodoIcon = make(ListTodo, 14);
+
+/** Ícone de cada tipo de ferramenta na conversa. */
+const TOOL_ICONS = {
+  search: Search,
+  read: FileText,
+  edit: FilePen,
+  run: SquareTerminal,
+  web: Globe,
+  agent: Bot,
+  todo: ListChecks,
+  mcp: Plug,
+  plan: ListChecks,
+  question: CircleHelp,
+  tool: Wrench,
+} as const;
+export const ToolIcon = ({ kind }: { kind: keyof typeof TOOL_ICONS }) => {
+  const Icon = TOOL_ICONS[kind];
+  return <Icon size={14} strokeWidth={STROKE} aria-hidden="true" />;
+};
 
 export const ChevronIcon = ({ open }: { open: boolean }) => (
   <ChevronDown
