@@ -98,9 +98,14 @@ export function disposeCodePanel(id: string) {
 
 const ROW = 24;
 
+/** Largura da coluna de arquivos: mínima, e máxima pela janela (igual ao max-width do CSS),
+ *  para nunca espremer o terminal nem sobrar espaço vazio ao lado da coluna. */
+const SIDE_MIN = 264;
+const sideMax = () => Math.max(SIDE_MIN, Math.min(480, window.innerWidth * 0.4));
+
 /** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
 const layout = {
-  width: Number(localStorage.getItem("codeSideWidth")) || 360,
+  width: Math.max(SIDE_MIN, Number(localStorage.getItem("codeSideWidth")) || 360),
   // Começa recolhida (só o trilho de ícones); a pessoa abre quando quer.
   collapsed: localStorage.getItem("codeSideCollapsed") === "1",
 };
@@ -590,7 +595,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       (dx) => {
         // A coluna fica à direita: arrastar para a esquerda alarga.
         // No Navegador dá para alargar bem mais (a página precisa de espaço).
-        layout.width = clamp(start - dx, 180, panel.inspector === "browser" ? 1600 : 600);
+        layout.width = clamp(start - dx, SIDE_MIN, panel.inspector === "browser" ? Math.max(sideMax(), window.innerWidth * 0.7) : sideMax());
         bump();
       },
       () => localStorage.setItem("codeSideWidth", String(layout.width)),
@@ -718,7 +723,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       ) : (
         <>
           <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura da coluna de arquivos" />
-      <div className="code-side" style={{ width: panel.inspector === "browser" ? layout.width : Math.min(layout.width, 600), maxWidth: panel.inspector === "browser" ? "70vw" : undefined }}>
+      <div className="code-side" style={{ width: panel.inspector === "browser" ? layout.width : Math.min(layout.width, sideMax()), maxWidth: panel.inspector === "browser" ? "70vw" : undefined }}>
         <div className="insp-tabs" role="tablist" aria-label="Painel da sessão">
           <button type="button" role="tab" className="insp-tab" aria-label="Resumo" data-tip="Resumo" aria-selected={panel.inspector === "summary"} onClick={() => ((panel.inspector = "summary"), bump())}>
             <SummaryIcon /> <span className="insp-tab-label">Resumo</span>

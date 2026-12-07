@@ -388,7 +388,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .menu-check { width: 14px; display: inline-flex; flex-shrink: 0; }
 .menu-check svg { color: var(--accent); }
 .session-error { color: var(--danger-text); font-size: var(--text-sm); font-weight: 600; }
-.header-actions { display: flex; gap: var(--space-1); }
+.header-actions { display: flex; align-items: center; gap: var(--space-1); }
 .header-icon { width: var(--control-md); height: var(--control-md); }
 .header-icon svg { width: 18px; height: 18px; }
 .header-actions .menu { top: calc(100% + var(--space-1)); }
@@ -407,13 +407,15 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 
 .workspace { flex-grow: 1; min-height: 0; display: flex; }
 .terminals { position: relative; flex-grow: 1; min-height: 0; padding: var(--space-2) 0 0 var(--space-3); background: var(--bg); }
-.workspace > .terminals { flex: 1 1 0; min-width: 0; }
+.workspace > .terminals { flex: 1 1 0; min-width: 320px; } /* o terminal nunca some espremido */
+.workspace { overflow: hidden; }
 .terminal-host { flex-grow: 1; min-height: 0; height: 100%; }
-.workspace-code { flex-shrink: 0; min-width: 0; display: flex; }
+.workspace-code { flex-shrink: 1; min-width: 0; display: flex; }
 
 /* Troca Terminal/Chat no cabeçalho da sessão */
-.view-switch { flex: none; background: var(--bg-deep); }
-.view-switch button { gap: var(--space-1); }
+/* Mesma altura dos ícones do cabeçalho (32 px): 2 px de borda interna + botões de 28 px. */
+.view-switch { flex: none; height: var(--control-md); align-items: center; padding: var(--space-0); gap: var(--space-0); background: var(--bg-deep); }
+.view-switch button { height: var(--control-sm); padding: 0 var(--space-3); gap: var(--space-1); }
 .view-switch svg { width: 14px; height: 14px; }
 
 /* ==========================================================================
@@ -536,7 +538,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .code-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 /* Coluna de arquivos (direita, recolhível) */
-.code-side { flex-shrink: 0; display: flex; flex-direction: column; min-width: 264px !important; max-width: 40vw; border-left: 1px solid var(--border); background: var(--panel); }
+.code-side { flex-shrink: 0; display: flex; flex-direction: column; min-width: 264px; max-width: min(480px, 40vw); border-left: 1px solid var(--border); background: var(--panel); }
 .code-side-head { display: flex; align-items: center; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-2) 0; }
 .code-modes { flex: 0 0 auto; }
 /* Painel da direita: abas Resumo / Arquivos (como o inspetor do agent-orchestrator). */
