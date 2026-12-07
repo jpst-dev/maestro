@@ -315,6 +315,8 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-row { display: flex; align-items: center; gap: var(--space-2); height: 30px; flex-shrink: 0; padding: 0 var(--space-2) 0 calc(var(--space-6) + var(--space-1)); border: none; border-radius: var(--radius); background-color: transparent; color: var(--muted); text-align: left; cursor: pointer; }
 .session-row:hover { color: var(--text); }
 .session-row[aria-current="page"] { background-color: var(--selected); color: var(--text); }
+/* Subtarefa de uma PI: um nível para dentro, com a sigla do projeto dela. */
+.session-row[data-child] { padding-left: calc(var(--space-6) * 2); height: 28px; }
 .session-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-md); }
 .session-row[data-attention="true"] { color: var(--text); }
 .session-row input.session-title { height: 22px; padding: 0 var(--space-1); border: 1px solid var(--accent); border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; font-size: var(--text-md); }

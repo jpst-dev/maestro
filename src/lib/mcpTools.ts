@@ -1,4 +1,5 @@
-import type { Project, Session, TaskTarget } from "../types";
+import type { Project, Session, TaskTarget, Worktree } from "../types";
+import { samePath } from "./projects";
 import { lookOf, LOOK_LABEL } from "./attention";
 import { EMPTY_RECIPE, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "./recipe";
 import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./source";
@@ -13,6 +14,11 @@ export type McpContext = {
   /** Jira e de quem é a chave solta, para "from". */
   sourceOptions?: SourceOptions;
   worktreeTemplate: string;
+  /** Põe a pasta como projeto; devolve o novo (null se já existia). */
+  addProject: (path: string) => Project | null;
+  cloneRepo: (url: string, dest: string) => Promise<string>;
+  gitBranch: (path: string) => Promise<string | null>;
+  worktrees: (repo: string) => Promise<Worktree[]>;
   readRepoConfig: (repo: string) => Promise<RepoConfig | null>;
   writeRepoConfig: (repo: string, config: RepoConfig) => Promise<void>;
   branches: (repo: string) => Promise<string[]>;
@@ -40,6 +46,36 @@ export function findProject(arg: unknown, ctx: McpContext): Project | null {
     ctx.projects.find((p) => p.name.toLowerCase().includes(q)) ??
     null
   );
+}
+
+/** Nome da pasta do repositório pelo endereço (`.../meweb-api.git` -> `meweb-api`). */
+export function repoNameFromUrl(url: string): string {
+  return url.trim().replace(/\.git$/, "").replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
+}
+
+/** Pasta onde os projetos já ficam (ex.: C:\Projetos), se todos estão na mesma. */
+export function commonParent(paths: string[]): string | null {
+  const parents = paths.map((p) => p.replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, ""));
+  if (!parents.length || parents.some((x) => !x || !samePath(x, parents[0]))) return null;
+  return parents[0];
+}
+
+const joinPath = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, "")}${dir.includes("\\") ? "\\" : "/"}${name}`;
+
+const KEY = /^[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)?-\d+$/i;
+
+/** Tarefa mãe: a informada ou, por padrão, a da sessão que chamou (a mãe dela ou o próprio card). */
+export function parentKey(arg: unknown, caller: Session | undefined): string | null {
+  const given = str(arg);
+  if (given) return KEY.test(given) ? given.toUpperCase() : null;
+  return caller?.parent ?? caller?.card?.key ?? null;
+}
+
+/** Junta as instruções da tarefa mãe ao texto da origem (vai num arquivo para o Claude). */
+export function withInstructions(context: string | null, instructions: string, parent: string | null): string | null {
+  if (!instructions) return context;
+  const head = `# Instruções${parent ? ` da tarefa mãe ${parent}` : ""}\n\n${instructions}\n`;
+  return context ? `${head}\n---\n\n${context}` : head;
 }
 
 const notFound = (arg: unknown, ctx: McpContext): ToolResult => ({
@@ -74,27 +110,77 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
             branch: s.branch,
             folder: s.cwd,
             card: s.card?.key ?? null,
+            parent: s.parent ?? null,
             thisSession: s.id === ctx.sessionId || undefined,
           })),
         ),
       };
 
+    case "add_project": {
+      const url = str(args.clone_url);
+      let path = str(args.path);
+      if (!url && !path) return { ok: false, text: "Informe path (pasta local) ou clone_url." };
+      if (url) {
+        const name = repoNameFromUrl(url);
+        const folder = str(args.folder) || commonParent(ctx.projects.map((p) => p.path));
+        if (!name) return { ok: false, text: `Não consegui tirar o nome do repositório de ${url}.` };
+        if (!folder) return { ok: false, text: "Os projetos estão em pastas diferentes: informe folder (onde clonar)." };
+        path = joinPath(folder, name);
+        if (!ctx.projects.some((p) => samePath(p.path, path))) {
+          try {
+            await ctx.cloneRepo(url, path);
+          } catch (e) {
+            return { ok: false, text: `Não foi possível clonar: ${String(e)}` };
+          }
+        }
+      }
+      const existing = ctx.projects.find((p) => samePath(p.path, path));
+      if (existing) return { ok: true, text: `O projeto ${existing.name} já está no Maestro (${existing.path}).` };
+      if (!(await ctx.gitBranch(path))) return { ok: false, text: `${path} não existe ou não é um repositório git.` };
+      const added = ctx.addProject(path);
+      return added
+        ? { ok: true, text: `Projeto ${added.name} adicionado ao Maestro (${added.path})${url ? ", clonado de " + url : ""}.` }
+        : { ok: false, text: `Não foi possível adicionar ${path}.` };
+    }
+
     case "create_task": {
       const project = findProject(args.project, ctx);
       if (!project) return notFound(args.project, ctx);
+      const caller = ctx.sessions.find((s) => s.id === ctx.sessionId);
+      if (str(args.parent) && !parentKey(args.parent, caller)) return { ok: false, text: `parent deve ser a chave de um card (ex.: PI-6024), não "${str(args.parent)}".` };
+      const parent = parentKey(args.parent, caller);
       const branches = await ctx.branches(project.path).catch(() => []);
       const source = parseSource(str(args.from), branches, ctx.sourceOptions ?? { meproUrl: ctx.meproUrl });
-      const plan = planTask(str(args.name), source, ctx.meproUrl);
-      const target: TaskTarget =
-        str(args.where) === "main"
-          ? { kind: "main" }
-          : { kind: "new-worktree", dirName: plan.dirName, branch: plan.branch, existing: plan.existingBranch };
+      const base = planTask(str(args.name), source, ctx.meproUrl);
+      const instructions = str(args.instructions);
+      // A própria mãe não é mãe de si mesma (ex.: abrir a PI de dentro de uma subtarefa).
+      const own = parent && parent !== base.card?.key ? parent : null;
+      const plan = {
+        ...base,
+        parent: own,
+        context: withInstructions(base.context, instructions, own),
+        prompt: base.prompt ?? (instructions ? "Leia as instruções desta tarefa e me traga um plano curto antes de mudar código." : null),
+      };
+      const where = str(args.where) || "worktree";
+      let target: TaskTarget;
+      if (where === "main") target = { kind: "main" };
+      else if (where === "worktree") target = { kind: "new-worktree", dirName: plan.dirName, branch: plan.branch, existing: plan.existingBranch };
+      else {
+        const list = await ctx.worktrees(project.path).catch(() => []);
+        const wt = list.find((w) => !w.main && (samePath(w.path, where) || w.branch === where));
+        if (!wt) {
+          const known = list.filter((w) => !w.main).map((w) => `${w.branch ?? "(sem branch)"} em ${w.path}`);
+          return { ok: false, text: `Worktree "${where}" não encontrada em ${project.name}. Existentes: ${known.join("; ") || "nenhuma"}.` };
+        }
+        target = { kind: "existing", path: wt.path, branch: wt.branch };
+      }
       try {
         const s = await ctx.createTask(project.id, plan, target);
         return {
           ok: true,
           text:
-            `Tarefa aberta numa aba nova do Maestro: "${s.title}" em ${s.cwd} (branch ${s.branch ?? "?"}).` +
+            `Tarefa aberta numa aba nova do Maestro: "${s.title}" em ${s.cwd} (branch ${s.branch ?? "?"})` +
+            (own ? `, como subtarefa de ${own}.` : ".") +
             (s.prep ? " A receita de preparo está rodando em segundo plano." : "") +
             (plan.prompt ? " O Claude dessa aba já começa lendo a origem da tarefa." : ""),
         };

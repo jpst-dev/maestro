@@ -25,6 +25,43 @@ pub fn git_branch(path: String) -> Option<String> {
         .filter(|b| !b.is_empty())
 }
 
+/// Endereço aceito para clonar: https ou ssh, nunca algo que o git leria
+/// como opção (`-...`) ou como caminho/protocolo local (`file://`, `ext::`).
+pub fn valid_clone_url(url: &str) -> bool {
+    let url = url.trim();
+    !url.chars().any(char::is_whitespace)
+        && (url.starts_with("https://") || url.starts_with("ssh://") || (url.starts_with("git@") && url.contains(':')))
+}
+
+/// Clona `url` em `dest` (que não pode existir; a pasta de cima, sim).
+/// Sem pedir senha no terminal: usa as credenciais já salvas do git.
+#[tauri::command]
+pub async fn git_clone(url: String, dest: String) -> Result<String, String> {
+    if !valid_clone_url(&url) {
+        return Err(format!("Endereço não aceito para clonar: {url} (use https:// ou ssh)"));
+    }
+    let dest_path = PathBuf::from(&dest);
+    if dest_path.exists() {
+        return Err(format!("A pasta {dest} já existe"));
+    }
+    let parent = dest_path.parent().filter(|p| p.is_dir()).ok_or(format!("A pasta de cima de {dest} não existe"))?.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = crate::hidden_command("git")
+            .args(["clone", "--", url.trim(), &dest])
+            .current_dir(parent)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+        if out.status.success() {
+            Ok(dest)
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Worktree {
     pub path: String,
@@ -204,6 +241,16 @@ pub fn worktree_remove(repo: String, path: String, force: bool, links: Option<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn so_clona_https_e_ssh() {
+        assert!(valid_clone_url("https://gitlab.miisy.me/meweb/meweb-preferences-api.git"));
+        assert!(valid_clone_url("git@gitlab.miisy.me:meweb/meweb.git"));
+        assert!(valid_clone_url("ssh://git@host/x.git"));
+        for bad in ["--upload-pack=calc", "file:///C:/x", "ext::sh -c x", "C:\\repo", "https://x y", "git@semdoispontos"] {
+            assert!(!valid_clone_url(bad), "{bad}");
+        }
+    }
 
     fn temp_repo(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("cw-test-{name}-{}", std::process::id()));

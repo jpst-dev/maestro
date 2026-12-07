@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardStatus, crFooter, daysToExpire, expiryWarning, laneSessions, type ChangeRequest } from "./board";
+import { cardStatus, crFooter, daysToExpire, expiryWarning, groupSubtasks, laneSessions, type ChangeRequest } from "./board";
 import type { Session } from "../types";
 
 const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
@@ -85,5 +85,19 @@ describe("vencimento do token", () => {
     expect(expiryWarning("2026-12-06", now)).toBe("O token do GitLab vence hoje");
     expect(expiryWarning("2026-12-01", now)).toBe("O token do GitLab venceu");
     expect(expiryWarning("2026-12-06", now, "GitHub")).toBe("O token do GitHub vence hoje");
+  });
+});
+
+describe("groupSubtasks", () => {
+  const s = (id: string, over: Partial<Session> = {}): Session => ({ id, projectId: "p", title: id, status: "idle", branch: null, cwd: "c", ...over });
+  it("põe as subtarefas embaixo da sessão da PI, mesmo de outro projeto", () => {
+    const pi = s("pi", { card: { key: "PI-6024", url: "" } });
+    const a = s("a", { parent: "PI-6024", projectId: "api" });
+    const b = s("b", { parent: "PI-6024" });
+    const solta = s("c", { parent: "PI-1" });
+    const g = groupSubtasks([pi, a, b, solta]);
+    expect(g.get("pi")?.map((x) => x.id)).toEqual(["a", "b"]);
+    // Sem a sessão da PI aberta, a subtarefa fica no próprio projeto.
+    expect([...g.values()].flat().some((x) => x.id === "c")).toBe(false);
   });
 });

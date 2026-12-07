@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { Limit, Project, Session } from "../types";
 import { aggregateLook, latestLimits, LOOK_LABEL, lookOf, needsYou, resetLabel, statusLabel, usageLevel } from "../lib/attention";
 import { matchesSearch } from "../lib/search";
+import { groupSubtasks } from "../lib/board";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, GearIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
@@ -101,6 +102,51 @@ export function Sidebar(p: Props) {
   const projectOf = (s: Session) => p.projects.find((x) => x.id === s.projectId);
   const visible = p.sessions.filter((s) => (p.filter === "all" || needsYou(s)) && matchesSearch(s, projectOf(s), query));
   const narrowed = p.filter === "attention" || searching;
+  // Subtarefas de uma PI aparecem embaixo da sessão da PI, com a sigla do projeto delas.
+  const subtasks = groupSubtasks(visible);
+  const nested = new Set([...subtasks.values()].flat().map((s) => s.id));
+
+  const row = (s: Session, child = false) => {
+    const proj = projectOf(s);
+    return s.id === renaming ? (
+      <div key={s.id} className="session-row" data-child={child || undefined} aria-current="page">
+        <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
+        <input
+          className="session-title"
+          autoFocus
+          defaultValue={s.title}
+          aria-label="Nome da sessão"
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={(e) => finishRename(s.id, e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") {
+              cancelRename.current = true;
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      </div>
+    ) : (
+      <button
+        key={s.id}
+        type="button"
+        className="session-row"
+        data-child={child || undefined}
+        data-attention={needsYou(s)}
+        aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
+        title={[s.title, s.summary, s.branch, child && proj ? `Subtarefa de ${s.parent} em ${proj.name}` : "", "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
+        onClick={() => p.onSelect(s.id)}
+        onDoubleClick={() => startRename(s.id)}
+        onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
+      >
+        <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
+        {child && proj && <Monogram project={proj} size={14} />}
+        <span className="session-title">{s.title}</span>
+        {s.card && <span className="session-key mono">{s.card.key}</span>}
+      </button>
+    );
+  };
 
   return (
     <nav className="sidebar" aria-label="Projetos e sessões" style={p.width ? { width: p.width } : undefined}>
@@ -177,7 +223,7 @@ export function Sidebar(p: Props) {
         )}
         {p.projects.map((proj) => {
           const all = p.sessions.filter((s) => s.projectId === proj.id);
-          const shown = visible.filter((s) => s.projectId === proj.id);
+          const shown = visible.filter((s) => s.projectId === proj.id && !nested.has(s.id));
           if (narrowed && shown.length === 0) return null;
           const look = aggregateLook(all);
           // Filtro ou busca sempre mostram as sessões achadas.
@@ -219,44 +265,12 @@ export function Sidebar(p: Props) {
                 </span>
               </header>
               {!folded &&
-                shown.map((s) =>
-                  s.id === renaming ? (
-                    <div key={s.id} className="session-row" aria-current="page">
-                      <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
-                      <input
-                        className="session-title"
-                        autoFocus
-                        defaultValue={s.title}
-                        aria-label="Nome da sessão"
-                        onFocus={(e) => e.currentTarget.select()}
-                        onBlur={(e) => finishRename(s.id, e.currentTarget.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") e.currentTarget.blur();
-                          if (e.key === "Escape") {
-                            cancelRename.current = true;
-                            e.currentTarget.blur();
-                          }
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <button
-                      key={s.id}
-                      type="button"
-                      className="session-row"
-                      data-attention={needsYou(s)}
-                      aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
-                      title={[s.title, s.summary, s.branch, "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
-                      onClick={() => p.onSelect(s.id)}
-                      onDoubleClick={() => startRename(s.id)}
-                      onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
-                    >
-                      <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
-                      <span className="session-title">{s.title}</span>
-                      {s.card && <span className="session-key mono">{s.card.key}</span>}
-                    </button>
-                  ),
-                )}
+                shown.map((s) => (
+                  <Fragment key={s.id}>
+                    {row(s)}
+                    {subtasks.get(s.id)?.map((c) => row(c, true))}
+                  </Fragment>
+                ))}
             </section>
           );
         })}

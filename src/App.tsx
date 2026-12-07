@@ -289,7 +289,7 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    const { title, card, prompt, context } = plan;
+    const { title, card, prompt, context, parent } = plan;
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
     // Formato do Orca: o que copiar/ligar vem do checkout principal; o setup,
@@ -325,7 +325,7 @@ export default function App() {
     const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView };
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView };
     setSessions((prev) => [...prev, session]);
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backend });
     if (select) {
@@ -344,6 +344,14 @@ export default function App() {
     meproUrl: settings.meproUrl,
     sourceOptions: { meproUrl: settings.meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource },
     worktreeTemplate: settings.worktreeTemplate,
+    addProject: (path) => {
+      const added = projectsFromPaths(projects, [path]);
+      if (added.length) setProjects((prev) => [...prev, ...added]);
+      return added[0] ?? null;
+    },
+    cloneRepo: (url, dest) => invoke<string>("git_clone", { url, dest }),
+    gitBranch: (path) => invoke<string | null>("git_branch", { path }).catch(() => null),
+    worktrees: (repo) => invoke<Worktree[]>("worktree_list", { repo }),
     readRepoConfig: (repo) => invoke<RepoConfig | null>("repo_config_read", { repo }),
     writeRepoConfig: (repo, config) => invoke("repo_config_write", { repo, config }),
     branches: (repo) => invoke<string[]>("git_branches", { repo }),

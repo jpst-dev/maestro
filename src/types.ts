@@ -82,6 +82,8 @@ export type Session = {
   /** Card do ME.PRO de onde a tarefa nasceu. */
   /** Card do ME.PRO ou issue do Jira de onde a tarefa nasceu. */
   card?: { key: string; url: string; tracker?: "jira" } | null;
+  /** Chave do card da tarefa mãe (ex.: a PI), quando a sessão é uma subtarefa. */
+  parent?: string | null;
   /** Último aviso do PR mandado ao Claude (CI, review, conflito). */
   feedback?: { key: string; at: number };
   /** Texto da issue de origem, entregue ao Claude num arquivo ao abrir. */
