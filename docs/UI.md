@@ -3,6 +3,11 @@
 Regras para toda tela nova ou mudança visual. Se uma regra atrapalhar, mude o
 guia no mesmo PR e explique o porquê.
 
+Referência visual: o [agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)
+(Apache-2.0; ver `THIRD_PARTY_NOTICES.md`). Dele vêm a base grafite, o painel
+central flutuante, as linhas de 1 px no lugar de cartões e a barra lateral
+compacta. Do Maestro fica a sigla colorida do projeto em todo lugar.
+
 ## Princípios
 
 1. **Projeto à primeira vista.** Cor + sigla do projeto aparecem em todo lugar
@@ -28,10 +33,10 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 
 | Grupo | Tokens | Uso |
 | --- | --- | --- |
-| Superfícies | `--bg-deep` `--bg` `--panel` `--raised` `--selected` | do fundo para a frente: barra do app → terminal/campos → painéis → hover → selecionado |
-| Bordas | `--border` `--border-strong` | divisórias / contorno de campo e botão |
+| Superfícies | `--bg-deep` `--bg` `--panel` `--raised` `--selected` | grafite quase neutro, do fundo para a frente: fundo do app e barra lateral → painel central (terminal, editor, chat) → cartões e grupos → selecionado |
+| Bordas | `--border` `--border-strong` | branco a 7% / 12%: divisórias / contorno de campo e botão. Borda separa regiões; não contorne cada linha |
 | Texto | `--text` `--text-secondary` `--muted` | principal / resumo / metadados. `--faint` só em ícone, nunca em texto |
-| Ação | `--accent` `--accent-ink` `--accent-soft*` | foco, link, botão principal, item escolhido |
+| Ação | `--accent` `--accent-ink` `--accent-soft*` | quase branco: foco, link, botão principal (texto escuro), item escolhido. Cor de verdade fica para estado e projeto |
 | Estados | `--working` `--attention*` `--danger*` `--success*` `--merged` `--exited` | sempre com forma ou texto junto (ver abaixo) |
 | Interação | `--hover` `--pressed` | camadas translúcidas por cima do fundo que já existe (ver "Hover") |
 | Espaço | `--space-1` 4 · `-2` 8 · `-3` 12 · `-4` 16 · `-5` 20 · `-6` 24 · `-8` 32 (`--space-0` 2 só dentro de controle) | todo `padding`, `margin` e `gap`. Grade de 4 px: nada de 5, 6, 10, 14, 18 |
@@ -102,9 +107,13 @@ A lista de elementos que recebem o hover padrão fica no começo de
 
 ## Layout ajustável
 
+- **Esqueleto:** barra lateral e faixa de cima sobre `--bg-deep`; o resto é
+  um painel central só (`.center-panel`, `--panel`, borda de 1 px, raio
+  `--radius-lg`, 8 px de folga até a borda da janela). O quadro e as sessões
+  trocam dentro desse painel; a barra lateral nunca some.
 - **Barra lateral:** arraste a divisória (220 a 480 px); soltar abaixo de
   160 px recolhe para um trilho de 56 px com a sigla e o estado de cada
-  sessão. Ctrl+Shift+L (⌘L) ou o botão na barra do app alterna. Duplo clique na
+  sessão. Ctrl+Shift+L (⌘L) ou o botão no topo da barra alterna. Duplo clique na
   divisória volta a 280 px; setas mexem 16 px (Shift: 64).
 - **Terminal × código** e **coluna de arquivos:** mesmas divisórias.
 - **Divisórias:** classe `.splitter`: linha de 1 px, área de pegar de 9 px e
@@ -139,18 +148,28 @@ A lista de elementos que recebem o hover padrão fica no começo de
   primeiro; servidor próprio e MCP em "Avançado".
 - **Campos:** rótulo acima, dica abaixo (`.hint`, `--muted`), "[Opcional]" no
   rótulo quando for o caso. Erro em `.error` logo acima das ações.
-- **Abas de sessão:** sigla colorida em todas; a faixa superior na cor do
-  projeto só na aba escolhida, que se funde ao cabeçalho. O × aparece no hover e
-  na escolhida. Abas além da largura: sombra na borda, roda do mouse rola na
-  horizontal, e a escolhida sempre rola para a vista.
-- **Cabeçalho da sessão:** duas linhas: título + resumo; depois card · projeto ·
-  branch · pasta · MR. O estado não se repete aqui (já está na aba e na lateral).
+- **Barra lateral:** de cima para baixo: botão de recolher, marca, busca
+  (Ctrl+Shift+K; acha por título, branch, chave ou projeto, sem ligar para
+  acento), linhas Nova tarefa / Quadro / Precisa de você, "Projetos" com "+"
+  e a lista. Projeto = sigla de 18 px + nome, ações (+ e …) só no hover;
+  sessões são filhas recuadas, uma linha de 30 px com o glifo de estado e a
+  chave da tarefa. Rodapé numa linha: anéis de uso (5 h e semana, detalhe na
+  dica) e a engrenagem só como ícone. Nada de cartão, botão cheio ou caixa
+  alta na barra lateral.
+- **Abas de sessão:** uma linha só; sublinhado de 2 px na cor do projeto só na
+  aba escolhida. O × aparece no hover e na escolhida. Abas além da largura:
+  sombra na borda, roda do mouse rola na horizontal, e a escolhida sempre rola
+  para a vista.
+- **Faixa da sessão:** uma linha de 40 px: sigla + projeto · branch · pasta ·
+  tarefa · MR; à direita o preparo, modelo e contexto, Terminal/Chat e ações.
+  O estado não se repete aqui (já está na aba e na lateral).
 - **Diálogos longos:** dividir em seções com `segmented` (ex.: Configurações:
   Geral, Integrações, Atalhos) em vez de rolar. 16 px entre grupos de campos.
 - **Quadro:** raias no estilo do agent-orchestrator (Trabalhando, Precisa de
-  você, Em revisão, Pronto para merge, Mergeado só quando tiver cartão). A cor
-  da raia aparece só no ponto, no nome em caixa alta e num brilho suave no
-  topo; o cartão é neutro e leva a sigla do projeto. O rótulo de estado do
+  você, Em revisão, Pronto para merge, Mergeado só quando tiver cartão). As
+  raias são uma grade contínua separada por linhas de 1 px; a cor da raia
+  aparece só no ponto do cabeçalho (nome em caixa normal); o cartão é neutro e
+  leva a sigla do projeto. O rótulo de estado do
   cartão é ponto + texto (nunca só o ponto). Raias vazias ficam estreitas; as
   com cartões dividem o resto. Lógica em `src/lib/board.ts` (`cardStatus`).
 

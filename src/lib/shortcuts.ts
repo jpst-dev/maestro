@@ -8,7 +8,8 @@ export type ShortcutAction =
   | { type: "toggle-code" }
   | { type: "toggle-chat" }
   | { type: "find-file" }
-  | { type: "toggle-sidebar" };
+  | { type: "toggle-sidebar" }
+  | { type: "search" };
 
 type KeyLike = Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">;
 
@@ -30,6 +31,7 @@ export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
   if (e.code === "KeyM") return { type: "toggle-chat" };
   if (e.code === "KeyP") return { type: "find-file" };
   if (e.code === "KeyL") return { type: "toggle-sidebar" };
+  if (e.code === "KeyK") return { type: "search" };
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (digit) return { type: "select-tab", index: Number(digit[1]) - 1 };
   return null;

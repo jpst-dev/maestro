@@ -27,6 +27,7 @@ describe("matchShortcut", () => {
     expect(matchShortcut(key("KeyP", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "find-file" });
     expect(matchShortcut(key("KeyP", { ctrlKey: true }), false)).toBeNull();
     expect(matchShortcut(key("KeyL", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "toggle-sidebar" });
+    expect(matchShortcut(key("KeyK", { ctrlKey: true, shiftKey: true }), false)).toEqual({ type: "search" });
   });
   it("ignora outras teclas", () => {
     expect(matchShortcut(key("KeyX", { metaKey: true }), true)).toBeNull();

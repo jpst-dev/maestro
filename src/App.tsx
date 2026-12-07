@@ -11,7 +11,6 @@ import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { projectsFromPaths } from "./lib/projects";
 import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
-import { EDITION } from "./lib/edition";
 import { DEFAULT_SETTINGS, loadProjects, loadSessions, loadSettings, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
@@ -28,14 +27,14 @@ import { EditProjectDialog } from "./components/EditProjectDialog";
 import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
-import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
+import { SessionMeta } from "./components/UsageInfo";
 import { sessionArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
-import { ChatIcon, CloseIcon, CodeIcon, CopyIcon, FolderIcon, GearIcon, LinkIcon, SidebarIcon, TerminalIcon } from "./components/Icons";
+import { AttentionIcon, ChatIcon, CloseIcon, CodeIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu } from "./components/ActionMenu";
 
@@ -100,6 +99,7 @@ export default function App() {
   const [codeOnly, setCodeOnly] = useState(false);
   const [codeWidth, setCodeWidth] = useState(() => Number(localStorage.getItem("codeWidth")) || 0.6);
   const [findSignal, setFindSignal] = useState(0);
+  const [searchSignal, setSearchSignal] = useState(0);
 
   useEffect(() => {
     Promise.all([loadProjects(), loadSettings()]).then(async ([p, st]) => {
@@ -600,6 +600,10 @@ export default function App() {
       if (action.type === "toggle-code") toggleCode();
       if (action.type === "toggle-chat") toggleChat();
       if (action.type === "toggle-sidebar") toggleSidebar();
+      if (action.type === "search") {
+        if (sidebarCollapsed) setCollapsedSaved(false);
+        setSearchSignal((n) => n + 1);
+      }
       if (action.type === "find-file" && selectedId) {
         setView("sessions");
         setFindSignal((n) => n + 1);
@@ -617,7 +621,6 @@ export default function App() {
 
   const current = sessions.find((s) => s.id === selectedId) ?? null;
   const currentProject = current ? projects.find((p) => p.id === current.projectId) : undefined;
-  const working = sessions.filter((s) => s.status === "working").length;
   const pending = attentionQueue(sessions).length;
   const nextProject = next ? projects.find((p) => p.id === next.projectId) : undefined;
   const tokenWarning =
@@ -633,133 +636,110 @@ export default function App() {
 
   return (
     <div className="app">
-      {/* Sem moldura do sistema: a barra arrasta a janela (duplo clique maximiza). */}
-      <div className="titlebar" data-tauri-drag-region data-mac={isMac || undefined}>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={sidebarCollapsed ? "Mostrar a barra lateral" : "Recolher a barra lateral"}
-          data-tip={`${sidebarCollapsed ? "Mostrar" : "Recolher"} a barra lateral (${shortcutLabel("L")})`}
-          data-tip-side="below-start"
-          onClick={toggleSidebar}
-        >
-          <SidebarIcon open={!sidebarCollapsed} />
-        </button>
-        <span className="titlebar-name" data-tauri-drag-region>
-          {EDITION.name}
-        </span>
-        <div className="segmented segmented-sm" role="group" aria-label="Visão">
-          <button type="button" aria-pressed={view === "sessions"} onClick={() => setView("sessions")}>
-            Sessões
-          </button>
-          <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")} data-tip={`Sessões do trabalho ao merge (${shortcutLabel("B")})`} data-tip-side="below-start">
-            Quadro
-          </button>
+      <Sidebar
+        railOnly={sidebarCollapsed}
+        width={sidebarWidth}
+        projects={projects}
+        sessions={sessions}
+        selectedId={selectedId}
+        filter={filter}
+        onFilter={setFilter}
+        onSelect={(id) => {
+          setSelectedId(id);
+          setView("sessions");
+        }}
+        onNewTask={() => {
+          setDialogProjectId(null);
+          setDialogOpen(true);
+        }}
+        onNewTaskIn={(projectId) => {
+          setDialogProjectId(projectId);
+          setDialogOpen(true);
+        }}
+        onAddProject={addProject}
+        onEditProject={setEditingId}
+        onRevealProject={(id) => {
+          const project = projects.find((x) => x.id === id);
+          if (project) revealItemInDir(project.path);
+        }}
+        onRemoveProject={removeProject}
+        boardOpen={view === "board"}
+        onBoard={() => setView((v) => (v === "board" ? "sessions" : "board"))}
+        onSettings={() => setSettingsOpen(true)}
+        onToggle={toggleSidebar}
+        searchSignal={searchSignal}
+      />
+      <div
+        className="splitter splitter-sidebar"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Largura da barra lateral"
+        aria-valuemin={SIDEBAR.min}
+        aria-valuemax={SIDEBAR.max}
+        aria-valuenow={sidebarCollapsed ? 0 : sidebarWidth}
+        tabIndex={0}
+        title="Arraste para mudar a largura · duplo clique volta ao padrão"
+        onMouseDown={startSidebarDrag}
+        onDoubleClick={() => {
+          setCollapsedSaved(false);
+          resizeSidebar(SIDEBAR.initial);
+        }}
+        onKeyDown={(e) => {
+          const step = keyStep(e);
+          if (!step) return;
+          e.preventDefault();
+          if (sidebarCollapsed) setCollapsedSaved(false);
+          else resizeSidebar(sidebarWidth + step);
+        }}
+      />
+
+      <div className="main-column">
+        {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). */}
+        <div className="topbar" data-tauri-drag-region>
+          <span className="spacer" data-tauri-drag-region />
+          {tokenWarning && (
+            <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
+              {tokenWarning}
+            </button>
+          )}
+          {pending > 0 && (
+            <button
+              type="button"
+              className="attention-pill"
+              disabled={!next}
+              onClick={goToNext}
+              data-tip={next ? `Ir para ${nextProject?.name ?? ""} · ${next.title}` : "Nenhuma outra sessão precisa de você"}
+            >
+              <AttentionIcon />
+              <b>{pending}</b> {pending === 1 ? "precisa" : "precisam"} de você
+              <span className="mono">{shortcutLabel("U")}</span>
+            </button>
+          )}
+          {!isMac && <WindowControls />}
         </div>
-        <span className="spacer" data-tauri-drag-region />
-        {tokenWarning && (
-          <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
-            {tokenWarning}
-          </button>
-        )}
-        <LimitsMeter sessions={sessions} />
-        {sessions.length > 0 && (
-          <span className="muted small">
-            {working} trabalhando · {pending} {pending === 1 ? "precisa" : "precisam"} de você
-          </span>
-        )}
-        {sessions.length > 0 && <button
-          type="button"
-          className="btn btn-next"
-          disabled={!next}
-          onClick={goToNext}
-          title={
-            next
-              ? `Ir para ${nextProject?.name ?? ""} · ${next.title} (${shortcutLabel("U")})`
-              : "Nenhuma outra sessão precisa de você"
-          }
-        >
-          Próxima <span className="mono small">{shortcutLabel("U")}</span>
-        </button>}
-        <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" onClick={() => setSettingsOpen(true)}>
-          <GearIcon />
-        </button>
-        {!isMac && <WindowControls />}
-      </div>
 
-      {view === "board" && (
-        <div className="body">
-          <Board
-            projects={projects}
-            sessions={sessions}
-            states={mrs}
-            builds={builds}
-            connected={connected}
-            updatedAt={mrsAt}
-            refreshing={refreshing}
-            onRefresh={refreshMrs}
-            onOpen={(id) => {
-              setSelectedId(id);
-              setView("sessions");
-            }}
-            onConnect={() => setSettingsOpen(true)}
-            feedbackMode={settings.feedbackMode}
-            onFeedback={sendFeedback}
-          />
-        </div>
-      )}
+        <main className="center-panel">
+          {view === "board" && (
+            <Board
+              projects={projects}
+              sessions={sessions}
+              states={mrs}
+              builds={builds}
+              connected={connected}
+              updatedAt={mrsAt}
+              refreshing={refreshing}
+              onRefresh={refreshMrs}
+              onOpen={(id) => {
+                setSelectedId(id);
+                setView("sessions");
+              }}
+              onConnect={() => setSettingsOpen(true)}
+              feedbackMode={settings.feedbackMode}
+              onFeedback={sendFeedback}
+            />
+          )}
 
-      <div className="body" style={view === "board" ? { display: "none" } : undefined}>
-        <Sidebar
-          railOnly={sidebarCollapsed}
-          width={sidebarWidth}
-          projects={projects}
-          sessions={sessions}
-          selectedId={selectedId}
-          filter={filter}
-          onFilter={setFilter}
-          onSelect={setSelectedId}
-          onNewTask={() => {
-            setDialogProjectId(null);
-            setDialogOpen(true);
-          }}
-          onNewTaskIn={(projectId) => {
-            setDialogProjectId(projectId);
-            setDialogOpen(true);
-          }}
-          onAddProject={addProject}
-          onEditProject={setEditingId}
-          onRevealProject={(id) => {
-            const project = projects.find((x) => x.id === id);
-            if (project) revealItemInDir(project.path);
-          }}
-          onRemoveProject={removeProject}
-        />
-        <div
-          className="splitter"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Largura da barra lateral"
-          aria-valuemin={SIDEBAR.min}
-          aria-valuemax={SIDEBAR.max}
-          aria-valuenow={sidebarCollapsed ? 0 : sidebarWidth}
-          tabIndex={0}
-          title="Arraste para mudar a largura · duplo clique volta ao padrão"
-          onMouseDown={startSidebarDrag}
-          onDoubleClick={() => {
-            setCollapsedSaved(false);
-            resizeSidebar(SIDEBAR.initial);
-          }}
-          onKeyDown={(e) => {
-            const step = keyStep(e);
-            if (!step) return;
-            e.preventDefault();
-            if (sidebarCollapsed) setCollapsedSaved(false);
-            else resizeSidebar(sidebarWidth + step);
-          }}
-        />
-
-        <main className="main">
+          <div className="session-area" style={view === "board" ? { display: "none" } : undefined}>
           {sessions.length > 0 && (
             <Tabs
               sessions={sessions}
@@ -771,40 +751,26 @@ export default function App() {
           )}
 
           {current && currentProject ? (
-            <div className="session-header">
-              <Monogram project={currentProject} size={32} />
-              <div className="session-header-text">
-                <div className="session-header-line">
-                  <span className="session-header-title">{current.title}</span>
-                  {current.summary && (
-                    <span className="session-header-summary" title={current.summary}>
-                      {current.summary}
-                    </span>
-                  )}
-                </div>
-                <div className="muted small session-header-meta">
-                  {current.card && (
-                    <>
-                      <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title={current.card.tracker === "jira" ? "Abrir a issue no Jira" : "Abrir o card no ME.PRO"}>
-                        {current.card.key}
-                      </button>{" "}
-                      ·{" "}
-                    </>
-                  )}
-                  {currentProject.name} · <span className="mono">{current.branch ?? "sem git"}</span> ·{" "}
-                  {current.worktreePath ? "worktree própria" : "pasta principal"}
-                  {currentMr && (
-                    <>
-                      {" "}
-                      ·{" "}
-                      <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
-                        {crKind(currentMr.provider)} {crRef(currentMr)}
-                      </button>{" "}
-                      {cardStatus(current, currentMr, buildsOf(builds[current.id])).label.toLowerCase()}
-                    </>
-                  )}
-                </div>
-              </div>
+            <div className="session-strip">
+              <Monogram project={currentProject} size={18} />
+              <span className="session-strip-project">{currentProject.name}</span>
+              <span className="session-strip-meta">
+                <span className="mono" title="Branch da sessão">{current.branch ?? "sem git"}</span>
+                <span>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
+                {current.card && (
+                  <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title={current.card.tracker === "jira" ? "Abrir a issue no Jira" : "Abrir o card no ME.PRO"}>
+                    {current.card.key}
+                  </button>
+                )}
+                {currentMr && (
+                  <span>
+                    <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
+                      {crKind(currentMr.provider)} {crRef(currentMr)}
+                    </button>{" "}
+                    {cardStatus(current, currentMr, buildsOf(builds[current.id])).label.toLowerCase()}
+                  </span>
+                )}
+              </span>
               <span className="spacer" />
               <PrepInfo prep={current.prep} />
               <SessionMeta session={current} onCommand={(command) => sendLine(current.id, command)} />
@@ -829,7 +795,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  className="icon-btn header-icon"
+                  className="icon-btn"
                   aria-pressed={codeLayout.expanded}
                   onClick={toggleCode}
                   aria-label={codeLayout.expanded ? "Recolher os arquivos da sessão" : "Mostrar os arquivos da sessão"}
@@ -840,7 +806,7 @@ export default function App() {
                 <ActionMenu
                   label="Opções da sessão"
                   tip="Opções da sessão"
-                  buttonClass="icon-btn header-icon"
+                  buttonClass="icon-btn"
                   items={[
                     {
                       icon: <FolderIcon />,
@@ -880,7 +846,6 @@ export default function App() {
               )}
             </div>
           )}
-
           <div className="workspace" ref={workspaceRef} style={{ display: current ? "flex" : "none" }}>
           <div className="terminals" style={{ display: codeLayout.editor && codeOnly ? "none" : "flex" }}>
             {sessions.map((s) => (
@@ -935,6 +900,7 @@ export default function App() {
               </div>
             </>
           )}
+          </div>
           </div>
         </main>
       </div>

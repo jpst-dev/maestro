@@ -66,7 +66,7 @@ export function Tabs({ sessions, projects, selectedId, onSelect, onClose }: Prop
             className="tab"
             data-selected={selected}
             data-attention={needsYou(s)}
-            style={{ borderTopColor: proj.color }}
+            style={{ "--pc": proj.color } as React.CSSProperties}
           >
             <button
               type="button"
@@ -79,7 +79,6 @@ export function Tabs({ sessions, projects, selectedId, onSelect, onClose }: Prop
               <Monogram project={proj} size={18} />
               <span className="tab-text">
                 <span className="tab-title">{s.title}</span>
-                {s.summary && <span className="tab-summary">{s.summary}</span>}
               </span>
               <StatusIcon look={look} label={statusLabel(s)} />
             </button>

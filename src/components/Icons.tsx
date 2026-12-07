@@ -35,6 +35,8 @@ import {
   Plus,
   RotateCw,
   Search,
+  SquareKanban,
+  SquarePen,
   Settings,
   Trash2,
   X,
@@ -54,6 +56,9 @@ export const CodeIcon = make(Code);
 export const FilesIcon = make(Files);
 export const ChangesIcon = make(GitCompare);
 export const SearchIcon = make(Search);
+export const NewTaskIcon = make(SquarePen);
+export const BoardIcon = make(SquareKanban);
+export const AttentionIcon = make(CircleHelp);
 export const ExpandIcon = make(Maximize2);
 export const ShrinkIcon = make(Minimize2);
 export const MoreIcon = make(Ellipsis);
