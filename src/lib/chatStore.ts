@@ -42,3 +42,8 @@ export function useChatItems(id: string): ChatItem[] {
   const version = useSyncExternalStore(subscribe, () => store.get(id)?.version ?? 0);
   return useMemo(() => buildChat(store.get(id)?.entries ?? []), [id, version]);
 }
+
+/** Itens de conversa da sessão agora (para o MCP do app ler outra aba). */
+export function transcriptItems(id: string): ChatItem[] {
+  return buildChat(store.get(id)?.entries ?? []);
+}

@@ -53,6 +53,7 @@ pub fn run() {
             files::git_head_file,
             git::git_branch,
             git::git_branches,
+            git::git_clone,
             git::worktree_list,
             git::worktree_create,
             git::worktree_is_dirty,

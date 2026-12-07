@@ -93,6 +93,8 @@ export type TaskPlan = {
   /** Texto completo da origem (issue), entregue ao Claude num arquivo. */
   context: string | null;
   card: { key: string; url: string; tracker?: "jira" } | null;
+  /** Chave da tarefa mãe (ex.: PI-6024), para agrupar as subtarefas. */
+  parent?: string | null;
 };
 
 /** Issue lida do Jira, GitHub ou GitLab (`jira_issue`/`repo_issue`). */

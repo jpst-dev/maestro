@@ -24,7 +24,7 @@ import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
-import { appendTranscript, disposeTranscript } from "./lib/chatStore";
+import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
@@ -289,7 +289,7 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    const { title, card, prompt, context } = plan;
+    const { title, card, prompt, context, parent } = plan;
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
     // Formato do Orca: o que copiar/ligar vem do checkout principal; o setup,
@@ -325,7 +325,7 @@ export default function App() {
     const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView };
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView };
     setSessions((prev) => [...prev, session]);
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backend });
     if (select) {
@@ -344,12 +344,45 @@ export default function App() {
     meproUrl: settings.meproUrl,
     sourceOptions: { meproUrl: settings.meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource },
     worktreeTemplate: settings.worktreeTemplate,
+    addProject: (path) => {
+      const added = projectsFromPaths(projects, [path]);
+      if (added.length) setProjects((prev) => [...prev, ...added]);
+      return added[0] ?? null;
+    },
+    cloneRepo: (url, dest) => invoke<string>("git_clone", { url, dest }),
+    gitBranch: (path) => invoke<string | null>("git_branch", { path }).catch(() => null),
+    worktrees: (repo) => invoke<Worktree[]>("worktree_list", { repo }),
     readRepoConfig: (repo) => invoke<RepoConfig | null>("repo_config_read", { repo }),
     writeRepoConfig: (repo, config) => invoke("repo_config_write", { repo, config }),
     branches: (repo) => invoke<string[]>("git_branches", { repo }),
     createTask: (projectId, plan, target) => createSession(projectId, plan, target, false),
     saveProjectRecipe: (projectId, recipe) => setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, recipe } : p))),
     renameSession: (id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s))),
+    changes: mrs,
+    transcript: transcriptItems,
+    sendText: async (id, text) => {
+      await invoke("pty_write", { id, data: typedText(text) });
+      await pressEnter(id);
+    },
+    // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
+    // (confere o que se perderia); sem, uma pergunta simples.
+    requestClose: async (id) => {
+      const s = sessionsRef.current.find((x) => x.id === id);
+      if (!s) return "Sessão não encontrada.";
+      if (s.worktreePath) {
+        setClosing(s);
+        return `Pedi ao usuário, na janela do Maestro, para confirmar o fechamento de "${s.title}" e decidir se remove a worktree (o app mostra antes o que se perderia).`;
+      }
+      const ok = await ask(`O Claude de outra aba pediu para fechar a sessão "${s.title}". Fechar?`, {
+        title: "Fechar sessão",
+        kind: "warning",
+        okLabel: "Fechar",
+        cancelLabel: "Manter",
+      }).catch(() => false);
+      if (!ok) return `O usuário preferiu manter a sessão "${s.title}" aberta.`;
+      removeSession(id);
+      return `Sessão "${s.title}" fechada.`;
+    },
   };
   useEffect(() => {
     const off = listen<{ requestId: number; sessionId: string; tool: string; args: Record<string, unknown> }>(

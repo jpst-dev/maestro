@@ -175,3 +175,18 @@ export function expiryWarning(expiresAt: string | null, now = Date.now(), name =
   if (days === 0) return `O token do ${name} vence hoje`;
   return `O token do ${name} vence em ${days} ${days === 1 ? "dia" : "dias"}`;
 }
+
+/**
+ * Subtarefas de uma PI: cada sessão com `parent` fica embaixo da sessão cujo
+ * card é aquela chave (a sessão da PI), mesmo em outro projeto. Sem a
+ * sessão da PI entre as dadas, a subtarefa fica no próprio projeto.
+ */
+export function groupSubtasks(sessions: Session[]): Map<string, Session[]> {
+  const out = new Map<string, Session[]>();
+  for (const s of sessions) {
+    if (!s.parent) continue;
+    const pi = sessions.find((x) => x.id !== s.id && x.card?.key === s.parent && !x.parent);
+    if (pi) out.set(pi.id, [...(out.get(pi.id) ?? []), s]);
+  }
+  return out;
+}
