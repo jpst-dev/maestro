@@ -86,9 +86,14 @@ export function disposeCodePanel(id: string) {
 
 const ROW = 24;
 
+/** Largura da coluna de arquivos: mínima, e máxima pela janela (igual ao max-width do CSS),
+ *  para nunca espremer o terminal nem sobrar espaço vazio ao lado da coluna. */
+const SIDE_MIN = 264;
+const sideMax = () => Math.max(SIDE_MIN, Math.min(480, window.innerWidth * 0.4));
+
 /** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
 const layout = {
-  width: Number(localStorage.getItem("codeSideWidth")) || 280,
+  width: Math.max(SIDE_MIN, Math.min(480, Number(localStorage.getItem("codeSideWidth")) || 280)),
   // Começa recolhida (só o trilho de ícones); a pessoa abre quando quer.
   collapsed: localStorage.getItem("codeSideCollapsed") !== "0",
 };
@@ -543,7 +548,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
       e,
       (dx) => {
         // A coluna fica à direita: arrastar para a esquerda alarga.
-        layout.width = clamp(start - dx, 180, 600);
+        layout.width = clamp(start - dx, SIDE_MIN, sideMax());
         bump();
       },
       () => localStorage.setItem("codeSideWidth", String(layout.width)),

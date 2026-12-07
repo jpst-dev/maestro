@@ -541,7 +541,7 @@ export default function App() {
     startDrag(
       e,
       (dx) => {
-        width = clamp(start - dx / box.width, 0.25, 0.85);
+        width = clamp(start - dx / box.width, 0.25, 0.7);
         setCodeWidth(width);
       },
       () => localStorage.setItem("codeWidth", String(width)),
