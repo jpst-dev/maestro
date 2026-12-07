@@ -33,6 +33,13 @@ function ctx(over: Partial<McpContext> = {}): McpContext & { files: Record<strin
     })),
     saveProjectRecipe: vi.fn(),
     renameSession: vi.fn(),
+    addProject: vi.fn((path: string) => ({ id: "p3", name: path.split(/[\\/]/).pop()!, path, color: "#123", mono: "XX" })),
+    cloneRepo: vi.fn(async (_url: string, dest: string) => dest),
+    gitBranch: async () => "develop",
+    worktrees: async () => [
+      { path: "C:\\ME\\Sandboxes\\MEWeb", branch: "develop", main: true },
+      { path: "C:\\orca\\meweb\\PI-9", branch: "feature/PI-9", main: false },
+    ],
     ...over,
   };
 }
@@ -64,6 +71,89 @@ describe("ferramentas", () => {
     const c = ctx({ createTask: async () => Promise.reject("fatal: não é um repositório") });
     const r = await runTool("create_task", { where: "main" }, c);
     expect(r).toEqual({ ok: false, text: "Não foi possível abrir a tarefa: fatal: não é um repositório" });
+  });
+
+  it("create_task de subtarefa: mãe, instruções e worktree existente", async () => {
+    // A sessão que chama é a da PI: as tarefas que ela abre ficam como filhas.
+    const pi: Session = { id: "pi", projectId: "p1", title: "PI", status: "idle", branch: "develop", cwd: "C:\\ME\\Sandboxes\\MEWeb", card: { key: "PI-6024", url: "u" } };
+    const c = ctx({ sessionId: "pi", sessions: [...sessions, pi] });
+    const r = await runTool("create_task", { project: "meweb", from: "PF-1", instructions: "Só o endpoint." }, c);
+    expect(r.text).toContain("subtarefa de PI-6024");
+    const [, plan] = (c.createTask as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(plan.parent).toBe("PI-6024");
+    expect(plan.context).toContain("# Instruções da tarefa mãe PI-6024\n\nSó o endpoint.");
+    expect(plan.prompt).toContain("PF-1");
+
+    // Worktree que já existe (ex.: do Orca), pela branch; mãe explícita.
+    await runTool("create_task", { project: "meweb", where: "feature/PI-9", parent: "pi-77" }, c);
+    const [, plan2, target2] = (c.createTask as ReturnType<typeof vi.fn>).mock.calls[1];
+    expect(target2).toEqual({ kind: "existing", path: "C:\\orca\\meweb\\PI-9", branch: "feature/PI-9" });
+    expect(plan2.parent).toBe("PI-77");
+
+    expect((await runTool("create_task", { project: "meweb", where: "C:/nada" }, c)).text).toContain("feature/PI-9 em C:\\orca");
+    expect((await runTool("create_task", { project: "meweb", parent: "não é chave" }, c)).ok).toBe(false);
+    // Abrir a própria PI não a faz mãe de si mesma.
+    await runTool("create_task", { project: "meweb", from: "PI-6024" }, c);
+    expect((c.createTask as ReturnType<typeof vi.fn>).mock.calls[2][1].parent).toBeNull();
+  });
+
+  it("add_project por pasta ou clonando na pasta dos projetos", async () => {
+    const same = [
+      { id: "a", name: "meweb", path: "C:\\Projetos\\meweb", color: "", mono: "" },
+      { id: "b", name: "flag", path: "C:\\Projetos\\flag", color: "", mono: "" },
+    ];
+    const c = ctx({ projects: same });
+    const r = await runTool("add_project", { clone_url: "https://gitlab.miisy.me/meweb/meweb-preferences-api.git" }, c);
+    expect(c.cloneRepo).toHaveBeenCalledWith("https://gitlab.miisy.me/meweb/meweb-preferences-api.git", "C:\\Projetos\\meweb-preferences-api");
+    expect(r).toMatchObject({ ok: true });
+    expect(r.text).toContain("meweb-preferences-api adicionado");
+
+    expect((await runTool("add_project", { path: "C:/projetos/MEWEB" }, c)).text).toContain("já está no Maestro");
+    // Projetos espalhados: precisa dizer onde clonar.
+    expect((await runTool("add_project", { clone_url: "git@x:y/z.git" }, ctx())).text).toContain("folder");
+    expect((await runTool("add_project", { path: "C:/x" }, ctx({ gitBranch: async () => null }))).ok).toBe(false);
+  });
+
+  it("read_session traz estado, PR e as últimas mensagens; list_sessions traz o PR", async () => {
+    const sub: Session = { id: "sub", projectId: "p1", title: "PF-1 · Endpoint", status: "finished", branch: "feature/PF-1", cwd: "c", card: { key: "PF-1", url: "u" }, parent: "PI-6024" };
+    const cr = { provider: "gitlab" as const, number: 7, title: "PF-1", state: "open" as const, draft: false, webUrl: "https://gl/mr/7", targetBranch: "develop", headSha: "a", conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "failed" as const };
+    const c = ctx({
+      sessions: [...sessions, sub],
+      changes: { sub: { cr } },
+      transcript: () => [
+        { kind: "user", key: "1", text: "faz o endpoint", images: 0 },
+        { kind: "tools", key: "2", tools: [{ id: "t", name: "Edit", input: {} }] },
+        { kind: "assistant", key: "3", text: "Pronto, MR aberto." },
+      ],
+    });
+    const r = await runTool("read_session", { session: "pf-1" }, c);
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain('"ci": "failed"');
+    expect(r.text).toContain("Usuário: faz o endpoint\n\n(ferramentas: Edit)\n\nClaude: Pronto, MR aberto.");
+    const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
+    expect(list[1]).toMatchObject({ parent: "PI-6024", board: "CI falhou", pr: { ref: "MR !7 · aberto", ci: "failed" } });
+    expect((await runTool("read_session", { session: "nada" }, c)).text).toContain("PF-1 (PF-1 · Endpoint)");
+  });
+
+  it("send_to_session só com a sessão parada, marcando a origem", async () => {
+    const sendText = vi.fn(async () => {});
+    const mk = (status: Session["status"]): Session => ({ id: "alvo", projectId: "p1", title: "Alvo", status, branch: null, cwd: "c" });
+    const c = (status: Session["status"]) => ctx({ sessions: [...sessions, mk(status)], sendText });
+    expect((await runTool("send_to_session", { session: "Alvo", message: "contrato mudou" }, c("finished"))).ok).toBe(true);
+    expect(sendText).toHaveBeenCalledWith("alvo", "[Mensagem da aba API, pelo Maestro] contrato mudou");
+    for (const st of ["working", "input", "paused", "exited"] as const) {
+      expect((await runTool("send_to_session", { session: "Alvo", message: "x" }, c(st))).ok).toBe(false);
+    }
+    expect((await runTool("send_to_session", { session: "API", message: "x" }, c("idle"))).text).toContain("própria sessão");
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("close_task pede ao usuário e não fecha a própria sessão", async () => {
+    const requestClose = vi.fn(async () => "Sessão fechada.");
+    const c = ctx({ sessions: [...sessions, { id: "x", projectId: "p1", title: "Velha", status: "idle", branch: null, cwd: "c" }], requestClose });
+    expect(await runTool("close_task", { session: "velha" }, c)).toEqual({ ok: true, text: "Sessão fechada." });
+    expect((await runTool("close_task", { session: "API" }, c)).ok).toBe(false);
+    expect(requestClose).toHaveBeenCalledTimes(1);
   });
 
   it("projeto inexistente lista os disponíveis", async () => {

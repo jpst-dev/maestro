@@ -38,8 +38,16 @@ const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${n
 export function Board(p: Props) {
   const [projectId, setProjectId] = useState<string | null>(null);
   const withSessions = p.projects.filter((x) => p.sessions.some((s) => s.projectId === x.id));
-  const filter = projectId && withSessions.some((x) => x.id === projectId) ? projectId : null;
-  const sessions = filter ? p.sessions.filter((s) => s.projectId === filter) : p.sessions;
+  // PIs com subtarefas abertas: o filtro mostra a PI e as filhas, de qualquer projeto.
+  const pis = [...new Set(p.sessions.map((s) => s.parent).filter((k): k is string => !!k))].sort();
+  const ofPi = (key: string) => p.sessions.filter((s) => s.parent === key || (s.card?.key === key && !s.parent));
+  const filter =
+    projectId && (withSessions.some((x) => x.id === projectId) || pis.some((k) => `pi:${k}` === projectId)) ? projectId : null;
+  const sessions = !filter
+    ? p.sessions
+    : filter.startsWith("pi:")
+      ? ofPi(filter.slice(3))
+      : p.sessions.filter((s) => s.projectId === filter);
   const time = p.updatedAt ? new Date(p.updatedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
   const providers = joinNames(p.connected);
 
@@ -62,7 +70,7 @@ export function Board(p: Props) {
           </button>
         )}
       </div>
-      {withSessions.length > 1 && (
+      {(withSessions.length > 1 || pis.length > 0) && (
         <div className="board-filter" role="group" aria-label="Projeto">
           <button type="button" aria-pressed={!filter} onClick={() => setProjectId(null)}>
             Todos <span className="board-count">{p.sessions.length}</span>
@@ -72,6 +80,12 @@ export function Board(p: Props) {
               <Monogram project={x} size={16} />
               {x.name}
               <span className="board-count">{p.sessions.filter((s) => s.projectId === x.id).length}</span>
+            </button>
+          ))}
+          {pis.map((k) => (
+            <button key={k} type="button" className="mono" aria-pressed={filter === `pi:${k}`} onClick={() => setProjectId(filter === `pi:${k}` ? null : `pi:${k}`)} data-tip={`A PI ${k} e as subtarefas dela`}>
+              {k}
+              <span className="board-count">{ofPi(k).length}</span>
             </button>
           ))}
         </div>
@@ -159,6 +173,7 @@ function BoardCard({ session, project, state, builds: buildState, feedbackMode, 
           </span>
         )}
         <span className="mono small muted board-card-branch" title={session.branch ?? undefined}>
+          {session.parent ? `${session.parent} › ` : ""}
           {session.card ? `${session.card.key} · ` : ""}
           {session.branch ?? "sem git"}
         </span>
