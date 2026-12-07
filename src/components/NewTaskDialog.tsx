@@ -25,8 +25,11 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? "");
   const [from, setFrom] = useState("");
   const [title, setTitle] = useState("");
-  // null = ainda carregando; [] = não é repositório git.
-  const [worktrees, setWorktrees] = useState<Worktree[] | null>(null);
+  // Worktrees existentes: só lidas quando a pessoa pede (a leitura é lenta em
+  // repositórios grandes). "loading" enquanto lê.
+  const [worktrees, setWorktrees] = useState<Worktree[] | "loading" | null>(null);
+  // false quando a pasta não é git (sabido pelas branches, que é rápido).
+  const [isGit, setIsGit] = useState(true);
   const [branches, setBranches] = useState<string[]>([]);
   const [target, setTarget] = useState<string>("new-worktree");
   const [error, setError] = useState<string | null>(null);
@@ -40,24 +43,32 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   useEffect(() => {
     const project = projects.find((p) => p.id === projectId);
     if (!project) return;
+    let alive = true;
     setWorktrees(null);
     setBranches([]);
-    invoke<Worktree[]>("worktree_list", { repo: project.path })
-      .then((list) => {
-        setWorktrees(list);
-        setTarget("new-worktree");
-      })
+    setIsGit(true);
+    setTarget("new-worktree");
+    invoke<string[]>("git_branches", { repo: project.path })
+      .then((b) => alive && setBranches(b))
       .catch(() => {
-        setWorktrees([]);
+        if (!alive) return;
+        setIsGit(false);
         setTarget("main");
       });
-    invoke<string[]>("git_branches", { repo: project.path })
-      .then(setBranches)
-      .catch(() => setBranches([]));
+    return () => {
+      alive = false;
+    };
   }, [projectId, projects]);
 
-  const isGit = (worktrees?.length ?? 0) > 0;
-  const existing = (worktrees ?? []).filter((w) => !w.main);
+  const findWorktrees = () => {
+    const repo = projects.find((p) => p.id === projectId)?.path;
+    if (!repo) return;
+    setWorktrees("loading");
+    invoke<Worktree[]>("worktree_list", { repo })
+      .then((list) => setWorktrees((cur) => (cur === "loading" ? list : cur)))
+      .catch(() => setWorktrees((cur) => (cur === "loading" ? [] : cur)));
+  };
+  const existing = Array.isArray(worktrees) ? worktrees.filter((w) => !w.main) : [];
   const source = useMemo(
     () => parseSource(from, branches, { meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource }),
     [from, branches, meproUrl, settings.jiraUrl, settings.keySource],
@@ -185,7 +196,6 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
 
         <fieldset className="choices">
           <legend>Onde trabalhar</legend>
-          {worktrees === null && <p className="muted small">Lendo o repositório…</p>}
           {isGit && (
             <label className="choice">
               <input type="radio" name="target" checked={target === "new-worktree"} onChange={() => setTarget("new-worktree")} />
@@ -198,16 +208,14 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               </span>
             </label>
           )}
-          {worktrees !== null && (
-            <label className="choice">
-              <input type="radio" name="target" checked={target === "main"} onChange={() => setTarget("main")} />
-              <span>
-                Pasta principal do projeto
-                {!isGit && <span className="muted small block">Esta pasta não é um repositório git.</span>}
-                {isGit && fromBranch && <span className="muted small block">Fica na branch atual da pasta principal.</span>}
-              </span>
-            </label>
-          )}
+          <label className="choice">
+            <input type="radio" name="target" checked={target === "main"} onChange={() => setTarget("main")} />
+            <span>
+              Pasta principal do projeto
+              {!isGit && <span className="muted small block">Esta pasta não é um repositório git.</span>}
+              {isGit && fromBranch && <span className="muted small block">Fica na branch atual da pasta principal.</span>}
+            </span>
+          </label>
           {existing.map((w) => (
             <label key={w.path} className="choice">
               <input type="radio" name="target" checked={target === w.path} onChange={() => setTarget(w.path)} />
@@ -217,6 +225,13 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               </span>
             </label>
           ))}
+          {isGit && worktrees === null && (
+            <button type="button" className="link-btn" onClick={findWorktrees}>
+              Procurar worktrees existentes
+            </button>
+          )}
+          {worktrees === "loading" && <p className="muted small">Procurando worktrees…</p>}
+          {Array.isArray(worktrees) && existing.length === 0 && <p className="muted small">Nenhuma outra worktree neste repositório.</p>}
         </fieldset>
 
         {error && (
@@ -229,7 +244,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           <button type="button" className="btn btn-ghost" onClick={onCancel}>
             Cancelar
           </button>
-          <button type="submit" className="btn btn-accent" disabled={busy || worktrees === null}>
+          <button type="submit" className="btn btn-accent" disabled={busy}>
             {busy ? "Abrindo…" : "Abrir sessão"}
           </button>
         </div>

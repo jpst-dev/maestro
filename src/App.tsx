@@ -373,8 +373,17 @@ export default function App() {
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
   const refreshMrs = useCallback(async () => {
-    const list = sessionsRef.current.filter((s) => s.branch);
     setRefreshing(true);
+    // Branch atual da pasta: a pessoa pode ter trocado (`git checkout`) na aba.
+    const current = await Promise.all(
+      sessionsRef.current.map(async (s) => {
+        const branch = await invoke<string | null>("git_branch", { path: s.cwd }).catch(() => null);
+        return branch && branch !== "HEAD" && branch !== s.branch ? { ...s, branch } : s;
+      }),
+    );
+    const moved = new Map(current.filter((s, i) => s !== sessionsRef.current[i]).map((s) => [s.id, s.branch]));
+    if (moved.size) setSessions((prev) => prev.map((s) => (moved.has(s.id) ? { ...s, branch: moved.get(s.id)! } : s)));
+    const list = current.filter((s) => s.branch);
     const forge = !!(github || gitlab);
     const results = await Promise.all(
       list.map(async (s): Promise<[string, ChangeState | null, BuildState | null]> => {
@@ -720,6 +729,7 @@ export default function App() {
           setSelectedId(id);
           setView("sessions");
         }}
+        onRename={(id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)))}
         onNewTask={() => {
           setDialogProjectId(null);
           setDialogOpen(true);

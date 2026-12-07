@@ -4,7 +4,6 @@
 //! `git worktree remove` deixaria sem nenhuma branch apontando.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -29,7 +28,7 @@ const DISPOSABLE_FILES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini", ".e
 const DISPOSABLE_EXT: &[&str] = &["pyc", "pyo", "tsbuildinfo", "log", "cache", "user", "suo"];
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = crate::hidden_command("git")
         .args(args)
         .current_dir(dir)
         // Não disputa o lock do índice com o Claude trabalhando na pasta.

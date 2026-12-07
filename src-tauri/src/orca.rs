@@ -145,7 +145,7 @@ pub fn orca_config_read(repo: String) -> OrcaConfig {
 
 /// `true` se o git ignora o caminho (o Orca só copia/compartilha ignorados).
 pub fn is_ignored(repo: &Path, rel: &str) -> bool {
-    Command::new("git")
+    crate::hidden_command("git")
         .args(["check-ignore", "-q", "--", rel])
         .current_dir(repo)
         .status()
@@ -158,7 +158,7 @@ pub fn is_ignored(repo: &Path, rel: &str) -> bool {
 #[cfg(windows)]
 fn git_bash() -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(out) = Command::new("where").arg("git").output() {
+    if let Ok(out) = crate::hidden_command("where").arg("git").output() {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             // ...\Git\cmd\git.exe -> ...\Git\bin\bash.exe
             if let Some(git_root) = Path::new(line.trim()).parent().and_then(Path::parent) {

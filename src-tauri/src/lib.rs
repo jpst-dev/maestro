@@ -93,3 +93,16 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Maestro");
 }
+
+/// Processo sem janela de console: no Windows, um app gráfico que roda
+/// `git`, `cmd` etc. sem esta flag faz um terminal piscar na tela.
+pub(crate) fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
