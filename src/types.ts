@@ -88,6 +88,8 @@ export type Session = {
   /** Pasta da tarefa ({raiz}), apagada se ficar vazia. */
   root?: string;
   prep?: PrepState;
+  /** `setupAgentStartupPolicy: wait-for-setup`: o Claude só abre depois do preparo. */
+  waitForSetup?: boolean;
 };
 
 export type Worktree = { path: string; branch: string | null; main: boolean; root?: string };

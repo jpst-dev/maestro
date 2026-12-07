@@ -14,10 +14,12 @@ type Props = {
   /** MCPs de serviço (GitHub, GitLab, Jira) para esta sessão. */
   externalMcp?: { kind: string; baseUrl: string }[];
   env?: Record<string, string>;
+  /** Segura o Claude até o preparo da worktree terminar (wait-for-setup). */
+  hold?: boolean;
   onSpawnError: (message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, externalMcp, env, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, externalMcp, env, hold = false, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -38,19 +40,30 @@ export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, cont
     // Atalhos do app passam direto pelo terminal até a janela.
     entry.term.attachCustomKeyEventHandler((e) => !(e.type === "keydown" && matchShortcut(e, isMac)));
 
-    if (!entry.spawned) {
-      entry.spawned = true;
-      invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs, prompt: prompt ?? null, context: context ?? null, env: env ?? null, externalMcp: externalMcp ?? [] }).catch((e) => {
-        entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
-        onSpawnError(String(e));
-      });
-    }
-
     const observer = new ResizeObserver(fitSafely);
     observer.observe(host);
     return () => observer.disconnect();
     // claudeArgs e prompt só valem na criação da sessão.
   }, [sessionId, cwd, onSpawnError]);
+
+  // Abre o terminal com o Claude; com `hold`, espera o preparo terminar.
+  useEffect(() => {
+    const entry = getTerminal(sessionId);
+    if (entry.spawned) return;
+    if (hold) {
+      if (!entry.waiting) {
+        entry.waiting = true;
+        entry.term.write("\x1b[2mO Claude abre quando o setup do orca.yaml terminar (setupAgentStartupPolicy: wait-for-setup)…\x1b[0m\r\n");
+      }
+      return;
+    }
+    entry.spawned = true;
+    invoke("pty_spawn", { id: sessionId, cwd, cols: entry.term.cols, rows: entry.term.rows, extraArgs: claudeArgs, prompt: prompt ?? null, context: context ?? null, env: env ?? null, externalMcp: externalMcp ?? [] }).catch((e) => {
+      entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
+      onSpawnError(String(e));
+    });
+    // claudeArgs e prompt só valem na criação da sessão.
+  }, [sessionId, cwd, hold, onSpawnError]);
 
   useEffect(() => {
     if (visible) {

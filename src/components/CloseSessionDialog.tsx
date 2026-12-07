@@ -1,48 +1,108 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Session } from "../types";
+import { EMPTY_ORCA, type OrcaConfig } from "../lib/orca";
+import { isLossy, safetyLines, type Safety } from "../lib/safety";
+
+export type CloseOptions = { force: boolean; skipArchive: boolean; archive: string | null };
 
 type Props = {
   session: Session;
-  onConfirm: (removeWorktree: boolean, force: boolean) => Promise<void>;
+  /** Checkout principal do projeto, para comparar os arquivos locais e ler o orca.yaml. */
+  mainPath: string;
+  onConfirm: (removeWorktree: boolean, opts: CloseOptions) => Promise<void>;
   onCancel: () => void;
 };
 
-/** Ao fechar uma sessão que roda numa worktree, pergunta se ela deve ser removida. */
-export function CloseSessionDialog({ session, onConfirm, onCancel }: Props) {
+/**
+ * Ao fechar uma sessão que roda numa worktree, pergunta se ela deve ser
+ * removida e mostra antes o que se perderia: alterações sem commit, commits
+ * sem push ou soltos e arquivos locais (ex.: `.env`) que só existem nela.
+ */
+export function CloseSessionDialog({ session, mainPath, onConfirm, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [dirty, setDirty] = useState<boolean | null>(null);
+  const [safety, setSafety] = useState<Safety | null>(null);
+  const [orca, setOrca] = useState<OrcaConfig>(EMPTY_ORCA);
   const [error, setError] = useState<string | null>(null);
+  const [archiveFailed, setArchiveFailed] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     ref.current?.showModal();
-    invoke<boolean>("worktree_is_dirty", { path: session.worktreePath })
-      .then(setDirty)
-      .catch(() => setDirty(false));
-  }, [session.worktreePath]);
+    invoke<Safety>("worktree_safety", { main: mainPath, path: session.worktreePath })
+      .then(setSafety)
+      .catch((e) =>
+        setSafety({
+          changeCount: 0,
+          changes: [],
+          unpushed: null,
+          orphanCommits: 0,
+          localFiles: [],
+          localFilesComplete: false,
+          errors: [String(e)],
+        }),
+      );
+    invoke<OrcaConfig>("orca_config_read", { repo: mainPath })
+      .then(setOrca)
+      .catch(() => {});
+  }, [session.worktreePath, mainPath]);
 
   const run = async (remove: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      await onConfirm(remove, remove && dirty === true);
+      await onConfirm(remove, {
+        force: remove && (safety?.changeCount ?? 0) > 0,
+        skipArchive: archiveFailed,
+        archive: orca.archive,
+      });
     } catch (e) {
-      setError(String(e));
+      const msg = String(e);
+      if (msg.includes("scripts.archive")) setArchiveFailed(true);
+      setError(msg);
       setBusy(false);
     }
   };
 
+  const lines = safety ? safetyLines(safety) : [];
+  const lossy = safety ? isLossy(safety) : false;
+  const removeLabel = archiveFailed ? "Remover sem o archive" : lossy ? "Remover mesmo assim" : "Fechar e remover";
+
   return (
-    <dialog ref={ref} className="dialog" onClose={onCancel}>
+    <dialog ref={ref} className="dialog dialog-scroll" onClose={onCancel}>
       <h2>Fechar “{session.title}”</h2>
       <p className="muted">
-        Esta sessão roda na worktree <span className="mono">{session.branch}</span>. Quer remover a pasta da worktree? A
-        branch e os commits continuam no repositório.
+        Esta sessão roda na worktree <span className="mono">{session.branch ?? session.worktreePath}</span>. Quer remover a
+        pasta da worktree? A branch e os commits continuam no repositório.
       </p>
-      {dirty && (
-        <p className="warning" role="alert">
-          Há alterações não commitadas nesta worktree. Se você remover, elas serão perdidas.
+      {!safety && (
+        <p className="muted" role="status">
+          Conferindo o que se perderia…
+        </p>
+      )}
+      {safety && (
+        <ul className="removal-risks">
+          {lines.map((l) => (
+            <li key={l.text} className={`risk risk-${l.level}`}>
+              {l.items?.length ? (
+                <details>
+                  <summary>{l.text}</summary>
+                  <ul className="mono">
+                    {l.items.map((i) => (
+                      <li key={i}>{i}</li>
+                    ))}
+                  </ul>
+                </details>
+              ) : (
+                l.text
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {orca.archive && !archiveFailed && (
+        <p className="muted">
+          Antes de remover, roda o <span className="mono">scripts.archive</span> do orca.yaml na worktree.
         </p>
       )}
       {error && (
@@ -59,11 +119,11 @@ export function CloseSessionDialog({ session, onConfirm, onCancel }: Props) {
         </button>
         <button
           type="button"
-          className={dirty ? "btn btn-danger" : "btn btn-accent"}
+          className={lossy || archiveFailed ? "btn btn-danger" : "btn btn-accent"}
           onClick={() => run(true)}
-          disabled={busy || dirty === null}
+          disabled={busy || safety === null}
         >
-          {dirty ? "Remover mesmo assim" : "Fechar e remover"}
+          {busy ? "Removendo…" : removeLabel}
         </button>
       </div>
     </dialog>
