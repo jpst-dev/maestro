@@ -11,6 +11,10 @@ const FILE = "workspace.json";
 export type Settings = {
   /** Argumentos extras passados ao `claude` em toda sessão nova (ex.: --model opus). */
   claudeArgs: string;
+  /** Modelo das sessões novas (apelido do `--model`; vazio = o da conta). */
+  model: string;
+  /** Esforço das sessões novas (`--effort`; vazio = o padrão do modelo). */
+  effort: string;
   /** Endereço do ME.PRO, para reconhecer links de card e abrir o card. */
   meproUrl: string;
   /** Modelo da pasta das worktrees novas ({tarefa}, {repo}). */
@@ -35,7 +39,7 @@ export type Settings = {
   resumeMode: ResumeMode;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, resumeMode: "lazy" };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, resumeMode: "lazy" };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

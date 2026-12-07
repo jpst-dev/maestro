@@ -6,6 +6,7 @@ import { DEFAULT_MEPRO_URL } from "../lib/source";
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { invoke } from "@tauri-apps/api/core";
+import { EFFORTS, MODELS } from "../lib/model";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
@@ -50,6 +51,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const ref = useRef<HTMLDialogElement>(null);
   const [section, setSection] = useState<Section>("general");
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
+  const [model, setModel] = useState(settings.model);
+  const [effort, setEffort] = useState(settings.effort);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
   const [worktreeTemplate, setWorktreeTemplate] = useState(settings.worktreeTemplate);
   const [gitlabUrl, setGitlabUrl] = useState(settings.gitlabUrl);
@@ -94,6 +97,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           onSave({
             ...settings,
             claudeArgs: claudeArgs.trim(),
+            model,
+            effort,
             meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL,
             worktreeTemplate: worktreeTemplate.trim() || DEFAULT_WORKTREE_TEMPLATE,
             gitlabUrl: clean(gitlabUrl, DEFAULT_GITLAB_URL),
@@ -116,11 +121,37 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "general"}>
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="default-model">Modelo das sessões novas</label>
+            <select id="default-model" value={model} onChange={(e) => setModel(e.target.value)}>
+              <option value="">O da sua conta</option>
+              {MODELS.map((m) => (
+                <option key={m.alias} value={m.alias}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="default-effort">Esforço</label>
+            <select id="default-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
+              <option value="">Padrão do modelo</option>
+              {EFFORTS.map((e) => (
+                <option key={e.level} value={e.level}>
+                  {e.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <p className="muted small hint">Para trocar numa sessão aberta, clique no modelo no cabeçalho dela.</p>
+
         <label htmlFor="claude-args">Argumentos extras do Claude Code</label>
         <input
           id="claude-args"
           className="mono"
-          placeholder="Ex.: --model opus"
+          placeholder="Ex.: --verbose"
           value={claudeArgs}
           onChange={(e) => setClaudeArgs(e.target.value)}
         />

@@ -25,6 +25,7 @@ import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
 import { LimitsMeter, SessionMeta } from "./components/UsageInfo";
+import { sessionArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { WindowControls } from "./components/WindowControls";
@@ -37,6 +38,18 @@ import { ActionMenu } from "./components/ActionMenu";
 // O editor só é baixado quando o painel de código abre pela primeira vez.
 const CodePanel = lazy(() => import("./components/code/CodePanel"));
 const disposeCodePanel = (id: string) => import("./components/code/CodePanel").then((m) => m.disposeCodePanel(id));
+
+/** O Enter vai separado para a TUI não tratar o texto como colagem com quebra de linha. */
+function pressEnter(id: string) {
+  return new Promise((r) => window.setTimeout(r, 150)).then(() => invoke("pty_write", { id, data: "\r" }));
+}
+
+/** Digita uma linha no Claude da sessão, como se a pessoa tivesse digitado. */
+function sendLine(id: string, text: string) {
+  invoke("pty_write", { id, data: text })
+    .then(() => pressEnter(id))
+    .catch(() => {});
+}
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -345,9 +358,7 @@ export default function App() {
           data: path ? `${fb.message} ${fb.kind === "ci" ? "O que falhou e o fim dos logs" : "Os comentários de review"} estão em ${path}.` : fb.message,
         }),
       )
-      // O Enter vai separado para a TUI não tratar o texto como colagem com quebra de linha.
-      .then(() => new Promise((r) => window.setTimeout(r, 150)))
-      .then(() => invoke("pty_write", { id, data: "\r" }))
+      .then(() => pressEnter(id))
       .catch(() => {});
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, feedback: { key: fb.key, at: Date.now() } } : s)));
   }, [settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
@@ -690,7 +701,7 @@ export default function App() {
               </div>
               <span className="spacer" />
               <PrepInfo prep={current.prep} />
-              <SessionMeta session={current} />
+              <SessionMeta session={current} onCommand={(command) => sendLine(current.id, command)} />
               <span className="header-actions">
                 <button
                   type="button"
@@ -753,7 +764,7 @@ export default function App() {
                 key={s.id}
                 sessionId={s.id}
                 cwd={s.cwd}
-                claudeArgs={settings.claudeArgs}
+                claudeArgs={sessionArgs(settings.claudeArgs, settings.model, settings.effort)}
                 prompt={s.prompt}
                 context={s.context}
                 externalMcp={externalMcp}
