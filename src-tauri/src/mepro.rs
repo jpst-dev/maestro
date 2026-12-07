@@ -3,7 +3,7 @@
 //! abrir a aba e ao mergear o MR. O token pessoal (`mepro_pat_…`) fica no cofre
 //! do sistema, nunca em arquivo.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -78,10 +78,19 @@ pub fn my_cards(base: &str, token: &str) -> Result<Vec<Card>, String> {
 
 /// Move o card; devolve o status novo.
 pub fn transition(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let body = json!({ "new_status": status, "idempotency_key": format!("maestro-{key}-{nanos}") });
+    let body = json!({ "new_status": status, "idempotency_key": uuid_v4() });
     let v = call(base, token, reqwest::Method::POST, &format!("/issues/{key}/transition"), Some(body))?;
     Ok(v.get("status").and_then(Value::as_str).unwrap_or(status).to_string())
+}
+
+/// UUID v4 (a API exige um na `idempotency_key`). Os bits aleatórios vêm do
+/// `RandomState` da biblioteca padrão, que é semeado pelo sistema a cada uso.
+fn uuid_v4() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let half = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let n = (u128::from(half()) << 64 | u128::from(half())) & !(0xF000u128 << 64 | 0xC000u128 << 48) | (0x4000u128 << 64 | 0x8000u128 << 48);
+    let h = format!("{n:032x}");
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 fn entry() -> Result<keyring::Entry, String> {
@@ -174,6 +183,17 @@ mod tests {
     }
 
     #[test]
+    fn idempotency_key_e_uuid_v4() {
+        let (a, b) = (uuid_v4(), uuid_v4());
+        assert_ne!(a, b);
+        let parts: Vec<&str> = a.split('-').collect();
+        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
+        assert!(parts[2].starts_with('4'), "{a}");
+        assert!("89ab".contains(&parts[3][..1]), "{a}");
+        assert!(a.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+    }
+
+    #[test]
     fn le_e_move_cards_no_mepro_simulado() {
         let (base, seen) = fake();
         check(&base, "tok").unwrap();
@@ -189,7 +209,9 @@ mod tests {
         assert_eq!(mine.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["PI-3"]);
 
         assert_eq!(transition(&base, "tok", "PI-2", "In Development").unwrap(), "In Development");
-        assert!(seen.lock().unwrap().last().unwrap().contains(r#""new_status":"In Development""#));
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains(r#""new_status":"In Development""#));
+        assert!(!last.contains("maestro-"), "a chave precisa ser UUID: {last}");
         assert_eq!(transition(&base, "tok", "PI-9", "X").unwrap_err(), "ME.PRO: Status inválido para este card");
     }
 }
