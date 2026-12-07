@@ -2,6 +2,7 @@ import type { Project, Session, TaskTarget, Worktree } from "../types";
 import { samePath } from "./projects";
 import { cardStatus, crFooter, crOf, type ChangeState } from "./board";
 import type { ChatItem } from "./chat";
+import { commitPrefix, roundedMinutes, workedMs } from "./worktime";
 import { lookOf, LOOK_LABEL } from "./attention";
 import { EMPTY_RECIPE, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "./recipe";
 import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./source";
@@ -29,6 +30,10 @@ export type McpContext = {
   sendText?: (id: string, text: string) => Promise<void>;
   /** Pede ao usuário, na janela do app, para fechar a sessão; diz o que aconteceu. */
   requestClose?: (id: string) => Promise<string>;
+  /** Sigla do time nos commits de card (Configurações › ME.PRO). */
+  teamTag?: string;
+  /** Zera a contagem de tempo da sessão depois de um commit. */
+  markCommitted?: (id: string) => void;
   readRepoConfig: (repo: string) => Promise<RepoConfig | null>;
   writeRepoConfig: (repo: string, config: RepoConfig) => Promise<void>;
   branches: (repo: string) => Promise<string[]>;
@@ -217,6 +222,26 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         return { ok: false, text: `Não foi possível mandar: ${String(e)}` };
       }
       return { ok: true, text: `Mensagem enviada ao Claude da sessão "${s.title}". Acompanhe com read_session.` };
+    }
+
+    case "commit_info": {
+      const s = ctx.sessions.find((x) => x.id === ctx.sessionId);
+      if (!s) return { ok: false, text: "Sessão não encontrada." };
+      if (!s.card) return { ok: false, text: "Esta sessão não nasceu de um card; use a mensagem de commit que o usuário preferir." };
+      if (args.committed === true) {
+        ctx.markCommitted?.(s.id);
+        return { ok: true, text: "Contagem de tempo zerada a partir deste commit." };
+      }
+      const ms = workedMs(s, Date.now());
+      const minutes = roundedMinutes(ms);
+      return {
+        ok: true,
+        text: json({
+          prefix: commitPrefix(ctx.teamTag ?? "", s.card.key, minutes),
+          worked: `${Math.round(ms / 60_000)} min de trabalho do Claude nesta aba desde o último commit (arredondado para cima em 15 min)`,
+          next: "Mostre a mensagem completa ao usuário e deixe ele ajustar o tempo antes de commitar; o tempo dele (revisão, testes) também conta. Depois do commit, chame commit_info com committed: true.",
+        }),
+      };
     }
 
     case "close_task": {

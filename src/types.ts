@@ -82,6 +82,10 @@ export type Session = {
   /** Card do ME.PRO de onde a tarefa nasceu. */
   /** Card do ME.PRO ou issue do Jira de onde a tarefa nasceu. */
   card?: { key: string; url: string; tracker?: "jira" } | null;
+  /** Tempo trabalhado pelo Claude desde o último commit (ms), para o "Tempo" do commit. */
+  workedMs?: number;
+  /** Desde quando está trabalhando agora (ms); só com o app aberto. */
+  workingSince?: number;
   /** Chave do card da tarefa mãe (ex.: a PI), quando a sessão é uma subtarefa. */
   parent?: string | null;
   /** Último aviso do PR mandado ao Claude (CI, review, conflito). */

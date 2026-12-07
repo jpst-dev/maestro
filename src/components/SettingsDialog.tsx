@@ -10,6 +10,7 @@ import { EFFORTS, MODELS } from "../lib/model";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BackIcon, GeneralIcon, IntegrationsIcon, KeyboardIcon } from "./Icons";
+import { IN_DEV, IN_REVIEW, MEPRO_FLOWS, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
 type Props = {
@@ -25,6 +26,9 @@ type Props = {
   onTeamcity: (info: TokenInfo | null, url: string) => void;
   jenkins: TokenInfo | null;
   onJenkins: (info: TokenInfo | null, url: string) => void;
+  /** Token do ME.PRO guardado. */
+  mepro: boolean;
+  onMepro: (connected: boolean) => void;
   /** Cada mudança é salva na hora (como numa página de configurações). */
   onSave: (settings: Settings) => void;
   /** "Voltar": sai da página. */
@@ -59,13 +63,15 @@ const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["shortcuts", "Atalhos", KeyboardIcon],
 ];
 
-export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, onSave, onCancel }: Props) {
+export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<Section>("general");
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
+  const [teamTag, setTeamTag] = useState(settings.teamTag);
+  const [meproFlow, setMeproFlow] = useState(settings.meproFlow);
   const [worktreeTemplate, setWorktreeTemplate] = useState(settings.worktreeTemplate);
   const [gitlabUrl, setGitlabUrl] = useState(settings.gitlabUrl);
   const [githubUrl, setGithubUrl] = useState(settings.githubUrl);
@@ -104,6 +110,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             model,
             effort,
             meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL,
+            teamTag: teamTag.trim().replace(/^\[|\]$/g, ""),
+            meproFlow,
             worktreeTemplate: worktreeTemplate.trim() || DEFAULT_WORKTREE_TEMPLATE,
             gitlabUrl: clean(gitlabUrl, DEFAULT_GITLAB_URL),
             githubUrl: clean(githubUrl, DEFAULT_GITHUB_URL),
@@ -128,7 +136,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [claudeArgs, model, effort, meproUrl, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  }, [claudeArgs, model, effort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
   const back = () => {
     if (timer.current !== undefined) {
       window.clearTimeout(timer.current);
@@ -310,15 +318,36 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             <Integration
               id="mepro"
               name="ME.PRO"
-              purpose="Comece uma tarefa a partir de um card"
-              status={meproUrl.trim() || DEFAULT_MEPRO_URL ? { ok: true, text: "Pronto" } : { ok: false, text: "Sem endereço" }}
+              purpose="Cards, status no quadro e commits"
+              status={mepro ? { ok: true, text: "Conectado" } : { ok: false, text: "Sem token" }}
               action="Editar"
               open={open === "mepro"}
               onToggle={() => toggle("mepro")}
             >
+              <MeproToken connected={mepro} onChange={onMepro} />
+              {mepro && (
+                <>
+                  <label htmlFor="mepro-flow">Quando a aba abre e o MR anda</label>
+                  <select id="mepro-flow" value={meproFlow} onChange={(e) => setMeproFlow(e.target.value as MeproFlow)}>
+                    {MEPRO_FLOWS.map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="muted small hint">
+                    Abrir a aba leva o card de To Do para {IN_DEV}; abrir o MR (fora de rascunho), para {IN_REVIEW}; mergear, para {WAITING_BUILD}. Card que já passou não volta. O tempo continua só no commit.
+                  </p>
+                </>
+              )}
               <label htmlFor="mepro-url">Endereço</label>
               <input id="mepro-url" className="mono" placeholder={DEFAULT_MEPRO_URL} value={meproUrl} onChange={(e) => setMeproUrl(e.target.value)} />
-              <p className="muted small hint">Não precisa de token: o Claude lê o card pelo conector ME.PRO da sua conta.</p>
+              <p className="muted small hint">O Claude lê o card pelo conector ME.PRO da conta dele; o token acima é só do app.</p>
+              <label htmlFor="team-tag">Sigla do time nos commits</label>
+              <input id="team-tag" className="mono" placeholder="Ex.: APIA" value={teamTag} onChange={(e) => setTeamTag(e.target.value)} />
+              <p className="muted small hint">
+                Os commits de card saem como <span className="mono">[{teamTag.trim().replace(/^\[|\]$/g, "") || "SIGLA"}] ME.PRO PI-123 - Tempo 02h00 - descrição</span>, com o tempo que o Claude da aba trabalhou.
+              </p>
               {!jira && keySourceField}
             </Integration>
             )}
@@ -541,6 +570,58 @@ function ForgeConnect(p: {
         {p.mcp}
       </Advanced>
     </Integration>
+  );
+}
+
+/** ME.PRO: token pessoal (mepro_pat_…), guardado no cofre do sistema. */
+function MeproToken(p: { connected: boolean; onChange: (connected: boolean) => void }) {
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const connect = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke("mepro_connect", { token });
+      setToken("");
+      p.onChange(true);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const disconnect = async () => {
+    await invoke("mepro_disconnect").catch(() => {});
+    p.onChange(false);
+  };
+  if (p.connected)
+    return (
+      <div className="forge-status">
+        <span className="muted">Token guardado no cofre do sistema</span>
+        <span className="spacer" />
+        <button type="button" className="link-btn" onClick={disconnect}>
+          Desconectar
+        </button>
+      </div>
+    );
+  return (
+    <>
+      <label htmlFor="mepro-token">Token pessoal</label>
+      <div className="row">
+        <input id="mepro-token" type="password" className="mono grow" placeholder="mepro_pat_…" value={token} autoComplete="off" onChange={(e) => setToken(e.target.value)} />
+        <button type="button" className="btn btn-primary" disabled={!token.trim() || busy} onClick={connect}>
+          {busy ? "Conferindo…" : "Conectar"}
+        </button>
+      </div>
+      <p className="muted small hint">
+        <button type="button" className="link-btn" onClick={() => openUrl("https://me.pro.mercadoe.rocks/tokens-de-api")}>
+          Criar um token
+        </button>
+        . Com ele o quadro mostra o status e o responsável de cada card, e a Nova tarefa sugere os seus cards.
+      </p>
+      {error && <p className="error hint">{error}</p>}
+    </>
   );
 }
 

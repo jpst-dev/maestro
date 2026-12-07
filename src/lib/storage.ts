@@ -1,9 +1,11 @@
+import type { MeproFlow } from "./mepro";
 import { load } from "@tauri-apps/plugin-store";
 import type { Project, Session, SessionView } from "../types";
 import { restoreSessions, toSaved, type ResumeMode } from "./restore";
 import { DEFAULT_MEPRO_URL } from "./source";
 import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "./board";
+import { EDITION } from "./edition";
 import type { FeedbackMode } from "./feedback";
 
 const FILE = "workspace.json";
@@ -17,6 +19,10 @@ export type Settings = {
   effort: string;
   /** Endereço do ME.PRO, para reconhecer links de card e abrir o card. */
   meproUrl: string;
+  /** Sigla do time no começo dos commits de card (ex.: APIA); vazio = sem sigla. */
+  teamTag: string;
+  /** Status do card no ME.PRO ao abrir a aba (In Development) e ao mergear (Waiting for Build). */
+  meproFlow: MeproFlow;
   /** Modelo da pasta das worktrees novas ({tarefa}, {repo}). */
   worktreeTemplate: string;
   /** Endereço do GitLab do quadro. O token fica no cofre do sistema. */
@@ -43,7 +49,7 @@ export type Settings = {
   defaultView: SessionView;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal" };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal" };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

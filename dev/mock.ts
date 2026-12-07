@@ -22,6 +22,8 @@ if (new URLSearchParams(location.search).has("retomar")) {
     { id: "r0", projectId: "p1", title: "PI-6024 · Preferências do comprador", branch: "develop", cwd: "C:/repos/meweb", card: { key: "PI-6024", url: "https://me.pro.mercadoe.rocks/PI-6024" }, claudeSession: "c-0" },
     { id: "r1", projectId: "p1", parent: "PI-6024", card: { key: "PF-1234", url: "https://me.pro.mercadoe.rocks/PF-1234" }, title: "PF-1234 Corrigir cálculo de frete", branch: "feature/PF-1234-frete", cwd: "C:/wt/PF-1234/meweb", worktreePath: "C:/wt/PF-1234/meweb", summary: "Ajusta o arredondamento do frete", claudeSession: "c-1", usage: u("claude-opus-5-5", "Opus 5.5", "high") },
     { id: "r2", projectId: "p2", parent: "PI-6024", title: "Paginação da API", branch: "feature/paginacao", cwd: "C:/repos/service-sheet-api", summary: "Adiciona cursor na listagem", claudeSession: "c-2", interrupted: true, permissionMode: "plan", usage: u("claude-sonnet-5-5", "Sonnet 5.5", "medium") },
+    { id: "r4", projectId: "p2", title: "feature/PI-6050", branch: "feature/PI-6050", cwd: "C:/wt/PI-6050/service-sheet-api", worktreePath: "C:/wt/PI-6050/service-sheet-api", summary: "pode commitar", claudeSession: "c-4" },
+    { id: "r5", projectId: "p1", parent: "PI-6024", title: "Revisar a regra de aprovação de pedidos acima do limite do comprador quando há rateio entre centros de custo", branch: "feature/PI-6024-uma-branch-com-nome-muito-longo-para-testar-o-corte", cwd: "C:/wt/longa/meweb", worktreePath: "C:/wt/longa/meweb", summary: "Leu ApprovalService.cs, PurchaseOrderRules.cs e mais 14 arquivos; propõe separar a validação de rateio da de limite e criar testes para os três centros de custo", claudeSession: "c-5" },
     { id: "r3", projectId: "p3", title: "Retomar conversas", branch: "main", cwd: "C:/repos/claude-workspace", claudeSession: "c-3" },
   ];
 }
@@ -39,6 +41,8 @@ const banner = (cwd: string) =>
   "╰───────────────────────────────────────────╯\x1b[0m\r\n\r\n> ";
 
 mockWindows("main");
+// Status movidos no ME.PRO simulado.
+const moved: Record<string, string> = {};
 mockIPC(
   (cmd, args) => {
     const a = (args ?? {}) as Record<string, any>;
@@ -52,6 +56,19 @@ mockIPC(
         return null;
       case "gitlab_status":
         return { username: "joao", name: "João", scopes: ["read_api"], expiresAt: null };
+      case "mepro_status":
+        return true;
+      case "mepro_cards":
+      case "mepro_my_cards":
+        return [
+          { key: "PI-6024", titulo: "Preferências do comprador", tipo: "Iniciativa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "João Teixeira", paiKey: null },
+          { key: "PF-1234", titulo: "Corrigir cálculo de frete", tipo: "Tarefa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "Ana Souza", paiKey: "PI-6024" },
+          { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
+        ]
+          .map((c) => ({ ...c, status: moved[c.key] ?? c.status }))
+          .filter((c) => !a.keys || a.keys.includes(c.key));
+      case "mepro_transition":
+        return (moved[a.key] = a.status);
       case "github_status":
         return { username: "jpst-dev", name: null, scopes: [], expiresAt: null };
       case "jira_connect":
@@ -73,8 +90,9 @@ mockIPC(
         return "## TeamCity \"MeWeb Build\" falhou\nhttps://tc/981";
       case "git_branches":
         return ["main", "develop"];
+      // A branch da sessão salva (o quadro relê a cada atualização); senão develop.
       case "git_branch":
-        return "develop";
+        return (store.sessions as any[] | undefined)?.find((x) => x.cwd === a.path)?.branch ?? "develop";
       case "repo_config_read":
         return null;
       case "orca_config_read":
@@ -142,6 +160,10 @@ mockIPC(
             ];
       case "git_changes":
         return [{ path: "src/App.tsx", status: "M" }, { path: "src/novo.ts", status: "?" }];
+      // ask/message: guarda o texto em window.__dialogs e responde "sim".
+      case "plugin:dialog|message":
+        ((window as any).__dialogs ??= []).push(a.message);
+        return (window as any).__dialogNo ? "No" : (a.buttons?.OkCancelCustom?.[0] ?? "Yes");
       case "plugin:dialog|ask":
         return true;
       case "plugin:dialog|open":

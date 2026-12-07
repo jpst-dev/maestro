@@ -7,6 +7,7 @@ mod github;
 mod gitlab;
 mod issues;
 mod mcp;
+mod mepro;
 mod notify;
 mod orca;
 mod prepare;
@@ -66,6 +67,12 @@ pub fn run() {
             prepare::repo_config_write,
             mcp::mcp_respond,
             notify::notify_session,
+            mepro::mepro_connect,
+            mepro::mepro_disconnect,
+            mepro::mepro_status,
+            mepro::mepro_cards,
+            mepro::mepro_my_cards,
+            mepro::mepro_transition,
             gitlab::gitlab_connect,
             gitlab::gitlab_disconnect,
             gitlab::gitlab_status,

@@ -111,18 +111,18 @@ export function planTask(title: string, source: Source | null, meproUrl = DEFAUL
   const t = title.trim() || details?.title.trim() || "";
   switch (source?.kind) {
     case "card": {
+      // Padrão do time no ME.PRO: branch e pasta só com a chave (feature/PI-6034).
       const key = source.key;
-      const suffix = t ? `-${slugify(t)}` : "";
       return {
         title: t ? `${key} · ${t}` : key,
-        dirName: `${key}${suffix}`,
-        branch: `feature/${key}${suffix}`,
+        dirName: key,
+        branch: `feature/${key}`,
         existingBranch: false,
         prompt:
           `Vamos trabalhar no card ${key} do ME.PRO${t ? ` (${t})` : ""}. ` +
           "Leia o card pelo MCP do ME.PRO (getIssue; vínculos e filhos se ajudarem) e me traga um resumo do que precisa ser feito e um plano curto. " +
           "Não altere código nem o status do card antes de eu confirmar. " +
-          `Nos commits, use a mensagem no formato "ME.PRO ${key} - descrição".`,
+          `Nos commits, use a mensagem no formato "[TIME] ME.PRO ${key} - Tempo HHhMM - descrição": pegue o começo pronto (sigla do time e tempo trabalhado) com a ferramenta commit_info do MCP do Maestro (claude-workspace) e confirme o tempo comigo.`,
         context: null,
         card: { key, url: cardUrl(key, meproUrl) },
       };

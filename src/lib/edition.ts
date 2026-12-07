@@ -18,6 +18,8 @@ export type Edition = {
     /** Endereço do ME.PRO; vazio = sem ME.PRO. */
     meproUrl: string;
     gitlabUrl: string;
+    /** Sigla do time nos commits de card. */
+    teamTag: string;
   };
   /** Mostra o ME.PRO nas Configurações mesmo sem endereço salvo. */
   mepro: boolean;
@@ -32,14 +34,14 @@ const EDITIONS: Record<EditionId, Edition> = {
   personal: {
     id: "personal",
     name: "Maestro",
-    defaults: { meproUrl: "", gitlabUrl: "https://gitlab.com" },
+    defaults: { meproUrl: "", gitlabUrl: "https://gitlab.com", teamTag: "" },
     mepro: false,
     mewebRecipe: false,
   },
   me: {
     id: "me",
     name: "ME.Maestro",
-    defaults: { meproUrl: ME_MEPRO_URL, gitlabUrl: ME_GITLAB_URL },
+    defaults: { meproUrl: ME_MEPRO_URL, gitlabUrl: ME_GITLAB_URL, teamTag: "APIA" },
     mepro: true,
     mewebRecipe: true,
   },

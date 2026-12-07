@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Project, TaskTarget, Worktree } from "../types";
 import { parseSource, planTask, SOURCE_HINT, type IssueDetails, type TaskPlan } from "../lib/source";
 import type { Settings } from "../lib/storage";
+import type { MeproCard } from "../lib/mepro";
 
 type Props = {
   projects: Project[];
@@ -10,6 +11,8 @@ type Props = {
   settings: Settings;
   /** Jira conectado: dá para ler a issue antes de abrir. */
   jiraConnected: boolean;
+  /** ME.PRO conectado: sugere os cards abertos da pessoa. */
+  meproConnected: boolean;
   /** Rejeita com uma mensagem de erro para mostrar no diálogo. */
   onCreate: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<void>;
   onCancel: () => void;
@@ -18,7 +21,7 @@ type Props = {
 /** O que foi lido da origem: nada a ler, lendo, lido ou erro. */
 type Details = { key: string } & ({ loading: true } | { issue: IssueDetails | null } | { error: string });
 
-export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, onCreate, onCancel }: Props) {
+export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onCancel }: Props) {
   const meproUrl = settings.meproUrl;
   const ref = useRef<HTMLDialogElement>(null);
   const sourceRef = useRef<HTMLInputElement>(null);
@@ -34,6 +37,10 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [target, setTarget] = useState<string>("new-worktree");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [myCards, setMyCards] = useState<MeproCard[]>([]);
+  useEffect(() => {
+    if (meproConnected) invoke<MeproCard[]>("mepro_my_cards").then(setMyCards).catch(() => {});
+  }, [meproConnected]);
 
   useEffect(() => {
     ref.current?.showModal();
@@ -163,6 +170,9 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           onChange={(e) => setFrom(e.target.value)}
         />
         <datalist id="task-branches">
+          {myCards.map((c) => (
+            <option key={c.key} value={c.key} label={[c.titulo, c.status].filter(Boolean).join(" · ")} />
+          ))}
           {branches.map((b) => (
             <option key={b} value={b} />
           ))}

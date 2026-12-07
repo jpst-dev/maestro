@@ -63,7 +63,7 @@ describe("ferramentas", () => {
     const [projectId, plan, target] = (c.createTask as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(projectId).toBe("p1");
     expect(plan.card.key).toBe("PF-123");
-    expect(target).toEqual({ kind: "new-worktree", dirName: "PF-123-login", branch: "feature/PF-123-login", existing: false });
+    expect(target).toEqual({ kind: "new-worktree", dirName: "PF-123", branch: "feature/PF-123", existing: false });
     expect(r.text).toContain("PF-123 · Login");
   });
 
@@ -146,6 +146,19 @@ describe("ferramentas", () => {
     }
     expect((await runTool("send_to_session", { session: "API", message: "x" }, c("idle"))).text).toContain("própria sessão");
     expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("commit_info dá o começo do commit com a sigla e o tempo, e zera depois do commit", async () => {
+    const markCommitted = vi.fn();
+    const card: Session = { id: "c", projectId: "p1", title: "PI-6034", status: "idle", branch: "feature/PI-6034", cwd: "c", card: { key: "PI-6034", url: "u" }, workedMs: 100 * 60_000 };
+    const c = ctx({ sessionId: "c", sessions: [card], teamTag: "APIA", markCommitted });
+    const r = JSON.parse((await runTool("commit_info", {}, c)).text);
+    expect(r.prefix).toBe("[APIA] ME.PRO PI-6034 - Tempo 01h45 - ");
+    expect(r.worked).toContain("100 min");
+    await runTool("commit_info", { committed: true }, c);
+    expect(markCommitted).toHaveBeenCalledWith("c");
+    // Sem card não há padrão de commit a seguir.
+    expect((await runTool("commit_info", {}, ctx())).ok).toBe(false);
   });
 
   it("close_task pede ao usuário e não fecha a própria sessão", async () => {

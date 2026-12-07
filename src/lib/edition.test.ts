@@ -13,7 +13,7 @@ describe("editionOf", () => {
   it("me traz o ambiente da empresa", () => {
     const e = editionOf("me");
     expect(e.name).toBe("ME.Maestro");
-    expect(e.defaults).toEqual({ meproUrl: ME_MEPRO_URL, gitlabUrl: ME_GITLAB_URL });
+    expect(e.defaults).toEqual({ meproUrl: ME_MEPRO_URL, gitlabUrl: ME_GITLAB_URL, teamTag: "APIA" });
     expect(e.mepro).toBe(true);
     expect(e.mewebRecipe).toBe(true);
   });
