@@ -232,6 +232,11 @@ struct CallEvent {
 /// Executa uma ferramenta: (sessão que chamou, ferramenta, argumentos).
 pub type ToolCall = Arc<dyn Fn(&str, &str, &Value) -> (bool, String) + Send + Sync>;
 
+/// Resposta sem corpo (o Claude Code trata corpo não-JSON como erro de hook).
+fn respond_empty(req: tiny_http::Request, code: u16) {
+    let _ = req.respond(tiny_http::Response::empty(code));
+}
+
 /// Atende o servidor HTTP: confere o token, lê o JSON-RPC e responde.
 pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall) {
     for mut req in server.incoming_requests() {
@@ -264,6 +269,15 @@ pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall) {
             let mut body = String::new();
             if req.as_reader().read_to_string(&mut body).is_err() {
                 return respond(req, 400, None);
+            }
+            // Hooks do Claude Code das sessões (POST /hook/<sessão>): só
+            // registram o evento; resposta vazia = sem decisão.
+            if let Some(id) = req.url().strip_prefix("/hook/") {
+                let id = id.split('?').next().unwrap_or_default().to_string();
+                return match crate::activity::append_event(&id, &body) {
+                    Ok(()) => respond_empty(req, 200),
+                    Err(_) => respond_empty(req, 400),
+                };
             }
             let Ok(msg) = serde_json::from_str::<Value>(&body) else {
                 return respond(req, 400, None);
@@ -369,11 +383,15 @@ mod tests {
 
     /// Requisição HTTP simples, sem dependências.
     fn post(port: u16, token: &str, body: &str) -> (u16, String) {
+        post_to(port, "/mcp", token, body)
+    }
+
+    fn post_to(port: u16, path: &str, token: &str, body: &str) -> (u16, String) {
         use std::io::{Read, Write};
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(
             s,
-            "POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n{SESSION_HEADER}: sess-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n{SESSION_HEADER}: sess-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -396,6 +414,17 @@ mod tests {
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["result"]["content"][0]["text"], "sess-1:rename_session:\"Novo\"");
         assert_eq!(post(port, "segredo", r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).0, 202);
+
+        // Hook HTTP de uma sessão: grava o evento e responde sem corpo.
+        let id = format!("teste-srv-{}", std::process::id());
+        let f = crate::activity::events_file(&id);
+        let _ = std::fs::remove_file(&f);
+        assert_eq!(post_to(port, &format!("/hook/{id}"), "errado", "{}").0, 401);
+        assert_eq!(post_to(port, &format!("/hook/{id}"), "segredo", r#"{"hook_event_name":"Stop"}"#), (200, String::new()));
+        assert_eq!(post_to(port, "/hook/..%2Fx", "segredo", "{}").0, 400);
+        let mut offset = 0;
+        assert_eq!(crate::activity::read_new_lines(&f, &mut offset), [r#"{"hook_event_name":"Stop"}"#]);
+        let _ = std::fs::remove_file(&f);
     }
 
     /// Teste manual com o Claude Code de verdade: `cargo test servidor_manual -- --ignored --nocapture`

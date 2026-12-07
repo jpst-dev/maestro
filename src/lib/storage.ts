@@ -30,9 +30,11 @@ export type Settings = {
   feedbackMode: FeedbackMode;
   /** MCP oficial de cada serviço dado ao Claude das sessões. */
   mcp: { github: boolean; gitlab: boolean; jira: boolean };
+  /** Notificação do sistema quando uma sessão fora da tela termina ou precisa de você. */
+  notify: boolean;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false } };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

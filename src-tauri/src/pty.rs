@@ -258,9 +258,9 @@ pub fn pty_spawn(
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())?;
-    let dir = std::env::temp_dir().join("claude-workspace");
+    let dir = activity::session_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let events_file = dir.join(format!("{id}.events.jsonl"));
+    let events_file = activity::events_file(&id);
     let status_line_file = dir.join(format!("{id}.statusline.json"));
     let _ = std::fs::remove_file(&events_file);
     let _ = std::fs::remove_file(&status_line_file);
@@ -270,9 +270,14 @@ pub fn pty_spawn(
             let settings = dir.join(format!("{id}.settings.json"));
             let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
             let user_sl = activity::user_status_line(std::path::Path::new(&cwd), home.as_deref());
-            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref())).map_err(|e| e.to_string())?;
+            let port = *mcp.port.lock().unwrap();
+            // Hooks por HTTP ao servidor local; sem servidor, voltam a ser comandos no shell.
+            let endpoint = port
+                .filter(|_| activity::valid_session_id(&id))
+                .map(|port| activity::HookEndpoint { port, token: mcp.token.clone(), session_id: id.clone() });
+            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), endpoint.as_ref())).map_err(|e| e.to_string())?;
             // MCP do app: o Claude da sessão pode abrir tarefas, ver sessões e ajustar receitas.
-            let mcp_file = match *mcp.port.lock().unwrap() {
+            let mcp_file = match port {
                 Some(port) => {
                     let f = dir.join(format!("{id}.mcp.json"));
                     let external = external_mcps(&cwd, external_mcp.unwrap_or_default());

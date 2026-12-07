@@ -57,6 +57,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [keySource, setKeySource] = useState(settings.keySource);
   const [feedbackMode, setFeedbackMode] = useState(settings.feedbackMode);
   const [mcp, setMcp] = useState(settings.mcp);
+  const [notify, setNotify] = useState(settings.notify);
   const mcpCheck = (kind: keyof Settings["mcp"], label: string, hint: React.ReactNode) => (
     <>
       <label className="check">
@@ -100,6 +101,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             keySource,
             feedbackMode,
             mcp,
+            notify,
           });
         }}
       >
@@ -145,6 +147,12 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           ))}
         </select>
         <p className="muted small hint">O app escreve no terminal da sessão um pedido de correção com o número do PR. Cada falha é avisada uma vez; um push novo conta como nova.</p>
+
+        <label className="check">
+          <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+          <span>Notificar quando uma sessão terminar ou precisar de você</span>
+        </label>
+        <p className="muted small hint">Notificação do sistema, só para sessões que não estão na tela. Clicar nela abre a sessão.</p>
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>

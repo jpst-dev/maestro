@@ -88,7 +88,9 @@ Ao abrir uma sessão, o app inicia `claude --settings <arquivo>` com:
 Se você rodar `claude` de novo no terminal da sessão, essa nova execução não atualiza o status. Interromper com Esc não dispara hook, então a sessão segue como "Trabalhando" até o próximo pedido.
 As configurações do seu projeto e do usuário continuam valendo; os hooks são somados a elas.
 
-> No Windows, o Claude Code roda os hooks pelo Git Bash (que ele já exige). O app grava o caminho do estado com barras normais (`C:/...`) para funcionar nesse shell.
+> Os hooks mandam cada evento por HTTP ao servidor local do app (127.0.0.1, com token), sem passar por shell. Assim o estado funciona igual no Windows, com ou sem Git Bash. Só o `SessionStart`, que não aceita HTTP, ainda roda como comando (Git Bash no Windows); se ele falhar, a sessão só perde o reinício do resumo no `/clear`.
+>
+> Quando uma sessão que não está na tela termina, erra ou pede aprovação, o app mostra uma notificação do sistema; clicar nela traz a janela e abre a sessão. Dá para desligar em Configurações › Geral.
 
 ## Próximos passos
 
