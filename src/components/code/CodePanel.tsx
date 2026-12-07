@@ -52,6 +52,8 @@ type PanelState = {
   mode: "files" | "changes";
   showIgnored: boolean;
   changes: Change[];
+  /** A área do editor está aberta (só depois de abrir um arquivo). */
+  editor: boolean;
   /** Chamados pelo editor; trocados a cada montagem do painel. */
   handlers: { save: () => void; change: (doc: Text) => void };
 };
@@ -69,6 +71,7 @@ function panelOf(id: string): PanelState {
       mode: "files",
       showIgnored: false,
       changes: [],
+      editor: false,
       handlers: { save: () => {}, change: () => {} },
     };
     panels.set(id, p);
@@ -86,7 +89,8 @@ const ROW = 24;
 /** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
 const layout = {
   width: Number(localStorage.getItem("codeSideWidth")) || 280,
-  collapsed: localStorage.getItem("codeSideCollapsed") === "1",
+  // Começa recolhida (só o trilho de ícones); a pessoa abre quando quer.
+  collapsed: localStorage.getItem("codeSideCollapsed") !== "0",
 };
 let lastSearchSignal = 0;
 
@@ -100,9 +104,13 @@ type Props = {
   onClose: () => void;
   /** Arquivo pedido de fora (ex.: "ver diferença" no chat); `n` muda a cada pedido. */
   openRequest?: { path: string; diff: boolean; n: number } | null;
+  /** Muda a cada pedido de abrir/recolher a coluna de arquivos (botão </> e atalho). */
+  sideSignal?: number;
+  /** Avisa o app se o editor está aberto e se a coluna está aberta, para ajustar a largura. */
+  onLayout?: (layout: { editor: boolean; expanded: boolean }) => void;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, maximized, onToggleMaximize, onClose, openRequest }: Props) {
+export default function CodePanel({ sessionId, root, searchSignal, maximized, onToggleMaximize, onClose, openRequest, sideSignal = 0, onLayout }: Props) {
   const panel = panelOf(sessionId);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -265,6 +273,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   };
 
   const openFile = async (path: string, opts: { preview?: boolean; diff?: boolean } = {}) => {
+    panel.editor = true;
     const existing = panel.tabs.find((t) => t.path === path);
     if (existing) {
       if (!opts.preview) existing.preview = false;
@@ -338,6 +347,8 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
     setClosing(null);
     panel.tabs.splice(index, 1);
     if (panel.active === path) panel.active = (panel.tabs[index] ?? panel.tabs[index - 1])?.path ?? null;
+    // Sem arquivo aberto, a área do editor some e fica só a coluna.
+    if (!panel.tabs.length) panel.editor = false;
     bump();
   };
 
@@ -447,6 +458,22 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
     }
   });
 
+  // Largura no app: editor aberto ou só a coluna/trilho.
+  const lastLayout = useRef("");
+  useEffect(() => {
+    const key = `${panel.editor}:${layout.collapsed}`;
+    if (key === lastLayout.current) return;
+    lastLayout.current = key;
+    onLayout?.({ editor: panel.editor, expanded: !layout.collapsed });
+  });
+  const lastSideSignal = useRef(sideSignal);
+  useEffect(() => {
+    if (sideSignal === lastSideSignal.current) return;
+    lastSideSignal.current = sideSignal;
+    setCollapsed(!layout.collapsed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sideSignal]);
+
   const lastOpenRequest = useRef(0);
   useEffect(() => {
     if (!openRequest || openRequest.n === lastOpenRequest.current) return;
@@ -529,7 +556,7 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
   return (
     <div className="code-panel" onKeyDown={onPanelKey}>
 
-      <div className="code-main">
+      <div className="code-main" style={panel.editor ? undefined : { display: "none" }}>
         <div className="code-tabs" role="tablist">
           {panel.tabs.map((t) => (
             <div key={t.path} className="code-tab" data-selected={t.path === panel.active} data-preview={t.preview || undefined} title={t.path}>
@@ -560,7 +587,17 @@ export default function CodePanel({ sessionId, root, searchSignal, maximized, on
           >
             {maximized ? <ShrinkIcon /> : <ExpandIcon />}
           </button>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar o painel de código" data-tip="Fechar o painel de código">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              panel.editor = false;
+              bump();
+              onClose();
+            }}
+            aria-label="Fechar o editor"
+            data-tip="Fechar o editor (os arquivos continuam na coluna)"
+          >
             <CloseIcon />
           </button>
         </div>

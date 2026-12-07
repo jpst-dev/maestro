@@ -93,7 +93,10 @@ export default function App() {
   const [mrsAt, setMrsAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   // Painel de código ao lado do terminal.
-  const [codeOpen, setCodeOpen] = useState(false);
+  // Coluna de arquivos sempre na direita (recolhida em trilho); o editor só
+  // abre ao abrir um arquivo. O painel informa o que está aberto.
+  const [codeLayout, setCodeLayout] = useState({ editor: false, expanded: false });
+  const [sideSignal, setSideSignal] = useState(0);
   const [codeOnly, setCodeOnly] = useState(false);
   const [codeWidth, setCodeWidth] = useState(() => Number(localStorage.getItem("codeWidth")) || 0.6);
   const [findSignal, setFindSignal] = useState(0);
@@ -519,14 +522,13 @@ export default function App() {
   /** Pedido do chat para abrir um arquivo (ou a diferença dele) no editor. */
   const [codeRequest, setCodeRequest] = useState<{ sessionId: string; path: string; diff: boolean; n: number } | null>(null);
   const openFromChat = (sessionId: string, path: string, diff: boolean) => {
-    setCodeOpen(true);
     setCodeRequest((r) => ({ sessionId, path, diff, n: (r?.n ?? 0) + 1 }));
   };
 
+  /** Abre ou recolhe a coluna de arquivos da sessão. */
   const toggleCode = () => {
     setView("sessions");
-    setCodeOpen((open) => !open);
-    setCodeOnly(false);
+    setSideSignal((n) => n + 1);
   };
 
   /** Arrasta a divisória entre o terminal e o código. */
@@ -600,7 +602,6 @@ export default function App() {
       if (action.type === "toggle-sidebar") toggleSidebar();
       if (action.type === "find-file" && selectedId) {
         setView("sessions");
-        setCodeOpen(true);
         setFindSignal((n) => n + 1);
       }
       if (action.type === "select-tab") {
@@ -829,10 +830,10 @@ export default function App() {
                 <button
                   type="button"
                   className="icon-btn header-icon"
-                  aria-pressed={codeOpen}
+                  aria-pressed={codeLayout.expanded}
                   onClick={toggleCode}
-                  aria-label={codeOpen ? "Esconder o código" : "Ver o código"}
-                  data-tip={`${codeOpen ? "Esconder" : "Ver"} o código da sessão (${shortcutLabel("O")})`}
+                  aria-label={codeLayout.expanded ? "Recolher os arquivos da sessão" : "Mostrar os arquivos da sessão"}
+                  data-tip={`${codeLayout.expanded ? "Recolher" : "Mostrar"} os arquivos da sessão (${shortcutLabel("O")})`}
                 >
                   <CodeIcon />
                 </button>
@@ -881,7 +882,7 @@ export default function App() {
           )}
 
           <div className="workspace" ref={workspaceRef} style={{ display: current ? "flex" : "none" }}>
-          <div className="terminals" style={{ display: codeOpen && codeOnly ? "none" : "flex" }}>
+          <div className="terminals" style={{ display: codeLayout.editor && codeOnly ? "none" : "flex" }}>
             {sessions.map((s) => (
               <TerminalView
                 key={s.id}
@@ -913,11 +914,11 @@ export default function App() {
               />
             )}
           </div>
-          {codeOpen && current && (
+          {current && (
             <>
-              {!codeOnly && <div className="splitter" onMouseDown={startSplit} role="separator" aria-orientation="vertical" aria-label="Divisória entre terminal e código" />}
-              <div className="workspace-code" style={codeOnly ? { flex: 1 } : { width: `${codeWidth * 100}%` }}>
-                <Suspense fallback={<div className="code-empty muted">Abrindo o editor…</div>}>
+              {codeLayout.editor && !codeOnly && <div className="splitter" onMouseDown={startSplit} role="separator" aria-orientation="vertical" aria-label="Divisória entre terminal e código" />}
+              <div className="workspace-code" style={!codeLayout.editor ? undefined : codeOnly ? { flex: 1 } : { width: `${codeWidth * 100}%` }}>
+                <Suspense fallback={null}>
                   <CodePanel
                     key={current.id}
                     sessionId={current.id}
@@ -926,10 +927,9 @@ export default function App() {
                     openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
                     maximized={codeOnly}
                     onToggleMaximize={() => setCodeOnly((v) => !v)}
-                    onClose={() => {
-                      setCodeOpen(false);
-                      setCodeOnly(false);
-                    }}
+                    sideSignal={sideSignal}
+                    onLayout={setCodeLayout}
+                    onClose={() => setCodeOnly(false)}
                   />
                 </Suspense>
               </div>
