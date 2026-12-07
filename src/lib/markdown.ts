@@ -22,8 +22,8 @@ const md = new Marked({
       return /^https?:\/\//i.test(href) ? `<a href="${escape(href)}" data-external="1">${escape(text || href)}</a>` : escape(text);
     },
     code({ text, lang }: Tokens.Code) {
-      const label = lang ? `<span class="chat-code-lang">${escape(lang)}</span>` : "";
-      return `<div class="chat-code">${label}<pre><code>${escape(text)}</code></pre></div>`;
+      const head = `<div class="chat-code-head"><span class="chat-code-lang">${escape(lang ?? "")}</span><button type="button" class="chat-code-copy">Copiar</button></div>`;
+      return `<div class="chat-code">${head}<pre><code>${escape(text)}</code></pre></div>`;
     },
   },
 });

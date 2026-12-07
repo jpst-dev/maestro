@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Session } from "../types";
 import {
   describeTool,
+  groupTools,
   filterSlash,
   latestTodos,
   MODE_LABEL,
@@ -16,12 +17,13 @@ import {
   type SlashItem,
   type TerminalPrompt,
   type ToolCall,
+  type ToolGroup,
 } from "../lib/chat";
 import { useChatItems } from "../lib/chatStore";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
 import { effortShort } from "../lib/model";
-import { ChevronIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
+import { AttentionIcon, ChevronIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
   session: Session;
@@ -164,7 +166,16 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
 
 const Markdown = memo(function Markdown({ text }: { text: string }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
-  return <div className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />;
+  // Botão "copiar" dos blocos de código (o HTML vem pronto do renderMarkdown).
+  const onClick = (e: React.MouseEvent) => {
+    const btn = (e.target as HTMLElement).closest(".chat-code-copy");
+    const code = btn?.closest(".chat-code")?.querySelector("code")?.textContent;
+    if (!btn || code == null) return;
+    void navigator.clipboard.writeText(code).catch(() => {});
+    btn.textContent = "Copiado";
+    setTimeout(() => (btn.textContent = "Copiar"), 1200);
+  };
+  return <div className="chat-md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
 const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: ChatItem; root: string; pendingId: string | null; onOpenFile: Props["onOpenFile"] }) {
@@ -188,9 +199,13 @@ const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: C
     case "tools":
       return (
         <div className="chat-tools">
-          {item.tools.map((t) => (
-            <ToolRow key={t.id} tool={t} root={root} running={t.id === pendingId} onOpenFile={onOpenFile} />
-          ))}
+          {groupTools(item.tools).map((g) =>
+            g.kind === "explore" ? (
+              <ExploreRow key={g.key} group={g} root={root} pendingId={pendingId} onOpenFile={onOpenFile} />
+            ) : (
+              <ToolRow key={g.key} tool={g.tool} root={root} running={g.tool.id === pendingId} onOpenFile={onOpenFile} />
+            ),
+          )}
         </div>
       );
     case "command":
@@ -209,6 +224,28 @@ const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: C
       );
   }
 });
+
+/** Leituras e buscas seguidas numa linha recolhida ("Explorou 3 arquivos, 1 busca"). */
+function ExploreRow({ group, root, pendingId, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; pendingId: string | null; onOpenFile: Props["onOpenFile"] }) {
+  const [open, setOpen] = useState(false);
+  const running = group.tools.some((t) => t.id === pendingId && !t.result);
+  return (
+    <div className="chat-explore">
+      <button type="button" className="chat-explore-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {group.label}
+        {running && <span className="prep-spinner" aria-label="Rodando" />}
+        <ChevronIcon open={open} />
+      </button>
+      {open && (
+        <div className="chat-explore-list">
+          {group.tools.map((t) => (
+            <ToolRow key={t.id} tool={t} root={root} running={t.id === pendingId} onOpenFile={onOpenFile} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ToolRow({ tool, root, running, onOpenFile }: { tool: ToolCall; root: string; running: boolean; onOpenFile: Props["onOpenFile"] }) {
   const [open, setOpen] = useState(false);
@@ -261,7 +298,9 @@ function PromptCard({ prompt, tool, root, onKeys, onShowTerminal }: { prompt: Te
   const long = lines.length > 14;
   return (
     <div className="chat-card" role="group" aria-label={title}>
-      <div className="chat-card-title">{title}</div>
+      <div className="chat-card-title">
+        <AttentionIcon /> {title}
+      </div>
       {v && v.target && !question && v.icon !== "run" && <div className={`chat-card-target${v.mono ? " mono" : ""}`}>{v.target}</div>}
       {detail && tool?.name !== "AskUserQuestion" && (
         <>
@@ -286,7 +325,7 @@ function PromptCard({ prompt, tool, root, onKeys, onShowTerminal }: { prompt: Te
             <button
               key={o.key}
               type="button"
-              className={`btn btn-small ${i === 0 ? "btn-attention" : "btn-primary"}`}
+              className={`btn btn-small ${i === 0 ? "btn-accent" : "btn-primary"}`}
               onClick={() => onKeys(o.key)}
               data-tip={o.label !== o.original ? o.original : undefined}
             >
@@ -542,6 +581,7 @@ function Composer({
   };
 
   const u = session.usage;
+  const ctx = u?.contextPercent ?? null;
   const model = [u?.model, u?.effort ? effortShort(u.effort) : null].filter(Boolean).join(" · ");
   const placeholder = locked
     ? "Responda ao cartão acima para o Claude continuar"
@@ -591,6 +631,12 @@ function Composer({
             {MODE_LABEL[mode ?? "default"] ?? mode}
           </button>
           {model && <span className="chat-chip chat-chip-static">{model}</span>}
+          {ctx != null && (
+            <span className="usage-ring chat-ctx" data-level={ctx >= 85 ? "high" : ctx >= 65 ? "warn" : "ok"} data-tip={`Contexto da conversa: ${Math.round(ctx)}% usado`} role="img" aria-label={`Contexto ${Math.round(ctx)}%`}>
+              <span className="usage-ring-dial" style={{ "--pct": ctx } as React.CSSProperties} aria-hidden="true" />
+              <span className="usage-ring-value">{Math.round(ctx)}%</span>
+            </span>
+          )}
           <span className="spacer" />
           {working && !text.trim() ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
