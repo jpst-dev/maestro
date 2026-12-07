@@ -6,6 +6,7 @@ export type ShortcutAction =
   | { type: "next-attention" }
   | { type: "toggle-board" }
   | { type: "toggle-code" }
+  | { type: "toggle-chat" }
   | { type: "find-file" }
   | { type: "toggle-sidebar" };
 
@@ -26,6 +27,7 @@ export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
   if (e.code === "KeyU") return { type: "next-attention" };
   if (e.code === "KeyB") return { type: "toggle-board" };
   if (e.code === "KeyO") return { type: "toggle-code" };
+  if (e.code === "KeyM") return { type: "toggle-chat" };
   if (e.code === "KeyP") return { type: "find-file" };
   if (e.code === "KeyL") return { type: "toggle-sidebar" };
   const digit = /^Digit([1-9])$/.exec(e.code);

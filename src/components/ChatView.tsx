@@ -1,0 +1,608 @@
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type { Session } from "../types";
+import {
+  describeTool,
+  filterSlash,
+  latestTodos,
+  MODE_LABEL,
+  parseTerminalPrompt,
+  pendingTool,
+  slashItems,
+  toolActivity,
+  toolDetail,
+  type ChatItem,
+  type SlashItem,
+  type TerminalPrompt,
+  type ToolCall,
+} from "../lib/chat";
+import { useChatItems } from "../lib/chatStore";
+import { renderMarkdown } from "../lib/markdown";
+import { getTerminal } from "../lib/terminals";
+import { effortShort } from "../lib/model";
+import { ChevronIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
+
+type Props = {
+  session: Session;
+  /** A aba está na tela, no modo chat. */
+  active: boolean;
+  /** Manda uma mensagem ou comando ao Claude (o app digita no terminal). */
+  onSend: (text: string) => void;
+  /** Teclas cruas para o terminal (ex.: "1" no menu de aprovação, Esc para parar). */
+  onKeys: (data: string) => void;
+  onShowTerminal: () => void;
+  /** Abre um arquivo (relativo à pasta da sessão) no editor do app. */
+  onOpenFile: (path: string, diff: boolean) => void;
+};
+
+/** Comandos e skills do projeto, lidos uma vez por pasta. */
+const commandsCache = new Map<string, Promise<SlashItem[]>>();
+function loadSlash(cwd: string): Promise<SlashItem[]> {
+  let p = commandsCache.get(cwd);
+  if (!p) {
+    p = invoke<{ name: string; description: string; scope: string }[]>("chat_commands", { cwd })
+      .catch(() => [])
+      .then(slashItems);
+    commandsCache.set(cwd, p);
+  }
+  return p;
+}
+
+/** Linhas visíveis do terminal da sessão (onde o Claude desenha o menu). */
+function terminalScreen(id: string): string[] {
+  const term = getTerminal(id).term;
+  const buf = term.buffer.active;
+  const out: string[] = [];
+  for (let y = buf.baseY; y < buf.baseY + term.rows; y++) out.push(buf.getLine(y)?.translateToString(true) ?? "");
+  return out;
+}
+
+/** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */
+const drafts = new Map<string, string>();
+
+export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile }: Props) {
+  const items = useChatItems(session.id);
+  const [slash, setSlash] = useState<SlashItem[]>([]);
+  useEffect(() => {
+    let live = true;
+    loadSlash(session.cwd).then((s) => live && setSlash(s));
+    return () => {
+      live = false;
+    };
+  }, [session.cwd]);
+
+  // Menu de aprovação/pergunta lido da tela do terminal enquanto o Claude espera.
+  const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
+  const waiting = session.status === "input";
+  useEffect(() => {
+    if (!waiting || !active) {
+      setPrompt(null);
+      return;
+    }
+    const read = () => {
+      const next = parseTerminalPrompt(terminalScreen(session.id));
+      setPrompt((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    };
+    read();
+    const t = window.setInterval(read, 400);
+    return () => window.clearInterval(t);
+  }, [waiting, active, session.id]);
+
+  const pending = useMemo(() => pendingTool(items), [items]);
+  const todos = useMemo(() => latestTodos(items), [items]);
+
+  // Rola até o fim quando chega coisa nova, a não ser que a pessoa tenha subido.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [atEnd, setAtEnd] = useState(true);
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const end = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    stick.current = end;
+    setAtEnd(end);
+  };
+  const toEnd = () => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+  useLayoutEffect(() => {
+    if (stick.current) toEnd();
+  }, [items, prompt, session.status, active]);
+
+  // Links das mensagens abrem no navegador.
+  const onClick = useCallback((e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a[data-external]");
+    if (a) {
+      e.preventDefault();
+      openUrl(a.getAttribute("href")!).catch(() => {});
+    }
+  }, []);
+
+  const working = session.status === "working";
+
+  return (
+    <div className="chat" onClick={onClick}>
+      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+        <div className="chat-col">
+          {items.length === 0 && (
+            <div className="chat-empty">
+              <p>A conversa aparece aqui assim que o Claude começar.</p>
+              <p className="muted small">É o mesmo Claude do terminal: dá para trocar entre as duas visões a qualquer momento.</p>
+            </div>
+          )}
+          {items.map((it) => (
+            <Item key={it.key} item={it} root={session.cwd} pendingId={pending?.id ?? null} onOpenFile={onOpenFile} />
+          ))}
+          {waiting && <PromptCard prompt={prompt} tool={pending} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
+          <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
+        </div>
+      </div>
+      {!atEnd && (
+        <button type="button" className="chat-to-end btn btn-primary btn-small" onClick={toEnd}>
+          Ir para o fim
+        </button>
+      )}
+      <div className="chat-dock">
+        {todos && todos.length > 0 && <TodoDock todos={todos} />}
+        <Composer
+          session={session}
+          active={active}
+          slash={slash}
+          locked={waiting && !!prompt}
+          working={working}
+          onSend={onSend}
+          onKeys={onKeys}
+        />
+      </div>
+    </div>
+  );
+}
+
+// ---------- Itens da conversa ----------
+
+const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const html = useMemo(() => renderMarkdown(text), [text]);
+  return <div className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
+const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: ChatItem; root: string; pendingId: string | null; onOpenFile: Props["onOpenFile"] }) {
+  switch (item.kind) {
+    case "user":
+      return (
+        <div className="chat-user">
+          {item.text && <div className="chat-user-text">{item.text}</div>}
+          {item.images > 0 && <div className="muted small">{item.images === 1 ? "1 imagem" : `${item.images} imagens`}</div>}
+        </div>
+      );
+    case "assistant":
+      return <Markdown text={item.text} />;
+    case "thinking":
+      return (
+        <details className="chat-thinking">
+          <summary>Pensou</summary>
+          <div className="chat-thinking-text">{item.text}</div>
+        </details>
+      );
+    case "tools":
+      return (
+        <div className="chat-tools">
+          {item.tools.map((t) => (
+            <ToolRow key={t.id} tool={t} root={root} running={t.id === pendingId} onOpenFile={onOpenFile} />
+          ))}
+        </div>
+      );
+    case "command":
+      return (
+        <div className="chat-command mono">
+          {item.name === "!" ? `! ${item.args}` : `${item.name}${item.args ? " " + item.args : ""}`}
+        </div>
+      );
+    case "output":
+      return <pre className={`chat-output${item.error ? " chat-output-error" : ""}`}>{item.text}</pre>;
+    case "notice":
+      return (
+        <div className="chat-notice" role="separator">
+          <span>{item.text}</span>
+        </div>
+      );
+  }
+});
+
+function ToolRow({ tool, root, running, onOpenFile }: { tool: ToolCall; root: string; running: boolean; onOpenFile: Props["onOpenFile"] }) {
+  const [open, setOpen] = useState(false);
+  const v = describeTool(tool, root);
+  const detail = open ? toolDetail(tool) : "";
+  const result = tool.result;
+  const isEdit = v.icon === "edit";
+  return (
+    <div className={`chat-tool${open ? " open" : ""}`}>
+      <div className="chat-tool-row">
+        <button type="button" className="chat-tool-main" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          <span className="chat-tool-icon">
+            <ToolIcon kind={v.icon} />
+          </span>
+          <span className="chat-tool-verb">{v.verb}</span>
+          {v.target && <span className={`chat-tool-target${v.mono ? " mono" : ""}`}>{v.target}</span>}
+          {v.added !== undefined && <span className="chat-add">+{v.added}</span>}
+          {v.removed !== undefined && <span className="chat-del">−{v.removed}</span>}
+        </button>
+        <span className="chat-tool-end">
+          {running && !result && <span className="prep-spinner" aria-label="Rodando" />}
+          {result?.error && <span className="chat-tool-error">erro</span>}
+          {v.file !== undefined && (
+            <button type="button" className="chat-link" onClick={() => onOpenFile(v.file!, isEdit)}>
+              {isEdit ? "ver diferença" : "abrir"}
+            </button>
+          )}
+        </span>
+      </div>
+      {open && (
+        <div className="chat-tool-body">
+          {detail && <pre className="chat-pre">{detail}</pre>}
+          {result?.text && <pre className={`chat-pre chat-pre-result${result.error ? " chat-output-error" : ""}`}>{result.text}</pre>}
+          {!detail && !result?.text && <div className="muted small">Sem detalhes.</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- Aprovação e estado ----------
+
+function PromptCard({ prompt, tool, root, onKeys, onShowTerminal }: { prompt: TerminalPrompt | null; tool: ToolCall | null; root: string; onKeys: Props["onKeys"]; onShowTerminal: () => void }) {
+  const v = tool ? describeTool(tool, root) : null;
+  const detail = tool ? toolDetail(tool) : "";
+  const question = tool?.name === "AskUserQuestion" || tool?.name === "ExitPlanMode";
+  const title = promptTitle(tool, v);
+  const [full, setFull] = useState(false);
+  const lines = detail.split("\n");
+  const long = lines.length > 14;
+  return (
+    <div className="chat-card" role="group" aria-label={title}>
+      <div className="chat-card-title">{title}</div>
+      {v && v.target && !question && v.icon !== "run" && <div className={`chat-card-target${v.mono ? " mono" : ""}`}>{v.target}</div>}
+      {detail && tool?.name !== "AskUserQuestion" && (
+        <>
+          {tool?.name === "ExitPlanMode" ? (
+            <div className="chat-card-plan">
+              <Markdown text={full || !long ? detail : lines.slice(0, 14).join("\n")} />
+            </div>
+          ) : (
+            <pre className="chat-pre">{full || !long ? detail : lines.slice(0, 14).join("\n")}</pre>
+          )}
+          {long && (
+            <button type="button" className="chat-link" onClick={() => setFull((f) => !f)}>
+              {full ? "Mostrar menos" : `Mostrar tudo (${lines.length} linhas)`}
+            </button>
+          )}
+        </>
+      )}
+      {prompt?.question && (tool?.name === "AskUserQuestion" || !tool) && <div className="chat-card-question">{prompt.question}</div>}
+      {prompt ? (
+        <div className="chat-card-actions">
+          {prompt.options.map((o, i) => (
+            <button
+              key={o.key}
+              type="button"
+              className={`btn btn-small ${i === 0 ? "btn-attention" : "btn-primary"}`}
+              onClick={() => onKeys(o.key)}
+              data-tip={o.label !== o.original ? o.original : undefined}
+            >
+              {o.label}
+              <kbd>{o.key}</kbd>
+            </button>
+          ))}
+          <span className="spacer" />
+          <button type="button" className="chat-link" onClick={onShowTerminal}>
+            Ver no terminal
+          </button>
+        </div>
+      ) : (
+        <div className="chat-card-actions">
+          <span className="muted small">Responda no terminal: esta tela não tem botões para ela.</span>
+          <span className="spacer" />
+          <button type="button" className="btn btn-small btn-primary" onClick={onShowTerminal}>
+            <TerminalIcon /> Abrir o terminal
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function promptTitle(tool: ToolCall | null, v: ReturnType<typeof describeTool> | null): string {
+  if (!tool || !v) return "O Claude está esperando você";
+  switch (tool.name) {
+    case "AskUserQuestion":
+      return "O Claude tem uma pergunta";
+    case "ExitPlanMode":
+      return "O Claude terminou o plano";
+    case "Bash":
+      return "O Claude quer rodar um comando";
+    case "Edit":
+    case "MultiEdit":
+    case "NotebookEdit":
+      return "O Claude quer editar um arquivo";
+    case "Write":
+      return "O Claude quer escrever um arquivo";
+    case "WebFetch":
+      return "O Claude quer abrir um site";
+    case "WebSearch":
+      return "O Claude quer pesquisar na web";
+  }
+  if (v.icon === "mcp") return `O Claude quer usar ${v.verb}: ${v.target}`;
+  return `O Claude quer usar ${tool.name}`;
+}
+
+function StatusRow({ session, onStop, onShowTerminal }: { session: Session; onStop: () => void; onShowTerminal: () => void }) {
+  if (session.status === "working") {
+    const tool = toolActivity(session.tool);
+    return (
+      <div className="chat-status">
+        <span className="prep-spinner" aria-hidden="true" />
+        <span>
+          Trabalhando{tool ? ` · ${tool}` : ""}
+          {session.subagents ? ` · ${session.subagents} subagente${session.subagents > 1 ? "s" : ""}` : ""}
+        </span>
+        <button type="button" className="chat-link" onClick={onStop}>
+          Parar
+        </button>
+      </div>
+    );
+  }
+  if (session.status === "error")
+    return (
+      <div className="chat-status chat-status-error" role="alert">
+        {session.error ?? "A rodada parou com erro."}
+      </div>
+    );
+  if (session.status === "exited")
+    return (
+      <div className="chat-status">
+        O Claude saiu desta sessão.
+        <button type="button" className="chat-link" onClick={onShowTerminal}>
+          Ver o terminal
+        </button>
+      </div>
+    );
+  return null;
+}
+
+function TodoDock({ todos }: { todos: { content: string; status: string; activeForm?: string }[] }) {
+  const [open, setOpen] = useState(false);
+  const done = todos.filter((t) => t.status === "completed").length;
+  const current = todos.find((t) => t.status === "in_progress");
+  if (done === todos.length && !open) return null;
+  return (
+    <div className="chat-todos">
+      <button type="button" className="chat-todos-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <TodoIcon />
+        <span>
+          Tarefas {done}/{todos.length}
+        </span>
+        {current && !open && <span className="muted chat-todos-current">{current.activeForm ?? current.content}</span>}
+        <span className="spacer" />
+        <ChevronIcon open={open} />
+      </button>
+      {open && (
+        <ul className="chat-todos-list">
+          {todos.map((t, i) => (
+            <li key={i} data-status={t.status}>
+              {t.content}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// ---------- Caixa de mensagem ----------
+
+type Menu = { kind: "slash"; items: SlashItem[]; index: number } | { kind: "file"; items: string[]; index: number; start: number } | null;
+
+function Composer({
+  session,
+  active,
+  slash,
+  locked,
+  working,
+  onSend,
+  onKeys,
+}: {
+  session: Session;
+  active: boolean;
+  slash: SlashItem[];
+  locked: boolean;
+  working: boolean;
+  onSend: Props["onSend"];
+  onKeys: Props["onKeys"];
+}) {
+  const [text, setTextState] = useState(() => drafts.get(session.id) ?? "");
+  const setText = (t: string) => {
+    drafts.set(session.id, t);
+    setTextState(t);
+  };
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const [menu, setMenu] = useState<Menu>(null);
+  const [mode, setMode] = useState<string | null>(session.permissionMode ?? null);
+  useEffect(() => setMode(session.permissionMode ?? null), [session.permissionMode]);
+
+  useEffect(() => {
+    if (active && !locked) ref.current?.focus();
+  }, [active, locked]);
+
+  // Altura acompanha o texto, até um limite.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  }, [text]);
+
+  // Menus: "/" no começo e "@" para arquivos.
+  const fileQuery = useRef(0);
+  const updateMenu = (value: string, caret: number) => {
+    const slashMatch = /^\/([\w:-]*)$/.exec(value.slice(0, caret));
+    if (slashMatch && !value.slice(0, caret).includes(" ")) {
+      const list = filterSlash(slash, slashMatch[1]).slice(0, 50);
+      setMenu(list.length ? { kind: "slash", items: list, index: 0 } : null);
+      return;
+    }
+    const at = /(^|\s)@([^\s@]*)$/.exec(value.slice(0, caret));
+    if (at) {
+      const start = caret - at[2].length - 1;
+      const q = ++fileQuery.current;
+      invoke<string[]>("fs_find", { root: session.cwd, query: at[2] })
+        .then((list) => {
+          if (q !== fileQuery.current) return;
+          setMenu(list.length ? { kind: "file", items: list.slice(0, 12), index: 0, start } : null);
+        })
+        .catch(() => setMenu(null));
+      return;
+    }
+    fileQuery.current++;
+    setMenu(null);
+  };
+
+  const pick = (m: NonNullable<Menu>, index: number) => {
+    const el = ref.current;
+    if (m.kind === "slash") {
+      const next = `/${m.items[index].name} `;
+      setText(next);
+      setMenu(null);
+      requestAnimationFrame(() => el?.setSelectionRange(next.length, next.length));
+    } else {
+      const caret = el?.selectionStart ?? text.length;
+      const next = `${text.slice(0, m.start)}@${m.items[index]} ${text.slice(caret)}`;
+      const pos = m.start + m.items[index].length + 2;
+      setText(next);
+      setMenu(null);
+      requestAnimationFrame(() => el?.setSelectionRange(pos, pos));
+    }
+  };
+
+  const send = () => {
+    const t = text.trim();
+    if (!t || locked) return;
+    onSend(t);
+    setText("");
+    setMenu(null);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (menu) {
+      const n = menu.items.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setMenu({ ...menu, index: (menu.index + (e.key === "ArrowDown" ? 1 : n - 1)) % n } as Menu);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && menu.kind === "file")) {
+        e.preventDefault();
+        pick(menu, menu.index);
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && menu.kind === "slash") {
+        // Enter num comando sem argumento já manda; com o nome incompleto, completa.
+        const item = menu.items[menu.index];
+        if (text.trim() !== `/${item.name}`) {
+          e.preventDefault();
+          pick(menu, menu.index);
+          return;
+        }
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMenu(null);
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      send();
+      return;
+    }
+    if (e.key === "Escape" && working) {
+      e.preventDefault();
+      onKeys("\x1b");
+      return;
+    }
+    if (e.key === "Tab" && e.shiftKey) {
+      e.preventDefault();
+      cycleMode();
+    }
+  };
+
+  const cycleMode = () => {
+    onKeys("\x1b[Z");
+    setMode((m) => (m === "acceptEdits" ? "plan" : m === "plan" ? "default" : "acceptEdits"));
+  };
+
+  const u = session.usage;
+  const model = [u?.model, u?.effort ? effortShort(u.effort) : null].filter(Boolean).join(" · ");
+  const placeholder = locked
+    ? "Responda ao cartão acima para o Claude continuar"
+    : working
+      ? "Mande outra mensagem (entra na fila) · Esc para parar"
+      : "Responda ao Claude…  ( / comandos · @ arquivos · Shift+Enter quebra linha )";
+
+  return (
+    <div className="chat-composer-wrap">
+      {menu && (
+        <div className="chat-menu" role="listbox" aria-label={menu.kind === "slash" ? "Comandos" : "Arquivos"}>
+          {menu.kind === "slash"
+            ? menu.items.map((it, i) => (
+                <div key={it.name}>
+                  {(i === 0 || menu.items[i - 1].group !== it.group) && <div className="menu-heading">{it.group}</div>}
+                  <button type="button" role="option" aria-selected={i === menu.index} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(menu, i)}>
+                    <span className="mono chat-menu-name">/{it.name}</span>
+                    <span className="muted chat-menu-desc">{it.description}</span>
+                    {it.mode === "terminal" && <span className="tag">abre no terminal</span>}
+                  </button>
+                </div>
+              ))
+            : menu.items.map((p, i) => (
+                <button key={p} type="button" role="option" aria-selected={i === menu.index} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(menu, i)}>
+                  <span className="mono chat-menu-name">{p}</span>
+                </button>
+              ))}
+        </div>
+      )}
+      <div className="chat-composer" data-locked={locked || undefined}>
+        <textarea
+          ref={ref}
+          rows={1}
+          value={text}
+          disabled={locked}
+          placeholder={placeholder}
+          aria-label="Mensagem para o Claude"
+          onChange={(e) => {
+            setText(e.target.value);
+            updateMenu(e.target.value, e.target.selectionStart);
+          }}
+          onKeyDown={onKeyDown}
+          onBlur={() => setMenu(null)}
+        />
+        <div className="chat-composer-row">
+          <button type="button" className="chat-chip" onClick={cycleMode} data-tip="Trocar o modo (Shift+Tab)">
+            {MODE_LABEL[mode ?? "default"] ?? mode}
+          </button>
+          {model && <span className="chat-chip chat-chip-static">{model}</span>}
+          <span className="spacer" />
+          {working && !text.trim() ? (
+            <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
+              <StopIcon />
+            </button>
+          ) : (
+            <button type="button" className="chat-send" onClick={send} disabled={!text.trim() || locked} aria-label="Enviar" data-tip="Enviar (Enter)">
+              <SendIcon />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

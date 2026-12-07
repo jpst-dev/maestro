@@ -8,6 +8,8 @@ type Props = {
   sessionId: string;
   cwd: string;
   visible: boolean;
+  /** Pega o foco ao aparecer (falso quando o chat está por cima). */
+  focus?: boolean;
   claudeArgs: string;
   /** Primeiro pedido ao Claude (ex.: ler o card). */
   prompt?: string | null;
@@ -25,7 +27,7 @@ type Props = {
   onSpawnError: (id: string, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, onStarted, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   // Valores da criação: a função é chamada uma vez, na montagem ou ao aparecer.
   const spawnRef = useRef<() => void>(() => {});
@@ -99,10 +101,11 @@ export function TerminalView({ sessionId, cwd, visible, claudeArgs, prompt, cont
       spawnRef.current();
       requestAnimationFrame(() => {
         if (ref.current && ref.current.offsetWidth > 0) entry.fit.fit();
-        entry.term.focus();
+        if (focus) entry.term.focus();
+        else entry.term.blur();
       });
     }
-  }, [visible, sessionId]);
+  }, [visible, focus, sessionId]);
 
   return <div ref={ref} className="terminal-host" style={{ display: visible ? "block" : "none" }} />;
 }

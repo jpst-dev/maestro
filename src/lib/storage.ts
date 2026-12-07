@@ -1,5 +1,5 @@
 import { load } from "@tauri-apps/plugin-store";
-import type { Project, Session } from "../types";
+import type { Project, Session, SessionView } from "../types";
 import { restoreSessions, toSaved, type ResumeMode } from "./restore";
 import { DEFAULT_MEPRO_URL } from "./source";
 import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
@@ -39,9 +39,11 @@ export type Settings = {
   resumeMode: ResumeMode;
   /** Notificação do sistema quando uma sessão fora da tela termina ou precisa de você. */
   notify: boolean;
+  /** Visão das sessões novas: terminal ou chat (dá para trocar em cada aba). */
+  defaultView: SessionView;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy" };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal" };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

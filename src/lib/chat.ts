@@ -1,0 +1,518 @@
+/**
+ * Visão de chat de uma sessão.
+ *
+ * O Claude continua rodando no terminal; o chat lê o histórico que o Claude
+ * Code grava (o backend manda as linhas já enxutas em `pty://transcript`) e
+ * digita as mensagens no mesmo terminal. Aqui fica a parte sem tela:
+ * transformar o histórico em itens de conversa, descrever ferramentas, ler o
+ * menu de aprovação que está na tela do terminal e a lista de comandos "/".
+ */
+
+export type Block =
+  | { type: "text"; text: string }
+  | { type: "thinking"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; tool_use_id: string; content: string | null; is_error: boolean }
+  | { type: "image" };
+
+export type TranscriptEntry = {
+  type: "user" | "assistant" | "system";
+  uuid?: string;
+  timestamp?: string;
+  isMeta?: boolean;
+  isCompactSummary?: boolean;
+  subtype?: string;
+  message?: { id?: string; content: string | Block[] };
+};
+
+export type ToolCall = {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+  result?: { text: string; error: boolean };
+};
+
+export type ChatItem =
+  | { kind: "user"; key: string; text: string; images: number }
+  | { kind: "assistant"; key: string; text: string }
+  | { kind: "thinking"; key: string; text: string }
+  | { kind: "tools"; key: string; tools: ToolCall[] }
+  | { kind: "command"; key: string; name: string; args: string }
+  | { kind: "output"; key: string; text: string; error?: boolean }
+  | { kind: "notice"; key: string; text: string };
+
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+function tag(text: string, name: string): string | null {
+  const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text);
+  return m ? m[1] : null;
+}
+
+/** Tira lembretes do sistema que o Claude Code anexa ao texto do usuário. */
+function stripReminders(text: string): string {
+  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+}
+
+/** Texto de usuário que não é pergunta: comando, saída de comando, interrupção. */
+function userTextItems(text: string, key: string): ChatItem[] {
+  const name = tag(text, "command-name");
+  if (name !== null) {
+    return [{ kind: "command", key, name: name.trim(), args: (tag(text, "command-args") ?? "").trim() }];
+  }
+  const bash = tag(text, "bash-input");
+  if (bash !== null) return [{ kind: "command", key, name: "!", args: bash.trim() }];
+  const stdout = tag(text, "local-command-stdout") ?? tag(text, "bash-stdout");
+  const stderr = tag(text, "bash-stderr");
+  if (stdout !== null || stderr !== null) {
+    const items: ChatItem[] = [];
+    const out = (stdout ?? "").replace(ANSI, "").trim();
+    const err = (stderr ?? "").replace(ANSI, "").trim();
+    if (out) items.push({ kind: "output", key, text: out });
+    if (err) items.push({ kind: "output", key: `${key}:err`, text: err, error: true });
+    return items;
+  }
+  if (/^\[Request interrupted by user/.test(text.trim())) return [{ kind: "notice", key, text: "Interrompido por você" }];
+  if (text.includes("<task-notification>")) {
+    const summary = tag(text, "summary") ?? tag(text, "status") ?? "Tarefa em segundo plano terminou";
+    return [{ kind: "notice", key, text: summary.trim() }];
+  }
+  const clean = stripReminders(text);
+  return clean ? [{ kind: "user", key, text: clean, images: 0 }] : [];
+}
+
+function resultText(content: string | null): string {
+  return (content ?? "").replace(ANSI, "");
+}
+
+/** Transforma o histórico em itens de conversa, com o resultado de cada ferramenta junto dela. */
+export function buildChat(entries: TranscriptEntry[]): ChatItem[] {
+  const items: ChatItem[] = [];
+  const tools = new Map<string, ToolCall>();
+  let lastTools: { kind: "tools"; key: string; tools: ToolCall[] } | null = null;
+
+  entries.forEach((e, i) => {
+    const key = e.uuid ?? String(i);
+    if (e.type === "system") {
+      if (e.subtype === "compact_boundary") items.push({ kind: "notice", key, text: "Conversa resumida para liberar contexto" });
+      lastTools = null;
+      return;
+    }
+    if (e.isMeta || !e.message) return;
+    if (e.isCompactSummary) return;
+    const content = e.message.content;
+
+    if (e.type === "user") {
+      if (typeof content === "string") {
+        const add = userTextItems(content, key);
+        if (add.length) lastTools = null;
+        items.push(...add);
+        return;
+      }
+      let text = "";
+      let images = 0;
+      for (const b of content) {
+        if (b.type === "tool_result") {
+          const tool = tools.get(b.tool_use_id);
+          if (tool) tool.result = { text: resultText(b.content), error: b.is_error };
+        } else if (b.type === "text") text += (text ? "\n" : "") + b.text;
+        else if (b.type === "image") images++;
+      }
+      if (text || images) {
+        const add = text ? userTextItems(text, key) : [];
+        if (images) {
+          const user = add.find((x) => x.kind === "user");
+          if (user && user.kind === "user") user.images = images;
+          else add.push({ kind: "user", key, text: "", images });
+        }
+        if (add.length) lastTools = null;
+        items.push(...add);
+      }
+      return;
+    }
+
+    // assistant: cada bloco pode chegar numa linha separada.
+    const blocks = typeof content === "string" ? [{ type: "text", text: content } as Block] : content;
+    blocks.forEach((b, j) => {
+      const k = `${key}:${j}`;
+      if (b.type === "text") {
+        if (!b.text.trim()) return;
+        // Texto que é continuação do anterior (mesma mensagem) vai junto.
+        const prev = items[items.length - 1];
+        if (prev && prev.kind === "assistant") prev.text += "\n\n" + b.text;
+        else items.push({ kind: "assistant", key: k, text: b.text });
+        lastTools = null;
+      } else if (b.type === "thinking") {
+        items.push({ kind: "thinking", key: k, text: b.text });
+      } else if (b.type === "tool_use") {
+        const tool: ToolCall = { id: b.id, name: b.name, input: b.input ?? {} };
+        tools.set(b.id, tool);
+        const prev = items[items.length - 1];
+        if (lastTools && prev === lastTools) lastTools.tools.push(tool);
+        else {
+          lastTools = { kind: "tools", key: k, tools: [tool] };
+          items.push(lastTools);
+        }
+      }
+    });
+  });
+  return items;
+}
+
+/** Ferramenta chamada e ainda sem resultado (a que está rodando ou pedindo aprovação). */
+export function pendingTool(items: ChatItem[]): ToolCall | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === "tools") {
+      for (let j = it.tools.length - 1; j >= 0; j--) if (!it.tools[j].result) return it.tools[j];
+      return null;
+    }
+    if (it.kind === "user" || it.kind === "command") return null;
+  }
+  return null;
+}
+
+/** Última lista de tarefas (TodoWrite) da conversa. */
+export type Todo = { content: string; status: "pending" | "in_progress" | "completed"; activeForm?: string };
+export function latestTodos(items: ChatItem[]): Todo[] | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind !== "tools") continue;
+    for (let j = it.tools.length - 1; j >= 0; j--) {
+      const t = it.tools[j];
+      if (t.name === "TodoWrite" && Array.isArray(t.input.todos)) return t.input.todos as Todo[];
+    }
+  }
+  return null;
+}
+
+// ---------- Ferramentas ----------
+
+export type ToolIcon = "search" | "read" | "edit" | "run" | "web" | "agent" | "todo" | "mcp" | "plan" | "question" | "tool";
+
+export type ToolView = {
+  icon: ToolIcon;
+  verb: string;
+  /** Arquivo, comando ou assunto (mostrado em fonte mono quando `mono`). */
+  target: string;
+  mono: boolean;
+  added?: number;
+  removed?: number;
+  /** Caminho do arquivo, para abrir no editor do app. */
+  file?: string;
+};
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const lineCount = (s: string) => (s ? s.split("\n").length : 0);
+
+/** Caminho relativo à pasta da sessão (com "/"), ou null se o arquivo é de fora. */
+export function relativePath(path: string, root: string): string | null {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const p = norm(path);
+  const r = norm(root);
+  if (!p.startsWith("/") && !/^[A-Za-z]:\//.test(p)) return p;
+  const win = /^[A-Za-z]:\//.test(r);
+  const [pc, rc] = win ? [p.toLowerCase(), r.toLowerCase()] : [p, r];
+  if (pc === rc) return "";
+  return pc.startsWith(rc + "/") ? p.slice(r.length + 1) : null;
+}
+
+function shortPath(path: string, root: string): string {
+  return relativePath(path, root) ?? path.replace(/\\/g, "/");
+}
+
+export function describeTool(t: ToolCall, root: string): ToolView {
+  const i = t.input;
+  const file = str(i.file_path) || str(i.notebook_path);
+  const rel = file ? relativePath(file, root) ?? undefined : undefined;
+  switch (t.name) {
+    case "Bash":
+      return { icon: "run", verb: "Rodou", target: str(i.command), mono: true };
+    case "BashOutput":
+      return { icon: "run", verb: "Leu a saída do comando", target: "", mono: false };
+    case "KillShell":
+      return { icon: "run", verb: "Parou um comando", target: "", mono: false };
+    case "Read":
+      return { icon: "read", verb: "Leu", target: shortPath(file, root), mono: true, file: rel };
+    case "Edit":
+      return { icon: "edit", verb: "Editou", target: shortPath(file, root), mono: true, added: lineCount(str(i.new_string)), removed: lineCount(str(i.old_string)), file: rel };
+    case "MultiEdit": {
+      const edits = Array.isArray(i.edits) ? (i.edits as Record<string, unknown>[]) : [];
+      const added = edits.reduce((n, e) => n + lineCount(str(e.new_string)), 0);
+      const removed = edits.reduce((n, e) => n + lineCount(str(e.old_string)), 0);
+      return { icon: "edit", verb: "Editou", target: shortPath(file, root), mono: true, added, removed, file: rel };
+    }
+    case "Write":
+      return { icon: "edit", verb: "Escreveu", target: shortPath(file, root), mono: true, added: lineCount(str(i.content)), file: rel };
+    case "NotebookEdit":
+      return { icon: "edit", verb: "Editou o notebook", target: shortPath(file, root), mono: true, file: rel };
+    case "Grep":
+      return { icon: "search", verb: "Procurou", target: `"${str(i.pattern)}"${i.path ? ` em ${shortPath(str(i.path), root)}` : ""}`, mono: false };
+    case "Glob":
+      return { icon: "search", verb: "Listou arquivos", target: str(i.pattern), mono: true };
+    case "LS":
+      return { icon: "search", verb: "Listou", target: shortPath(str(i.path), root), mono: true };
+    case "WebFetch":
+      return { icon: "web", verb: "Abriu", target: str(i.url), mono: true };
+    case "WebSearch":
+      return { icon: "web", verb: "Pesquisou na web", target: `"${str(i.query)}"`, mono: false };
+    case "Task":
+    case "Agent":
+      return { icon: "agent", verb: "Subagente", target: str(i.description) || str(i.subagent_type), mono: false };
+    case "TodoWrite":
+      return { icon: "todo", verb: "Atualizou a lista de tarefas", target: "", mono: false };
+    case "ExitPlanMode":
+      return { icon: "plan", verb: "Apresentou o plano", target: "", mono: false };
+    case "AskUserQuestion":
+      return { icon: "question", verb: "Perguntou", target: firstQuestion(i) ?? "", mono: false };
+    case "Skill":
+      return { icon: "tool", verb: "Usou a skill", target: str(i.skill) || str(i.command), mono: true };
+    case "SlashCommand":
+      return { icon: "tool", verb: "Rodou o comando", target: str(i.command), mono: true };
+  }
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(t.name);
+  if (mcp) return { icon: "mcp", verb: mcp[1].replace(/[_-]/g, " "), target: mcp[2].replace(/_/g, " "), mono: false };
+  return { icon: "tool", verb: t.name, target: "", mono: false };
+}
+
+/** O que o Claude está fazendo, para a linha "Trabalhando · …" (só pelo nome da ferramenta). */
+export function toolActivity(name: string | null | undefined): string | null {
+  if (!name) return null;
+  const map: Record<string, string> = {
+    Bash: "rodando um comando",
+    BashOutput: "lendo a saída de um comando",
+    Read: "lendo arquivos",
+    Edit: "editando arquivos",
+    MultiEdit: "editando arquivos",
+    Write: "escrevendo um arquivo",
+    NotebookEdit: "editando um notebook",
+    Grep: "procurando no código",
+    Glob: "procurando arquivos",
+    LS: "listando arquivos",
+    WebFetch: "lendo um site",
+    WebSearch: "pesquisando na web",
+    Task: "com um subagente",
+    Agent: "com um subagente",
+    TodoWrite: "organizando as tarefas",
+    ExitPlanMode: "apresentando o plano",
+    AskUserQuestion: "preparando uma pergunta",
+    Skill: "usando uma skill",
+  };
+  if (map[name]) return map[name];
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (mcp) return `usando ${mcp[1].replace(/[_-]/g, " ")}`;
+  return `usando ${name}`;
+}
+
+function firstQuestion(input: Record<string, unknown>): string | null {
+  const qs = Array.isArray(input.questions) ? (input.questions as Record<string, unknown>[]) : [];
+  return qs.length ? str(qs[0].question) : null;
+}
+
+/** Texto de entrada de uma ferramenta para mostrar ao abrir a linha (ou no cartão de aprovação). */
+export function toolDetail(t: ToolCall): string {
+  const i = t.input;
+  switch (t.name) {
+    case "Bash":
+      return str(i.command);
+    case "Edit":
+      return diffText(str(i.old_string), str(i.new_string));
+    case "MultiEdit":
+      return (Array.isArray(i.edits) ? (i.edits as Record<string, unknown>[]) : []).map((e) => diffText(str(e.old_string), str(e.new_string))).join("\n⋯\n");
+    case "Write":
+      return str(i.content);
+    case "ExitPlanMode":
+      return str(i.plan);
+    case "Task":
+    case "Agent":
+      return str(i.prompt);
+    case "WebFetch":
+      return [str(i.url), str(i.prompt)].filter(Boolean).join("\n\n");
+  }
+  if (t.name === "TodoWrite" || t.name === "AskUserQuestion") return "";
+  const entries = Object.entries(i).filter(([, v]) => v !== undefined && v !== null && v !== "");
+  return entries.map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n");
+}
+
+function diffText(before: string, after: string): string {
+  const minus = before ? before.split("\n").map((l) => "- " + l) : [];
+  const plus = after ? after.split("\n").map((l) => "+ " + l) : [];
+  return [...minus, ...plus].join("\n");
+}
+
+// ---------- Menu de aprovação/pergunta na tela do terminal ----------
+
+export type PromptOption = { key: string; label: string; original: string; selected: boolean };
+export type TerminalPrompt = { question: string | null; options: PromptOption[] };
+
+const BOX = /^[\s│┃|╭╮╰╯─━┌┐└┘]+|[\s│┃|╭╮╰╯─━┌┐└┘]+$/g;
+const OPTION = /^(?:([❯›>▶])\s*)?(\d)\.\s+(.*\S)$/;
+
+const LABELS: [RegExp, string][] = [
+  [/^Yes$/i, "Sim"],
+  [/^No$/i, "Não"],
+  [/^Yes, and don't ask again/i, "Sim, e não perguntar de novo"],
+  [/^Yes, allow all edits/i, "Sim, liberar as edições nesta sessão"],
+  [/^Yes, and auto-accept edits/i, "Sim, e aceitar as edições sozinho"],
+  [/^Yes, and manually approve edits/i, "Sim, aprovando cada edição"],
+  [/^Yes, and bypass permissions/i, "Sim, sem pedir mais aprovações"],
+  [/^Yes, I trust this folder/i, "Sim, confio nesta pasta"],
+  [/^No, and tell Claude what to do differently/i, "Não, e dizer ao Claude o que fazer"],
+  [/^No, keep planning/i, "Não, continuar planejando"],
+  [/^No, exit/i, "Não, sair"],
+];
+
+export function translateOption(label: string): string {
+  const clean = label.replace(/\s*\((?:esc|shift\+tab|tab)\)\s*$/i, "").trim();
+  for (const [re, pt] of LABELS) if (re.test(clean)) return pt;
+  return clean;
+}
+
+/**
+ * Lê o menu numerado que o Claude Code mostra no fim da tela (aprovar
+ * ferramenta, plano, pergunta). As opções vêm da própria tela, então os
+ * botões do chat são sempre as opções de verdade, na ordem de verdade.
+ */
+export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
+  // Tira só as bordas de caixa; os espaços da esquerda dizem o que é continuação.
+  const raw = screen.map((l) => l.replace(/^\s*[│┃|](?=\s)/, "").replace(/[\s│┃|╮╯┐┘]+$/, ""));
+  const lines = raw.map((l) => l.replace(BOX, ""));
+  // Procura o último bloco de opções 1., 2., 3. nas linhas de baixo.
+  let last = -1;
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 40); i--) {
+    if (OPTION.test(lines[i])) {
+      last = i;
+      break;
+    }
+  }
+  if (last < 0) return null;
+  const found: { idx: number; key: string; text: string; selected: boolean }[] = [];
+  for (let i = last; i >= 0 && last - i < 30; i--) {
+    const m = OPTION.exec(lines[i]);
+    if (m) {
+      found.unshift({ idx: i, key: m[2], text: m[3], selected: !!m[1] });
+      if (m[2] === "1") break;
+    }
+  }
+  if (found.length < 2 || found[0].key !== "1") return null;
+  // As opções têm que ser 1, 2, 3... sem buracos.
+  if (found.some((o, n) => o.key !== String(n + 1))) return null;
+  const indent = (l: string) => l.length - l.trimStart().length;
+  // Opção comprida quebra em linhas alinhadas com o texto dela.
+  const options = found.map((o, n) => {
+    const textCol = raw[o.idx].indexOf(o.text);
+    const end = n + 1 < found.length ? found[n + 1].idx : Math.min(lines.length, o.idx + 4);
+    let text = o.text;
+    for (let i = o.idx + 1; i < end; i++) {
+      const extra = lines[i].trim();
+      if (!extra || OPTION.test(lines[i]) || indent(raw[i]) < textCol - 1) break;
+      text += " " + extra;
+    }
+    return { key: o.key, label: translateOption(text), original: text, selected: o.selected };
+  });
+  let question: string | null = null;
+  for (let i = found[0].idx - 1; i >= 0 && found[0].idx - i < 8; i--) {
+    const t = lines[i].trim();
+    if (t) {
+      question = t;
+      break;
+    }
+  }
+  return { question, options };
+}
+
+// ---------- Comandos "/" ----------
+
+export type SlashItem = {
+  name: string;
+  description: string;
+  /** "terminal": abre uma tela interativa do CLI; o app troca para o terminal. */
+  mode: "send" | "terminal";
+  group: "Comandos" | "Skills e comandos do projeto" | "Seus comandos e skills";
+};
+
+const BUILTIN: [string, string, SlashItem["mode"]][] = [
+  ["compact", "Resume a conversa para liberar contexto", "send"],
+  ["clear", "Começa uma conversa nova nesta aba", "send"],
+  ["review", "Revisa as alterações da branch", "send"],
+  ["security-review", "Revisa a segurança das alterações", "send"],
+  ["init", "Cria o CLAUDE.md do projeto", "send"],
+  ["pr-comments", "Traz os comentários do PR", "send"],
+  ["context", "Mostra o uso do contexto", "send"],
+  ["cost", "Mostra o custo da sessão", "send"],
+  ["add-dir", "Dá acesso a outra pasta", "send"],
+  ["model", "Troca o modelo", "terminal"],
+  ["effort", "Troca o esforço", "terminal"],
+  ["agents", "Gerencia os subagentes", "terminal"],
+  ["mcp", "Gerencia os MCPs", "terminal"],
+  ["permissions", "Regras de aprovação", "terminal"],
+  ["hooks", "Gerencia os hooks", "terminal"],
+  ["memory", "Edita a memória (CLAUDE.md)", "terminal"],
+  ["config", "Configurações do Claude Code", "terminal"],
+  ["resume", "Retoma outra conversa", "terminal"],
+  ["rewind", "Volta a conversa e o código a um ponto anterior", "terminal"],
+  ["status", "Conta, modelo e versão", "terminal"],
+  ["usage", "Uso do plano", "terminal"],
+  ["doctor", "Diagnóstico da instalação", "terminal"],
+  ["login", "Entra na conta", "terminal"],
+  ["help", "Ajuda do Claude Code", "terminal"],
+];
+
+/** Comandos embutidos que só funcionam com argumento no chat (sem ele abrem menu). */
+const SEND_WITH_ARGS = new Set(["model", "effort"]);
+
+export function slashItems(custom: { name: string; description: string; scope: string }[]): SlashItem[] {
+  const builtin = BUILTIN.map(([name, description, mode]) => ({ name, description, mode, group: "Comandos" as const }));
+  const names = new Set(builtin.map((b) => b.name));
+  const extra = custom
+    .filter((c) => !names.has(c.name))
+    .map((c) => ({
+      name: c.name,
+      description: c.description,
+      mode: "send" as const,
+      group: c.scope === "projeto" ? ("Skills e comandos do projeto" as const) : ("Seus comandos e skills" as const),
+    }));
+  return [...builtin, ...extra];
+}
+
+/** Itens do menu para o que foi digitado depois da "/". */
+export function filterSlash(items: SlashItem[], query: string): SlashItem[] {
+  const q = query.toLowerCase();
+  const starts = items.filter((i) => i.name.toLowerCase().startsWith(q));
+  const contains = items.filter((i) => !starts.includes(i) && (i.name.toLowerCase().includes(q) || i.description.toLowerCase().includes(q)));
+  return [...starts, ...contains];
+}
+
+/** Mensagem que abre uma tela interativa do CLI (o app mostra o terminal). */
+export function opensTerminal(text: string, items: SlashItem[]): boolean {
+  const m = /^\/([\w:-]+)(\s+\S.*)?$/s.exec(text.trim());
+  if (!m) return false;
+  const item = items.find((i) => i.name === m[1]);
+  if (!item || item.mode !== "terminal") return false;
+  return !(m[2] && SEND_WITH_ARGS.has(m[1]));
+}
+
+// ---------- Envio ----------
+
+/**
+ * Texto a digitar no terminal. Com várias linhas vai como colagem (bracketed
+ * paste), para o Enter de cada linha não enviar a mensagem pela metade.
+ */
+export function typedText(text: string): string {
+  const t = text.replace(/\r\n/g, "\n").trimEnd();
+  return t.includes("\n") ? `\x1b[200~${t}\x1b[201~` : t;
+}
+
+/** Modo de permissão (vem dos hooks) e o próximo no ciclo do Shift+Tab. */
+export const MODE_LABEL: Record<string, string> = {
+  default: "Pedir aprovação",
+  acceptEdits: "Aceitar edições",
+  plan: "Planejar",
+  bypassPermissions: "Sem pedir aprovação",
+  dontAsk: "Sem perguntar",
+};
+
+export function nextMode(mode: string | null | undefined): string {
+  if (mode === "acceptEdits") return "plan";
+  if (mode === "plan") return "default";
+  return "acceptEdits";
+}

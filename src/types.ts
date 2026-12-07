@@ -104,7 +104,11 @@ export type Session = {
   permissionMode?: string | null;
   /** O app fechou com o Claude trabalhando ou esperando você nesta aba. */
   interrupted?: boolean;
+  /** Visão da aba: o terminal do Claude ou a conversa em formato de chat. */
+  view?: SessionView;
 };
+
+export type SessionView = "terminal" | "chat";
 
 export type Worktree = { path: string; branch: string | null; main: boolean; root?: string };
 

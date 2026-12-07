@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildChat,
+  describeTool,
+  filterSlash,
+  latestTodos,
+  nextMode,
+  opensTerminal,
+  parseTerminalPrompt,
+  pendingTool,
+  relativePath,
+  slashItems,
+  toolActivity,
+  toolDetail,
+  typedText,
+  type TranscriptEntry,
+} from "./chat";
+
+const entries: TranscriptEntry[] = [
+  { type: "user", uuid: "u1", message: { content: "O total ignora o desconto. Corrige." } },
+  { type: "assistant", uuid: "a1", message: { id: "m1", content: [{ type: "thinking", text: "Vou olhar o controller." }] } },
+  { type: "assistant", uuid: "a2", message: { id: "m1", content: [{ type: "text", text: "Achei a causa." }] } },
+  { type: "assistant", uuid: "a3", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/repo/src/Pedido.cs" } }] } },
+  { type: "assistant", uuid: "a4", message: { id: "m1", content: [{ type: "tool_use", id: "t2", name: "Edit", input: { file_path: "/repo/src/Pedido.cs", old_string: "a", new_string: "b\nc" } }] } },
+  { type: "user", uuid: "r1", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "conteúdo", is_error: false }] } },
+  { type: "user", uuid: "r2", message: { content: [{ type: "tool_result", tool_use_id: "t2", content: "ok", is_error: false }] } },
+  { type: "assistant", uuid: "a5", message: { id: "m2", content: [{ type: "text", text: "Corrigido." }] } },
+];
+
+describe("buildChat", () => {
+  it("monta pergunta, resposta e ferramentas agrupadas com o resultado", () => {
+    const items = buildChat(entries);
+    expect(items.map((i) => i.kind)).toEqual(["user", "thinking", "assistant", "tools", "assistant"]);
+    const tools = items[3];
+    expect(tools.kind === "tools" && tools.tools.map((t) => [t.name, t.result?.text])).toEqual([
+      ["Read", "conteúdo"],
+      ["Edit", "ok"],
+    ]);
+  });
+
+  it("mostra comandos, saída e interrupção; esconde meta e lembretes", () => {
+    const items = buildChat([
+      { type: "user", isMeta: true, message: { content: "<local-command-caveat>x</local-command-caveat>" } },
+      { type: "user", uuid: "c", message: { content: "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>foco no PR</command-args>" } },
+      { type: "user", uuid: "o", message: { content: "<local-command-stdout>\x1b[2mCompactado\x1b[22m</local-command-stdout>" } },
+      { type: "user", uuid: "e", message: { content: "<local-command-stdout></local-command-stdout>" } },
+      { type: "user", uuid: "i", message: { content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] } },
+      { type: "user", uuid: "r", message: { content: "oi<system-reminder>não mostrar</system-reminder>" } },
+      { type: "system", uuid: "s", subtype: "compact_boundary" },
+      { type: "user", uuid: "cs", isCompactSummary: true, message: { content: "This session is being continued…" } },
+    ]);
+    expect(items).toEqual([
+      { kind: "command", key: "c", name: "/compact", args: "foco no PR" },
+      { kind: "output", key: "o", text: "Compactado" },
+      { kind: "notice", key: "i", text: "Interrompido por você" },
+      { kind: "user", key: "r", text: "oi", images: 0 },
+      { kind: "notice", key: "s", text: "Conversa resumida para liberar contexto" },
+    ]);
+  });
+
+  it("conta imagens coladas", () => {
+    const items = buildChat([{ type: "user", uuid: "u", message: { content: [{ type: "text", text: "olha isso" }, { type: "image" }, { type: "image" }] } }]);
+    expect(items).toEqual([{ kind: "user", key: "u", text: "olha isso", images: 2 }]);
+  });
+
+  it("acha a ferramenta pendente e a última lista de tarefas", () => {
+    const items = buildChat([
+      ...entries.slice(0, 4),
+      { type: "assistant", uuid: "t", message: { content: [{ type: "tool_use", id: "td", name: "TodoWrite", input: { todos: [{ content: "Corrigir", status: "in_progress" }] } }] } },
+      { type: "assistant", uuid: "b", message: { content: [{ type: "tool_use", id: "bash", name: "Bash", input: { command: "git commit -am x" } }] } },
+    ]);
+    expect(pendingTool(items)?.id).toBe("bash");
+    expect(latestTodos(items)).toEqual([{ content: "Corrigir", status: "in_progress" }]);
+    expect(pendingTool(buildChat(entries))).toBeNull();
+  });
+});
+
+describe("ferramentas", () => {
+  it("descreve com caminho relativo e linhas alteradas", () => {
+    expect(describeTool({ id: "1", name: "Edit", input: { file_path: "C:\\www\\meweb\\src\\A.cs", old_string: "x", new_string: "y\nz" } }, "C:\\www\\meweb")).toEqual({
+      icon: "edit",
+      verb: "Editou",
+      target: "src/A.cs",
+      mono: true,
+      added: 2,
+      removed: 1,
+      file: "src/A.cs",
+    });
+    expect(describeTool({ id: "2", name: "mcp__ME_PRO__getIssue", input: {} }, "/r")).toMatchObject({ icon: "mcp", verb: "ME PRO", target: "getIssue" });
+    expect(describeTool({ id: "3", name: "Bash", input: { command: "ls" } }, "/r")).toMatchObject({ verb: "Rodou", target: "ls" });
+  });
+
+  it("linha de atividade pelo nome da ferramenta", () => {
+    expect(toolActivity("Bash")).toBe("rodando um comando");
+    expect(toolActivity("mcp__ME_PRO__getIssue")).toBe("usando ME PRO");
+    expect(toolActivity(null)).toBeNull();
+  });
+
+  it("detalhe do Edit vira diff", () => {
+    expect(toolDetail({ id: "1", name: "Edit", input: { old_string: "a", new_string: "b" } })).toBe("- a\n+ b");
+  });
+
+  it("caminho relativo no Windows ignora maiúsculas; de fora fica null", () => {
+    expect(relativePath("c:/WWW/meweb/a.ts", "C:\\www\\meweb")).toBe("a.ts");
+    expect(relativePath("/home/x/a.ts", "/repo")).toBeNull();
+    expect(relativePath("src/a.ts", "/repo")).toBe("src/a.ts");
+  });
+});
+
+describe("parseTerminalPrompt", () => {
+  it("lê o menu de aprovação do Bash", () => {
+    const screen = [
+      "╭──────────────────────────────────────────────╮",
+      "│ Bash command                                  │",
+      "│                                               │",
+      "│   git commit -am \"PF-123\"                     │",
+      "│                                               │",
+      "│ Do you want to proceed?                       │",
+      "│ ❯ 1. Yes                                      │",
+      "│   2. Yes, and don't ask again for git commit  │",
+      "│      commands in /repo                        │",
+      "│   3. No, and tell Claude what to do           │",
+      "│      differently (esc)                        │",
+      "╰──────────────────────────────────────────────╯",
+      "",
+    ];
+    const p = parseTerminalPrompt(screen)!;
+    expect(p.question).toBe("Do you want to proceed?");
+    expect(p.options.map((o) => [o.key, o.label, o.selected])).toEqual([
+      ["1", "Sim", true],
+      ["2", "Sim, e não perguntar de novo", false],
+      ["3", "Não, e dizer ao Claude o que fazer", false],
+    ]);
+    expect(p.options[1].original).toBe("Yes, and don't ask again for git commit commands in /repo");
+  });
+
+  it("menu sem caixa, com rodapé que não entra na última opção", () => {
+    const p = parseTerminalPrompt([
+      " Would you like to proceed?",
+      "",
+      " ❯ 1. Yes, and auto-accept edits",
+      "   2. Yes, and manually approve edits",
+      "   3. No, keep planning",
+      "",
+      " Esc to cancel · ctrl+g to edit plan",
+    ])!;
+    expect(p.options.map((o) => o.label)).toEqual(["Sim, e aceitar as edições sozinho", "Sim, aprovando cada edição", "Não, continuar planejando"]);
+    const q = parseTerminalPrompt(["   1. Yes", "   2. No", "Esc to cancel"])!;
+    expect(q.options[1].original).toBe("No");
+  });
+
+  it("sem menu ou lista que não começa em 1 não vira cartão", () => {
+    expect(parseTerminalPrompt(["> ", "  ? for shortcuts"])).toBeNull();
+    expect(parseTerminalPrompt(["Passos:", "2. instalar", "3. rodar"])).toBeNull();
+    expect(parseTerminalPrompt(["1. só uma"])).toBeNull();
+  });
+});
+
+describe("comandos /", () => {
+  const items = slashItems([
+    { name: "meweb-setup", description: "Prepara a worktree", scope: "projeto" },
+    { name: "compact", description: "duplicado", scope: "pessoal" },
+  ]);
+
+  it("junta embutidos e do projeto sem repetir", () => {
+    expect(items.filter((i) => i.name === "compact")).toHaveLength(1);
+    expect(items.find((i) => i.name === "meweb-setup")?.group).toBe("Skills e comandos do projeto");
+  });
+
+  it("filtra pelo começo primeiro", () => {
+    expect(filterSlash(items, "co").map((i) => i.name).slice(0, 3)).toEqual(["compact", "context", "cost"]);
+  });
+
+  it("sabe quais abrem tela no terminal", () => {
+    expect(opensTerminal("/mcp", items)).toBe(true);
+    expect(opensTerminal("/model", items)).toBe(true);
+    expect(opensTerminal("/model opus", items)).toBe(false);
+    expect(opensTerminal("/compact", items)).toBe(false);
+    expect(opensTerminal("corrige o /mcp", items)).toBe(false);
+  });
+});
+
+describe("envio", () => {
+  it("várias linhas vão como colagem", () => {
+    expect(typedText("oi")).toBe("oi");
+    expect(typedText("a\r\nb\n")).toBe("\x1b[200~a\nb\x1b[201~");
+  });
+
+  it("ciclo do Shift+Tab", () => {
+    expect(nextMode("default")).toBe("acceptEdits");
+    expect(nextMode("acceptEdits")).toBe("plan");
+    expect(nextMode("plan")).toBe("default");
+  });
+});
