@@ -89,6 +89,11 @@ describe("conversa para retomar", () => {
     const out = applyActivity(s, { ...ev, claudeSession: "c2", transcript: null }, false);
     expect([out.claudeSession, out.transcript, out.interrupted]).toEqual(["c2", null, false]);
   });
+  it("retomada mantém o resumo; conversa nova limpa", () => {
+    const withSummary = { ...s, summary: "Ajusta o frete" };
+    expect(applyActivity(withSummary, { ...ev, claudeSession: "c1" }, false).summary).toBe("Ajusta o frete");
+    expect(applyActivity(withSummary, { ...ev, claudeSession: "c2" }, false).summary).toBeNull();
+  });
   it("mantém o que o evento não traz", () => {
     const out = applyActivity(s, ev, false);
     expect([out.claudeSession, out.transcript]).toEqual(["c1", "/c1.jsonl"]);

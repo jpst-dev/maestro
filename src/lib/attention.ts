@@ -73,7 +73,9 @@ export function applyActivity(s: Session, p: ActivityPayload, watching: boolean,
   return {
     ...s,
     status: p.status,
-    summary: p.summary,
+    // Conversa retomada começa sem resumo no backend: fica o da última vez.
+    // Conversa nova (/clear) traz outro id e limpa.
+    summary: p.summary ?? (p.claudeSession && p.claudeSession === s.claudeSession ? s.summary : null),
     tool: p.tool,
     subagents: p.subagents,
     error: p.error,
