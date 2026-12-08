@@ -131,7 +131,7 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
             "type": "http",
             "url": format!("http://127.0.0.1:{}/hook/{}", ep.port, ep.session_id),
             "headers": { "Authorization": format!("Bearer {}", ep.token) },
-            "timeout": 5,
+            "timeout": extra.get("timeout").cloned().unwrap_or(json!(5)),
         }] }]),
         None => command(extra),
     };
@@ -152,7 +152,8 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
             // Depois da aprovação: volta de "precisa de você" para "trabalhando".
             // Em segundo plano para não atrasar cada ferramenta.
             "PostToolUse": hook(json!({ "async": true })),
-            "PermissionRequest": sync(),
+            // Fica esperando o chat responder (o terminal continua podendo responder).
+            "PermissionRequest": hook(json!({ "timeout": crate::permission::HOOK_TIMEOUT_SECS })),
             "Notification": sync(),
             "Stop": sync(),
             "StopFailure": sync(),
@@ -554,6 +555,9 @@ mod tests {
             assert_eq!(h["url"], "http://127.0.0.1:4321/hook/abc-1", "{e}");
             assert_eq!(h["headers"]["Authorization"], "Bearer tok", "{e}");
         }
+        // Só o pedido de permissão espera a resposta do chat (até 1 hora).
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 3600);
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
         // SessionStart só aceita comando.
         assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], APPEND_EVENT);
     }

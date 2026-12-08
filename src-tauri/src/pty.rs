@@ -464,6 +464,7 @@ pub fn pty_spawn(
 
     // Observa os arquivos escritos pelos hooks e pela statusLine.
     {
+        let permissions = mcp.permissions.clone();
         let app = app.clone();
         let id = id.clone();
         let sessions = state.sessions.clone();
@@ -529,6 +530,8 @@ pub fn pty_spawn(
                 }
                 thread::sleep(Duration::from_millis(250));
             }
+            // Sessão acabou: pedidos de permissão dela não esperam mais ninguém.
+            permissions.release_session(&id);
             let _ = std::fs::remove_file(&events_file);
             let _ = std::fs::remove_file(&status_line_file);
         });
