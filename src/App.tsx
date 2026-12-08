@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import { cardUrl, reuseTarget, type TaskPlan } from "./lib/source";
+import { cardUrl, reuseTarget, withRequest, type TaskPlan } from "./lib/source";
 import { bugPlan, classifyCard, findCardTab, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
 import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
@@ -41,7 +41,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
 import { SessionMeta } from "./components/UsageInfo";
 import { StatusBar } from "./components/StatusBar";
-import { sessionArgs } from "./lib/model";
+import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "./lib/mepro";
@@ -348,7 +348,8 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    const { title, card, prompt, context, parent, work } = plan;
+    const { title, card, context, parent, work, launch } = plan;
+    const prompt = withRequest(plan.prompt, plan.request ?? "");
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
     // Formato do Orca: o que copiar/ligar vem do checkout principal; o setup,
@@ -384,7 +385,7 @@ export default function App() {
     const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView };
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView, launch, permissionMode: launch?.mode ?? undefined };
     setSessions((prev) => [...prev, session]);
     const key = meproKey(session);
     if (key && meproRef.current) moveCard(key, "open");
@@ -1242,7 +1243,8 @@ export default function App() {
                 key={`${s.id}:${s.restarts ?? 0}`}
                 sessionId={s.id}
                 cwd={s.cwd}
-                claudeArgs={sessionArgs(settings.claudeArgs, settings.model, settings.effort)}
+                // Ao retomar, o modo vem da conversa (pode ter mudado); o da Nova tarefa só vale na primeira abertura.
+                claudeArgs={launchArgs(settings.claudeArgs, settings, s.status === "paused" ? { ...s.launch, mode: null } : s.launch)}
                 prompt={s.prompt}
                 context={s.context}
                 externalMcp={externalMcp}
@@ -1341,7 +1343,7 @@ export default function App() {
               const project = projects.find((p) => p.id === projectId);
               if (!project) throw new Error("Projeto não encontrado");
               const task = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
-              plan = bugPlan(task, plan.bug, settings.meproUrl);
+              plan = { ...bugPlan(task, plan.bug, settings.meproUrl), request: plan.request, launch: plan.launch };
               if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
             }
             // Card que já tem aba: foca ela, em vez de abrir um segundo Claude na mesma pasta.

@@ -59,3 +59,18 @@ export function sessionArgs(extra: string, model: string, effort: string): strin
   if (extra.trim()) parts.push(extra.trim());
   return parts.join(" ");
 }
+
+/** Modos que a Nova tarefa oferece (o "Acesso total" fica nos argumentos extras). */
+export const LAUNCH_MODES = ["default", "plan", "acceptEdits", "auto"] as const;
+
+/**
+ * Argumentos de uma sessão: o que a Nova tarefa escolheu vale mais que o
+ * padrão das Configurações; argumentos extras que já escolhem ganham de tudo.
+ */
+export function launchArgs(extra: string, settings: { model: string; effort: string }, launch?: { model?: string | null; effort?: string | null; mode?: string | null } | null): string {
+  const args = sessionArgs(extra, launch?.model || settings.model, launch?.effort || settings.effort);
+  const mode = launch?.mode;
+  const has = /(^|\s)--permission-mode(=|\s|$)/.test(extra);
+  if (!mode || mode === "default" || has || !(LAUNCH_MODES as readonly string[]).includes(mode)) return args;
+  return [`--permission-mode ${mode}`, args].filter(Boolean).join(" ");
+}
