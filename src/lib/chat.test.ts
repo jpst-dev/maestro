@@ -6,7 +6,8 @@ import {
   historyMarks,
   filterSlash,
   latestTodos,
-  nextMode,
+  cycleTo,
+  footerMode,
   opensTerminal,
   parseTerminalPrompt,
   pendingTool,
@@ -198,11 +199,6 @@ describe("envio", () => {
     expect(agentPaste("a\x00\x07\x7f\x9bb")).toBe("\x1b[200~ab\x1b[201~");
   });
 
-  it("ciclo do Shift+Tab", () => {
-    expect(nextMode("default")).toBe("acceptEdits");
-    expect(nextMode("acceptEdits")).toBe("plan");
-    expect(nextMode("plan")).toBe("default");
-  });
 });
 
 describe("groupTools", () => {
@@ -255,5 +251,57 @@ describe("historyMarks", () => {
     const [m] = historyMarks([user("u1", "Q"), said("a1", "linha 1\n\n  linha 2 " +"x".repeat(400))]);
     expect(m.answer!.startsWith("linha 1 linha 2 x")).toBe(true);
     expect(m.answer!.length).toBe(300);
+  });
+});
+
+describe("modo pelo rodapé", () => {
+  it("lê o modo da linha do rodapé", () => {
+    expect(footerMode(["❯ ", " ⏸ manual mode on · ← for agents"])).toBe("default");
+    expect(footerMode(["⏵⏵ accept edits on (shift+tab to cycle)"])).toBe("acceptEdits");
+    expect(footerMode(["⏸ plan mode on (shift+tab o cycle)"])).toBe("plan");
+    expect(footerMode(["⏵⏵ auto mode on (shift+tab to cycle)"])).toBe("auto");
+    expect(footerMode(["⏵⏵ bypass permissions on"])).toBe("bypassPermissions");
+    expect(footerMode(["nada aqui", ""])).toBe(null);
+  });
+
+  // Terminal falso: cada press avança no ciclo; read devolve o modo atual.
+  const fake = (cycle: (string | null)[], start = 0) => {
+    let i = start;
+    let presses = 0;
+    return {
+      io: {
+        press: () => {
+          presses++;
+          i = (i + 1) % cycle.length;
+        },
+        read: () => cycle[i],
+        wait: async () => {},
+      },
+      presses: () => presses,
+    };
+  };
+
+  it("anda até o modo escolhido", async () => {
+    const t = fake(["default", "acceptEdits", "plan", "auto"]);
+    expect(await cycleTo("plan", t.io)).toEqual({ mode: "plan", reached: true });
+    expect(t.presses()).toBe(2);
+  });
+
+  it("já está no modo: não aperta nada", async () => {
+    const t = fake(["default", "acceptEdits"]);
+    expect(await cycleTo("default", t.io)).toEqual({ mode: "default", reached: true });
+    expect(t.presses()).toBe(0);
+  });
+
+  it("modo indisponível: uma volta e para no de partida", async () => {
+    const t = fake(["default", "acceptEdits", "plan", "auto"]);
+    expect(await cycleTo("bypassPermissions", t.io)).toEqual({ mode: "default", reached: false });
+    expect(t.presses()).toBe(4);
+  });
+
+  it("rodapé ilegível: desiste sem apertar", async () => {
+    const t = fake([null, "default"]);
+    expect(await cycleTo("plan", t.io)).toEqual({ mode: null, reached: false });
+    expect(t.presses()).toBe(0);
   });
 });

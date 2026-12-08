@@ -528,19 +528,56 @@ export function agentPaste(text: string): string {
   return `\x1b[200~${t}\x1b[201~`;
 }
 
-/** Modo de permissão (vem dos hooks) e o próximo no ciclo do Shift+Tab. */
+/** Modos que o Shift+Tab percorre, na ordem do menu. */
+export const MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const;
+
+/** Nome de cada modo de permissão (o valor vem dos hooks e do rodapé do terminal). */
 export const MODE_LABEL: Record<string, string> = {
   default: "Pedir aprovação",
   acceptEdits: "Aceitar edições",
   plan: "Planejar",
-  bypassPermissions: "Sem pedir aprovação",
+  auto: "Aprovar por mim",
+  bypassPermissions: "Acesso total",
   dontAsk: "Sem perguntar",
 };
 
-export function nextMode(mode: string | null | undefined): string {
-  if (mode === "acceptEdits") return "plan";
-  if (mode === "plan") return "default";
-  return "acceptEdits";
+/** Texto do rodapé do Claude Code (2.1.339) para cada modo. */
+const FOOTER: [RegExp, string][] = [
+  [/manual mode on/, "default"],
+  [/accept edits on/, "acceptEdits"],
+  [/plan mode on/, "plan"],
+  [/auto mode on/, "auto"],
+  [/bypass permissions on/, "bypassPermissions"],
+];
+
+/** Modo atual lido no rodapé do terminal (de baixo para cima); null se não aparece. */
+export function footerMode(lines: string[]): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const hit = FOOTER.find(([re]) => re.test(lines[i]));
+    if (hit) return hit[1];
+  }
+  return null;
+}
+
+/**
+ * Aperta Shift+Tab até o rodapé mostrar `target`. Para ao voltar ao modo de
+ * partida (o modo não está no ciclo desta sessão) ou se o rodapé some.
+ */
+export async function cycleTo(
+  target: string,
+  io: { press: () => void; read: () => string | null; wait: (ms: number) => Promise<void> },
+): Promise<{ mode: string | null; reached: boolean }> {
+  const start = io.read();
+  if (start == null) return { mode: null, reached: false };
+  let cur: string | null = start;
+  for (let i = 0; i < 6 && cur !== target; i++) {
+    const prev: string = cur;
+    io.press();
+    // Espera o terminal redesenhar o rodapé (até ~800 ms).
+    for (let t = 0; t < 16 && (cur = io.read()) === prev; t++) await io.wait(50);
+    if (cur == null || cur === start) break;
+  }
+  return { mode: cur, reached: cur === target };
 }
 
 /** Ferramentas só de leitura, juntadas numa linha "Explorou…" como no agent-orchestrator. */
