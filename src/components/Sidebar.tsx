@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Project, Session } from "../types";
-import { aggregateLook, latestLimits, limitNow, limitTip, LOOK_LABEL, lookOf, needsYou, resetLabel, statusLabel, usageLevel } from "../lib/attention";
+import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
 import { matchesSearch } from "../lib/search";
 import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
 import { MAESTRO_PROJECT } from "../lib/maestro";
@@ -8,7 +8,7 @@ import { displayTitle } from "../lib/projects";
 import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
-import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, GearIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
+import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
@@ -37,7 +37,6 @@ type Props = {
   /** Quadro aberto no centro. */
   boardOpen: boolean;
   onBoard: () => void;
-  onSettings: () => void;
   onToggle: () => void;
   /** Muda a cada atalho de busca: foca o campo. */
   searchSignal: number;
@@ -384,84 +383,7 @@ ${fold ? "Mostrar" : "Recolher"} as sessões`}
           })}
       </div>
 
-      <SidebarFooter sessions={p.sessions} onSettings={p.onSettings} />
     </nav>
-  );
-}
-
-type LimitDef = { key: "fiveHour" | "sevenDay"; label: string; short: string; name: string };
-const LIMITS: LimitDef[] = [
-  { key: "fiveHour", label: "Sessão (5 h)", short: "5 h", name: "Limite de 5 horas" },
-  { key: "sevenDay", label: "Semana", short: "Sem", name: "Limite semanal" },
-];
-
-/** Os limites do plano que a statusLine já mandou, com o uso de agora. */
-function usageLimits(sessions: Session[]) {
-  const limits = latestLimits(sessions);
-  if (!limits) return [];
-  return LIMITS.flatMap((def) => {
-    const l = limits[def.key];
-    if (!l) return [];
-    const { pct } = limitNow(l);
-    return [{ def, limit: l, pct, level: usageLevel(pct), tip: limitTip(def.name, l, limits.receivedAt) }];
-  });
-}
-
-/** Barra fina de uso: nome e % na linha de cima, reinício embaixo, detalhe na dica. */
-function UsageBar({ item }: { item: ReturnType<typeof usageLimits>[number] }) {
-  const reset = resetLabel(item.limit.resetsAt);
-  return (
-    <div className="usage-limit" data-level={item.level} data-tip={item.tip} data-tip-side="above-start" tabIndex={0} role="img" aria-label={item.tip}>
-      <span className="usage-limit-head">
-        <span className="usage-limit-label">{item.def.label}</span>
-        <span className="usage-limit-value">{Math.round(item.pct)}%</span>
-      </span>
-      <span className="usage-bar" aria-hidden="true">
-        <span style={{ width: `${item.pct}%` }} />
-      </span>
-      {reset && <span className="usage-limit-reset">{reset}</span>}
-    </div>
-  );
-}
-
-/** Rodapé: título "Uso do plano" com a engrenagem na mesma linha e as barras embaixo,
- *  na largura toda. Sem dados de uso, só a engrenagem à direita. */
-function SidebarFooter({ sessions, onSettings }: { sessions: Session[]; onSettings: () => void }) {
-  const items = usageLimits(sessions);
-  return (
-    <div className="sidebar-footer">
-      <div className="sidebar-footer-head">
-        {items.length > 0 && <span className="usage-title">Uso do plano</span>}
-        <span className="spacer" />
-        <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="above-end" onClick={onSettings}>
-          <GearIcon />
-        </button>
-      </div>
-      {items.length > 0 && (
-        <div className="usage-limits" aria-label="Limites de uso do plano">
-          {items.map((it) => <UsageBar key={it.def.key} item={it} />)}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Trilho: cada limite com rótulo curto, barra de 32 px e %; detalhe na dica. */
-function RailUsage({ sessions }: { sessions: Session[] }) {
-  const items = usageLimits(sessions);
-  if (items.length === 0) return null;
-  return (
-    <div className="rail-usage" aria-label="Limites de uso do plano">
-      {items.map((it) => (
-        <div key={it.def.key} className="rail-usage-item" data-level={it.level} data-tip={it.tip} data-tip-side="right" tabIndex={0} role="img" aria-label={it.tip}>
-          <span className="usage-limit-label">{it.def.short}</span>
-          <span className="usage-bar" aria-hidden="true">
-            <span style={{ width: `${it.pct}%` }} />
-          </span>
-          <span className="usage-limit-value">{Math.round(it.pct)}%</span>
-        </div>
-      ))}
-    </div>
   );
 }
 
@@ -510,10 +432,6 @@ function SidebarRail(p: Props) {
           </div>
         ))}
       </div>
-      <RailUsage sessions={p.sessions} />
-      <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="right" onClick={p.onSettings}>
-        <GearIcon />
-      </button>
     </nav>
   );
 }

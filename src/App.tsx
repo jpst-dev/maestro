@@ -39,6 +39,7 @@ import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Monogram } from "./components/Monogram";
 import { SessionMeta } from "./components/UsageInfo";
+import { StatusBar } from "./components/StatusBar";
 import { sessionArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
@@ -965,7 +966,6 @@ export default function App() {
         onRemoveProject={removeProject}
         boardOpen={view === "board"}
         onBoard={() => setView((v) => (v === "board" ? "sessions" : "board"))}
-        onSettings={() => setSettingsOpen(true)}
         onToggle={toggleSidebar}
         searchSignal={searchSignal}
       />
@@ -1371,6 +1371,8 @@ export default function App() {
           onCancel={() => setClosing(null)}
         />
       )}
+
+      <StatusBar sessions={sessions} onSettings={() => setSettingsOpen(true)} />
     </div>
   );
 }
