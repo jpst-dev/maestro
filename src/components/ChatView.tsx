@@ -11,7 +11,9 @@ import {
   latestTodos,
   attachmentRef,
   cycleTo,
-  footerMode,
+  isFindKey,
+  pasteImages,
+  screenMode,
   withAttachments,
   parseTerminalPrompt,
   pendingTool,
@@ -132,7 +134,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   useEffect(() => {
     if (!active) return;
     const read = () => {
-      const m = footerMode(terminalScreen(session.id));
+      const m = screenMode(terminalScreen(session.id));
       if (m && m !== modeRef.current) onMode(m);
     };
     read();
@@ -224,7 +226,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
       return;
     }
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+      if (isFindKey(e)) {
         e.preventDefault();
         setFinding(true);
         document.querySelector<HTMLInputElement>(".chat-find input")?.focus();
@@ -705,7 +707,7 @@ function Composer({
 
   // Imagem colada vira arquivo (o Claude Code lê pelo @caminho); texto cola normal.
   const onPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const images = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+    const images = pasteImages([...e.clipboardData.files], e.clipboardData.getData("text/plain"));
     if (!images.length) return;
     e.preventDefault();
     for (const f of images) {
@@ -766,14 +768,15 @@ function Composer({
 
   // O chip só muda quando o rodapé do terminal confirma (laço do ChatView).
   const cycleMode = () => {
-    if (!modeBlocked) onKeys("\x1b[Z");
+    // Com uma caixa de permissão na tela, o Shift+Tab aprovaria algo: só com o rodapé visível.
+    if (!modeBlocked && screenMode(terminalScreen(session.id))) onKeys("\x1b[Z");
   };
   const pickMode = async (target: string) => {
     setSwitching(true);
     setNotice(null);
     const r = await cycleTo(target, {
       press: () => onKeys("\x1b[Z"),
-      read: () => footerMode(terminalScreen(session.id)),
+      read: () => screenMode(terminalScreen(session.id)),
       wait: (ms) => new Promise((ok) => window.setTimeout(ok, ms)),
     });
     setSwitching(false);

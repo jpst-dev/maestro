@@ -10,6 +10,9 @@ import {
   cycleTo,
   withAttachments,
   footerMode,
+  isFindKey,
+  pasteImages,
+  screenMode,
   matchOffsets,
   opensTerminal,
   parseTerminalPrompt,
@@ -331,5 +334,44 @@ describe("busca na conversa", () => {
     expect(matchOffsets("aaa", "aa")).toEqual([[0, 2]]); // sem sobreposição
     expect(matchOffsets("abc", "  ")).toEqual([]);
     expect(matchOffsets("Total do pedido", "do p")).toEqual([[6, 10]]);
+  });
+});
+
+describe("revisão final da parte 3", () => {
+  it("rodapé: só as últimas linhas e só a linha do modo de verdade", () => {
+    // Texto citado no meio da tela (diff, resposta do Claude) não conta.
+    expect(footerMode(["  expect(footerMode([\"⏵⏵ auto mode on\"]))", "", "❯ ", "", "  ? for shortcuts"])).toBe(null);
+    expect(footerMode(["⏵⏵ auto mode on", "linha 1", "linha 2", "linha 3", "linha 4"])).toBe(null);
+    expect(footerMode(["❯ ", "", " ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents", ""])).toBe("acceptEdits");
+    expect(footerMode(["- ⏵⏵ auto mode on"])).toBe(null);
+  });
+
+  it("com caixa de permissão na tela, o modo é ilegível", () => {
+    const dialog = [" Do you want to make this edit to a.ts?", " ❯ 1. Yes", "   2. Yes, allow all edits during this session (shift+tab)", "   3. No", " ⏸ manual mode on"];
+    expect(screenMode(dialog)).toBe(null);
+    expect(screenMode(["❯ ", " ⏸ plan mode on"])).toBe("plan");
+  });
+
+  it("terminal que não redesenha: desiste sem passar do ponto", async () => {
+    let presses = 0;
+    const io = { press: () => void presses++, read: () => "default", wait: async () => {} };
+    expect(await cycleTo("plan", io)).toEqual({ mode: null, reached: false });
+    expect(presses).toBe(1);
+  });
+
+  it("colar: imagem só quando não vem texto junto", () => {
+    const png = { type: "image/png" };
+    expect(pasteImages([png], "")).toEqual([png]);
+    expect(pasteImages([png], "A1	B1")).toEqual([]); // Excel/Word: cola o texto
+    expect(pasteImages([{ type: "text/plain" }], "")).toEqual([]);
+  });
+
+  it("Ctrl+F só se ninguém tratou antes (editor de código)", () => {
+    const k = { key: "f", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, defaultPrevented: false };
+    expect(isFindKey(k)).toBe(true);
+    expect(isFindKey({ ...k, key: "F" })).toBe(true);
+    expect(isFindKey({ ...k, defaultPrevented: true })).toBe(false);
+    expect(isFindKey({ ...k, shiftKey: true })).toBe(false);
+    expect(isFindKey({ ...k, ctrlKey: false })).toBe(false);
   });
 });

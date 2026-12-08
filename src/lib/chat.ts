@@ -549,7 +549,19 @@ export function withAttachments(text: string, refs: string[]): string {
   return text ? `${text}\n\n${refs.join(" ")}` : refs.join(" ");
 }
 
-// ---------- \usca na conversa ----------
+// ---------- Colar e atalhos ----------
+
+/** Imagens a anexar de uma colagem. Com texto junto (Excel, Word), vale o texto. */
+export function pasteImages<T extends { type: string }>(files: T[], text: string): T[] {
+  return text.trim() ? [] : files.filter((f) => f.type.startsWith("image/"));
+}
+
+/** Ctrl+F (ou Cmd+F) que ninguém tratou antes (o editor de código tem a própria busca). */
+export function isFindKey(e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented: boolean }): boolean {
+  return (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.defaultPrevented && e.key.toLowerCase() === "f";
+}
+
+// ---------- Busca na conversa ----------
 
 /** Caractere sem acento e minúsculo (um para um, para os índices baterem com o original). */
 const fold = (c: string) => c.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()[0] ?? c;
@@ -577,23 +589,31 @@ export const MODE_LABEL: Record<string, string> = {
   dontAsk: "Sem perguntar",
 };
 
-/** Texto do rodapé do Claude Code (2.1.339) para cada modo. */
-const FOOTER: [RegExp, string][] = [
-  [/manual mode on/, "default"],
-  [/accept edits on/, "acceptEdits"],
-  [/plan mode on/, "plan"],
-  [/auto mode on/, "auto"],
-  [/bypass permissions on/, "bypassPermissions"],
-];
+/** Linha do rodapé do Claude Code (2.1.339): "⏸ manual mode on", "⏵⏵ accept edits on (shift+tab…)". */
+const FOOTER_LINE = /^\s*(?:⏸|⏵⏵)\s+(manual mode|accept edits|plan mode|auto mode|bypass permissions) on\b/;
+const FOOTER_MODE: Record<string, string> = {
+  "manual mode": "default",
+  "accept edits": "acceptEdits",
+  "plan mode": "plan",
+  "auto mode": "auto",
+  "bypass permissions": "bypassPermissions",
+};
 
-/** Modo atual lido no rodapé do terminal (de baixo para cima); null se não aparece. */
+/**
+ * Modo atual lido no rodapé do terminal; null se não aparece. Só as últimas
+ * linhas com texto e só a linha do rodapé: o mesmo texto citado num diff ou
+ * numa resposta do Claude não conta.
+ */
 export function footerMode(lines: string[]): string | null {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const hit = FOOTER.find(([re]) => re.test(lines[i]));
-    if (hit) return hit[1];
+  for (const line of lines.filter((l) => l.trim()).slice(-3).reverse()) {
+    const m = FOOTER_LINE.exec(line);
+    if (m) return FOOTER_MODE[m[1]];
   }
   return null;
 }
+
+/** Modo na tela, ou null com uma caixa de permissão aberta (lá o Shift+Tab aprova coisas). */
+export const screenMode = (lines: string[]): string | null => (parseTerminalPrompt(lines) ? null : footerMode(lines));
 
 /**
  * Aperta Shift+Tab até o rodapé mostrar `target`. Para ao voltar ao modo de
@@ -611,6 +631,8 @@ export async function cycleTo(
     io.press();
     // Espera o terminal redesenhar o rodapé (até ~800 ms).
     for (let t = 0; t < 16 && (cur = io.read()) === prev; t++) await io.wait(50);
+    // Não redesenhou: não dá para saber onde parou; apertar de novo passaria do ponto.
+    if (cur === prev) return { mode: null, reached: false };
     if (cur == null || cur === start) break;
   }
   return { mode: cur, reached: cur === target };
