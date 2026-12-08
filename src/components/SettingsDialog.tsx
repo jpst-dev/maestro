@@ -9,6 +9,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { EFFORTS, MODELS } from "../lib/model";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { getVersion } from "@tauri-apps/api/app";
+import { checkUpdate, useUpdate } from "../lib/update";
 import { BackIcon, GeneralIcon, IntegrationsIcon, KeyboardIcon } from "./Icons";
 import { IN_DEV, IN_REVIEW, MEPRO_FLOWS, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
@@ -81,6 +83,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [resumeMode, setResumeMode] = useState(settings.resumeMode);
   const [mcp, setMcp] = useState(settings.mcp);
   const [notify, setNotify] = useState(settings.notify);
+  const update = useUpdate();
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    getVersion().then(setVersion, () => {});
+  }, []);
   const [defaultView, setDefaultView] = useState(settings.defaultView);
   const mcpCheck = (kind: keyof Settings["mcp"], label: string, hint: React.ReactNode) => (
     <>
@@ -257,6 +264,27 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           <span>Notificar quando uma sessão terminar ou precisar de você</span>
         </label>
         <p className="muted small hint">Notificação do sistema, só para sessões que não estão na tela. Clicar nela abre a sessão.</p>
+
+        <label>Versão</label>
+        <div className="update-row">
+          <span>
+            {EDITION.name} {version}
+          </span>
+          <button type="button" className="btn-small" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
+            {update.kind === "checking" ? "Procurando…" : "Procurar atualização"}
+          </button>
+        </div>
+        <p className={`small hint${update.kind === "error" ? " error" : " muted"}`}>
+          {update.kind === "latest"
+            ? "Você já está na versão mais recente."
+            : update.kind === "available"
+              ? `A versão ${update.info.version} está disponível. Instale pela faixa de status, embaixo.`
+              : update.kind === "installing"
+                ? `Baixando a versão ${update.info.version}. O app reinicia quando terminar.`
+                : update.kind === "error"
+                ? update.message
+                : "O app procura sozinho ao abrir e a cada 6 horas, e só instala quando você confirma."}
+        </p>
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>

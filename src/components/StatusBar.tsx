@@ -1,6 +1,9 @@
 import type { Session } from "../types";
 import { latestLimits, limitNow, limitTip, resetLabel, usageLevel } from "../lib/attention";
-import { GearIcon } from "./Icons";
+import { useEffect } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { GearIcon, UpdateIcon } from "./Icons";
+import { CHECK_EVERY_MS, checkUpdate, installQuestion, installUpdate, updateLabel, useUpdate } from "../lib/update";
 
 const LIMITS = [
   { key: "fiveHour", label: "5 h", name: "Limite de 5 horas" },
@@ -25,6 +28,23 @@ function usageLimits(sessions: Session[]) {
 export function StatusBar({ sessions, onSettings }: { sessions: Session[]; onSettings: () => void }) {
   const items = usageLimits(sessions);
   const working = sessions.filter((s) => s.status === "working").length;
+  const update = useUpdate();
+  const label = updateLabel(update);
+  // Procura em silêncio logo depois de abrir e a cada 6 h.
+  useEffect(() => {
+    const first = setTimeout(() => void checkUpdate(true), 5000);
+    const every = setInterval(() => void checkUpdate(true), CHECK_EVERY_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(every);
+    };
+  }, []);
+  const install = async () => {
+    const info = update.kind === "available" || update.kind === "error" ? update.info : undefined;
+    if (!info) return;
+    const ok = await ask(installQuestion(info, working), { title: `Atualizar para ${info.version}`, kind: "info", okLabel: "Atualizar e reiniciar", cancelLabel: "Agora não" });
+    if (ok) await installUpdate(info);
+  };
   return (
     <footer className="statusbar">
       <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="above-start" onClick={onSettings}>
@@ -49,6 +69,20 @@ export function StatusBar({ sessions, onSettings }: { sessions: Session[]; onSet
         </>
       )}
       <span className="spacer" />
+      {label && (
+        <button
+          type="button"
+          className="statusbar-update"
+          data-state={update.kind}
+          disabled={update.kind === "installing"}
+          data-tip={update.kind === "error" ? `${update.message}\nClique para tentar de novo.` : update.kind === "available" ? (update.info.notes ?? "Instala a versão nova e reinicia o app") : undefined}
+          data-tip-side="above-end"
+          onClick={() => void install()}
+        >
+          <UpdateIcon />
+          {label}
+        </button>
+      )}
       {working > 0 && (
         <span className="statusbar-item">
           <span className="statusbar-dot" aria-hidden="true" />

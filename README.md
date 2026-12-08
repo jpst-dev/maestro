@@ -77,6 +77,19 @@ O workflow [Release](.github/workflows/release.yml) gera instaladores do Maestro
 
 > Os instaladores ainda não são assinados. No macOS, a primeira abertura pede clique direito › Abrir (ou liberar em Ajustes › Privacidade e Segurança); no Windows, o SmartScreen pede "Mais informações › Executar assim mesmo". Para distribuir na empresa sem esses avisos, é preciso configurar certificados de assinatura (Apple Developer ID / certificado de code signing do Windows).
 
+### Atualização automática
+
+O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X"; o app só baixa depois que você confirma, confere a assinatura, instala e reinicia (as abas voltam e o Claude continua cada conversa). Em Configurações › Geral dá para ver a versão e procurar na hora.
+
+Para ligar, uma vez só:
+
+1. Gere a chave: `npm run tauri signer generate -- -w ~/.tauri/maestro.key` (guarde o arquivo e a senha: sem eles, quem já instalou não recebe mais atualizações).
+2. No GitHub, em Settings › Secrets and variables › Actions, crie `TAURI_SIGNING_PRIVATE_KEY` (conteúdo de `maestro.key`) e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+3. Cole o conteúdo de `maestro.key.pub` em `plugins.updater.pubkey` do `src-tauri/tauri.conf.json`.
+4. O repositório precisa ser público, porque o app baixa sem login.
+
+Daí em diante, cada release assina os pacotes e envia os dois `latest*.json`. No Linux, só o AppImage se atualiza sozinho.
+
 ## Testes
 
 ```bash
@@ -101,4 +114,4 @@ As configurações do seu projeto e do usuário continuam valendo; os hooks são
 ## Próximos passos
 
 - Mostrar limites de uso do plano, modelo e esforço de cada sessão
-- Assinatura dos instaladores e atualização automática
+- Assinatura dos instaladores (certificado de code signing)

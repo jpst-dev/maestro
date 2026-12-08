@@ -362,6 +362,11 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .statusbar-usage .usage-bar { width: 48px; }
 .statusbar-reset { color: var(--muted); }
 .statusbar-item { display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap; }
+.statusbar-update { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--control-xs); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text); font: inherit; white-space: nowrap; cursor: pointer; }
+.statusbar-update svg { width: 12px; height: 12px; color: var(--accent); }
+.statusbar-update:hover:not(:disabled) { background-image: linear-gradient(var(--hover), var(--hover)); }
+.statusbar-update:disabled { cursor: default; color: var(--muted); }
+.statusbar-update[data-state="error"], .statusbar-update[data-state="error"] svg { color: var(--danger-text); }
 .statusbar-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--working); }
 .usage-limit-value { color: var(--text-secondary); font-weight: 500; font-variant-numeric: tabular-nums; }
 .usage-bar { display: block; height: 4px; border-radius: var(--radius-pill); background: var(--selected); overflow: hidden; }
@@ -1040,3 +1045,4 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .dialog .task-launch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-top: var(--space-2); }
 .dialog .task-launch label { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 !important; font-weight: 400 !important; }
 .dialog .task-launch select { width: 100%; min-width: 0; }
+.dialog .update-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--text-sm); }

@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   FileText,
+  CircleArrowDown,
   Globe,
   ListChecks,
   SlidersHorizontal,
@@ -101,6 +102,7 @@ export const FailIcon = make(CircleX, 14);
 export const RunningIcon = make(CircleDot, 14);
 export const PullRequestIcon = make(GitPullRequest, 14);
 export const FileIcon = make(FileText, 14);
+export const UpdateIcon = make(CircleArrowDown, 14);
 
 /** Ícone de cada tipo de ferramenta na conversa. */
 const TOOL_ICONS = {

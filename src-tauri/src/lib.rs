@@ -18,6 +18,7 @@ mod repos;
 mod review;
 mod safety;
 mod transcript;
+mod update;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,6 +27,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Pending::default())
         .manage(pty::PtyManager::default())
         .manage(mcp::McpState::new())
         .manage(files::FileIndex::default())
@@ -43,6 +46,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
+            update::update_check,
+            update::update_install,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,

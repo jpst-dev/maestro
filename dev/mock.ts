@@ -71,6 +71,14 @@ mockIPC(
   (cmd, args) => {
     const a = (args ?? {}) as Record<string, any>;
     switch (cmd) {
+      case "plugin:app|version":
+        return "0.1.0";
+      case "update_check":
+        // ?atualizar na URL: há uma versão nova; sem ele, já está na mais recente.
+        return new URLSearchParams(location.search).has("atualizar") ? { version: "0.2.0", current: "0.1.0", notes: "Nova tarefa com pedido, modo e modelo", date: null } : null;
+      case "update_install":
+        [10, 35, 70].forEach((pct, i) => setTimeout(() => void emit("update://progress", { downloaded: pct, total: 100 }), 300 * (i + 1)));
+        return new Promise(() => {});
       case "plugin:store|load":
         return 1;
       case "plugin:store|get":
