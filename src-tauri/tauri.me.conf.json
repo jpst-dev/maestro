@@ -18,7 +18,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/jpst-dev/claude-workspace/releases/latest/download/latest-me.json"
+        "https://github.com/jpst-dev/maestro/releases/latest/download/latest-me.json"
       ]
     }
   }
