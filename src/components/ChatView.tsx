@@ -22,7 +22,7 @@ import {
   type ToolGroup,
 } from "../lib/chat";
 import { useChatItems } from "../lib/chatStore";
-import { addReceipt, closeRequest, receiptMap, receiptText, useReceipts, useRequests, type Decision } from "../lib/permissions";
+import { addReceipt, closeRequest, receiptMap, receiptText, trackTerminalPrompt, useReceipts, useRequests, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
@@ -78,31 +78,44 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     };
   }, [session.cwd]);
 
+  // Pedidos segurados pelo app (hook): um cartão por vez, no lugar do campo de mensagem.
+  const requests = useRequests(session.id);
+  const req = requests[0] ?? null;
+
   // Menu de aprovação/pergunta lido da tela do terminal enquanto o Claude espera.
+  // Com um cartão aberto, a leitura também vê quando a pessoa respondeu no
+  // terminal (a caixa sumiu) antes do resultado chegar: o cartão fecha.
   const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
   const waiting = session.status === "input";
+  const reqId = req?.id ?? null;
   useEffect(() => {
-    if (!waiting || !active) {
+    if ((!waiting && reqId == null) || !active) {
       setPrompt(null);
       return;
     }
+    let watch: PromptWatch | null = null;
     const read = () => {
       const next = parseTerminalPrompt(terminalScreen(session.id));
       setPrompt((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+      if (reqId == null) return;
+      watch = trackTerminalPrompt(watch, reqId, next != null);
+      if (watch.answered) {
+        closeRequest(reqId);
+        invoke("permission_release", { id: reqId }).catch(() => {});
+      }
     };
     read();
     const t = window.setInterval(read, 400);
     return () => window.clearInterval(t);
-  }, [waiting, active, session.id]);
+  }, [waiting, active, session.id, reqId]);
 
   const pending = useMemo(() => pendingTool(items), [items]);
   const todos = useMemo(() => latestTodos(items), [items]);
 
-  // Pedidos segurados pelo app (hook): um cartão por vez, no lugar do campo de mensagem.
-  const requests = useRequests(session.id);
-  const req = requests[0] ?? null;
   const receipts = useReceipts(session.id);
   const receiptsById = useMemo(() => receiptMap(receipts, items), [receipts, items]);
+  // Última tecla no campo de mensagem: quem está digitando não perde o foco para um cartão.
+  const lastKeyAt = useRef(0);
   const answer = (d: Decision) => {
     if (!req) return;
     closeRequest(req.id);
@@ -197,10 +210,10 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
           Ir para o fim
         </button>
       )}
-      <div className="chat-dock">
+      <div className="chat-dock" onKeyDownCapture={() => (lastKeyAt.current = Date.now())}>
         {todos && todos.length > 0 && <TodoDock todos={todos} />}
         {req ? (
-          <PermissionCard req={req} more={requests.length - 1} root={session.cwd} active={active} onAnswer={answer} onShowTerminal={onShowTerminal} />
+          <PermissionCard req={req} more={requests.length - 1} root={session.cwd} active={active} lastKeyAt={lastKeyAt.current} onAnswer={answer} onShowTerminal={onShowTerminal} />
         ) : (
           <Composer
             session={session}

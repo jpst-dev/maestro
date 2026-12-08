@@ -165,11 +165,19 @@ export function useRequests(session: string): OpenRequest[] {
 }
 
 export function addReceipt(req: OpenRequest, text: string): void {
+  // Pergunta respondida já aparece no próprio histórico; a marca só confundiria.
+  if (req.toolName === "AskUserQuestion") return;
   receipts.set(req.session, [...(receipts.get(req.session) ?? []), { toolName: req.toolName, toolInput: req.toolInput, nth: req.baseline, text }]);
   changed();
 }
 
 const NO_RECEIPTS: Receipt[] = [];
+export const receiptsOf = (session: string): Receipt[] => receipts.get(session) ?? NO_RECEIPTS;
+
+/** Conversa recomeçou (`/clear`, outra conversa) ou a aba fechou: as marcas não valem mais. */
+export function clearReceipts(session: string): void {
+  if (receipts.delete(session)) changed();
+}
 export function useReceipts(session: string): Receipt[] {
   return useSyncExternalStore(subscribe, () => receipts.get(session) ?? NO_RECEIPTS);
 }
@@ -193,3 +201,28 @@ export function settle(session: string): number[] {
   done.forEach(closeRequest);
   return done;
 }
+
+// ---------- Cuidados do cartão ----------
+
+export type PromptWatch = { id: number; seen: boolean; misses: number; answered: boolean };
+
+/**
+ * Resposta pelo terminal antes do resultado aparecer (comando demorado,
+ * subagente): a caixa de aprovação apareceu na tela do terminal e depois
+ * sumiu por duas leituras seguidas (uma só pode ser redesenho).
+ */
+export function trackTerminalPrompt(prev: PromptWatch | null, id: number, visible: boolean): PromptWatch {
+  const st = prev && prev.id === id ? prev : { id, seen: false, misses: 0, answered: false };
+  if (visible) return { ...st, seen: true, misses: 0 };
+  const misses = st.seen ? st.misses + 1 : 0;
+  return { ...st, misses, answered: st.answered || misses >= 2 };
+}
+
+/** O cartão pega o foco só com a aba na tela e se a pessoa não está digitando em outro lugar. */
+export function mayTakeFocus(o: { active: boolean; lastKeyAt: number; now: number; editableElsewhere: boolean }): boolean {
+  return o.active && !o.editableElsewhere && o.now - o.lastKeyAt > 1500;
+}
+
+/** Enter e cliques só valem um instante depois do cartão aparecer (evita aprovar sem ler). */
+export const ARM_MS = 400;
+export const isArmed = (mountedAt: number, now: number) => now - mountedAt >= ARM_MS;

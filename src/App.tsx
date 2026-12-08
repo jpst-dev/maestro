@@ -28,7 +28,7 @@ import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { markCommitted, trackWork } from "./lib/worktime";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
-import { addRequest, closeRequest, handledByCard, settle, type PermissionRequest } from "./lib/permissions";
+import { addRequest, clearReceipts, closeRequest, handledByCard, settle, type PermissionRequest } from "./lib/permissions";
 import { opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
@@ -243,6 +243,7 @@ export default function App() {
       }),
       // Histórico da conversa para a visão de chat (chega desde o começo da sessão).
       listen<{ id: string; reset: boolean; entries: TranscriptEntry[] }>("pty://transcript", ({ payload }) => {
+        if (payload.reset) clearReceipts(payload.id);
         appendTranscript(payload.id, payload.entries, payload.reset);
         // Pedido já respondido no terminal: o resultado apareceu na conversa.
         for (const id of settle(payload.id)) invoke("permission_release", { id }).catch(() => {});
@@ -666,6 +667,7 @@ export default function App() {
     disposeCodePanel(id);
     disposeBrowser(id);
     disposeTranscript(id);
+    clearReceipts(id);
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
       setSelectedId((sel) => (sel === id ? (next[next.length - 1]?.id ?? null) : sel));

@@ -1,8 +1,14 @@
 import { describe, expect, test } from "vitest";
 import { appendTranscript, transcriptItems } from "./chatStore";
 import {
+  addReceipt,
   addRequest,
   allowDecision,
+  clearReceipts,
+  isArmed,
+  mayTakeFocus,
+  receiptsOf,
+  trackTerminalPrompt,
   allowSessionDecision,
   answerDecision,
   answersFor,
@@ -113,5 +119,45 @@ describe("casamento com a conversa", () => {
     appendTranscript(s, [use("t1", { command: "dotnet test" }), result("t1"), use("t2", { command: "dotnet test" }), result("t2")], true);
     const map = receiptMap([{ toolName: "Bash", toolInput: { command: "dotnet test" }, nth: 1, text: "permitido por você" }], transcriptItems(s));
     expect([...map]).toEqual([["t2", "permitido por você"]]);
+  });
+});
+
+describe("revisão final", () => {
+  test("trackTerminalPrompt: a caixa do terminal apareceu e sumiu = respondido lá", () => {
+    let st = trackTerminalPrompt(null, 7, false);
+    expect(st.answered).toBe(false); // ainda não apareceu: não conta
+    st = trackTerminalPrompt(st, 7, true);
+    expect(st.answered).toBe(false);
+    st = trackTerminalPrompt(st, 7, false);
+    expect(st.answered).toBe(false); // uma leitura sem a caixa pode ser só redesenho
+    st = trackTerminalPrompt(st, 7, false);
+    expect(st.answered).toBe(true);
+    // Outro pedido recomeça a contagem.
+    expect(trackTerminalPrompt(st, 8, false)).toEqual({ id: 8, seen: false, misses: 0, answered: false });
+    // Caixa volta antes da segunda leitura: não conta.
+    let b = trackTerminalPrompt(trackTerminalPrompt(trackTerminalPrompt(null, 9, true), 9, false), 9, true);
+    b = trackTerminalPrompt(b, 9, false);
+    expect(b.answered).toBe(false);
+  });
+
+  test("cartão só pega o foco se ninguém está digitando", () => {
+    expect(mayTakeFocus({ active: true, lastKeyAt: 0, now: 10_000, editableElsewhere: false })).toBe(true);
+    expect(mayTakeFocus({ active: false, lastKeyAt: 0, now: 10_000, editableElsewhere: false })).toBe(false);
+    expect(mayTakeFocus({ active: true, lastKeyAt: 9_000, now: 10_000, editableElsewhere: false })).toBe(false);
+    expect(mayTakeFocus({ active: true, lastKeyAt: 0, now: 10_000, editableElsewhere: true })).toBe(false);
+  });
+
+  test("cartão ignora Enter e cliques logo que aparece", () => {
+    expect(isArmed(1_000, 1_100)).toBe(false);
+    expect(isArmed(1_000, 1_500)).toBe(true);
+  });
+
+  test("marcas somem no /clear e perguntas não ganham marca", () => {
+    const s = "limpa-1";
+    addReceipt({ ...req(301, s), baseline: 0 }, "permitido por você");
+    addReceipt({ ...req(302, s, "AskUserQuestion", { questions: [] }), baseline: 0 }, "permitido por você");
+    expect(receiptsOf(s).map((r) => r.toolName)).toEqual(["Bash"]);
+    clearReceipts(s);
+    expect(receiptsOf(s)).toEqual([]);
   });
 });

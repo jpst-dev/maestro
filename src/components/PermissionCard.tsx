@@ -7,7 +7,9 @@ import {
   answersFor,
   approvalTitle,
   denyDecision,
+  isArmed,
   isRecommended,
+  mayTakeFocus,
   ruleText,
   type Decision,
   type OpenRequest,
@@ -23,6 +25,8 @@ type Props = {
   root: string;
   /** A aba está na tela, no modo chat: o cartão pega o foco. */
   active: boolean;
+  /** Última tecla no campo de mensagem (ms): digitando há pouco, o cartão não rouba o foco. */
+  lastKeyAt: number;
   onAnswer: (d: Decision) => void;
   onShowTerminal: () => void;
 };
@@ -43,13 +47,22 @@ function questionsOf(req: OpenRequest): Question[] | null {
   return qs.length ? qs : null;
 }
 
-/** Foco no cartão quando ele aparece (ou a aba volta para a tela). */
-function useCardFocus(active: boolean) {
+/**
+ * Foco no cartão quando ele aparece (ou a aba volta para a tela), a não ser
+ * que a pessoa esteja digitando: um Enter destinado a outra coisa aprovaria o
+ * pedido. Devolve também `armed`, falso no primeiro instante do cartão.
+ */
+function useCardFocus(active: boolean, lastKeyAt: number) {
   const ref = useRef<HTMLDivElement>(null);
+  const mountedAt = useRef(Date.now());
   useEffect(() => {
-    if (active) ref.current?.focus();
+    const el = document.activeElement as HTMLElement | null;
+    const editableElsewhere = !!el && !ref.current?.contains(el) && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+    if (mayTakeFocus({ active, lastKeyAt, now: Date.now(), editableElsewhere })) ref.current?.focus();
+    // lastKeyAt só importa no momento em que o cartão aparece.
   }, [active]);
-  return ref;
+  const armed = () => isArmed(mountedAt.current, Date.now());
+  return { ref, armed };
 }
 
 /** Atalho do cartão: só vale com o foco no próprio cartão, não num botão ou no campo de texto. */
@@ -102,8 +115,9 @@ function NoteField({ value, onChange, onSubmit, placeholder }: { value: string; 
 
 const SHOWN_LINES = 3;
 
-function ApprovalCard({ req, more, root, active, onAnswer, onShowTerminal }: Props) {
-  const ref = useCardFocus(active);
+function ApprovalCard({ req, more, root, active, lastKeyAt, onAnswer: answerNow, onShowTerminal }: Props) {
+  const { ref, armed } = useCardFocus(active, lastKeyAt);
+  const onAnswer = (d: Decision) => armed() && answerNow(d);
   const [note, setNote] = useState("");
   const [full, setFull] = useState(false);
   const tool = { id: "", name: req.toolName, input: req.toolInput };
@@ -175,8 +189,9 @@ function ApprovalCard({ req, more, root, active, onAnswer, onShowTerminal }: Pro
   );
 }
 
-function QuestionCard({ req, more, active, onAnswer, onShowTerminal, questions }: Props & { questions: Question[] }) {
-  const ref = useCardFocus(active);
+function QuestionCard({ req, more, active, lastKeyAt, onAnswer: answerNow, onShowTerminal, questions }: Props & { questions: Question[] }) {
+  const { ref, armed } = useCardFocus(active, lastKeyAt);
+  const onAnswer = (d: Decision) => armed() && answerNow(d);
   const [index, setIndex] = useState(0);
   const [picks, setPicks] = useState<QuestionPick[]>(() => questions.map(() => ({ labels: [], other: "" })));
   const q = questions[index];
@@ -192,7 +207,7 @@ function QuestionCard({ req, more, active, onAnswer, onShowTerminal, questions }
         : { labels: [label], other: "" },
     );
   const next = () => {
-    if (!answered) return;
+    if (!answered || !armed()) return;
     if (last) onAnswer(answerDecision(req.toolInput, answersFor(questions, picks)));
     else setIndex(index + 1);
   };
