@@ -1,5 +1,5 @@
-import type { Limit, Session } from "../types";
-import { latestLimits, resetLabel, usageLevel } from "../lib/attention";
+import type { Session } from "../types";
+import { usageLevel } from "../lib/attention";
 import { ModelMenu } from "./ModelMenu";
 
 function Meter({ pct, label, title }: { pct: number; label: string; title: string }) {
@@ -11,21 +11,6 @@ function Meter({ pct, label, title }: { pct: number; label: string; title: strin
         <span style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
       </span>
       <span className="meter-value">{rounded}%</span>
-    </span>
-  );
-}
-
-const limitTitle = (name: string, l: Limit) =>
-  [`${name}: ${Math.round(l.usedPercentage)}% usado`, resetLabel(l.resetsAt)].filter(Boolean).join(" · ");
-
-/** Limites de 5 horas e 7 dias do plano (os mais recentes entre as sessões). */
-export function LimitsMeter({ sessions }: { sessions: Session[] }) {
-  const limits = latestLimits(sessions);
-  if (!limits) return null;
-  return (
-    <span className="limits" aria-label="Limites de uso do plano">
-      {limits.fiveHour && <Meter pct={limits.fiveHour.usedPercentage} label="5h" title={limitTitle("Limite de 5 horas", limits.fiveHour)} />}
-      {limits.sevenDay && <Meter pct={limits.sevenDay.usedPercentage} label="7d" title={limitTitle("Limite semanal", limits.sevenDay)} />}
     </span>
   );
 }

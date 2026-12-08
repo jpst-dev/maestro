@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Limit, Project, Session } from "../types";
-import { aggregateLook, latestLimits, LOOK_LABEL, lookOf, needsYou, resetLabel, statusLabel, usageLevel } from "../lib/attention";
+import type { Project, Session } from "../types";
+import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
 import { matchesSearch } from "../lib/search";
 import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
 import { MAESTRO_PROJECT } from "../lib/maestro";
@@ -8,7 +8,7 @@ import { displayTitle } from "../lib/projects";
 import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
-import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, GearIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
+import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
@@ -37,7 +37,6 @@ type Props = {
   /** Quadro aberto no centro. */
   boardOpen: boolean;
   onBoard: () => void;
-  onSettings: () => void;
   onToggle: () => void;
   /** Muda a cada atalho de busca: foca o campo. */
   searchSignal: number;
@@ -384,36 +383,7 @@ ${fold ? "Mostrar" : "Recolher"} as sessões`}
           })}
       </div>
 
-      <SidebarFooter sessions={p.sessions} onSettings={p.onSettings} />
     </nav>
-  );
-}
-
-/** Anel pequeno de uso do plano, com o detalhe na dica. */
-function UsageRing({ label, name, limit }: { label: string; name: string; limit: Limit }) {
-  const pct = Math.min(100, Math.max(0, limit.usedPercentage));
-  const tip = [`${name}: ${Math.round(pct)}% usado`, resetLabel(limit.resetsAt)].filter(Boolean).join(" · ");
-  return (
-    <span className="usage-ring" data-level={usageLevel(pct)} data-tip={tip} data-tip-side="above-start" aria-label={tip} role="img">
-      <span className="usage-ring-dial" style={{ "--pct": pct } as React.CSSProperties} aria-hidden="true" />
-      <span className="usage-ring-label">{label}</span>
-      <span className="usage-ring-value">{Math.round(pct)}%</span>
-    </span>
-  );
-}
-
-/** Rodapé: uso do plano (5 horas e semana) e as Configurações só como ícone. */
-function SidebarFooter({ sessions, onSettings }: { sessions: Session[]; onSettings: () => void }) {
-  const limits = latestLimits(sessions);
-  return (
-    <div className="sidebar-footer">
-      {limits?.fiveHour && <UsageRing label="5 h" name="Limite de 5 horas" limit={limits.fiveHour} />}
-      {limits?.sevenDay && <UsageRing label="sem." name="Limite semanal" limit={limits.sevenDay} />}
-      <span className="spacer" />
-      <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="above-end" onClick={onSettings}>
-        <GearIcon />
-      </button>
-    </div>
   );
 }
 
@@ -436,34 +406,32 @@ function SidebarRail(p: Props) {
       <button type="button" className="icon-btn" aria-label="Quadro" aria-pressed={p.boardOpen} data-tip={`Quadro (${shortcutLabel("B")})`} data-tip-side="right" onClick={p.onBoard}>
         <BoardIcon />
       </button>
-      {railGroups(p).map(({ label, sessions }) => (
-        <div key={label} className="rail-group" role="group" aria-label={label}>
-          {sessions.map((s) => {
-            const look = lookOf(s);
-            const proj = s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId);
-            if (!proj) return null;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                className="rail-session"
-                aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
-                aria-label={`${proj.name} · ${s.title}: ${LOOK_LABEL[look]}`}
-                data-tip={`${proj.name} · ${s.title}`}
-                data-tip-side="right"
-                onClick={() => p.onSelect(s.id)}
-              >
-                <Monogram project={proj} size={24} />
-                {look !== "ready" && <StatusIcon look={look} size={12} label="" />}
-              </button>
-            );
-          })}
-        </div>
-      ))}
-      <span className="spacer" />
-      <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="right" onClick={p.onSettings}>
-        <GearIcon />
-      </button>
+      <div className="rail-scroll">
+        {railGroups(p).map(({ label, sessions }) => (
+          <div key={label} className="rail-group" role="group" aria-label={label}>
+            {sessions.map((s) => {
+              const look = lookOf(s);
+              const proj = s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId);
+              if (!proj) return null;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="rail-session"
+                  aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
+                  aria-label={`${proj.name} · ${s.title}: ${LOOK_LABEL[look]}`}
+                  data-tip={`${proj.name} · ${s.title}`}
+                  data-tip-side="right"
+                  onClick={() => p.onSelect(s.id)}
+                >
+                  <Monogram project={proj} size={24} />
+                  {look !== "ready" && <StatusIcon look={look} size={12} label="" />}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
     </nav>
   );
 }
