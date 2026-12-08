@@ -3,6 +3,13 @@ name: Release
 # Gera os instaladores quando uma tag de versão é enviada (ex.: v0.2.0) ou ao rodar
 # manualmente. A versão vem de src-tauri/tauri.conf.json: atualize-a antes da tag.
 # Os arquivos ficam num rascunho de Release no GitHub para revisar antes de publicar.
+#
+# Atualização automática: com o segredo TAURI_SIGNING_PRIVATE_KEY (e
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD, se a chave tiver senha), o build assina os
+# pacotes e o job "updater" monta latest.json (Maestro) e latest-me.json
+# (ME.Maestro) na mesma release. O app só enxerga a versão nova depois que o
+# rascunho é publicado. A chave pública vai em plugins.updater.pubkey do
+# src-tauri/tauri.conf.json.
 on:
   push:
     tags: ["v*"]
@@ -31,6 +38,8 @@ jobs:
           - platform: macos-latest
             args: --target aarch64-apple-darwin --config src-tauri/tauri.me.conf.json
     runs-on: ${{ matrix.platform }}
+    env:
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Dependências do Tauri (Linux)
@@ -49,13 +58,43 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
+      # Pacotes de atualização (.sig) só quando há chave para assinar.
+      - name: Ligar pacotes de atualização
+        if: env.HAS_UPDATER_KEY == 'true'
+        shell: bash
+        run: echo '{"bundle":{"createUpdaterArtifacts":true}}' > src-tauri/tauri.updater.conf.json
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: Maestro v__VERSION__
           releaseBody: "Baixe o instalador do seu sistema abaixo. ME.Maestro é a edição da ME (ME.PRO e GitLab da empresa já configurados)."
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          # As duas edições vão na mesma release: o job "updater" monta um json para cada.
+          uploadUpdaterJson: false
+          args: ${{ matrix.args }}${{ env.HAS_UPDATER_KEY == 'true' && ' --config src-tauri/tauri.updater.conf.json' || '' }}
+
+  updater:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_UPDATER_KEY == 'true'
+      - uses: actions/setup-node@v4
+        if: env.HAS_UPDATER_KEY == 'true'
+        with:
+          node-version: 22
+      - name: latest.json de cada edição
+        if: env.HAS_UPDATER_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: node scripts/updater-json.mjs "v$(node -p "require('./src-tauri/tauri.conf.json').version")"

@@ -14,5 +14,12 @@
       "icons-me/icon.icns",
       "icons-me/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/jpst-dev/claude-workspace/releases/latest/download/latest-me.json"
+      ]
+    }
   }
 }
