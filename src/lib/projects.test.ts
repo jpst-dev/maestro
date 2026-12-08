@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { folderName, monogram, nextColor, PROJECT_COLORS, projectsFromPaths, samePath, slugify } from "./projects";
+import { displayTitle, folderName, monogram, nextColor, PROJECT_COLORS, projectsFromPaths, samePath, slugify } from "./projects";
 
 describe("monogram", () => {
   it("usa a inicial das duas primeiras palavras", () => {
@@ -58,5 +58,32 @@ describe("projectsFromPaths", () => {
       ["admin", "AD"],
     ]);
     expect(added.map((p) => p.color)).toEqual([PROJECT_COLORS[1], PROJECT_COLORS[2]]);
+  });
+});
+
+describe("displayTitle", () => {
+  it("tira a chave e a etiqueta do próprio projeto", () => {
+    expect(displayTitle("PI-6034 · [meweb] [Backend] FRS por nível", "PI-6034", "meweb")).toBe("[Backend] FRS por nível");
+  });
+  it("compara o projeto sem caixa", () => {
+    expect(displayTitle("PI-6034 · [MEWEB] FRS", "PI-6034", "meweb")).toBe("FRS");
+  });
+  it("mantém a etiqueta de outro projeto", () => {
+    expect(displayTitle("PF-1 · [service-sheet-api] X", "PF-1", "meweb")).toBe("[service-sheet-api] X");
+  });
+  it("nunca fica vazio", () => {
+    expect(displayTitle("PI-6034", "PI-6034", "meweb")).toBe("PI-6034");
+  });
+  it("sem chave, devolve o título", () => {
+    expect(displayTitle("Paginação da API", null, "meweb")).toBe("Paginação da API");
+  });
+  it("aceita a chave seguida de espaço, hífen ou dois-pontos", () => {
+    expect(displayTitle("PF-1234 Corrigir frete", "PF-1234", "meweb")).toBe("Corrigir frete");
+    expect(displayTitle("PF-1234 - Corrigir frete", "PF-1234", "meweb")).toBe("Corrigir frete");
+    expect(displayTitle("PF-1234: Corrigir frete", "PF-1234", "meweb")).toBe("Corrigir frete");
+    expect(displayTitle("PF-12345 Outro", "PF-1234", "meweb")).toBe("PF-12345 Outro");
+  });
+  it("prefixo de outra chave fica", () => {
+    expect(displayTitle("PI-9 · Outro", "PI-6034", "meweb")).toBe("PI-9 · Outro");
   });
 });

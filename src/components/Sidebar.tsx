@@ -4,6 +4,7 @@ import { aggregateLook, latestLimits, LOOK_LABEL, lookOf, needsYou, resetLabel, 
 import { matchesSearch } from "../lib/search";
 import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
 import { MAESTRO_PROJECT } from "../lib/maestro";
+import { displayTitle } from "../lib/projects";
 import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
@@ -151,7 +152,7 @@ export function Sidebar(p: Props) {
       >
         <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
         {proj && <Monogram project={proj} size={14} />}
-        <span className="session-title">{s.title}</span>
+        <span className="session-title">{s.kind === "maestro" ? s.title : displayTitle(s.title, s.card?.key, proj?.name)}</span>
         {s.card && s.kind !== "maestro" && <span className="session-key mono">{s.card.key}</span>}
       </button>
     );

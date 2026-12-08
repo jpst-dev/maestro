@@ -7,6 +7,7 @@ import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../li
 import { ForwardIcon, CommentIcon } from "./Icons";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { workChips } from "../lib/work";
+import { displayTitle } from "../lib/projects";
 
 type Props = {
   projects: Project[];
@@ -176,7 +177,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
   const event = mrEvent(cr);
   const stale = event ? nextStatus(card, event) : null;
   // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
-  const title = card?.titulo && session.title === session.branch ? card.titulo : session.title;
+  const title = displayTitle(card?.titulo && session.title === session.branch ? card.titulo : session.title, card?.key, project.name);
   const attention = status.tone === "attention" || status.tone === "danger";
   const context = [
     project.name,

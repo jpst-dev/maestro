@@ -1064,6 +1064,7 @@ export default function App() {
           {current && (
             <SessionTabs
               session={current}
+              projectName={currentProject?.name}
               shells={centerOf(current.id).shells}
               files={fileTabs[current.id] ?? []}
               active={centerOf(current.id).active}

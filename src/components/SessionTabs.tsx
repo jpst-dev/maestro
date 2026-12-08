@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { Session } from "../types";
 import { lookOf, statusLabel } from "../lib/attention";
+import { displayTitle } from "../lib/projects";
 import type { FileTab } from "./code/CodePanel";
 import { ClaudeIcon, CloseIcon, FileIcon, PlusIcon, TerminalIcon } from "./Icons";
 import { StatusIcon } from "./StatusBadge";
@@ -10,6 +11,8 @@ export type CenterTab = "claude" | `sh:${number}` | `file:${string}`;
 
 type Props = {
   session: Session;
+  /** Nome do projeto da sessão: a etiqueta [projeto] some do título, a faixa já mostra. */
+  projectName?: string;
   shells: number[];
   files: FileTab[];
   active: CenterTab;
@@ -25,7 +28,7 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
  * Abas da sessão, como num navegador: o Claude primeiro, depois os terminais
  * abertos pelo "+" e os arquivos abertos pela coluna da direita.
  */
-export function SessionTabs({ session, shells, files, active, onSelect, onClose, onPin, onNewTerminal }: Props) {
+export function SessionTabs({ session, projectName, shells, files, active, onSelect, onClose, onPin, onNewTerminal }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     listRef.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -66,7 +69,7 @@ export function SessionTabs({ session, shells, files, active, onSelect, onClose,
         >
           <span className="tab-claude"><ClaudeIcon /></span>
           <span className="tab-text">
-            <span className="tab-title">{session.title}</span>
+            <span className="tab-title">{session.kind === "maestro" ? session.title : displayTitle(session.title, session.card?.key, projectName)}</span>
           </span>
           <StatusIcon look={lookOf(session)} label={statusLabel(session)} />
         </button>
