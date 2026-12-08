@@ -10,6 +10,7 @@ mod mcp;
 mod mepro;
 mod notify;
 mod orca;
+mod pdd;
 mod prepare;
 mod pty;
 mod repos;
@@ -78,6 +79,7 @@ pub fn run() {
             mepro::mepro_tree,
             mepro::mepro_docs,
             mepro::mepro_bug_task,
+            pdd::pdd_prepare,
             gitlab::gitlab_connect,
             gitlab::gitlab_disconnect,
             gitlab::gitlab_status,

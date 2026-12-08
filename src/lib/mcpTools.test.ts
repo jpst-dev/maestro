@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Project, Session } from "../types";
 import { findProject, runTool, type McpContext } from "./mcpTools";
 import { MEWEB_DRAFT, type RepoConfig } from "./recipe";
+import { MAESTRO_PROJECT, MAESTRO_PROJECT_ID } from "./maestro";
 
 const projects: Project[] = [
   { id: "p1", name: "meweb", path: "C:\\ME\\Sandboxes\\MEWeb", color: "#fff", mono: "ME" },
@@ -147,6 +148,18 @@ describe("ferramentas", () => {
     expect(list[1]).toMatchObject({ work: { key: "PI-5877", kind: "pdd" }, kind: "maestro" });
     expect(list[0]).toMatchObject({ work: null, kind: null });
     expect((await runTool("read_session", { session: "m" }, c)).text).toContain('"kind": "maestro"');
+  });
+
+  it("projeto interno do maestro fica fora do list_projects e do findProject", async () => {
+    const m: Session = { id: "m", projectId: MAESTRO_PROJECT_ID, title: "PI-5877 · Maestro", status: "idle", branch: null, cwd: "d", kind: "maestro", work: { key: "PI-5877", kind: "pdd" } };
+    const c = ctx({ sessionId: "m", projects: [...projects, MAESTRO_PROJECT], sessions: [...sessions, m] });
+    expect(JSON.parse((await runTool("list_projects", {}, c)).text).map((p: { name: string }) => p.name)).toEqual(["meweb", "service-sheet-api"]);
+    expect(findProject(undefined, c)).toBeNull();
+    expect(findProject("maestro", c)).toBeNull();
+    // Do maestro, create_task precisa dizer o projeto.
+    const r = await runTool("create_task", { from: "PI-6034" }, c);
+    expect(r).toEqual({ ok: false, text: 'Projeto "(desta sessão)" não encontrado. Projetos: meweb, service-sheet-api.' });
+    expect(JSON.parse((await runTool("list_sessions", {}, c)).text)[1].project).toBe("Maestro");
   });
 
   it("add_project por pasta ou clonando na pasta dos projetos", async () => {

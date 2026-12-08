@@ -4,7 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import { reuseTarget, type TaskPlan } from "./lib/source";
+import { cardUrl, reuseTarget, type TaskPlan } from "./lib/source";
+import { findMaestro, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -70,6 +71,8 @@ function sendLine(id: string, text: string) {
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
+  /** Projetos mais o interno das abas maestro, para achar o projeto de qualquer sessão. */
+  const allProjects = [...projects, MAESTRO_PROJECT];
   const [loaded, setLoaded] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -120,7 +123,7 @@ export default function App() {
   useEffect(() => {
     Promise.all([loadProjects(), loadSettings()]).then(async ([p, st]) => {
       // Abas da última vez voltam pausadas; o Claude retoma cada conversa com --resume.
-      const restored = st.resumeMode === "off" ? [] : await loadSessions(p.map((x) => x.id)).catch(() => []);
+      const restored = st.resumeMode === "off" ? [] : await loadSessions([...p.map((x) => x.id), MAESTRO_PROJECT_ID]).catch(() => []);
       const lastSelected = localStorage.getItem("selectedSession");
       setProjects(p);
       setSettings(st);
@@ -355,6 +358,36 @@ export default function App() {
     return session;
   };
 
+  /**
+   * Abre (ou foca) a aba maestro do PDD. O PDD.md é reescrito sempre, para o
+   * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
+   */
+  const openMaestro = async (key: string, focus: string | null) => {
+    const [pdd, docs, tree] = await Promise.all([
+      invoke<MeproCard>("mepro_issue", { key }),
+      invoke<string>("mepro_docs", { key }).catch(() => ""),
+      invoke<MeproCard[]>("mepro_tree", { key }).catch(() => []),
+    ]);
+    const cwd = await invoke<string>("pdd_prepare", { key, content: pddMarkdown(pdd, docs, tree, sessionsRef.current) });
+    const session: Session = findMaestro(sessionsRef.current, key) ?? {
+      id: crypto.randomUUID(),
+      projectId: MAESTRO_PROJECT_ID,
+      title: `${key} · Maestro`,
+      branch: null,
+      cwd,
+      status: "idle",
+      card: { key, url: cardUrl(key, settings.meproUrl) },
+      kind: "maestro",
+      work: { key, kind: "pdd" },
+      prompt: maestroPrompt(key, focus),
+      view: settings.defaultView,
+    };
+    if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
+    setSelectedId(session.id);
+    setDialogOpen(false);
+  };
+  void openMaestro; // provisório: a Nova tarefa passa a chamar na tarefa 6 do plano
+
   // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
   // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
   const movedRef = useRef(new Set<string>());
@@ -386,7 +419,7 @@ export default function App() {
   // é registrado uma vez; o estado atual vem por esta ref.
   const mcpRef = useRef<Omit<McpContext, "sessionId">>(null!);
   mcpRef.current = {
-    projects,
+    projects: allProjects,
     sessions,
     meproUrl: settings.meproUrl,
     sourceOptions: { meproUrl: settings.meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource },
@@ -804,9 +837,9 @@ export default function App() {
   const current = sessions.find((s) => s.id === selectedId) ?? null;
   const onClaude = !!current && centerOf(current.id).active === "claude";
   const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
-  const currentProject = current ? projects.find((p) => p.id === current.projectId) : undefined;
+  const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
   const pending = attentionQueue(sessions).length;
-  const nextProject = next ? projects.find((p) => p.id === next.projectId) : undefined;
+  const nextProject = next ? allProjects.find((p) => p.id === next.projectId) : undefined;
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
@@ -1190,7 +1223,7 @@ export default function App() {
       {dialogOpen && (
         <NewTaskDialog
           projects={projects}
-          defaultProjectId={dialogProjectId ?? currentProject?.id}
+          defaultProjectId={dialogProjectId ?? (current?.kind === "maestro" ? undefined : currentProject?.id)}
           settings={settings}
           jiraConnected={!!jira}
           meproConnected={mepro}

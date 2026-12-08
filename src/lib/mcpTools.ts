@@ -6,6 +6,7 @@ import { commitPrefix, roundedMinutes, workedMs } from "./worktime";
 import { lookOf, LOOK_LABEL } from "./attention";
 import { EMPTY_RECIPE, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "./recipe";
 import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./source";
+import { MAESTRO_PROJECT_ID } from "./maestro";
 
 /** O que as ferramentas do MCP precisam do app. */
 export type McpContext = {
@@ -47,18 +48,21 @@ export type ToolResult = { ok: boolean; text: string };
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const json = (v: unknown) => JSON.stringify(v, null, 2);
 
+/** Projetos de verdade: sem o projeto interno das abas maestro. */
+const repos = (ctx: McpContext) => ctx.projects.filter((p) => p.id !== MAESTRO_PROJECT_ID);
+
 /** Projeto pelo nome ou caminho; sem nome, o da sessão que chamou. */
 export function findProject(arg: unknown, ctx: McpContext): Project | null {
   const q = str(arg).toLowerCase();
   if (!q) {
     const session = ctx.sessions.find((s) => s.id === ctx.sessionId);
-    return ctx.projects.find((p) => p.id === session?.projectId) ?? null;
+    return repos(ctx).find((p) => p.id === session?.projectId) ?? null;
   }
   const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
   return (
-    ctx.projects.find((p) => p.name.toLowerCase() === q) ??
-    ctx.projects.find((p) => norm(p.path) === norm(q)) ??
-    ctx.projects.find((p) => p.name.toLowerCase().includes(q)) ??
+    repos(ctx).find((p) => p.name.toLowerCase() === q) ??
+    repos(ctx).find((p) => norm(p.path) === norm(q)) ??
+    repos(ctx).find((p) => p.name.toLowerCase().includes(q)) ??
     null
   );
 }
@@ -137,7 +141,7 @@ export function conversationText(items: ChatItem[], last: number): string {
 
 const notFound = (arg: unknown, ctx: McpContext): ToolResult => ({
   ok: false,
-  text: `Projeto "${str(arg) || "(desta sessão)"}" não encontrado. Projetos: ${ctx.projects.map((p) => p.name).join(", ") || "nenhum"}.`,
+  text: `Projeto "${str(arg) || "(desta sessão)"}" não encontrado. Projetos: ${repos(ctx).map((p) => p.name).join(", ") || "nenhum"}.`,
 });
 
 async function currentRecipe(project: Project, ctx: McpContext): Promise<{ recipe: Recipe | null; source: "repo" | "app" | null }> {
@@ -152,7 +156,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     case "list_projects":
       return {
         ok: true,
-        text: json(ctx.projects.map((p) => ({ name: p.name, path: p.path, hasRecipe: !!p.recipe }))),
+        text: json(repos(ctx).map((p) => ({ name: p.name, path: p.path, hasRecipe: !!p.recipe }))),
       };
 
     case "list_sessions":
@@ -262,11 +266,11 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (!url && !path) return { ok: false, text: "Informe path (pasta local) ou clone_url." };
       if (url) {
         const name = repoNameFromUrl(url);
-        const folder = str(args.folder) || commonParent(ctx.projects.map((p) => p.path));
+        const folder = str(args.folder) || commonParent(repos(ctx).map((p) => p.path));
         if (!name) return { ok: false, text: `Não consegui tirar o nome do repositório de ${url}.` };
         if (!folder) return { ok: false, text: "Os projetos estão em pastas diferentes: informe folder (onde clonar)." };
         path = joinPath(folder, name);
-        if (!ctx.projects.some((p) => samePath(p.path, path))) {
+        if (!repos(ctx).some((p) => samePath(p.path, path))) {
           try {
             await ctx.cloneRepo(url, path);
           } catch (e) {
@@ -274,7 +278,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
           }
         }
       }
-      const existing = ctx.projects.find((p) => samePath(p.path, path));
+      const existing = repos(ctx).find((p) => samePath(p.path, path));
       if (existing) return { ok: true, text: `O projeto ${existing.name} já está no Maestro (${existing.path}).` };
       if (!(await ctx.gitBranch(path))) return { ok: false, text: `${path} não existe ou não é um repositório git.` };
       const added = ctx.addProject(path);
