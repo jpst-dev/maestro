@@ -180,6 +180,7 @@ mockIPC(
         return null;
       }
       case "permission_respond":
+        console.info("permission_respond", JSON.stringify(a));
         return true;
       case "permission_release":
         return null;

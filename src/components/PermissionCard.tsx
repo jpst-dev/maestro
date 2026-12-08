@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { describeTool, toolDetail } from "../lib/chat";
-import { allowDecision, allowSessionDecision, approvalTitle, denyDecision, ruleText, type Decision, type OpenRequest } from "../lib/permissions";
+import {
+  allowDecision,
+  allowSessionDecision,
+  answerDecision,
+  answersFor,
+  approvalTitle,
+  denyDecision,
+  isRecommended,
+  ruleText,
+  type Decision,
+  type OpenRequest,
+  type Question,
+  type QuestionPick,
+} from "../lib/permissions";
 import { AttentionIcon } from "./Icons";
 
 type Props = {
@@ -19,7 +32,15 @@ type Props = {
  * O terminal mostra o mesmo pedido: quem responder primeiro vale.
  */
 export function PermissionCard(props: Props) {
-  return <ApprovalCard key={props.req.id} {...props} />;
+  const questions = questionsOf(props.req);
+  return questions ? <QuestionCard key={props.req.id} {...props} questions={questions} /> : <ApprovalCard key={props.req.id} {...props} />;
+}
+
+/** Perguntas de um `AskUserQuestion` (null se a entrada não tem o formato esperado: vira aprovação comum). */
+function questionsOf(req: OpenRequest): Question[] | null {
+  if (req.toolName !== "AskUserQuestion" || !Array.isArray(req.toolInput.questions)) return null;
+  const qs = (req.toolInput.questions as Question[]).filter((q) => q && typeof q.question === "string" && Array.isArray(q.options));
+  return qs.length ? qs : null;
 }
 
 /** Foco no cartão quando ele aparece (ou a aba volta para a tela). */
@@ -149,6 +170,120 @@ function ApprovalCard({ req, more, root, active, onAnswer, onShowTerminal }: Pro
             </button>
           </>
         )}
+      </CardFoot>
+    </div>
+  );
+}
+
+function QuestionCard({ req, more, active, onAnswer, onShowTerminal, questions }: Props & { questions: Question[] }) {
+  const ref = useCardFocus(active);
+  const [index, setIndex] = useState(0);
+  const [picks, setPicks] = useState<QuestionPick[]>(() => questions.map(() => ({ labels: [], other: "" })));
+  const q = questions[index];
+  const pick = picks[index];
+  const last = index === questions.length - 1;
+  const answered = pick.labels.length > 0 || pick.other.trim() !== "";
+
+  const update = (p: QuestionPick) => setPicks((all) => all.map((x, i) => (i === index ? p : x)));
+  const choose = (label: string) =>
+    update(
+      q.multiSelect
+        ? { ...pick, labels: pick.labels.includes(label) ? pick.labels.filter((l) => l !== label) : [...pick.labels, label] }
+        : { labels: [label], other: "" },
+    );
+  const next = () => {
+    if (!answered) return;
+    if (last) onAnswer(answerDecision(req.toolInput, answersFor(questions, picks)));
+    else setIndex(index + 1);
+  };
+  const cancel = () => onAnswer(denyDecision(""));
+
+  return (
+    <div
+      ref={ref}
+      className="chat-card chat-perm"
+      role="group"
+      aria-label={q.question}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (!onCard(e)) return;
+        const n = Number(e.key);
+        if (n >= 1 && n <= Math.min(9, q.options.length)) {
+          e.preventDefault();
+          choose(q.options[n - 1].label);
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          next();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancel();
+        }
+      }}
+    >
+      <CardHead title="O Claude tem uma pergunta" more={more} />
+      <div className="chat-perm-qhead">
+        {q.header && <span className="tag">{q.header}</span>}
+        {questions.length > 1 && (
+          <span className="muted small">
+            {index + 1} de {questions.length}
+          </span>
+        )}
+      </div>
+      <div className="chat-card-question">{q.question}</div>
+      <div className="chat-perm-options" role={q.multiSelect ? "group" : "radiogroup"} aria-label={q.question}>
+        {q.options.map((o, i) => {
+          const on = pick.labels.includes(o.label);
+          return (
+            <button
+              key={o.label}
+              type="button"
+              className="chat-perm-option"
+              role={q.multiSelect ? "checkbox" : "radio"}
+              aria-checked={on}
+              onClick={() => choose(o.label)}
+            >
+              <span className="chat-perm-num">{q.multiSelect ? (on ? "✓" : i + 1) : i + 1}</span>
+              <span className="chat-perm-text">
+                <span className="chat-perm-label">
+                  {o.label}
+                  {isRecommended(o.label) && <span className="tag chat-perm-rec">Recomendada</span>}
+                </span>
+                {o.description && <span className="chat-perm-desc">{o.description}</span>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <input
+        className="chat-perm-note"
+        value={pick.other}
+        placeholder="Outra: escreva sua resposta…"
+        aria-label="Outra resposta"
+        onChange={(e) => update(q.multiSelect ? { ...pick, other: e.target.value } : { labels: [], other: e.target.value })}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            next();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            update({ ...pick, other: "" });
+          }
+        }}
+      />
+      <CardFoot onShowTerminal={onShowTerminal}>
+        <button type="button" className="btn btn-small btn-accent" onClick={next} disabled={!answered}>
+          {last ? "Enviar" : "Próxima"} <kbd>Enter</kbd>
+        </button>
+        {index > 0 && (
+          <button type="button" className="btn btn-small btn-primary" onClick={() => setIndex(index - 1)}>
+            Voltar
+          </button>
+        )}
+        <button type="button" className="btn btn-small btn-primary" onClick={cancel} data-tip="O Claude para e espera você">
+          Cancelar <kbd>Esc</kbd>
+        </button>
       </CardFoot>
     </div>
   );
