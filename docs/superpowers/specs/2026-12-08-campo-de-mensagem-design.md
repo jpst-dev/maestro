@@ -13,7 +13,6 @@ O campo de mensagem do modo chat deve ficar mais bonito e mostrar mais coisas, c
 3. **Menu de modelo e esforço** dentro da caixa, com o visual do Orca: os modelos com uma linha de descrição e o esforço numa fileira de botões.
 4. **+** para anexar arquivos e imagens.
 5. **Colar imagem** (Ctrl+V) vira anexo.
-6. **↑/↓** traz de volta as mensagens que você já mandou nesta conversa.
 7. **Ctrl+F** busca no texto da conversa.
 8. Botão redondo de enviar, que vira parar enquanto o Claude trabalha.
 
@@ -22,6 +21,7 @@ O campo de mensagem do modo chat deve ficar mais bonito e mostrar mais coisas, c
 - Fila de mensagens no app: a fila do próprio terminal continua como está.
 - Pasta e branch embaixo da caixa: o topo da aba já mostra.
 - Microfone.
+- ↑/↓ para mensagens anteriores (tirado pelo usuário na revisão do plano).
 - Agent SDK: o app continua no terminal (PTY). As trocas vão como teclas e comandos, como já é hoje.
 
 ## Anti-objetivos
@@ -113,15 +113,9 @@ Na visão chat, o topo da aba deixa de mostrar o menu de modelo e a barra de con
   - Testado no Claude Code 2.1.339 em 08/12. Ele lê sozinho o arquivo citado com `@`, incluindo imagem, caminho com espaço entre aspas e caminho absoluto fora da pasta da sessão. Não aparece pedido de permissão, porque a leitura é do próprio Claude Code e não da ferramenta Read. Por isso as imagens coladas podem ficar na pasta temporária do app.
 - Os anexos ficam no rascunho da aba, como o texto. Enviar limpa os dois.
 
-### ↑/↓: mensagens anteriores
-
-- ↑ com o campo vazio, ou com o cursor no começo do texto, traz a mensagem anterior. ↓ volta, e depois da última volta ao rascunho.
-- As mensagens vêm da própria conversa (as mensagens do usuário que o chat já mostra), sem guardar nada novo.
-- Não age com o menu de `/` ou de `@` aberto.
-
 ### Ctrl+F: buscar na conversa
 
-- Vale só com a visão chat na tela.
+- Vale só com a visão chat na tela. Substitui a busca do próprio WebView, que abre no Ctrl+F e parece de navegador. Fora da visão chat, nada muda.
 - Abre uma barra pequena no canto superior da conversa, com o campo de busca, "3 de 12", setas, Enter (próxima), Shift+Enter (anterior) e Esc para fechar.
 - Destaque com a CSS Custom Highlight API (`CSS.highlights`). Ela não mexe no DOM das mensagens. O resultado atual ganha outra cor e rola para a tela.
 - Busca o texto que está na tela. O que está dentro de detalhes fechados de ferramentas fica de fora. (Decisão minha: abrir tudo para buscar poluiria a conversa.)

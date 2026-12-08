@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Campo de mensagem do modo chat no estilo do Orca: menu de modo, menu de modelo/esforço dentro da caixa, anexos (+ e colar imagem), ↑/↓ e Ctrl+F.
+**Goal:** Campo de mensagem do modo chat no estilo do Orca: menu de modo, menu de modelo/esforço dentro da caixa, anexos (+ e colar imagem) e Ctrl+F.
 
 **Architecture:** Tudo continua sobre o terminal (PTY). Modo troca por Shift+Tab, confirmado pelo rodapé do terminal (`terminalScreen` já existe em ChatView). Modelo e esforço continuam por `/model` e `/effort`. Anexos viram `@caminho` no fim da mensagem; imagens coladas são gravadas por um comando Rust numa pasta temporária. Lógica pura em `src/lib/` com testes; componentes conferidos na prévia.
 
@@ -26,7 +26,7 @@
 1. Trocar para um modo indisponível (Acesso total sem a flag): dá uma volta só, termina no modo de partida e avisa; nunca fica apertando Shift+Tab sem parar.
 2. Rodapé ilegível (terminal sem a linha do modo, caixa de permissão na tela): a troca desiste e avisa; o chip não muda.
 3. Colar texto comum continua colando texto; colar imagem não insere o caminho cru no texto.
-4. ↑ num texto de várias linhas com o cursor no meio move o cursor normalmente; só pega o histórico com campo vazio ou cursor no começo, e sem menu de / ou @ aberto.
+4. Ctrl+F na visão chat substitui a busca do próprio WebView (preventDefault): não podem abrir as duas.
 5. Ctrl+F só age com a visão chat da aba na tela; Esc fecha a busca sem parar o Claude.
 
 ---
@@ -207,40 +207,7 @@ it("referência do anexo", () => {
 - [ ] **Step 5:** Testes verdes. Na prévia: `+` cria o chip, ✕ tira, e enviar manda o texto com `@…` (conferir no console do mock).
 - [ ] **Step 6: Commit** `feat(chat): anexar arquivos e colar imagem no campo de mensagem`
 
-### Task 5: ↑/↓ traz mensagens anteriores
-
-**Files:**
-- Modify: `src/lib/chat.ts`, `src/lib/chat.test.ts`, `src/components/ChatView.tsx`
-
-**Interfaces:**
-- Produces:
-  - `sentMessages(items: ChatItem[]): string[]`: os `text` não vazios dos itens `kind: "user"`, do mais antigo ao mais novo, sem repetir dois iguais seguidos.
-  - `historyStep(list: string[], index: number | null, dir: -1 | 1): number | null`:
-    - `index` null quer dizer o rascunho;
-    - ↑ (-1) a partir do rascunho vai para o último e para no primeiro;
-    - ↓ (+1) depois do último volta a null.
-
-- [ ] **Step 1: Testes que falham:**
-
-```ts
-it("histórico de mensagens enviadas", () => {
-  const u = (text: string, key = text) => ({ kind: "user" as const, key, text, images: 0 });
-  expect(sentMessages([u("a"), u("", "x"), u("b"), u("b", "b2")])).toEqual(["a", "b"]);
-  const l = ["a", "b", "c"];
-  expect(historyStep(l, null, -1)).toBe(2);
-  expect(historyStep(l, 0, -1)).toBe(0);
-  expect(historyStep(l, 2, 1)).toBe(null);
-  expect(historyStep(l, null, 1)).toBe(null);
-  expect(historyStep([], null, -1)).toBe(null);
-});
-```
-
-- [ ] **Step 2:** Rodar: FAIL. **Step 3:** Implementar.
-  - O Composer recebe `history: string[]` do ChatView (`useMemo(() => sentMessages(items))`).
-  - ↑ só age sem menu aberto, sem Shift/Ctrl/Alt e com o campo vazio ou o cursor na posição 0. ↓ só age com o histórico já ativo e o cursor no fim.
-  - O rascunho original é guardado ao entrar no histórico e volta ao sair. Digitar sai do modo histórico.
-- [ ] **Step 4:** Testes verdes. Prévia: com a conversa `r6`, ↑ traz a última pergunta.
-- [ ] **Step 5: Commit** `feat(chat): ↑/↓ no campo traz as mensagens já enviadas`
+### Task 5: (removida: ↑/↓ saiu do escopo a pedido do usuário)
 
 ### Task 6: Ctrl+F busca na conversa
 
@@ -269,7 +236,7 @@ it("acha sem acento e sem caixa", () => {
   - CSS: `::highlight(chat-find)` e `::highlight(chat-find-current)`.
   - A barra mostra "3 de 12" (ou "Nada encontrado"), as setas, Enter e Shift+Enter, e Esc fecha (com `stopPropagation`, para não parar o Claude). O atual rola para o centro.
   - A busca refaz quando `items` muda.
-  - No `ChatView`: `keydown` na `window` só com `active`; Ctrl+F (ou Cmd+F) abre a barra e foca o campo.
+  - No `ChatView`: `keydown` na `window` só com `active`; Ctrl+F (ou Cmd+F) chama `preventDefault` (substitui a busca do WebView, que o usuário achou estranha no app), abre a barra e foca o campo. Fora da visão chat, nada muda.
 - [ ] **Step 4:** Testes verdes. Prévia: Ctrl+F, digitar uma palavra da conversa `r6`, ver o destaque e o contador, Enter avança, Esc fecha.
 - [ ] **Step 5: Commit** `feat(chat): Ctrl+F busca na conversa`
 
