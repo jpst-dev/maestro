@@ -1,4 +1,5 @@
 import type { Recipe } from "./lib/recipe";
+import type { Work } from "./lib/work";
 
 export type Project = {
   id: string;
@@ -112,6 +113,10 @@ export type Session = {
   interrupted?: boolean;
   /** Visão da aba: o terminal do Claude ou a conversa em formato de chat. */
   view?: SessionView;
+  /** Aba maestro: coordena um PDD inteiro, na pasta do PDD. */
+  kind?: "maestro";
+  /** PDD ou Bug de que a sessão faz parte (agrupa a barra lateral e o quadro). */
+  work?: Work | null;
 };
 
 export type SessionView = "terminal" | "chat";
@@ -120,6 +125,7 @@ export type Worktree = { path: string; branch: string | null; main: boolean; roo
 
 /** Onde a nova tarefa vai rodar. */
 export type TaskTarget =
-  | { kind: "new-worktree"; dirName: string; branch: string; existing: boolean }
+  /** `base`: branch de onde a branch nova nasce (padrão: a branch padrão do remoto). */
+  | { kind: "new-worktree"; dirName: string; branch: string; existing: boolean; base?: string }
   | { kind: "main" }
   | { kind: "existing"; path: string; branch: string | null };

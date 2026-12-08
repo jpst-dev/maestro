@@ -25,6 +25,11 @@ if (new URLSearchParams(location.search).has("retomar")) {
     { id: "r4", projectId: "p2", title: "feature/PI-6050", branch: "feature/PI-6050", cwd: "C:/wt/PI-6050/service-sheet-api", worktreePath: "C:/wt/PI-6050/service-sheet-api", summary: "pode commitar", claudeSession: "c-4" },
     { id: "r5", projectId: "p1", parent: "PI-6024", title: "Revisar a regra de aprovação de pedidos acima do limite do comprador quando há rateio entre centros de custo", branch: "feature/PI-6024-uma-branch-com-nome-muito-longo-para-testar-o-corte", cwd: "C:/wt/longa/meweb", worktreePath: "C:/wt/longa/meweb", summary: "Leu ApprovalService.cs, PurchaseOrderRules.cs e mais 14 arquivos; propõe separar a validação de rateio da de limite e criar testes para os três centros de custo", claudeSession: "c-5" },
     { id: "r3", projectId: "p3", title: "Retomar conversas", branch: "main", cwd: "C:/repos/claude-workspace", claudeSession: "c-3" },
+    // Chat maestro: um PDD com a aba maestro e outra história, e um Bug com duas abas (as de cima ganham o work pelo ME.PRO).
+    { id: "m1", projectId: "maestro", kind: "maestro", work: { key: "PI-5877", kind: "pdd" }, title: "PI-5877 · Maestro", branch: null, cwd: "C:/Users/joao/AppData/Local/ME.Maestro/pdd/PI-5877", card: { key: "PI-5877", url: "https://me.pro.mercadoe.rocks/pi-5877" }, claudeSession: "c-m1" },
+    { id: "r6", projectId: "p1", work: { key: "PI-5877", kind: "pdd" }, parent: "PI-6023", card: { key: "PI-6034", url: "https://me.pro.mercadoe.rocks/pi-6034" }, title: "PI-6034 · [meweb] [Backend] FRS por nível", branch: "feature/PI-6034", cwd: "C:/wt/PI-6034/meweb", worktreePath: "C:/wt/PI-6034/meweb", claudeSession: "c-6" },
+    { id: "b1", projectId: "p1", work: { key: "PF-94400", kind: "bug" }, parent: "PF-94400", card: { key: "PF-94532", url: "https://me.pro.mercadoe.rocks/pf-94532" }, title: "PF-94532 · [meweb] Flag Emissor", branch: "feature/PF-94532", cwd: "C:/wt/PF-94532/meweb", worktreePath: "C:/wt/PF-94532/meweb", claudeSession: "c-b1" },
+    { id: "b2", projectId: "p2", work: { key: "PF-94400", kind: "bug" }, parent: "PF-94400", card: { key: "PF-94533", url: "https://me.pro.mercadoe.rocks/pf-94533" }, title: "PF-94533 · [service-sheet-api] Flag Emissor", branch: "feature/PF-94533", cwd: "C:/wt/PF-94533/service-sheet-api", worktreePath: "C:/wt/PF-94533/service-sheet-api", claudeSession: "c-b2" },
   ];
 }
 let mcpRequest = 0;
@@ -39,6 +44,23 @@ const banner = (cwd: string) =>
   "│\x1b[0m ✻ Welcome to \x1b[1mClaude Code\x1b[0m!                    \x1b[38;5;174m│\r\n" +
   `│\x1b[0m   cwd: ${cwd.padEnd(36)}\x1b[38;5;174m│\r\n` +
   "╰───────────────────────────────────────────╯\x1b[0m\r\n\r\n> ";
+
+// Hierarquia do ME.PRO simulada (os cards da classificação do chat maestro).
+const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, titulo: string, status = "To Do", more: Record<string, unknown> = {}) => ({
+  key, titulo, macro: key.split("-")[0], tipo, profundidade, status, statusCategoria: status === "To Do" ? "todo" : "in_progress", responsavelNome: "João Teixeira", paiKey, raizKey: null, ...more,
+});
+const hierarchy = [
+  mc("PI-5302", "Ideia", null, null, "FRS obrigatório"),
+  mc("PI-5877", "Iniciativa", "iniciativa", "PI-5302", "Obrigatoriedade FRS", "In Development", { descricao: "Tornar o FRS obrigatório por nível." }),
+  mc("PI-6023", "Tarefa", "tarefa", "PI-5877", "Configurar por nível"),
+  mc("PI-6034", "Tarefa", "subtarefa", "PI-6023", "[meweb] [Backend] FRS por nível", "Waiting for Build"),
+  mc("PI-6037", "Tarefa", "subtarefa", "PI-6023", "[prefs] [BFF] FRS por nível", "In Development"),
+  mc("PI-6024", "Tarefa", "tarefa", "PI-5877", "Preferências do comprador"),
+  mc("PI-6025", "Tarefa", "tarefa", "PI-5877", "Replicar para filiais"),
+  mc("PF-94400", "Incidente", null, null, "Flag Emissor não respeitada"),
+  mc("PF-94532", "Tarefa", "tarefa", "PF-94400", "[meweb] Flag Emissor"),
+];
+const byKey = Object.fromEntries(hierarchy.map((c) => [c.key, c]));
 
 mockWindows("main");
 // Status movidos no ME.PRO simulado.
@@ -61,14 +83,29 @@ mockIPC(
       case "mepro_cards":
       case "mepro_my_cards":
         return [
-          { key: "PI-6024", titulo: "Preferências do comprador", tipo: "Iniciativa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "João Teixeira", paiKey: null },
           { key: "PF-1234", titulo: "Corrigir cálculo de frete", tipo: "Tarefa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "Ana Souza", paiKey: "PI-6024" },
           { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
+          ...(a.keys ? hierarchy : [byKey["PI-6024"]]),
         ]
           .map((c) => ({ ...c, status: moved[c.key] ?? c.status }))
           .filter((c) => !a.keys || a.keys.includes(c.key));
       case "mepro_transition":
         return (moved[a.key] = a.status);
+      case "mepro_issue":
+        if (!byKey[a.key]) throw `ME.PRO: card ${a.key} não encontrado`;
+        return byKey[a.key];
+      case "mepro_children":
+        return hierarchy.filter((c) => c.paiKey === a.key);
+      case "mepro_tree": {
+        const kids = hierarchy.filter((c) => c.paiKey === a.key);
+        return [...kids, ...hierarchy.filter((c) => kids.some((k) => k.key === c.paiKey))];
+      }
+      case "mepro_docs":
+        return "Doc do PDD: regras de obrigatoriedade por nível.";
+      case "mepro_bug_task":
+        return { ...mc("PF-94999", "Tarefa", "tarefa", a.bug, `[${a.project}] ${a.title}`) };
+      case "pdd_prepare":
+        return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
       case "github_status":
         return { username: "jpst-dev", name: null, scopes: [], expiresAt: null };
       case "jira_connect":

@@ -4,7 +4,9 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import type { TaskPlan } from "./lib/source";
+import { cardUrl, reuseTarget, type TaskPlan } from "./lib/source";
+import { bugPlan, classifyCard, findCardTab, meproApi, workOf } from "./lib/work";
+import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -70,6 +72,8 @@ function sendLine(id: string, text: string) {
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
+  /** Projetos mais o interno das abas maestro, para achar o projeto de qualquer sessão. */
+  const allProjects = [...projects, MAESTRO_PROJECT];
   const [loaded, setLoaded] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -120,7 +124,7 @@ export default function App() {
   useEffect(() => {
     Promise.all([loadProjects(), loadSettings()]).then(async ([p, st]) => {
       // Abas da última vez voltam pausadas; o Claude retoma cada conversa com --resume.
-      const restored = st.resumeMode === "off" ? [] : await loadSessions(p.map((x) => x.id)).catch(() => []);
+      const restored = st.resumeMode === "off" ? [] : await loadSessions([...p.map((x) => x.id), MAESTRO_PROJECT_ID]).catch(() => []);
       const lastSelected = localStorage.getItem("selectedSession");
       setProjects(p);
       setSettings(st);
@@ -279,6 +283,14 @@ export default function App() {
     const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
     const fromRepo = recipeFromRepo(repoConfig);
     const recipe = fromRepo ?? project.recipe;
+    // Card que já tem branch ou worktree: abre nelas em vez de criar outras.
+    if (target.kind === "new-worktree" && plan.card) {
+      const [known, wts] = await Promise.all([
+        invoke<string[]>("git_branches", { repo: project.path }).catch(() => []),
+        invoke<Worktree[]>("worktree_list", { repo: project.path }).catch(() => []),
+      ]);
+      target = reuseTarget(target, known, wts);
+    }
     if (target.kind === "new-worktree") {
       const wt = await invoke<Worktree>("worktree_create", {
         repo: project.path,
@@ -287,6 +299,7 @@ export default function App() {
         existing: target.existing,
         pathTemplate: recipe?.worktreePath.trim() || settings.worktreeTemplate,
         task: plan.card?.key ?? target.dirName,
+        base: target.base ?? null,
       });
       cwd = worktreePath = wt.path;
       branch = wt.branch;
@@ -298,7 +311,7 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    const { title, card, prompt, context, parent } = plan;
+    const { title, card, prompt, context, parent, work } = plan;
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
     // Formato do Orca: o que copiar/ligar vem do checkout principal; o setup,
@@ -334,7 +347,7 @@ export default function App() {
     const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView };
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView };
     setSessions((prev) => [...prev, session]);
     const key = meproKey(session);
     if (key && meproRef.current) moveCard(key, "open");
@@ -345,6 +358,36 @@ export default function App() {
     }
     return session;
   };
+
+  /**
+   * Abre (ou foca) a aba maestro do PDD. O PDD.md é reescrito sempre, para o
+   * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
+   */
+  const openingMaestro = useRef(new Map<string, Promise<void>>());
+  const openMaestro = (key: string, focus: string | null) => once(openingMaestro.current, key, async () => {
+    const [pdd, docs, tree] = await Promise.all([
+      invoke<MeproCard>("mepro_issue", { key }),
+      invoke<string>("mepro_docs", { key }).catch(() => ""),
+      invoke<MeproCard[]>("mepro_tree", { key }).catch(() => []),
+    ]);
+    const cwd = await invoke<string>("pdd_prepare", { key, content: pddMarkdown(pdd, docs, tree, sessionsRef.current) });
+    const session: Session = findMaestro(sessionsRef.current, key) ?? {
+      id: crypto.randomUUID(),
+      projectId: MAESTRO_PROJECT_ID,
+      title: `${key} · Maestro`,
+      branch: null,
+      cwd,
+      status: "idle",
+      card: { key, url: cardUrl(key, settings.meproUrl) },
+      kind: "maestro",
+      work: { key, kind: "pdd" },
+      prompt: maestroPrompt(key, focus),
+      view: settings.defaultView,
+    };
+    if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
+    setSelectedId(session.id);
+    setDialogOpen(false);
+  });
 
   // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
   // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
@@ -377,7 +420,7 @@ export default function App() {
   // é registrado uma vez; o estado atual vem por esta ref.
   const mcpRef = useRef<Omit<McpContext, "sessionId">>(null!);
   mcpRef.current = {
-    projects,
+    projects: allProjects,
     sessions,
     meproUrl: settings.meproUrl,
     sourceOptions: { meproUrl: settings.meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource },
@@ -505,7 +548,7 @@ export default function App() {
   }, [gitlab, github, teamcity, jenkins, branchKey, buildsKey, refreshMrs]);
 
   // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: 1 chamada só.
-  const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent]).filter((k): k is string => !!k))].sort().join(",");
+  const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent, s.work?.key]).filter((k): k is string => !!k))].sort().join(",");
   const refreshCards = useCallback(async () => {
     if (!mepro || !meproKeys) return;
     const list = await invoke<MeproCard[]>("mepro_cards", { keys: meproKeys.split(",") }).catch(() => null);
@@ -524,6 +567,42 @@ export default function App() {
       if (key && event && meproCards[key]) moveCard(key, event, meproCards[key]);
     }
   }, [mepro, mrs, meproCards, moveCard]);
+
+  // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral), a cada 2 minutos.
+  const [trees, setTrees] = useState<Record<string, MeproCard[]>>({});
+  const pddKeys = [...new Set(sessions.flatMap((s) => (s.work?.kind === "pdd" ? [s.work.key] : [])))].sort().join(",");
+  useEffect(() => {
+    if (!mepro || !pddKeys) return;
+    const load = async () => {
+      const next: Record<string, MeproCard[]> = {};
+      for (const key of pddKeys.split(",")) {
+        const tree = await invoke<MeproCard[]>("mepro_tree", { key }).catch(() => null);
+        if (tree) next[key] = tree;
+      }
+      setTrees(next);
+    };
+    load();
+    const timer = window.setInterval(load, 120_000);
+    return () => window.clearInterval(timer);
+  }, [mepro, pddKeys]);
+
+  // Sessões de antes do maestro (sem `work`): o PDD ou Bug vem da hierarquia do
+  // ME.PRO, uma classificação por chave (a mãe ou o próprio card), uma vez só.
+  const triedWorkRef = useRef(new Set<string>());
+  const workKey = (s: Session) => (s.work || s.kind === "maestro" ? null : (s.parent ?? meproKey(s)));
+  const missingWork = [...new Set(sessions.map(workKey).filter((k): k is string => !!k && !triedWorkRef.current.has(k)))].sort().join(",");
+  useEffect(() => {
+    if (!mepro || !missingWork) return;
+    (async () => {
+      for (const key of missingWork.split(",")) {
+        if (triedWorkRef.current.has(key)) continue;
+        triedWorkRef.current.add(key);
+        const work = workOf(await classifyCard(key, meproApi));
+        if (work) setSessions((prev) => prev.map((s) => (workKey(s) === key ? { ...s, work } : s)));
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mepro, missingWork]);
 
   // Retorno do PR: manda o pedido pronto ao Claude da sessão dona da branch.
   const buildsRef = useRef(builds);
@@ -795,9 +874,9 @@ export default function App() {
   const current = sessions.find((s) => s.id === selectedId) ?? null;
   const onClaude = !!current && centerOf(current.id).active === "claude";
   const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
-  const currentProject = current ? projects.find((p) => p.id === current.projectId) : undefined;
+  const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
   const pending = attentionQueue(sessions).length;
-  const nextProject = next ? projects.find((p) => p.id === next.projectId) : undefined;
+  const nextProject = next ? allProjects.find((p) => p.id === next.projectId) : undefined;
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
@@ -816,6 +895,9 @@ export default function App() {
         width={sidebarWidth}
         projects={projects}
         sessions={sessions}
+        cards={meproCards}
+        trees={trees}
+        onOpenMaestro={(key) => openMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
         selectedId={selectedId}
         filter={filter}
         onFilter={setFilter}
@@ -953,7 +1035,8 @@ export default function App() {
           {view === "board" && !settingsOpen && (
             <Board
               projects={projects}
-              sessions={sessions}
+              sessions={sessions.filter((s) => s.kind !== "maestro")}
+              trees={trees}
               states={mrs}
               builds={builds}
               connected={connected}
@@ -1181,13 +1264,29 @@ export default function App() {
       {dialogOpen && (
         <NewTaskDialog
           projects={projects}
-          defaultProjectId={dialogProjectId ?? currentProject?.id}
+          defaultProjectId={dialogProjectId ?? (current?.kind === "maestro" ? undefined : currentProject?.id)}
           settings={settings}
           jiraConnected={!!jira}
           meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
+            // Bug: a aba abre na tarefa do projeto sob o Bug (criada ou reusada). Se falhar, nada abre.
+            if (plan.bug) {
+              const project = projects.find((p) => p.id === projectId);
+              if (!project) throw new Error("Projeto não encontrado");
+              const task = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
+              plan = bugPlan(task, plan.bug, settings.meproUrl);
+              if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
+            }
+            // Card que já tem aba: foca ela, em vez de abrir um segundo Claude na mesma pasta.
+            const open = plan.card && findCardTab(sessions, plan.card.key);
+            if (open) {
+              setSelectedId(open.id);
+              setDialogOpen(false);
+              return;
+            }
             await createSession(projectId, plan, target);
           }}
+          onOpenMaestro={openMaestro}
           onCancel={() => setDialogOpen(false)}
         />
       )}

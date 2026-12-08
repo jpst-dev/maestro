@@ -1,0 +1,254 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { MeproCard } from "./mepro";
+import type { Session } from "../types";
+import { planTask, type TaskPlan } from "./source";
+
+/**
+ * Trabalho de que a sessão faz parte: um PDD (Iniciativa do PI ou subprojeto
+ * do PD) ou um Bug/Incidente do PF. Agrupa a barra lateral e o quadro.
+ */
+export type WorkKind = "pdd" | "bug";
+export type Work = { key: string; kind: WorkKind };
+
+/** O que o card colado na Nova tarefa é, e para onde ele leva. */
+export type Classified =
+  /** PDD ou história: abre o maestro (`focus` = a história colada). */
+  | { kind: "pdd"; work: Work; focus: string | null; card: MeproCard }
+  /** Tarefa de repositório de um PDD; `parent` é a história. */
+  | { kind: "repo-task"; work: Work; parent: string; card: MeproCard }
+  | { kind: "bug"; work: Work; card: MeproCard }
+  | { kind: "bug-task"; work: Work; parent: string; card: MeproCard }
+  /** TASK-n. */
+  | { kind: "standalone"; card: MeproCard }
+  /** Ideia do PI sem Iniciativa: a planning ainda não aconteceu. */
+  | { kind: "no-planning"; card: MeproCard }
+  /** Ideia com várias Iniciativas: a pessoa escolhe o PDD. */
+  | { kind: "pick-initiative"; options: MeproCard[]; card: MeproCard }
+  /** CP, qualquer outro card, ou erro ao ler: o fluxo de hoje. */
+  | { kind: "plain"; card: MeproCard | null };
+
+export type MeproApi = { issue: (key: string) => Promise<MeproCard>; children: (key: string) => Promise<MeproCard[]> };
+
+/** A REST do ME.PRO pelo backend (comandos `mepro_issue` e `mepro_children`). */
+export const meproApi: MeproApi = {
+  issue: (key) => invoke<MeproCard>("mepro_issue", { key }),
+  children: (key) => invoke<MeproCard[]>("mepro_children", { key }),
+};
+
+const BUG_TYPES = ["Bug", "Incidente", "Bug Improcedente"];
+const isInitiative = (c: MeproCard) => c.profundidade === "iniciativa" || c.tipo === "Iniciativa";
+const pdd = (key: string): Work => ({ key, kind: "pdd" });
+
+/** Raiz de uma história: no PI, o pai; no PD, o primeiro subprojeto acima (ou a raiz). */
+async function storyRoot(story: MeproCard, api: MeproApi): Promise<string | null> {
+  if (story.macro !== "PD") return story.paiKey;
+  let up = story.paiKey;
+  for (let i = 0; up && i < 4; i++) {
+    const c = await api.issue(up);
+    if (c.profundidade === "subprojeto") return c.key;
+    up = c.paiKey;
+  }
+  return story.raizKey;
+}
+
+async function classify(key: string, api: MeproApi): Promise<Classified> {
+  const card = await api.issue(key);
+  if (/^TASK-\d+$/i.test(key)) return { kind: "standalone", card };
+  const macro = card.macro ?? key.split("-")[0];
+
+  if (macro === "PF") {
+    if (BUG_TYPES.includes(card.tipo ?? "")) return card.paiKey ? { kind: "plain", card } : { kind: "bug", work: { key: card.key, kind: "bug" }, card };
+    // Tarefa ou Subtarefa: sobe até o Bug ou Incidente.
+    let up = card.paiKey;
+    for (let i = 0; up && i < 3; i++) {
+      const c = await api.issue(up);
+      if (BUG_TYPES.includes(c.tipo ?? "")) return { kind: "bug-task", work: { key: c.key, kind: "bug" }, parent: card.paiKey!, card };
+      up = c.paiKey;
+    }
+    return { kind: "plain", card };
+  }
+
+  if (macro !== "PI" && macro !== "PD") return { kind: "plain", card };
+  switch (card.profundidade) {
+    case "iniciativa":
+    case "subprojeto":
+      return { kind: "pdd", work: pdd(card.key), focus: null, card };
+    case "tarefa": {
+      const root = await storyRoot(card, api);
+      return root ? { kind: "pdd", work: pdd(root), focus: card.key, card } : { kind: "plain", card };
+    }
+    case "subtarefa": {
+      if (!card.paiKey) return { kind: "plain", card };
+      const root = await storyRoot(await api.issue(card.paiKey), api);
+      return root ? { kind: "repo-task", work: pdd(root), parent: card.paiKey, card } : { kind: "plain", card };
+    }
+  }
+  // A Ideia do PI vem sem profundidade: o PDD é a Iniciativa filha.
+  if (card.tipo === "Ideia") {
+    const options = (await api.children(card.key)).filter(isInitiative);
+    if (options.length === 0) return { kind: "no-planning", card };
+    if (options.length === 1) return { kind: "pdd", work: pdd(options[0].key), focus: null, card: options[0] };
+    return { kind: "pick-initiative", options, card };
+  }
+  return { kind: "plain", card };
+}
+
+/** Tipo do card pela hierarquia do ME.PRO, sem LLM. Erro de leitura vira card comum. */
+export async function classifyCard(key: string, api: MeproApi): Promise<Classified> {
+  try {
+    return await classify(key, api);
+  } catch {
+    return { kind: "plain", card: null };
+  }
+}
+
+/** Linha que a Nova tarefa mostra sobre o card colado. */
+export function classifiedLabel(c: Classified): string {
+  switch (c.kind) {
+    case "pdd":
+      return c.focus ? `História ${c.focus} · PDD ${c.work.key}` : `PDD ${c.work.key}${c.card.titulo ? ` · ${c.card.titulo}` : ""}`;
+    case "repo-task":
+      return `Tarefa de ${c.parent} · PDD ${c.work.key}`;
+    case "bug":
+      return `Bug ${c.work.key}${c.card.titulo ? ` · ${c.card.titulo}` : ""}`;
+    case "bug-task":
+      return `Tarefa do Bug ${c.work.key}`;
+    case "standalone":
+      return "Tarefa avulsa";
+    case "no-planning":
+      return "Ideia sem Iniciativa: a planning ainda não criou o PDD";
+    case "pick-initiative":
+      return "Ideia com várias Iniciativas: escolha o PDD";
+    case "plain":
+      return "";
+  }
+}
+
+/**
+ * Status em que o dev da tarefa já terminou. O ME.PRO não informa a ordem
+ * dos status, então a lista é fixa (spec do chat maestro, seção 5).
+ */
+export const DEV_DONE: readonly string[] = [
+  "Waiting for Build",
+  "Preparação para QA",
+  "Ready For Testing QA",
+  "Tests QA",
+  "Ready for Testing",
+  "QA",
+  "EM TESTES",
+  "Testes Integrados/Hml (STG)",
+  "Preparação para STG",
+  "LIBERADO EM STG",
+  "Deployment",
+  "Preparation For Production",
+];
+
+export function devDone(c: Pick<MeproCard, "status" | "statusCategoria">): boolean {
+  return c.statusCategoria === "done" || DEV_DONE.includes(c.status ?? "");
+}
+
+/** O que o botão da Nova tarefa faz: abrir o maestro, criar a tarefa do Bug ou abrir a aba. */
+export function dialogAction(c: Classified | null): "maestro" | "bug" | "task" {
+  if (c?.kind === "pdd" || c?.kind === "pick-initiative") return "maestro";
+  return c?.kind === "bug" ? "bug" : "task";
+}
+
+const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+
+/** Tarefa do projeto que o Bug já tem (título começando com `[projeto]`), como o app reusa ao criar. */
+export function findBugTask(children: MeproCard[], project: string): MeproCard | null {
+  const prefix = fold(`[${project}]`);
+  return children.find((c) => fold(c.titulo ?? "").startsWith(prefix)) ?? null;
+}
+
+/** Grupo de trabalho que a classificação dá a uma sessão (PDD ou Bug), ou nenhum. */
+export function workOf(c: Classified): Work | null {
+  return c.kind === "pdd" || c.kind === "repo-task" || c.kind === "bug" || c.kind === "bug-task" ? c.work : null;
+}
+
+export type StoryGroup = { key: string; title: string | null; sessions: Session[] };
+/** Um PDD ou Bug na barra lateral: o maestro, as abas diretas e as histórias com as abas delas. */
+export type WorkGroup = { work: Work; title: string | null; maestro: Session | null; direct: Session[]; stories: StoryGroup[]; done: number; total: number };
+export type WorkGroups = { pdds: WorkGroup[]; bugs: WorkGroup[]; loose: Session[] };
+
+const byKey = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key, undefined, { numeric: true });
+
+/**
+ * Sessões agrupadas por trabalho. Num PDD, as histórias vêm da árvore do
+ * ME.PRO (as sem aba ficam "a abrir") e o progresso conta as tarefas com o dev
+ * concluído. `narrowed` (filtro ou busca): só o que tem sessão visível.
+ */
+export function groupByWork(sessions: Session[], cards: Record<string, MeproCard>, trees: Record<string, MeproCard[]>, narrowed: boolean): WorkGroups {
+  const groups = new Map<string, WorkGroup>();
+  const loose: Session[] = [];
+  const storyOf = (g: WorkGroup, key: string) => {
+    let h = g.stories.find((x) => x.key === key);
+    if (!h) g.stories.push((h = { key, title: cards[key]?.titulo ?? null, sessions: [] }));
+    return h;
+  };
+  for (const s of sessions) {
+    if (!s.work) {
+      loose.push(s);
+      continue;
+    }
+    let g = groups.get(s.work.key);
+    if (!g) groups.set(s.work.key, (g = { work: s.work, title: cards[s.work.key]?.titulo ?? null, maestro: null, direct: [], stories: [], done: 0, total: 0 }));
+    if (s.kind === "maestro") g.maestro = s;
+    else if (s.parent && s.parent !== s.work.key) storyOf(g, s.parent).sessions.push(s);
+    else g.direct.push(s);
+  }
+  for (const g of groups.values()) {
+    const tree = trees[g.work.key] ?? [];
+    const stories = tree.filter((c) => c.paiKey === g.work.key);
+    for (const c of stories) storyOf(g, c.key).title = c.titulo;
+    const tasks = tree.filter((c) => stories.some((h) => h.key === c.paiKey));
+    g.total = tasks.length;
+    g.done = tasks.filter(devDone).length;
+    if (narrowed) g.stories = g.stories.filter((h) => h.sessions.length > 0);
+    g.stories.sort(byKey);
+  }
+  const all = [...groups.values()].sort((a, b) => byKey(a.work, b.work));
+  return { pdds: all.filter((g) => g.work.kind === "pdd"), bugs: all.filter((g) => g.work.kind === "bug"), loose };
+}
+
+/** Botões de filtro do quadro: um por PDD ou Bug, com o progresso do dev no PDD. Sem contar abas maestro. */
+export function workChips(sessions: Session[], trees: Record<string, MeproCard[]>): { key: string; label: string; count: number }[] {
+  const g = groupByWork(sessions, {}, trees, false);
+  return [...g.pdds, ...g.bugs]
+    .map((w) => ({
+      key: w.work.key,
+      label: w.work.kind === "pdd" && w.total > 0 ? `${w.work.key} · ${w.done}/${w.total}` : w.work.key,
+      count: sessions.filter((s) => s.kind !== "maestro" && s.work?.key === w.work.key).length,
+    }))
+    .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+}
+
+/** Aba já aberta para o card (o maestro não conta): a Nova tarefa foca ela em vez de abrir outra na mesma pasta. */
+export function findCardTab(sessions: Session[], key: string): Session | null {
+  return sessions.find((s) => s.kind !== "maestro" && s.card?.key === key) ?? null;
+}
+
+/** Plano da aba que abre na tarefa do projeto sob o Bug: o primeiro pedido manda ler o Bug, onde está o problema. */
+export function bugPlan(task: MeproCard, bug: { key: string; title: string }, meproUrl: string): TaskPlan {
+  const own = planTask(task.titulo ?? "", { kind: "card", key: task.key }, meproUrl);
+  const prompt = `Esta tarefa é do Bug ${bug.key} (${bug.title}): leia o Bug pelo MCP do ME.PRO (getIssue ${bug.key}) para entender o problema. ${own.prompt ?? ""}`;
+  return { ...own, prompt, parent: bug.key, work: { key: bug.key, kind: "bug" } };
+}
+
+export type LooseRow = { session: Session; depth: 0 | 1 };
+
+/**
+ * Abas sem PDD nem Bug, por projeto, para a seção Projetos. A subtarefa fica
+ * logo abaixo da aba mãe (a do card `parent`), mesmo que seja de outro projeto;
+ * sem a mãe entre as dadas, fica no próprio projeto.
+ */
+export function looseByProject(loose: Session[]): Map<string, LooseRow[]> {
+  const motherOf = new Map(loose.map((s) => [s.id, s.parent ? loose.find((x) => x.id !== s.id && !x.parent && x.card?.key === s.parent) : undefined]));
+  const out = new Map<string, LooseRow[]>();
+  for (const s of loose) {
+    if (motherOf.get(s.id)) continue;
+    const children = loose.filter((c) => motherOf.get(c.id) === s).map((c) => ({ session: c, depth: 1 as const }));
+    out.set(s.projectId, [...(out.get(s.projectId) ?? []), { session: s, depth: 0 }, ...children]);
+  }
+  return out;
+}

@@ -114,7 +114,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Barra lateral:** arraste a divisória (220 a 480 px); soltar abaixo de
   160 px recolhe para um trilho de 56 px com a sigla e o estado de cada
   sessão. Ctrl+Shift+L (⌘L) ou o botão no topo da barra alterna. Duplo clique na
-  divisória volta a 280 px; setas mexem 16 px (Shift: 64).
+  divisória volta a 280 px; setas mexem 16 px (Shift: 64). As sessões vêm
+  agrupadas por trabalho: PDDs (aba maestro, abas diretas e histórias, com o
+  progresso do dev) e Bugs; as demais ficam no projeto delas, na seção Projetos
+  embaixo, com as subtarefas sob a aba mãe. Projetos e a seção recolhem. O
+  trilho segue a mesma ordem.
 - **Terminal × código** e **coluna de arquivos:** mesmas divisórias.
 - **Divisórias:** classe `.splitter`: linha de 1 px, área de pegar de 9 px e
   destaque `--accent` de 3 px no hover. Use `startDrag` de `src/lib/layout.ts`

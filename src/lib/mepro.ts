@@ -10,6 +10,13 @@ export type MeproCard = {
   statusCategoria: string | null;
   responsavelNome: string | null;
   paiKey: string | null;
+  /** Projeto do card (PI, PD, PF, CP…). */
+  macro: string | null;
+  /** Nível na hierarquia (iniciativa, subprojeto, tarefa, subtarefa…); a Ideia do PI vem sem. */
+  profundidade: string | null;
+  raizKey: string | null;
+  /** Só na leitura de um card (`mepro_issue`). */
+  descricao?: string | null;
 };
 
 /** O que fazer com o status do card ao abrir a aba e ao mergear o MR. */
@@ -28,9 +35,11 @@ const BEFORE_BUILD = [IN_DEV, IN_REVIEW, "Em Andamento"];
 
 /**
  * Chave do ME.PRO da sessão: a do card de onde nasceu ou, se abriu por uma
- * branch (`feature/PI-6037`), a que está no nome dela. Issues do Jira ficam de fora.
+ * branch (`feature/PI-6037`), a que está no nome dela. Issues do Jira ficam de
+ * fora, e a aba maestro também: ela nunca move o status do PDD.
  */
-export function meproKey(s: Pick<Session, "card" | "branch">): string | null {
+export function meproKey(s: Pick<Session, "card" | "branch" | "kind">): string | null {
+  if (s.kind === "maestro") return null;
   if (s.card) return s.card.tracker === "jira" ? null : s.card.key;
   return s.branch?.match(/(?:^|\/)([A-Z][A-Z0-9]*-\d+)(?![\w])/)?.[1] ?? null;
 }

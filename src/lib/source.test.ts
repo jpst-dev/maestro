@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardUrl, parseSource, planTask } from "./source";
+import { cardUrl, parseSource, planTask, reuseTarget } from "./source";
 import { ME_MEPRO_URL } from "./edition";
 
 /** Como no ME.Maestro: ME.PRO configurado. */
@@ -101,5 +101,22 @@ describe("planTask", () => {
   });
   it("endereço do ME.PRO configurável", () => {
     expect(cardUrl("PF-1", "https://mepro.exemplo.com/")).toBe("https://mepro.exemplo.com/pf-1");
+  });
+});
+
+describe("reuseTarget", () => {
+  const nova = { kind: "new-worktree", dirName: "PI-1", branch: "feature/PI-1", existing: false } as const;
+  it("usa a worktree que já está na branch", () => {
+    expect(reuseTarget(nova, [], [{ path: "C:/wt/PI-1", branch: "feature/PI-1", main: false }])).toEqual({ kind: "existing", path: "C:/wt/PI-1", branch: "feature/PI-1" });
+    // A pasta principal na mesma branch não conta: abre outra worktree.
+    expect(reuseTarget(nova, ["feature/PI-1"], [{ path: "C:/repo", branch: "feature/PI-1", main: true }])).toMatchObject({ kind: "new-worktree", existing: true });
+  });
+  it("abre a branch local ou só remota sem criar outra", () => {
+    expect(reuseTarget(nova, ["feature/PI-1"], [])).toMatchObject({ kind: "new-worktree", existing: true });
+    expect(reuseTarget(nova, ["origin/feature/PI-1"], [])).toMatchObject({ kind: "new-worktree", existing: true, branch: "feature/PI-1" });
+  });
+  it("branch nova continua nova; outros alvos não mudam", () => {
+    expect(reuseTarget(nova, ["main"], [])).toEqual(nova);
+    expect(reuseTarget({ kind: "main" }, ["feature/PI-1"], [])).toEqual({ kind: "main" });
   });
 });

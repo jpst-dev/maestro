@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Project, Session } from "../types";
 import { findProject, runTool, type McpContext } from "./mcpTools";
 import { MEWEB_DRAFT, type RepoConfig } from "./recipe";
+import { MAESTRO_PROJECT, MAESTRO_PROJECT_ID } from "./maestro";
 
 const projects: Project[] = [
   { id: "p1", name: "meweb", path: "C:\\ME\\Sandboxes\\MEWeb", color: "#fff", mono: "ME" },
@@ -69,7 +70,7 @@ describe("ferramentas", () => {
 
   it("create_task na pasta principal e erro do git vira erro da ferramenta", async () => {
     const c = ctx({ createTask: async () => Promise.reject("fatal: não é um repositório") });
-    const r = await runTool("create_task", { where: "main" }, c);
+    const r = await runTool("create_task", { project: "meweb", where: "main" }, c);
     expect(r).toEqual({ ok: false, text: "Não foi possível abrir a tarefa: fatal: não é um repositório" });
   });
 
@@ -92,9 +93,73 @@ describe("ferramentas", () => {
 
     expect((await runTool("create_task", { project: "meweb", where: "C:/nada" }, c)).text).toContain("feature/PI-9 em C:\\orca");
     expect((await runTool("create_task", { project: "meweb", parent: "não é chave" }, c)).ok).toBe(false);
-    // Abrir a própria PI não a faz mãe de si mesma.
-    await runTool("create_task", { project: "meweb", from: "PI-6024" }, c);
-    expect((c.createTask as ReturnType<typeof vi.fn>).mock.calls[2][1].parent).toBeNull();
+    // Abrir a própria PI (de dentro de uma subtarefa dela) não a faz mãe de si mesma.
+    const sub: Session = { id: "sub", projectId: "p1", title: "PF-1", status: "idle", branch: "feature/PF-1", cwd: "c", card: { key: "PF-1", url: "u" }, parent: "PI-6024" };
+    const c3 = ctx({ sessionId: "sub", sessions: [...sessions, sub] });
+    await runTool("create_task", { project: "meweb", from: "PI-6024" }, c3);
+    expect((c3.createTask as ReturnType<typeof vi.fn>).mock.calls[0][1].parent).toBeNull();
+  });
+
+  it("create_task herda o work de quem chama e repassa a base", async () => {
+    const maestro: Session = { id: "m", projectId: "maestro", title: "PI-5877 · Maestro", status: "idle", branch: null, cwd: "C:/pdd/PI-5877", card: { key: "PI-5877", url: "u" }, kind: "maestro", work: { key: "PI-5877", kind: "pdd" } };
+    const c = ctx({ sessionId: "m", sessions: [...sessions, maestro] });
+    const r = await runTool("create_task", { project: "meweb", from: "PI-6034", parent: "PI-6023", base: "feature/PI-6038" }, c);
+    expect(r.ok).toBe(true);
+    const [, plan, target] = (c.createTask as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(plan.work).toEqual({ key: "PI-5877", kind: "pdd" });
+    expect(plan.parent).toBe("PI-6023");
+    expect(target).toEqual({ kind: "new-worktree", dirName: "PI-6034", branch: "feature/PI-6034", existing: false, base: "feature/PI-6038" });
+
+    // Quem chama sem work: a aba nova também fica sem.
+    const c2 = ctx();
+    await runTool("create_task", { project: "meweb", from: "PI-6035" }, c2);
+    const [, plan2, target2] = (c2.createTask as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(plan2.work).toBeNull();
+    expect(target2.base).toBeUndefined();
+  });
+
+  it("create_task recusa um card que já tem aba", async () => {
+    const aba: Session = { id: "s9", projectId: "p1", title: "PI-6034 · backend", status: "idle", branch: "feature/PI-6034", cwd: "c", worktreePath: "c", card: { key: "PI-6034", url: "u" } };
+    const c = ctx({ sessions: [...sessions, aba] });
+    const r = await runTool("create_task", { project: "meweb", from: "pi-6034" }, c);
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("s9");
+    expect(r.text).toContain("PI-6034 · backend");
+    expect(c.createTask).not.toHaveBeenCalled();
+  });
+
+  it("create_task recusa a pasta principal ocupada", async () => {
+    const local: Session = { id: "l", projectId: "p1", title: "ajuste local", status: "idle", branch: "develop", cwd: "C:\\ME\\Sandboxes\\MEWeb" };
+    const wt: Session = { id: "w", projectId: "p1", title: "numa worktree", status: "idle", branch: "x", cwd: "c", worktreePath: "c" };
+    const c = ctx({ sessions: [...sessions, local, wt] });
+    const r = await runTool("create_task", { project: "meweb", where: "main" }, c);
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("ajuste local");
+    expect(c.createTask).not.toHaveBeenCalled();
+    // Aba em worktree não ocupa a pasta principal.
+    const c2 = ctx({ sessions: [...sessions, wt] });
+    expect((await runTool("create_task", { project: "meweb", where: "main" }, c2)).ok).toBe(true);
+  });
+
+  it("list_sessions e read_session mostram work e kind", async () => {
+    const m: Session = { id: "m", projectId: "p1", title: "PI-5877 · Maestro", status: "idle", branch: null, cwd: "c", kind: "maestro", work: { key: "PI-5877", kind: "pdd" } };
+    const c = ctx({ sessions: [...sessions, m] });
+    const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
+    expect(list[1]).toMatchObject({ work: { key: "PI-5877", kind: "pdd" }, kind: "maestro" });
+    expect(list[0]).toMatchObject({ work: null, kind: null });
+    expect((await runTool("read_session", { session: "m" }, c)).text).toContain('"kind": "maestro"');
+  });
+
+  it("projeto interno do maestro fica fora do list_projects e do findProject", async () => {
+    const m: Session = { id: "m", projectId: MAESTRO_PROJECT_ID, title: "PI-5877 · Maestro", status: "idle", branch: null, cwd: "d", kind: "maestro", work: { key: "PI-5877", kind: "pdd" } };
+    const c = ctx({ sessionId: "m", projects: [...projects, MAESTRO_PROJECT], sessions: [...sessions, m] });
+    expect(JSON.parse((await runTool("list_projects", {}, c)).text).map((p: { name: string }) => p.name)).toEqual(["meweb", "service-sheet-api"]);
+    expect(findProject(undefined, c)).toBeNull();
+    expect(findProject("maestro", c)).toBeNull();
+    // Do maestro, create_task precisa dizer o projeto.
+    const r = await runTool("create_task", { from: "PI-6034" }, c);
+    expect(r).toEqual({ ok: false, text: 'Projeto "(desta sessão)" não encontrado. Projetos: meweb, service-sheet-api.' });
+    expect(JSON.parse((await runTool("list_sessions", {}, c)).text)[1].project).toBe("Maestro");
   });
 
   it("add_project por pasta ou clonando na pasta dos projetos", async () => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { cardLine, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
-const card = (status: string, statusCategoria: string): MeproCard => ({ key: "PI-1", titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null });
+const card = (status: string, statusCategoria: string): MeproCard => ({ key: "PI-1", titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro: "PI", profundidade: "subtarefa", raizKey: null });
 
 describe("mepro", () => {
   it("abrir a aba tira o card de To Do", () => {
@@ -29,6 +29,10 @@ describe("mepro", () => {
     expect(nextStatus(card(IN_REVIEW, "in_progress"), "review")).toBeNull();
     expect(nextStatus(card("QA", "in_progress"), "review")).toBeNull();
     expect(nextStatus(card(IN_REVIEW, "in_progress"), "merged")).toBe(WAITING_BUILD);
+  });
+
+  it("aba maestro não tem chave para mover status", () => {
+    expect(meproKey({ card: { key: "PI-5877", url: "" }, branch: null, kind: "maestro" })).toBeNull();
   });
 
   it("chave só de cards do ME.PRO", () => {

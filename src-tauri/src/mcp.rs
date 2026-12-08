@@ -195,6 +195,7 @@ pub fn tools() -> Value {
                 "name": { "type": "string", "description": "Opcional. Nome curto da tarefa." },
                 "where": { "type": "string", "description": "worktree (padrão: worktree e branch novas), main (pasta principal do projeto) ou o caminho/branch de uma worktree que já existe (ex.: uma criada pelo Orca)." },
                 "parent": { "type": "string", "description": "Opcional. Chave do card da tarefa mãe (ex.: PI-6024), para agrupar as subtarefas. Padrão: a tarefa desta sessão." },
+                "base": { "type": "string", "description": "Opcional. Branch de onde a branch nova nasce (ex.: a de uma tarefa irmã ainda não mergeada). Padrão: a branch padrão do remoto." },
                 "instructions": { "type": "string", "description": "Opcional. Contexto para o Claude da aba nova (markdown): o que foi decidido na análise, o escopo desta subtarefa, o que não é com ela, contratos combinados com as outras." }
             }}
         },
@@ -420,6 +421,8 @@ mod tests {
         let list = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), |_, _| unreachable!()).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "commit_info", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
+        let create = &list["result"]["tools"][6]["inputSchema"]["properties"];
+        assert!(create["base"]["description"].as_str().unwrap().contains("branch padrão do remoto"));
 
         let prompts = handle_rpc(&json!({"jsonrpc":"2.0","id":5,"method":"prompts/list"}), |_, _| unreachable!()).unwrap();
         assert_eq!(prompts["result"]["prompts"][0]["name"], "quebrar-pi");
