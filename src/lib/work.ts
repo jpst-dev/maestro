@@ -234,3 +234,21 @@ export function bugPlan(task: MeproCard, bug: { key: string; title: string }, me
   const prompt = `Esta tarefa é do Bug ${bug.key} (${bug.title}): leia o Bug pelo MCP do ME.PRO (getIssue ${bug.key}) para entender o problema. ${own.prompt ?? ""}`;
   return { ...own, prompt, parent: bug.key, work: { key: bug.key, kind: "bug" } };
 }
+
+export type LooseRow = { session: Session; depth: 0 | 1 };
+
+/**
+ * Abas sem PDD nem Bug, por projeto, para a seção Projetos. A subtarefa fica
+ * logo abaixo da aba mãe (a do card `parent`), mesmo que seja de outro projeto;
+ * sem a mãe entre as dadas, fica no próprio projeto.
+ */
+export function looseByProject(loose: Session[]): Map<string, LooseRow[]> {
+  const motherOf = new Map(loose.map((s) => [s.id, s.parent ? loose.find((x) => x.id !== s.id && !x.parent && x.card?.key === s.parent) : undefined]));
+  const out = new Map<string, LooseRow[]>();
+  for (const s of loose) {
+    if (motherOf.get(s.id)) continue;
+    const children = loose.filter((c) => motherOf.get(c.id) === s).map((c) => ({ session: c, depth: 1 as const }));
+    out.set(s.projectId, [...(out.get(s.projectId) ?? []), { session: s, depth: 0 }, ...children]);
+  }
+  return out;
+}

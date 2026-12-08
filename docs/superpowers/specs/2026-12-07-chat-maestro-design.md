@@ -27,7 +27,7 @@ O objetivo é colar a PI em **Nova tarefa** e deixar o Maestro fazer o resto:
 4. Uma só aprovação, no chat do maestro, para criar os cards e abrir as abas.
 5. Funcionar também para um PDD que já foi dividido, como a PI-5877 hoje:
    o maestro compara o ME.PRO com as abas e só propõe o que falta.
-6. Barra lateral organizada por trabalho: PDDs, Bugs e Avulsas.
+6. Barra lateral organizada por trabalho: PDDs e Bugs; o resto fica no projeto.
 7. Quadro com filtro por PDD ou Bug, mostrando o progresso.
 8. Fase 2: um painel do PDD no topo da aba maestro e avisos automáticos das
    abas filhas para o maestro.
@@ -211,7 +211,7 @@ precisar informar.
 
 **Sessões antigas** (com `parent` e sem `work`): ao carregar, com o ME.PRO
 conectado, o app resolve o `work` uma vez pela regra da seção 1 e salva. Sem o
-ME.PRO, elas ficam em Avulsas, ou agrupadas pelo `parent` como hoje.
+ME.PRO, elas ficam no projeto delas, embaixo da aba mãe (seção 5).
 
 ### 5. Barra lateral por trabalho
 
@@ -228,12 +228,19 @@ PDDs
 Bugs
 ▾ PF-94400 flag Emissor
       MW destinatário
-Avulsas
-   MW ajuste local
+Projetos                                  +
+▾ MW meweb
+      MW ajuste local
+  GR grpc
 ```
 
-- As seções são **PDDs**, **Bugs** e **Avulsas**, e cada uma só aparece se tiver
-  algo. Avulsas são as sessões sem `work`.
+- As seções são **PDDs** e **Bugs**, que só aparecem se tiverem algo, e
+  **Projetos**, sempre embaixo. As sessões sem `work` moram no projeto delas,
+  com as subtarefas embaixo da aba mãe (a do card `parent`), mesmo de outro
+  projeto. Não existe seção "Avulsas": a regra para a pessoa é "se é de um PDD
+  ou Bug, está lá; senão, está no projeto". Sem o ME.PRO (edição pessoal), a
+  barra fica só com Projetos, como antes. Cada projeto e a seção Projetos
+  recolhem, e recolhidos mostram o estado agregado.
 - **PDD:** a linha tem chave, título curto e progresso. Logo abaixo vem a aba
   maestro, depois as histórias como subgrupos, e as abas de repositório dentro
   de cada história. Histórias do ME.PRO que ainda não têm aba aparecem
@@ -369,8 +376,8 @@ quadro (7).
   dos cards citados (PI-5877, PI-2388, PI-6023, PI-6034, PD-104382, PD-89824,
   PF-94400, PF-94532, TASK-104070, um card do CP).
 - Agrupamento da barra lateral e do quadro, no estilo do `board.test.ts`:
-  PDD com duas histórias num grupo só, Bug com duas abas, Avulsas, filtro e
-  busca.
+  PDD com duas histórias num grupo só, Bug com duas abas, abas soltas no
+  projeto embaixo da mãe, filtro e busca.
 - Texto do primeiro pedido do maestro, no estilo do teste do `quebrar_pi` em
   `mcp.rs`.
 - Fluxo de Bug: criação da tarefa e reuso da que já existe, com o servidor de

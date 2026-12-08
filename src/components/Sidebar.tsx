@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Limit, Project, Session } from "../types";
 import { aggregateLook, latestLimits, LOOK_LABEL, lookOf, needsYou, resetLabel, statusLabel, usageLevel } from "../lib/attention";
 import { matchesSearch } from "../lib/search";
-import { groupByWork, type WorkGroup } from "../lib/work";
+import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
 import { MAESTRO_PROJECT } from "../lib/maestro";
 import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
@@ -226,7 +226,11 @@ export function Sidebar(p: Props) {
     );
   };
 
-  const projectsFolded = collapsed.has("projects");
+  // Abas sem PDD nem Bug moram no projeto delas, com as subtarefas embaixo da mãe.
+  const looseRows = looseByProject(groups.loose);
+  const projectsFolded = folded("projects");
+  const projectsLook = projectsFolded ? aggregateLook(groups.loose) : null;
+  const shownProjects = p.projects.filter((x) => !narrowed || looseRows.has(x.id));
 
   return (
     <nav className="sidebar" aria-label="Projetos e sessões" style={p.width ? { width: p.width } : undefined}>
@@ -305,56 +309,78 @@ export function Sidebar(p: Props) {
             {groups.bugs.map(workGroup)}
           </>
         )}
-        {groups.loose.length > 0 && (
-          <>
-            <div className="sidebar-section">
-              <span>Avulsas</span>
-            </div>
-            {groups.loose.map((s) => row(s))}
-          </>
+        {(!narrowed || shownProjects.length > 0) && (
+          <div className="sidebar-section">
+            <button type="button" className="section-toggle" aria-expanded={!projectsFolded} onClick={() => toggle("projects")}>
+              Projetos
+              <ChevronIcon open={!projectsFolded} />
+              {projectsLook && <StatusIcon look={projectsLook} size={12} label={`Projetos: ${LOOK_LABEL[projectsLook]}`} />}
+            </button>
+            <button type="button" className="icon-btn" aria-label="Adicionar projeto" data-tip="Adicionar projeto" onClick={p.onAddProject}>
+              <PlusIcon />
+            </button>
+          </div>
         )}
-
-        <div className="sidebar-section">
-          <button type="button" className="section-toggle" aria-expanded={!projectsFolded} onClick={() => toggle("projects")}>
-            Projetos
-            <ChevronIcon open={!projectsFolded} />
-          </button>
-          <button type="button" className="icon-btn" aria-label="Adicionar projeto" data-tip="Adicionar projeto" onClick={p.onAddProject}>
-            <PlusIcon />
-          </button>
-        </div>
         {p.projects.length === 0 && (
           <button type="button" className="nav-row" onClick={p.onAddProject}>
             <FolderIcon /> Adicionar projeto
           </button>
         )}
         {!projectsFolded &&
-          p.projects.map((proj) => (
-            <header key={proj.id} className="project-header" title={proj.path}>
-              <span className="project-toggle">
+          shownProjects.map((proj) => {
+            const rows = looseRows.get(proj.id) ?? [];
+            const fold = rows.length > 0 && folded(proj.id);
+            const look = fold ? aggregateLook(rows.map((r) => r.session)) : null;
+            const name = (
+              <>
                 <Monogram project={proj} size={18} />
                 <span className="project-name">{proj.name}</span>
-              </span>
-              <span className="project-actions">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label={`Nova tarefa em ${proj.name}`}
-                  data-tip={`Nova tarefa em ${proj.name}`}
-                  onClick={() => p.onNewTaskIn(proj.id)}
-                >
-                  <PlusIcon />
-                </button>
-                <ProjectMenu
-                  name={proj.name}
-                  sessions={p.sessions.filter((s) => s.projectId === proj.id).length}
-                  onEdit={() => p.onEditProject(proj.id)}
-                  onReveal={() => p.onRevealProject(proj.id)}
-                  onRemove={() => p.onRemoveProject(proj.id)}
-                />
-              </span>
-            </header>
-          ))}
+              </>
+            );
+            return (
+              <section key={proj.id} className="project" aria-label={proj.name}>
+                <header className="project-header" data-folded={fold || undefined} title={proj.path}>
+                  {rows.length > 0 ? (
+                    <button
+                      type="button"
+                      className="project-toggle"
+                      aria-expanded={!fold}
+                      title={`${proj.path}
+${fold ? "Mostrar" : "Recolher"} as sessões`}
+                      onClick={() => toggle(proj.id)}
+                    >
+                      {name}
+                      <span className="project-chevron">
+                        <ChevronIcon open={!fold} />
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="project-toggle">{name}</span>
+                  )}
+                  {look && <StatusIcon look={look} size={12} label={`${proj.name}: ${LOOK_LABEL[look]}`} />}
+                  <span className="project-actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Nova tarefa em ${proj.name}`}
+                      data-tip={`Nova tarefa em ${proj.name}`}
+                      onClick={() => p.onNewTaskIn(proj.id)}
+                    >
+                      <PlusIcon />
+                    </button>
+                    <ProjectMenu
+                      name={proj.name}
+                      sessions={p.sessions.filter((s) => s.projectId === proj.id).length}
+                      onEdit={() => p.onEditProject(proj.id)}
+                      onReveal={() => p.onRevealProject(proj.id)}
+                      onRemove={() => p.onRemoveProject(proj.id)}
+                    />
+                  </span>
+                </header>
+                {!fold && rows.map((r) => row(r.session, r.depth))}
+              </section>
+            );
+          })}
       </div>
 
       <SidebarFooter sessions={p.sessions} onSettings={p.onSettings} />
@@ -441,12 +467,13 @@ function SidebarRail(p: Props) {
   );
 }
 
-/** Grupos do trilho, na mesma ordem das seções: cada PDD, cada Bug e as avulsas. */
+/** Grupos do trilho, na mesma ordem das seções: cada PDD, cada Bug e cada projeto. */
 function railGroups(p: Props): { label: string; sessions: Session[] }[] {
   const own = p.sessions.filter((s) => p.filter === "all" || needsYou(s));
   const g = groupByWork(own, p.cards, p.trees, true);
+  const loose = looseByProject(g.loose);
   return [
     ...[...g.pdds, ...g.bugs].map((w) => ({ label: w.work.key, sessions: sessionsOf(w) })),
-    ...(g.loose.length ? [{ label: "Avulsas", sessions: g.loose }] : []),
+    ...p.projects.filter((x) => loose.has(x.id)).map((x) => ({ label: x.name, sessions: loose.get(x.id)!.map((r) => r.session) })),
   ];
 }

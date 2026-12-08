@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, workChips, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -178,6 +178,16 @@ describe("groupByWork", () => {
   it("grupos e histórias em ordem de chave", () => {
     const g = groupByWork([ses("b", { work: { key: "PI-900", kind: "pdd" } }), ses("a", { work: { key: "PI-10000", kind: "pdd" } })], {}, {}, false);
     expect(g.pdds.map((x) => x.work.key)).toEqual(["PI-900", "PI-10000"]);
+  });
+
+  it("abas soltas ficam no projeto delas, com as subtarefas embaixo da mãe, mesmo de outro projeto", () => {
+    const pi = ses("pi", { card: { key: "PI-1", url: "" } });
+    const sub = ses("sub", { projectId: "api", parent: "PI-1" });
+    const orfa = ses("orfa", { projectId: "api", parent: "PI-9" });
+    const solta = ses("solta", { projectId: "api" });
+    const g = looseByProject([sub, pi, orfa, solta]);
+    expect(g.get("p1")?.map((r) => [r.session.id, r.depth])).toEqual([["pi", 0], ["sub", 1]]);
+    expect(g.get("api")?.map((r) => [r.session.id, r.depth])).toEqual([["orfa", 0], ["solta", 0]]);
   });
 
   it("acha a aba aberta do card, sem contar o maestro", () => {
