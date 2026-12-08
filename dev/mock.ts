@@ -40,6 +40,22 @@ const banner = (cwd: string) =>
   `│\x1b[0m   cwd: ${cwd.padEnd(36)}\x1b[38;5;174m│\r\n` +
   "╰───────────────────────────────────────────╯\x1b[0m\r\n\r\n> ";
 
+// Hierarquia do ME.PRO simulada (os cards da classificação do chat maestro).
+const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, titulo: string, status = "To Do", more: Record<string, unknown> = {}) => ({
+  key, titulo, macro: key.split("-")[0], tipo, profundidade, status, statusCategoria: status === "To Do" ? "todo" : "in_progress", responsavelNome: "João Teixeira", paiKey, raizKey: null, ...more,
+});
+const hierarchy = [
+  mc("PI-5302", "Ideia", null, null, "FRS obrigatório"),
+  mc("PI-5877", "Iniciativa", "iniciativa", "PI-5302", "Obrigatoriedade FRS", "In Development", { descricao: "Tornar o FRS obrigatório por nível." }),
+  mc("PI-6023", "Tarefa", "tarefa", "PI-5877", "Configurar por nível"),
+  mc("PI-6034", "Tarefa", "subtarefa", "PI-6023", "[meweb] [Backend] FRS por nível", "Waiting for Build"),
+  mc("PI-6037", "Tarefa", "subtarefa", "PI-6023", "[prefs] [BFF] FRS por nível", "In Development"),
+  mc("PI-6024", "Tarefa", "tarefa", "PI-5877", "Replicar para filiais"),
+  mc("PF-94400", "Incidente", null, null, "Flag Emissor não respeitada"),
+  mc("PF-94532", "Tarefa", "tarefa", "PF-94400", "[meweb] Flag Emissor"),
+];
+const byKey = Object.fromEntries(hierarchy.map((c) => [c.key, c]));
+
 mockWindows("main");
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
@@ -69,6 +85,21 @@ mockIPC(
           .filter((c) => !a.keys || a.keys.includes(c.key));
       case "mepro_transition":
         return (moved[a.key] = a.status);
+      case "mepro_issue":
+        if (!byKey[a.key]) throw `ME.PRO: card ${a.key} não encontrado`;
+        return byKey[a.key];
+      case "mepro_children":
+        return hierarchy.filter((c) => c.paiKey === a.key);
+      case "mepro_tree": {
+        const kids = hierarchy.filter((c) => c.paiKey === a.key);
+        return [...kids, ...hierarchy.filter((c) => kids.some((k) => k.key === c.paiKey))];
+      }
+      case "mepro_docs":
+        return "Doc do PDD: regras de obrigatoriedade por nível.";
+      case "mepro_bug_task":
+        return { ...mc("PF-94999", "Tarefa", "tarefa", a.bug, `[${a.project}] ${a.title}`) };
+      case "pdd_prepare":
+        return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
       case "github_status":
         return { username: "jpst-dev", name: null, scopes: [], expiresAt: null };
       case "jira_connect":

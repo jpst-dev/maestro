@@ -4,6 +4,7 @@ import type { Project, TaskTarget, Worktree } from "../types";
 import { parseSource, planTask, SOURCE_HINT, type IssueDetails, type TaskPlan } from "../lib/source";
 import type { Settings } from "../lib/storage";
 import type { MeproCard } from "../lib/mepro";
+import { classifiedLabel, classifyCard, dialogAction, findBugTask, type Classified, type MeproApi } from "../lib/work";
 
 type Props = {
   projects: Project[];
@@ -15,13 +16,23 @@ type Props = {
   meproConnected: boolean;
   /** Rejeita com uma mensagem de erro para mostrar no diálogo. */
   onCreate: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<void>;
+  /** PDD ou história: abre (ou foca) a aba maestro do PDD. Rejeita com a mensagem de erro. */
+  onOpenMaestro: (key: string, focus: string | null) => Promise<void>;
   onCancel: () => void;
+};
+
+/** Card do ME.PRO lido e classificado; `bugChildren` só para Bug. */
+type Classification = { key: string; c: Classified; bugChildren: MeproCard[] };
+
+const meproApi: MeproApi = {
+  issue: (k) => invoke<MeproCard>("mepro_issue", { key: k }),
+  children: (k) => invoke<MeproCard[]>("mepro_children", { key: k }),
 };
 
 /** O que foi lido da origem: nada a ler, lendo, lido ou erro. */
 type Details = { key: string } & ({ loading: true } | { issue: IssueDetails | null } | { error: string });
 
-export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onCancel }: Props) {
+export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, onCancel }: Props) {
   const meproUrl = settings.meproUrl;
   const ref = useRef<HTMLDialogElement>(null);
   const sourceRef = useRef<HTMLInputElement>(null);
@@ -110,6 +121,29 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailsKey, jiraConnected, settings.jiraUrl, settings.githubUrl, settings.gitlabUrl]);
+  // Card do ME.PRO: descobre o tipo (PDD, Bug…) para escolher o caminho.
+  const cardKey = source?.kind === "card" && meproConnected ? source.key : null;
+  const [classification, setClassification] = useState<Classification | null>(null);
+  useEffect(() => {
+    if (!cardKey) return;
+    let alive = true;
+    const timer = window.setTimeout(async () => {
+      const c = await classifyCard(cardKey, meproApi);
+      const bugChildren = c.kind === "bug" ? await meproApi.children(c.work.key).catch(() => []) : [];
+      if (alive) setClassification({ key: cardKey, c, bugChildren });
+    }, 350);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [cardKey]);
+  const classified = classification && classification.key === cardKey ? classification.c : null;
+  const classifying = !!cardKey && !classified;
+  const action = dialogAction(classified);
+  const [pick, setPick] = useState<string | null>(null);
+  const initiative = classified?.kind === "pick-initiative" ? (classified.options.find((o) => o.key === pick) ?? classified.options[0]) : null;
+  const bugTask = classified?.kind === "bug" && project ? findBugTask(classification!.bugChildren, project.name) : null;
+
   const current = details && details.key === detailsKey ? details : null;
   const issue = current && "issue" in current ? current.issue : null;
   const reading = !!current && "loading" in current;
@@ -117,7 +151,20 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const fromBranch = source?.kind === "branch";
 
   const submit = async () => {
-    if (!projectId || busy) return;
+    if (busy || classifying) return;
+    if (action === "maestro" && classified) {
+      setBusy(true);
+      setError(null);
+      try {
+        if (classified.kind === "pdd") await onOpenMaestro(classified.work.key, classified.focus);
+        else if (initiative) await onOpenMaestro(initiative.key, null);
+      } catch (e) {
+        setError(String(e));
+        setBusy(false);
+      }
+      return;
+    }
+    if (!projectId) return;
     let t: TaskTarget;
     if (target === "new-worktree") t = { kind: "new-worktree", dirName: plan.dirName, branch: plan.branch, existing: plan.existingBranch };
     else if (target === "main") t = { kind: "main" };
@@ -128,8 +175,15 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     }
     setBusy(true);
     setError(null);
+    // Tarefa de PDD ou de Bug entra no grupo dele; Bug cria (ou reusa) a tarefa do projeto.
+    const full: TaskPlan =
+      classified?.kind === "repo-task" || classified?.kind === "bug-task"
+        ? { ...plan, parent: classified.parent, work: classified.work }
+        : classified?.kind === "bug"
+          ? { ...plan, bug: { key: classified.work.key, title: classified.card.titulo ?? classified.work.key } }
+          : plan;
     try {
-      await onCreate(projectId, plan, t);
+      await onCreate(projectId, full, t);
     } catch (e) {
       setError(String(e));
       setBusy(false);
@@ -147,14 +201,18 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
       >
         <h2>Nova tarefa</h2>
 
-        <label htmlFor="task-project">Projeto</label>
-        <select id="task-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        {action !== "maestro" && (
+          <>
+            <label htmlFor="task-project">Projeto</label>
+            <select id="task-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
 
         <label htmlFor="task-from">
           Criar a partir de <span className="optional">[Opcional]</span>
@@ -180,7 +238,17 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
         {source && source.kind !== "name" && (
           <p className="muted small hint source-hint">
             <span className="source-kind">{SOURCE_HINT[source.kind]}</span>{" "}
-            {source.kind === "card" && <>· o Claude abre lendo o card {source.key} e espera você confirmar o plano.</>}
+            {source.kind === "card" && classified && classifiedLabel(classified) ? (
+              <>
+                · <span className="source-title">{classifiedLabel(classified)}</span>
+                {action === "maestro" && <>. A aba maestro lê o PDD e propõe a divisão; nada é criado sem o seu ok.</>}
+                {classified.kind === "no-planning" && <>. Abre como card comum.</>}
+                {(classified.kind === "repo-task" || classified.kind === "bug-task") && <>. A aba entra no grupo de {classified.work.key}.</>}
+              </>
+            ) : (
+              source.kind === "card" && !classifying && <>· o Claude abre lendo o card {source.key} e espera você confirmar o plano.</>
+            )}
+            {classifying && <> · lendo…</>}
             {source.kind === "branch" && <>· a worktree abre na branch <span className="mono">{source.branch}</span>.</>}
             {source.kind === "jira" && !issue && <>· o Claude abre lendo a issue {source.key}{jiraConnected ? "" : " (conecte o Jira nas Configurações para trazer o texto)"}.</>}
             {source.kind === "issue" && !issue && <>· o Claude abre lendo a issue #{source.number}.</>}
@@ -196,53 +264,85 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           </p>
         )}
 
-        <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
-        <input
-          id="task-title"
-          placeholder={source?.kind === "name" ? source.text : issue?.title || "Ex.: Corrigir login SSO"}
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
+        {classified?.kind === "pick-initiative" && (
+          <>
+            <label htmlFor="task-initiative">PDD</label>
+            <select id="task-initiative" value={initiative?.key ?? ""} onChange={(e) => setPick(e.target.value)}>
+              {classified.options.map((o) => (
+                <option key={o.key} value={o.key}>
+                  {o.key}
+                  {o.titulo ? ` · ${o.titulo}` : ""}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        {classified?.kind === "bug" && project && (
+          <p className="muted small hint">
+            {bugTask ? (
+              <>
+                Vou usar a tarefa <span className="mono">{bugTask.key}</span>, que o Bug já tem para {project.name}, e abrir em {project.name}.
+              </>
+            ) : (
+              <>
+                Vou criar a tarefa <span className="mono">[{project.name}] {classified.card.titulo ?? classified.work.key}</span> sob {classified.work.key} e abrir em {project.name}.
+              </>
+            )}
+          </p>
+        )}
 
-        <fieldset className="choices">
-          <legend>Onde trabalhar</legend>
-          {isGit && (
-            <label className="choice">
-              <input type="radio" name="target" checked={target === "new-worktree"} onChange={() => setTarget("new-worktree")} />
-              <span>
-                Nova worktree
-                <span className="muted small block">
-                  {fromBranch ? "Branch existente " : "Branch nova "}
-                  <span className="mono">{plan.branch}</span>, numa pasta separada. Ideal para várias tarefas no mesmo repo.
+        {action !== "maestro" && (
+          <>
+            <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
+            <input
+              id="task-title"
+              placeholder={source?.kind === "name" ? source.text : issue?.title || "Ex.: Corrigir login SSO"}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+    
+            <fieldset className="choices">
+              <legend>Onde trabalhar</legend>
+              {isGit && (
+                <label className="choice">
+                  <input type="radio" name="target" checked={target === "new-worktree"} onChange={() => setTarget("new-worktree")} />
+                  <span>
+                    Nova worktree
+                    <span className="muted small block">
+                      {fromBranch ? "Branch existente " : action === "bug" ? "Branch " : "Branch nova "}
+                      {/* Bug: a aba abre na branch da tarefa do projeto, não na do Bug. */}
+                      <span className="mono">{action === "bug" ? `feature/${bugTask?.key ?? "<tarefa criada>"}` : plan.branch}</span>, numa pasta separada. Ideal para várias tarefas no mesmo repo.
+                    </span>
+                  </span>
+                </label>
+              )}
+              <label className="choice">
+                <input type="radio" name="target" checked={target === "main"} onChange={() => setTarget("main")} />
+                <span>
+                  Pasta principal do projeto
+                  {!isGit && <span className="muted small block">Esta pasta não é um repositório git.</span>}
+                  {isGit && fromBranch && <span className="muted small block">Fica na branch atual da pasta principal.</span>}
                 </span>
-              </span>
-            </label>
-          )}
-          <label className="choice">
-            <input type="radio" name="target" checked={target === "main"} onChange={() => setTarget("main")} />
-            <span>
-              Pasta principal do projeto
-              {!isGit && <span className="muted small block">Esta pasta não é um repositório git.</span>}
-              {isGit && fromBranch && <span className="muted small block">Fica na branch atual da pasta principal.</span>}
-            </span>
-          </label>
-          {existing.map((w) => (
-            <label key={w.path} className="choice">
-              <input type="radio" name="target" checked={target === w.path} onChange={() => setTarget(w.path)} />
-              <span>
-                Worktree existente <span className="mono">{w.branch ?? "(sem branch)"}</span>
-                <span className="muted small block mono">{w.path}</span>
-              </span>
-            </label>
-          ))}
-          {isGit && worktrees === null && (
-            <button type="button" className="link-btn" onClick={findWorktrees}>
-              Procurar worktrees existentes
-            </button>
-          )}
-          {worktrees === "loading" && <p className="muted small">Procurando worktrees…</p>}
-          {Array.isArray(worktrees) && existing.length === 0 && <p className="muted small">Nenhuma outra worktree neste repositório.</p>}
-        </fieldset>
+              </label>
+              {existing.map((w) => (
+                <label key={w.path} className="choice">
+                  <input type="radio" name="target" checked={target === w.path} onChange={() => setTarget(w.path)} />
+                  <span>
+                    Worktree existente <span className="mono">{w.branch ?? "(sem branch)"}</span>
+                    <span className="muted small block mono">{w.path}</span>
+                  </span>
+                </label>
+              ))}
+              {isGit && worktrees === null && (
+                <button type="button" className="link-btn" onClick={findWorktrees}>
+                  Procurar worktrees existentes
+                </button>
+              )}
+              {worktrees === "loading" && <p className="muted small">Procurando worktrees…</p>}
+              {Array.isArray(worktrees) && existing.length === 0 && <p className="muted small">Nenhuma outra worktree neste repositório.</p>}
+            </fieldset>
+          </>
+        )}
 
         {error && (
           <p className="error" role="alert">
@@ -254,8 +354,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           <button type="button" className="btn btn-ghost" onClick={onCancel}>
             Cancelar
           </button>
-          <button type="submit" className="btn btn-accent" disabled={busy}>
-            {busy ? "Abrindo…" : "Abrir sessão"}
+          <button type="submit" className="btn btn-accent" disabled={busy || classifying}>
+            {busy ? "Abrindo…" : action === "maestro" ? "Abrir maestro" : action === "bug" ? "Criar tarefa e abrir" : "Abrir sessão"}
           </button>
         </div>
       </form>

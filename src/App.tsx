@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import { cardUrl, reuseTarget, type TaskPlan } from "./lib/source";
+import { cardUrl, planTask, reuseTarget, type TaskPlan } from "./lib/source";
 import { findMaestro, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
@@ -386,7 +386,6 @@ export default function App() {
     setSelectedId(session.id);
     setDialogOpen(false);
   };
-  void openMaestro; // provisório: a Nova tarefa passa a chamar na tarefa 6 do plano
 
   // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
   // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
@@ -1228,8 +1227,18 @@ export default function App() {
           jiraConnected={!!jira}
           meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
+            // Bug: a aba abre na tarefa do projeto sob o Bug (criada ou reusada). Se falhar, nada abre.
+            if (plan.bug) {
+              const project = projects.find((p) => p.id === projectId);
+              if (!project) throw new Error("Projeto não encontrado");
+              const task = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
+              const own = planTask(task.titulo ?? "", { kind: "card", key: task.key }, settings.meproUrl);
+              plan = { ...own, parent: plan.bug.key, work: { key: plan.bug.key, kind: "bug" } };
+              if (target.kind === "new-worktree") target = { ...target, dirName: own.dirName, branch: own.branch, existing: false };
+            }
             await createSession(projectId, plan, target);
           }}
+          onOpenMaestro={openMaestro}
           onCancel={() => setDialogOpen(false)}
         />
       )}

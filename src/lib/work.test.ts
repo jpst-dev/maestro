@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
-import { classifiedLabel, classifyCard, devDone, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -100,5 +100,21 @@ describe("classifyCard", () => {
     expect(classifiedLabel({ kind: "no-planning", card: c6034 })).toBe("Ideia sem Iniciativa: a planning ainda não criou o PDD");
     expect(classifiedLabel({ kind: "pick-initiative", options: [], card: c6034 })).toBe("Ideia com várias Iniciativas: escolha o PDD");
     expect(classifiedLabel({ kind: "plain", card: null })).toBe("");
+  });
+
+  it("ação do diálogo por tipo", () => {
+    const card = c6034;
+    expect(dialogAction(null)).toBe("task");
+    expect(dialogAction({ kind: "pdd", work: { key: "PI-5877", kind: "pdd" }, focus: null, card })).toBe("maestro");
+    expect(dialogAction({ kind: "pick-initiative", options: [card], card })).toBe("maestro");
+    expect(dialogAction({ kind: "bug", work: { key: "PF-1", kind: "bug" }, card })).toBe("bug");
+    expect(dialogAction({ kind: "repo-task", work: { key: "PI-5877", kind: "pdd" }, parent: "PI-6023", card })).toBe("task");
+    expect(dialogAction({ kind: "plain", card: null })).toBe("task");
+  });
+
+  it("acha a tarefa do projeto sob o Bug, sem ligar para caixa e acento", () => {
+    const kids = [mc("PF-2", "Tarefa", null, "PF-1", { titulo: "[Méweb] Correção" }), mc("PF-3", "Tarefa", null, "PF-1", { titulo: "[flag] x" })];
+    expect(findBugTask(kids, "meweb")?.key).toBe("PF-2");
+    expect(findBugTask(kids, "prefs")).toBeNull();
   });
 });

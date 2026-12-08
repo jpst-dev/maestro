@@ -137,3 +137,17 @@ export const DEV_DONE: readonly string[] = [
 export function devDone(c: Pick<MeproCard, "status" | "statusCategoria">): boolean {
   return c.statusCategoria === "done" || DEV_DONE.includes(c.status ?? "");
 }
+
+/** O que o botão da Nova tarefa faz: abrir o maestro, criar a tarefa do Bug ou abrir a aba. */
+export function dialogAction(c: Classified | null): "maestro" | "bug" | "task" {
+  if (c?.kind === "pdd" || c?.kind === "pick-initiative") return "maestro";
+  return c?.kind === "bug" ? "bug" : "task";
+}
+
+const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+
+/** Tarefa do projeto que o Bug já tem (título começando com `[projeto]`), como o app reusa ao criar. */
+export function findBugTask(children: MeproCard[], project: string): MeproCard | null {
+  const prefix = fold(`[${project}]`);
+  return children.find((c) => fold(c.titulo ?? "").startsWith(prefix)) ?? null;
+}
