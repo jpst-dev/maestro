@@ -205,7 +205,7 @@ pub fn worktree_create(
             continue;
         }
         let from: Vec<&str> = start.iter().map(String::as_str).collect();
-        git(&root, &[longpaths, &["worktree", "add", "-b", &candidate, &path_str], &from].concat())?;
+        git(&root, &[longpaths, &["worktree", "add", "--no-track", "-b", &candidate, &path_str], &from].concat())?;
         return Ok(Worktree { path: path_str, branch: Some(candidate), main: false, root: root_str });
     }
     Err("Não encontrei um nome livre para a worktree".into())
@@ -349,6 +349,8 @@ mod tests {
         let wt = worktree_create(base.to_string_lossy().into(), "PI-9".into(), Some("feature/PI-9".into()), None, None, None, None).unwrap();
         let head = git(Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap();
         assert_eq!(head, git(&base, &["rev-parse", "origin/HEAD"]).unwrap());
+        // Sem upstream: nascer da main do remoto não faz a branch acompanhar a main.
+        assert!(git(Path::new(&wt.path), &["rev-parse", "--abbrev-ref", "@{u}"]).is_err());
 
         // Base empilhada: a branch de uma tarefa irmã.
         let wt = worktree_create(base.to_string_lossy().into(), "PI-10".into(), Some("feature/PI-10".into()), None, None, None, Some("feature/outra".into())).unwrap();

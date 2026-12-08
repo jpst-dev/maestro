@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { MeproCard } from "./mepro";
-import { findMaestro, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./maestro";
+import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./maestro";
 
 const mc = (key: string, tipo: string, profundidade: string, paiKey: string, more: Partial<MeproCard>): MeproCard => ({
   key, titulo: null, macro: "PI", tipo, profundidade, status: "To Do", statusCategoria: "todo", responsavelNome: null, paiKey, raizKey: null, ...more,
@@ -42,5 +42,24 @@ describe("maestro", () => {
 
   it("projeto interno do maestro", () => {
     expect(MAESTRO_PROJECT).toMatchObject({ id: MAESTRO_PROJECT_ID, name: "Maestro", mono: "MA" });
+  });
+});
+
+describe("once", () => {
+  it("clique duplo enquanto abre roda uma vez só; depois roda de novo", async () => {
+    const running = new Map<string, Promise<void>>();
+    let calls = 0;
+    let finish!: () => void;
+    const run = () => {
+      calls++;
+      return new Promise<void>((r) => (finish = r));
+    };
+    const a = once(running, "PI-5877", run);
+    const b = once(running, "PI-5877", run);
+    expect(calls).toBe(1);
+    finish();
+    await Promise.all([a, b]);
+    void once(running, "PI-5877", run);
+    expect(calls).toBe(2);
   });
 });

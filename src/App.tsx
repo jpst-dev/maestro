@@ -4,9 +4,9 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import { cardUrl, planTask, reuseTarget, type TaskPlan } from "./lib/source";
-import { classifyCard, meproApi, workOf } from "./lib/work";
-import { findMaestro, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
+import { cardUrl, reuseTarget, type TaskPlan } from "./lib/source";
+import { bugPlan, classifyCard, findCardTab, meproApi, workOf } from "./lib/work";
+import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -363,7 +363,8 @@ export default function App() {
    * Abre (ou foca) a aba maestro do PDD. O PDD.md é reescrito sempre, para o
    * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
    */
-  const openMaestro = async (key: string, focus: string | null) => {
+  const openingMaestro = useRef(new Map<string, Promise<void>>());
+  const openMaestro = (key: string, focus: string | null) => once(openingMaestro.current, key, async () => {
     const [pdd, docs, tree] = await Promise.all([
       invoke<MeproCard>("mepro_issue", { key }),
       invoke<string>("mepro_docs", { key }).catch(() => ""),
@@ -386,7 +387,7 @@ export default function App() {
     if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
     setSelectedId(session.id);
     setDialogOpen(false);
-  };
+  });
 
   // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
   // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
@@ -1273,9 +1274,15 @@ export default function App() {
               const project = projects.find((p) => p.id === projectId);
               if (!project) throw new Error("Projeto não encontrado");
               const task = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
-              const own = planTask(task.titulo ?? "", { kind: "card", key: task.key }, settings.meproUrl);
-              plan = { ...own, parent: plan.bug.key, work: { key: plan.bug.key, kind: "bug" } };
-              if (target.kind === "new-worktree") target = { ...target, dirName: own.dirName, branch: own.branch, existing: false };
+              plan = bugPlan(task, plan.bug, settings.meproUrl);
+              if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
+            }
+            // Card que já tem aba: foca ela, em vez de abrir um segundo Claude na mesma pasta.
+            const open = plan.card && findCardTab(sessions, plan.card.key);
+            if (open) {
+              setSelectedId(open.id);
+              setDialogOpen(false);
+              return;
             }
             await createSession(projectId, plan, target);
           }}

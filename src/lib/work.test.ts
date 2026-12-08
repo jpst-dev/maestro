@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, groupByWork, workChips, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -178,6 +178,20 @@ describe("groupByWork", () => {
   it("grupos e histórias em ordem de chave", () => {
     const g = groupByWork([ses("b", { work: { key: "PI-900", kind: "pdd" } }), ses("a", { work: { key: "PI-10000", kind: "pdd" } })], {}, {}, false);
     expect(g.pdds.map((x) => x.work.key)).toEqual(["PI-900", "PI-10000"]);
+  });
+
+  it("acha a aba aberta do card, sem contar o maestro", () => {
+    expect(findCardTab([maestro5877, aba6034], "PI-6034")).toBe(aba6034);
+    expect(findCardTab([maestro5877, aba6034], "PI-5877")).toBeNull();
+  });
+
+  it("a tarefa do Bug abre sob o Bug e com o Bug no primeiro pedido", () => {
+    const plan = bugPlan(mc("PF-94999", "Tarefa", "tarefa", "PF-94400", { titulo: "[meweb] Flag" }), { key: "PF-94400", title: "Flag Emissor" }, "https://me");
+    expect(plan.card?.key).toBe("PF-94999");
+    expect(plan.branch).toBe("feature/PF-94999");
+    expect(plan.parent).toBe("PF-94400");
+    expect(plan.work).toEqual({ key: "PF-94400", kind: "bug" });
+    expect(plan.prompt).toContain("getIssue PF-94400");
   });
 
   it("filtros do quadro por trabalho, com progresso", () => {

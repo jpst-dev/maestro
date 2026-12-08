@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
+import { planTask, type TaskPlan } from "./source";
 
 /**
  * Trabalho de que a sessão faz parte: um PDD (Iniciativa do PI ou subprojeto
@@ -220,4 +221,16 @@ export function workChips(sessions: Session[], trees: Record<string, MeproCard[]
       count: sessions.filter((s) => s.kind !== "maestro" && s.work?.key === w.work.key).length,
     }))
     .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+}
+
+/** Aba já aberta para o card (o maestro não conta): a Nova tarefa foca ela em vez de abrir outra na mesma pasta. */
+export function findCardTab(sessions: Session[], key: string): Session | null {
+  return sessions.find((s) => s.kind !== "maestro" && s.card?.key === key) ?? null;
+}
+
+/** Plano da aba que abre na tarefa do projeto sob o Bug: o primeiro pedido manda ler o Bug, onde está o problema. */
+export function bugPlan(task: MeproCard, bug: { key: string; title: string }, meproUrl: string): TaskPlan {
+  const own = planTask(task.titulo ?? "", { kind: "card", key: task.key }, meproUrl);
+  const prompt = `Esta tarefa é do Bug ${bug.key} (${bug.title}): leia o Bug pelo MCP do ME.PRO (getIssue ${bug.key}) para entender o problema. ${own.prompt ?? ""}`;
+  return { ...own, prompt, parent: bug.key, work: { key: bug.key, kind: "bug" } };
 }

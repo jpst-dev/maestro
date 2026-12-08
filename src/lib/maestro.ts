@@ -70,3 +70,10 @@ export function maestroPrompt(key: string, focus: string | null): string {
 export function findMaestro(sessions: Session[], key: string): Session | null {
   return sessions.find((s) => s.kind === "maestro" && s.work?.key === key) ?? null;
 }
+
+/** Uma execução por chave de cada vez: clicar duas vezes em "Abrir maestro" enquanto ele abre não cria duas abas. */
+export function once(running: Map<string, Promise<void>>, key: string, run: () => Promise<void>): Promise<void> {
+  const p = running.get(key) ?? run().finally(() => running.delete(key));
+  running.set(key, p);
+  return p;
+}
