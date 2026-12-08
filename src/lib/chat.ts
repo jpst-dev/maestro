@@ -518,6 +518,16 @@ export function typedText(text: string): string {
   return t.includes("\n") ? `\x1b[200~${t}\x1b[201~` : t;
 }
 
+/**
+ * Texto de outro agente (send_to_session): sempre colagem e sem caracteres de
+ * controle. Sem o ESC, um `\x1b[201~` no texto não fecha a colagem, e nada
+ * dele chega ao Claude como se o usuário tivesse digitado.
+ */
+export function agentPaste(text: string): string {
+  const t = text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").trim();
+  return `\x1b[200~${t}\x1b[201~`;
+}
+
 /** Modo de permissão (vem dos hooks) e o próximo no ciclo do Shift+Tab. */
 export const MODE_LABEL: Record<string, string> = {
   default: "Pedir aprovação",

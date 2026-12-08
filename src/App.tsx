@@ -19,6 +19,8 @@ import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
 import { SessionSummary } from "./components/SessionSummary";
+import { GrantPanel } from "./components/GrantPanel";
+import { canRelaunch, grantFor, grantStamp, type Grant } from "./lib/grant";
 import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
 import { findLocalUrls } from "./lib/browser";
 import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
@@ -29,7 +31,7 @@ import { ChatView } from "./components/ChatView";
 import { markCommitted, trackWork } from "./lib/worktime";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, clearReceipts, closeRequest, handledByCard, settle, type PermissionRequest } from "./lib/permissions";
-import { opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
+import { agentPaste, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { EditProjectDialog } from "./components/EditProjectDialog";
@@ -180,6 +182,9 @@ export default function App() {
   centersRef.current = centers;
   // O fim de um terminal comum fecha a aba dele (lido pelo listener de pty://exit).
   const dropShellRef = useRef<(id: string, n: number) => void>(() => {});
+  // Abas reabertas para aplicar a concessão do PDD: o fim do Claude velho
+  // reabre a aba (com --resume) em vez de marcá-la como encerrada.
+  const relaunching = useRef(new Set<string>());
   selectedRef.current = selectedId;
 
   // Abrir a sessão (ou voltar para a janela com ela na tela) conta como ver.
@@ -257,6 +262,13 @@ export default function App() {
       listen<{ id: string }>("pty://exit", ({ payload }) => {
         const shell = parseShellId(payload.id);
         if (shell) return dropShellRef.current(shell.sessionId, shell.n);
+        if (relaunching.current.delete(payload.id)) {
+          // Terminal novo (a chave do TerminalView muda); o primeiro pedido não se repete.
+          disposeTerminal(payload.id);
+          lastStatus.set(payload.id, "paused");
+          update(payload.id, (s) => ({ ...s, status: "paused", interrupted: false, prompt: null, context: null, tool: null, subagents: 0, restarts: (s.restarts ?? 0) + 1 }));
+          return;
+        }
         lastStatus.set(payload.id, "exited");
         update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false }));
       }),
@@ -456,7 +468,7 @@ export default function App() {
     markCommitted: (id) => setSessions((prev) => prev.map((s) => (s.id === id ? markCommitted(s, Date.now()) : s))),
     transcript: transcriptItems,
     sendText: async (id, text) => {
-      await invoke("pty_write", { id, data: typedText(text) });
+      await invoke("pty_write", { id, data: agentPaste(text) });
       await pressEnter(id);
     },
     // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
@@ -720,8 +732,25 @@ export default function App() {
   };
 
   const onStarted = useCallback((id: string) => {
-    setSessions((prev) => prev.map((s) => (s.id === id && s.status === "paused" ? { ...s, status: "idle" } : s)));
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, status: s.status === "paused" ? "idle" : s.status, grantApplied: grantStamp(grantFor(s, prev)) } : s)),
+    );
   }, []);
+
+  /** Reabre o Claude da aba (a conversa continua), para valer a concessão nova. */
+  const relaunch = (id: string) => {
+    relaunching.current.add(id);
+    invoke("pty_kill", { id }).catch(() => relaunching.current.delete(id));
+  };
+
+  /** Concessão do PDD (null = revoga): guarda no maestro e reabre as abas paradas em que ela mudou. */
+  const applyGrant = (maestroId: string, grant: Grant | null) => {
+    const next = sessionsRef.current.map((s) => (s.id === maestroId ? { ...s, grant } : s));
+    setSessions((prev) => prev.map((s) => (s.id === maestroId ? { ...s, grant } : s)));
+    for (const s of next) {
+      if ((s.grantApplied ?? "") !== grantStamp(grantFor(s, next)) && canRelaunch(s)) relaunch(s.id);
+    }
+  };
   const onSpawnError = useCallback((id: string, message: string) => {
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "error", error: message } : s)));
   }, []);
@@ -1198,7 +1227,7 @@ export default function App() {
           <div className="terminals" style={{ display: fileShown ? "none" : "flex" }}>
             {sessions.map((s) => (
               <TerminalView
-                key={s.id}
+                key={`${s.id}:${s.restarts ?? 0}`}
                 sessionId={s.id}
                 cwd={s.cwd}
                 claudeArgs={sessionArgs(settings.claudeArgs, settings.model, settings.effort)}
@@ -1208,7 +1237,8 @@ export default function App() {
                 env={s.env}
                 hold={!!s.waitForSetup && !!s.prep && !s.prep.done}
                 resume={s.status === "paused" ? resumeRequest(s) : null}
-                deferred={s.status === "paused" && settings.resumeMode === "lazy"}
+                deferred={s.status === "paused" && settings.resumeMode === "lazy" && !s.restarts}
+                grant={grantFor(s, sessions)}
                 visible={s.id === selectedId && view === "sessions" && !settingsOpen && centerOf(s.id).active === "claude"}
                 focus={s.view !== "chat"}
                 onStarted={onStarted}
@@ -1270,6 +1300,7 @@ export default function App() {
                         onConnect={() => setSettingsOpen(true)}
                         card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
                         where={whereOf(current, meproCards, trees)}
+                        grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} />}
                       />
                     )
                   }

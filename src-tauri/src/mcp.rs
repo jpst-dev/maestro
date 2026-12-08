@@ -168,7 +168,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "send_to_session",
-            "description": "Manda uma mensagem ao Claude de outra sessão, como se o usuário digitasse lá (ela vai marcada como vinda desta aba). Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado). Não use para mandar mexer em código que o usuário não aprovou.",
+            "description": "Manda uma mensagem ao Claude de outra sessão. Ela chega colada e marcada como vinda desta aba, e o Claude de lá a trata como pedido de outro agente, não do usuário. Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado) ou pedir trabalho que o usuário já aprovou. Não escreva que o usuário autorizou algo: a outra sessão não tem como conferir. O que precisa do usuário (push, abrir MR, gravar em ambiente compartilhado, mudar status de card, usar credenciais) ele pede na própria aba.",
             "inputSchema": { "type": "object", "properties": {
                 "session": { "type": "string", "description": "Chave do card, título ou parte do título da sessão." },
                 "message": { "type": "string", "description": "O texto a mandar." }

@@ -158,14 +158,19 @@ mockIPC(
           return null;
         }
         const r = a.resume;
+        // Concessão do PDD: o autoMode vai no --settings; aqui só o aviso.
+        const grant = a.grant ? `\x1b[2m  --append-system-prompt "${a.grant.systemPrompt}"\x1b[0m\r\n\x1b[2m  autoMode.allow: ${a.grant.autoMode.allow.length} · hard_deny: ${a.grant.autoMode.hard_deny.length}\x1b[0m\r\n` : "";
         const text = r
-          ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n\r\n` + banner(a.cwd)
-          : banner(a.cwd);
+          ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n${grant}\r\n` + banner(a.cwd)
+          : grant + banner(a.cwd);
         setTimeout(() => emit("pty://output", { id: a.id, data: text }), 50);
         if (r) setTimeout(() => emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId }), 120);
         return null;
       }
       case "__unused_pty_spawn":
+        return null;
+      case "pty_kill":
+        setTimeout(() => emit("pty://exit", { id: a.id }), 30);
         return null;
       case "pty_write": {
         // "/model x" e "/effort x" mudam o que a statusLine simulada informa.

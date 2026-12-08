@@ -168,6 +168,23 @@ pub fn push_prompt(argv: &mut Vec<String>, prompt: Option<&str>) {
     }
 }
 
+/// Concessão do PDD para o Claude da aba (ver `src/lib/grant.ts`): `autoMode`
+/// vai no `--settings` (classificador) e o texto em `--append-system-prompt` (modelo).
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantRequest {
+    pub auto_mode: serde_json::Value,
+    pub system_prompt: String,
+}
+
+/// Sem aspas duplas: o Windows PowerShell 5.1 as perde ao passar argumentos a um executável.
+pub fn grant_argv(g: Option<&GrantRequest>) -> Vec<String> {
+    match g.map(|g| g.system_prompt.trim()).filter(|p| !p.is_empty()) {
+        Some(p) => vec!["--append-system-prompt".into(), p.replace('"', "'")],
+        None => vec![],
+    }
+}
+
 /// Conversa a retomar quando o app reabre uma aba (`claude --resume`).
 #[derive(serde::Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -344,6 +361,7 @@ pub fn pty_spawn(
     external_mcp: Option<Vec<ExternalMcpRequest>>,
     resume: Option<ResumeRequest>,
     shell: Option<bool>,
+    grant: Option<GrantRequest>,
 ) -> Result<(), String> {
     // Aba reaberta cuja worktree foi apagada por fora do app.
     if !std::path::Path::new(&cwd).is_dir() {
@@ -382,7 +400,8 @@ pub fn pty_spawn(
             let endpoint = port
                 .filter(|_| activity::valid_session_id(&id))
                 .map(|port| activity::HookEndpoint { port, token: mcp.token.clone(), session_id: id.clone() });
-            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), endpoint.as_ref())).map_err(|e| e.to_string())?;
+            let auto_mode = grant.as_ref().map(|g| &g.auto_mode);
+            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), endpoint.as_ref(), auto_mode)).map_err(|e| e.to_string())?;
             // MCP do app: o Claude da sessão pode abrir tarefas, ver sessões e ajustar receitas.
             let mcp_file = match port {
                 Some(port) => {
@@ -425,6 +444,7 @@ pub fn pty_spawn(
             if let Some(r) = resumed {
                 claude.extend(resume_argv(r));
             }
+            claude.extend(grant_argv(grant.as_ref()));
             push_prompt(&mut claude, prompt.as_deref());
             let unix_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
             #[cfg(windows)]
@@ -590,6 +610,15 @@ pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concessao_no_system_prompt() {
+        assert!(grant_argv(None).is_empty());
+        let vazio = GrantRequest { auto_mode: serde_json::json!({}), system_prompt: "  ".into() };
+        assert!(grant_argv(Some(&vazio)).is_empty());
+        let g = GrantRequest { auto_mode: serde_json::json!({}), system_prompt: "Concessão da aba \"Painel\"\n".into() };
+        assert_eq!(grant_argv(Some(&g)), ["--append-system-prompt", "Concessão da aba 'Painel'"]);
+    }
 
     #[test]
     fn terminal_simples_sem_claude() {

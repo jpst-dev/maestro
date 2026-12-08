@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";
@@ -22,6 +22,8 @@ type Props = {
   card?: MeproCard;
   /** História e PDD/Bug da aba ("onde estou"). */
   where: ReturnType<typeof whereOf>;
+  /** Aba maestro: a concessão do PDD, logo depois do PDD. */
+  grant?: ReactNode;
 };
 
 const CI_TEXT: Record<Ci, string> = { none: "Sem CI", running: "CI rodando", passed: "CI passou", failed: "CI falhou" };
@@ -45,7 +47,7 @@ const REVIEW_LABELS = new Set(["Esperando review", "Mudanças pedidas", "Aprovad
  * CI e review e o que o Claude está fazendo. O que a faixa da sessão já mostra
  * (branch, pasta, modelo, contexto) não se repete aqui.
  */
-export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where }: Props) {
+export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where, grant }: Props) {
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const status = cardStatus(session, cr, builds);
@@ -81,6 +83,8 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
           )}
         </div>
       </section>
+
+      {grant}
 
       {!maestro && (
       <section>
