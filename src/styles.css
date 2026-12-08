@@ -340,20 +340,45 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-row[data-attention="true"] .session-title { font-weight: 600; }
 .session-key { flex-shrink: 0; font-size: var(--text-xs); color: var(--faint); }
 
-/* Rodapé: uso do plano em anéis e as Configurações só como ícone */
-.sidebar-footer { display: flex; align-items: center; gap: var(--space-3); height: 36px; flex-shrink: 0; padding: var(--space-1) 0 0 var(--space-2); border-top: 1px solid var(--border); }
+/* Rodapé: uso do plano em duas barras finas e as Configurações só como ícone.
+   Cor por faixa: neutra até 70%, âmbar de 70% a 90%, vermelha acima de 90%. */
+.sidebar-footer { display: flex; align-items: center; gap: var(--space-3); min-height: 36px; flex-shrink: 0; padding: var(--space-2) 0 0 var(--space-2); border-top: 1px solid var(--border); }
+.usage-limits { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.usage-limit { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-xs); color: var(--muted); cursor: default; border-radius: var(--radius-xs); }
+.usage-limit-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+.usage-limit-label { color: var(--muted); white-space: nowrap; }
+.usage-limit-value { color: var(--text-secondary); font-weight: 500; font-variant-numeric: tabular-nums; }
+.usage-limit-reset { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-bar { display: block; height: 4px; border-radius: var(--radius-pill); background: var(--selected); overflow: hidden; }
+.usage-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--text-secondary); transition: width var(--fast); }
+[data-level="warn"] > .usage-bar > span { background: var(--attention); }
+[data-level="high"] > .usage-bar > span { background: var(--danger); }
+.usage-limit[data-level="warn"] .usage-limit-value, .rail-usage-item[data-level="warn"] .usage-limit-value { color: var(--attention-text); }
+.usage-limit[data-level="high"] .usage-limit-value, .rail-usage-item[data-level="high"] .usage-limit-value { color: var(--danger-text); font-weight: 600; }
+/* Anel pequeno (contexto no campo do chat) */
 .usage-ring { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-xs); color: var(--muted); cursor: default; }
 .usage-ring-dial { width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(var(--text-secondary) calc(var(--pct) * 1%), var(--selected) 0); -webkit-mask: radial-gradient(circle, transparent 4px, #000 4.5px); mask: radial-gradient(circle, transparent 4px, #000 4.5px); }
 .usage-ring[data-level="warn"] .usage-ring-dial { background: conic-gradient(var(--attention) calc(var(--pct) * 1%), var(--selected) 0); }
 .usage-ring[data-level="high"] .usage-ring-dial { background: conic-gradient(var(--danger) calc(var(--pct) * 1%), var(--selected) 0); }
 .usage-ring-value { color: var(--text-secondary); font-weight: 500; font-variant-numeric: tabular-nums; }
 .usage-ring[data-level="high"] .usage-ring-value { color: var(--danger-text); }
+/* Dica com várias linhas (uso, reinício exato e quando foi lido) */
+.usage-limit[data-tip]:is(:hover, :focus-visible)::after, .rail-usage-item[data-tip]:is(:hover, :focus-visible)::after { white-space: pre; line-height: 1.6; }
 
 /* Barra lateral recolhida: trilho só com ícones, siglas e estado */
 .sidebar[data-collapsed] { width: var(--sidebar-rail-w); padding: 0 var(--space-2) var(--space-2); align-items: center; gap: var(--space-1); overflow: visible; z-index: 10; } /* visível: as dicas saem para a direita */
 .sidebar[data-collapsed] .sidebar-top { justify-content: center; }
 .sidebar[data-collapsed] .sidebar-top[data-mac] { padding-left: 0; padding-top: var(--space-6); height: auto; }
+/* Siglas das sessões: rolam quando não cabem, para o uso e a engrenagem ficarem
+   sempre à vista. A caixa passa 480 px para a direita (sem receber clique) para
+   que as dicas "right" não sejam cortadas pela rolagem. */
+.rail-scroll { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); width: calc(100% + 480px); margin-right: -480px; padding-right: 480px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; pointer-events: none; }
+.rail-scroll::-webkit-scrollbar { display: none; }
+.rail-scroll > * { pointer-events: auto; flex-shrink: 0; }
 .rail-group { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding-top: var(--space-2); margin-top: var(--space-1); border-top: 1px solid var(--border); width: 100%; }
+.rail-usage { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-2) 0; border-top: 1px solid var(--border); }
+.rail-usage-item { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); width: 40px; font-size: var(--text-xs); line-height: 1.2; cursor: default; border-radius: var(--radius-xs); }
+.rail-usage-item .usage-bar { width: 32px; }
 .rail-session { position: relative; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: var(--radius); background-color: transparent; cursor: pointer; transition: background-color var(--fast); }
 .rail-session:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
 .rail-session[aria-current="page"] { background-color: var(--selected); border-color: var(--border-strong); }

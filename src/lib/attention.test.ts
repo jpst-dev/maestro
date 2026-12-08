@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityPayload, Session } from "../types";
-import { aggregateLook, applyActivity, attentionQueue, latestLimits, lookOf, nextInQueue, notificationFor, statusLabel, usageLevel } from "./attention";
+import { aggregateLook, applyActivity, attentionQueue, latestLimits, limitNow, lookOf, nextInQueue, notificationFor, resetLabel, statusLabel, timeUntil, usageLevel } from "./attention";
 
 const base: Session = { id: "a", projectId: "p", title: "t", status: "idle", branch: null, cwd: "/" };
 const s = (over: Partial<Session>): Session => ({ ...base, ...over });
@@ -78,7 +78,25 @@ describe("limites", () => {
     expect(latestLimits([s({ usage: usage(10, 1) }), s({ usage: usage(30, 2) })])?.fiveHour?.usedPercentage).toBe(30);
   });
   it("nível de alerta", () => {
-    expect([usageLevel(10), usageLevel(80), usageLevel(95)]).toEqual(["ok", "warn", "high"]);
+    expect([usageLevel(10), usageLevel(69), usageLevel(70), usageLevel(89), usageLevel(90)]).toEqual(["ok", "ok", "warn", "warn", "high"]);
+  });
+  it("reinício: hoje, amanhã, outro dia e já passou", () => {
+    const now = new Date(2026, 11, 8, 18, 0);
+    const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).getTime() / 1000;
+    expect(resetLabel(at(8, 20, 30), now)).toBe("reinicia às 20:30");
+    expect(resetLabel(at(9, 9), now)).toBe("reinicia amanhã, 09:00");
+    expect(resetLabel(at(10, 14), now)).toBe("reinicia qui, 14:00");
+    expect(resetLabel(at(8, 17), now)).toBe("reiniciou às 17:00");
+    expect(resetLabel(null, now)).toBe("");
+  });
+  it("quanto falta e uso zerado depois do reinício", () => {
+    const now = new Date(2026, 11, 8, 18, 0).getTime();
+    expect(timeUntil(now / 1000 + 45 * 60, now)).toBe("em 45 min");
+    expect(timeUntil(now / 1000 + 130 * 60, now)).toBe("em 2 h 10 min");
+    expect(timeUntil(now / 1000 + 76 * 3600, now)).toBe("em 3 dias e 4 h");
+    expect(limitNow({ usedPercentage: 72, resetsAt: now / 1000 + 60 }, now)).toEqual({ pct: 72, reset: false });
+    expect(limitNow({ usedPercentage: 72, resetsAt: now / 1000 - 60 }, now)).toEqual({ pct: 0, reset: true });
+    expect(limitNow({ usedPercentage: 140, resetsAt: null }, now).pct).toBe(100);
   });
 });
 

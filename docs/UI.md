@@ -160,8 +160,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
   a aba mãe. Projeto = sigla de 18 px + nome, ações (+ e …) só no hover. Linha
   da sessão: 30 px com o glifo de estado, a sigla, o título e a chave à
   direita; o título não repete a chave nem a etiqueta `[projeto]` do próprio
-  projeto (`displayTitle`). Rodapé numa linha: anéis de uso (5 h e semana, detalhe na
-  dica) e a engrenagem só como ícone. Nada de cartão, botão cheio ou caixa
+  projeto (`displayTitle`). Rodapé: duas barras finas de uso, "Sessão (5 h)" e
+  "Semana", com o % à direita e "reinicia às…" embaixo (cor por faixa: neutra
+  até 70%, `--attention` até 90%, `--danger` acima; a dica traz o reinício
+  exato e quando o número foi lido), e a engrenagem só como ícone. No trilho
+  recolhido, cada limite vira rótulo curto + barra de 32 px + %. Nada de cartão, botão cheio ou caixa
   alta na barra lateral.
 - **Abas da sessão (como num navegador):** troca de sessão é pela barra
   lateral; as abas de cima são da sessão escolhida. Primeiro o Claude (ícone
