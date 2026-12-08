@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MODELS, effortCommand, effortShort, modelAlias, modelCommand, sessionArgs, switchBlocked } from "./model";
+import { MODELS, effortCommand, effortShort, modelAlias, modelCommand, launchArgs, sessionArgs, switchBlocked } from "./model";
 
 describe("modelAlias", () => {
   it("reconhece o modelo pelo nome da statusLine", () => {
@@ -60,5 +60,20 @@ describe("sessionArgs", () => {
 describe("menu de modelo", () => {
   it("todo modelo tem descrição", () => {
     expect(MODELS.every((m) => m.description.length > 0)).toBe(true);
+  });
+});
+
+describe("launchArgs", () => {
+  const settings = { model: "opus", effort: "high" };
+  it("a escolha da Nova tarefa vale mais que o padrão", () => {
+    expect(launchArgs("", settings, { model: "sonnet", effort: "low", mode: "plan" })).toBe("--permission-mode plan --model sonnet --effort low");
+  });
+  it("sem escolha usa as Configurações e não passa modo", () => {
+    expect(launchArgs("", settings, null)).toBe("--model opus --effort high");
+    expect(launchArgs("", settings, { model: null, effort: null, mode: "default" })).toBe("--model opus --effort high");
+  });
+  it("não repete o que já está nos argumentos extras nem aceita modo desconhecido", () => {
+    expect(launchArgs("--permission-mode bypassPermissions", settings, { mode: "plan" })).toBe("--model opus --effort high --permission-mode bypassPermissions");
+    expect(launchArgs("", settings, { mode: "plan; rm -rf /" })).toBe("--model opus --effort high");
   });
 });

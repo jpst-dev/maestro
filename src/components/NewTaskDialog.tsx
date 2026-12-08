@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project, TaskTarget, Worktree } from "../types";
 import { parseSource, planTask, SOURCE_HINT, type IssueDetails, type TaskPlan } from "../lib/source";
+import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
+import { MODE_LABEL } from "../lib/chat";
 import type { Settings } from "../lib/storage";
 import type { MeproCard } from "../lib/mepro";
 import { classifiedLabel, classifyCard, dialogAction, findBugTask, meproApi, type Classified } from "../lib/work";
@@ -37,6 +39,11 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? "");
   const [from, setFrom] = useState("");
   const [title, setTitle] = useState("");
+  // O que o Claude deve fazer, e como abrir (vazio = padrão das Configurações).
+  const [request, setRequest] = useState("");
+  const [mode, setMode] = useState("default");
+  const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
   // Worktrees existentes: só lidas quando a pessoa pede (a leitura é lenta em
   // repositórios grandes). "loading" enquanto lê.
   const [worktrees, setWorktrees] = useState<Worktree[] | "loading" | null>(null);
@@ -176,12 +183,13 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     setBusy(true);
     setError(null);
     // Tarefa de PDD ou de Bug entra no grupo dele; Bug cria (ou reusa) a tarefa do projeto.
+    const asked: TaskPlan = { ...plan, request: request.trim() || null, launch: { model: model || null, effort: effort || null, mode } };
     const full: TaskPlan =
       classified?.kind === "repo-task" || classified?.kind === "bug-task"
-        ? { ...plan, parent: classified.parent, work: classified.work }
+        ? { ...asked, parent: classified.parent, work: classified.work }
         : classified?.kind === "bug"
-          ? { ...plan, bug: { key: classified.work.key, title: classified.card.titulo ?? classified.work.key } }
-          : plan;
+          ? { ...asked, bug: { key: classified.work.key, title: classified.card.titulo ?? classified.work.key } }
+          : asked;
     try {
       await onCreate(projectId, full, t);
     } catch (e) {
@@ -305,7 +313,62 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
-    
+
+            <label htmlFor="task-request">
+              O que o Claude deve fazer <span className="optional">[Opcional]</span>
+            </label>
+            <textarea
+              id="task-request"
+              className="task-request"
+              rows={3}
+              value={request}
+              placeholder={source && source.kind !== "name" ? "Ex.: foque só no backend e rode os testes antes de commitar" : "Ex.: corrige o login SSO que falha com conta convidada e roda os testes"}
+              onChange={(e) => setRequest(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            <div className="task-launch">
+              <label>
+                <span className="muted small">Modo</span>
+                <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Modo de permissão">
+                  {LAUNCH_MODES.map((m) => (
+                    <option key={m} value={m}>
+                      {MODE_LABEL[m]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="muted small">Modelo</span>
+                <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo">
+                  <option value="">{defaultLabel(settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
+                  {MODELS.map((m) => (
+                    <option key={m.alias} value={m.alias}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="muted small">Esforço</span>
+                <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço">
+                  <option value="">{defaultLabel(settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
+                  {EFFORTS.map((x) => (
+                    <option key={x.level} value={x.level}>
+                      {x.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <p className="muted small hint">
+              {source && source.kind !== "name" ? "Vai junto com o pedido de ler a origem. " : ""}@arquivo funciona como no terminal. Ctrl+Enter abre a sessão.
+            </p>
+
             <fieldset className="choices">
               <legend>Onde trabalhar</legend>
               {isGit && (
@@ -374,4 +437,10 @@ function sourcePlaceholder(meproUrl: string, jiraUrl: string): string {
   if (meproUrl) return "Card do ME.PRO (PF-123 ou link), branch, #issue ou link";
   if (jiraUrl) return "Issue do Jira (ABC-123 ou link), branch, #issue ou link";
   return "Branch, #issue ou link";
+}
+
+/** "Padrão (Opus)" quando as Configurações escolhem um valor; "Padrão" quando não. */
+function defaultLabel(value: string, options: { value: string; label: string }[]): string {
+  const label = options.find((o) => o.value === value)?.label;
+  return label ? `Padrão (${label})` : "Padrão";
 }

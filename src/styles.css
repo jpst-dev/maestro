@@ -1034,3 +1034,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .chat-find-count { min-width: 64px; text-align: right; white-space: nowrap; }
 ::highlight(chat-find) { background-color: rgba(251, 191, 74, 0.28); }
 ::highlight(chat-find-current) { background-color: rgba(251, 191, 74, 0.75); color: #1a1a1a; }
+
+/* Nova tarefa: pedido e como abrir */
+.dialog textarea.task-request { min-height: 72px; font-family: var(--font-ui); }
+.dialog .task-launch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-top: var(--space-2); }
+.dialog .task-launch label { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 !important; font-weight: 400 !important; }
+.dialog .task-launch select { width: 100%; min-width: 0; }

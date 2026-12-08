@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardUrl, parseSource, planTask, reuseTarget } from "./source";
+import { cardUrl, parseSource, planTask, reuseTarget, withRequest } from "./source";
 import { ME_MEPRO_URL } from "./edition";
 
 /** Como no ME.Maestro: ME.PRO configurado. */
@@ -118,5 +118,18 @@ describe("reuseTarget", () => {
   it("branch nova continua nova; outros alvos não mudam", () => {
     expect(reuseTarget(nova, ["main"], [])).toEqual(nova);
     expect(reuseTarget({ kind: "main" }, ["feature/PI-1"], [])).toEqual({ kind: "main" });
+  });
+});
+
+describe("withRequest", () => {
+  it("sem origem, o pedido é o prompt", () => {
+    expect(withRequest(null, "  corrige o login  ")).toBe("corrige o login");
+  });
+  it("com origem, o pedido vai depois da leitura do card", () => {
+    expect(withRequest("Leia o card PI-1.", "foque no backend")).toBe("Leia o card PI-1.\n\nO que eu quero nesta tarefa: foque no backend");
+  });
+  it("pedido vazio não muda nada", () => {
+    expect(withRequest("Leia o card PI-1.", "   ")).toBe("Leia o card PI-1.");
+    expect(withRequest(null, "")).toBeNull();
   });
 });

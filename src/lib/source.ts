@@ -1,3 +1,4 @@
+import type { Launch } from "../types";
 import { slugify } from "./projects";
 import { EDITION } from "./edition";
 import type { Work } from "./work";
@@ -101,7 +102,21 @@ export type TaskPlan = {
   work?: Work | null;
   /** Bug do PF: o app cria (ou reusa) a tarefa do projeto sob ele antes de abrir. */
   bug?: { key: string; title: string } | null;
+  /** Modelo, esforço e modo escolhidos na Nova tarefa. */
+  launch?: Launch | null;
+  /** O que a pessoa escreveu no campo de pedido; vai depois do prompt da origem. */
+  request?: string | null;
 };
+
+/**
+ * Primeiro pedido: o da origem (ler o card, a issue…) seguido do que a pessoa
+ * escreveu na Nova tarefa. Sem origem, só o que ela escreveu.
+ */
+export function withRequest(prompt: string | null, request: string): string | null {
+  const r = request.trim();
+  if (!r) return prompt;
+  return prompt ? `${prompt}\n\nO que eu quero nesta tarefa: ${r}` : r;
+}
 
 /** Issue lida do Jira, GitHub ou GitLab (`jira_issue`/`repo_issue`). */
 export type IssueDetails = { key: string; title: string; body: string; url: string; kind: string | null; status: string | null };

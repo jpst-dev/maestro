@@ -100,6 +100,8 @@ export type Session = {
   context?: string | null;
   /** Primeiro pedido enviado ao Claude ao abrir a sessão. */
   prompt?: string | null;
+  /** Modelo, esforço e modo escolhidos na Nova tarefa (valem mais que os das Configurações). */
+  launch?: Launch | null;
   /** Variáveis da receita do projeto para o terminal da sessão. */
   env?: Record<string, string>;
   /** Links da receita, desfeitos antes de remover a worktree. */
@@ -131,6 +133,9 @@ export type Session = {
 };
 
 export type SessionView = "terminal" | "chat";
+
+/** Como abrir o Claude de uma tarefa nova; vazio = o padrão das Configurações. */
+export type Launch = { model?: string | null; effort?: string | null; mode?: string | null };
 
 export type Worktree = { path: string; branch: string | null; main: boolean; root?: string; warning?: string };
 
