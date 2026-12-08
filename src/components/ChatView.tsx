@@ -821,7 +821,7 @@ function Composer({
           {notice}
         </div>
       )}
-      <div className="chat-composer" data-locked={locked || undefined}>
+      <div className="chat-composer" data-locked={locked || undefined} data-mode={session.permissionMode ?? undefined}>
         {files.length > 0 && (
           <div className="chat-attachments" aria-label="Anexos">
             {files.map((f) => (
@@ -837,7 +837,7 @@ function Composer({
         )}
         <textarea
           ref={ref}
-          rows={3}
+          rows={1}
           value={text}
           disabled={locked}
           placeholder={placeholder}
