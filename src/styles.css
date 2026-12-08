@@ -830,6 +830,17 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); color: var(--muted); }
 .board-status { --tone: var(--muted); flex: 1 1 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-weight: 500; color: var(--tone); white-space: nowrap; }
 .board-status-text { overflow: hidden; text-overflow: ellipsis; }
+/* Pedido do Claude respondido no cartão: mesmos botões do cartão do chat. */
+.board-ask { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border-top: 1px solid var(--border); outline: none; }
+.board-ask:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.board-ask-title { font-size: var(--text-sm); font-weight: 600; color: var(--attention-text); }
+.board-ask-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--text-secondary); }
+.board-ask-pre { max-height: 88px; padding: var(--space-1) var(--space-2); font-size: var(--text-xs); }
+.board-ask .chat-perm-note { min-height: var(--control-sm); padding: var(--space-1) var(--space-2); font-size: var(--text-sm); }
+/* Permitir | Recusar lado a lado; "Permitir nesta sessão" na linha de baixo (o cartão é estreito). */
+.board-ask-actions { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-1); }
+.board-ask-actions .btn { justify-content: center; }
+.board-ask-wide { grid-column: 1 / -1; }
 .board-status-age { flex-shrink: 0; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .board-status-age::before { content: "· "; }
 .board-status[data-tone="attention"] { --tone: var(--attention-text); }

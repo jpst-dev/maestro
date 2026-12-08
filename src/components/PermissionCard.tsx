@@ -41,7 +41,7 @@ export function PermissionCard(props: Props) {
 }
 
 /** Perguntas de um `AskUserQuestion` (null se a entrada não tem o formato esperado: vira aprovação comum). */
-function questionsOf(req: OpenRequest): Question[] | null {
+export function questionsOf(req: OpenRequest): Question[] | null {
   if (req.toolName !== "AskUserQuestion" || !Array.isArray(req.toolInput.questions)) return null;
   const qs = (req.toolInput.questions as Question[]).filter((q) => q && typeof q.question === "string" && Array.isArray(q.options));
   return qs.length ? qs : null;
@@ -90,7 +90,7 @@ function CardFoot({ onShowTerminal, children }: { onShowTerminal: () => void; ch
 }
 
 /** Campo de bilhete: Enter manda, Shift+Enter quebra linha, Esc limpa. */
-function NoteField({ value, onChange, onSubmit, placeholder }: { value: string; onChange: (v: string) => void; onSubmit: () => void; placeholder: string }) {
+export function NoteField({ value, onChange, onSubmit, placeholder }: { value: string; onChange: (v: string) => void; onSubmit: () => void; placeholder: string }) {
   return (
     <textarea
       className="chat-perm-note"

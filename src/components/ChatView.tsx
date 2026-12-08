@@ -28,7 +28,7 @@ import {
   type ToolGroup,
 } from "../lib/chat";
 import { useChatItems } from "../lib/chatStore";
-import { addReceipt, closeRequest, receiptMap, receiptText, trackTerminalPrompt, useReceipts, useRequests, type Decision, type PromptWatch } from "../lib/permissions";
+import { closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
 import { ChatFind } from "./ChatFind";
@@ -150,12 +150,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   // Última tecla no campo de mensagem: quem está digitando não perde o foco para um cartão.
   const lastKeyAt = useRef(0);
   const answer = (d: Decision) => {
-    if (!req) return;
-    closeRequest(req.id);
-    // false: o terminal respondeu antes; o cartão só some, sem marca.
-    invoke<boolean>("permission_respond", { id: req.id, decision: d })
-      .then((ok) => ok && addReceipt(req, receiptText(d)))
-      .catch(() => {});
+    if (req) respond(req, d);
   };
 
   // Rola até o fim quando chega coisa nova, a não ser que a pessoa tenha subido.

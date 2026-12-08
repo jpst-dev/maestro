@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { describeTool, type ChatItem, type ToolCall } from "./chat";
 import { transcriptItems } from "./chatStore";
 
@@ -200,6 +201,17 @@ export function settle(session: string): number[] {
   const done = mine.filter((r) => countResolved(items, r) > r.baseline).map((r) => r.id);
   done.forEach(closeRequest);
   return done;
+}
+
+/**
+ * Responde um pedido aberto (do chat ou do cartão do quadro): fecha o cartão e
+ * manda a decisão. Se o terminal respondeu antes, só fecha, sem marca.
+ */
+export function respond(req: OpenRequest, d: Decision): void {
+  closeRequest(req.id);
+  invoke<boolean>("permission_respond", { id: req.id, decision: d })
+    .then((ok) => ok && addReceipt(req, receiptText(d)))
+    .catch(() => {});
 }
 
 // ---------- Cuidados do cartão ----------
