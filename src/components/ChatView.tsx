@@ -821,7 +821,7 @@ function Composer({
           {notice}
         </div>
       )}
-      <div className="chat-composer" data-locked={locked || undefined} data-mode={session.permissionMode ?? undefined}>
+      <div className="chat-composer" data-locked={locked || undefined}>
         {files.length > 0 && (
           <div className="chat-attachments" aria-label="Anexos">
             {files.map((f) => (
