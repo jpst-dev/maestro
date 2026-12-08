@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -116,5 +116,15 @@ describe("classifyCard", () => {
     const kids = [mc("PF-2", "Tarefa", null, "PF-1", { titulo: "[Méweb] Correção" }), mc("PF-3", "Tarefa", null, "PF-1", { titulo: "[flag] x" })];
     expect(findBugTask(kids, "meweb")?.key).toBe("PF-2");
     expect(findBugTask(kids, "prefs")).toBeNull();
+  });
+
+  it("work vindo da classificação", () => {
+    const card = c6034;
+    expect(workOf({ kind: "pdd", work: { key: "PI-5877", kind: "pdd" }, focus: "PI-6023", card })).toEqual({ key: "PI-5877", kind: "pdd" });
+    expect(workOf({ kind: "repo-task", work: { key: "PI-5877", kind: "pdd" }, parent: "PI-6023", card })).toEqual({ key: "PI-5877", kind: "pdd" });
+    expect(workOf({ kind: "bug-task", work: { key: "PF-1", kind: "bug" }, parent: "PF-1", card })).toEqual({ key: "PF-1", kind: "bug" });
+    expect(workOf({ kind: "standalone", card })).toBeNull();
+    expect(workOf({ kind: "pick-initiative", options: [], card })).toBeNull();
+    expect(workOf({ kind: "plain", card: null })).toBeNull();
   });
 });

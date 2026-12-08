@@ -4,7 +4,7 @@ import type { Project, TaskTarget, Worktree } from "../types";
 import { parseSource, planTask, SOURCE_HINT, type IssueDetails, type TaskPlan } from "../lib/source";
 import type { Settings } from "../lib/storage";
 import type { MeproCard } from "../lib/mepro";
-import { classifiedLabel, classifyCard, dialogAction, findBugTask, type Classified, type MeproApi } from "../lib/work";
+import { classifiedLabel, classifyCard, dialogAction, findBugTask, meproApi, type Classified } from "../lib/work";
 
 type Props = {
   projects: Project[];
@@ -24,10 +24,6 @@ type Props = {
 /** Card do ME.PRO lido e classificado; `bugChildren` só para Bug. */
 type Classification = { key: string; c: Classified; bugChildren: MeproCard[] };
 
-const meproApi: MeproApi = {
-  issue: (k) => invoke<MeproCard>("mepro_issue", { key: k }),
-  children: (k) => invoke<MeproCard[]>("mepro_children", { key: k }),
-};
 
 /** O que foi lido da origem: nada a ler, lendo, lido ou erro. */
 type Details = { key: string } & ({ loading: true } | { issue: IssueDetails | null } | { error: string });

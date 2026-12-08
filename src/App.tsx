@@ -5,6 +5,7 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, planTask, reuseTarget, type TaskPlan } from "./lib/source";
+import { classifyCard, meproApi, workOf } from "./lib/work";
 import { findMaestro, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
@@ -565,6 +566,24 @@ export default function App() {
       if (key && event && meproCards[key]) moveCard(key, event, meproCards[key]);
     }
   }, [mepro, mrs, meproCards, moveCard]);
+
+  // Sessões de antes do maestro (sem `work`): o PDD ou Bug vem da hierarquia do
+  // ME.PRO, uma classificação por chave (a mãe ou o próprio card), uma vez só.
+  const triedWorkRef = useRef(new Set<string>());
+  const workKey = (s: Session) => (s.work || s.kind === "maestro" ? null : (s.parent ?? meproKey(s)));
+  const missingWork = [...new Set(sessions.map(workKey).filter((k): k is string => !!k && !triedWorkRef.current.has(k)))].sort().join(",");
+  useEffect(() => {
+    if (!mepro || !missingWork) return;
+    (async () => {
+      for (const key of missingWork.split(",")) {
+        if (triedWorkRef.current.has(key)) continue;
+        triedWorkRef.current.add(key);
+        const work = workOf(await classifyCard(key, meproApi));
+        if (work) setSessions((prev) => prev.map((s) => (workKey(s) === key ? { ...s, work } : s)));
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mepro, missingWork]);
 
   // Retorno do PR: manda o pedido pronto ao Claude da sessão dona da branch.
   const buildsRef = useRef(builds);

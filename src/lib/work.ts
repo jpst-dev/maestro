@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { MeproCard } from "./mepro";
 
 /**
@@ -25,6 +26,12 @@ export type Classified =
   | { kind: "plain"; card: MeproCard | null };
 
 export type MeproApi = { issue: (key: string) => Promise<MeproCard>; children: (key: string) => Promise<MeproCard[]> };
+
+/** A REST do ME.PRO pelo backend (comandos `mepro_issue` e `mepro_children`). */
+export const meproApi: MeproApi = {
+  issue: (key) => invoke<MeproCard>("mepro_issue", { key }),
+  children: (key) => invoke<MeproCard[]>("mepro_children", { key }),
+};
 
 const BUG_TYPES = ["Bug", "Incidente", "Bug Improcedente"];
 const isInitiative = (c: MeproCard) => c.profundidade === "iniciativa" || c.tipo === "Iniciativa";
@@ -150,4 +157,9 @@ const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").to
 export function findBugTask(children: MeproCard[], project: string): MeproCard | null {
   const prefix = fold(`[${project}]`);
   return children.find((c) => fold(c.titulo ?? "").startsWith(prefix)) ?? null;
+}
+
+/** Grupo de trabalho que a classificação dá a uma sessão (PDD ou Bug), ou nenhum. */
+export function workOf(c: Classified): Work | null {
+  return c.kind === "pdd" || c.kind === "repo-task" || c.kind === "bug" || c.kind === "bug-task" ? c.work : null;
 }
