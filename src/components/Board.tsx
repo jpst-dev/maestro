@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
@@ -10,6 +10,10 @@ import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { workChips } from "../lib/work";
 import { displayTitle } from "../lib/projects";
+import { describeTool, toolDetail } from "../lib/chat";
+import { allowDecision, allowSessionDecision, approvalTitle, denyDecision, isArmed, respond, ruleText, useRequests, type OpenRequest } from "../lib/permissions";
+import { NoteField, questionsOf } from "./PermissionCard";
+
 
 type Props = {
   projects: Project[];
@@ -233,6 +237,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
         <span className="board-card-title">{title}</span>
         {activity && <span className="board-card-activity">{activity}</span>}
       </button>
+      {session.status === "input" && <BoardAsk session={session} onOpen={onOpen} />}
       <footer className="board-card-foot small">
         <span className="board-status" data-tone={status.tone}>
           {status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />}
@@ -306,5 +311,101 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
         )
       )}
     </article>
+  );
+}
+
+const ASK_LINES = 3;
+
+/**
+ * O que o Claude pede, respondido no próprio cartão, com os botões do cartão
+ * do chat. Pergunta (AskUserQuestion) e plano abrem a sessão: as opções não
+ * cabem no cartão. O terminal continua com a mesma caixa; quem responder
+ * primeiro vale.
+ */
+function BoardAsk({ session, onOpen }: { session: Session; onOpen: () => void }) {
+  const requests = useRequests(session.id);
+  const req = requests[0];
+  if (!req) return null;
+  return questionsOf(req) ? <BoardQuestion req={req} onOpen={onOpen} /> : <BoardApproval key={req.id} req={req} more={requests.length - 1} root={session.cwd} />;
+}
+
+function BoardQuestion({ req, onOpen }: { req: OpenRequest; onOpen: () => void }) {
+  const first = questionsOf(req)![0];
+  return (
+    <div className="board-ask">
+      <span className="board-ask-title">{first.question}</span>
+      <div className="board-ask-actions">
+        <button type="button" className="btn btn-small btn-accent board-ask-wide" onClick={onOpen}>
+          Abrir para responder
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function BoardApproval({ req, more, root }: { req: OpenRequest; more: number; root: string }) {
+  const mountedAt = useRef(Date.now());
+  const [note, setNote] = useState("");
+  const tool = { id: "", name: req.toolName, input: req.toolInput };
+  const v = describeTool(tool, root);
+  const detail = toolDetail(tool);
+  const lines = detail.split("\n");
+  const rules = req.suggestions?.length ? req.suggestions : null;
+  const fileTarget = v.icon !== "run" && v.mono && v.target;
+  // Clique logo depois do pedido aparecer não vale (evita aprovar sem ler).
+  const answer = (d: Parameters<typeof respond>[1]) => isArmed(mountedAt.current, Date.now()) && respond(req, d);
+  const allow = () => answer(allowDecision());
+  const deny = () => answer(denyDecision(note));
+  return (
+    <div
+      className="board-ask"
+      role="group"
+      aria-label={approvalTitle(req, root)}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          allow();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          answer(denyDecision(""));
+        }
+      }}
+    >
+      <span className="board-ask-title">
+        {approvalTitle(req, root)}
+        {more > 0 && <span className="muted"> +{more}</span>}
+      </span>
+      {fileTarget && <span className="board-ask-target mono">{v.target}</span>}
+      {detail && (
+        <pre className="chat-pre board-ask-pre" title={lines.length > ASK_LINES ? detail : undefined}>
+          {lines.length > ASK_LINES ? `${lines.slice(0, ASK_LINES).join("\n")}\n…` : detail}
+        </pre>
+      )}
+      <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ou diga ao Claude o que fazer em vez disso…" />
+      <div className="board-ask-actions">
+        {note.trim() ? (
+          <button type="button" className="btn btn-small btn-accent board-ask-wide" onClick={deny}>
+            Recusar e enviar
+          </button>
+        ) : (
+          <>
+            <button type="button" className="btn btn-small btn-accent" onClick={allow}>
+              Permitir
+            </button>
+            <button type="button" className="btn btn-small btn-primary" onClick={() => answer(denyDecision(""))} data-tip="O Claude para e espera você">
+              Recusar
+            </button>
+            {rules && (
+              <button type="button" className="btn btn-small btn-primary board-ask-wide" onClick={() => answer(allowSessionDecision(rules))} data-tip={`Não perguntar de novo nesta sessão: ${ruleText(rules)}`}>
+                Permitir nesta sessão
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
   );
 }
