@@ -386,6 +386,41 @@ pub async fn git_head_file(root: String, path: String) -> Result<Option<String>,
     .map_err(|e| e.to_string())?
 }
 
+/// Tamanho máximo de uma imagem colada no chat.
+pub const MAX_IMAGE: usize = 20 * 1024 * 1024;
+
+/// Grava uma imagem colada em `base/images/<sessão>/<ms>.<ext>` e devolve o caminho.
+fn save_image(base: &Path, session: &str, ext: &str, data: &[u8]) -> Result<PathBuf, String> {
+    let ext = ext.to_ascii_lowercase();
+    if !["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.as_str()) {
+        return Err(format!("Tipo de imagem não aceito: {ext}"));
+    }
+    if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("Sessão inválida".into());
+    }
+    if data.len() > MAX_IMAGE {
+        return Err("Imagem grande demais (máximo 20 MB)".into());
+    }
+    let dir = base.join("images").join(session);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ms = UNIX_EPOCH.elapsed().map(|d| d.as_millis()).unwrap_or(0);
+    // Nome livre: milissegundos e, se já existe, um sufixo.
+    let mut path = dir.join(format!("{ms}.{ext}"));
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{ms}-{n}.{ext}"));
+        n += 1;
+    }
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Imagem colada no campo de mensagem do chat: vira um arquivo que a mensagem cita com `@`.
+#[tauri::command]
+pub fn chat_save_image(session: String, ext: String, data: Vec<u8>) -> Result<String, String> {
+    save_image(&crate::activity::session_dir(), &session, &ext, &data).map(|p| p.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,5 +544,26 @@ mod tests {
         assert_eq!(changes, vec![Change { path: "pasta com espaço/ação.txt".into(), status: "M".into() }]);
         let head = tauri::async_runtime::block_on(git_head_file(r.into(), "pasta com espaço/ação.txt".into())).unwrap();
         assert_eq!(head.as_deref(), Some("antes\n"));
+    }
+
+    #[test]
+    fn salva_imagem_colada() {
+        let base = temp_dir("imagem");
+        let path = save_image(&base, "s-1_a", "png", &[1, 2, 3]).unwrap();
+        assert!(path.starts_with(base.join("images").join("s-1_a")));
+        assert_eq!(path.extension().unwrap(), "png");
+        assert_eq!(std::fs::read(&path).unwrap(), vec![1, 2, 3]);
+        // Duas seguidas não se sobrescrevem.
+        let other = save_image(&base, "s-1_a", "PNG", &[4]).unwrap();
+        assert_ne!(path, other);
+    }
+
+    #[test]
+    fn recusa_extensao_e_sessao_estranhas() {
+        let base = temp_dir("imagem-ruim");
+        assert!(save_image(&base, "s1", "exe", &[1]).is_err());
+        assert!(save_image(&base, "../x", "png", &[1]).is_err());
+        assert!(save_image(&base, "", "png", &[1]).is_err());
+        assert!(save_image(&base, "s1", "png", &vec![0; MAX_IMAGE + 1]).is_err());
     }
 }

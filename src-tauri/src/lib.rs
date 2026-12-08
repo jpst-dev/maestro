@@ -52,6 +52,7 @@ pub fn run() {
             files::fs_mtime,
             files::fs_write_file,
             files::fs_find,
+            files::chat_save_image,
             files::git_changes,
             files::git_head_file,
             git::git_branch,

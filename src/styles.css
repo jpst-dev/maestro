@@ -584,6 +584,13 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .chat-composer textarea:focus-visible { outline: none; }
 .chat-composer textarea::placeholder { color: var(--muted); }
 .chat-composer-row { display: flex; align-items: center; gap: var(--space-1); }
+.chat-attachments { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.chat-attachment { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 240px; height: 36px; padding: 0 var(--space-1) 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--raised); font-size: var(--text-sm); color: var(--text); }
+.chat-attachment img { width: 28px; height: 28px; object-fit: cover; border-radius: var(--radius-sm); }
+.chat-attachment svg { color: var(--muted); flex-shrink: 0; }
+.chat-attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-attachment button { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--muted); cursor: pointer; flex-shrink: 0; }
+.chat-attachment button:hover { color: var(--text); background-image: linear-gradient(var(--hover), var(--hover)); }
 .chat-composer-notice { margin: 0 var(--space-2) var(--space-2); font-size: var(--text-sm); color: var(--attention-text); }
 .chat-icon-btn { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: var(--radius-pill); background-color: transparent; color: var(--muted); cursor: pointer; }
 .chat-icon-btn:hover:not(:disabled) { color: var(--text); background-image: linear-gradient(var(--hover), var(--hover)); }

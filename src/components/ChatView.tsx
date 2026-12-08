@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { open } from "@tauri-apps/plugin-dialog";
 import type { Session } from "../types";
 import {
   describeTool,
@@ -8,8 +9,10 @@ import {
   filterSlash,
   historyMarks,
   latestTodos,
+  attachmentRef,
   cycleTo,
   footerMode,
+  withAttachments,
   parseTerminalPrompt,
   pendingTool,
   slashItems,
@@ -29,7 +32,7 @@ import { ModeMenu } from "./ModeMenu";
 import { ModelMenu } from "./ModelMenu";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
-import { AttentionIcon, ChevronIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
+import { AttentionIcon, ChevronIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
   session: Session;
@@ -72,6 +75,12 @@ function terminalScreen(id: string): string[] {
 
 /** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */
 const drafts = new Map<string, string>();
+
+/** Arquivo anexado ao rascunho; imagem coladas trazem a miniatura (URL de objeto). */
+type Attachment = { path: string; image: boolean; preview?: string };
+const draftFiles = new Map<string, Attachment[]>();
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onCommand, onMode }: Props) {
   const items = useChatItems(session.id);
@@ -580,6 +589,18 @@ function Composer({
     drafts.set(session.id, t);
     setTextState(t);
   };
+  const [files, setFilesState] = useState<Attachment[]>(() => draftFiles.get(session.id) ?? []);
+  const updateFiles = (f: (prev: Attachment[]) => Attachment[]) =>
+    setFilesState((prev) => {
+      const next = f(prev);
+      draftFiles.set(session.id, next);
+      return next;
+    });
+  const addFile = (a: Attachment) => updateFiles((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  const removeFile = (a: Attachment) => {
+    if (a.preview) URL.revokeObjectURL(a.preview);
+    updateFiles((prev) => prev.filter((x) => x.path !== a.path));
+  };
   const ref = useRef<HTMLTextAreaElement>(null);
   const [menu, setMenu] = useState<Menu>(null);
   // Troca de modo em andamento e aviso de quando não deu.
@@ -646,11 +667,37 @@ function Composer({
   };
 
   const send = () => {
-    const t = text.trim();
+    const t = withAttachments(text.trim(), files.map((f) => attachmentRef(f.path, session.cwd)));
     if (!t || locked) return;
     onSend(t);
     setText("");
+    files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+    updateFiles(() => []);
     setMenu(null);
+  };
+
+  // "+": arquivos do sistema, começando na pasta da sessão.
+  const pickFiles = async () => {
+    const picked = await open({ multiple: true, defaultPath: session.cwd }).catch(() => null);
+    for (const path of picked ? (Array.isArray(picked) ? picked : [picked]) : []) addFile({ path, image: IMAGE_EXT.test(path) });
+    ref.current?.focus();
+  };
+
+  // Imagem colada vira arquivo (o Claude Code lê pelo @caminho); texto cola normal.
+  const onPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const images = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+    if (!images.length) return;
+    e.preventDefault();
+    for (const f of images) {
+      const ext = f.type.slice(6) === "jpeg" ? "jpg" : f.type.slice(6);
+      try {
+        // ponytail: bytes vão como lista JSON; serve para prints, imagens grandes ficam lentas.
+        const path = await invoke<string>("chat_save_image", { session: session.id, ext, data: Array.from(new Uint8Array(await f.arrayBuffer())) });
+        addFile({ path, image: true, preview: URL.createObjectURL(f) });
+      } catch (err) {
+        setNotice(`Não deu para colar a imagem: ${String(err)}`);
+      }
+    }
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -752,6 +799,19 @@ function Composer({
         </div>
       )}
       <div className="chat-composer" data-locked={locked || undefined}>
+        {files.length > 0 && (
+          <div className="chat-attachments" aria-label="Anexos">
+            {files.map((f) => (
+              <span key={f.path} className="chat-attachment" title={f.path}>
+                {f.preview ? <img src={f.preview} alt="" /> : <FileIcon />}
+                <span className="chat-attachment-name">{f.preview ? "Imagem colada" : fileName(f.path)}</span>
+                <button type="button" aria-label={`Tirar ${fileName(f.path)}`} onClick={() => removeFile(f)}>
+                  <CloseIcon />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <textarea
           ref={ref}
           rows={3}
@@ -764,10 +824,11 @@ function Composer({
             updateMenu(e.target.value, e.target.selectionStart);
           }}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           onBlur={() => setMenu(null)}
         />
         <div className="chat-composer-row">
-          <button type="button" className="chat-icon-btn" disabled aria-label="Anexar arquivos" data-tip="Anexar arquivos">
+          <button type="button" className="chat-icon-btn" disabled={locked} onClick={pickFiles} aria-label="Anexar arquivos" data-tip="Anexar arquivos (ou cole uma imagem)">
             <PlusIcon />
           </button>
           <ModeMenu mode={session.permissionMode ?? null} disabled={modeBlocked} onPick={pickMode} />
@@ -779,12 +840,12 @@ function Composer({
             </span>
           )}
           {session.status !== "exited" && <ModelMenu up session={session} onCommand={onCommand} />}
-          {working && !text.trim() ? (
+          {working && !text.trim() && !files.length ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
               <StopIcon />
             </button>
           ) : (
-            <button type="button" className="chat-send" onClick={send} disabled={!text.trim() || locked} aria-label="Enviar" data-tip="Enviar (Enter)">
+            <button type="button" className="chat-send" onClick={send} disabled={(!text.trim() && !files.length) || locked} aria-label="Enviar" data-tip="Enviar (Enter)">
               <SendIcon />
             </button>
           )}

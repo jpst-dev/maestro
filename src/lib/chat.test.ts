@@ -6,7 +6,9 @@ import {
   historyMarks,
   filterSlash,
   latestTodos,
+  attachmentRef,
   cycleTo,
+  withAttachments,
   footerMode,
   opensTerminal,
   parseTerminalPrompt,
@@ -303,5 +305,21 @@ describe("modo pelo rodapé", () => {
     const t = fake([null, "default"]);
     expect(await cycleTo("plan", t.io)).toEqual({ mode: null, reached: false });
     expect(t.presses()).toBe(0);
+  });
+});
+
+describe("anexos", () => {
+  it("referência do anexo", () => {
+    expect(attachmentRef("C:\\r\\src\\a.ts", "C:/r")).toBe("@src/a.ts");
+    expect(attachmentRef("c:/R/pasta com espaco/b.png", "C:\\r")).toBe('@"pasta com espaco/b.png"');
+    expect(attachmentRef("C:/tmp/x.png", "C:/r")).toBe("@C:/tmp/x.png");
+    expect(attachmentRef("C:/rx/y.ts", "C:/r")).toBe("@C:/rx/y.ts"); // prefixo sem barra não é "dentro"
+    expect(attachmentRef("C:/r/", "C:/r")).toBe("@C:/r/");
+  });
+
+  it("anexos no fim da mensagem", () => {
+    expect(withAttachments("veja", ["@a.png", "@b.ts"])).toBe("veja\n\n@a.png @b.ts");
+    expect(withAttachments("veja", [])).toBe("veja");
+    expect(withAttachments("", ["@a.png"])).toBe("@a.png");
   });
 });

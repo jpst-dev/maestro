@@ -223,7 +223,10 @@ mockIPC(
       case "plugin:dialog|ask":
         return true;
       case "plugin:dialog|open":
-        return "C:/www";
+        // "+" do chat pede vários arquivos; os outros usos escolhem uma pasta.
+        return a.options?.multiple ? ["C:/wt/PI-6034/meweb/src/Controllers/PedidoController.cs", "C:/Users/joao/Desktop/print do erro.png"] : "C:/www";
+      case "chat_save_image":
+        return `C:/tmp/claude-workspace/images/${a.session}/1.${a.ext}`;
       case "repos_scan":
         return {
           isRepo: false,

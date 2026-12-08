@@ -528,6 +528,27 @@ export function agentPaste(text: string): string {
   return `\x1b[200~${t}\x1b[201~`;
 }
 
+// ---------- Anexos ----------
+
+/**
+ * Como o anexo vai na mensagem: `@caminho`, que o Claude Code lê sozinho
+ * (imagem também). Relativo à pasta da sessão quando está dentro dela; com
+ * espaço, entre aspas.
+ */
+export function attachmentRef(path: string, cwd: string): string {
+  const p = path.replace(/\\/g, "/");
+  const root = cwd.replace(/\\/g, "/").replace(/\/+$/, "") + "/";
+  const inside = p.toLowerCase().startsWith(root.toLowerCase()) && p.length > root.length;
+  const ref = inside ? p.slice(root.length) : p;
+  return /\s/.test(ref) ? `@"${ref}"` : `@${ref}`;
+}
+
+/** Mensagem com os anexos no fim, numa linha própria. */
+export function withAttachments(text: string, refs: string[]): string {
+  if (!refs.length) return text;
+  return text ? `${text}\n\n${refs.join(" ")}` : refs.join(" ");
+}
+
 /** Modos que o Shift+Tab percorre, na ordem do menu. */
 export const MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const;
 
