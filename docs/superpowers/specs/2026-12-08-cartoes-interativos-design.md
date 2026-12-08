@@ -1,6 +1,6 @@
 # Cartões interativos no chat (aprovação, pergunta, plano)
 
-Data: 2026-12-08 · Status: rascunho para aprovação
+Data: 2026-12-08 · Status: aprovado
 
 ## Por quê
 
@@ -19,7 +19,12 @@ O hook `PermissionRequest` por HTTP pode ficar segurando a resposta enquanto o a
 - `AskUserQuestion`: `allow` com `updatedInput` = a entrada original + `answers: {"<pergunta>": "<rótulo>"}` responde a pergunta ("Which color do you prefer? → Azul").
 - O corpo do hook traz `tool_name`, `tool_input`, `permission_mode` e, quando há, `permission_suggestions` (regras que o terminal ofereceria em "não perguntar de novo"). Não traz o id da chamada da ferramenta.
 
-Não testado, só documentado: `updatedPermissions` (regras e `setMode`) e a aprovação de `ExitPlanMode`. Conferir na implementação.
+Conferido na implementação (mesmo dia e versão):
+
+- `allow` com `updatedPermissions` `addRules` e `destination: "session"`: a segunda chamada igual (`mkdir dois` depois de `mkdir um`, regra `Bash(mkdir:*)`) roda sem pedir de novo.
+- `deny` com `interrupt: true`: o terminal mostra "Interrupted · What should Claude do instead?" e o Claude para e espera.
+- `ExitPlanMode`: o Claude Code ignora a resposta do hook, tanto `allow` simples quanto `allow` + `setMode`; a caixa "Ready to code?" continua esperando no terminal. **O plano fica no cartão antigo nesta entrega** (item 9 sai).
+- Comandos só de leitura (ex.: `echo`) não pedem permissão e não chegam ao hook.
 
 ## Regra
 
@@ -59,7 +64,7 @@ Não testado, só documentado: `updatedPermissions` (regras e `setMode`) e a apr
    - título "Plano para aprovar", plano em markdown (até ~14 linhas, "Ver tudo"), como o cartão de plano atual;
    - botões: **Aprovar e aceitar edições** (allow + `setMode acceptEdits`, sessão) · **Aprovar** (allow + `setMode default`, sessão) · **Continuar planejando** (deny);
    - campo "Ou diga o que mudar no plano…": com texto, vira **Enviar e continuar planejando** (deny com o texto).
-   - A primeira tarefa da implementação confere no Claude Code real se `allow` + `setMode` aprova o plano e troca o modo. Se não funcionar, o plano fica no cartão antigo (teclas) e esse item sai desta entrega.
+   - **Fora desta entrega:** a conferência mostrou que o Claude Code ignora a resposta do hook para `ExitPlanMode`. O plano fica no cartão antigo (teclas).
 10. **Registro na conversa:** depois de respondido pelo chat, a linha da ferramenta na conversa ganha uma marca curta: "permitido por você", "permitido nesta sessão" ou "recusado: <bilhete>". O pedido e a linha se casam pela ferramenta e pela entrada (`tool_name` + `tool_input` iguais), não por "a última pendente", porque o hook não traz o id da chamada e pode haver chamadas em paralelo. A marca vale enquanto o app está aberto (fica na memória da tela); depois de reabrir, a linha mostra só o resultado, como hoje. Perguntas já aparecem respondidas pelo próprio histórico.
 11. **Vários pedidos ao mesmo tempo** (subagentes): um cartão por vez, na ordem de chegada, com "+N aguardando".
 12a. **Respondido no terminal:** quando a conversa mostra o resultado da chamada que casa com um pedido aberto (mesma ferramenta e entrada, item 10), a tela fecha o cartão e pede `permission_release(id)`. O resultado aparece tanto se o terminal permitiu quanto se recusou.
