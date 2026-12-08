@@ -740,7 +740,7 @@ export default function App() {
     setCodeRequest((r) => ({ sessionId, path, diff, n: (r?.n ?? 0) + 1 }));
   };
 
-  /** Abre ou recolhe a coluna de arquivos da sessão. */
+  /** Abre ou recolhe o painel da sessão. */
   const toggleCode = () => {
     setView("sessions");
     setSideSignal((n) => n + 1);

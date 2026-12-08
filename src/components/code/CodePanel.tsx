@@ -17,7 +17,7 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { ChangesIcon, ChevronIcon, FilesIcon, RefreshIcon, SearchIcon, SidePanelIcon, SummaryIcon, BrowserIcon } from "../Icons";
+import { ChangesIcon, ChevronIcon, FilesIcon, RefreshIcon, SearchIcon, SummaryIcon, BrowserIcon } from "../Icons";
 import { clamp, startDrag } from "../../lib/layout";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 
@@ -118,7 +118,7 @@ type Props = {
   searchSignal: number;
   /** Arquivo pedido de fora (ex.: "ver diferença" no chat); `n` muda a cada pedido. */
   openRequest?: { path: string; diff: boolean; n: number } | null;
-  /** Muda a cada pedido de abrir/recolher a coluna de arquivos (botão </> e atalho). */
+  /** Muda a cada pedido de abrir/recolher o painel da sessão (botão da faixa e atalho). */
   sideSignal?: number;
   /** Avisa o app se o editor está aberto e se a coluna está aberta, para ajustar a largura. */
   onLayout?: (layout: { editor: boolean; expanded: boolean }) => void;
@@ -700,9 +700,6 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       </div>
       {layout.collapsed ? (
         <div className="code-rail">
-          <button type="button" className="icon-btn" data-tip="Mostrar a coluna de arquivos" data-tip-side="left" aria-label="Mostrar a coluna de arquivos" onClick={() => setCollapsed(false)}>
-            <SidePanelIcon open={false} />
-          </button>
           <button type="button" className="icon-btn" data-tip="Resumo" data-tip-side="left" aria-label="Resumo" onClick={() => ((panel.inspector = "summary"), setCollapsed(false))}>
             <SummaryIcon />
           </button>
@@ -722,7 +719,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
         </div>
       ) : (
         <>
-          <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura da coluna de arquivos" />
+          <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura do painel da sessão" />
       <div className="code-side" style={{ width: panel.inspector === "browser" ? layout.width : Math.min(layout.width, sideMax()), maxWidth: panel.inspector === "browser" ? "70vw" : undefined }}>
         <div className="insp-tabs" role="tablist" aria-label="Painel da sessão">
           <button type="button" role="tab" className="insp-tab" aria-label="Resumo" data-tip="Resumo" aria-selected={panel.inspector === "summary"} onClick={() => ((panel.inspector = "summary"), bump())}>
@@ -733,10 +730,6 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
           </button>
           <button type="button" role="tab" className="insp-tab" aria-label="Arquivos" data-tip="Arquivos" aria-selected={panel.inspector === "files"} onClick={() => ((panel.inspector = "files"), bump())}>
             <FilesIcon /> <span className="insp-tab-label">Arquivos</span>{changeCount > 0 && <span className="code-count">{changeCount}</span>}
-          </button>
-          <span className="spacer" />
-          <button type="button" className="icon-btn" data-tip="Recolher o painel" data-tip-side="left" aria-label="Recolher o painel" onClick={() => setCollapsed(true)}>
-            <SidePanelIcon open />
           </button>
         </div>
         <div className="insp-body insp-browser" style={panel.inspector === "browser" ? undefined : { display: "none" }}>
