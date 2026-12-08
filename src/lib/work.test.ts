@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -267,5 +267,40 @@ describe("whereOf", () => {
   it("Bug sem história", () => {
     const bug = { key: "PF-94400", kind: "bug" as const };
     expect(whereOf(ses("b", { card: { key: "PF-94532", url: "" }, parent: "PF-94400", work: bug }), {}, {})).toEqual({ work: bug, workTitle: null, story: null });
+  });
+});
+
+describe("taskLines", () => {
+  const pdd = { key: "PI-5877", kind: "pdd" as const };
+  const bug = { key: "PF-94400", kind: "bug" as const };
+  const ses = (more: Partial<Session>): Session => ({ id: "s", projectId: "p1", title: "t", status: "idle", branch: null, cwd: "c", ...more });
+  const card = (key: string, status: string) => mc(key, "Tarefa", "tarefa", null, { status });
+
+  it("tarefa: título limpo, status do card e a história", () => {
+    const s = ses({ title: "PI-6034 · [meweb] [Backend] FRS", card: { key: "PI-6034", url: "" }, work: pdd });
+    expect(taskLines(s, "meweb", card("PI-6034", "To Do"), { work: pdd, workTitle: "Obrigatoriedade FRS", story: { key: "PI-6030", title: "[meweb] Configurar por nível" } })).toEqual({
+      title: "[Backend] FRS",
+      status: "To Do",
+      place: "História: Configurar por nível · PDD PI-5877",
+    });
+  });
+
+  it("aba da própria história mostra o PDD, não a história de novo", () => {
+    const s = ses({ title: "PI-6030 · Configurar por nível", card: { key: "PI-6030", url: "" }, work: pdd });
+    expect(taskLines(s, "meweb", undefined, { work: pdd, workTitle: "Obrigatoriedade FRS", story: { key: "PI-6030", title: "Configurar por nível" } }).place).toBe("PDD PI-5877 · Obrigatoriedade FRS");
+  });
+
+  it("aba do próprio Bug não repete o Bug", () => {
+    const s = ses({ title: "PF-94400 · Flag Emissor", card: { key: "PF-94400", url: "" }, work: bug });
+    expect(taskLines(s, "meweb", undefined, { work: bug, workTitle: "Flag Emissor", story: null }).place).toBeNull();
+  });
+
+  it("maestro: sem a chave repetida, status do PDD e a pasta", () => {
+    const s = ses({ title: "PI-5877 · Maestro", kind: "maestro", card: { key: "PI-5877", url: "" }, work: pdd });
+    expect(taskLines(s, "Maestro", card("PI-5877", "Em andamento"), null)).toEqual({ title: "Maestro", status: "Em andamento", place: "Pasta do PDD (PDD.md e contrato.md)" });
+  });
+
+  it("aba solta: sem linha de lugar", () => {
+    expect(taskLines(ses({ title: "Retomar conversas" }), "claude-workspace", undefined, null)).toEqual({ title: "Retomar conversas", status: null, place: null });
   });
 });

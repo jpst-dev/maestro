@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { displayTitle } from "./projects";
 import { meproKey, type MeproCard } from "./mepro";
 import { fold } from "./search";
 import type { Session } from "../types";
@@ -173,6 +174,24 @@ export type WorkGroup = { work: Work; title: string | null; maestro: Session | n
 export type WorkGroups = { pdds: WorkGroup[]; bugs: WorkGroup[]; loose: Session[] };
 
 const byKey = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key, undefined, { numeric: true });
+
+/** Linhas do cartão Tarefa do Resumo: nada que a própria aba ou a faixa já digam. */
+export function taskLines(
+  s: Session,
+  projectName: string | undefined,
+  card: MeproCard | undefined,
+  where: ReturnType<typeof whereOf>,
+): { title: string; status: string | null; place: string | null } {
+  const own = s.card?.key;
+  const title = displayTitle(s.title, own, projectName);
+  const status = card?.status ?? null;
+  if (s.kind === "maestro") return { title, status, place: "Pasta do PDD (PDD.md e contrato.md)" };
+  if (!where || where.work.key === own) return { title, status, place: null };
+  const label = `${where.work.kind === "bug" ? "Bug" : "PDD"} ${where.work.key}`;
+  const clean = (t: string) => displayTitle(t, null, projectName);
+  if (where.story && where.story.key !== own) return { title, status, place: `História: ${clean(where.story.title ?? where.story.key)} · ${label}` };
+  return { title, status, place: where.workTitle ? `${label} · ${clean(where.workTitle)}` : label };
+}
 
 /** História do card: sobe pela árvore do PDD (até 5 níveis) até o filho direto dele. */
 export function storyKeyIn(tree: MeproCard[], workKey: string, key: string | null): string | null {

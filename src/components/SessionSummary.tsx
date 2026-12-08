@@ -6,8 +6,7 @@ import { BUILD_NAME, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState,
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
 import type { MeproCard } from "../lib/mepro";
-import { displayTitle } from "../lib/projects";
-import type { whereOf } from "../lib/work";
+import { taskLines, type whereOf } from "../lib/work";
 
 type Props = {
   session: Session;
@@ -59,6 +58,7 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
   const prStatus = status.tone === "working" && !status.label.startsWith("Corrigindo") ? null : GENERIC.has(status.label) ? null : status.label;
   // A aba maestro não é repositório: sem branch nem PR, e a pasta é a do PDD.
   const maestro = session.kind === "maestro";
+  const lines = taskLines(session, project.name, card, where);
   const review = cr?.review === "approved" ? `Aprovado${cr.approvedBy.length ? ` por ${cr.approvedBy.join(", ")}` : ""}` : cr?.review === "changes" ? "Mudanças pedidas" : "Esperando review";
 
   return (
@@ -67,23 +67,17 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
         <h3 className="summary-h">{maestro ? "PDD" : "Tarefa"}</h3>
         <div className="summary-box">
           <div className="summary-title" title={session.title}>
-            {maestro ? session.title : displayTitle(session.title, session.card?.key, project.name)}
+            {lines.title}
           </div>
           {session.card && (
             <button type="button" className="summary-sub summary-link" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
-              <LinkIcon /> {session.card.key} · {card?.status ?? (session.card.tracker === "jira" ? "Jira" : "ME.PRO")}
+              <LinkIcon /> {session.card.key} · {lines.status ?? (session.card.tracker === "jira" ? "Jira" : "ME.PRO")}
             </button>
           )}
-          {maestro ? (
-            <div className="summary-sub" title={session.cwd}>Pasta do PDD (PDD.md e contrato.md)</div>
-          ) : (
-            where && (
-              <div className="summary-sub">
-                {where.story
-                  ? `História: ${where.story.title ?? where.story.key} · ${where.work.kind === "bug" ? "Bug" : "PDD"} ${where.work.key}`
-                  : `${where.work.kind === "bug" ? "Bug" : "PDD"} ${where.work.key}${where.workTitle ? ` · ${where.workTitle}` : ""}`}
-              </div>
-            )
+          {lines.place && (
+            <div className="summary-sub" title={maestro ? session.cwd : undefined}>
+              {lines.place}
+            </div>
           )}
         </div>
       </section>

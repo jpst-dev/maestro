@@ -1085,7 +1085,7 @@ export default function App() {
                 ) : (
                   <>
                     <span className="mono" title="Branch da sessão">{current.branch ?? "sem git"}</span>
-                    <span>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
+                    <span title={current.cwd}>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
                   </>
                 )}
                 {current.card && (
@@ -1257,7 +1257,7 @@ export default function App() {
                         onFeedback={(fb) => sendFeedback(current.id, fb)}
                         connected={connected.length > 0}
                         onConnect={() => setSettingsOpen(true)}
-                        card={meproCards[meproKey(current) ?? ""]}
+                        card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
                         where={whereOf(current, meproCards, trees)}
                       />
                     )
