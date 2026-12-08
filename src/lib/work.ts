@@ -174,6 +174,30 @@ export type WorkGroups = { pdds: WorkGroup[]; bugs: WorkGroup[]; loose: Session[
 
 const byKey = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key, undefined, { numeric: true });
 
+/** História do card: sobe pela árvore do PDD (até 5 níveis) até o filho direto dele. */
+export function storyKeyIn(tree: MeproCard[], workKey: string, key: string | null): string | null {
+  for (let i = 0; key && i < 5; i++) {
+    const c = tree.find((x) => x.key === key);
+    if (!c) return null;
+    if (c.paiKey === workKey) return c.key;
+    key = c.paiKey;
+  }
+  return null;
+}
+
+/** Onde a aba está: o PDD/Bug e a história dele. Nada para aba solta ou maestro. */
+export function whereOf(
+  s: Session,
+  cards: Record<string, MeproCard>,
+  trees: Record<string, MeproCard[]>,
+): { work: Work; workTitle: string | null; story: { key: string; title: string | null } | null } | null {
+  if (!s.work || s.kind === "maestro") return null;
+  const tree = trees[s.work.key] ?? [];
+  const key = storyKeyIn(tree, s.work.key, meproKey(s)) ?? (s.parent && s.parent !== s.work.key ? s.parent : null);
+  const title = (k: string) => tree.find((c) => c.key === k)?.titulo ?? cards[k]?.titulo ?? null;
+  return { work: s.work, workTitle: cards[s.work.key]?.titulo ?? null, story: key ? { key, title: title(key) } : null };
+}
+
 /**
  * Sessões agrupadas por trabalho. Num PDD, as histórias vêm da árvore do
  * ME.PRO (as sem aba ficam "a abrir") e o progresso conta as tarefas com o dev
@@ -200,16 +224,7 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
   }
   for (const g of groups.values()) {
     const tree = trees[g.work.key] ?? [];
-    // História do card: sobe pela árvore até o filho direto do PDD.
-    const storyKey = (k: string | null) => {
-      for (let i = 0; k && i < 5; i++) {
-        const c = tree.find((x) => x.key === k);
-        if (!c) return null;
-        if (c.paiKey === g.work.key) return c.key;
-        k = c.paiKey;
-      }
-      return null;
-    };
+    const storyKey = (k: string | null) => storyKeyIn(tree, g.work.key, k);
     // Aba da história, ou com a mãe no próprio PDD (o create_task antigo fazia
     // assim): vai para o grupo da história do card dela.
     g.direct = g.direct.filter((s) => {

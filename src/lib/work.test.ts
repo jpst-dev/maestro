@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, mergeTrees, workChips, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -234,5 +234,38 @@ describe("groupByWork", () => {
       { key: "PF-94400", label: "PF-94400", count: 1, tip: "Bug PF-94400 · 1 aba" },
       { key: "PI-5877", label: "PI-5877 · 1/2", count: 2, tip: "PDD PI-5877 · 1 de 2 tarefas com o dev concluído · 2 abas" },
     ]);
+  });
+});
+
+describe("whereOf", () => {
+  const pdd = { key: "PI-5877", kind: "pdd" as const };
+  const ses = (id: string, more: Partial<Session>): Session => ({ id, projectId: "p1", title: id, status: "idle", branch: null, cwd: "c", ...more });
+  const trees = { "PI-5877": [mc("PI-6030", "Tarefa", "tarefa", "PI-5877", { titulo: "Configurar por nível" }), mc("PI-6034", "Tarefa", "subtarefa", "PI-6030")] };
+  const cards = { "PI-5877": mc("PI-5877", "Iniciativa", "iniciativa", null, { titulo: "Obrigatoriedade FRS" }) };
+
+  it("tarefa: história pela árvore e o PDD", () => {
+    expect(whereOf(ses("a", { card: { key: "PI-6034", url: "" }, work: pdd }), cards, trees)).toEqual({
+      work: pdd,
+      workTitle: "Obrigatoriedade FRS",
+      story: { key: "PI-6030", title: "Configurar por nível" },
+    });
+  });
+
+  it("a aba da própria história aponta para ela mesma", () => {
+    expect(whereOf(ses("h", { card: { key: "PI-6030", url: "" }, work: pdd }), cards, trees)?.story?.key).toBe("PI-6030");
+  });
+
+  it("sem work ou maestro: nada", () => {
+    expect(whereOf(ses("s", {}), cards, trees)).toBeNull();
+    expect(whereOf(ses("m", { kind: "maestro", work: pdd }), cards, trees)).toBeNull();
+  });
+
+  it("árvore ainda vazia: usa a mãe da sessão", () => {
+    expect(whereOf(ses("x", { parent: "PI-6030", work: pdd }), {}, {})).toEqual({ work: pdd, workTitle: null, story: { key: "PI-6030", title: null } });
+  });
+
+  it("Bug sem história", () => {
+    const bug = { key: "PF-94400", kind: "bug" as const };
+    expect(whereOf(ses("b", { card: { key: "PF-94532", url: "" }, parent: "PF-94400", work: bug }), {}, {})).toEqual({ work: bug, workTitle: null, story: null });
   });
 });
