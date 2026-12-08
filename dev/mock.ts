@@ -173,6 +173,13 @@ mockIPC(
         setTimeout(() => emit("pty://exit", { id: a.id }), 30);
         return null;
       case "pty_write": {
+        // Shift+Tab: avança o modo e redesenha o rodapé, como o Claude Code.
+        if (a.data === "\x1b[Z") {
+          const cycle = ["default", "acceptEdits", "plan", "auto"];
+          modeById[a.id] = cycle[(cycle.indexOf(modeById[a.id] ?? "default") + 1) % cycle.length];
+          setTimeout(() => emit("pty://output", { id: a.id, data: footerLine(modeById[a.id]) }), 60);
+          return null;
+        }
         // "/model x" e "/effort x" mudam o que a statusLine simulada informa.
         const [cmd, value] = String(a.data).split(" ");
         const names: Record<string, string> = { fable: "Fable 5.2", opus: "Opus 5.5", sonnet: "Sonnet 5.5", haiku: "Haiku 5.5" };
@@ -251,6 +258,16 @@ declare global {
 
 let permissionId = 0;
 
+/** Modo de cada sessão no terminal simulado e a linha de rodapé do Claude Code. */
+const modeById: Record<string, string> = {};
+const FOOTER: Record<string, string> = {
+  default: "⏸ manual mode on",
+  acceptEdits: "⏵⏵ accept edits on (shift+tab to cycle)",
+  plan: "⏸ plan mode on (shift+tab to cycle)",
+  auto: "⏵⏵ auto mode on (shift+tab to cycle)",
+};
+const footerLine = (mode: string) => `\r\n${FOOTER[mode]}`;
+
 window.preview = {
   task: (project, name, from = "") =>
     emit("mcp://call", { requestId: ++mcpRequest, sessionId: "", tool: "create_task", args: { project, name, from } }),
@@ -315,6 +332,7 @@ window.preview = {
       t("a9", "assistant", [{ type: "tool_use", id: "t6", name: "Bash", input: { command: 'git commit -am "PF-123 aplica desconto do cliente no total"' } }]),
     ];
     await emit("pty://transcript", { id, reset: true, entries: ask ? entries : entries.slice(0, -1) });
+    await emit("pty://output", { id, data: footerLine((modeById[id] ??= "default")) });
     if (ask) {
       const box = [
         "",

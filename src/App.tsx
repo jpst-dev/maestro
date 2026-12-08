@@ -1269,6 +1269,7 @@ export default function App() {
                 onKeys={(data) => invoke("pty_write", { id: current.id, data }).catch(() => {})}
                 onShowTerminal={() => setSessionView(current.id, "terminal")}
                 onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
+                onMode={(mode) => setSessions((prev) => prev.map((s) => (s.id === current.id ? { ...s, permissionMode: mode } : s)))}
               />
             )}
           </div>

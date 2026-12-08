@@ -10,6 +10,10 @@ import {
   Check,
   CircleHelp,
   FilePen,
+  FilePenLine,
+  Hand,
+  ShieldAlert,
+  ShieldCheck,
   FileText,
   Globe,
   ListChecks,
@@ -135,5 +139,18 @@ export const SidePanelIcon = ({ open }: { open: boolean }) => {
 /** Barra lateral esquerda: recolher ou mostrar. */
 export const SidebarIcon = ({ open }: { open: boolean }) => {
   const Icon = open ? PanelLeftClose : PanelLeftOpen;
+  return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
+};
+
+/** Ícone de cada modo de permissão (menu de modo do chat). */
+const MODE_ICONS: Record<string, LucideIcon> = {
+  default: Hand,
+  acceptEdits: FilePenLine,
+  plan: ListChecks,
+  auto: ShieldCheck,
+  bypassPermissions: ShieldAlert,
+};
+export const ModeIcon = ({ mode }: { mode: string | null }) => {
+  const Icon = MODE_ICONS[mode ?? "default"] ?? Hand;
   return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
 };

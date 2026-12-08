@@ -8,7 +8,8 @@ import {
   filterSlash,
   historyMarks,
   latestTodos,
-  MODE_LABEL,
+  cycleTo,
+  footerMode,
   parseTerminalPrompt,
   pendingTool,
   slashItems,
@@ -24,10 +25,11 @@ import {
 import { useChatItems } from "../lib/chatStore";
 import { addReceipt, closeRequest, receiptMap, receiptText, trackTerminalPrompt, useReceipts, useRequests, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
+import { ModeMenu } from "./ModeMenu";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
 import { effortShort } from "../lib/model";
-import { AttentionIcon, ChevronIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
+import { AttentionIcon, ChevronIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
   session: Session;
@@ -40,6 +42,8 @@ type Props = {
   onShowTerminal: () => void;
   /** Abre um arquivo (relativo à pasta da sessão) no editor do app. */
   onOpenFile: (path: string, diff: boolean) => void;
+  /** Modo lido no rodapé do terminal, diferente do guardado na sessão. */
+  onMode: (mode: string) => void;
 };
 
 /** Comandos e skills do projeto, lidos uma vez por pasta. */
@@ -67,7 +71,7 @@ function terminalScreen(id: string): string[] {
 /** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */
 const drafts = new Map<string, string>();
 
-export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile }: Props) {
+export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onMode }: Props) {
   const items = useChatItems(session.id);
   const [slash, setSlash] = useState<SlashItem[]>([]);
   useEffect(() => {
@@ -108,6 +112,21 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     const t = window.setInterval(read, 400);
     return () => window.clearInterval(t);
   }, [waiting, active, session.id, reqId]);
+
+  // Modo de permissão lido no rodapé do terminal: o chip mostra o que o
+  // terminal confirma (inclusive um Shift+Tab dado na visão terminal).
+  const modeRef = useRef(session.permissionMode);
+  modeRef.current = session.permissionMode;
+  useEffect(() => {
+    if (!active) return;
+    const read = () => {
+      const m = footerMode(terminalScreen(session.id));
+      if (m && m !== modeRef.current) onMode(m);
+    };
+    read();
+    const t = window.setInterval(read, 400);
+    return () => window.clearInterval(t);
+  }, [active, session.id]);
 
   const pending = useMemo(() => pendingTool(items), [items]);
   const todos = useMemo(() => latestTodos(items), [items]);
@@ -558,8 +577,14 @@ function Composer({
   };
   const ref = useRef<HTMLTextAreaElement>(null);
   const [menu, setMenu] = useState<Menu>(null);
-  const [mode, setMode] = useState<string | null>(session.permissionMode ?? null);
-  useEffect(() => setMode(session.permissionMode ?? null), [session.permissionMode]);
+  // Troca de modo em andamento e aviso de quando não deu.
+  const [switching, setSwitching] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   useEffect(() => {
     if (active && !locked) ref.current?.focus();
@@ -667,10 +692,24 @@ function Composer({
     }
   };
 
+  // O chip só muda quando o rodapé do terminal confirma (laço do ChatView).
   const cycleMode = () => {
-    onKeys("\x1b[Z");
-    setMode((m) => (m === "acceptEdits" ? "plan" : m === "plan" ? "default" : "acceptEdits"));
+    if (!modeBlocked) onKeys("\x1b[Z");
   };
+  const pickMode = async (target: string) => {
+    setSwitching(true);
+    setNotice(null);
+    const r = await cycleTo(target, {
+      press: () => onKeys("\x1b[Z"),
+      read: () => footerMode(terminalScreen(session.id)),
+      wait: (ms) => new Promise((ok) => window.setTimeout(ok, ms)),
+    });
+    setSwitching(false);
+    if (!r.reached) setNotice(r.mode ? "Este modo não está liberado nesta sessão" : "Não consegui ler o modo no terminal");
+    ref.current?.focus();
+  };
+  const modeBlocked =
+    session.status === "exited" ? "O Claude não está rodando nesta sessão" : session.status === "input" ? "Responda o pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
 
   const u = session.usage;
   const ctx = u?.contextPercent ?? null;
@@ -679,7 +718,7 @@ function Composer({
     ? "Responda ao cartão acima para o Claude continuar"
     : working
       ? "Mande outra mensagem (entra na fila) · Esc para parar"
-      : "Responda ao Claude…  ( / comandos · @ arquivos · Shift+Enter quebra linha )";
+      : "Responda ao Claude…  ( / comandos · @ arquivos )";
 
   return (
     <div className="chat-composer-wrap">
@@ -703,10 +742,15 @@ function Composer({
               ))}
         </div>
       )}
+      {notice && (
+        <div className="chat-composer-notice" role="status">
+          {notice}
+        </div>
+      )}
       <div className="chat-composer" data-locked={locked || undefined}>
         <textarea
           ref={ref}
-          rows={1}
+          rows={3}
           value={text}
           disabled={locked}
           placeholder={placeholder}
@@ -719,17 +763,18 @@ function Composer({
           onBlur={() => setMenu(null)}
         />
         <div className="chat-composer-row">
-          <button type="button" className="chat-chip" onClick={cycleMode} data-tip="Trocar o modo (Shift+Tab)">
-            {MODE_LABEL[mode ?? "default"] ?? mode}
+          <button type="button" className="chat-icon-btn" disabled aria-label="Anexar arquivos" data-tip="Anexar arquivos">
+            <PlusIcon />
           </button>
-          {model && <span className="chat-chip chat-chip-static">{model}</span>}
+          <ModeMenu mode={session.permissionMode ?? null} disabled={modeBlocked} onPick={pickMode} />
+          <span className="spacer" />
           {ctx != null && (
             <span className="usage-ring chat-ctx" data-level={ctx >= 85 ? "high" : ctx >= 65 ? "warn" : "ok"} data-tip={`Contexto da conversa: ${Math.round(ctx)}% usado`} role="img" aria-label={`Contexto ${Math.round(ctx)}%`}>
               <span className="usage-ring-dial" style={{ "--pct": ctx } as React.CSSProperties} aria-hidden="true" />
               <span className="usage-ring-value">{Math.round(ctx)}%</span>
             </span>
           )}
-          <span className="spacer" />
+          {model && <span className="chat-chip chat-chip-static">{model}</span>}
           {working && !text.trim() ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
               <StopIcon />
