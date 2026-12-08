@@ -30,6 +30,8 @@ pub struct McpState {
     pub port: Mutex<Option<u16>>,
     pub token: String,
     pending: Pending,
+    /// Pedidos de permissão segurados para o chat responder.
+    pub permissions: Arc<crate::permission::Permissions>,
 }
 
 impl McpState {
@@ -166,7 +168,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "send_to_session",
-            "description": "Manda uma mensagem ao Claude de outra sessão, como se o usuário digitasse lá (ela vai marcada como vinda desta aba). Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado). Não use para mandar mexer em código que o usuário não aprovou.",
+            "description": "Manda uma mensagem ao Claude de outra sessão. Ela chega colada e marcada como vinda desta aba, e o Claude de lá a trata como pedido de outro agente, não do usuário. Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado) ou pedir trabalho que o usuário já aprovou. Não escreva que o usuário autorizou algo: a outra sessão não tem como conferir. O que precisa do usuário (push, abrir MR, gravar em ambiente compartilhado, mudar status de card, usar credenciais) ele pede na própria aba.",
             "inputSchema": { "type": "object", "properties": {
                 "session": { "type": "string", "description": "Chave do card, título ou parte do título da sessão." },
                 "message": { "type": "string", "description": "O texto a mandar." }
@@ -313,15 +315,18 @@ struct CallEvent {
 /// Executa uma ferramenta: (sessão que chamou, ferramenta, argumentos).
 pub type ToolCall = Arc<dyn Fn(&str, &str, &Value) -> (bool, String) + Send + Sync>;
 
+/// Trata um hook já gravado: (sessão, evento) -> corpo da resposta, se houver decisão.
+pub type HookCall = Arc<dyn Fn(&str, &Value) -> Option<String> + Send + Sync>;
+
 /// Resposta sem corpo (o Claude Code trata corpo não-JSON como erro de hook).
 fn respond_empty(req: tiny_http::Request, code: u16) {
     let _ = req.respond(tiny_http::Response::empty(code));
 }
 
 /// Atende o servidor HTTP: confere o token, lê o JSON-RPC e responde.
-pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall) {
+pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall, hook: HookCall) {
     for mut req in server.incoming_requests() {
-        let (token, call) = (token.clone(), call.clone());
+        let (token, call, hook) = (token.clone(), call.clone(), hook.clone());
         std::thread::spawn(move || {
             let header = |name: &str| {
                 req.headers()
@@ -351,13 +356,18 @@ pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall) {
             if req.as_reader().read_to_string(&mut body).is_err() {
                 return respond(req, 400, None);
             }
-            // Hooks do Claude Code das sessões (POST /hook/<sessão>): só
-            // registram o evento; resposta vazia = sem decisão.
+            // Hooks do Claude Code das sessões (POST /hook/<sessão>): registram
+            // o evento; o pedido de permissão pode esperar a decisão do chat.
+            // Resposta vazia = sem decisão.
             if let Some(id) = req.url().strip_prefix("/hook/") {
                 let id = id.split('?').next().unwrap_or_default().to_string();
-                return match crate::activity::append_event(&id, &body) {
-                    Ok(()) => respond_empty(req, 200),
-                    Err(_) => respond_empty(req, 400),
+                if crate::activity::append_event(&id, &body).is_err() {
+                    return respond_empty(req, 400);
+                }
+                let decision = serde_json::from_str::<Value>(&body).ok().and_then(|ev| hook(&id, &ev));
+                return match decision.and_then(|d| serde_json::from_str::<Value>(&d).ok()) {
+                    Some(d) => respond(req, 200, Some(d)),
+                    None => respond_empty(req, 200),
                 };
             }
             let Ok(msg) = serde_json::from_str::<Value>(&body) else {
@@ -380,6 +390,7 @@ pub fn start(app: AppHandle, state: &McpState) {
     *state.port.lock().unwrap() = server.server_addr().to_ip().map(|a| a.port());
     let pending = state.pending.clone();
     let next = AtomicU64::new(1);
+    let hook_app = app.clone();
     let call: ToolCall = Arc::new(move |session, tool, args| {
         let request_id = next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
@@ -393,8 +404,20 @@ pub fn start(app: AppHandle, state: &McpState) {
         pending.lock().unwrap().remove(&request_id);
         answer
     });
+    let permissions = state.permissions.clone();
+    let hook: HookCall = Arc::new(move |session, ev| {
+        let notify = |n: crate::permission::Notice| match n {
+            crate::permission::Notice::Open(ev) => {
+                let _ = hook_app.emit("chat://permission", ev);
+            }
+            crate::permission::Notice::Closed { id, session } => {
+                let _ = hook_app.emit("chat://permission-closed", json!({ "id": id, "session": session }));
+            }
+        };
+        permissions.on_hook(session, ev, crate::permission::HOLD, &notify)
+    });
     let token = state.token.clone();
-    std::thread::spawn(move || serve(Arc::new(server), token, call));
+    std::thread::spawn(move || serve(Arc::new(server), token, call, hook));
 }
 
 /// Resposta do frontend para uma chamada de ferramenta.
@@ -499,7 +522,8 @@ mod tests {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         let call: ToolCall = Arc::new(|session, tool, args| (true, format!("{session}:{tool}:{}", args["title"])));
-        std::thread::spawn(move || serve(server, "segredo".into(), call));
+        let hook: HookCall = Arc::new(|_, ev| (ev["hook_event_name"] == "PermissionRequest").then(|| r#"{"ok":1}"#.to_string()));
+        std::thread::spawn(move || serve(server, "segredo".into(), call, hook));
 
         assert_eq!(post(port, "errado", "{}").0, 401);
         let (code, body) = post(port, "segredo", r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"rename_session","arguments":{"title":"Novo"}}}"#);
@@ -515,8 +539,10 @@ mod tests {
         assert_eq!(post_to(port, &format!("/hook/{id}"), "errado", "{}").0, 401);
         assert_eq!(post_to(port, &format!("/hook/{id}"), "segredo", r#"{"hook_event_name":"Stop"}"#), (200, String::new()));
         assert_eq!(post_to(port, "/hook/..%2Fx", "segredo", "{}").0, 400);
+        // Pedido de permissão: a resposta é a decisão que o app devolveu.
+        assert_eq!(post_to(port, &format!("/hook/{id}"), "segredo", r#"{"hook_event_name":"PermissionRequest"}"#), (200, r#"{"ok":1}"#.to_string()));
         let mut offset = 0;
-        assert_eq!(crate::activity::read_new_lines(&f, &mut offset), [r#"{"hook_event_name":"Stop"}"#]);
+        assert_eq!(crate::activity::read_new_lines(&f, &mut offset), [r#"{"hook_event_name":"Stop"}"#, r#"{"hook_event_name":"PermissionRequest"}"#]);
         let _ = std::fs::remove_file(&f);
     }
 
@@ -528,7 +554,7 @@ mod tests {
         let port: u16 = std::env::var("CW_MCP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47999);
         let server = Arc::new(tiny_http::Server::http(("127.0.0.1", port)).unwrap());
         let call: ToolCall = Arc::new(|session, tool, args| (true, format!("ok {session} {tool} {args}")));
-        std::thread::spawn(move || serve(server, "manual".into(), call));
+        std::thread::spawn(move || serve(server, "manual".into(), call, Arc::new(|_, _| None)));
         println!("{}", mcp_config(port, "manual", "sess-manual", &[]));
         std::thread::sleep(Duration::from_secs(60));
     }

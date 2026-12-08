@@ -1,6 +1,5 @@
 import type { Project, Session } from "../types";
 import type { MeproCard } from "./mepro";
-import { PROJECT_COLORS } from "./projects";
 
 /**
  * Projeto interno das abas maestro (toda sessão precisa de um projeto). Não
@@ -8,7 +7,8 @@ import { PROJECT_COLORS } from "./projects";
  * vazio porque cada maestro roda na pasta do próprio PDD.
  */
 export const MAESTRO_PROJECT_ID = "maestro";
-export const MAESTRO_PROJECT: Project = { id: MAESTRO_PROJECT_ID, name: "Maestro", path: "", mono: "MA", color: PROJECT_COLORS[0] };
+/** O maestro não é um projeto: sigla neutra (token `--text`), fora da paleta dos projetos. */
+export const MAESTRO_PROJECT: Project = { id: MAESTRO_PROJECT_ID, name: "Maestro", path: "", mono: "MA", color: "var(--text)" };
 
 const line = (c: MeproCard, open: Set<string>) =>
   [`${c.key} · ${c.titulo ?? "(sem título)"}`, c.status ? ` — ${c.status}` : "", open.has(c.key) ? " · aba aberta" : ""].join("");

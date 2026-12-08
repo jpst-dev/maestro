@@ -205,7 +205,7 @@ describe("ferramentas", () => {
     const mk = (status: Session["status"]): Session => ({ id: "alvo", projectId: "p1", title: "Alvo", status, branch: null, cwd: "c" });
     const c = (status: Session["status"]) => ctx({ sessions: [...sessions, mk(status)], sendText });
     expect((await runTool("send_to_session", { session: "Alvo", message: "contrato mudou" }, c("finished"))).ok).toBe(true);
-    expect(sendText).toHaveBeenCalledWith("alvo", "[Mensagem da aba API, pelo Maestro] contrato mudou");
+    expect(sendText).toHaveBeenCalledWith("alvo", "[Mensagem da aba API, pelo Maestro]\ncontrato mudou");
     for (const st of ["working", "input", "paused", "exited"] as const) {
       expect((await runTool("send_to_session", { session: "Alvo", message: "x" }, c(st))).ok).toBe(false);
     }

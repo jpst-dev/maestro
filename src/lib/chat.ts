@@ -171,6 +171,22 @@ export function pendingTool(items: ChatItem[]): ToolCall | null {
   return null;
 }
 
+/** Uma marca do histórico: a pergunta e o começo da resposta do Claude. */
+export type HistoryMark = { key: string; question: string; answer: string | null };
+export function historyMarks(items: ChatItem[]): HistoryMark[] {
+  const marks: HistoryMark[] = [];
+  for (const it of items) {
+    if (it.kind === "user") {
+      const question = it.text || (it.images === 1 ? "1 imagem" : `${it.images} imagens`);
+      marks.push({ key: it.key, question, answer: null });
+    } else if (it.kind === "assistant" && marks.length && marks[marks.length - 1].answer === null) {
+      const answer = it.text.replace(/[`*#]/g, "").replace(/\s+/g, " ").trim().slice(0, 300);
+      if (answer) marks[marks.length - 1].answer = answer;
+    }
+  }
+  return marks;
+}
+
 /** Última lista de tarefas (TodoWrite) da conversa. */
 export type Todo = { content: string; status: "pending" | "in_progress" | "completed"; activeForm?: string };
 export function latestTodos(items: ChatItem[]): Todo[] | null {
@@ -502,19 +518,124 @@ export function typedText(text: string): string {
   return t.includes("\n") ? `\x1b[200~${t}\x1b[201~` : t;
 }
 
-/** Modo de permissão (vem dos hooks) e o próximo no ciclo do Shift+Tab. */
+/**
+ * Texto de outro agente (send_to_session): sempre colagem e sem caracteres de
+ * controle. Sem o ESC, um `\x1b[201~` no texto não fecha a colagem, e nada
+ * dele chega ao Claude como se o usuário tivesse digitado.
+ */
+export function agentPaste(text: string): string {
+  const t = text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").trim();
+  return `\x1b[200~${t}\x1b[201~`;
+}
+
+// ---------- Anexos ----------
+
+/**
+ * Como o anexo vai na mensagem: `@caminho`, que o Claude Code lê sozinho
+ * (imagem também). Relativo à pasta da sessão quando está dentro dela; com
+ * espaço, entre aspas.
+ */
+export function attachmentRef(path: string, cwd: string): string {
+  const p = path.replace(/\\/g, "/");
+  const root = cwd.replace(/\\/g, "/").replace(/\/+$/, "") + "/";
+  const inside = p.toLowerCase().startsWith(root.toLowerCase()) && p.length > root.length;
+  const ref = inside ? p.slice(root.length) : p;
+  return /\s/.test(ref) ? `@"${ref}"` : `@${ref}`;
+}
+
+/** Mensagem com os anexos no fim, numa linha própria. */
+export function withAttachments(text: string, refs: string[]): string {
+  if (!refs.length) return text;
+  return text ? `${text}\n\n${refs.join(" ")}` : refs.join(" ");
+}
+
+// ---------- Colar e atalhos ----------
+
+/** Imagens a anexar de uma colagem. Com texto junto (Excel, Word), vale o texto. */
+export function pasteImages<T extends { type: string }>(files: T[], text: string): T[] {
+  return text.trim() ? [] : files.filter((f) => f.type.startsWith("image/"));
+}
+
+/** Ctrl+F (ou Cmd+F) que ninguém tratou antes (o editor de código tem a própria busca). */
+export function isFindKey(e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented: boolean }): boolean {
+  return (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.defaultPrevented && e.key.toLowerCase() === "f";
+}
+
+// ---------- Busca na conversa ----------
+
+/** Caractere sem acento e minúsculo (um para um, para os índices baterem com o original). */
+const fold = (c: string) => c.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()[0] ?? c;
+
+/** Trechos de `text` que batem com `query`, sem diferenciar maiúsculas nem acentos. */
+export function matchOffsets(text: string, query: string): [number, number][] {
+  if (!query.trim()) return [];
+  const t = text.split("").map(fold).join(""); // unidades UTF-16, como os offsets do DOM
+  const q = query.split("").map(fold).join("");
+  const out: [number, number][] = [];
+  for (let i = t.indexOf(q); i >= 0; i = t.indexOf(q, i + q.length)) out.push([i, i + q.length]);
+  return out;
+}
+
+/** Modos que o Shift+Tab percorre, na ordem do menu. */
+export const MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const;
+
+/** Nome de cada modo de permissão (o valor vem dos hooks e do rodapé do terminal). */
 export const MODE_LABEL: Record<string, string> = {
   default: "Pedir aprovação",
   acceptEdits: "Aceitar edições",
   plan: "Planejar",
-  bypassPermissions: "Sem pedir aprovação",
+  auto: "Aprovar por mim",
+  bypassPermissions: "Acesso total",
   dontAsk: "Sem perguntar",
 };
 
-export function nextMode(mode: string | null | undefined): string {
-  if (mode === "acceptEdits") return "plan";
-  if (mode === "plan") return "default";
-  return "acceptEdits";
+/** Linha do rodapé do Claude Code (2.1.339): "⏸ manual mode on", "⏵⏵ accept edits on (shift+tab…)". */
+const FOOTER_LINE = /^\s*(?:⏸|⏵⏵)\s+(manual mode|accept edits|plan mode|auto mode|bypass permissions) on\b/;
+const FOOTER_MODE: Record<string, string> = {
+  "manual mode": "default",
+  "accept edits": "acceptEdits",
+  "plan mode": "plan",
+  "auto mode": "auto",
+  "bypass permissions": "bypassPermissions",
+};
+
+/**
+ * Modo atual lido no rodapé do terminal; null se não aparece. Só as últimas
+ * linhas com texto e só a linha do rodapé: o mesmo texto citado num diff ou
+ * numa resposta do Claude não conta.
+ */
+export function footerMode(lines: string[]): string | null {
+  for (const line of lines.filter((l) => l.trim()).slice(-3).reverse()) {
+    const m = FOOTER_LINE.exec(line);
+    if (m) return FOOTER_MODE[m[1]];
+  }
+  return null;
+}
+
+/** Modo na tela, ou null com uma caixa de permissão aberta (lá o Shift+Tab aprova coisas). */
+export const screenMode = (lines: string[]): string | null => (parseTerminalPrompt(lines) ? null : footerMode(lines));
+
+/**
+ * Aperta Shift+Tab até o rodapé mostrar `target`. Para ao voltar ao modo de
+ * partida (o modo não está no ciclo desta sessão) ou se o rodapé some.
+ */
+export async function cycleTo(
+  target: string,
+  io: { press: () => void; read: () => string | null; wait: (ms: number) => Promise<void> },
+): Promise<{ mode: string | null; reached: boolean }> {
+  const start = io.read();
+  if (start == null) return { mode: null, reached: false };
+  let cur: string | null = start;
+  for (let i = 0; i < 6 && cur !== target; i++) {
+    const prev: string = cur;
+    io.press();
+    // Espera o terminal redesenhar o rodapé (até ~800 ms).
+    for (let t = 0; t < 16 && (cur = io.read()) === prev; t++) await io.wait(50);
+    // Não redesenhou: não dá para saber onde parou; apertar de novo passaria do ponto.
+    if (cur === prev) return { mode: null, reached: false };
+    if (cur == null || cur === start) break;
+  }
+  return { mode: cur, reached: cur === target };
 }
 
 /** Ferramentas só de leitura, juntadas numa linha "Explorou…" como no agent-orchestrator. */

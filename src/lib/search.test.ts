@@ -22,6 +22,11 @@ describe("busca da barra lateral", () => {
   it("acha por título, resumo, branch, chave e projeto", () => {
     for (const q of ["ajustar", "desconto", "pf-123-ajustar", "pf-123", "meweb"]) expect(matchesSearch(session, project, q)).toBe(true);
   });
+  it("acha as abas pela chave do PDD ou Bug e da história", () => {
+    const aba = { ...session, work: { key: "PI-5877", kind: "pdd" }, parent: "PI-6023" } as Session;
+    expect(matchesSearch(aba, project, "pi-5877")).toBe(true);
+    expect(matchesSearch(aba, project, "PI-6023")).toBe(true);
+  });
   it("exige todas as palavras", () => {
     expect(matchesSearch(session, project, "meweb desconto")).toBe(true);
     expect(matchesSearch(session, project, "meweb login")).toBe(false);

@@ -5,7 +5,7 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, reuseTarget, type TaskPlan } from "./lib/source";
-import { bugPlan, classifyCard, findCardTab, meproApi, workOf } from "./lib/work";
+import { bugPlan, classifyCard, findCardTab, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
 import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
@@ -19,6 +19,8 @@ import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
 import { SessionSummary } from "./components/SessionSummary";
+import { GrantPanel } from "./components/GrantPanel";
+import { canRelaunch, grantFor, grantStamp, type Grant } from "./lib/grant";
 import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
 import { findLocalUrls } from "./lib/browser";
 import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
@@ -28,7 +30,8 @@ import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { markCommitted, trackWork } from "./lib/worktime";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
-import { opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
+import { addRequest, clearReceipts, closeRequest, handledByCard, settle, type PermissionRequest } from "./lib/permissions";
+import { agentPaste, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { EditProjectDialog } from "./components/EditProjectDialog";
@@ -179,6 +182,9 @@ export default function App() {
   centersRef.current = centers;
   // O fim de um terminal comum fecha a aba dele (lido pelo listener de pty://exit).
   const dropShellRef = useRef<(id: string, n: number) => void>(() => {});
+  // Abas reabertas para aplicar a concessão do PDD: o fim do Claude velho
+  // reabre a aba (com --resume) em vez de marcá-la como encerrada.
+  const relaunching = useRef(new Set<string>());
   selectedRef.current = selectedId;
 
   // Abrir a sessão (ou voltar para a janela com ela na tela) conta como ver.
@@ -242,11 +248,27 @@ export default function App() {
       }),
       // Histórico da conversa para a visão de chat (chega desde o começo da sessão).
       listen<{ id: string; reset: boolean; entries: TranscriptEntry[] }>("pty://transcript", ({ payload }) => {
+        if (payload.reset) clearReceipts(payload.id);
         appendTranscript(payload.id, payload.entries, payload.reset);
+        // Pedido já respondido no terminal: o resultado apareceu na conversa.
+        for (const id of settle(payload.id)) invoke("permission_release", { id }).catch(() => {});
       }),
+      // Pedido de permissão segurado pelo app: vira cartão no chat.
+      listen<PermissionRequest>("chat://permission", ({ payload }) => {
+        if (handledByCard(payload)) addRequest(payload);
+        else invoke("permission_release", { id: payload.id }).catch(() => {});
+      }),
+      listen<{ id: number }>("chat://permission-closed", ({ payload }) => closeRequest(payload.id)),
       listen<{ id: string }>("pty://exit", ({ payload }) => {
         const shell = parseShellId(payload.id);
         if (shell) return dropShellRef.current(shell.sessionId, shell.n);
+        if (relaunching.current.delete(payload.id)) {
+          // Terminal novo (a chave do TerminalView muda); o primeiro pedido não se repete.
+          disposeTerminal(payload.id);
+          lastStatus.set(payload.id, "paused");
+          update(payload.id, (s) => ({ ...s, status: "paused", interrupted: false, prompt: null, context: null, tool: null, subagents: 0, restarts: (s.restarts ?? 0) + 1 }));
+          return;
+        }
         lastStatus.set(payload.id, "exited");
         update(payload.id, (s) => ({ ...s, status: "exited", tool: null, subagents: 0, unseen: false }));
       }),
@@ -279,6 +301,7 @@ export default function App() {
     let branch: string | null;
     let worktreePath: string | undefined;
     let root: string | undefined;
+    let wtWarning: string | undefined;
     // Receita do repositório (.claude-workspace.json) vale mais que a do app.
     const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
     const fromRepo = recipeFromRepo(repoConfig);
@@ -304,6 +327,7 @@ export default function App() {
       cwd = worktreePath = wt.path;
       branch = wt.branch;
       root = wt.root;
+      wtWarning = wt.warning;
     } else if (target.kind === "existing") {
       cwd = worktreePath = target.path;
       branch = target.branch;
@@ -321,7 +345,7 @@ export default function App() {
     const orcaWt = isNew ? await invoke<OrcaConfig>("orca_config_read", { repo: cwd }).catch(() => EMPTY_ORCA) : EMPTY_ORCA;
     const orca = { ...orcaMain, setup: orcaWt.setup, waitForSetup: orcaWt.waitForSetup };
     const base = recipe ? backendRecipe(recipe, vars) : { copy: [], link: [], setup: [], env: {} };
-    const notes = [...new Set([...orcaMain.warnings, ...orcaWt.warnings])];
+    const notes = [...new Set([...(wtWarning ? [wtWarning] : []), ...orcaMain.warnings, ...orcaWt.warnings])];
     // Comandos versionados no repositório pedem aprovação (o texto aprovado fica guardado).
     let setupLines = base.setup;
     let script = orca.setup;
@@ -444,7 +468,7 @@ export default function App() {
     markCommitted: (id) => setSessions((prev) => prev.map((s) => (s.id === id ? markCommitted(s, Date.now()) : s))),
     transcript: transcriptItems,
     sendText: async (id, text) => {
-      await invoke("pty_write", { id, data: typedText(text) });
+      await invoke("pty_write", { id, data: agentPaste(text) });
       await pressEnter(id);
     },
     // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
@@ -579,7 +603,7 @@ export default function App() {
         const tree = await invoke<MeproCard[]>("mepro_tree", { key }).catch(() => null);
         if (tree) next[key] = tree;
       }
-      setTrees(next);
+      setTrees((prev) => mergeTrees(prev, next, pddKeys.split(",")));
     };
     load();
     const timer = window.setInterval(load, 120_000);
@@ -655,6 +679,7 @@ export default function App() {
     disposeCodePanel(id);
     disposeBrowser(id);
     disposeTranscript(id);
+    clearReceipts(id);
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
       setSelectedId((sel) => (sel === id ? (next[next.length - 1]?.id ?? null) : sel));
@@ -707,8 +732,25 @@ export default function App() {
   };
 
   const onStarted = useCallback((id: string) => {
-    setSessions((prev) => prev.map((s) => (s.id === id && s.status === "paused" ? { ...s, status: "idle" } : s)));
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, status: s.status === "paused" ? "idle" : s.status, grantApplied: grantStamp(grantFor(s, prev)) } : s)),
+    );
   }, []);
+
+  /** Reabre o Claude da aba (a conversa continua), para valer a concessão nova. */
+  const relaunch = (id: string) => {
+    relaunching.current.add(id);
+    invoke("pty_kill", { id }).catch(() => relaunching.current.delete(id));
+  };
+
+  /** Concessão do PDD (null = revoga): guarda no maestro e reabre as abas paradas em que ela mudou. */
+  const applyGrant = (maestroId: string, grant: Grant | null) => {
+    const next = sessionsRef.current.map((s) => (s.id === maestroId ? { ...s, grant } : s));
+    setSessions((prev) => prev.map((s) => (s.id === maestroId ? { ...s, grant } : s)));
+    for (const s of next) {
+      if ((s.grantApplied ?? "") !== grantStamp(grantFor(s, next)) && canRelaunch(s)) relaunch(s.id);
+    }
+  };
   const onSpawnError = useCallback((id: string, message: string) => {
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "error", error: message } : s)));
   }, []);
@@ -738,7 +780,7 @@ export default function App() {
     setCodeRequest((r) => ({ sessionId, path, diff, n: (r?.n ?? 0) + 1 }));
   };
 
-  /** Abre ou recolhe a coluna de arquivos da sessão. */
+  /** Abre ou recolhe o painel da sessão. */
   const toggleCode = () => {
     setView("sessions");
     setSideSignal((n) => n + 1);
@@ -1062,6 +1104,7 @@ export default function App() {
           {current && (
             <SessionTabs
               session={current}
+              projectName={currentProject?.name}
               shells={centerOf(current.id).shells}
               files={fileTabs[current.id] ?? []}
               active={centerOf(current.id).active}
@@ -1077,8 +1120,14 @@ export default function App() {
               <Monogram project={currentProject} size={18} />
               <span className="session-strip-project">{currentProject.name}</span>
               <span className="session-strip-meta">
-                <span className="mono" title="Branch da sessão">{current.branch ?? "sem git"}</span>
-                <span>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
+                {current.kind === "maestro" ? (
+                  <span title={current.cwd}>pasta do PDD</span>
+                ) : (
+                  <>
+                    <span className="mono" title="Branch da sessão">{current.branch ?? "sem git"}</span>
+                    <span title={current.cwd}>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
+                  </>
+                )}
                 {current.card && (
                   <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title={current.card.tracker === "jira" ? "Abrir a issue no Jira" : "Abrir o card no ME.PRO"}>
                     {current.card.key}
@@ -1095,7 +1144,7 @@ export default function App() {
               </span>
               <span className="spacer" />
               <PrepInfo prep={current.prep} />
-              <SessionMeta session={current} onCommand={(command) => sendLine(current.id, command)} />
+              <SessionMeta session={current} chat={current.view === "chat"} onCommand={(command) => sendLine(current.id, command)} />
               <span className="header-actions">
                 <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
                   <button
@@ -1178,7 +1227,7 @@ export default function App() {
           <div className="terminals" style={{ display: fileShown ? "none" : "flex" }}>
             {sessions.map((s) => (
               <TerminalView
-                key={s.id}
+                key={`${s.id}:${s.restarts ?? 0}`}
                 sessionId={s.id}
                 cwd={s.cwd}
                 claudeArgs={sessionArgs(settings.claudeArgs, settings.model, settings.effort)}
@@ -1188,7 +1237,8 @@ export default function App() {
                 env={s.env}
                 hold={!!s.waitForSetup && !!s.prep && !s.prep.done}
                 resume={s.status === "paused" ? resumeRequest(s) : null}
-                deferred={s.status === "paused" && settings.resumeMode === "lazy"}
+                deferred={s.status === "paused" && settings.resumeMode === "lazy" && !s.restarts}
+                grant={grantFor(s, sessions)}
                 visible={s.id === selectedId && view === "sessions" && !settingsOpen && centerOf(s.id).active === "claude"}
                 focus={s.view !== "chat"}
                 onStarted={onStarted}
@@ -1219,6 +1269,8 @@ export default function App() {
                 onKeys={(data) => invoke("pty_write", { id: current.id, data }).catch(() => {})}
                 onShowTerminal={() => setSessionView(current.id, "terminal")}
                 onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
+                onCommand={(command) => sendLine(current.id, command)}
+                onMode={(mode) => setSessions((prev) => prev.map((s) => (s.id === current.id ? { ...s, permissionMode: mode } : s)))}
               />
             )}
           </div>
@@ -1248,6 +1300,9 @@ export default function App() {
                         onFeedback={(fb) => sendFeedback(current.id, fb)}
                         connected={connected.length > 0}
                         onConnect={() => setSettingsOpen(true)}
+                        card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
+                        where={whereOf(current, meproCards, trees)}
+                        grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} />}
                       />
                     )
                   }
@@ -1287,6 +1342,7 @@ export default function App() {
             await createSession(projectId, plan, target);
           }}
           onOpenMaestro={openMaestro}
+          maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}
           onCancel={() => setDialogOpen(false)}
         />
       )}

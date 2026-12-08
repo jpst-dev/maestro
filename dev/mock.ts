@@ -28,6 +28,8 @@ if (new URLSearchParams(location.search).has("retomar")) {
     // Chat maestro: um PDD com a aba maestro e outra história, e um Bug com duas abas (as de cima ganham o work pelo ME.PRO).
     { id: "m1", projectId: "maestro", kind: "maestro", work: { key: "PI-5877", kind: "pdd" }, title: "PI-5877 · Maestro", branch: null, cwd: "C:/Users/joao/AppData/Local/ME.Maestro/pdd/PI-5877", card: { key: "PI-5877", url: "https://me.pro.mercadoe.rocks/pi-5877" }, claudeSession: "c-m1" },
     { id: "r6", projectId: "p1", work: { key: "PI-5877", kind: "pdd" }, parent: "PI-6023", card: { key: "PI-6034", url: "https://me.pro.mercadoe.rocks/pi-6034" }, title: "PI-6034 · [meweb] [Backend] FRS por nível", branch: "feature/PI-6034", cwd: "C:/wt/PI-6034/meweb", worktreePath: "C:/wt/PI-6034/meweb", claudeSession: "c-6" },
+    // Formato do create_task antigo: a mãe é o próprio PDD e o card só está na branch.
+    { id: "r7", projectId: "p1", work: { key: "PI-5877", kind: "pdd" }, parent: "PI-5877", card: null, title: "feature/PI-6037", branch: "feature/PI-6037", cwd: "C:/wt/PI-6037/meweb", worktreePath: "C:/wt/PI-6037/meweb", claudeSession: "c-7" },
     { id: "b1", projectId: "p1", work: { key: "PF-94400", kind: "bug" }, parent: "PF-94400", card: { key: "PF-94532", url: "https://me.pro.mercadoe.rocks/pf-94532" }, title: "PF-94532 · [meweb] Flag Emissor", branch: "feature/PF-94532", cwd: "C:/wt/PF-94532/meweb", worktreePath: "C:/wt/PF-94532/meweb", claudeSession: "c-b1" },
     { id: "b2", projectId: "p2", work: { key: "PF-94400", kind: "bug" }, parent: "PF-94400", card: { key: "PF-94533", url: "https://me.pro.mercadoe.rocks/pf-94533" }, title: "PF-94533 · [service-sheet-api] Flag Emissor", branch: "feature/PF-94533", cwd: "C:/wt/PF-94533/service-sheet-api", worktreePath: "C:/wt/PF-94533/service-sheet-api", claudeSession: "c-b2" },
   ];
@@ -156,16 +158,28 @@ mockIPC(
           return null;
         }
         const r = a.resume;
+        // Concessão do PDD: o autoMode vai no --settings; aqui só o aviso.
+        const grant = a.grant ? `\x1b[2m  --append-system-prompt "${a.grant.systemPrompt}"\x1b[0m\r\n\x1b[2m  autoMode.allow: ${a.grant.autoMode.allow.length} · hard_deny: ${a.grant.autoMode.hard_deny.length}\x1b[0m\r\n` : "";
         const text = r
-          ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n\r\n` + banner(a.cwd)
-          : banner(a.cwd);
+          ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n${grant}\r\n` + banner(a.cwd)
+          : grant + banner(a.cwd);
         setTimeout(() => emit("pty://output", { id: a.id, data: text }), 50);
         if (r) setTimeout(() => emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId }), 120);
         return null;
       }
       case "__unused_pty_spawn":
         return null;
+      case "pty_kill":
+        setTimeout(() => emit("pty://exit", { id: a.id }), 30);
+        return null;
       case "pty_write": {
+        // Shift+Tab: avança o modo e redesenha o rodapé, como o Claude Code.
+        if (a.data === "\x1b[Z") {
+          const cycle = ["default", "acceptEdits", "plan", "auto"];
+          modeById[a.id] = cycle[(cycle.indexOf(modeById[a.id] ?? "default") + 1) % cycle.length];
+          setTimeout(() => emit("pty://output", { id: a.id, data: footerLine(modeById[a.id]) }), 60);
+          return null;
+        }
         // "/model x" e "/effort x" mudam o que a statusLine simulada informa.
         const [cmd, value] = String(a.data).split(" ");
         const names: Record<string, string> = { fable: "Fable 5.2", opus: "Opus 5.5", sonnet: "Sonnet 5.5", haiku: "Haiku 5.5" };
@@ -177,6 +191,11 @@ mockIPC(
         setTimeout(() => emit("pty://usage", { id: a.id, ...u }), 50);
         return null;
       }
+      case "permission_respond":
+        console.info("permission_respond", JSON.stringify(a));
+        return true;
+      case "permission_release":
+        return null;
       case "chat_commands":
         return [
           { name: "meweb-setup", description: "Prepara a worktree do meweb", scope: "projeto" },
@@ -204,7 +223,10 @@ mockIPC(
       case "plugin:dialog|ask":
         return true;
       case "plugin:dialog|open":
-        return "C:/www";
+        // "+" do chat pede vários arquivos; os outros usos escolhem uma pasta.
+        return a.options?.multiple ? ["C:/wt/PI-6034/meweb/src/Controllers/PedidoController.cs", "C:/Users/joao/Desktop/print do erro.png"] : "C:/www";
+      case "chat_save_image":
+        return `C:/tmp/claude-workspace/images/${a.session}/1.${a.ext}`;
       case "repos_scan":
         return {
           isRepo: false,
@@ -231,9 +253,23 @@ declare global {
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
       chat: (id: string, ask?: boolean) => Promise<void>;
       output: (id: string, data: string) => Promise<void>;
+      /** Pedido segurado pelo hook (cartão novo): aprovação de comando ou pergunta. */
+      permission: (id: string, kind: "bash" | "ask") => Promise<void>;
     };
   }
 }
+
+let permissionId = 0;
+
+/** Modo de cada sessão no terminal simulado e a linha de rodapé do Claude Code. */
+const modeById: Record<string, string> = {};
+const FOOTER: Record<string, string> = {
+  default: "⏸ manual mode on",
+  acceptEdits: "⏵⏵ accept edits on (shift+tab to cycle)",
+  plan: "⏸ plan mode on (shift+tab to cycle)",
+  auto: "⏵⏵ auto mode on (shift+tab to cycle)",
+};
+const footerLine = (mode: string) => `\r\n${FOOTER[mode]}`;
 
 window.preview = {
   task: (project, name, from = "") =>
@@ -242,6 +278,33 @@ window.preview = {
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),
   output: (id: string, data: string) => emit("pty://output", { id, data }),
+  permission: (id, kind) => {
+    const toolInput: Record<string, unknown> =
+      kind === "bash"
+        ? { command: 'git commit -am "PF-123 aplica desconto do cliente no total"', description: "Commita a correção" }
+        : {
+            questions: [
+              {
+                question: "Onde aplicar o desconto do cliente?",
+                header: "Desconto",
+                multiSelect: false,
+                options: [
+                  { label: "Só nos itens (Recommended)", description: "Como diz o contrato.md; o frete fica como está." },
+                  { label: "Itens e frete", description: "Muda o total cobrado de quem tem frete." },
+                  { label: "Só no frete", description: "Raro; só se o card pedir." },
+                ],
+              },
+              {
+                question: "Quais testes devo rodar antes de commitar?",
+                header: "Testes",
+                multiSelect: true,
+                options: [{ label: "Unitários" }, { label: "Integração" }, { label: "Ponta a ponta" }],
+              },
+            ],
+          };
+    const suggestions = kind === "bash" ? [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "git commit:*" }], behavior: "allow", destination: "localSettings" }] : null;
+    return emit("chat://permission", { id: ++permissionId, session: id, toolName: kind === "bash" ? "Bash" : "AskUserQuestion", toolInput, suggestions });
+  },
   chat: async (id, ask = true) => {
     const root = lastWorktree;
     const t = (uuid: string, type: string, content: unknown) => ({ type, uuid, message: { content } });
@@ -266,9 +329,13 @@ window.preview = {
       ] } }]),
       t("r2", "user", [{ type: "tool_result", tool_use_id: "t5", content: "ok", is_error: false }]),
       t("a8", "assistant", [{ type: "text", text: "Testes passando (128). Vou adicionar um teste para o caso de desconto e commitar:\n\n```csharp\npublic decimal Total() => Itens.Sum(i => i.Preco * i.Qtd) * (1 - Cliente.Desconto);\n```" }]),
+      t("u2", "user", "O frete também deveria ter o desconto do cliente? Confere a regra no contrato antes de mexer."),
+      t("a10", "assistant", [{ type: "text", text: "Não: pelo **contrato.md**, o desconto vale só para os itens. O frete fica como está." }]),
+      t("u3", "user", "Beleza. Commita com a chave do card."),
       t("a9", "assistant", [{ type: "tool_use", id: "t6", name: "Bash", input: { command: 'git commit -am "PF-123 aplica desconto do cliente no total"' } }]),
     ];
     await emit("pty://transcript", { id, reset: true, entries: ask ? entries : entries.slice(0, -1) });
+    await emit("pty://output", { id, data: footerLine((modeById[id] ??= "default")) });
     if (ask) {
       const box = [
         "",

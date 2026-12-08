@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { effortCommand, effortShort, modelAlias, modelCommand, sessionArgs, switchBlocked } from "./model";
+import { MODELS, effortCommand, effortShort, modelAlias, modelCommand, sessionArgs, switchBlocked } from "./model";
 
 describe("modelAlias", () => {
   it("reconhece o modelo pelo nome da statusLine", () => {
@@ -54,5 +54,11 @@ describe("sessionArgs", () => {
 
   it("ignora valores desconhecidos", () => {
     expect(sessionArgs("", "gpt", "turbo")).toBe("");
+  });
+});
+
+describe("menu de modelo", () => {
+  it("todo modelo tem descrição", () => {
+    expect(MODELS.every((m) => m.description.length > 0)).toBe(true);
   });
 });

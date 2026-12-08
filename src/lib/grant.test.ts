@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import type { Session } from "../types";
+import { canRelaunch, grantFor, grantSessions, grantStamp } from "./grant";
+
+const work = { key: "PI-5877", kind: "pdd" as const };
+const at = new Date(2026, 11, 8).getTime();
+const base = { projectId: "p", status: "idle" as const, branch: null, cwd: "c", work };
+const painel: Session = { ...base, id: "painel", title: "PI-5877 · Painel", card: { key: "PI-5877", url: "u" } };
+const maestro: Session = { ...base, id: "m", title: "PI-5877 · Maestro", kind: "maestro", card: { key: "PI-5877", url: "u" }, grant: { coordinator: "painel", items: ["code", "commit", "cards"], at } };
+const filha: Session = { ...base, id: "f", title: "feature/PI-6036", branch: "feature/PI-6036", cwd: "C:/wt/api" };
+const fora: Session = { ...base, id: "x", title: "outra", work: { key: "PI-1", kind: "pdd" } };
+const all = [painel, maestro, filha, fora];
+
+describe("concessão por PDD", () => {
+  it("aba do PDD aceita pedidos da coordenadora só no que foi concedido", () => {
+    const g = grantFor(filha, all)!;
+    expect(g.autoMode.allow).toHaveLength(1);
+    const allow = g.autoMode.allow[0];
+    expect(allow).toContain('start with "[Mensagem da aba PI-5877 (PI-5877 · Painel), pelo Maestro]"');
+    expect(allow).toContain("editing source and test files");
+    expect(allow).toContain("never git push");
+    expect(allow).not.toContain("issue tracker"); // "cards" é só da coordenadora
+    expect(allow).toContain("08/12/2026");
+    expect(g.autoMode.environment[0]).toContain("branch feature/PI-6036");
+    expect(g.autoMode.hard_deny.join(" ")).toContain("configuration file");
+    expect(g.systemPrompt).toContain("espere o usuário pedir nesta aba");
+  });
+
+  it("coordenadora pode pedir às abas e editar os cards, sem afirmar autorização", () => {
+    const g = grantFor(painel, all)!;
+    expect(g.autoMode.allow.join(" ")).toContain("send_to_session tool to ask the other sessions of PDD PI-5877");
+    expect(g.autoMode.allow.join(" ")).toContain("issue tracker");
+    expect(g.systemPrompt).toContain("Não escreva que o usuário autorizou");
+  });
+
+  it("nada para quem está fora, para o maestro que não coordena e sem concessão", () => {
+    expect(grantFor(fora, all)).toBeNull();
+    expect(grantFor(maestro, all)).toBeNull();
+    expect(grantFor(filha, [painel, { ...maestro, grant: null }, filha])).toBeNull();
+    // Coordenadora fechada: a concessão não vale mais.
+    expect(grantFor(filha, [maestro, filha])).toBeNull();
+  });
+
+  it("sem itens das abas, a aba só recebe os limites", () => {
+    const só = [painel, { ...maestro, grant: { coordinator: "painel", items: ["cards" as const], at } }, filha];
+    const g = grantFor(filha, só)!;
+    expect(g.autoMode.allow).toEqual([]);
+    expect(g.autoMode.hard_deny).toHaveLength(2);
+  });
+
+  it("o maestro pode ser a coordenadora", () => {
+    const m = { ...maestro, grant: { coordinator: "m", items: ["code" as const], at } };
+    expect(grantFor(m, [m, filha])!.systemPrompt).toContain("você coordena o PDD");
+    expect(grantFor(filha, [m, filha])!.autoMode.allow[0]).toContain("[Mensagem da aba PI-5877 (PI-5877 · Maestro), pelo Maestro]");
+  });
+
+  it("abas alcançadas, carimbo e quando reiniciar", () => {
+    expect(grantSessions(maestro, all, "painel").map((s) => s.id)).toEqual(["painel", "f"]);
+    expect(grantStamp(null)).toBe("");
+    expect(grantStamp(grantFor(filha, all))).not.toBe(grantStamp(grantFor(painel, all)));
+    expect(canRelaunch(filha)).toBe(true);
+    expect(canRelaunch({ ...filha, status: "working" })).toBe(false);
+    expect(canRelaunch({ ...filha, status: "paused" })).toBe(false);
+  });
+});

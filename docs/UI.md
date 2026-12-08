@@ -154,10 +154,13 @@ A lista de elementos que recebem o hover padrão fica no começo de
   rótulo quando for o caso. Erro em `.error` logo acima das ações.
 - **Barra lateral:** de cima para baixo: botão de recolher, marca, busca
   (Ctrl+Shift+K; acha por título, branch, chave ou projeto, sem ligar para
-  acento), linhas Nova tarefa / Quadro / Precisa de você, "Projetos" com "+"
-  e a lista. Projeto = sigla de 18 px + nome, ações (+ e …) só no hover;
-  sessões são filhas recuadas, uma linha de 30 px com o glifo de estado e a
-  chave da tarefa. Rodapé numa linha: anéis de uso (5 h e semana, detalhe na
+  acento), linhas Nova tarefa / Quadro / Precisa de você e as seções PDDs,
+  Bugs e Projetos. Regra: se a aba é de um PDD ou Bug, está lá (maestro, abas
+  diretas e histórias); senão, no projeto dela, com as subtarefas recuadas sob
+  a aba mãe. Projeto = sigla de 18 px + nome, ações (+ e …) só no hover. Linha
+  da sessão: 30 px com o glifo de estado, a sigla, o título e a chave à
+  direita; o título não repete a chave nem a etiqueta `[projeto]` do próprio
+  projeto (`displayTitle`). Rodapé numa linha: anéis de uso (5 h e semana, detalhe na
   dica) e a engrenagem só como ícone. Nada de cartão, botão cheio ou caixa
   alta na barra lateral.
 - **Abas da sessão (como num navegador):** troca de sessão é pela barra
@@ -168,16 +171,21 @@ A lista de elementos que recebem o hover padrão fica no começo de
   ponto = não salvo. Sublinhado de 2 px só na escolhida; × no hover e na
   escolhida; botão do meio fecha. Ctrl+Tab / Ctrl+Shift+Tab trocam de aba e
   Ctrl+Shift+W (⌘W) fecha a aba (na do Claude, fecha a sessão).
-- **Painel da direita:** abas Resumo, Navegador e Arquivos (só ícones
-  quando o painel é estreito) no topo do painel, recolhível em trilho de ícones. Resumo: tarefa, PR/MR
-  (só o estado que vem do PR; o do Claude fica em Atividade), CI e builds,
-  "Mandar ao Claude", atividade e uso. Arquivos: Todos/Alterações, busca e
+- **Painel da sessão (direita):** abas Resumo, Navegador e Arquivos (só ícones
+  quando o painel é estreito). Recolhe e mostra só pelo botão da faixa
+  (Ctrl+Shift+O); recolhido, vira um trilho de ícones que abre cada aba.
+  Resumo guarda o que a faixa não mostra: tarefa (título, chave com o status
+  do card, "História: … · PDD …" ou "Bug …"), PR/MR (só o estado que vem do
+  PR; o do Claude fica em Atividade), CI e builds, "Mandar ao Claude" e
+  atividade. Branch, pasta, modelo e contexto não se repetem aqui. Arquivos: Todos/Alterações, busca e
   árvore; abrir arquivo vira aba no topo. Navegador: iframe com voltar,
   avançar, recarregar e "abrir no navegador do sistema"; servidores locais
   que aparecem no terminal viram atalho; no Navegador o painel alarga até 70vw.
 - **Faixa da sessão:** uma linha de 40 px: sigla + projeto · branch · pasta ·
-  tarefa · MR; à direita o preparo, modelo e contexto, Terminal/Chat e ações.
-  O estado não se repete aqui (já está na aba e na lateral).
+  tarefa · MR; à direita o preparo, modelo e contexto, Terminal/Chat, o botão
+  do painel e o menu "…" (abrir a pasta, copiar a branch, abrir o card/MR,
+  fechar). A faixa diz onde você está; o painel guarda os detalhes. O estado
+  não se repete aqui (já está na aba e na lateral).
 - **Diálogos longos:** dividir em seções com `segmented` em vez de rolar.
   16 px entre grupos de campos.
 - **Configurações:** página no lugar do conteúdo central (as sessões seguem

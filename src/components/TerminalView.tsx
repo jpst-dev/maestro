@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { enableGpu, getTerminal } from "../lib/terminals";
 import { isMac, matchShortcut } from "../lib/shortcuts";
 import type { resumeRequest } from "../lib/restore";
+import type { GrantSpec } from "../lib/grant";
 
 type Props = {
   sessionId: string;
@@ -25,11 +26,13 @@ type Props = {
   hold?: boolean;
   /** Terminal comum (shell do sistema), aberto pelo "+" das abas: sem Claude. */
   shell?: boolean;
+  /** Concessão do PDD para o Claude desta aba (só vale ao abrir). */
+  grant?: GrantSpec | null;
   onStarted: (id: string) => void;
   onSpawnError: (id: string, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, onStarted, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, grant, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   // Valores da criação: a função é chamada uma vez, na montagem ou ao aparecer.
   const spawnRef = useRef<() => void>(() => {});
@@ -56,6 +59,7 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       externalMcp: externalMcp ?? [],
       resume: resume ?? null,
       shell,
+      grant: grant ?? null,
     })
       .then(() => onStarted(sessionId))
       .catch((e) => {

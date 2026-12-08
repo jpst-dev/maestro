@@ -18,6 +18,8 @@ type Props = {
   onCreate: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<void>;
   /** PDD ou história: abre (ou foca) a aba maestro do PDD. Rejeita com a mensagem de erro. */
   onOpenMaestro: (key: string, focus: string | null) => Promise<void>;
+  /** PDDs que já têm a aba maestro aberta: o botão leva até ela. */
+  maestroKeys: string[];
   onCancel: () => void;
 };
 
@@ -28,7 +30,7 @@ type Classification = { key: string; c: Classified; bugChildren: MeproCard[] };
 /** O que foi lido da origem: nada a ler, lendo, lido ou erro. */
 type Details = { key: string } & ({ loading: true } | { issue: IssueDetails | null } | { error: string });
 
-export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, onCancel }: Props) {
+export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, maestroKeys, onCancel }: Props) {
   const meproUrl = settings.meproUrl;
   const ref = useRef<HTMLDialogElement>(null);
   const sourceRef = useRef<HTMLInputElement>(null);
@@ -145,6 +147,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const reading = !!current && "loading" in current;
   const plan = planTask(title, source, meproUrl, issue);
   const fromBranch = source?.kind === "branch";
+  const maestroKey = action !== "maestro" ? null : classified?.kind === "pdd" ? classified.work.key : (initiative?.key ?? null);
+  const maestroOpen = !!maestroKey && maestroKeys.includes(maestroKey);
 
   const submit = async () => {
     if (busy || classifying) return;
@@ -237,14 +241,19 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
             {source.kind === "card" && classified && classifiedLabel(classified) ? (
               <>
                 · <span className="source-title">{classifiedLabel(classified)}</span>
-                {action === "maestro" && <>. A aba maestro lê o PDD e propõe a divisão; nada é criado sem o seu ok.</>}
+                {action === "maestro" &&
+                  (maestroOpen ? (
+                    <>. A aba maestro deste PDD já está aberta: o botão leva até ela.</>
+                  ) : (
+                    <>. A aba maestro lê o PDD e propõe a divisão; nada é criado sem o seu ok.</>
+                  ))}
                 {classified.kind === "no-planning" && <>. Abre como card comum.</>}
                 {(classified.kind === "repo-task" || classified.kind === "bug-task") && <>. A aba entra no grupo de {classified.work.key}.</>}
               </>
             ) : (
               source.kind === "card" && !classifying && <>· o Claude abre lendo o card {source.key} e espera você confirmar o plano.</>
             )}
-            {classifying && <> · lendo…</>}
+            {classifying && <> · lendo o card no ME.PRO…</>}
             {source.kind === "branch" && <>· a worktree abre na branch <span className="mono">{source.branch}</span>.</>}
             {source.kind === "jira" && !issue && <>· o Claude abre lendo a issue {source.key}{jiraConnected ? "" : " (conecte o Jira nas Configurações para trazer o texto)"}.</>}
             {source.kind === "issue" && !issue && <>· o Claude abre lendo a issue #{source.number}.</>}
@@ -351,7 +360,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
             Cancelar
           </button>
           <button type="submit" className="btn btn-accent" disabled={busy || classifying}>
-            {busy ? "Abrindo…" : action === "maestro" ? "Abrir maestro" : action === "bug" ? "Criar tarefa e abrir" : "Abrir sessão"}
+            {busy ? "Abrindo…" : action === "maestro" ? (maestroOpen ? "Ir para o maestro" : "Abrir maestro") : action === "bug" ? "Criar tarefa e abrir" : "Abrir sessão"}
           </button>
         </div>
       </form>

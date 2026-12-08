@@ -7,6 +7,7 @@ import { lookOf, LOOK_LABEL } from "./attention";
 import { EMPTY_RECIPE, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "./recipe";
 import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./source";
 import { MAESTRO_PROJECT_ID } from "./maestro";
+import { originLabel } from "./grant";
 
 /** O que as ferramentas do MCP precisam do app. */
 export type McpContext = {
@@ -27,7 +28,7 @@ export type McpContext = {
   changes?: Record<string, ChangeState>;
   /** Conversa de uma sessão, já em itens de chat. */
   transcript?: (id: string) => ChatItem[];
-  /** Digita a mensagem no Claude da sessão e manda. */
+  /** Cola a mensagem de outro agente no Claude da sessão (sempre como colagem) e manda. */
   sendText?: (id: string, text: string) => Promise<void>;
   /** Pede ao usuário, na janela do app, para fechar a sessão; diz o que aconteceu. */
   requestClose?: (id: string) => Promise<string>;
@@ -223,9 +224,11 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (why[s.status]) return { ok: false, text: `A sessão "${s.title}" ${why[s.status]}.` };
       if (!ctx.sendText) return { ok: false, text: "Não disponível." };
       const from = ctx.sessions.find((x) => x.id === ctx.sessionId);
-      const origin = from ? (from.card ? `${from.card.key} (${from.title})` : from.title) : "outra aba";
+      const origin = from ? originLabel(from) : "outra aba";
       try {
-        await ctx.sendText(s.id, `[Mensagem da aba ${origin}, pelo Maestro] ${message}`);
+        // A marca em linha própria deixa o texto sempre com várias linhas: o
+        // Claude Code o mostra como colagem, nunca como digitado pelo usuário.
+        await ctx.sendText(s.id, `[Mensagem da aba ${origin}, pelo Maestro]\n${message}`);
       } catch (e) {
         return { ok: false, text: `Não foi possível mandar: ${String(e)}` };
       }

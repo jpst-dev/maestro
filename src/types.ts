@@ -1,5 +1,6 @@
 import type { Recipe } from "./lib/recipe";
 import type { Work } from "./lib/work";
+import type { Grant } from "./lib/grant";
 
 export type Project = {
   id: string;
@@ -117,11 +118,17 @@ export type Session = {
   kind?: "maestro";
   /** PDD ou Bug de que a sessão faz parte (agrupa a barra lateral e o quadro). */
   work?: Work | null;
+  /** Aba maestro: o que a coordenadora pode pedir às abas do PDD (ver lib/grant). */
+  grant?: Grant | null;
+  /** Concessão com que o Claude desta aba foi aberto (`grantStamp`). */
+  grantApplied?: string;
+  /** Vezes que o app reabriu o Claude da aba nesta execução (remonta o terminal). */
+  restarts?: number;
 };
 
 export type SessionView = "terminal" | "chat";
 
-export type Worktree = { path: string; branch: string | null; main: boolean; root?: string };
+export type Worktree = { path: string; branch: string | null; main: boolean; root?: string; warning?: string };
 
 /** Onde a nova tarefa vai rodar. */
 export type TaskTarget =

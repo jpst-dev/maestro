@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { MeproCard } from "./mepro";
+import { displayTitle } from "./projects";
+import { meproKey, type MeproCard } from "./mepro";
+import { fold } from "./search";
 import type { Session } from "../types";
 import { planTask, type TaskPlan } from "./source";
 
@@ -25,7 +27,8 @@ export type Classified =
   /** Ideia com várias Iniciativas: a pessoa escolhe o PDD. */
   | { kind: "pick-initiative"; options: MeproCard[]; card: MeproCard }
   /** CP, qualquer outro card, ou erro ao ler: o fluxo de hoje. */
-  | { kind: "plain"; card: MeproCard | null };
+  /** `error`: o ME.PRO não respondeu (o diálogo diz por quê). */
+  | { kind: "plain"; card: MeproCard | null; error?: string };
 
 export type MeproApi = { issue: (key: string) => Promise<MeproCard>; children: (key: string) => Promise<MeproCard[]> };
 
@@ -97,8 +100,8 @@ async function classify(key: string, api: MeproApi): Promise<Classified> {
 export async function classifyCard(key: string, api: MeproApi): Promise<Classified> {
   try {
     return await classify(key, api);
-  } catch {
-    return { kind: "plain", card: null };
+  } catch (e) {
+    return { kind: "plain", card: null, error: String(e) };
   }
 }
 
@@ -120,7 +123,7 @@ export function classifiedLabel(c: Classified): string {
     case "pick-initiative":
       return "Ideia com várias Iniciativas: escolha o PDD";
     case "plain":
-      return "";
+      return c.error ? `Não consegui ler o card no ME.PRO (${c.error}): abre como card comum` : "";
   }
 }
 
@@ -153,7 +156,6 @@ export function dialogAction(c: Classified | null): "maestro" | "bug" | "task" {
   return c?.kind === "bug" ? "bug" : "task";
 }
 
-const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 /** Tarefa do projeto que o Bug já tem (título começando com `[projeto]`), como o app reusa ao criar. */
 export function findBugTask(children: MeproCard[], project: string): MeproCard | null {
@@ -172,6 +174,48 @@ export type WorkGroup = { work: Work; title: string | null; maestro: Session | n
 export type WorkGroups = { pdds: WorkGroup[]; bugs: WorkGroup[]; loose: Session[] };
 
 const byKey = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key, undefined, { numeric: true });
+
+/** Linhas do cartão Tarefa do Resumo: nada que a própria aba ou a faixa já digam. */
+export function taskLines(
+  s: Session,
+  projectName: string | undefined,
+  card: MeproCard | undefined,
+  where: ReturnType<typeof whereOf>,
+): { title: string; status: string | null; place: string | null } {
+  const own = s.card?.key;
+  const title = displayTitle(s.title, own, projectName);
+  const status = card?.status ?? null;
+  if (s.kind === "maestro") return { title, status, place: "Pasta do PDD (PDD.md e contrato.md)" };
+  if (!where || where.work.key === own) return { title, status, place: null };
+  const label = `${where.work.kind === "bug" ? "Bug" : "PDD"} ${where.work.key}`;
+  const clean = (t: string) => displayTitle(t, null, projectName);
+  if (where.story && where.story.key !== own) return { title, status, place: `História: ${clean(where.story.title ?? where.story.key)} · ${label}` };
+  return { title, status, place: where.workTitle ? `${label} · ${clean(where.workTitle)}` : label };
+}
+
+/** História do card: sobe pela árvore do PDD (até 5 níveis) até o filho direto dele. */
+export function storyKeyIn(tree: MeproCard[], workKey: string, key: string | null): string | null {
+  for (let i = 0; key && i < 5; i++) {
+    const c = tree.find((x) => x.key === key);
+    if (!c) return null;
+    if (c.paiKey === workKey) return c.key;
+    key = c.paiKey;
+  }
+  return null;
+}
+
+/** Onde a aba está: o PDD/Bug e a história dele. Nada para aba solta ou maestro. */
+export function whereOf(
+  s: Session,
+  cards: Record<string, MeproCard>,
+  trees: Record<string, MeproCard[]>,
+): { work: Work; workTitle: string | null; story: { key: string; title: string | null } | null } | null {
+  if (!s.work || s.kind === "maestro") return null;
+  const tree = trees[s.work.key] ?? [];
+  const key = storyKeyIn(tree, s.work.key, meproKey(s)) ?? (s.parent && s.parent !== s.work.key ? s.parent : null);
+  const title = (k: string) => tree.find((c) => c.key === k)?.titulo ?? cards[k]?.titulo ?? null;
+  return { work: s.work, workTitle: cards[s.work.key]?.titulo ?? null, story: key ? { key, title: title(key) } : null };
+}
 
 /**
  * Sessões agrupadas por trabalho. Num PDD, as histórias vêm da árvore do
@@ -199,6 +243,18 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
   }
   for (const g of groups.values()) {
     const tree = trees[g.work.key] ?? [];
+    const storyKey = (k: string | null) => storyKeyIn(tree, g.work.key, k);
+    // Aba da história, ou com a mãe no próprio PDD (o create_task antigo fazia
+    // assim): vai para o grupo da história do card dela.
+    g.direct = g.direct.filter((s) => {
+      const k = meproKey(s);
+      const h = storyKey(k);
+      if (!h) return true;
+      // A aba da própria história vem primeiro, como a mãe do grupo.
+      if (h === k) storyOf(g, h).sessions.unshift(s);
+      else storyOf(g, h).sessions.push(s);
+      return false;
+    });
     const stories = tree.filter((c) => c.paiKey === g.work.key);
     for (const c of stories) storyOf(g, c.key).title = c.titulo;
     const tasks = tree.filter((c) => stories.some((h) => h.key === c.paiKey));
@@ -212,14 +268,21 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
 }
 
 /** Botões de filtro do quadro: um por PDD ou Bug, com o progresso do dev no PDD. Sem contar abas maestro. */
-export function workChips(sessions: Session[], trees: Record<string, MeproCard[]>): { key: string; label: string; count: number }[] {
+export function workChips(sessions: Session[], trees: Record<string, MeproCard[]>): { key: string; label: string; count: number; tip: string }[] {
   const g = groupByWork(sessions, {}, trees, false);
   return [...g.pdds, ...g.bugs]
-    .map((w) => ({
-      key: w.work.key,
-      label: w.work.kind === "pdd" && w.total > 0 ? `${w.work.key} · ${w.done}/${w.total}` : w.work.key,
-      count: sessions.filter((s) => s.kind !== "maestro" && s.work?.key === w.work.key).length,
-    }))
+    .map((w) => {
+      const count = sessions.filter((s) => s.kind !== "maestro" && s.work?.key === w.work.key).length;
+      const progress = w.work.kind === "pdd" && w.total > 0;
+      const tabs = `${count} aba${count === 1 ? "" : "s"}`;
+      return {
+        key: w.work.key,
+        label: progress ? `${w.work.key} · ${w.done}/${w.total}` : w.work.key,
+        count,
+        // A dica diz o que cada número é: progresso do dev e quantas abas o filtro mostra.
+        tip: [w.work.kind === "pdd" ? `PDD ${w.work.key}` : `Bug ${w.work.key}`, progress && `${w.done} de ${w.total} tarefas com o dev concluído`, tabs].filter(Boolean).join(" · "),
+      };
+    })
     .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
 }
 
@@ -251,4 +314,9 @@ export function looseByProject(loose: Session[]): Map<string, LooseRow[]> {
     out.set(s.projectId, [...(out.get(s.projectId) ?? []), { session: s, depth: 0 }, ...children]);
   }
   return out;
+}
+
+/** Árvores novas dos PDDs com aba; a que falhou agora fica com a anterior, para o progresso não sumir até a próxima leitura. */
+export function mergeTrees(prev: Record<string, MeproCard[]>, next: Record<string, MeproCard[]>, keys: string[]): Record<string, MeproCard[]> {
+  return Object.fromEntries(keys.flatMap((k) => (next[k] ?? prev[k] ? [[k, next[k] ?? prev[k]]] : [])));
 }

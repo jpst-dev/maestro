@@ -11,6 +11,7 @@ mod mepro;
 mod notify;
 mod orca;
 mod pdd;
+mod permission;
 mod prepare;
 mod pty;
 mod repos;
@@ -51,6 +52,7 @@ pub fn run() {
             files::fs_mtime,
             files::fs_write_file,
             files::fs_find,
+            files::chat_save_image,
             files::git_changes,
             files::git_head_file,
             git::git_branch,
@@ -67,6 +69,8 @@ pub fn run() {
             safety::worktree_safety,
             prepare::repo_config_write,
             mcp::mcp_respond,
+            permission::permission_respond,
+            permission::permission_release,
             notify::notify_session,
             mepro::mepro_connect,
             mepro::mepro_disconnect,

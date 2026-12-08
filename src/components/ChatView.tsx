@@ -1,29 +1,41 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { open } from "@tauri-apps/plugin-dialog";
 import type { Session } from "../types";
 import {
   describeTool,
   groupTools,
   filterSlash,
+  historyMarks,
   latestTodos,
-  MODE_LABEL,
+  attachmentRef,
+  cycleTo,
+  isFindKey,
+  pasteImages,
+  screenMode,
+  withAttachments,
   parseTerminalPrompt,
   pendingTool,
   slashItems,
   toolActivity,
   toolDetail,
   type ChatItem,
+  type HistoryMark,
   type SlashItem,
   type TerminalPrompt,
   type ToolCall,
   type ToolGroup,
 } from "../lib/chat";
 import { useChatItems } from "../lib/chatStore";
+import { addReceipt, closeRequest, receiptMap, receiptText, trackTerminalPrompt, useReceipts, useRequests, type Decision, type PromptWatch } from "../lib/permissions";
+import { PermissionCard } from "./PermissionCard";
+import { ModeMenu } from "./ModeMenu";
+import { ChatFind } from "./ChatFind";
+import { ModelMenu } from "./ModelMenu";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
-import { effortShort } from "../lib/model";
-import { AttentionIcon, ChevronIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
+import { AttentionIcon, ChevronIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
   session: Session;
@@ -36,6 +48,10 @@ type Props = {
   onShowTerminal: () => void;
   /** Abre um arquivo (relativo à pasta da sessão) no editor do app. */
   onOpenFile: (path: string, diff: boolean) => void;
+  /** Comando de uma linha ao Claude (ex.: "/model opus"), como o menu do topo da aba manda. */
+  onCommand: (command: string) => void;
+  /** Modo lido no rodapé do terminal, diferente do guardado na sessão. */
+  onMode: (mode: string) => void;
 };
 
 /** Comandos e skills do projeto, lidos uma vez por pasta. */
@@ -63,7 +79,13 @@ function terminalScreen(id: string): string[] {
 /** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */
 const drafts = new Map<string, string>();
 
-export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile }: Props) {
+/** Arquivo anexado ao rascunho; imagem coladas trazem a miniatura (URL de objeto). */
+type Attachment = { path: string; image: boolean; preview?: string };
+const draftFiles = new Map<string, Attachment[]>();
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onCommand, onMode }: Props) {
   const items = useChatItems(session.id);
   const [slash, setSlash] = useState<SlashItem[]>([]);
   useEffect(() => {
@@ -74,36 +96,107 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     };
   }, [session.cwd]);
 
+  // Pedidos segurados pelo app (hook): um cartão por vez, no lugar do campo de mensagem.
+  const requests = useRequests(session.id);
+  const req = requests[0] ?? null;
+
   // Menu de aprovação/pergunta lido da tela do terminal enquanto o Claude espera.
+  // Com um cartão aberto, a leitura também vê quando a pessoa respondeu no
+  // terminal (a caixa sumiu) antes do resultado chegar: o cartão fecha.
   const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
   const waiting = session.status === "input";
+  const reqId = req?.id ?? null;
   useEffect(() => {
-    if (!waiting || !active) {
+    if ((!waiting && reqId == null) || !active) {
       setPrompt(null);
       return;
     }
+    let watch: PromptWatch | null = null;
     const read = () => {
       const next = parseTerminalPrompt(terminalScreen(session.id));
       setPrompt((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+      if (reqId == null) return;
+      watch = trackTerminalPrompt(watch, reqId, next != null);
+      if (watch.answered) {
+        closeRequest(reqId);
+        invoke("permission_release", { id: reqId }).catch(() => {});
+      }
     };
     read();
     const t = window.setInterval(read, 400);
     return () => window.clearInterval(t);
-  }, [waiting, active, session.id]);
+  }, [waiting, active, session.id, reqId]);
+
+  // Modo de permissão lido no rodapé do terminal: o chip mostra o que o
+  // terminal confirma (inclusive um Shift+Tab dado na visão terminal).
+  const modeRef = useRef(session.permissionMode);
+  modeRef.current = session.permissionMode;
+  useEffect(() => {
+    if (!active) return;
+    const read = () => {
+      const m = screenMode(terminalScreen(session.id));
+      if (m && m !== modeRef.current) onMode(m);
+    };
+    read();
+    const t = window.setInterval(read, 400);
+    return () => window.clearInterval(t);
+  }, [active, session.id]);
 
   const pending = useMemo(() => pendingTool(items), [items]);
   const todos = useMemo(() => latestTodos(items), [items]);
+
+  const receipts = useReceipts(session.id);
+  const receiptsById = useMemo(() => receiptMap(receipts, items), [receipts, items]);
+  // Última tecla no campo de mensagem: quem está digitando não perde o foco para um cartão.
+  const lastKeyAt = useRef(0);
+  const answer = (d: Decision) => {
+    if (!req) return;
+    closeRequest(req.id);
+    // false: o terminal respondeu antes; o cartão só some, sem marca.
+    invoke<boolean>("permission_respond", { id: req.id, decision: d })
+      .then((ok) => ok && addReceipt(req, receiptText(d)))
+      .catch(() => {});
+  };
 
   // Rola até o fim quando chega coisa nova, a não ser que a pessoa tenha subido.
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atEnd, setAtEnd] = useState(true);
+  const marks = useMemo(() => historyMarks(items), [items]);
+  const [currentQ, setCurrentQ] = useState<string | null>(null);
+  const jumped = useRef(false);
+  // Pergunta "na tela": a última cujo topo já passou de um terço da altura visível
+  // (no fim da conversa, a última visível, que nunca chegaria a esse terço).
+  const findCurrent = () => {
+    const el = scrollRef.current;
+    if (!el || marks.length < 2) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+    const line = el.getBoundingClientRect().top + (atBottom ? el.clientHeight : el.clientHeight / 3);
+    let cur = marks[0].key;
+    for (const q of el.querySelectorAll<HTMLElement>("[data-q]")) {
+      if (q.getBoundingClientRect().top <= line) cur = q.dataset.q!;
+      else break;
+    }
+    setCurrentQ(cur);
+  };
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const end = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     stick.current = end;
     setAtEnd(end);
+    // A rolagem que o clique num tracinho causou mantém a pergunta clicada.
+    if (jumped.current) jumped.current = false;
+    else findCurrent();
+  };
+  const goTo = (key: string) => {
+    const el = scrollRef.current;
+    const q = el?.querySelector<HTMLElement>(`[data-q="${CSS.escape(key)}"]`);
+    if (!el || !q) return;
+    const before = el.scrollTop;
+    el.scrollTop += q.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
+    jumped.current = el.scrollTop !== before;
+    setCurrentQ(key);
   };
   const toEnd = () => {
     const el = scrollRef.current;
@@ -111,7 +204,8 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   };
   useLayoutEffect(() => {
     if (stick.current) toEnd();
-  }, [items, prompt, session.status, active]);
+    findCurrent();
+  }, [items, prompt, session.status, active, req?.id]);
 
   // Links das mensagens abrem no navegador.
   const onClick = useCallback((e: React.MouseEvent) => {
@@ -124,8 +218,27 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
 
   const working = session.status === "working";
 
+  // Ctrl+F na visão chat: a busca da conversa, no lugar da busca do WebView.
+  const [finding, setFinding] = useState(false);
+  useEffect(() => {
+    if (!active) {
+      setFinding(false);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (isFindKey(e)) {
+        e.preventDefault();
+        setFinding(true);
+        document.querySelector<HTMLInputElement>(".chat-find input")?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
+
   return (
     <div className="chat" onClick={onClick}>
+      <div className="chat-main">
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="chat-col">
           {items.length === 0 && (
@@ -135,30 +248,55 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             </div>
           )}
           {items.map((it) => (
-            <Item key={it.key} item={it} root={session.cwd} pendingId={pending?.id ?? null} onOpenFile={onOpenFile} />
+            <Item key={it.key} item={it} root={session.cwd} pendingId={pending?.id ?? null} receipts={receiptsById} onOpenFile={onOpenFile} />
           ))}
-          {waiting && <PromptCard prompt={prompt} tool={pending} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
+          {waiting && !req && <PromptCard prompt={prompt} tool={pending} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
         </div>
+      </div>
+      {marks.length >= 2 && <ChatHistory marks={marks} current={currentQ} onGo={goTo} />}
+      {finding && <ChatFind root={scrollRef.current?.querySelector<HTMLElement>(".chat-col") ?? null} version={items} onClose={() => setFinding(false)} />}
       </div>
       {!atEnd && (
         <button type="button" className="chat-to-end btn btn-primary btn-small" onClick={toEnd}>
           Ir para o fim
         </button>
       )}
-      <div className="chat-dock">
+      <div className="chat-dock" onKeyDownCapture={() => (lastKeyAt.current = Date.now())}>
         {todos && todos.length > 0 && <TodoDock todos={todos} />}
-        <Composer
-          session={session}
-          active={active}
-          slash={slash}
-          locked={waiting && !!prompt}
-          working={working}
-          onSend={onSend}
-          onKeys={onKeys}
-        />
+        {req ? (
+          <PermissionCard req={req} more={requests.length - 1} root={session.cwd} active={active} lastKeyAt={lastKeyAt.current} onAnswer={answer} onShowTerminal={onShowTerminal} />
+        ) : (
+          <Composer
+            session={session}
+            active={active}
+            slash={slash}
+            locked={waiting && !!prompt}
+            working={working}
+            onSend={onSend}
+            onKeys={onKeys}
+            onCommand={onCommand}
+          />
+        )}
       </div>
     </div>
+  );
+}
+
+/** Tracinhos à direita, um por pergunta: prévia ao passar o mouse, clique rola até ela. */
+function ChatHistory({ marks, current, onGo }: { marks: HistoryMark[]; current: string | null; onGo: (key: string) => void }) {
+  return (
+    <nav className="chat-history" aria-label="Histórico da conversa">
+      {marks.map((m) => (
+        <button key={m.key} type="button" className="chat-history-mark" aria-label={`Ir para: ${m.question}`} aria-current={m.key === current || undefined} onClick={() => onGo(m.key)}>
+          <span className="chat-history-line" aria-hidden="true" />
+          <span className="chat-history-card" aria-hidden="true">
+            <span className="chat-history-q">{m.question}</span>
+            {m.answer && <span className="chat-history-a">{m.answer}</span>}
+          </span>
+        </button>
+      ))}
+    </nav>
   );
 }
 
@@ -178,11 +316,13 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
   return <div className="chat-md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
-const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: ChatItem; root: string; pendingId: string | null; onOpenFile: Props["onOpenFile"] }) {
+type Receipts = Map<string, string>;
+
+const Item = memo(function Item({ item, root, pendingId, receipts, onOpenFile }: { item: ChatItem; root: string; pendingId: string | null; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
   switch (item.kind) {
     case "user":
       return (
-        <div className="chat-user">
+        <div className="chat-user" data-q={item.key}>
           {item.text && <div className="chat-user-text">{item.text}</div>}
           {item.images > 0 && <div className="muted small">{item.images === 1 ? "1 imagem" : `${item.images} imagens`}</div>}
         </div>
@@ -201,9 +341,9 @@ const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: C
         <div className="chat-tools">
           {groupTools(item.tools).map((g) =>
             g.kind === "explore" ? (
-              <ExploreRow key={g.key} group={g} root={root} pendingId={pendingId} onOpenFile={onOpenFile} />
+              <ExploreRow key={g.key} group={g} root={root} pendingId={pendingId} receipts={receipts} onOpenFile={onOpenFile} />
             ) : (
-              <ToolRow key={g.key} tool={g.tool} root={root} running={g.tool.id === pendingId} onOpenFile={onOpenFile} />
+              <ToolRow key={g.key} tool={g.tool} root={root} running={g.tool.id === pendingId} receipt={receipts.get(g.tool.id)} onOpenFile={onOpenFile} />
             ),
           )}
         </div>
@@ -226,7 +366,7 @@ const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: C
 });
 
 /** Leituras e buscas seguidas numa linha recolhida ("Explorou 3 arquivos, 1 busca"). */
-function ExploreRow({ group, root, pendingId, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; pendingId: string | null; onOpenFile: Props["onOpenFile"] }) {
+function ExploreRow({ group, root, pendingId, receipts, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; pendingId: string | null; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
   const [open, setOpen] = useState(false);
   const running = group.tools.some((t) => t.id === pendingId && !t.result);
   return (
@@ -239,7 +379,7 @@ function ExploreRow({ group, root, pendingId, onOpenFile }: { group: Extract<Too
       {open && (
         <div className="chat-explore-list">
           {group.tools.map((t) => (
-            <ToolRow key={t.id} tool={t} root={root} running={t.id === pendingId} onOpenFile={onOpenFile} />
+            <ToolRow key={t.id} tool={t} root={root} running={t.id === pendingId} receipt={receipts.get(t.id)} onOpenFile={onOpenFile} />
           ))}
         </div>
       )}
@@ -247,7 +387,7 @@ function ExploreRow({ group, root, pendingId, onOpenFile }: { group: Extract<Too
   );
 }
 
-function ToolRow({ tool, root, running, onOpenFile }: { tool: ToolCall; root: string; running: boolean; onOpenFile: Props["onOpenFile"] }) {
+function ToolRow({ tool, root, running, receipt, onOpenFile }: { tool: ToolCall; root: string; running: boolean; receipt?: string; onOpenFile: Props["onOpenFile"] }) {
   const [open, setOpen] = useState(false);
   const v = describeTool(tool, root);
   const detail = open ? toolDetail(tool) : "";
@@ -267,7 +407,12 @@ function ToolRow({ tool, root, running, onOpenFile }: { tool: ToolCall; root: st
         </button>
         <span className="chat-tool-end">
           {running && !result && <span className="prep-spinner" aria-label="Rodando" />}
-          {result?.error && <span className="chat-tool-error">erro</span>}
+          {receipt && (
+            <span className="chat-receipt" data-denied={receipt.startsWith("recusado") || undefined} title={receipt}>
+              {receipt}
+            </span>
+          )}
+          {result?.error && !receipt?.startsWith("recusado") && <span className="chat-tool-error">erro</span>}
           {v.file !== undefined && (
             <button type="button" className="chat-link" onClick={() => onOpenFile(v.file!, isEdit)}>
               {isEdit ? "ver diferença" : "abrir"}
@@ -450,6 +595,7 @@ function Composer({
   working,
   onSend,
   onKeys,
+  onCommand,
 }: {
   session: Session;
   active: boolean;
@@ -458,16 +604,35 @@ function Composer({
   working: boolean;
   onSend: Props["onSend"];
   onKeys: Props["onKeys"];
+  onCommand: Props["onCommand"];
 }) {
   const [text, setTextState] = useState(() => drafts.get(session.id) ?? "");
   const setText = (t: string) => {
     drafts.set(session.id, t);
     setTextState(t);
   };
+  const [files, setFilesState] = useState<Attachment[]>(() => draftFiles.get(session.id) ?? []);
+  const updateFiles = (f: (prev: Attachment[]) => Attachment[]) =>
+    setFilesState((prev) => {
+      const next = f(prev);
+      draftFiles.set(session.id, next);
+      return next;
+    });
+  const addFile = (a: Attachment) => updateFiles((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  const removeFile = (a: Attachment) => {
+    if (a.preview) URL.revokeObjectURL(a.preview);
+    updateFiles((prev) => prev.filter((x) => x.path !== a.path));
+  };
   const ref = useRef<HTMLTextAreaElement>(null);
   const [menu, setMenu] = useState<Menu>(null);
-  const [mode, setMode] = useState<string | null>(session.permissionMode ?? null);
-  useEffect(() => setMode(session.permissionMode ?? null), [session.permissionMode]);
+  // Troca de modo em andamento e aviso de quando não deu.
+  const [switching, setSwitching] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   useEffect(() => {
     if (active && !locked) ref.current?.focus();
@@ -524,11 +689,37 @@ function Composer({
   };
 
   const send = () => {
-    const t = text.trim();
+    const t = withAttachments(text.trim(), files.map((f) => attachmentRef(f.path, session.cwd)));
     if (!t || locked) return;
     onSend(t);
     setText("");
+    files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+    updateFiles(() => []);
     setMenu(null);
+  };
+
+  // "+": arquivos do sistema, começando na pasta da sessão.
+  const pickFiles = async () => {
+    const picked = await open({ multiple: true, defaultPath: session.cwd }).catch(() => null);
+    for (const path of picked ? (Array.isArray(picked) ? picked : [picked]) : []) addFile({ path, image: IMAGE_EXT.test(path) });
+    ref.current?.focus();
+  };
+
+  // Imagem colada vira arquivo (o Claude Code lê pelo @caminho); texto cola normal.
+  const onPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const images = pasteImages([...e.clipboardData.files], e.clipboardData.getData("text/plain"));
+    if (!images.length) return;
+    e.preventDefault();
+    for (const f of images) {
+      const ext = f.type.slice(6) === "jpeg" ? "jpg" : f.type.slice(6);
+      try {
+        // ponytail: bytes vão como lista JSON; serve para prints, imagens grandes ficam lentas.
+        const path = await invoke<string>("chat_save_image", { session: session.id, ext, data: Array.from(new Uint8Array(await f.arrayBuffer())) });
+        addFile({ path, image: true, preview: URL.createObjectURL(f) });
+      } catch (err) {
+        setNotice(`Não deu para colar a imagem: ${String(err)}`);
+      }
+    }
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -575,19 +766,33 @@ function Composer({
     }
   };
 
+  // O chip só muda quando o rodapé do terminal confirma (laço do ChatView).
   const cycleMode = () => {
-    onKeys("\x1b[Z");
-    setMode((m) => (m === "acceptEdits" ? "plan" : m === "plan" ? "default" : "acceptEdits"));
+    // Com uma caixa de permissão na tela, o Shift+Tab aprovaria algo: só com o rodapé visível.
+    if (!modeBlocked && screenMode(terminalScreen(session.id))) onKeys("\x1b[Z");
   };
+  const pickMode = async (target: string) => {
+    setSwitching(true);
+    setNotice(null);
+    const r = await cycleTo(target, {
+      press: () => onKeys("\x1b[Z"),
+      read: () => screenMode(terminalScreen(session.id)),
+      wait: (ms) => new Promise((ok) => window.setTimeout(ok, ms)),
+    });
+    setSwitching(false);
+    if (!r.reached) setNotice(r.mode ? "Este modo não está liberado nesta sessão" : "Não consegui ler o modo no terminal");
+    ref.current?.focus();
+  };
+  const modeBlocked =
+    session.status === "exited" ? "O Claude não está rodando nesta sessão" : session.status === "input" ? "Responda o pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
 
   const u = session.usage;
   const ctx = u?.contextPercent ?? null;
-  const model = [u?.model, u?.effort ? effortShort(u.effort) : null].filter(Boolean).join(" · ");
   const placeholder = locked
     ? "Responda ao cartão acima para o Claude continuar"
     : working
       ? "Mande outra mensagem (entra na fila) · Esc para parar"
-      : "Responda ao Claude…  ( / comandos · @ arquivos · Shift+Enter quebra linha )";
+      : "Responda ao Claude…  ( / comandos · @ arquivos )";
 
   return (
     <div className="chat-composer-wrap">
@@ -611,7 +816,25 @@ function Composer({
               ))}
         </div>
       )}
+      {notice && (
+        <div className="chat-composer-notice" role="status">
+          {notice}
+        </div>
+      )}
       <div className="chat-composer" data-locked={locked || undefined}>
+        {files.length > 0 && (
+          <div className="chat-attachments" aria-label="Anexos">
+            {files.map((f) => (
+              <span key={f.path} className="chat-attachment" title={f.path}>
+                {f.preview ? <img src={f.preview} alt="" /> : <FileIcon />}
+                <span className="chat-attachment-name">{f.preview ? "Imagem colada" : fileName(f.path)}</span>
+                <button type="button" aria-label={`Tirar ${fileName(f.path)}`} onClick={() => removeFile(f)}>
+                  <CloseIcon />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <textarea
           ref={ref}
           rows={1}
@@ -624,26 +847,28 @@ function Composer({
             updateMenu(e.target.value, e.target.selectionStart);
           }}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           onBlur={() => setMenu(null)}
         />
         <div className="chat-composer-row">
-          <button type="button" className="chat-chip" onClick={cycleMode} data-tip="Trocar o modo (Shift+Tab)">
-            {MODE_LABEL[mode ?? "default"] ?? mode}
+          <button type="button" className="chat-icon-btn" disabled={locked} onClick={pickFiles} aria-label="Anexar arquivos" data-tip="Anexar arquivos (ou cole uma imagem)">
+            <PlusIcon />
           </button>
-          {model && <span className="chat-chip chat-chip-static">{model}</span>}
+          <ModeMenu mode={session.permissionMode ?? null} disabled={modeBlocked} onPick={pickMode} />
+          <span className="spacer" />
           {ctx != null && (
             <span className="usage-ring chat-ctx" data-level={ctx >= 85 ? "high" : ctx >= 65 ? "warn" : "ok"} data-tip={`Contexto da conversa: ${Math.round(ctx)}% usado`} role="img" aria-label={`Contexto ${Math.round(ctx)}%`}>
               <span className="usage-ring-dial" style={{ "--pct": ctx } as React.CSSProperties} aria-hidden="true" />
               <span className="usage-ring-value">{Math.round(ctx)}%</span>
             </span>
           )}
-          <span className="spacer" />
-          {working && !text.trim() ? (
+          {session.status !== "exited" && <ModelMenu up session={session} onCommand={onCommand} />}
+          {working && !text.trim() && !files.length ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
               <StopIcon />
             </button>
           ) : (
-            <button type="button" className="chat-send" onClick={send} disabled={!text.trim() || locked} aria-label="Enviar" data-tip="Enviar (Enter)">
+            <button type="button" className="chat-send" onClick={send} disabled={(!text.trim() && !files.length) || locked} aria-label="Enviar" data-tip="Enviar (Enter)">
               <SendIcon />
             </button>
           )}

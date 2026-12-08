@@ -7,6 +7,7 @@ import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../li
 import { ForwardIcon, CommentIcon } from "./Icons";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { workChips } from "../lib/work";
+import { displayTitle } from "../lib/projects";
 
 type Props = {
   projects: Project[];
@@ -89,8 +90,9 @@ export function Board(p: Props) {
               <span className="board-count">{p.sessions.filter((s) => s.projectId === x.id).length}</span>
             </button>
           ))}
+          {chips.length > 0 && withSessions.length > 0 && <span className="board-filter-sep" aria-hidden="true" />}
           {chips.map((c) => (
-            <button key={c.key} type="button" className="mono" aria-pressed={filter === `w:${c.key}`} onClick={() => setProjectId(filter === `w:${c.key}` ? null : `w:${c.key}`)} data-tip={`As abas de ${c.key}`}>
+            <button key={c.key} type="button" className="mono" aria-pressed={filter === `w:${c.key}`} onClick={() => setProjectId(filter === `w:${c.key}` ? null : `w:${c.key}`)} data-tip={c.tip}>
               {c.label}
               <span className="board-count">{c.count}</span>
             </button>
@@ -175,7 +177,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
   const event = mrEvent(cr);
   const stale = event ? nextStatus(card, event) : null;
   // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
-  const title = card?.titulo && session.title === session.branch ? card.titulo : session.title;
+  const title = displayTitle(card?.titulo && session.title === session.branch ? card.titulo : session.title, card?.key, project.name);
   const attention = status.tone === "attention" || status.tone === "danger";
   const context = [
     project.name,

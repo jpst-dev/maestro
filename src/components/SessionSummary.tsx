@@ -1,11 +1,12 @@
-import type { ReactElement } from "react";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import type { ReactElement, ReactNode } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";
 import { BUILD_NAME, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { FailIcon, FolderIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
-import { isMac } from "../lib/shortcuts";
+import { FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
+import type { MeproCard } from "../lib/mepro";
+import { taskLines, type whereOf } from "../lib/work";
 
 type Props = {
   session: Session;
@@ -17,6 +18,12 @@ type Props = {
   /** Sem GitHub/GitLab conectado: o PR não aparece, e o resumo diz onde conectar. */
   connected: boolean;
   onConnect: () => void;
+  /** Card da aba no ME.PRO (status). */
+  card?: MeproCard;
+  /** História e PDD/Bug da aba ("onde estou"). */
+  where: ReturnType<typeof whereOf>;
+  /** Aba maestro: a concessão do PDD, logo depois do PDD. */
+  grant?: ReactNode;
 };
 
 const CI_TEXT: Record<Ci, string> = { none: "Sem CI", running: "CI rodando", passed: "CI passou", failed: "CI falhou" };
@@ -36,10 +43,11 @@ const GENERIC = new Set(["Trabalhando", "Precisa de você", "Erro", "Terminou", 
 const REVIEW_LABELS = new Set(["Esperando review", "Mudanças pedidas", "Aprovado", "Pronto", "Rascunho", "Mergeado"]);
 
 /**
- * Aba "Resumo" do painel da direita: a tarefa, o PR/MR com CI e review, o que
- * o Claude está fazendo e o uso de contexto, como no agent-orchestrator.
+ * Aba "Resumo" do painel da direita: a tarefa (status e história), o PR/MR com
+ * CI e review e o que o Claude está fazendo. O que a faixa da sessão já mostra
+ * (branch, pasta, modelo, contexto) não se repete aqui.
  */
-export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect }: Props) {
+export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where, grant }: Props) {
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const status = cardStatus(session, cr, builds);
@@ -50,26 +58,35 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
   const loading = state && "loading" in state;
   // Estado do Claude já aparece em "Atividade"; aqui só o que vem do PR.
   const prStatus = status.tone === "working" && !status.label.startsWith("Corrigindo") ? null : GENERIC.has(status.label) ? null : status.label;
-  const ctx = session.usage?.contextPercent;
+  // A aba maestro não é repositório: sem branch nem PR, e a pasta é a do PDD.
+  const maestro = session.kind === "maestro";
+  const lines = taskLines(session, project.name, card, where);
   const review = cr?.review === "approved" ? `Aprovado${cr.approvedBy.length ? ` por ${cr.approvedBy.join(", ")}` : ""}` : cr?.review === "changes" ? "Mudanças pedidas" : "Esperando review";
 
   return (
     <div className="summary">
       <section>
-        <h3 className="summary-h">Tarefa</h3>
+        <h3 className="summary-h">{maestro ? "PDD" : "Tarefa"}</h3>
         <div className="summary-box">
-          <div className="summary-title">{session.title}</div>
+          <div className="summary-title" title={session.title}>
+            {lines.title}
+          </div>
           {session.card && (
-            <button type="button" className="summary-sub summary-link" onClick={() => openUrl(session.card!.url)}>
-              <LinkIcon /> {session.card.key} · {session.card.tracker === "jira" ? "Jira" : "ME.PRO"}
+            <button type="button" className="summary-sub summary-link" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
+              <LinkIcon /> {session.card.key} · {lines.status ?? (session.card.tracker === "jira" ? "Jira" : "ME.PRO")}
             </button>
           )}
-          <div className="summary-sub mono" title={session.cwd}>
-            {session.branch ?? "sem git"} · {session.worktreePath ? "worktree própria" : `pasta principal de ${project.name}`}
-          </div>
+          {lines.place && (
+            <div className="summary-sub" title={maestro ? session.cwd : undefined}>
+              {lines.place}
+            </div>
+          )}
         </div>
       </section>
 
+      {grant}
+
+      {!maestro && (
       <section>
         <h3 className="summary-h">{cr ? crKind(cr.provider) : "Pull request"}</h3>
         {cr ? (
@@ -137,6 +154,7 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
           </p>
         )}
       </section>
+      )}
 
       <section>
         <h3 className="summary-h">Atividade</h3>
@@ -151,27 +169,6 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
         {session.summary && <p className="summary-note">{session.summary}</p>}
         {session.error && <p className="summary-note summary-warn">{session.error}</p>}
       </section>
-
-      {session.usage && (
-        <section>
-          <h3 className="summary-h">Uso</h3>
-          <div className="summary-sub">
-            {[session.usage.model, session.usage.effort].filter(Boolean).join(" · ")}
-          </div>
-          {ctx != null && (
-            <div className="summary-meter">
-              <span>Contexto {Math.round(ctx)}%</span>
-              <div className="summary-bar" data-level={ctx >= 85 ? "high" : ctx >= 65 ? "warn" : "ok"}>
-                <i style={{ width: `${Math.min(100, ctx)}%` }} />
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      <button type="button" className="btn btn-ghost btn-xs summary-folder" onClick={() => revealItemInDir(session.cwd)}>
-        <FolderIcon /> Abrir a pasta no {isMac ? "Finder" : "Explorer"}
-      </button>
     </div>
   );
 }

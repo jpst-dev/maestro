@@ -118,7 +118,7 @@ impl Default for Activity {
 ///
 /// `user_status_line` é a statusLine que o usuário já usa (das configurações
 /// dele); ela continua aparecendo no terminal, recebendo o mesmo JSON.
-pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoint>) -> String {
+pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoint>, auto_mode: Option<&Value>) -> String {
     let command = |extra: Value| {
         let mut h = json!({ "type": "command", "command": APPEND_EVENT });
         if let (Some(h), Some(extra)) = (h.as_object_mut(), extra.as_object()) {
@@ -131,7 +131,7 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
             "type": "http",
             "url": format!("http://127.0.0.1:{}/hook/{}", ep.port, ep.session_id),
             "headers": { "Authorization": format!("Bearer {}", ep.token) },
-            "timeout": 5,
+            "timeout": extra.get("timeout").cloned().unwrap_or(json!(5)),
         }] }]),
         None => command(extra),
     };
@@ -144,7 +144,7 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
             }
         }
     }
-    json!({
+    let mut settings = json!({
         "hooks": {
             "SessionStart": command(json!({})),
             "UserPromptSubmit": sync(),
@@ -152,7 +152,8 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
             // Depois da aprovação: volta de "precisa de você" para "trabalhando".
             // Em segundo plano para não atrasar cada ferramenta.
             "PostToolUse": hook(json!({ "async": true })),
-            "PermissionRequest": sync(),
+            // Fica esperando o chat responder (o terminal continua podendo responder).
+            "PermissionRequest": hook(json!({ "timeout": crate::permission::HOOK_TIMEOUT_SECS })),
             "Notification": sync(),
             "Stop": sync(),
             "StopFailure": sync(),
@@ -161,8 +162,27 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
             "SessionEnd": sync(),
         },
         "statusLine": status_line,
-    })
-    .to_string()
+    });
+    if let Some(a) = auto_mode.and_then(auto_mode_setting) {
+        settings["autoMode"] = a;
+    }
+    settings.to_string()
+}
+
+/// `autoMode` da concessão do PDD (ver `src/lib/grant.ts`), para o
+/// classificador do auto mode, que lê o `--settings`. Só listas de texto das
+/// chaves conhecidas; cada uma soma às regras padrão (`$defaults`), nunca as troca.
+pub fn auto_mode_setting(v: &Value) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for key in ["environment", "allow", "soft_deny", "hard_deny"] {
+        let items: Vec<&str> = v.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|s| !s.trim().is_empty() && *s != "$defaults").collect();
+        if !items.is_empty() {
+            let mut list = vec![json!("$defaults")];
+            list.extend(items.into_iter().map(|s| json!(s)));
+            out.insert(key.into(), Value::Array(list));
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 /// Grava o JSON da statusLine (troca atômica, para o app nunca ler pela
@@ -530,7 +550,7 @@ mod tests {
 
     #[test]
     fn settings_tem_hooks_e_statusline() {
-        let v: Value = serde_json::from_str(&hooks_settings(None, None)).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(None, None, None)).unwrap();
         for e in ["UserPromptSubmit", "PermissionRequest", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
             assert_eq!(v["hooks"][e][0]["hooks"][0]["command"], APPEND_EVENT, "{e}");
         }
@@ -539,7 +559,7 @@ mod tests {
         assert!(!v["statusLine"]["command"].as_str().unwrap().contains("( "));
 
         let user = json!({"type": "command", "command": "bash ~/.claude/sl.sh", "padding": 1});
-        let v: Value = serde_json::from_str(&hooks_settings(Some(&user), None)).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(Some(&user), None, None)).unwrap();
         assert_eq!(v["statusLine"]["padding"], 1);
         assert!(v["statusLine"]["command"].as_str().unwrap().ends_with("( bash ~/.claude/sl.sh\n) < \"$f\""));
     }
@@ -547,15 +567,29 @@ mod tests {
     #[test]
     fn hooks_por_http_sem_shell() {
         let ep = HookEndpoint { port: 4321, token: "tok".into(), session_id: "abc-1".into() };
-        let v: Value = serde_json::from_str(&hooks_settings(None, Some(&ep))).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(None, Some(&ep), None)).unwrap();
         for e in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
             let h = &v["hooks"][e][0]["hooks"][0];
             assert_eq!(h["type"], "http", "{e}");
             assert_eq!(h["url"], "http://127.0.0.1:4321/hook/abc-1", "{e}");
             assert_eq!(h["headers"]["Authorization"], "Bearer tok", "{e}");
         }
+        // Só o pedido de permissão espera a resposta do chat (até 1 hora).
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 3600);
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
         // SessionStart só aceita comando.
         assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], APPEND_EVENT);
+        assert!(v.get("autoMode").is_none());
+    }
+
+    #[test]
+    fn concessao_vai_no_auto_mode() {
+        let grant = json!({ "allow": ["pedido da coordenadora", "", 3, "$defaults"], "hard_deny": ["credencial de config"], "environment": [], "outra": ["x"] });
+        let v: Value = serde_json::from_str(&hooks_settings(None, None, Some(&grant))).unwrap();
+        // Sempre soma às regras padrão; listas vazias e chaves desconhecidas ficam de fora.
+        assert_eq!(v["autoMode"], json!({ "allow": ["$defaults", "pedido da coordenadora"], "hard_deny": ["$defaults", "credencial de config"] }));
+        assert_eq!(auto_mode_setting(&json!({ "allow": [] })), None);
+        assert_eq!(auto_mode_setting(&json!("texto")), None);
     }
 
     #[test]

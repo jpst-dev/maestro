@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    // Nunca pede credencial (terminal ou janela): sem acesso, o comando falha na hora.
     let out = crate::hidden_command("git")
         .args(args)
         .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
         .output()
         .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
     if out.status.success() {
@@ -71,6 +74,9 @@ pub struct Worktree {
     /// Pasta da tarefa (`{raiz}` da receita), quando criada por modelo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// Aviso para as notas do preparo (ex.: não deu para atualizar o remoto).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// Lê a saída de `git worktree list --porcelain`.
@@ -91,7 +97,7 @@ pub fn parse_worktrees(porcelain: &str) -> Vec<Worktree> {
         }
         if let (Some(path), false) = (path, bare) {
             let main = list.is_empty();
-            list.push(Worktree { path, branch, main, root: None });
+            list.push(Worktree { path, branch, main, root: None, warning: None });
         }
     }
     list
@@ -175,9 +181,20 @@ pub fn worktree_create(
     });
     // Branch nova nasce da informada ou da branch padrão do remoto (atualizada);
     // sem rede ou sem remoto, do HEAD da pasta principal, como antes.
+    let mut warning = None;
     let start = if existing_branch.is_none() {
-        let _ = git(&root, &["fetch", "-q", "origin"]);
+        let has_origin = git(&root, &["remote"]).unwrap_or_default().lines().any(|r| r == "origin");
+        if has_origin && git(&root, &["fetch", "-q", "origin"]).is_err() {
+            warning = Some("Não deu para atualizar o remoto (git fetch): a branch nasceu do que já estava baixado e pode estar desatualizada.".to_string());
+        }
         base.filter(|b| !b.trim().is_empty())
+            .map(|b| {
+                // Local atrás da remota, ou ausente: usa a remota, que o fetch acabou de atualizar.
+                let remote = format!("origin/{b}");
+                let has = |r: &str| git(&root, &["rev-parse", "--verify", "--quiet", r]).is_ok();
+                let behind = !has(&format!("refs/heads/{b}")) || git(&root, &["merge-base", "--is-ancestor", &b, &remote]).is_ok();
+                if has(&format!("refs/remotes/{remote}")) && behind { remote } else { b }
+            })
             .or_else(|| git(&root, &["rev-parse", "--verify", "--quiet", "origin/HEAD"]).ok().map(|_| "origin/HEAD".to_string()))
     } else {
         None
@@ -198,7 +215,7 @@ pub fn worktree_create(
         if let Some(b) = &existing_branch {
             // `git worktree add <pasta> <branch>` cria a local a partir da remota se precisar.
             git(&root, &[longpaths, &["worktree", "add", &path_str, b]].concat())?;
-            return Ok(Worktree { path: path_str, branch: Some(b.clone()), main: false, root: root_str });
+            return Ok(Worktree { path: path_str, branch: Some(b.clone()), main: false, root: root_str, warning: None });
         }
         let candidate = suffix(&branch);
         if git(&root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{candidate}")]).is_ok() {
@@ -206,7 +223,7 @@ pub fn worktree_create(
         }
         let from: Vec<&str> = start.iter().map(String::as_str).collect();
         git(&root, &[longpaths, &["worktree", "add", "--no-track", "-b", &candidate, &path_str], &from].concat())?;
-        return Ok(Worktree { path: path_str, branch: Some(candidate), main: false, root: root_str });
+        return Ok(Worktree { path: path_str, branch: Some(candidate), main: false, root: root_str, warning });
     }
     Err("Não encontrei um nome livre para a worktree".into())
 }
@@ -282,7 +299,7 @@ mod tests {
         let txt = "worktree /r\nHEAD abc\nbranch refs/heads/main\n\nworktree /r.worktrees/x\nHEAD def\nbranch refs/heads/x\n\nworktree /r.worktrees/y\nHEAD 123\ndetached\n";
         let list = parse_worktrees(txt);
         assert_eq!(list.len(), 3);
-        assert_eq!(list[0], Worktree { path: "/r".into(), branch: Some("main".into()), main: true, root: None });
+        assert_eq!(list[0], Worktree { path: "/r".into(), branch: Some("main".into()), main: true, root: None, warning: None });
         assert_eq!(list[1].branch.as_deref(), Some("x"));
         assert_eq!(list[2].branch, None);
     }
@@ -355,7 +372,31 @@ mod tests {
         // Base empilhada: a branch de uma tarefa irmã.
         let wt = worktree_create(base.to_string_lossy().into(), "PI-10".into(), Some("feature/PI-10".into()), None, None, None, Some("feature/outra".into())).unwrap();
         assert_eq!(git(Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap(), git(&base, &["rev-parse", "feature/outra"]).unwrap());
+
+        // Base informada com a local atrás da remota: nasce da remota, atualizada.
+        git(&origin, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "novo"]).unwrap();
+        let wt = worktree_create(base.to_string_lossy().into(), "PI-11".into(), Some("feature/PI-11".into()), None, None, None, Some("main".into())).unwrap();
+        assert_eq!(git(Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap(), git(&origin, &["rev-parse", "main"]).unwrap());
+
+        // Base que só existe no remoto (tarefa irmã de outra máquina).
+        git(&origin, &["branch", "feature/remota"]).unwrap();
+        let wt = worktree_create(base.to_string_lossy().into(), "PI-12".into(), Some("feature/PI-12".into()), None, None, None, Some("feature/remota".into())).unwrap();
+        assert_eq!(git(Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap(), git(&origin, &["rev-parse", "feature/remota"]).unwrap());
         let _ = std::fs::remove_dir_all(origin.parent().unwrap());
+    }
+
+    #[test]
+    fn avisa_quando_nao_consegue_atualizar_o_remoto() {
+        let repo = temp_repo("sem-rede");
+        let r = repo.to_string_lossy().into_owned();
+        // Sem remoto não há o que atualizar: nada a avisar.
+        let wt = worktree_create(r.clone(), "PI-1".into(), Some("feature/PI-1".into()), None, None, None, None).unwrap();
+        assert!(wt.warning.is_none());
+        let nowhere = repo.parent().unwrap().join("nao-existe").to_string_lossy().into_owned();
+        git(&repo, &["remote", "add", "origin", &nowhere]).unwrap();
+        let wt = worktree_create(r, "PI-2".into(), Some("feature/PI-2".into()), None, None, None, None).unwrap();
+        assert!(wt.warning.unwrap().contains("remoto"));
+        let _ = std::fs::remove_dir_all(repo.parent().unwrap());
     }
 
     #[test]
