@@ -31,7 +31,8 @@ export function LimitsMeter({ sessions }: { sessions: Session[] }) {
 }
 
 /** Modelo e esforço (com troca), contexto, subagentes e ferramenta da sessão. */
-export function SessionMeta({ session, onCommand }: { session: Session; onCommand: (command: string) => void }) {
+/** `chat`: a visão chat já mostra modelo e contexto no campo de mensagem; aqui não repete. */
+export function SessionMeta({ session, onCommand, chat }: { session: Session; onCommand: (command: string) => void; chat?: boolean }) {
   const u = session.usage;
   const bits: string[] = [];
   const busy = session.status === "working" || session.status === "input";
@@ -42,9 +43,9 @@ export function SessionMeta({ session, onCommand }: { session: Session; onComman
       {session.status === "error" && session.error && <span className="session-error">{session.error}</span>}
       <span className="session-meta-line">
         {bits.length > 0 && <span className="muted small">{bits.join(" · ")}</span>}
-        {session.status !== "exited" && <ModelMenu session={session} onCommand={onCommand} />}
+        {!chat && session.status !== "exited" && <ModelMenu session={session} onCommand={onCommand} />}
       </span>
-      {u?.contextPercent != null && (
+      {!chat && u?.contextPercent != null && (
         <Meter pct={u.contextPercent} label="contexto" title="Contexto usado até a compactação automática" />
       )}
     </div>

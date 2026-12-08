@@ -1144,7 +1144,7 @@ export default function App() {
               </span>
               <span className="spacer" />
               <PrepInfo prep={current.prep} />
-              <SessionMeta session={current} onCommand={(command) => sendLine(current.id, command)} />
+              <SessionMeta session={current} chat={current.view === "chat"} onCommand={(command) => sendLine(current.id, command)} />
               <span className="header-actions">
                 <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
                   <button
@@ -1269,6 +1269,7 @@ export default function App() {
                 onKeys={(data) => invoke("pty_write", { id: current.id, data }).catch(() => {})}
                 onShowTerminal={() => setSessionView(current.id, "terminal")}
                 onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
+                onCommand={(command) => sendLine(current.id, command)}
                 onMode={(mode) => setSessions((prev) => prev.map((s) => (s.id === current.id ? { ...s, permissionMode: mode } : s)))}
               />
             )}

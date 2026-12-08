@@ -26,9 +26,9 @@ import { useChatItems } from "../lib/chatStore";
 import { addReceipt, closeRequest, receiptMap, receiptText, trackTerminalPrompt, useReceipts, useRequests, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
+import { ModelMenu } from "./ModelMenu";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
-import { effortShort } from "../lib/model";
 import { AttentionIcon, ChevronIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
@@ -42,6 +42,8 @@ type Props = {
   onShowTerminal: () => void;
   /** Abre um arquivo (relativo à pasta da sessão) no editor do app. */
   onOpenFile: (path: string, diff: boolean) => void;
+  /** Comando de uma linha ao Claude (ex.: "/model opus"), como o menu do topo da aba manda. */
+  onCommand: (command: string) => void;
   /** Modo lido no rodapé do terminal, diferente do guardado na sessão. */
   onMode: (mode: string) => void;
 };
@@ -71,7 +73,7 @@ function terminalScreen(id: string): string[] {
 /** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */
 const drafts = new Map<string, string>();
 
-export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onMode }: Props) {
+export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onCommand, onMode }: Props) {
   const items = useChatItems(session.id);
   const [slash, setSlash] = useState<SlashItem[]>([]);
   useEffect(() => {
@@ -242,6 +244,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             working={working}
             onSend={onSend}
             onKeys={onKeys}
+            onCommand={onCommand}
           />
         )}
       </div>
@@ -561,6 +564,7 @@ function Composer({
   working,
   onSend,
   onKeys,
+  onCommand,
 }: {
   session: Session;
   active: boolean;
@@ -569,6 +573,7 @@ function Composer({
   working: boolean;
   onSend: Props["onSend"];
   onKeys: Props["onKeys"];
+  onCommand: Props["onCommand"];
 }) {
   const [text, setTextState] = useState(() => drafts.get(session.id) ?? "");
   const setText = (t: string) => {
@@ -713,7 +718,6 @@ function Composer({
 
   const u = session.usage;
   const ctx = u?.contextPercent ?? null;
-  const model = [u?.model, u?.effort ? effortShort(u.effort) : null].filter(Boolean).join(" · ");
   const placeholder = locked
     ? "Responda ao cartão acima para o Claude continuar"
     : working
@@ -774,7 +778,7 @@ function Composer({
               <span className="usage-ring-value">{Math.round(ctx)}%</span>
             </span>
           )}
-          {model && <span className="chat-chip chat-chip-static">{model}</span>}
+          {session.status !== "exited" && <ModelMenu up session={session} onCommand={onCommand} />}
           {working && !text.trim() ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
               <StopIcon />

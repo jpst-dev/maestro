@@ -1,11 +1,11 @@
 import type { SessionStatus } from "../types";
 
 /** Modelos que dá para escolher (apelidos do `claude --model` e do `/model`). */
-export const MODELS: { alias: string; label: string }[] = [
-  { alias: "fable", label: "Fable" },
-  { alias: "opus", label: "Opus" },
-  { alias: "sonnet", label: "Sonnet" },
-  { alias: "haiku", label: "Haiku" },
+export const MODELS: { alias: string; label: string; description: string }[] = [
+  { alias: "opus", label: "Opus", description: "Para trabalho complexo e do dia a dia" },
+  { alias: "sonnet", label: "Sonnet", description: "Mais eficiente para tarefas simples" },
+  { alias: "fable", label: "Fable", description: "Para os desafios mais difíceis" },
+  { alias: "haiku", label: "Haiku", description: "O mais rápido para respostas curtas" },
 ];
 
 /** Níveis de esforço do `--effort` e do `/effort`, do menor para o maior. */
