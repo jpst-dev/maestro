@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { MeproCard } from "./mepro";
+import { meproKey, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 import { planTask, type TaskPlan } from "./source";
 
@@ -199,6 +199,24 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
   }
   for (const g of groups.values()) {
     const tree = trees[g.work.key] ?? [];
+    // História do card: sobe pela árvore até o filho direto do PDD.
+    const storyKey = (k: string | null) => {
+      for (let i = 0; k && i < 5; i++) {
+        const c = tree.find((x) => x.key === k);
+        if (!c) return null;
+        if (c.paiKey === g.work.key) return c.key;
+        k = c.paiKey;
+      }
+      return null;
+    };
+    // Aba com a mãe no próprio PDD (o create_task antigo fazia assim) vai para a história do card dela.
+    g.direct = g.direct.filter((s) => {
+      const k = meproKey(s);
+      const h = storyKey(k);
+      if (!h || h === k) return true;
+      storyOf(g, h).sessions.push(s);
+      return false;
+    });
     const stories = tree.filter((c) => c.paiKey === g.work.key);
     for (const c of stories) storyOf(g, c.key).title = c.titulo;
     const tasks = tree.filter((c) => stories.some((h) => h.key === c.paiKey));

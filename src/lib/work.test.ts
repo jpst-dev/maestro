@@ -180,6 +180,14 @@ describe("groupByWork", () => {
     expect(g.pdds.map((x) => x.work.key)).toEqual(["PI-900", "PI-10000"]);
   });
 
+  it("aba antiga com a mãe no próprio PDD vai para a história pela árvore do ME.PRO", () => {
+    const pelaBranch = ses("b6034", { branch: "feature/PI-6034", parent: "PI-5877", work: pdd });
+    const peloCard = ses("c6037", { card: { key: "PI-6037", url: "" }, parent: "PI-5877", work: pdd });
+    const g = groupByWork([pelaBranch, peloCard, abaMae5877], {}, { "PI-5877": [h6023, h6024, t6034, t6037] }, false).pdds[0];
+    expect(g.direct.map((s) => s.id)).toEqual(["mae"]);
+    expect(g.stories.find((h) => h.key === "PI-6023")?.sessions.map((s) => s.id)).toEqual(["b6034", "c6037"]);
+  });
+
   it("abas soltas ficam no projeto delas, com as subtarefas embaixo da mãe, mesmo de outro projeto", () => {
     const pi = ses("pi", { card: { key: "PI-1", url: "" } });
     const sub = ses("sub", { projectId: "api", parent: "PI-1" });
