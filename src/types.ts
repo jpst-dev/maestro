@@ -80,6 +80,10 @@ export type Session = {
   unseen?: boolean;
   /** Quando passou a precisar de você (ms), para ordenar a fila. */
   attentionAt?: number;
+  /** Quando o estado mudou pela última vez (ms), para o "há 5 min". */
+  statusAt?: number;
+  /** Progresso da lista de tarefas do Claude (TodoWrite) na conversa. */
+  todos?: { done: number; total: number } | null;
   usage?: Usage;
   /** Card do ME.PRO de onde a tarefa nasceu. */
   /** Card do ME.PRO ou issue do Jira de onde a tarefa nasceu. */

@@ -4,7 +4,9 @@ import type { Project, Session } from "../types";
 import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { ForwardIcon, CommentIcon } from "./Icons";
+import { ChevronIcon, ForwardIcon, CommentIcon } from "./Icons";
+import { loadFlag, saveFlag } from "../lib/layout";
+import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { workChips } from "../lib/work";
 import { displayTitle } from "../lib/projects";
@@ -46,6 +48,11 @@ const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${n
  */
 export function Board(p: Props) {
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [idleFolded, setIdleFolded] = useState(() => loadFlag("boardIdleFolded"));
+  const setIdle = (folded: boolean) => {
+    setIdleFolded(folded);
+    saveFlag("boardIdleFolded", folded);
+  };
   const withSessions = p.projects.filter((x) => p.sessions.some((s) => s.projectId === x.id));
   // PDDs e Bugs com abas abertas: o filtro mostra as abas do trabalho, de qualquer projeto.
   const chips = workChips(p.sessions, p.trees);
@@ -108,13 +115,28 @@ export function Board(p: Props) {
         <div className="board-columns">
           {LANES.map((lane) => {
             const items = laneSessions(sessions, lane.id, p.states, p.builds);
-            if (lane.id === "merged" && items.length === 0) return null;
+            if ((lane.id === "merged" || lane.id === "idle") && items.length === 0) return null;
+            if (lane.id === "idle" && idleFolded)
+              return (
+                <section key={lane.id} className="board-column" aria-label={lane.label} data-lane={lane.id} data-folded>
+                  <button type="button" className="board-fold" onClick={() => setIdle(false)} aria-expanded={false} data-tip={`Mostrar as sessões paradas. ${lane.hint}`} data-tip-side="below-start">
+                    <ChevronIcon open={false} />
+                    <span className="board-lane-name">{lane.label}</span>
+                    <span className="board-count">{items.length}</span>
+                  </button>
+                </section>
+              );
             return (
               <section key={lane.id} className="board-column" aria-label={lane.label} data-lane={lane.id}>
                 <header data-tip={lane.hint} data-tip-side="below-start">
                   <span className="board-dot" />
                   <span className="board-lane-name">{lane.label}</span>
                   <span className="board-count">{items.length}</span>
+                  {lane.id === "idle" && (
+                    <button type="button" className="icon-btn board-fold-btn" aria-label="Recolher a raia Parada" data-tip="Recolher" aria-expanded onClick={() => setIdle(true)}>
+                      <ChevronIcon open />
+                    </button>
+                  )}
                 </header>
                 {items.map((s) => {
                   const project = p.projects.find((x) => x.id === s.projectId);
@@ -171,7 +193,10 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
   const sent = fb && session.feedback?.key === fb.key ? session.feedback.at : null;
   const busy = !canSendNow(session);
   const status = cardStatus(session, cr, builds);
-  const activity = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
+  const doing = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
+  const todos = session.todos && session.todos.total > 0 ? `${session.todos.done}/${session.todos.total}` : null;
+  const activity = [todos, doing].filter(Boolean).join(" · ");
+  const since = status.lane === "action" ? (session.attentionAt ?? session.statusAt) : session.status === "working" ? (session.workingSince ?? session.statusAt) : session.statusAt;
   const error = (state && "error" in state ? state.error : null) ?? (builds.length === 0 ? buildError : null);
   // O MR andou (revisão ou merge) e o card no ME.PRO ainda não acompanhou.
   const event = mrEvent(cr);
@@ -212,6 +237,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
         <span className="board-status" data-tone={status.tone}>
           {status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />}
           <span className="board-status-text">{status.label}</span>
+          {since != null && <span className="board-status-age">{ago(since)}</span>}
         </span>
         <span className="board-signals mono">
           {cr ? (

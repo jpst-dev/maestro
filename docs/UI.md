@@ -112,7 +112,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `--radius-lg`, 8 px de folga até a borda da janela). O quadro e as sessões
   trocam dentro desse painel; a barra lateral nunca some.
 - **Barra lateral:** arraste a divisória (220 a 480 px); soltar abaixo de
-  160 px recolhe para um trilho de 56 px com a sigla e o estado de cada
+  160 px recolhe para um trilho de 56 px com a sigla, o número do card (ou as
+  iniciais do título) e o estado de cada
   sessão. Ctrl+Shift+L (⌘L) ou o botão no topo da barra alterna. Duplo clique na
   divisória volta a 280 px; setas mexem 16 px (Shift: 64). As sessões vêm
   agrupadas por trabalho: PDDs (aba maestro, abas diretas e histórias, com o

@@ -340,6 +340,16 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-row input.session-title { height: 22px; padding: 0 var(--space-1); border: 1px solid var(--accent); border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; font-size: var(--text-md); }
 .session-row[data-attention="true"] .session-title { font-weight: 600; }
 .session-key { flex-shrink: 0; font-size: var(--text-xs); color: var(--faint); }
+/* Título + tempo no estado; embaixo, o que a sessão faz (só quando há algo a dizer). */
+.session-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-0); }
+.session-line { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.session-age { flex-shrink: 0; margin-left: auto; font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.session-detail { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-sm); color: var(--muted); }
+.session-age[data-tone="attention"], .session-detail[data-tone="attention"] { color: var(--attention-text); }
+.session-age[data-tone="danger"], .session-detail[data-tone="danger"] { color: var(--danger-text); }
+.session-row[data-detail] { height: auto; min-height: 30px; align-items: flex-start; padding-top: var(--space-1); padding-bottom: var(--space-1); }
+.session-row[data-detail] > .status-icon, .session-row[data-detail] > .monogram { margin-top: var(--space-1); }
+.session-row[data-attention="true"] .session-detail { font-weight: 400; }
 
 /* Faixa de status de ponta a ponta, embaixo do app (como no Orca e no VS Code):
    Configurações, uso do plano e, à direita, sessões trabalhando.
@@ -380,10 +390,12 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .rail-scroll::-webkit-scrollbar { display: none; }
 .rail-scroll > * { pointer-events: auto; flex-shrink: 0; }
 .rail-group { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding-top: var(--space-2); margin-top: var(--space-1); border-top: 1px solid var(--border); width: 100%; }
-.rail-session { position: relative; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: var(--radius); background-color: transparent; cursor: pointer; transition: background-color var(--fast); }
+.rail-session { position: relative; width: 40px; height: 48px; display: inline-flex; flex-direction: column; gap: var(--space-0); align-items: center; justify-content: center; border: 1px solid transparent; border-radius: var(--radius); background-color: transparent; cursor: pointer; transition: background-color var(--fast); }
 .rail-session:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
 .rail-session[aria-current="page"] { background-color: var(--selected); border-color: var(--border-strong); }
-.rail-session .status-icon { position: absolute; right: 2px; bottom: 2px; background: var(--bg-deep); border-radius: 50%; box-shadow: 0 0 0 2px var(--bg-deep); }
+.rail-label { max-width: 36px; overflow: hidden; font-size: var(--text-xs); line-height: 1; color: var(--muted); white-space: nowrap; }
+.rail-session[aria-current="page"] .rail-label { color: var(--text); }
+.rail-session .status-icon { position: absolute; right: -4px; top: 0; background: var(--bg-deep); border-radius: 50%; box-shadow: 0 0 0 2px var(--bg-deep); }
 
 /* A divisória da barra lateral fica invisível: o painel central já tem borda. */
 .splitter-sidebar { background: transparent; }
@@ -768,6 +780,17 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-columns { flex-grow: 1; min-height: 0; display: flex; margin-top: var(--space-3); border-top: 1px solid var(--border); overflow-x: auto; }
 .board-column { --lane: var(--faint); flex: 1 1 0; min-width: 260px; max-width: 360px; display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; overflow-y: auto; padding: var(--space-3); border-left: 1px solid var(--border); background-image: linear-gradient(color-mix(in srgb, var(--lane) 7%, transparent), transparent 140px); }
 .board-column:first-child { border-left: none; }
+/* Parada: primeira, mais estreita e recolhível num trilho com o total. */
+.board-column[data-lane="idle"] { --lane: var(--muted); flex: 0.75 1 0; min-width: 220px; max-width: 280px; }
+.board-column[data-lane="idle"] .board-lane-name { color: var(--text-secondary); }
+.board-column[data-lane="idle"] .board-count { margin-left: 0; }
+.board-column[data-lane="idle"] > header { gap: var(--space-2); }
+.board-fold-btn { margin-left: auto; width: var(--control-xs); height: var(--control-xs); }
+.board-column[data-folded] { flex: 0 0 auto; min-width: 0; width: 44px; padding: var(--space-3) var(--space-1); }
+.board-fold { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-1) 0 var(--space-2); border: none; border-radius: var(--radius); background-color: transparent; color: var(--muted); cursor: pointer; font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.board-fold:hover { background-image: linear-gradient(var(--hover), var(--hover)); color: var(--text); }
+.board-fold .board-lane-name { writing-mode: vertical-rl; color: inherit; }
+.board-fold .board-count { margin: 0; }
 .board-column[data-lane="working"] { --lane: var(--working); }
 .board-column[data-lane="action"] { --lane: var(--attention); }
 .board-column[data-lane="review"] { --lane: var(--muted); }
@@ -807,6 +830,8 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); color: var(--muted); }
 .board-status { --tone: var(--muted); flex: 1 1 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-weight: 500; color: var(--tone); white-space: nowrap; }
 .board-status-text { overflow: hidden; text-overflow: ellipsis; }
+.board-status-age { flex-shrink: 0; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.board-status-age::before { content: "· "; }
 .board-status[data-tone="attention"] { --tone: var(--attention-text); }
 .board-status[data-tone="danger"] { --tone: var(--danger-text); }
 .board-status[data-tone="working"] { --tone: var(--working); }

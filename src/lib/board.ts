@@ -1,7 +1,7 @@
 /**
  * Quadro: em que raia está cada sessão, juntando o estado do Claude (hooks)
  * com o do PR/MR da branch (GitHub ou GitLab) e os builds do TeamCity/Jenkins, no estilo do agent-orchestrator:
- * Trabalhando → Precisa de você → Em revisão → Pronto para merge.
+ * Parada → Trabalhando → Precisa de você → Em revisão → Pronto para merge.
  */
 import { needsYou, lookOf, LOOK_LABEL } from "./attention";
 import type { Session } from "../types";
@@ -83,9 +83,10 @@ export function ciKey(cr: Pick<ChangeRequest, "number" | "headSha" | "ci"> | nul
   return failed.length ? `${base}:b=${failed.map((b) => `${b.provider}#${b.id}`).join(",")}` : base;
 }
 
-export type Lane = "working" | "action" | "review" | "ready" | "merged";
+export type Lane = "idle" | "working" | "action" | "review" | "ready" | "merged";
 
 export const LANES: { id: Lane; label: string; hint: string }[] = [
+  { id: "idle", label: "Parada", hint: "Sem PR e com o Claude parado: pronta para o próximo pedido, pausada ou encerrada" },
   { id: "working", label: "Trabalhando", hint: "O Claude está na tarefa, ainda sem PR aberto ou corrigindo algo" },
   { id: "action", label: "Precisa de você", hint: "O Claude pediu algo, o CI falhou, pediram mudanças ou há conflito" },
   { id: "review", label: "Em revisão", hint: "PR aberto esperando review ou CI" },
@@ -143,8 +144,9 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   }
   if (look === "working") return { lane: "working", label: "Trabalhando", tone: "working" };
   if (needsYou(session)) return { lane: "action", label: "Terminou", tone: "attention" };
-  // Sem PR ainda, a tarefa segue em andamento; "Pronta" ali parecia "terminada".
-  if (!open) return { lane: "working", label: look === "ready" ? "Parada" : LOOK_LABEL[look], tone: "neutral" };
+  // Sem PR e com o Claude parado: raia própria, para Trabalhando mostrar só quem trabalha.
+  // "Pronta" ali parecia "terminada".
+  if (!open) return { lane: "idle", label: look === "ready" ? "Parada" : LOOK_LABEL[look], tone: "neutral" };
   if (open.draft) return { lane: "review", label: "Rascunho", tone: "neutral" };
   if (ci === "running") return { lane: "review", label: "CI rodando", tone: "neutral" };
   if (open.review === "approved") return { lane: "ready", label: ci === "passed" ? "Pronto" : "Aprovado", tone: "success" };

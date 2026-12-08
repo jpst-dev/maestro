@@ -53,7 +53,7 @@ describe("builds do TeamCity/Jenkins no quadro", () => {
     expect(cardStatus(idle, cr({ review: "approved", ci: "none" }), [build()])).toMatchObject({ lane: "ready", label: "Pronto" });
     expect(cardStatus(idle, cr({ review: "approved", ci: "passed" }), [build({ ci: "running" })])).toMatchObject({ lane: "review", label: "CI rodando" });
     // Sem PR, build passando não muda nada.
-    expect(cardStatus(idle, null, [build()]).lane).toBe("working");
+    expect(cardStatus(idle, null, [build()]).lane).toBe("idle");
   });
 
   it("um build novo gera aviso novo; o mesmo build não repete", () => {

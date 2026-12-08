@@ -24,10 +24,12 @@ const idle = { status: "finished", unseen: false } as const;
 const lane = (s: Pick<Session, "status" | "unseen">, c: ChangeRequest | null) => cardStatus(s, c).lane;
 
 describe("cardStatus", () => {
-  it("sem PR fica em Trabalhando, com o estado do Claude", () => {
+  it("sem PR: Trabalhando só com o Claude trabalhando; parado vai para Parada", () => {
     expect(cardStatus({ status: "working" }, null)).toEqual({ lane: "working", label: "Trabalhando", tone: "working" });
-    expect(cardStatus(idle, null)).toEqual({ lane: "working", label: "Parada", tone: "neutral" });
-    expect(lane(idle, cr({ state: "closed" }))).toBe("working");
+    expect(cardStatus(idle, null)).toEqual({ lane: "idle", label: "Parada", tone: "neutral" });
+    expect(cardStatus({ status: "paused" }, null)).toEqual({ lane: "idle", label: "Pausada", tone: "neutral" });
+    expect(cardStatus({ status: "exited" }, null).lane).toBe("idle");
+    expect(lane(idle, cr({ state: "closed" }))).toBe("idle");
   });
   it("o que pede ação vai para Precisa de você, mesmo com PR aprovado", () => {
     expect(cardStatus({ status: "input" }, cr({ review: "approved" })).label).toBe("Precisa de você");
