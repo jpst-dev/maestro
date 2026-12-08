@@ -85,6 +85,7 @@ export function applyActivity(s: Session, p: ActivityPayload, watching: boolean,
     interrupted: false,
     unseen: asks ? (entered ? !watching : s.unseen) : false,
     attentionAt: entered ? now : asks ? s.attentionAt : undefined,
+    statusAt: p.status !== s.status ? now : (s.statusAt ?? now),
   };
 }
 

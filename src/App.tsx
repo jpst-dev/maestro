@@ -29,6 +29,7 @@ import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { markCommitted, trackWork } from "./lib/worktime";
+import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, clearReceipts, closeRequest, handledByCard, settle, type PermissionRequest } from "./lib/permissions";
 import { agentPaste, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
@@ -251,6 +252,17 @@ export default function App() {
       listen<{ id: string; reset: boolean; entries: TranscriptEntry[] }>("pty://transcript", ({ payload }) => {
         if (payload.reset) clearReceipts(payload.id);
         appendTranscript(payload.id, payload.entries, payload.reset);
+        // Lista de tarefas do Claude e Esc (que não dispara hook) lidos da conversa.
+        const todos = todoProgress(payload.entries);
+        const stopped = !payload.reset && endsInterrupted(payload.entries);
+        if (todos || payload.reset || stopped) {
+          if (stopped) lastStatus.set(payload.id, "idle");
+          update(payload.id, (s) => {
+            let next = todos ? { ...s, todos } : payload.reset ? { ...s, todos: null } : s;
+            if (stopped && s.status === "working") next = { ...next, status: "idle", tool: null, subagents: 0, statusAt: Date.now() };
+            return next;
+          });
+        }
         // Pedido já respondido no terminal: o resultado apareceu na conversa.
         for (const id of settle(payload.id)) invoke("permission_release", { id }).catch(() => {});
       }),

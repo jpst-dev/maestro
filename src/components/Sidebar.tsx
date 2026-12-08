@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { Project, Session } from "../types";
 import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
 import { matchesSearch } from "../lib/search";
+import { glanceOf, railLabel } from "../lib/glance";
+import { useNow } from "../lib/useNow";
 import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
 import { MAESTRO_PROJECT } from "../lib/maestro";
 import { displayTitle } from "../lib/projects";
@@ -89,6 +91,7 @@ export function Sidebar(p: Props) {
       return next;
     });
   const [query, setQuery] = useState("");
+  const now = useNow();
   const [renaming, setRenaming] = useState<string | null>(null);
   const cancelRename = useRef(false);
   const startRename = (id: string) => {
@@ -117,6 +120,7 @@ export function Sidebar(p: Props) {
 
   const row = (s: Session, depth = 0) => {
     const proj = projectOf(s);
+    const g = glanceOf(s, now);
     return s.id === renaming ? (
       <div key={s.id} className="session-row" data-depth={depth || undefined} aria-current="page">
         <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
@@ -144,15 +148,21 @@ export function Sidebar(p: Props) {
         data-depth={depth || undefined}
         data-attention={needsYou(s)}
         aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
-        title={[s.title, s.summary, s.branch, proj?.name, "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
+        data-detail={g.detail ? "" : undefined}
+        title={[s.title, s.card && s.kind !== "maestro" ? s.card.key : null, s.summary, s.branch, proj?.name, "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
         onClick={() => p.onSelect(s.id)}
         onDoubleClick={() => startRename(s.id)}
         onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
       >
         <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
         {proj && <Monogram project={proj} size={14} />}
-        <span className="session-title">{s.kind === "maestro" ? s.title : displayTitle(s.title, s.card?.key, proj?.name)}</span>
-        {s.card && s.kind !== "maestro" && <span className="session-key mono">{s.card.key}</span>}
+        <span className="session-main">
+          <span className="session-line">
+            <span className="session-title">{s.kind === "maestro" ? s.title : displayTitle(s.title, s.card?.key, proj?.name)}</span>
+            {g.age && <span className="session-age" data-tone={g.tone}>{g.age}</span>}
+          </span>
+          {g.detail && <span className="session-detail" data-tone={g.tone}>{g.detail}</span>}
+        </span>
       </button>
     );
   };
@@ -420,12 +430,13 @@ function SidebarRail(p: Props) {
                   className="rail-session"
                   aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
                   aria-label={`${proj.name} · ${s.title}: ${LOOK_LABEL[look]}`}
-                  data-tip={`${proj.name} · ${s.title}`}
+                  data-tip={[`${proj.name} · ${s.title}`, glanceOf(s).detail].filter(Boolean).join("\n")}
                   data-tip-side="right"
                   onClick={() => p.onSelect(s.id)}
                 >
                   <Monogram project={proj} size={24} />
-                  {look !== "ready" && <StatusIcon look={look} size={12} label="" />}
+                  <span className="rail-label mono" aria-hidden="true">{railLabel(s)}</span>
+                  {look !== "ready" && <StatusIcon look={look} size={14} label="" />}
                 </button>
               );
             })}
@@ -446,3 +457,4 @@ function railGroups(p: Props): { label: string; sessions: Session[] }[] {
     ...p.projects.filter((x) => loose.has(x.id)).map((x) => ({ label: x.name, sessions: loose.get(x.id)!.map((r) => r.session) })),
   ];
 }
+
