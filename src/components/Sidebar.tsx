@@ -424,20 +424,24 @@ function UsageBar({ item }: { item: ReturnType<typeof usageLimits>[number] }) {
   );
 }
 
-/** Rodapé: uso do plano (5 horas e semana) e as Configurações só como ícone. */
+/** Rodapé: título "Uso do plano" com a engrenagem na mesma linha e as barras embaixo,
+ *  na largura toda. Sem dados de uso, só a engrenagem à direita. */
 function SidebarFooter({ sessions, onSettings }: { sessions: Session[]; onSettings: () => void }) {
   const items = usageLimits(sessions);
   return (
     <div className="sidebar-footer">
+      <div className="sidebar-footer-head">
+        {items.length > 0 && <span className="usage-title">Uso do plano</span>}
+        <span className="spacer" />
+        <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="above-end" onClick={onSettings}>
+          <GearIcon />
+        </button>
+      </div>
       {items.length > 0 && (
         <div className="usage-limits" aria-label="Limites de uso do plano">
           {items.map((it) => <UsageBar key={it.def.key} item={it} />)}
         </div>
       )}
-      {items.length === 0 && <span className="spacer" />}
-      <button type="button" className="icon-btn" aria-label="Configurações" data-tip="Configurações" data-tip-side="above-end" onClick={onSettings}>
-        <GearIcon />
-      </button>
     </div>
   );
 }

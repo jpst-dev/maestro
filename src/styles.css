@@ -342,8 +342,10 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 
 /* Rodapé: uso do plano em duas barras finas e as Configurações só como ícone.
    Cor por faixa: neutra até 70%, âmbar de 70% a 90%, vermelha acima de 90%. */
-.sidebar-footer { display: flex; align-items: center; gap: var(--space-3); min-height: 36px; flex-shrink: 0; padding: var(--space-2) 0 0 var(--space-2); border-top: 1px solid var(--border); }
-.usage-limits { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.sidebar-footer { display: flex; flex-direction: column; gap: var(--space-1); flex-shrink: 0; padding: var(--space-1) 0 var(--space-1) var(--space-2); border-top: 1px solid var(--border); }
+.sidebar-footer-head { display: flex; align-items: center; gap: var(--space-2); height: var(--control-sm); }
+.usage-title { font-size: var(--text-xs); color: var(--muted); }
+.usage-limits { display: flex; flex-direction: column; gap: var(--space-3); padding-right: var(--space-1); }
 .usage-limit { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-xs); color: var(--muted); cursor: default; border-radius: var(--radius-xs); }
 .usage-limit-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
 .usage-limit-label { color: var(--muted); white-space: nowrap; }
@@ -363,7 +365,10 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .usage-ring-value { color: var(--text-secondary); font-weight: 500; font-variant-numeric: tabular-nums; }
 .usage-ring[data-level="high"] .usage-ring-value { color: var(--danger-text); }
 /* Dica com várias linhas (uso, reinício exato e quando foi lido) */
-.usage-limit[data-tip]:is(:hover, :focus-visible)::after, .rail-usage-item[data-tip]:is(:hover, :focus-visible)::after { white-space: pre; line-height: 1.6; }
+.usage-limit[data-tip]:is(:hover, :focus-visible)::after, .rail-usage-item[data-tip]:is(:hover, :focus-visible)::after { white-space: pre-line; line-height: 1.6; }
+/* Na barra aberta a dica cabe na largura do limite (o painel central fica por cima do que passar). */
+.usage-limit[data-tip]:is(:hover, :focus-visible)::after { width: max-content; max-width: 100%; }
+.rail-usage-item[data-tip]:is(:hover, :focus-visible)::after { width: max-content; max-width: 280px; }
 
 /* Barra lateral recolhida: trilho só com ícones, siglas e estado */
 .sidebar[data-collapsed] { width: var(--sidebar-rail-w); padding: 0 var(--space-2) var(--space-2); align-items: center; gap: var(--space-1); overflow: visible; z-index: 10; } /* visível: as dicas saem para a direita */

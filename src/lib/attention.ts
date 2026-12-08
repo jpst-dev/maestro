@@ -173,9 +173,9 @@ export function limitTip(name: string, l: Limit, receivedAt: number, now = new D
   const lines = [`${name}: ${Math.round(pct)}% usado`];
   if (l.resetsAt) {
     const d = new Date(l.resetsAt * 1000);
-    const date = d.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit" });
-    lines.push(reset ? `Reiniciou ${date}, ${hhmm(d)}` : `Reinicia ${date}, ${hhmm(d)} (${timeUntil(l.resetsAt, now.getTime())})`);
+    const date = `${weekday(d)} ${d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}, ${hhmm(d)}`;
+    lines.push(reset ? `Reiniciou ${date}` : `Reinicia ${date} (${timeUntil(l.resetsAt, now.getTime())})`);
   }
-  if (receivedAt) lines.push(`Lido às ${hhmm(new Date(receivedAt))}${reset ? "; o novo uso aparece na próxima resposta do Claude" : ""}`);
+  if (receivedAt) lines.push(`Lido às ${hhmm(new Date(receivedAt))}${reset ? ". O novo uso aparece na próxima resposta do Claude" : ""}`);
   return lines.join("\n");
 }
