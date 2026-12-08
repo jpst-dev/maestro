@@ -1034,7 +1034,8 @@ export default function App() {
           {view === "board" && !settingsOpen && (
             <Board
               projects={projects}
-              sessions={sessions}
+              sessions={sessions.filter((s) => s.kind !== "maestro")}
+              trees={trees}
               states={mrs}
               builds={builds}
               connected={connected}

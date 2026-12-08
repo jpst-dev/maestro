@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, groupByWork, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, groupByWork, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -178,5 +178,12 @@ describe("groupByWork", () => {
   it("grupos e histórias em ordem de chave", () => {
     const g = groupByWork([ses("b", { work: { key: "PI-900", kind: "pdd" } }), ses("a", { work: { key: "PI-10000", kind: "pdd" } })], {}, {}, false);
     expect(g.pdds.map((x) => x.work.key)).toEqual(["PI-900", "PI-10000"]);
+  });
+
+  it("filtros do quadro por trabalho, com progresso", () => {
+    expect(workChips([aba6034, aba6037, abaBug], { "PI-5877": [h6023, t6034, t6037] })).toEqual([
+      { key: "PF-94400", label: "PF-94400", count: 1 },
+      { key: "PI-5877", label: "PI-5877 · 1/2", count: 2 },
+    ]);
   });
 });

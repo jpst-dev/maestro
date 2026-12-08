@@ -6,6 +6,7 @@ import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { ForwardIcon, CommentIcon } from "./Icons";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
+import { workChips } from "../lib/work";
 
 type Props = {
   projects: Project[];
@@ -15,6 +16,8 @@ type Props = {
   builds: Record<string, BuildState>;
   /** Cards do ME.PRO pela chave (vazio sem token). */
   cards: Record<string, MeproCard>;
+  /** Filhos e netos de cada PDD no ME.PRO (progresso do filtro). */
+  trees: Record<string, MeproCard[]>;
   /** Serviços conectados (GitHub, GitLab, TeamCity, Jenkins). Vazio = nenhum. */
   connected: string[];
   updatedAt: number | null;
@@ -43,15 +46,14 @@ const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${n
 export function Board(p: Props) {
   const [projectId, setProjectId] = useState<string | null>(null);
   const withSessions = p.projects.filter((x) => p.sessions.some((s) => s.projectId === x.id));
-  // PIs com subtarefas abertas: o filtro mostra a PI e as filhas, de qualquer projeto.
-  const pis = [...new Set(p.sessions.map((s) => s.parent).filter((k): k is string => !!k))].sort();
-  const ofPi = (key: string) => p.sessions.filter((s) => s.parent === key || (s.card?.key === key && !s.parent));
+  // PDDs e Bugs com abas abertas: o filtro mostra as abas do trabalho, de qualquer projeto.
+  const chips = workChips(p.sessions, p.trees);
   const filter =
-    projectId && (withSessions.some((x) => x.id === projectId) || pis.some((k) => `pi:${k}` === projectId)) ? projectId : null;
+    projectId && (withSessions.some((x) => x.id === projectId) || chips.some((c) => `w:${c.key}` === projectId)) ? projectId : null;
   const sessions = !filter
     ? p.sessions
-    : filter.startsWith("pi:")
-      ? ofPi(filter.slice(3))
+    : filter.startsWith("w:")
+      ? p.sessions.filter((s) => s.work?.key === filter.slice(2))
       : p.sessions.filter((s) => s.projectId === filter);
   const time = p.updatedAt ? new Date(p.updatedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
   const providers = joinNames(p.connected);
@@ -75,7 +77,7 @@ export function Board(p: Props) {
           </button>
         )}
       </div>
-      {(withSessions.length > 1 || pis.length > 0) && (
+      {(withSessions.length > 1 || chips.length > 0) && (
         <div className="board-filter" role="group" aria-label="Projeto">
           <button type="button" aria-pressed={!filter} onClick={() => setProjectId(null)}>
             Todos <span className="board-count">{p.sessions.length}</span>
@@ -87,10 +89,10 @@ export function Board(p: Props) {
               <span className="board-count">{p.sessions.filter((s) => s.projectId === x.id).length}</span>
             </button>
           ))}
-          {pis.map((k) => (
-            <button key={k} type="button" className="mono" aria-pressed={filter === `pi:${k}`} onClick={() => setProjectId(filter === `pi:${k}` ? null : `pi:${k}`)} data-tip={`A PI ${k} e as subtarefas dela`}>
-              {k}
-              <span className="board-count">{ofPi(k).length}</span>
+          {chips.map((c) => (
+            <button key={c.key} type="button" className="mono" aria-pressed={filter === `w:${c.key}`} onClick={() => setProjectId(filter === `w:${c.key}` ? null : `w:${c.key}`)} data-tip={`As abas de ${c.key}`}>
+              {c.label}
+              <span className="board-count">{c.count}</span>
             </button>
           ))}
         </div>

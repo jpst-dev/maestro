@@ -209,3 +209,15 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
   const all = [...groups.values()].sort((a, b) => byKey(a.work, b.work));
   return { pdds: all.filter((g) => g.work.kind === "pdd"), bugs: all.filter((g) => g.work.kind === "bug"), loose };
 }
+
+/** Botões de filtro do quadro: um por PDD ou Bug, com o progresso do dev no PDD. Sem contar abas maestro. */
+export function workChips(sessions: Session[], trees: Record<string, MeproCard[]>): { key: string; label: string; count: number }[] {
+  const g = groupByWork(sessions, {}, trees, false);
+  return [...g.pdds, ...g.bugs]
+    .map((w) => ({
+      key: w.work.key,
+      label: w.work.kind === "pdd" && w.total > 0 ? `${w.work.key} · ${w.done}/${w.total}` : w.work.key,
+      count: sessions.filter((s) => s.kind !== "maestro" && s.work?.key === w.work.key).length,
+    }))
+    .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+}
