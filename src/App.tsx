@@ -547,7 +547,7 @@ export default function App() {
   }, [gitlab, github, teamcity, jenkins, branchKey, buildsKey, refreshMrs]);
 
   // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: 1 chamada só.
-  const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent]).filter((k): k is string => !!k))].sort().join(",");
+  const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent, s.work?.key]).filter((k): k is string => !!k))].sort().join(",");
   const refreshCards = useCallback(async () => {
     if (!mepro || !meproKeys) return;
     const list = await invoke<MeproCard[]>("mepro_cards", { keys: meproKeys.split(",") }).catch(() => null);
@@ -566,6 +566,24 @@ export default function App() {
       if (key && event && meproCards[key]) moveCard(key, event, meproCards[key]);
     }
   }, [mepro, mrs, meproCards, moveCard]);
+
+  // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral), a cada 2 minutos.
+  const [trees, setTrees] = useState<Record<string, MeproCard[]>>({});
+  const pddKeys = [...new Set(sessions.flatMap((s) => (s.work?.kind === "pdd" ? [s.work.key] : [])))].sort().join(",");
+  useEffect(() => {
+    if (!mepro || !pddKeys) return;
+    const load = async () => {
+      const next: Record<string, MeproCard[]> = {};
+      for (const key of pddKeys.split(",")) {
+        const tree = await invoke<MeproCard[]>("mepro_tree", { key }).catch(() => null);
+        if (tree) next[key] = tree;
+      }
+      setTrees(next);
+    };
+    load();
+    const timer = window.setInterval(load, 120_000);
+    return () => window.clearInterval(timer);
+  }, [mepro, pddKeys]);
 
   // Sessões de antes do maestro (sem `work`): o PDD ou Bug vem da hierarquia do
   // ME.PRO, uma classificação por chave (a mãe ou o próprio card), uma vez só.
@@ -876,6 +894,9 @@ export default function App() {
         width={sidebarWidth}
         projects={projects}
         sessions={sessions}
+        cards={meproCards}
+        trees={trees}
+        onOpenMaestro={(key) => openMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
         selectedId={selectedId}
         filter={filter}
         onFilter={setFilter}

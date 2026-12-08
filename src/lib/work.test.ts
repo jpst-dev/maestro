@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, workOf, type MeproApi } from "./work";
+import type { Session } from "../types";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, groupByWork, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -126,5 +127,56 @@ describe("classifyCard", () => {
     expect(workOf({ kind: "standalone", card })).toBeNull();
     expect(workOf({ kind: "pick-initiative", options: [], card })).toBeNull();
     expect(workOf({ kind: "plain", card: null })).toBeNull();
+  });
+});
+
+describe("groupByWork", () => {
+  const pdd = { key: "PI-5877", kind: "pdd" as const };
+  const ses = (id: string, more: Partial<Session>): Session => ({ id, projectId: "p1", title: id, status: "idle", branch: null, cwd: "c", ...more });
+  const maestro5877 = ses("m", { projectId: "maestro", kind: "maestro", work: pdd, card: { key: "PI-5877", url: "" } });
+  const aba6034 = ses("a6034", { card: { key: "PI-6034", url: "" }, parent: "PI-6023", work: pdd });
+  const aba6037 = ses("a6037", { card: { key: "PI-6037", url: "" }, parent: "PI-6023", work: pdd });
+  const abaMae5877 = ses("mae", { card: { key: "PI-5877", url: "" }, work: pdd });
+  const abaBug = ses("bug", { card: { key: "PF-94532", url: "" }, parent: "PF-94400", work: { key: "PF-94400", kind: "bug" } });
+  const abaSolta = ses("solta", {});
+  const h6023 = mc("PI-6023", "Tarefa", "tarefa", "PI-5877");
+  const h6024 = mc("PI-6024", "Tarefa", "tarefa", "PI-5877");
+  const t6034 = mc("PI-6034", "Tarefa", "subtarefa", "PI-6023", { status: "Waiting for Build", statusCategoria: "in_progress" });
+  const t6037 = mc("PI-6037", "Tarefa", "subtarefa", "PI-6023", { status: "In Development", statusCategoria: "in_progress" });
+  const cards = { "PI-5877": mc("PI-5877", "Iniciativa", "iniciativa", "PI-5302", { titulo: "Obrigatoriedade FRS" }) };
+
+  it("PDD com duas histórias num grupo só, com maestro e progresso", () => {
+    const g = groupByWork([maestro5877, aba6034, aba6037, abaMae5877, abaBug, abaSolta], cards, { "PI-5877": [h6023, t6034, t6037, h6024] }, false);
+    expect(g.pdds).toHaveLength(1);
+    const p = g.pdds[0];
+    expect(p.title).toBe("Obrigatoriedade FRS");
+    expect(p.maestro?.id).toBe(maestro5877.id);
+    expect(p.direct.map((s) => s.id)).toEqual([abaMae5877.id]); // aba mãe antiga
+    expect(p.stories.map((s) => [s.key, s.title, s.sessions.length])).toEqual([["PI-6023", "título PI-6023", 2], ["PI-6024", "título PI-6024", 0]]); // 6024 "a abrir"
+    expect([p.done, p.total]).toEqual([1, 2]); // t6034 Waiting for Build
+    expect(g.bugs.map((b) => [b.work.key, b.direct.length])).toEqual([["PF-94400", 1]]);
+    expect(g.loose.map((s) => s.id)).toEqual([abaSolta.id]);
+  });
+
+  it("história de sessão que ainda não está na árvore também aparece", () => {
+    const g = groupByWork([ses("x", { parent: "PI-7000", work: pdd })], {}, {}, false);
+    expect(g.pdds[0].stories.map((s) => [s.key, s.title, s.sessions.length])).toEqual([["PI-7000", null, 1]]);
+    expect(g.pdds[0].title).toBeNull();
+  });
+
+  it("com filtro ou busca, some o que não tem sessão visível", () => {
+    const g = groupByWork([aba6037], cards, { "PI-5877": [h6023, t6037, h6024] }, true);
+    expect(g.pdds[0].stories.map((s) => s.key)).toEqual(["PI-6023"]);
+    expect(g.bugs).toEqual([]);
+    expect(g.loose).toEqual([]);
+  });
+
+  it("sem work, a sessão fica em Avulsas", () => {
+    expect(groupByWork([{ ...aba6034, work: undefined }], {}, {}, false).loose).toHaveLength(1);
+  });
+
+  it("grupos e histórias em ordem de chave", () => {
+    const g = groupByWork([ses("b", { work: { key: "PI-900", kind: "pdd" } }), ses("a", { work: { key: "PI-10000", kind: "pdd" } })], {}, {}, false);
+    expect(g.pdds.map((x) => x.work.key)).toEqual(["PI-900", "PI-10000"]);
   });
 });

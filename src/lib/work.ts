@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { MeproCard } from "./mepro";
+import type { Session } from "../types";
 
 /**
  * Trabalho de que a sessão faz parte: um PDD (Iniciativa do PI ou subprojeto
@@ -162,4 +163,49 @@ export function findBugTask(children: MeproCard[], project: string): MeproCard |
 /** Grupo de trabalho que a classificação dá a uma sessão (PDD ou Bug), ou nenhum. */
 export function workOf(c: Classified): Work | null {
   return c.kind === "pdd" || c.kind === "repo-task" || c.kind === "bug" || c.kind === "bug-task" ? c.work : null;
+}
+
+export type StoryGroup = { key: string; title: string | null; sessions: Session[] };
+/** Um PDD ou Bug na barra lateral: o maestro, as abas diretas e as histórias com as abas delas. */
+export type WorkGroup = { work: Work; title: string | null; maestro: Session | null; direct: Session[]; stories: StoryGroup[]; done: number; total: number };
+export type WorkGroups = { pdds: WorkGroup[]; bugs: WorkGroup[]; loose: Session[] };
+
+const byKey = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key, undefined, { numeric: true });
+
+/**
+ * Sessões agrupadas por trabalho. Num PDD, as histórias vêm da árvore do
+ * ME.PRO (as sem aba ficam "a abrir") e o progresso conta as tarefas com o dev
+ * concluído. `narrowed` (filtro ou busca): só o que tem sessão visível.
+ */
+export function groupByWork(sessions: Session[], cards: Record<string, MeproCard>, trees: Record<string, MeproCard[]>, narrowed: boolean): WorkGroups {
+  const groups = new Map<string, WorkGroup>();
+  const loose: Session[] = [];
+  const storyOf = (g: WorkGroup, key: string) => {
+    let h = g.stories.find((x) => x.key === key);
+    if (!h) g.stories.push((h = { key, title: cards[key]?.titulo ?? null, sessions: [] }));
+    return h;
+  };
+  for (const s of sessions) {
+    if (!s.work) {
+      loose.push(s);
+      continue;
+    }
+    let g = groups.get(s.work.key);
+    if (!g) groups.set(s.work.key, (g = { work: s.work, title: cards[s.work.key]?.titulo ?? null, maestro: null, direct: [], stories: [], done: 0, total: 0 }));
+    if (s.kind === "maestro") g.maestro = s;
+    else if (s.parent && s.parent !== s.work.key) storyOf(g, s.parent).sessions.push(s);
+    else g.direct.push(s);
+  }
+  for (const g of groups.values()) {
+    const tree = trees[g.work.key] ?? [];
+    const stories = tree.filter((c) => c.paiKey === g.work.key);
+    for (const c of stories) storyOf(g, c.key).title = c.titulo;
+    const tasks = tree.filter((c) => stories.some((h) => h.key === c.paiKey));
+    g.total = tasks.length;
+    g.done = tasks.filter(devDone).length;
+    if (narrowed) g.stories = g.stories.filter((h) => h.sessions.length > 0);
+    g.stories.sort(byKey);
+  }
+  const all = [...groups.values()].sort((a, b) => byKey(a.work, b.work));
+  return { pdds: all.filter((g) => g.work.kind === "pdd"), bugs: all.filter((g) => g.work.kind === "bug"), loose };
 }

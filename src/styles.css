@@ -315,8 +315,19 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-row { display: flex; align-items: center; gap: var(--space-2); height: 30px; flex-shrink: 0; padding: 0 var(--space-2) 0 calc(var(--space-6) + var(--space-1)); border: none; border-radius: var(--radius); background-color: transparent; color: var(--muted); text-align: left; cursor: pointer; }
 .session-row:hover { color: var(--text); }
 .session-row[aria-current="page"] { background-color: var(--selected); color: var(--text); }
-/* Subtarefa de uma PI: um nível para dentro, com a sigla do projeto dela. */
-.session-row[data-child] { padding-left: calc(var(--space-6) * 2); height: 28px; }
+/* Aba dentro de uma história do PDD: um nível para dentro. */
+.session-row[data-depth="1"] { padding-left: calc(var(--space-6) * 2); height: 28px; }
+
+/* Trabalho (PDD ou Bug): chave, título e progresso; histórias como subgrupos. */
+.work-key { flex-shrink: 0; font-size: var(--text-sm); color: var(--text-secondary); }
+.work-progress { flex-shrink: 0; margin-left: auto; font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.story-toggle { gap: var(--space-1); }
+.story-toggle .project-chevron { opacity: 1; }
+.story-toggle:disabled { cursor: default; }
+.story-toggle:disabled:hover { background-image: none; color: var(--muted); }
+.story-pending { flex-shrink: 0; font-size: var(--text-xs); color: var(--muted); }
+.section-toggle { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0; border: none; background: transparent; color: inherit; font: inherit; cursor: pointer; transition: color var(--fast); }
+.section-toggle:hover { color: var(--text); }
 .session-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-md); }
 .session-row[data-attention="true"] { color: var(--text); }
 .session-row input.session-title { height: 22px; padding: 0 var(--space-1); border: 1px solid var(--accent); border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; font-size: var(--text-md); }
