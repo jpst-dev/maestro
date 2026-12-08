@@ -35,9 +35,11 @@ const BEFORE_BUILD = [IN_DEV, IN_REVIEW, "Em Andamento"];
 
 /**
  * Chave do ME.PRO da sessão: a do card de onde nasceu ou, se abriu por uma
- * branch (`feature/PI-6037`), a que está no nome dela. Issues do Jira ficam de fora.
+ * branch (`feature/PI-6037`), a que está no nome dela. Issues do Jira ficam de
+ * fora, e a aba maestro também: ela nunca move o status do PDD.
  */
-export function meproKey(s: Pick<Session, "card" | "branch">): string | null {
+export function meproKey(s: Pick<Session, "card" | "branch" | "kind">): string | null {
+  if (s.kind === "maestro") return null;
   if (s.card) return s.card.tracker === "jira" ? null : s.card.key;
   return s.branch?.match(/(?:^|\/)([A-Z][A-Z0-9]*-\d+)(?![\w])/)?.[1] ?? null;
 }

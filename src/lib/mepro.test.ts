@@ -31,6 +31,10 @@ describe("mepro", () => {
     expect(nextStatus(card(IN_REVIEW, "in_progress"), "merged")).toBe(WAITING_BUILD);
   });
 
+  it("aba maestro não tem chave para mover status", () => {
+    expect(meproKey({ card: { key: "PI-5877", url: "" }, branch: null, kind: "maestro" })).toBeNull();
+  });
+
   it("chave só de cards do ME.PRO", () => {
     expect(meproKey({ card: { key: "PI-1", url: "" } } as Session)).toBe("PI-1");
     expect(meproKey({ card: { key: "AB-1", url: "", tracker: "jira" } } as Session)).toBeNull();

@@ -168,6 +168,8 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
             folder: s.cwd,
             card: s.card?.key ?? null,
             parent: s.parent ?? null,
+            work: s.work ?? null,
+            kind: s.kind ?? null,
             board: cardStatus(s, crOf(ctx.changes?.[s.id])).label,
             pr: prOf(s, ctx),
             thisSession: s.id === ctx.sessionId || undefined,
@@ -190,6 +192,8 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         folder: s.cwd,
         card: s.card?.key ?? null,
         parent: s.parent ?? null,
+        work: s.work ?? null,
+        kind: s.kind ?? null,
         pr: prOf(s, ctx),
       });
       const talk = items.length
@@ -291,16 +295,25 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       const instructions = str(args.instructions);
       // A própria mãe não é mãe de si mesma (ex.: abrir a PI de dentro de uma subtarefa).
       const own = parent && parent !== base.card?.key ? parent : null;
-      const plan = {
+      // Uma aba por card: a que já existe recebe o pedido por send_to_session.
+      const dup = base.card && ctx.sessions.find((s) => s.card?.key === base.card!.key);
+      if (dup) return { ok: false, text: `Já existe uma aba para ${dup.card!.key}: "${dup.title}" (id ${dup.id}). Use send_to_session.` };
+      const plan: TaskPlan = {
         ...base,
         parent: own,
+        // As abas que o maestro abre herdam o PDD dele.
+        work: caller?.work ?? null,
         context: withInstructions(base.context, instructions, own),
         prompt: base.prompt ?? (instructions ? "Leia as instruções desta tarefa e me traga um plano curto antes de mudar código." : null),
       };
       const where = str(args.where) || "worktree";
       let target: TaskTarget;
-      if (where === "main") target = { kind: "main" };
-      else if (where === "worktree") target = { kind: "new-worktree", dirName: plan.dirName, branch: plan.branch, existing: plan.existingBranch };
+      if (where === "main") {
+        const busy = ctx.sessions.find((s) => s.projectId === project.id && !s.worktreePath && s.kind !== "maestro");
+        if (busy) return { ok: false, text: `A pasta principal de ${project.name} já está em uso pela aba "${busy.title}". Use where: "worktree".` };
+        target = { kind: "main" };
+      } else if (where === "worktree")
+        target = { kind: "new-worktree", dirName: plan.dirName, branch: plan.branch, existing: plan.existingBranch, base: str(args.base) || undefined };
       else {
         const list = await ctx.worktrees(project.path).catch(() => []);
         const wt = list.find((w) => !w.main && (samePath(w.path, where) || w.branch === where));

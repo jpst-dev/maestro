@@ -1,5 +1,6 @@
 import { slugify } from "./projects";
 import { EDITION } from "./edition";
+import type { Work } from "./work";
 
 /**
  * De onde a tarefa nasce (campo "Criar a partir de", opcional):
@@ -95,6 +96,10 @@ export type TaskPlan = {
   card: { key: string; url: string; tracker?: "jira" } | null;
   /** Chave da tarefa mãe (ex.: PI-6024), para agrupar as subtarefas. */
   parent?: string | null;
+  /** PDD ou Bug de que a tarefa faz parte. */
+  work?: Work | null;
+  /** Bug do PF: o app cria (ou reusa) a tarefa do projeto sob ele antes de abrir. */
+  bug?: { key: string; title: string } | null;
 };
 
 /** Issue lida do Jira, GitHub ou GitLab (`jira_issue`/`repo_issue`). */
