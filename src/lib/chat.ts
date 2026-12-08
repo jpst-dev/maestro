@@ -549,6 +549,21 @@ export function withAttachments(text: string, refs: string[]): string {
   return text ? `${text}\n\n${refs.join(" ")}` : refs.join(" ");
 }
 
+// ---------- \usca na conversa ----------
+
+/** Caractere sem acento e minúsculo (um para um, para os índices baterem com o original). */
+const fold = (c: string) => c.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()[0] ?? c;
+
+/** Trechos de `text` que batem com `query`, sem diferenciar maiúsculas nem acentos. */
+export function matchOffsets(text: string, query: string): [number, number][] {
+  if (!query.trim()) return [];
+  const t = text.split("").map(fold).join(""); // unidades UTF-16, como os offsets do DOM
+  const q = query.split("").map(fold).join("");
+  const out: [number, number][] = [];
+  for (let i = t.indexOf(q); i >= 0; i = t.indexOf(q, i + q.length)) out.push([i, i + q.length]);
+  return out;
+}
+
 /** Modos que o Shift+Tab percorre, na ordem do menu. */
 export const MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const;
 

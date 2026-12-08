@@ -10,6 +10,7 @@ import {
   cycleTo,
   withAttachments,
   footerMode,
+  matchOffsets,
   opensTerminal,
   parseTerminalPrompt,
   pendingTool,
@@ -321,5 +322,14 @@ describe("anexos", () => {
     expect(withAttachments("veja", ["@a.png", "@b.ts"])).toBe("veja\n\n@a.png @b.ts");
     expect(withAttachments("veja", [])).toBe("veja");
     expect(withAttachments("", ["@a.png"])).toBe("@a.png");
+  });
+});
+
+describe("busca na conversa", () => {
+  it("acha sem acento e sem caixa", () => {
+    expect(matchOffsets("Ação e acao e AÇÃO", "acao")).toEqual([[0, 4], [7, 11], [14, 18]]);
+    expect(matchOffsets("aaa", "aa")).toEqual([[0, 2]]); // sem sobreposição
+    expect(matchOffsets("abc", "  ")).toEqual([]);
+    expect(matchOffsets("Total do pedido", "do p")).toEqual([[6, 10]]);
   });
 });

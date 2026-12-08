@@ -29,6 +29,7 @@ import { useChatItems } from "../lib/chatStore";
 import { addReceipt, closeRequest, receiptMap, receiptText, trackTerminalPrompt, useReceipts, useRequests, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
+import { ChatFind } from "./ChatFind";
 import { ModelMenu } from "./ModelMenu";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
@@ -215,6 +216,24 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
 
   const working = session.status === "working";
 
+  // Ctrl+F na visão chat: a busca da conversa, no lugar da busca do WebView.
+  const [finding, setFinding] = useState(false);
+  useEffect(() => {
+    if (!active) {
+      setFinding(false);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFinding(true);
+        document.querySelector<HTMLInputElement>(".chat-find input")?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
+
   return (
     <div className="chat" onClick={onClick}>
       <div className="chat-main">
@@ -234,6 +253,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
         </div>
       </div>
       {marks.length >= 2 && <ChatHistory marks={marks} current={currentQ} onGo={goTo} />}
+      {finding && <ChatFind root={scrollRef.current?.querySelector<HTMLElement>(".chat-col") ?? null} version={items} onClose={() => setFinding(false)} />}
       </div>
       {!atEnd && (
         <button type="button" className="chat-to-end btn btn-primary btn-small" onClick={toEnd}>
