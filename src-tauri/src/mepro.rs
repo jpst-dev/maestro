@@ -10,19 +10,55 @@ use serde_json::{json, Value};
 
 const API: &str = "https://mepro-api.mercadoe.rocks/v1";
 const KEYRING_SERVICE: &str = "claude-workspace-mepro";
-const FIELDS: [&str; 7] = ["key", "titulo", "tipo", "status", "status_categoria", "responsavel_nome", "pai_key"];
+const FIELDS: [&str; 10] = ["key", "titulo", "macro", "tipo", "profundidade", "status", "status_categoria", "responsavel_nome", "pai_key", "raiz_key"];
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Default)]
 #[serde(rename_all(serialize = "camelCase"))]
 pub struct Card {
     pub key: String,
     pub titulo: Option<String>,
+    /// Projeto do card no ME.PRO (PI, PD, PF, CP…).
+    #[serde(rename = "macro", default)]
+    pub macro_: Option<String>,
     pub tipo: Option<String>,
+    /// Nível na hierarquia (iniciativa, subprojeto, tarefa, subtarefa…); a Ideia do PI vem sem.
+    #[serde(default)]
+    pub profundidade: Option<String>,
     pub status: Option<String>,
     /// todo, in_progress ou done.
     pub status_categoria: Option<String>,
     pub responsavel_nome: Option<String>,
     pub pai_key: Option<String>,
+    #[serde(default)]
+    pub raiz_key: Option<String>,
+    /// Só no `GET /issues/{key}` (não vai no `FIELDS`).
+    #[serde(default)]
+    pub descricao: Option<String>,
+}
+
+/// Chave segura para pôr na URL e no filtro (só letras, números e `-`).
+fn valid_key(key: &str) -> Result<&str, String> {
+    if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        Ok(key)
+    } else {
+        Err(format!("Chave inválida: {key}"))
+    }
+}
+
+/// Minúsculas e sem acento, para comparar títulos.
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'ê' | 'è' => 'e',
+            'í' => 'i',
+            'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
 }
 
 fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
@@ -74,6 +110,62 @@ pub fn my_cards(base: &str, token: &str) -> Result<Vec<Card>, String> {
     let mut list = items(call(base, token, reqwest::Method::GET, &path, None)?);
     list.retain(|c| c.status_categoria.as_deref() != Some("done"));
     Ok(list)
+}
+
+/// Um card com a hierarquia (macro, profundidade, raiz) e a descrição.
+pub fn issue(base: &str, token: &str, key: &str) -> Result<Card, String> {
+    let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}", valid_key(key)?), None)?;
+    serde_json::from_value(v).map_err(|e| format!("Resposta inesperada do ME.PRO: {e}"))
+}
+
+fn search(base: &str, token: &str, filtro: String) -> Result<Vec<Card>, String> {
+    let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
+    call(base, token, reqwest::Method::POST, "/search", Some(body)).map(items)
+}
+
+/// Filhos diretos do card.
+pub fn children(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
+    search(base, token, format!("parent = {}", valid_key(key)?))
+}
+
+/// Filhos e netos numa lista plana (cada um com o `pai_key`), em duas buscas no máximo.
+// ponytail: uma página de 100 por nível; PDD com mais de 100 tarefas pede paginação.
+pub fn tree(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
+    let mut list = children(base, token, key)?;
+    if !list.is_empty() {
+        let keys = list.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join(", ");
+        let grand = search(base, token, format!("parent in ({keys})"))?;
+        list.extend(grand);
+    }
+    Ok(list)
+}
+
+/// Texto dos docs do card, um depois do outro.
+pub fn docs(base: &str, token: &str, key: &str) -> Result<String, String> {
+    let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/docs", valid_key(key)?), None)?;
+    let list = v.get("docs").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(list.iter().filter_map(|d| d.get("texto").and_then(Value::as_str)).collect::<Vec<_>>().join("\n\n---\n\n"))
+}
+
+/// Tarefa do projeto sob o Bug: reusa a que já começa com `[projeto]` ou cria
+/// uma (tipo Tarefa, subtipo Desenvolvimento). O responsável é quem cria.
+pub fn bug_task(base: &str, token: &str, bug: &str, project: &str, title: &str) -> Result<Card, String> {
+    let prefix = fold(&format!("[{project}]"));
+    if let Some(found) = children(base, token, bug)?.into_iter().find(|c| c.titulo.as_deref().is_some_and(|t| fold(t).starts_with(&prefix))) {
+        return Ok(found);
+    }
+    let name = format!("[{project}] {title}");
+    let body = json!({
+        "projeto": "PF",
+        "card_type": "pf",
+        "name": name,
+        "parent_key": valid_key(bug)?,
+        "idempotency_key": uuid_v4(),
+        "dados": { "tipo": "Tarefa", "subtipo": "pf_desenvolvimento" },
+    });
+    let v = call(base, token, reqwest::Method::POST, "/issues", Some(body))?;
+    let key = v.get("key").and_then(Value::as_str).ok_or("O ME.PRO não devolveu a chave da tarefa criada")?;
+    Ok(Card { key: key.into(), titulo: Some(name), pai_key: Some(bug.into()), ..Default::default() })
 }
 
 /// Move o card; devolve o status novo.
@@ -140,6 +232,31 @@ pub async fn mepro_my_cards() -> Result<Vec<Card>, String> {
 }
 
 #[tauri::command]
+pub async fn mepro_issue(key: String) -> Result<Card, String> {
+    blocking(move || issue(API, &stored()?, &key)).await
+}
+
+#[tauri::command]
+pub async fn mepro_children(key: String) -> Result<Vec<Card>, String> {
+    blocking(move || children(API, &stored()?, &key)).await
+}
+
+#[tauri::command]
+pub async fn mepro_tree(key: String) -> Result<Vec<Card>, String> {
+    blocking(move || tree(API, &stored()?, &key)).await
+}
+
+#[tauri::command]
+pub async fn mepro_docs(key: String) -> Result<String, String> {
+    blocking(move || docs(API, &stored()?, &key)).await
+}
+
+#[tauri::command]
+pub async fn mepro_bug_task(bug: String, project: String, title: String) -> Result<Card, String> {
+    blocking(move || bug_task(API, &stored()?, &bug, &project, &title)).await
+}
+
+#[tauri::command]
 pub async fn mepro_transition(key: String, status: String) -> Result<String, String> {
     blocking(move || transition(API, &stored()?, &key, &status)).await
 }
@@ -167,6 +284,18 @@ mod tests {
                     (401, r#"{"type":"x","title":"sem token","status":401,"code":"unauthorized"}"#.to_string())
                 } else if url == "/me/permissions" {
                     (200, r#"{"admin":false,"personas":[],"tipos":[]}"#.into())
+                } else if url == "/issues/PI-5877" {
+                    (200, r#"{"key":"PI-5877","titulo":"Obrigatoriedade","macro":"PI","tipo":"Iniciativa","profundidade":"iniciativa","raiz_key":"PI-5302","descricao":"d"}"#.into())
+                } else if url == "/issues/PI-5877/docs" {
+                    (200, r#"{"docs":[{"texto":"a"},{"texto":"b"}]}"#.into())
+                } else if url == "/issues" && req.method().as_str() == "POST" {
+                    (201, r#"{"key":"PF-10","name":"[meweb] Correção"}"#.into())
+                } else if url == "/search" && body.contains("parent = PF-1\"") {
+                    (200, r#"{"items":[{"key":"PF-2","titulo":"[Meweb] Correção","pai_key":"PF-1"}]}"#.into())
+                } else if url == "/search" && body.contains("parent in (PF-2)") {
+                    (200, r#"{"items":[{"key":"PF-3","titulo":"neto","pai_key":"PF-2"}]}"#.into())
+                } else if url == "/search" && body.contains("parent = PF-9") {
+                    (200, r#"{"items":[]}"#.into())
                 } else if url == "/search" {
                     (200, format!(r#"{{"items":[{}]}}"#, card("PI-2", "todo")))
                 } else if url.starts_with("/issues?responsavel=eu") {
@@ -213,5 +342,39 @@ mod tests {
         assert!(last.contains(r#""new_status":"In Development""#));
         assert!(!last.contains("maestro-"), "a chave precisa ser UUID: {last}");
         assert_eq!(transition(&base, "tok", "PI-9", "X").unwrap_err(), "ME.PRO: Status inválido para este card");
+    }
+
+    #[test]
+    fn hierarquia_arvore_docs_e_tarefa_do_bug() {
+        let (base, seen) = fake();
+        let c = issue(&base, "tok", "PI-5877").unwrap();
+        assert_eq!((c.macro_.as_deref(), c.profundidade.as_deref(), c.raiz_key.as_deref()), (Some("PI"), Some("iniciativa"), Some("PI-5302")));
+        assert_eq!(c.descricao.as_deref(), Some("d"));
+        assert!(issue(&base, "tok", "x; drop").is_err());
+        assert_eq!(docs(&base, "tok", "PI-5877").unwrap(), "a\n\n---\n\nb");
+
+        // Árvore: filhos e netos numa lista plana, cada um com o pai.
+        let t = tree(&base, "tok", "PF-1").unwrap();
+        assert_eq!(t.iter().map(|c| (c.key.as_str(), c.pai_key.as_deref())).collect::<Vec<_>>(), [("PF-2", Some("PF-1")), ("PF-3", Some("PF-2"))]);
+        assert!(tree(&base, "tok", "x; drop").is_err());
+
+        // Reusa a tarefa que já existe: o projeto bate sem ligar para maiúsculas e acentos.
+        let t = bug_task(&base, "tok", "PF-1", "méweb", "Correção").unwrap();
+        assert_eq!(t.key, "PF-2");
+        assert!(!seen.lock().unwrap().iter().any(|l| l.starts_with("POST /issues ")));
+
+        // Sem tarefa do projeto: cria uma, filha do Bug, tipo Tarefa, subtipo Desenvolvimento.
+        let t = bug_task(&base, "tok", "PF-9", "meweb", "Correção").unwrap();
+        assert_eq!(t.key, "PF-10");
+        assert_eq!(t.titulo.as_deref(), Some("[meweb] Correção"));
+        let post = seen.lock().unwrap().iter().find(|l| l.starts_with("POST /issues ")).unwrap().clone();
+        for part in [r#""projeto":"PF""#, r#""card_type":"pf""#, r#""parent_key":"PF-9""#, r#""name":"[meweb] Correção""#, r#""tipo":"Tarefa""#, r#""subtipo":"pf_desenvolvimento""#, r#""idempotency_key":""#] {
+            assert!(post.contains(part), "{part} em {post}");
+        }
+    }
+
+    #[test]
+    fn fold_ignora_caixa_e_acento() {
+        assert_eq!(fold("[Méweb-Ação]"), "[meweb-acao]");
     }
 }

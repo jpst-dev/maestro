@@ -10,6 +10,13 @@ export type MeproCard = {
   statusCategoria: string | null;
   responsavelNome: string | null;
   paiKey: string | null;
+  /** Projeto do card (PI, PD, PF, CP…). */
+  macro: string | null;
+  /** Nível na hierarquia (iniciativa, subprojeto, tarefa, subtarefa…); a Ideia do PI vem sem. */
+  profundidade: string | null;
+  raizKey: string | null;
+  /** Só na leitura de um card (`mepro_issue`). */
+  descricao?: string | null;
 };
 
 /** O que fazer com o status do card ao abrir a aba e ao mergear o MR. */

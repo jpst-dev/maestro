@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { cardLine, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
-const card = (status: string, statusCategoria: string): MeproCard => ({ key: "PI-1", titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null });
+const card = (status: string, statusCategoria: string): MeproCard => ({ key: "PI-1", titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro: "PI", profundidade: "subtarefa", raizKey: null });
 
 describe("mepro", () => {
   it("abrir a aba tira o card de To Do", () => {
