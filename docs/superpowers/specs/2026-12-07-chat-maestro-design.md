@@ -285,6 +285,44 @@ Quando a chave colada é de um Bug ou Incidente do PF:
 - Se a criação falhar (sem permissão, ME.PRO fora do ar), o diálogo mostra o
   erro e não abre nada.
 
+### 6b. Worktree e pasta principal
+
+Vale para qualquer aba aberta com card, seja pela Nova tarefa ou pelo
+`create_task`. A lógica atual está em `worktree_create`
+(`src-tauri/src/git.rs`).
+
+- **Reusar o que já existe**, nesta ordem:
+  1. se já existe uma worktree na branch `feature/<chave>`, abre a aba nela
+     (alvo "existing");
+  2. se a branch existe localmente ou só no remoto, abre uma worktree nela
+     (`existing: true`, que cria a local a partir da remota);
+  3. só cria a branch se ela não existir em lugar nenhum.
+
+  Hoje uma branch local existente vira `feature/<chave>-2`, e uma que existe só
+  no remoto vira uma local nova, separada da remota. Isso precisa mudar.
+- **Base da branch nova:** `git fetch` e criar a branch a partir da branch
+  padrão do remoto (`origin/HEAD`), e não do HEAD da pasta principal. Se o
+  fetch falhar (sem rede), usa a branch padrão local e avisa nas notas do
+  preparo.
+- **Base empilhada:** o `create_task` ganha o argumento opcional `base` (uma
+  branch). A tabela do plano do maestro tem a coluna "base", com a branch padrão
+  como valor normal. O maestro pode sugerir montar em cima da branch de uma
+  tarefa irmã ainda não mergeada, e isso vale com o ok no próprio plano.
+- **Onde:** a tabela do plano tem a coluna "onde", com worktree por padrão. A
+  troca para pasta principal acontece na mesma aprovação. O `create_task`
+  recusa a pasta principal se outra aba aberta já usa a pasta principal daquele
+  projeto, e diz qual aba é.
+- **Bug:** o diálogo mantém o "Onde trabalhar" de hoje, e a mesma regra de
+  reuso vale para a branch da tarefa (reusada ou criada).
+- **A aba maestro fica fora do fluxo de status e do quadro:** abrir a aba
+  maestro **não** move o card do PDD (`moveCard(..., "open")` ignora
+  `kind: "maestro"`), e o quadro não busca PR nem build para ela, porque ela não
+  tem branch.
+- **Preparo em lote:** abrir várias worktrees de uma vez roda os preparos de
+  receita em paralelo, e no primeiro uso de cada repositório aparece a
+  aprovação dos comandos de preparo. Nada muda agora: o plano já permite abrir
+  só as primeiras da ordem.
+
 ### 7. Quadro
 
 Os filtros por PI de hoje (`pis` em `Board.tsx`, que é a lista de `parent`)
@@ -310,7 +348,7 @@ formato `PI-5877 · 3/5`. Os filtros por projeto continuam.
 ## Ordem de entrega
 
 **Fase 1:** identificação do tipo (seção 1), Nova tarefa (2), aba maestro (3),
-dados da sessão e migração (4), barra lateral (5), fluxo de Bug (6) e filtros do
+dados da sessão e migração (4), barra lateral (5), fluxo de Bug (6), worktree e pasta principal (6b) e filtros do
 quadro (7).
 **Fase 2:** painel e avisos (8).
 
