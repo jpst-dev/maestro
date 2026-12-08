@@ -3,6 +3,7 @@ import {
   buildChat,
   describeTool,
   groupTools,
+  historyMarks,
   filterSlash,
   latestTodos,
   nextMode,
@@ -14,6 +15,7 @@ import {
   toolActivity,
   toolDetail,
   typedText,
+  type ChatItem,
   type TranscriptEntry,
 } from "./chat";
 
@@ -203,5 +205,46 @@ describe("groupTools", () => {
   });
   it("uma leitura sozinha fica como linha", () => {
     expect(groupTools([t("1", "Read")])[0].kind).toBe("tool");
+  });
+});
+
+describe("historyMarks", () => {
+  const user = (key: string, text: string, images = 0): ChatItem => ({ kind: "user", key, text, images });
+  const said = (key: string, text: string): ChatItem => ({ kind: "assistant", key, text });
+
+  it("uma marca por pergunta, com o começo da resposta sem markdown", () => {
+    const items: ChatItem[] = [
+      user("u1", "A"),
+      { kind: "thinking", key: "t", text: "pensando" },
+      said("a1", "**Achei** a `causa`"),
+      { kind: "tools", key: "k", tools: [] },
+      said("a2", "Outra coisa"),
+      user("u2", "B"),
+    ];
+    expect(historyMarks(items)).toEqual([
+      { key: "u1", question: "A", answer: "Achei a causa" },
+      { key: "u2", question: "B", answer: null },
+    ]);
+  });
+
+  it("mensagem só com imagem vira o número de imagens", () => {
+    expect(historyMarks([user("u1", "", 2), user("u2", "", 1)]).map((m) => m.question)).toEqual(["2 imagens", "1 imagem"]);
+  });
+
+  it("comandos, saídas e avisos não viram marca nem resposta", () => {
+    const items: ChatItem[] = [
+      { kind: "command", key: "c", name: "/compact", args: "" },
+      { kind: "output", key: "o", text: "ok" },
+      { kind: "notice", key: "n", text: "Conversa resumida" },
+      user("u1", "Pergunta"),
+      { kind: "output", key: "o2", text: "saída" },
+    ];
+    expect(historyMarks(items)).toEqual([{ key: "u1", question: "Pergunta", answer: null }]);
+  });
+
+  it("junta espaços e corta a resposta em 300 caracteres", () => {
+    const [m] = historyMarks([user("u1", "Q"), said("a1", "linha 1\n\n  linha 2 " +"x".repeat(400))]);
+    expect(m.answer!.startsWith("linha 1 linha 2 x")).toBe(true);
+    expect(m.answer!.length).toBe(300);
   });
 });

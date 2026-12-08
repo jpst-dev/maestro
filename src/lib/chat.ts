@@ -171,6 +171,22 @@ export function pendingTool(items: ChatItem[]): ToolCall | null {
   return null;
 }
 
+/** Uma marca do histórico: a pergunta e o começo da resposta do Claude. */
+export type HistoryMark = { key: string; question: string; answer: string | null };
+export function historyMarks(items: ChatItem[]): HistoryMark[] {
+  const marks: HistoryMark[] = [];
+  for (const it of items) {
+    if (it.kind === "user") {
+      const question = it.text || (it.images === 1 ? "1 imagem" : `${it.images} imagens`);
+      marks.push({ key: it.key, question, answer: null });
+    } else if (it.kind === "assistant" && marks.length && marks[marks.length - 1].answer === null) {
+      const answer = it.text.replace(/[`*#]/g, "").replace(/\s+/g, " ").trim().slice(0, 300);
+      if (answer) marks[marks.length - 1].answer = answer;
+    }
+  }
+  return marks;
+}
+
 /** Última lista de tarefas (TodoWrite) da conversa. */
 export type Todo = { content: string; status: "pending" | "in_progress" | "completed"; activeForm?: string };
 export function latestTodos(items: ChatItem[]): Todo[] | null {
