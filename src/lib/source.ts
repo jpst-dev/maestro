@@ -1,6 +1,7 @@
 import { slugify } from "./projects";
 import { EDITION } from "./edition";
 import type { Work } from "./work";
+import type { TaskTarget, Worktree } from "../types";
 
 /**
  * De onde a tarefa nasce (campo "Criar a partir de", opcional):
@@ -201,3 +202,16 @@ export const SOURCE_HINT: Record<Source["kind"], string> = {
   link: "Link",
   name: "Nome da tarefa",
 };
+
+/**
+ * Worktree nova de card: reusa o que já existe para a branch, nesta ordem:
+ * a worktree que já está nela, a branch local ou a só remota (abre a mesma,
+ * sem criar outra). Só cria a branch se ela não existir em lugar nenhum.
+ */
+export function reuseTarget(target: TaskTarget, branches: string[], worktrees: Worktree[]): TaskTarget {
+  if (target.kind !== "new-worktree") return target;
+  const wt = worktrees.find((w) => !w.main && w.branch === target.branch);
+  if (wt) return { kind: "existing", path: wt.path, branch: wt.branch };
+  if (branches.includes(target.branch) || branches.includes(`origin/${target.branch}`)) return { ...target, existing: true };
+  return target;
+}

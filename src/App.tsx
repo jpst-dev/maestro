@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import type { TaskPlan } from "./lib/source";
+import { reuseTarget, type TaskPlan } from "./lib/source";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -279,6 +279,14 @@ export default function App() {
     const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
     const fromRepo = recipeFromRepo(repoConfig);
     const recipe = fromRepo ?? project.recipe;
+    // Card que já tem branch ou worktree: abre nelas em vez de criar outras.
+    if (target.kind === "new-worktree" && plan.card) {
+      const [known, wts] = await Promise.all([
+        invoke<string[]>("git_branches", { repo: project.path }).catch(() => []),
+        invoke<Worktree[]>("worktree_list", { repo: project.path }).catch(() => []),
+      ]);
+      target = reuseTarget(target, known, wts);
+    }
     if (target.kind === "new-worktree") {
       const wt = await invoke<Worktree>("worktree_create", {
         repo: project.path,
@@ -287,6 +295,7 @@ export default function App() {
         existing: target.existing,
         pathTemplate: recipe?.worktreePath.trim() || settings.worktreeTemplate,
         task: plan.card?.key ?? target.dirName,
+        base: target.base ?? null,
       });
       cwd = worktreePath = wt.path;
       branch = wt.branch;

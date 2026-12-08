@@ -150,6 +150,7 @@ pub fn worktree_create(
     existing: Option<bool>,
     path_template: Option<String>,
     task: Option<String>,
+    base: Option<String>,
 ) -> Result<Worktree, String> {
     let repo = Path::new(&repo);
     let root = PathBuf::from(git(repo, &["rev-parse", "--show-toplevel"])?);
@@ -172,6 +173,15 @@ pub fn worktree_create(
         let remotes = git(&root, &["remote"]).unwrap_or_default();
         local_branch_name(&branch, &remotes.lines().collect::<Vec<_>>())
     });
+    // Branch nova nasce da informada ou da branch padrão do remoto (atualizada);
+    // sem rede ou sem remoto, do HEAD da pasta principal, como antes.
+    let start = if existing_branch.is_none() {
+        let _ = git(&root, &["fetch", "-q", "origin"]);
+        base.filter(|b| !b.trim().is_empty())
+            .or_else(|| git(&root, &["rev-parse", "--verify", "--quiet", "origin/HEAD"]).ok().map(|_| "origin/HEAD".to_string()))
+    } else {
+        None
+    };
     for n in 1..100 {
         let suffix = |s: &str| if n == 1 { s.to_string() } else { format!("{s}-{n}") };
         let (path, task_root) = place(n);
@@ -194,7 +204,8 @@ pub fn worktree_create(
         if git(&root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{candidate}")]).is_ok() {
             continue;
         }
-        git(&root, &[longpaths, &["worktree", "add", "-b", &candidate, &path_str]].concat())?;
+        let from: Vec<&str> = start.iter().map(String::as_str).collect();
+        git(&root, &[longpaths, &["worktree", "add", "-b", &candidate, &path_str], &from].concat())?;
         return Ok(Worktree { path: path_str, branch: Some(candidate), main: false, root: root_str });
     }
     Err("Não encontrei um nome livre para a worktree".into())
@@ -281,7 +292,7 @@ mod tests {
         let repo = temp_repo("ciclo");
         let repo_s = repo.to_string_lossy().into_owned();
 
-        let wt = worktree_create(repo_s.clone(), "corrigir-login".into(), None, None, None, None).unwrap();
+        let wt = worktree_create(repo_s.clone(), "corrigir-login".into(), None, None, None, None, None).unwrap();
         assert_eq!(wt.branch.as_deref(), Some("corrigir-login"));
         // Compara por componentes: no Windows o git devolve `C:/...` e o
         // resto do caminho vem com `\`.
@@ -289,7 +300,7 @@ mod tests {
         assert_eq!(git_branch(wt.path.clone()).as_deref(), Some("corrigir-login"));
 
         // Mesmo nome de novo: ganha sufixo.
-        let wt2 = worktree_create(repo_s.clone(), "corrigir-login".into(), None, None, None, None).unwrap();
+        let wt2 = worktree_create(repo_s.clone(), "corrigir-login".into(), None, None, None, None, None).unwrap();
         assert_eq!(wt2.branch.as_deref(), Some("corrigir-login-2"));
 
         assert_eq!(worktree_list(repo_s.clone()).unwrap().len(), 3);
@@ -312,19 +323,37 @@ mod tests {
         let repo_s = repo.to_string_lossy().into_owned();
 
         // Branch com barra (padrão feature/CHAVE-desc) e pasta com nome simples.
-        let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), None, None, None).unwrap();
+        let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), None, None, None, None).unwrap();
         assert_eq!(wt.branch.as_deref(), Some("feature/PF-123-login"));
         assert!(Path::new(&wt.path).ends_with(Path::new("meu-repo.worktrees").join("PF-123-login")), "{}", wt.path);
         worktree_remove(repo_s.clone(), wt.path.clone(), true, None, None).unwrap();
 
         // Abrir a branch que já existe, sem criar outra.
-        let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), Some(true), None, None).unwrap();
+        let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), Some(true), None, None, None).unwrap();
         assert_eq!(wt.branch.as_deref(), Some("feature/PF-123-login"));
         assert_eq!(git_branch(wt.path.clone()).as_deref(), Some("feature/PF-123-login"));
 
         let branches = git_branches(repo_s.clone()).unwrap();
         assert!(branches.contains(&"main".to_string()) && branches.contains(&"feature/PF-123-login".to_string()), "{branches:?}");
         let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+    }
+
+    #[test]
+    fn branch_nova_nasce_da_branch_padrao_do_remoto() {
+        let origin = temp_repo("origem");
+        let base = origin.parent().unwrap().join("clone");
+        git(origin.parent().unwrap(), &["clone", "-q", &origin.to_string_lossy(), &base.to_string_lossy()]).unwrap();
+        // O clone muda para uma feature com um commit a mais.
+        git(&base, &["switch", "-q", "-c", "feature/outra"]).unwrap();
+        git(&base, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "f"]).unwrap();
+        let wt = worktree_create(base.to_string_lossy().into(), "PI-9".into(), Some("feature/PI-9".into()), None, None, None, None).unwrap();
+        let head = git(Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(head, git(&base, &["rev-parse", "origin/HEAD"]).unwrap());
+
+        // Base empilhada: a branch de uma tarefa irmã.
+        let wt = worktree_create(base.to_string_lossy().into(), "PI-10".into(), Some("feature/PI-10".into()), None, None, None, Some("feature/outra".into())).unwrap();
+        assert_eq!(git(Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap(), git(&base, &["rev-parse", "feature/outra"]).unwrap());
+        let _ = std::fs::remove_dir_all(origin.parent().unwrap());
     }
 
     #[test]
@@ -344,12 +373,12 @@ mod tests {
         std::fs::create_dir_all(repo.join("packages/lib")).unwrap();
         std::fs::write(repo.join("packages/lib/x.dll"), "pacote").unwrap();
 
-        let wt = worktree_create(repo_s.clone(), "login".into(), Some("feature/PF-9-login".into()), None, Some(template.clone()), Some("PF-9".into())).unwrap();
+        let wt = worktree_create(repo_s.clone(), "login".into(), Some("feature/PF-9-login".into()), None, Some(template.clone()), Some("PF-9".into()), None).unwrap();
         assert!(Path::new(&wt.path).ends_with(Path::new("PF-9").join("s").join("meu-repo")), "{}", wt.path);
         assert!(Path::new(wt.root.as_deref().unwrap()).ends_with("PF-9"));
 
         // Mesma tarefa de novo: PF-9-2.
-        let wt2 = worktree_create(repo_s.clone(), "login".into(), Some("feature/PF-9-login".into()), None, Some(template), Some("PF-9".into())).unwrap();
+        let wt2 = worktree_create(repo_s.clone(), "login".into(), Some("feature/PF-9-login".into()), None, Some(template), Some("PF-9".into()), None).unwrap();
         assert!(Path::new(&wt2.path).ends_with(Path::new("PF-9-2").join("s").join("meu-repo")), "{}", wt2.path);
 
         let recipe = crate::prepare::Recipe { link: vec!["packages".into()], ..Default::default() };
