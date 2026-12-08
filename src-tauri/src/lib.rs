@@ -11,6 +11,7 @@ mod mepro;
 mod notify;
 mod orca;
 mod pdd;
+mod permission;
 mod prepare;
 mod pty;
 mod repos;
@@ -67,6 +68,8 @@ pub fn run() {
             safety::worktree_safety,
             prepare::repo_config_write,
             mcp::mcp_respond,
+            permission::permission_respond,
+            permission::permission_release,
             notify::notify_session,
             mepro::mepro_connect,
             mepro::mepro_disconnect,
