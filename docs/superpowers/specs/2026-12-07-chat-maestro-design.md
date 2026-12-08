@@ -1,6 +1,6 @@
 # Chat maestro: um orquestrador por PDD
 
-Data: 2026-12-07. Status: aguardando aprovação.
+Data: 2026-12-07. Status: aprovado em 2026-12-07.
 
 ## Intenção
 
