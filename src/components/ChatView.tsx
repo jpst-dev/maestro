@@ -6,6 +6,7 @@ import {
   describeTool,
   groupTools,
   filterSlash,
+  historyMarks,
   latestTodos,
   MODE_LABEL,
   parseTerminalPrompt,
@@ -14,6 +15,7 @@ import {
   toolActivity,
   toolDetail,
   type ChatItem,
+  type HistoryMark,
   type SlashItem,
   type TerminalPrompt,
   type ToolCall,
@@ -98,12 +100,36 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atEnd, setAtEnd] = useState(true);
+  const marks = useMemo(() => historyMarks(items), [items]);
+  const [currentQ, setCurrentQ] = useState<string | null>(null);
+  // Pergunta "na tela": a última cujo topo já passou de um terço da altura visível
+  // (no fim da conversa, a última visível, que nunca chegaria a esse terço).
+  const findCurrent = () => {
+    const el = scrollRef.current;
+    if (!el || marks.length < 2) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+    const line = el.getBoundingClientRect().top + (atBottom ? el.clientHeight : el.clientHeight / 3);
+    let cur = marks[0].key;
+    for (const q of el.querySelectorAll<HTMLElement>("[data-q]")) {
+      if (q.getBoundingClientRect().top <= line) cur = q.dataset.q!;
+      else break;
+    }
+    setCurrentQ(cur);
+  };
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const end = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     stick.current = end;
     setAtEnd(end);
+    findCurrent();
+  };
+  const goTo = (key: string) => {
+    const el = scrollRef.current;
+    const q = el?.querySelector<HTMLElement>(`[data-q="${CSS.escape(key)}"]`);
+    if (!el || !q) return;
+    el.scrollTop += q.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
+    setCurrentQ(key);
   };
   const toEnd = () => {
     const el = scrollRef.current;
@@ -111,6 +137,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   };
   useLayoutEffect(() => {
     if (stick.current) toEnd();
+    findCurrent();
   }, [items, prompt, session.status, active]);
 
   // Links das mensagens abrem no navegador.
@@ -141,6 +168,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
         </div>
       </div>
+      {marks.length >= 2 && <ChatHistory marks={marks} current={currentQ} onGo={goTo} />}
       {!atEnd && (
         <button type="button" className="chat-to-end btn btn-primary btn-small" onClick={toEnd}>
           Ir para o fim
@@ -159,6 +187,23 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
         />
       </div>
     </div>
+  );
+}
+
+/** Tracinhos à direita, um por pergunta: prévia ao passar o mouse, clique rola até ela. */
+function ChatHistory({ marks, current, onGo }: { marks: HistoryMark[]; current: string | null; onGo: (key: string) => void }) {
+  return (
+    <nav className="chat-history" aria-label="Histórico da conversa">
+      {marks.map((m) => (
+        <button key={m.key} type="button" className="chat-history-mark" aria-label={`Ir para: ${m.question}`} aria-current={m.key === current || undefined} onClick={() => onGo(m.key)}>
+          <span className="chat-history-line" aria-hidden="true" />
+          <span className="chat-history-card" aria-hidden="true">
+            <span className="chat-history-q">{m.question}</span>
+            {m.answer && <span className="chat-history-a">{m.answer}</span>}
+          </span>
+        </button>
+      ))}
+    </nav>
   );
 }
 
@@ -182,7 +227,7 @@ const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: C
   switch (item.kind) {
     case "user":
       return (
-        <div className="chat-user">
+        <div className="chat-user" data-q={item.key}>
           {item.text && <div className="chat-user-text">{item.text}</div>}
           {item.images > 0 && <div className="muted small">{item.images === 1 ? "1 imagem" : `${item.images} imagens`}</div>}
         </div>

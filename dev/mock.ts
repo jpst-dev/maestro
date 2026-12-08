@@ -268,6 +268,9 @@ window.preview = {
       ] } }]),
       t("r2", "user", [{ type: "tool_result", tool_use_id: "t5", content: "ok", is_error: false }]),
       t("a8", "assistant", [{ type: "text", text: "Testes passando (128). Vou adicionar um teste para o caso de desconto e commitar:\n\n```csharp\npublic decimal Total() => Itens.Sum(i => i.Preco * i.Qtd) * (1 - Cliente.Desconto);\n```" }]),
+      t("u2", "user", "O frete também deveria ter o desconto do cliente? Confere a regra no contrato antes de mexer."),
+      t("a10", "assistant", [{ type: "text", text: "Não: pelo **contrato.md**, o desconto vale só para os itens. O frete fica como está." }]),
+      t("u3", "user", "Beleza. Commita com a chave do card."),
       t("a9", "assistant", [{ type: "tool_use", id: "t6", name: "Bash", input: { command: 'git commit -am "PF-123 aplica desconto do cliente no total"' } }]),
     ];
     await emit("pty://transcript", { id, reset: true, entries: ask ? entries : entries.slice(0, -1) });
