@@ -22,6 +22,8 @@ import {
   type ToolGroup,
 } from "../lib/chat";
 import { useChatItems } from "../lib/chatStore";
+import { addReceipt, closeRequest, receiptMap, receiptText, useReceipts, useRequests, type Decision } from "../lib/permissions";
+import { PermissionCard } from "./PermissionCard";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
 import { effortShort } from "../lib/model";
@@ -96,6 +98,20 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   const pending = useMemo(() => pendingTool(items), [items]);
   const todos = useMemo(() => latestTodos(items), [items]);
 
+  // Pedidos segurados pelo app (hook): um cartão por vez, no lugar do campo de mensagem.
+  const requests = useRequests(session.id);
+  const req = requests[0] ?? null;
+  const receipts = useReceipts(session.id);
+  const receiptsById = useMemo(() => receiptMap(receipts, items), [receipts, items]);
+  const answer = (d: Decision) => {
+    if (!req) return;
+    closeRequest(req.id);
+    // false: o terminal respondeu antes; o cartão só some, sem marca.
+    invoke<boolean>("permission_respond", { id: req.id, decision: d })
+      .then((ok) => ok && addReceipt(req, receiptText(d)))
+      .catch(() => {});
+  };
+
   // Rola até o fim quando chega coisa nova, a não ser que a pessoa tenha subido.
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -143,7 +159,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   useLayoutEffect(() => {
     if (stick.current) toEnd();
     findCurrent();
-  }, [items, prompt, session.status, active]);
+  }, [items, prompt, session.status, active, req?.id]);
 
   // Links das mensagens abrem no navegador.
   const onClick = useCallback((e: React.MouseEvent) => {
@@ -168,9 +184,9 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             </div>
           )}
           {items.map((it) => (
-            <Item key={it.key} item={it} root={session.cwd} pendingId={pending?.id ?? null} onOpenFile={onOpenFile} />
+            <Item key={it.key} item={it} root={session.cwd} pendingId={pending?.id ?? null} receipts={receiptsById} onOpenFile={onOpenFile} />
           ))}
-          {waiting && <PromptCard prompt={prompt} tool={pending} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
+          {waiting && !req && <PromptCard prompt={prompt} tool={pending} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
         </div>
       </div>
@@ -183,15 +199,19 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
       )}
       <div className="chat-dock">
         {todos && todos.length > 0 && <TodoDock todos={todos} />}
-        <Composer
-          session={session}
-          active={active}
-          slash={slash}
-          locked={waiting && !!prompt}
-          working={working}
-          onSend={onSend}
-          onKeys={onKeys}
-        />
+        {req ? (
+          <PermissionCard req={req} more={requests.length - 1} root={session.cwd} active={active} onAnswer={answer} onShowTerminal={onShowTerminal} />
+        ) : (
+          <Composer
+            session={session}
+            active={active}
+            slash={slash}
+            locked={waiting && !!prompt}
+            working={working}
+            onSend={onSend}
+            onKeys={onKeys}
+          />
+        )}
       </div>
     </div>
   );
@@ -230,7 +250,9 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
   return <div className="chat-md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
-const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: ChatItem; root: string; pendingId: string | null; onOpenFile: Props["onOpenFile"] }) {
+type Receipts = Map<string, string>;
+
+const Item = memo(function Item({ item, root, pendingId, receipts, onOpenFile }: { item: ChatItem; root: string; pendingId: string | null; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
   switch (item.kind) {
     case "user":
       return (
@@ -253,9 +275,9 @@ const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: C
         <div className="chat-tools">
           {groupTools(item.tools).map((g) =>
             g.kind === "explore" ? (
-              <ExploreRow key={g.key} group={g} root={root} pendingId={pendingId} onOpenFile={onOpenFile} />
+              <ExploreRow key={g.key} group={g} root={root} pendingId={pendingId} receipts={receipts} onOpenFile={onOpenFile} />
             ) : (
-              <ToolRow key={g.key} tool={g.tool} root={root} running={g.tool.id === pendingId} onOpenFile={onOpenFile} />
+              <ToolRow key={g.key} tool={g.tool} root={root} running={g.tool.id === pendingId} receipt={receipts.get(g.tool.id)} onOpenFile={onOpenFile} />
             ),
           )}
         </div>
@@ -278,7 +300,7 @@ const Item = memo(function Item({ item, root, pendingId, onOpenFile }: { item: C
 });
 
 /** Leituras e buscas seguidas numa linha recolhida ("Explorou 3 arquivos, 1 busca"). */
-function ExploreRow({ group, root, pendingId, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; pendingId: string | null; onOpenFile: Props["onOpenFile"] }) {
+function ExploreRow({ group, root, pendingId, receipts, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; pendingId: string | null; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
   const [open, setOpen] = useState(false);
   const running = group.tools.some((t) => t.id === pendingId && !t.result);
   return (
@@ -291,7 +313,7 @@ function ExploreRow({ group, root, pendingId, onOpenFile }: { group: Extract<Too
       {open && (
         <div className="chat-explore-list">
           {group.tools.map((t) => (
-            <ToolRow key={t.id} tool={t} root={root} running={t.id === pendingId} onOpenFile={onOpenFile} />
+            <ToolRow key={t.id} tool={t} root={root} running={t.id === pendingId} receipt={receipts.get(t.id)} onOpenFile={onOpenFile} />
           ))}
         </div>
       )}
@@ -299,7 +321,7 @@ function ExploreRow({ group, root, pendingId, onOpenFile }: { group: Extract<Too
   );
 }
 
-function ToolRow({ tool, root, running, onOpenFile }: { tool: ToolCall; root: string; running: boolean; onOpenFile: Props["onOpenFile"] }) {
+function ToolRow({ tool, root, running, receipt, onOpenFile }: { tool: ToolCall; root: string; running: boolean; receipt?: string; onOpenFile: Props["onOpenFile"] }) {
   const [open, setOpen] = useState(false);
   const v = describeTool(tool, root);
   const detail = open ? toolDetail(tool) : "";
@@ -319,7 +341,12 @@ function ToolRow({ tool, root, running, onOpenFile }: { tool: ToolCall; root: st
         </button>
         <span className="chat-tool-end">
           {running && !result && <span className="prep-spinner" aria-label="Rodando" />}
-          {result?.error && <span className="chat-tool-error">erro</span>}
+          {receipt && (
+            <span className="chat-receipt" data-denied={receipt.startsWith("recusado") || undefined} title={receipt}>
+              {receipt}
+            </span>
+          )}
+          {result?.error && !receipt?.startsWith("recusado") && <span className="chat-tool-error">erro</span>}
           {v.file !== undefined && (
             <button type="button" className="chat-link" onClick={() => onOpenFile(v.file!, isEdit)}>
               {isEdit ? "ver diferença" : "abrir"}

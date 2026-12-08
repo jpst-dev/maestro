@@ -511,6 +511,17 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .chat-card .chat-pre { background: var(--bg-deep); }
 .chat-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .chat-card-actions kbd { margin-left: var(--space-1); padding: 0 var(--space-1); border: 1px solid currentColor; border-radius: var(--radius-xs); font-family: var(--font-mono); font-size: var(--text-xs); opacity: 0.7; }
+.chat-perm:focus { outline: none; }
+.chat-perm:focus-visible { border-color: var(--accent-soft-border); }
+.chat-perm-title { flex: 1; min-width: 0; }
+.chat-perm-more { color: var(--muted); font-size: var(--text-sm); font-weight: 400; }
+.chat-perm-detail { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+.chat-perm-detail .chat-pre { width: 100%; max-height: 320px; overflow: auto; }
+.chat-perm-note { width: 100%; min-height: 32px; max-height: 160px; resize: none; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); color: var(--text); font-size: var(--text-md); line-height: 1.5; field-sizing: content; }
+.chat-perm-note:focus { outline: none; border-color: var(--accent-soft-border); }
+.chat-perm-note::placeholder { color: var(--muted); }
+.chat-receipt { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-sm); }
+.chat-receipt[data-denied] { color: var(--danger-text); }
 .btn-attention { border: 1px solid transparent; background-color: var(--attention); color: var(--attention-ink); }
 .btn-attention:hover:not(:disabled) { filter: brightness(1.08); }
 

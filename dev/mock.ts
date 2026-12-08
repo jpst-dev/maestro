@@ -179,6 +179,10 @@ mockIPC(
         setTimeout(() => emit("pty://usage", { id: a.id, ...u }), 50);
         return null;
       }
+      case "permission_respond":
+        return true;
+      case "permission_release":
+        return null;
       case "chat_commands":
         return [
           { name: "meweb-setup", description: "Prepara a worktree do meweb", scope: "projeto" },
@@ -233,9 +237,13 @@ declare global {
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
       chat: (id: string, ask?: boolean) => Promise<void>;
       output: (id: string, data: string) => Promise<void>;
+      /** Pedido segurado pelo hook (cartão novo): aprovação de comando ou pergunta. */
+      permission: (id: string, kind: "bash" | "ask") => Promise<void>;
     };
   }
 }
+
+let permissionId = 0;
 
 window.preview = {
   task: (project, name, from = "") =>
@@ -244,6 +252,33 @@ window.preview = {
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),
   output: (id: string, data: string) => emit("pty://output", { id, data }),
+  permission: (id, kind) => {
+    const toolInput: Record<string, unknown> =
+      kind === "bash"
+        ? { command: 'git commit -am "PF-123 aplica desconto do cliente no total"', description: "Commita a correção" }
+        : {
+            questions: [
+              {
+                question: "Onde aplicar o desconto do cliente?",
+                header: "Desconto",
+                multiSelect: false,
+                options: [
+                  { label: "Só nos itens (Recommended)", description: "Como diz o contrato.md; o frete fica como está." },
+                  { label: "Itens e frete", description: "Muda o total cobrado de quem tem frete." },
+                  { label: "Só no frete", description: "Raro; só se o card pedir." },
+                ],
+              },
+              {
+                question: "Quais testes devo rodar antes de commitar?",
+                header: "Testes",
+                multiSelect: true,
+                options: [{ label: "Unitários" }, { label: "Integração" }, { label: "Ponta a ponta" }],
+              },
+            ],
+          };
+    const suggestions = kind === "bash" ? [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "git commit:*" }], behavior: "allow", destination: "localSettings" }] : null;
+    return emit("chat://permission", { id: ++permissionId, session: id, toolName: kind === "bash" ? "Bash" : "AskUserQuestion", toolInput, suggestions });
+  },
   chat: async (id, ask = true) => {
     const root = lastWorktree;
     const t = (uuid: string, type: string, content: unknown) => ({ type, uuid, message: { content } });

@@ -28,6 +28,7 @@ import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { markCommitted, trackWork } from "./lib/worktime";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
+import { addRequest, closeRequest, handledByCard, settle, type PermissionRequest } from "./lib/permissions";
 import { opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
@@ -243,7 +244,15 @@ export default function App() {
       // Histórico da conversa para a visão de chat (chega desde o começo da sessão).
       listen<{ id: string; reset: boolean; entries: TranscriptEntry[] }>("pty://transcript", ({ payload }) => {
         appendTranscript(payload.id, payload.entries, payload.reset);
+        // Pedido já respondido no terminal: o resultado apareceu na conversa.
+        for (const id of settle(payload.id)) invoke("permission_release", { id }).catch(() => {});
       }),
+      // Pedido de permissão segurado pelo app: vira cartão no chat.
+      listen<PermissionRequest>("chat://permission", ({ payload }) => {
+        if (handledByCard(payload)) addRequest(payload);
+        else invoke("permission_release", { id: payload.id }).catch(() => {});
+      }),
+      listen<{ id: number }>("chat://permission-closed", ({ payload }) => closeRequest(payload.id)),
       listen<{ id: string }>("pty://exit", ({ payload }) => {
         const shell = parseShellId(payload.id);
         if (shell) return dropShellRef.current(shell.sessionId, shell.n);
