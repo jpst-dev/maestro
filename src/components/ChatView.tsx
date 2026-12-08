@@ -102,6 +102,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   const [atEnd, setAtEnd] = useState(true);
   const marks = useMemo(() => historyMarks(items), [items]);
   const [currentQ, setCurrentQ] = useState<string | null>(null);
+  const jumped = useRef(false);
   // Pergunta "na tela": a última cujo topo já passou de um terço da altura visível
   // (no fim da conversa, a última visível, que nunca chegaria a esse terço).
   const findCurrent = () => {
@@ -122,13 +123,17 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     const end = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     stick.current = end;
     setAtEnd(end);
-    findCurrent();
+    // A rolagem que o clique num tracinho causou mantém a pergunta clicada.
+    if (jumped.current) jumped.current = false;
+    else findCurrent();
   };
   const goTo = (key: string) => {
     const el = scrollRef.current;
     const q = el?.querySelector<HTMLElement>(`[data-q="${CSS.escape(key)}"]`);
     if (!el || !q) return;
+    const before = el.scrollTop;
     el.scrollTop += q.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
+    jumped.current = el.scrollTop !== before;
     setCurrentQ(key);
   };
   const toEnd = () => {
@@ -153,6 +158,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
 
   return (
     <div className="chat" onClick={onClick}>
+      <div className="chat-main">
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="chat-col">
           {items.length === 0 && (
@@ -169,6 +175,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
         </div>
       </div>
       {marks.length >= 2 && <ChatHistory marks={marks} current={currentQ} onGo={goTo} />}
+      </div>
       {!atEnd && (
         <button type="button" className="chat-to-end btn btn-primary btn-small" onClick={toEnd}>
           Ir para o fim
