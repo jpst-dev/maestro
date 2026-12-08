@@ -36,11 +36,14 @@ pub enum Notice {
     Closed { id: u64, session: String },
 }
 
-/// Pedidos abertos: id -> (sessão, canal). `Some` = decisão; `None` = soltar.
+/// Um pedido aberto: sessão e canal. `Some` = decisão; `None` = soltar.
+type OpenRequest = (String, Sender<Option<Value>>);
+
+/// Pedidos abertos, por id.
 #[derive(Default)]
 pub struct Permissions {
     next: AtomicU64,
-    open: Mutex<HashMap<u64, (String, Sender<Option<Value>>)>>,
+    open: Mutex<HashMap<u64, OpenRequest>>,
 }
 
 /// Eventos que encerram a rodada ou a sessão: soltam todos os pedidos dela.
