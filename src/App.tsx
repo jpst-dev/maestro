@@ -5,7 +5,7 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, reuseTarget, type TaskPlan } from "./lib/source";
-import { bugPlan, classifyCard, findCardTab, meproApi, workOf } from "./lib/work";
+import { bugPlan, classifyCard, findCardTab, meproApi, mergeTrees, workOf } from "./lib/work";
 import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
@@ -279,6 +279,7 @@ export default function App() {
     let branch: string | null;
     let worktreePath: string | undefined;
     let root: string | undefined;
+    let wtWarning: string | undefined;
     // Receita do repositório (.claude-workspace.json) vale mais que a do app.
     const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
     const fromRepo = recipeFromRepo(repoConfig);
@@ -304,6 +305,7 @@ export default function App() {
       cwd = worktreePath = wt.path;
       branch = wt.branch;
       root = wt.root;
+      wtWarning = wt.warning;
     } else if (target.kind === "existing") {
       cwd = worktreePath = target.path;
       branch = target.branch;
@@ -321,7 +323,7 @@ export default function App() {
     const orcaWt = isNew ? await invoke<OrcaConfig>("orca_config_read", { repo: cwd }).catch(() => EMPTY_ORCA) : EMPTY_ORCA;
     const orca = { ...orcaMain, setup: orcaWt.setup, waitForSetup: orcaWt.waitForSetup };
     const base = recipe ? backendRecipe(recipe, vars) : { copy: [], link: [], setup: [], env: {} };
-    const notes = [...new Set([...orcaMain.warnings, ...orcaWt.warnings])];
+    const notes = [...new Set([...(wtWarning ? [wtWarning] : []), ...orcaMain.warnings, ...orcaWt.warnings])];
     // Comandos versionados no repositório pedem aprovação (o texto aprovado fica guardado).
     let setupLines = base.setup;
     let script = orca.setup;
@@ -579,7 +581,7 @@ export default function App() {
         const tree = await invoke<MeproCard[]>("mepro_tree", { key }).catch(() => null);
         if (tree) next[key] = tree;
       }
-      setTrees(next);
+      setTrees((prev) => mergeTrees(prev, next, pddKeys.split(",")));
     };
     load();
     const timer = window.setInterval(load, 120_000);
@@ -1077,8 +1079,14 @@ export default function App() {
               <Monogram project={currentProject} size={18} />
               <span className="session-strip-project">{currentProject.name}</span>
               <span className="session-strip-meta">
-                <span className="mono" title="Branch da sessão">{current.branch ?? "sem git"}</span>
-                <span>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
+                {current.kind === "maestro" ? (
+                  <span title={current.cwd}>pasta do PDD</span>
+                ) : (
+                  <>
+                    <span className="mono" title="Branch da sessão">{current.branch ?? "sem git"}</span>
+                    <span>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
+                  </>
+                )}
                 {current.card && (
                   <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title={current.card.tracker === "jira" ? "Abrir a issue no Jira" : "Abrir o card no ME.PRO"}>
                     {current.card.key}
@@ -1287,6 +1295,7 @@ export default function App() {
             await createSession(projectId, plan, target);
           }}
           onOpenMaestro={openMaestro}
+          maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}
           onCancel={() => setDialogOpen(false)}
         />
       )}

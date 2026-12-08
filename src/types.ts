@@ -121,7 +121,7 @@ export type Session = {
 
 export type SessionView = "terminal" | "chat";
 
-export type Worktree = { path: string; branch: string | null; main: boolean; root?: string };
+export type Worktree = { path: string; branch: string | null; main: boolean; root?: string; warning?: string };
 
 /** Onde a nova tarefa vai rodar. */
 export type TaskTarget =

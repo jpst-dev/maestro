@@ -51,12 +51,14 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
   // Estado do Claude já aparece em "Atividade"; aqui só o que vem do PR.
   const prStatus = status.tone === "working" && !status.label.startsWith("Corrigindo") ? null : GENERIC.has(status.label) ? null : status.label;
   const ctx = session.usage?.contextPercent;
+  // A aba maestro não é repositório: sem branch nem PR, e a pasta é a do PDD.
+  const maestro = session.kind === "maestro";
   const review = cr?.review === "approved" ? `Aprovado${cr.approvedBy.length ? ` por ${cr.approvedBy.join(", ")}` : ""}` : cr?.review === "changes" ? "Mudanças pedidas" : "Esperando review";
 
   return (
     <div className="summary">
       <section>
-        <h3 className="summary-h">Tarefa</h3>
+        <h3 className="summary-h">{maestro ? "PDD" : "Tarefa"}</h3>
         <div className="summary-box">
           <div className="summary-title">{session.title}</div>
           {session.card && (
@@ -65,11 +67,14 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
             </button>
           )}
           <div className="summary-sub mono" title={session.cwd}>
-            {session.branch ?? "sem git"} · {session.worktreePath ? "worktree própria" : `pasta principal de ${project.name}`}
+            {maestro
+              ? "Pasta do PDD (PDD.md e contrato.md)"
+              : `${session.branch ?? "sem git"} · ${session.worktreePath ? "worktree própria" : `pasta principal de ${project.name}`}`}
           </div>
         </div>
       </section>
 
+      {!maestro && (
       <section>
         <h3 className="summary-h">{cr ? crKind(cr.provider) : "Pull request"}</h3>
         {cr ? (
@@ -137,6 +142,7 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
           </p>
         )}
       </section>
+      )}
 
       <section>
         <h3 className="summary-h">Atividade</h3>

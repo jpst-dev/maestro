@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, workChips, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, mergeTrees, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -81,8 +81,8 @@ describe("classifyCard", () => {
 
   it("erro do ME.PRO vira card comum, sem lançar", async () => {
     const broken: MeproApi = { issue: () => Promise.reject("rede"), children: () => Promise.reject("rede") };
-    expect(await classifyCard("PI-5877", broken)).toEqual({ kind: "plain", card: null });
-    expect(await classifyCard("PI-404", api)).toEqual({ kind: "plain", card: null });
+    expect(await classifyCard("PI-5877", broken)).toEqual({ kind: "plain", card: null, error: "rede" });
+    expect(await classifyCard("PI-404", api)).toMatchObject({ kind: "plain", card: null });
   });
 
   it("dev concluído", () => {
@@ -101,6 +101,8 @@ describe("classifyCard", () => {
     expect(classifiedLabel({ kind: "no-planning", card: c6034 })).toBe("Ideia sem Iniciativa: a planning ainda não criou o PDD");
     expect(classifiedLabel({ kind: "pick-initiative", options: [], card: c6034 })).toBe("Ideia com várias Iniciativas: escolha o PDD");
     expect(classifiedLabel({ kind: "plain", card: null })).toBe("");
+    // A pessoa fica sabendo por que o card não foi reconhecido.
+    expect(classifiedLabel({ kind: "plain", card: null, error: "ME.PRO sem token" })).toBe("Não consegui ler o card no ME.PRO (ME.PRO sem token): abre como card comum");
   });
 
   it("ação do diálogo por tipo", () => {
@@ -188,6 +190,15 @@ describe("groupByWork", () => {
     expect(g.stories.find((h) => h.key === "PI-6023")?.sessions.map((s) => s.id)).toEqual(["b6034", "c6037"]);
   });
 
+  it("aba da própria história fica dentro do grupo da história, não ao lado", () => {
+    const abaHistoria = ses("h", { card: { key: "PI-6024", url: "" }, work: pdd });
+    const filha = ses("f", { parent: "PI-6024", work: pdd });
+    const g = groupByWork([filha, abaHistoria], {}, { "PI-5877": [h6023, h6024] }, false).pdds[0];
+    expect(g.direct).toEqual([]);
+    // A aba da história vem primeiro, como a mãe do grupo.
+    expect(g.stories.find((h) => h.key === "PI-6024")?.sessions.map((s) => s.id)).toEqual(["h", "f"]);
+  });
+
   it("abas soltas ficam no projeto delas, com as subtarefas embaixo da mãe, mesmo de outro projeto", () => {
     const pi = ses("pi", { card: { key: "PI-1", url: "" } });
     const sub = ses("sub", { projectId: "api", parent: "PI-1" });
@@ -196,6 +207,12 @@ describe("groupByWork", () => {
     const g = looseByProject([sub, pi, orfa, solta]);
     expect(g.get("p1")?.map((r) => [r.session.id, r.depth])).toEqual([["pi", 0], ["sub", 1]]);
     expect(g.get("api")?.map((r) => [r.session.id, r.depth])).toEqual([["orfa", 0], ["solta", 0]]);
+  });
+
+  it("árvore que falhou agora fica com a anterior; PDD sem aba sai", () => {
+    const antes = { "PI-5877": [h6023], "PI-1": [h6024] };
+    expect(mergeTrees(antes, {}, ["PI-5877"])).toEqual({ "PI-5877": [h6023] });
+    expect(mergeTrees(antes, { "PI-5877": [h6024] }, ["PI-5877", "PI-2"])).toEqual({ "PI-5877": [h6024] });
   });
 
   it("acha a aba aberta do card, sem contar o maestro", () => {
@@ -214,8 +231,8 @@ describe("groupByWork", () => {
 
   it("filtros do quadro por trabalho, com progresso", () => {
     expect(workChips([aba6034, aba6037, abaBug], { "PI-5877": [h6023, t6034, t6037] })).toEqual([
-      { key: "PF-94400", label: "PF-94400", count: 1 },
-      { key: "PI-5877", label: "PI-5877 · 1/2", count: 2 },
+      { key: "PF-94400", label: "PF-94400", count: 1, tip: "Bug PF-94400 · 1 aba" },
+      { key: "PI-5877", label: "PI-5877 · 1/2", count: 2, tip: "PDD PI-5877 · 1 de 2 tarefas com o dev concluído · 2 abas" },
     ]);
   });
 });

@@ -89,8 +89,9 @@ export function Board(p: Props) {
               <span className="board-count">{p.sessions.filter((s) => s.projectId === x.id).length}</span>
             </button>
           ))}
+          {chips.length > 0 && withSessions.length > 0 && <span className="board-filter-sep" aria-hidden="true" />}
           {chips.map((c) => (
-            <button key={c.key} type="button" className="mono" aria-pressed={filter === `w:${c.key}`} onClick={() => setProjectId(filter === `w:${c.key}` ? null : `w:${c.key}`)} data-tip={`As abas de ${c.key}`}>
+            <button key={c.key} type="button" className="mono" aria-pressed={filter === `w:${c.key}`} onClick={() => setProjectId(filter === `w:${c.key}` ? null : `w:${c.key}`)} data-tip={c.tip}>
               {c.label}
               <span className="board-count">{c.count}</span>
             </button>

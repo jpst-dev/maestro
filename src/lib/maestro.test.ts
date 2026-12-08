@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { MeproCard } from "./mepro";
+import { PROJECT_COLORS } from "./projects";
 import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./maestro";
 
 const mc = (key: string, tipo: string, profundidade: string, paiKey: string, more: Partial<MeproCard>): MeproCard => ({
@@ -61,5 +62,11 @@ describe("once", () => {
     await Promise.all([a, b]);
     void once(running, "PI-5877", run);
     expect(calls).toBe(2);
+  });
+});
+
+describe("aba maestro na barra", () => {
+  it("tem sigla neutra, que não se confunde com a cor de nenhum projeto", () => {
+    expect(PROJECT_COLORS).not.toContain(MAESTRO_PROJECT.color);
   });
 });

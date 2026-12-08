@@ -665,6 +665,8 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-filter button:hover { color: var(--text); border-color: var(--border-strong); }
 .board-filter button[aria-pressed="true"] { background-color: var(--selected); border-color: var(--border-strong); color: var(--text); }
 .board-filter .board-count { margin-left: var(--space-0); }
+/* Separa os filtros de projeto dos de PDD/Bug */
+.board-filter-sep { align-self: center; width: 1px; height: var(--space-4); background: var(--border-strong); }
 
 /* Raias: cor só no ponto, no nome e num brilho suave no topo. Mesma largura,
    cheias ou vazias, sem passar de 340 px. */
