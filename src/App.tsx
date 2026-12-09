@@ -38,6 +38,8 @@ import { CloseSessionDialog, type CloseOptions } from "./components/CloseSession
 import { EditProjectDialog } from "./components/EditProjectDialog";
 import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { Onboarding } from "./components/Onboarding";
+import { shouldOnboard } from "./lib/onboarding";
 import { Monogram } from "./components/Monogram";
 import { SessionMeta } from "./components/UsageInfo";
 import { StatusBar } from "./components/StatusBar";
@@ -93,6 +95,8 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Configuração inicial: na primeira abertura sem projetos, ou pelas Configurações.
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [view, setView] = useState<"sessions" | "board">("sessions");
@@ -132,6 +136,12 @@ export default function App() {
       const restored = st.resumeMode === "off" ? [] : await loadSessions([...p.map((x) => x.id), MAESTRO_PROJECT_ID]).catch(() => []);
       const lastSelected = localStorage.getItem("selectedSession");
       setProjects(p);
+      if (shouldOnboard(st.onboarded, p.length)) setOnboardingOpen(true);
+      else if (!st.onboarded) {
+        // Quem já usava o app antes da tela de primeiro uso não a vê.
+        st = { ...st, onboarded: true };
+        void saveSettings(st);
+      }
       setSettings(st);
       setSessions(restored);
       setSelectedId(restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
@@ -290,6 +300,32 @@ export default function App() {
       unlisteners.forEach((p) => p.then((off) => off()));
     };
   }, []);
+
+  /** Muda e salva parte das configurações (integrações, configuração inicial). */
+  const patchSettings = (patch: Partial<Settings>) =>
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      void saveSettings(next);
+      return next;
+    });
+  const onGitlab = (info: TokenInfo | null, url: string) => {
+    patchSettings({ gitlabUrl: url });
+    setGitlab(info);
+    if (!info) setMrs({});
+  };
+  const onGithub = (info: TokenInfo | null, url: string) => {
+    patchSettings({ githubUrl: url });
+    setGithub(info);
+    if (!info) setMrs({});
+  };
+  const onJira = (info: TokenInfo | null, url: string) => {
+    patchSettings({ jiraUrl: url });
+    setJira(info);
+  };
+  const onMepro = (connected: boolean) => {
+    setMepro(connected);
+    if (!connected) setMeproCards({});
+  };
 
   // Pasta escolhida em "Adicionar projeto": um repositório vira projeto na hora;
   // uma pasta com vários (a "www") abre a lista para escolher.
@@ -884,7 +920,8 @@ export default function App() {
     );
   };
 
-  const anyDialog = dialogOpen || closing !== null || editingId !== null || settingsOpen || importRoot !== null;
+  const pageOpen = settingsOpen || onboardingOpen;
+  const anyDialog = dialogOpen || closing !== null || editingId !== null || pageOpen || importRoot !== null;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
   useEffect(() => {
@@ -1036,58 +1073,63 @@ export default function App() {
             <SettingsDialog
               settings={settings}
               gitlab={gitlab ?? null}
-              onGitlab={(info, url) => {
-                const next = { ...settings, gitlabUrl: url };
-                setSettings(next);
-                saveSettings(next);
-                setGitlab(info);
-                if (!info) setMrs({});
-              }}
+              onGitlab={onGitlab}
               jira={jira ?? null}
-              onJira={(info, url) => {
-                const next = { ...settings, jiraUrl: url };
-                setSettings(next);
-                saveSettings(next);
-                setJira(info);
-              }}
+              onJira={onJira}
               teamcity={teamcity ?? null}
               onTeamcity={(info, url) => {
-                const next = { ...settings, teamcityUrl: url };
-                setSettings(next);
-                saveSettings(next);
+                patchSettings({ teamcityUrl: url });
                 setTeamcity(info);
                 if (!info) setBuilds({});
               }}
               jenkins={jenkins ?? null}
               onJenkins={(info, url) => {
-                const next = { ...settings, jenkinsUrl: url };
-                setSettings(next);
-                saveSettings(next);
+                patchSettings({ jenkinsUrl: url });
                 setJenkins(info);
                 if (!info) setBuilds({});
               }}
               github={github ?? null}
-              onGithub={(info, url) => {
-                const next = { ...settings, githubUrl: url };
-                setSettings(next);
-                saveSettings(next);
-                setGithub(info);
-                if (!info) setMrs({});
-              }}
+              onGithub={onGithub}
               mepro={mepro}
-              onMepro={(connected) => {
-                setMepro(connected);
-                if (!connected) setMeproCards({});
-              }}
+              onMepro={onMepro}
               onSave={(next) => {
                 setSettings(next);
                 saveSettings(next);
               }}
               onCancel={() => setSettingsOpen(false)}
+              onOnboarding={() => {
+                setSettingsOpen(false);
+                setOnboardingOpen(true);
+              }}
             />
           )}
 
-          {view === "board" && !settingsOpen && (
+          {onboardingOpen && !settingsOpen && (
+            <Onboarding
+              settings={settings}
+              onSettings={(next) => {
+                setSettings(next);
+                saveSettings(next);
+              }}
+              projects={projects}
+              onAddProjects={(paths) => setProjects((prev) => [...prev, ...projectsFromPaths(prev, paths)])}
+              gitlab={gitlab ?? null}
+              onGitlab={onGitlab}
+              github={github ?? null}
+              onGithub={onGithub}
+              jira={jira ?? null}
+              onJira={onJira}
+              mepro={mepro}
+              onMepro={onMepro}
+              onDone={(newTask) => {
+                setOnboardingOpen(false);
+                patchSettings({ onboarded: true });
+                if (newTask) setDialogOpen(true);
+              }}
+            />
+          )}
+
+          {view === "board" && !pageOpen && (
             <Board
               projects={projects}
               sessions={sessions.filter((s) => s.kind !== "maestro")}
@@ -1113,7 +1155,7 @@ export default function App() {
             />
           )}
 
-          <div className="session-area" style={view === "board" || settingsOpen ? { display: "none" } : undefined}>
+          <div className="session-area" style={view === "board" || pageOpen ? { display: "none" } : undefined}>
           {current && (
             <SessionTabs
               session={current}
@@ -1253,7 +1295,7 @@ export default function App() {
                 resume={s.status === "paused" ? resumeRequest(s) : null}
                 deferred={s.status === "paused" && settings.resumeMode === "lazy" && !s.restarts}
                 grant={grantFor(s, sessions)}
-                visible={s.id === selectedId && view === "sessions" && !settingsOpen && centerOf(s.id).active === "claude"}
+                visible={s.id === selectedId && view === "sessions" && !pageOpen && centerOf(s.id).active === "claude"}
                 focus={s.view !== "chat"}
                 onStarted={onStarted}
                 onSpawnError={onSpawnError}
@@ -1268,7 +1310,7 @@ export default function App() {
                   claudeArgs=""
                   env={s.env}
                   shell
-                  visible={s.id === selectedId && view === "sessions" && !settingsOpen && centerOf(s.id).active === `sh:${n}`}
+                  visible={s.id === selectedId && view === "sessions" && !pageOpen && centerOf(s.id).active === `sh:${n}`}
                   onStarted={() => {}}
                   onSpawnError={() => {}}
                 />

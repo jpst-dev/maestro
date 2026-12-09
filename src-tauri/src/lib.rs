@@ -59,6 +59,8 @@ pub fn run() {
             log::log_tail,
             log::log_path,
             env::env_check,
+            env::env_enable_longpaths,
+            env::env_open_terminal,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,

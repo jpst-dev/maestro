@@ -6,11 +6,20 @@
 
 import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 
-export type Tool = { version: string | null; path: string | null };
+export type Tool = {
+  version: string | null;
+  path: string | null;
+  /** Instalado agora há pouco, fora do PATH que o app recebeu: reabrir o app. */
+  needsRestart?: boolean;
+};
+
+export type Login = { loggedIn: boolean; detail: string | null };
 
 export type EnvReport = {
   os: string;
   claude: Tool | null;
+  /** null = não deu para saber (CLI antigo). */
+  login?: Login | null;
   git: Tool | null;
   gitBash: string | null;
   longpaths: boolean | null;
@@ -95,6 +104,7 @@ export function diagnosticsText(p: {
       ? [
           `- Sistema: ${e.os}`,
           `- Claude Code: ${tool(e.claude, "não encontrado")}`,
+          `- Login do Claude Code: ${e.login ? (e.login.loggedIn ? `sim${e.login.detail ? ` (${e.login.detail})` : ""}` : "não") : "não conferido"}`,
           `- Git: ${tool(e.git, "não encontrado")}`,
           ...(e.os.startsWith("windows") ? [`- Git Bash: ${e.gitBash ?? "não encontrado"}`] : []),
           `- core.longpaths: ${e.longpaths === null ? "não definido" : e.longpaths ? "ligado" : "desligado"}`,
