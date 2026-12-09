@@ -1316,6 +1316,7 @@ export default function App() {
                         onConnect={() => setSettingsOpen(true)}
                         card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
                         where={whereOf(current, meproCards, trees)}
+                        onCommand={(command) => sendLine(current.id, command)}
                         grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} />}
                       />
                     )

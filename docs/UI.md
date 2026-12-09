@@ -180,15 +180,22 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Painel da sessão (direita):** abas Resumo, Navegador e Arquivos (só ícones
   quando o painel é estreito). Recolhe e mostra só pelo botão da faixa
   (Ctrl+Shift+O); recolhido, vira um trilho de ícones que abre cada aba.
-  Resumo guarda o que a faixa não mostra: tarefa (título, chave com o status
-  do card, "História: … · PDD …" ou "Bug …"), PR/MR (só o estado que vem do
-  PR; o do Claude fica em Atividade), CI e builds, "Mandar ao Claude" e
-  atividade. Branch, pasta, modelo e contexto não se repetem aqui. Arquivos: Todos/Alterações, busca e
+  Resumo: no topo, "Visão geral" com quatro números em cartões (Contexto com
+  anel, % e tokens; Tarefas do Claude "2 de 4" e o passo atual; Alterações
+  +/− da branch com ↑↓ em relação à base; Tempo do Claude e custo estimado).
+  Contexto a partir de 65% mostra o aviso com "Compactar" (roda /compact).
+  Embaixo: Tarefa (título, chave com o status do card, "História: … · PDD …"
+  ou "Bug …" e a lista de tarefas do Claude), PR/MR (só o estado que vem do PR;
+  o do Claude fica em Atividade), CI e builds, "Mandar ao Claude", Alterações
+  (branch, ↑↓ e arquivos com +/−) e Atividade (estado e os últimos passos com
+  hora). Toda seção recolhe pelo título e fica como você deixou (vale para
+  todas as abas). O contexto mora só aqui: não aparece no chat nem na faixa.
+  Arquivos: Todos/Alterações, busca e
   árvore; abrir arquivo vira aba no topo. Navegador: iframe com voltar,
   avançar, recarregar e "abrir no navegador do sistema"; servidores locais
   que aparecem no terminal viram atalho; no Navegador o painel alarga até 70vw.
 - **Faixa da sessão:** uma linha de 40 px: sigla + projeto · branch · pasta ·
-  tarefa · MR; à direita o preparo, modelo e contexto, Terminal/Chat, o botão
+  tarefa · MR; à direita o preparo, modelo, Terminal/Chat, o botão
   do painel e o menu "…" (abrir a pasta, copiar a branch, abrir o card/MR,
   fechar). A faixa diz onde você está; o painel guarda os detalhes. O estado
   não se repete aqui (já está na aba e na lateral).

@@ -41,6 +41,15 @@ export type Usage = {
   modelId?: string | null;
   effort: string | null;
   contextPercent: number | null;
+  /** Tokens na janela de contexto agora e o tamanho dela. */
+  contextTokens?: number | null;
+  contextSize?: number | null;
+  /** Custo estimado da sessão (preço de API), tempo aberta e tempo de API (ms). */
+  costUsd?: number | null;
+  durationMs?: number | null;
+  apiDurationMs?: number | null;
+  linesAdded?: number | null;
+  linesRemoved?: number | null;
   fiveHour: Limit | null;
   sevenDay: Limit | null;
   /** Quando chegou (ms), para saber qual sessão tem os limites mais novos. */

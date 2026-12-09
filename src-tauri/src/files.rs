@@ -367,6 +367,98 @@ pub async fn git_changes(root: String) -> Result<Vec<Change>, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Arquivo alterado na branch, com as linhas (None = binário).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct FileStat {
+    pub path: String,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+/// A branch comparada com a base: commits à frente/atrás e arquivos com +/−.
+#[derive(Serialize, Debug, PartialEq, Default)]
+pub struct BranchSummary {
+    /// Branch base usada na comparação (ex.: "develop"); None sem base.
+    pub base: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: Vec<FileStat>,
+}
+
+/// Lê `git diff --numstat -z --no-renames`.
+pub fn parse_numstat(out: &str) -> Vec<FileStat> {
+    out.split('\0')
+        .filter_map(|item| {
+            let mut it = item.trim_start_matches('\n').splitn(3, '\t');
+            let (a, r, path) = (it.next()?, it.next()?, it.next()?);
+            if path.is_empty() {
+                return None;
+            }
+            Some(FileStat { path: path.to_string(), added: a.parse().ok(), removed: r.parse().ok() })
+        })
+        .collect()
+}
+
+fn git_out(root: &str, args: &[&str]) -> Option<String> {
+    let out = git_cmd(root).args(args).env("GIT_TERMINAL_PROMPT", "0").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Linhas de um arquivo novo (fora do git); None se binário ou grande demais.
+fn untracked_lines(path: &Path) -> Option<u64> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if looks_binary(&bytes) {
+        return None;
+    }
+    let n = bytes.iter().filter(|&&b| b == b'\n').count() as u64;
+    Some(if bytes.last().is_some_and(|&b| b != b'\n') { n + 1 } else { n })
+}
+
+/// Resumo da branch para a aba Resumo: compara com `base` (a branch do PR) ou,
+/// sem ela, com a branch padrão do remoto. Os arquivos somam o que já foi
+/// commitado na branch e o que ainda não foi.
+#[tauri::command]
+pub async fn git_summary(root: String, base: Option<String>) -> Result<BranchSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let exists = |r: &str| git_out(&root, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_some();
+        if !exists("HEAD") {
+            return Ok(BranchSummary::default());
+        }
+        let base_ref = match &base {
+            Some(b) => [format!("origin/{b}"), b.clone()].into_iter().find(|r| exists(r)),
+            None => git_out(&root, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).filter(|r| exists(r)),
+        };
+        let mut sum = BranchSummary::default();
+        let mut from = "HEAD".to_string();
+        if let Some(r) = &base_ref {
+            sum.base = Some(r.strip_prefix("origin/").unwrap_or(r).to_string());
+            if let Some(c) = git_out(&root, &["rev-list", "--left-right", "--count", &format!("{r}...HEAD")]) {
+                let mut n = c.split_whitespace().map(|x| x.parse().unwrap_or(0));
+                sum.behind = n.next().unwrap_or(0);
+                sum.ahead = n.next().unwrap_or(0);
+            }
+            if let Some(mb) = git_out(&root, &["merge-base", r, "HEAD"]) {
+                from = mb;
+            }
+        }
+        let diff = git_out(&root, &["-c", "core.quotepath=off", "diff", "--numstat", "-z", "--no-renames", &from, "--"]).unwrap_or_default();
+        sum.files = parse_numstat(&diff);
+        let others = git_out(&root, &["-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
+        for path in others.split('\0').filter(|p| !p.is_empty()).take(500) {
+            sum.files.push(FileStat { path: path.to_string(), added: untracked_lines(&Path::new(&root).join(path)), removed: Some(0) });
+        }
+        // Os que mais mudaram primeiro.
+        sum.files.sort_by_key(|f| std::cmp::Reverse(f.added.unwrap_or(0) + f.removed.unwrap_or(0)));
+        Ok(sum)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Conteúdo do arquivo no último commit, para mostrar as diferenças. `None`
 /// se o arquivo é novo.
 #[tauri::command]
@@ -424,6 +516,46 @@ pub fn chat_save_image(session: String, ext: String, data: Vec<u8>) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn le_numstat() {
+        let out = "61\t27\tsrc/Frete.cs\x00-\t-\tlogo.png\x0025\t0\ttests/a b.cs\x00";
+        assert_eq!(
+            parse_numstat(out),
+            vec![
+                FileStat { path: "src/Frete.cs".into(), added: Some(61), removed: Some(27) },
+                FileStat { path: "logo.png".into(), added: None, removed: None },
+                FileStat { path: "tests/a b.cs".into(), added: Some(25), removed: Some(0) },
+            ]
+        );
+    }
+
+    #[test]
+    fn resumo_da_branch() {
+        let dir = std::env::temp_dir().join(format!("mae-sum-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().to_string();
+        let g = |args: &[&str]| assert!(git_cmd(&root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "{args:?}");
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "1\n2\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "base"]);
+        g(&["checkout", "-qb", "feature"]);
+        std::fs::write(dir.join("a.txt"), "1\n3\n4\n").unwrap();
+        g(&["commit", "-qam", "muda"]);
+        std::fs::write(dir.join("novo.txt"), "x\ny").unwrap();
+        let s = tauri::async_runtime::block_on(git_summary(root.clone(), Some("main".into()))).unwrap();
+        assert_eq!((s.base.as_deref(), s.ahead, s.behind), (Some("main"), 1, 0));
+        assert_eq!(
+            s.files,
+            vec![
+                FileStat { path: "a.txt".into(), added: Some(2), removed: Some(1) },
+                FileStat { path: "novo.txt".into(), added: Some(2), removed: Some(0) },
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("cw-files-{name}-{}", std::process::id()));

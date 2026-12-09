@@ -374,8 +374,22 @@ pub struct Usage {
     pub model_id: Option<String>,
     pub effort: Option<String>,
     pub context_percent: Option<f64>,
+    /// Tokens na janela de contexto agora (entrada, com cache) e o tamanho dela.
+    pub context_tokens: Option<u64>,
+    pub context_size: Option<u64>,
+    /// Custo estimado da sessão (preço de API), tempo aberta e tempo de API.
+    pub cost_usd: Option<f64>,
+    pub duration_ms: Option<u64>,
+    pub api_duration_ms: Option<u64>,
+    pub lines_added: Option<u64>,
+    pub lines_removed: Option<u64>,
     pub five_hour: Option<Limit>,
     pub seven_day: Option<Limit>,
+}
+
+fn num(v: &Value, path: &str) -> Option<u64> {
+    let n = v.pointer(path)?;
+    n.as_u64().or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f.round() as u64))
 }
 
 pub fn parse_status_line(v: &Value) -> Usage {
@@ -391,6 +405,14 @@ pub fn parse_status_line(v: &Value) -> Usage {
         model_id: v.pointer("/model/id").and_then(Value::as_str).map(String::from),
         effort: v.pointer("/effort/level").and_then(Value::as_str).map(String::from),
         context_percent: v.pointer("/context_window/used_percentage").and_then(Value::as_f64),
+        // 0 antes da primeira resposta da API: fica vazio.
+        context_tokens: num(v, "/context_window/total_input_tokens").filter(|&n| n > 0),
+        context_size: num(v, "/context_window/context_window_size").filter(|&n| n > 0),
+        cost_usd: v.pointer("/cost/total_cost_usd").and_then(Value::as_f64),
+        duration_ms: num(v, "/cost/total_duration_ms"),
+        api_duration_ms: num(v, "/cost/total_api_duration_ms"),
+        lines_added: num(v, "/cost/total_lines_added"),
+        lines_removed: num(v, "/cost/total_lines_removed"),
         five_hour: limit("five_hour"),
         seven_day: limit("seven_day"),
     }
@@ -544,6 +566,17 @@ mod tests {
         assert_eq!(u.context_percent, Some(42.5));
         assert_eq!(u.five_hour, Some(Limit { used_percentage: 23.5, resets_at: Some(1738425600) }));
         assert_eq!(u.seven_day, Some(Limit { used_percentage: 41.0, resets_at: None }));
+        let v = json!({
+            "context_window": {"used_percentage": 43, "total_input_tokens": 86000, "context_window_size": 200000},
+            "cost": {"total_cost_usd": 1.84, "total_duration_ms": 4320000, "total_api_duration_ms": 2280000.0, "total_lines_added": 128, "total_lines_removed": 37}
+        });
+        let u = parse_status_line(&v);
+        assert_eq!((u.context_tokens, u.context_size), (Some(86000), Some(200000)));
+        assert_eq!(u.cost_usd, Some(1.84));
+        assert_eq!((u.duration_ms, u.api_duration_ms), (Some(4320000), Some(2280000)));
+        assert_eq!((u.lines_added, u.lines_removed), (Some(128), Some(37)));
+        // Antes da primeira resposta os tokens vêm 0.
+        assert_eq!(parse_status_line(&json!({"context_window": {"total_input_tokens": 0}})).context_tokens, None);
         // Campos ausentes (API key, início da sessão) ficam vazios.
         assert_eq!(parse_status_line(&json!({"context_window": {"used_percentage": null}})), Usage::default());
     }
