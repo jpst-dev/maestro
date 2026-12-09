@@ -1,6 +1,6 @@
 [package]
 name = "claude-workspace"
-version = "0.1.0"
+version = "0.1.1"
 description = "Interface desktop para várias sessões do Claude Code"
 authors = ["João Teixeira"]
 edition = "2024"
