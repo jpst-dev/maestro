@@ -8,7 +8,11 @@ const projects = [
   { id: "p2", name: "service-sheet-api", path: "C:/repos/service-sheet-api", mono: "SS", color: "#f29b6b" },
   { id: "p3", name: "claude-workspace", path: "C:/repos/claude-workspace", mono: "CW", color: "#5fd3a0" },
 ];
-const store: Record<string, unknown> = { projects, settings: {} };
+// ?primeiro-uso: app recém-instalado (sem projetos), abre a configuração inicial.
+// ?ambiente=sem-claude | sem-login: como a etapa Ambiente aparece nesses casos.
+const params = new URLSearchParams(location.search);
+const firstRun = params.has("primeiro-uso");
+const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true } };
 // ?builds na URL: TeamCity e Jenkins conectados e o meweb acompanhando builds.
 if (new URLSearchParams(location.search).has("builds")) {
   (projects[0] as any).builds = { teamcity: ["MeWeb_Build"], jenkins: [] };
@@ -256,16 +260,23 @@ mockIPC(
             (rel) => ({ path: `C:/${rel.startsWith("clientes") || rel.startsWith("estudos") ? "www" : rel === "meweb" || rel === "service-sheet-api" ? "repos" : "www"}/${rel}`, name: rel.split("/").pop(), relative: rel }),
           ),
         };
-      case "env_check":
+      case "env_check": {
+        const mode = params.get("ambiente");
+        const noClaude = mode === "sem-claude";
         return {
           os: "windows x86_64 · Microsoft Windows [versão 10.0.26100.2605]",
-          claude: { version: "2.1.326 (Claude Code)", path: "C:\\Users\\ana\\.local\\bin\\claude.exe" },
-          git: { version: "git version 2.47.1.windows.1", path: null },
-          gitBash: "C:\\Program Files\\Git\\bin\\bash.exe",
-          longpaths: true,
+          claude: noClaude ? null : { version: "2.1.326 (Claude Code)", path: "C:\\Users\\ana\\.local\\bin\\claude.exe", needsRestart: false },
+          login: noClaude ? null : { loggedIn: mode !== "sem-login", detail: mode === "sem-login" ? null : "ana@empresa.com" },
+          git: noClaude ? null : { version: "git version 2.47.1.windows.1", path: null },
+          gitBash: noClaude ? null : "C:\\Program Files\\Git\\bin\\bash.exe",
+          longpaths: mode === "sem-login" ? null : !noClaude,
           gh: null,
           glab: null,
         };
+      }
+      case "env_open_terminal":
+      case "env_enable_longpaths":
+        return null;
       case "log_path":
         return "C:\\Users\\ana\\AppData\\Local\\com.maestro.me\\logs\\maestro.log";
       case "log_tail":

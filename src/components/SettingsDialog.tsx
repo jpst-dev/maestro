@@ -35,6 +35,8 @@ type Props = {
   onSave: (settings: Settings) => void;
   /** "Voltar": sai da página. */
   onCancel: () => void;
+  /** Abre de novo a tela de configuração inicial. */
+  onOnboarding: () => void;
 };
 
 const SHORTCUTS: [string, string][] = [
@@ -65,7 +67,7 @@ const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["shortcuts", "Atalhos", KeyboardIcon],
 ];
 
-export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel }: Props) {
+export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<Section>("general");
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
@@ -286,6 +288,14 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 : "O app procura sozinho ao abrir e a cada 6 horas, e só instala quando você confirma."}
         </p>
 
+        <label>Configuração inicial</label>
+        <div className="update-row support-row">
+          <button type="button" className="btn-small" onClick={onOnboarding}>
+            Abrir a configuração inicial
+          </button>
+        </div>
+        <p className="muted small hint">Confere o Claude Code e o Git, adiciona projetos de uma pasta e conecta as integrações, passo a passo.</p>
+
         <label>Suporte</label>
         <SupportRow version={version} />
         </div>
@@ -408,7 +418,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
 }
 
 /** Uma linha da lista de integrações: nome, para que serve, estado e um botão que abre os detalhes logo abaixo. */
-function Integration(p: {
+export function Integration(p: {
   id: string;
   name: string;
   purpose: string;
@@ -488,7 +498,7 @@ const FORGE = {
 const host = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 
 /** GitHub ou GitLab: token primeiro; servidor próprio e MCP em Avançado. */
-function ForgeConnect(p: {
+export function ForgeConnect(p: {
   kind: "github" | "gitlab";
   open: boolean;
   onToggle: () => void;
@@ -605,7 +615,7 @@ function ForgeConnect(p: {
 }
 
 /** ME.PRO: token pessoal (mepro_pat_…), guardado no cofre do sistema. */
-function MeproToken(p: { connected: boolean; onChange: (connected: boolean) => void }) {
+export function MeproToken(p: { connected: boolean; onChange: (connected: boolean) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -657,7 +667,7 @@ function MeproToken(p: { connected: boolean; onChange: (connected: boolean) => v
 }
 
 /** Jira: endereço + e-mail e API token no Cloud, só o token pessoal no Server/Data Center. */
-function JiraConnect(p: {
+export function JiraConnect(p: {
   open: boolean;
   onToggle: () => void;
   url: string;

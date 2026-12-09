@@ -22,6 +22,8 @@ import {
   Keyboard,
   List,
   CircleCheck,
+  CircleAlert,
+  CircleDashed,
   CircleX,
   CircleDot,
   GitPullRequest,
@@ -103,6 +105,11 @@ export const RunningIcon = make(CircleDot, 14);
 export const PullRequestIcon = make(GitPullRequest, 14);
 export const FileIcon = make(FileText, 14);
 export const UpdateIcon = make(CircleArrowDown, 14);
+/** Estados da verificação do ambiente (tela de primeiro uso). */
+export const OkIcon = make(CircleCheck, 18);
+export const WarnIcon = make(CircleAlert, 18);
+export const MissingIcon = make(CircleX, 18);
+export const OptionalIcon = make(CircleDashed, 18);
 
 /** Ícone de cada tipo de ferramenta na conversa. */
 const TOOL_ICONS = {
