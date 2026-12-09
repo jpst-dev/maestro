@@ -106,7 +106,7 @@ pub fn session_argv(claude: &[String], windows: bool, unix_shell: &str, powershe
         let line = format!(
             "$c = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; \
              if ($c) {{ $__cw = $c.Source; function global:claude {{ & $__cw @args {hooks} }}; & $c.Source {args} }} \
-             else {{ Write-Host 'Claude Code não encontrado no PATH. Instale com: npm install -g @anthropic-ai/claude-code' }}"
+             else {{ Write-Host 'Claude Code não encontrado no PATH. Instale no PowerShell com: irm https://claude.ai/install.ps1 | iex (depois feche e abra o app).' }}"
         );
         vec![powershell.into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), line]
     } else {

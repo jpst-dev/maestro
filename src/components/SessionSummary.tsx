@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";

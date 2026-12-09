@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/diagnostics";
 import type { Project, TaskTarget, Worktree } from "../types";
 import { parseSource, planTask, SOURCE_HINT, type IssueDetails, type TaskPlan } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";

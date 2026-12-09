@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../lib/diagnostics";
 import { listen } from "@tauri-apps/api/event";
 import { Transaction, type Text, type TransactionSpec } from "@codemirror/state";
 import {

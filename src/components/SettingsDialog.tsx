@@ -5,10 +5,10 @@ import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
-import { invoke } from "@tauri-apps/api/core";
+import { diagnosticsText, invoke, type EnvReport } from "../lib/diagnostics";
 import { EFFORTS, MODELS } from "../lib/model";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdate, useUpdate } from "../lib/update";
 import { BackIcon, GeneralIcon, IntegrationsIcon, KeyboardIcon } from "./Icons";
@@ -285,6 +285,9 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ? update.message
                 : "O app procura sozinho ao abrir e a cada 6 horas, e só instala quando você confirma."}
         </p>
+
+        <label>Suporte</label>
+        <SupportRow version={version} />
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>
@@ -852,5 +855,44 @@ function BuildServerConnect(p: {
         </>
       )}
     </Integration>
+  );
+}
+
+/** "Copiar diagnóstico" e "Abrir pasta de logs": o que mandar quando algo der errado. */
+function SupportRow(p: { version: string }) {
+  const [state, setState] = useState<"idle" | "busy" | "copied" | "error">("idle");
+  const copy = async () => {
+    setState("busy");
+    try {
+      const [env, log, logPath] = await Promise.all([
+        invoke<EnvReport>("env_check").catch(() => null),
+        invoke<string[]>("log_tail", { lines: 200 }).catch(() => []),
+        invoke<string>("log_path").catch(() => null),
+      ]);
+      await navigator.clipboard.writeText(diagnosticsText({ app: EDITION.name, version: p.version, env, logPath, log, now: new Date() }));
+      setState("copied");
+    } catch {
+      setState("error");
+    }
+  };
+  const openLogs = () => void invoke<string>("log_path").then((path) => revealItemInDir(path), () => setState("error"));
+  return (
+    <>
+      <div className="update-row support-row">
+        <button type="button" className="btn-small" disabled={state === "busy"} onClick={() => void copy()}>
+          {state === "busy" ? "Conferindo…" : "Copiar diagnóstico"}
+        </button>
+        <button type="button" className="btn-small btn-ghost" onClick={openLogs}>
+          Abrir pasta de logs
+        </button>
+      </div>
+      <p className={`small hint${state === "error" ? " error" : " muted"}`}>
+        {state === "copied"
+          ? "Copiado. Cole na mensagem de suporte: vai a versão, o que está instalado e o fim do log, sem tokens."
+          : state === "error"
+            ? "Não deu para copiar. Abra a pasta de logs e mande o arquivo maestro.log."
+            : "Algo deu errado? Copie o diagnóstico (versão, Claude Code, Git e o fim do log, sem tokens) e mande junto com o que aconteceu."}
+      </p>
+    </>
   );
 }

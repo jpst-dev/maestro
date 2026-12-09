@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./diagnostics";
 import { describeTool, type ChatItem, type ToolCall } from "./chat";
 import { transcriptItems } from "./chatStore";
 

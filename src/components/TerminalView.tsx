@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/diagnostics";
 import { enableGpu, getTerminal } from "../lib/terminals";
 import { isMac, matchShortcut } from "../lib/shortcuts";
 import type { resumeRequest } from "../lib/restore";

@@ -256,6 +256,20 @@ mockIPC(
             (rel) => ({ path: `C:/${rel.startsWith("clientes") || rel.startsWith("estudos") ? "www" : rel === "meweb" || rel === "service-sheet-api" ? "repos" : "www"}/${rel}`, name: rel.split("/").pop(), relative: rel }),
           ),
         };
+      case "env_check":
+        return {
+          os: "windows x86_64 · Microsoft Windows [versão 10.0.26100.2605]",
+          claude: { version: "2.1.326 (Claude Code)", path: "C:\\Users\\ana\\.local\\bin\\claude.exe" },
+          git: { version: "git version 2.47.1.windows.1", path: null },
+          gitBash: "C:\\Program Files\\Git\\bin\\bash.exe",
+          longpaths: true,
+          gh: null,
+          glab: null,
+        };
+      case "log_path":
+        return "C:\\Users\\ana\\AppData\\Local\\com.maestro.me\\logs\\maestro.log";
+      case "log_tail":
+        return ["2026-12-09T01:02:03Z INFO  app: ME.Maestro 0.1.1 (com.maestro.me) iniciado", "2026-12-09T01:05:10Z WARN  review_status: GitLab: 401 Unauthorized"];
       case "fs_read_file":
         return { text: `// ${a.path}\nexport function exemplo() {\n  return "olá";\n}\n`, encoding: "utf-8", mtime: 1, size: 60, binary: false, tooLarge: false };
       default:
