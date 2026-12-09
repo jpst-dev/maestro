@@ -7,6 +7,7 @@ import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../li
 import { FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
 import type { MeproCard } from "../lib/mepro";
 import { taskLines, type whereOf } from "../lib/work";
+import { SummaryVariant, summaryVariant } from "./SummaryVariants";
 
 type Props = {
   session: Session;
@@ -47,7 +48,12 @@ const REVIEW_LABELS = new Set(["Esperando review", "Mudanças pedidas", "Aprovad
  * CI e review e o que o Claude está fazendo. O que a faixa da sessão já mostra
  * (branch, pasta, modelo, contexto) não se repete aqui.
  */
-export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where, grant }: Props) {
+export function SessionSummary(props: Props) {
+  if (summaryVariant) return <SummaryVariant v={summaryVariant} />;
+  return <RealSummary {...props} />;
+}
+
+function RealSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where, grant }: Props) {
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const status = cardStatus(session, cr, builds);
