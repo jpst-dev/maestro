@@ -55,7 +55,7 @@ O mesmo código gera duas edições, escolhidas na hora do build:
 | GitLab | `https://gitlab.com` | `https://gitlab.miisy.me` (token `read_api` no cofre do sistema) |
 | Rascunho de receita do meweb | não | sim, no lápis do projeto |
 | Ícone | M com ponto laranja | M com etiqueta laranja "ME" |
-| Identificador | `com.claudeworkspace.app` | `com.claudeworkspace.me` (instala ao lado do Maestro, dados separados) |
+| Identificador | `com.claudeworkspace.app` | `com.maestro.me` (instala ao lado do Maestro, dados separados; até a v0.1.0 era `com.claudeworkspace.me`) |
 
 Em ambas, branch de card/issue é `feature/<CHAVE>-<descrição>` e as worktrees vão para `C:\wt\<tarefa>\<repo>` no Windows. Os endereços são só o valor inicial: o que a pessoa salva nas Configurações vale mais.
 
@@ -89,6 +89,14 @@ Para ligar, uma vez só:
 4. O repositório precisa ser público, porque o app baixa sem login.
 
 Daí em diante, cada release assina os pacotes e envia os dois `latest*.json`. No Linux, só o AppImage se atualiza sozinho.
+
+### Log e suporte
+
+O app grava um log em `maestro.log`, na pasta de log do sistema (`%LOCALAPPDATA%\<identificador>\logs` no Windows, `~/Library/Logs/<identificador>` no macOS): a abertura do app, os comandos que falharam (só o nome do comando e o erro, sem os argumentos), erros da interface e `panic` do backend. O mesmo erro só entra de novo depois de 10 minutos, o arquivo vira `maestro.1.log` ao passar de 2 MB, e tokens do GitLab, GitHub e ME.PRO e cabeçalhos de autorização são mascarados antes de gravar.
+
+Em Configurações › Geral › Suporte, **Copiar diagnóstico** copia a versão do app, o sistema, o Claude Code (versão e caminho), Git, Git Bash, `core.longpaths`, `gh`, `glab` e as 200 últimas linhas do log, pronto para colar numa mensagem. **Abrir pasta de logs** mostra o arquivo no Explorer/Finder.
+
+No código, importe `invoke` de `src/lib/diagnostics.ts` (não de `@tauri-apps/api/core`): é o que registra as falhas no log.
 
 ## Testes
 

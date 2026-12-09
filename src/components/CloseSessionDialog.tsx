@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/diagnostics";
 import type { Session } from "../types";
 import { EMPTY_ORCA, type OrcaConfig } from "../lib/orca";
 import { isLossy, safetyLines, type Safety } from "../lib/safety";

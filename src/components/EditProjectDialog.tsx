@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Project } from "../types";
 import { PROJECT_COLORS } from "../lib/projects";
 import { Monogram } from "./Monogram";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/diagnostics";
 import { EDITION } from "../lib/edition";
 import { EMPTY_ORCA, orcaSummary, type OrcaConfig } from "../lib/orca";
 import { EMPTY_RECIPE, MEWEB_DRAFT, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "../lib/recipe";

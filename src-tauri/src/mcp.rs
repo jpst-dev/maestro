@@ -384,8 +384,14 @@ pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall, hook
 /// Sobe o servidor numa porta livre de 127.0.0.1. As ferramentas rodam no
 /// frontend: a chamada vai em `mcp://call` e a resposta volta por `mcp_respond`.
 pub fn start(app: AppHandle, state: &McpState) {
-    let Ok(server) = tiny_http::Server::http("127.0.0.1:0") else {
-        return; // sem MCP, o resto do app segue normal
+    let server = match tiny_http::Server::http("127.0.0.1:0") {
+        Ok(server) => server,
+        Err(e) => {
+            // Sem o servidor, as sessões ficam sem status (os hooks chegam
+            // por ele) e sem o MCP do app; o resto segue normal.
+            crate::log::warn("mcp", &format!("servidor local não subiu: {e}"));
+            return;
+        }
     };
     *state.port.lock().unwrap() = server.server_addr().to_ip().map(|a| a.port());
     let pending = state.pending.clone();

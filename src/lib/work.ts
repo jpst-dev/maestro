@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./diagnostics";
 import { displayTitle } from "./projects";
 import { meproKey, type MeproCard } from "./mepro";
 import { fold } from "./search";

@@ -1,11 +1,13 @@
 mod activity;
 mod builds;
 mod details;
+mod env;
 mod files;
 mod git;
 mod github;
 mod gitlab;
 mod issues;
+mod log;
 mod mcp;
 mod mepro;
 mod notify;
@@ -34,6 +36,11 @@ pub fn run() {
         .manage(files::FileIndex::default())
         .setup(|app| {
             use tauri::Manager;
+            if let Ok(dir) = app.path().app_log_dir() {
+                log::init(&dir);
+            }
+            let info = app.package_info();
+            log::info("app", &format!("{} {} ({}) iniciado", info.name, info.version, app.config().identifier));
             mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
             notify::setup(app.handle());
             // O título da janela (barra de tarefas, Alt+Tab) segue o nome da
@@ -48,6 +55,10 @@ pub fn run() {
             pty::pty_spawn,
             update::update_check,
             update::update_install,
+            log::log_write,
+            log::log_tail,
+            log::log_path,
+            env::env_check,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,

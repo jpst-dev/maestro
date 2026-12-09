@@ -1,7 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./diagnostics";
 
 /**
  * Um terminal por sessão, guardado fora do React para manter o histórico
