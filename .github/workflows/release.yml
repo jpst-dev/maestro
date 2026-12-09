@@ -16,7 +16,35 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Cria o rascunho uma vez só. Sem isso, os 6 builds em paralelo podiam criar
+  # cada um o seu rascunho da mesma versão (aconteceu na v0.1.1) e os arquivos
+  # ficavam espalhados.
+  release:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          tag="v$version"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq "[.[] | select(.tag_name == \"$tag\")][0].id // empty")
+          if [ -z "$id" ]; then
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+              -f name="Maestro $tag" -F draft=true \
+              -f body="Baixe o instalador do seu sistema abaixo. ME.Maestro é a edição da ME (ME.PRO e GitLab da empresa já configurados)." \
+              --jq .id)
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: release
     permissions:
       contents: write
     strategy:
@@ -69,17 +97,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
-          releaseName: Maestro v__VERSION__
-          releaseBody: "Baixe o instalador do seu sistema abaixo. ME.Maestro é a edição da ME (ME.PRO e GitLab da empresa já configurados)."
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.release.outputs.id }}
           # As duas edições vão na mesma release: o job "updater" monta um json para cada.
           uploadUpdaterJson: false
           args: ${{ matrix.args }}${{ env.HAS_UPDATER_KEY == 'true' && ' --config src-tauri/tauri.updater.conf.json' || '' }}
 
   updater:
-    needs: build
+    needs: [release, build]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
