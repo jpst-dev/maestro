@@ -781,8 +781,6 @@ function Composer({
   const modeBlocked =
     session.status === "exited" ? "O Claude não está rodando nesta sessão" : session.status === "input" ? "Responda o pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
 
-  const u = session.usage;
-  const ctx = u?.contextPercent ?? null;
   const placeholder = locked
     ? "Responda ao cartão acima para o Claude continuar"
     : working
@@ -851,12 +849,6 @@ function Composer({
           </button>
           <ModeMenu mode={session.permissionMode ?? null} disabled={modeBlocked} onPick={pickMode} />
           <span className="spacer" />
-          {ctx != null && (
-            <span className="usage-ring chat-ctx" data-level={ctx >= 85 ? "high" : ctx >= 65 ? "warn" : "ok"} data-tip={`Contexto da conversa: ${Math.round(ctx)}% usado`} role="img" aria-label={`Contexto ${Math.round(ctx)}%`}>
-              <span className="usage-ring-dial" style={{ "--pct": ctx } as React.CSSProperties} aria-hidden="true" />
-              <span className="usage-ring-value">{Math.round(ctx)}%</span>
-            </span>
-          )}
           {session.status !== "exited" && <ModelMenu up session={session} onCommand={onCommand} />}
           {working && !text.trim() && !files.length ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">

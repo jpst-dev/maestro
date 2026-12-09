@@ -222,6 +222,19 @@ mockIPC(
               { name: "package.json", path: "package.json", dir: false, ignored: false },
               { name: "README.md", path: "README.md", dir: false, ignored: false },
             ];
+      // Branch comparada com a base, para a aba Resumo (window.__gitSummary troca o exemplo).
+      case "git_summary":
+        return (window as any).__gitSummary ?? {
+          base: a.base ?? "develop",
+          ahead: 3,
+          behind: 1,
+          files: [
+            { path: "src/Frete/CalculoFrete.cs", added: 61, removed: 27 },
+            { path: "src/Controllers/PedidoController.cs", added: 42, removed: 8 },
+            { path: "tests/Frete/CalculoFreteTests.cs", added: 25, removed: 0 },
+            { path: "src/Frete/Arredondamento.cs", added: 0, removed: 2 },
+          ],
+        };
       case "git_changes":
         return [{ path: "src/App.tsx", status: "M" }, { path: "src/novo.ts", status: "?" }];
       // ask/message: guarda o texto em window.__dialogs e responde "sim".
@@ -315,7 +328,9 @@ window.preview = {
   },
   chat: async (id, ask = true) => {
     const root = lastWorktree;
-    const t = (uuid: string, type: string, content: unknown) => ({ type, uuid, message: { content } });
+    let minute = 0;
+    const t0 = Date.now() - 40 * 60_000;
+    const t = (uuid: string, type: string, content: unknown) => ({ type, uuid, timestamp: new Date(t0 + (minute += 3) * 60_000).toISOString(), message: { content } });
     const entries = [
       t("u1", "user", "O total do pedido está ignorando o desconto do cliente. Corrige e roda os testes."),
       t("a1", "assistant", [{ type: "thinking", text: "O total vem do PedidoController; vou ver onde o desconto é calculado." }]),
