@@ -38,8 +38,79 @@ if (new URLSearchParams(location.search).has("retomar")) {
     { id: "b2", projectId: "p2", work: { key: "PF-94400", kind: "bug" }, parent: "PF-94400", card: { key: "PF-94533", url: "https://me.pro.mercadoe.rocks/pf-94533" }, title: "PF-94533 · [service-sheet-api] Flag Emissor", branch: "feature/PF-94533", cwd: "C:/wt/PF-94533/service-sheet-api", worktreePath: "C:/wt/PF-94533/service-sheet-api", claudeSession: "c-b2" },
   ];
 }
+// ?vitrine na URL: dados de exemplo neutros (sem nomes da empresa) para os
+// prints do README. Os prints saem de `node scripts/screenshots.mjs`.
+const vitrine = params.has("vitrine");
+if (vitrine) {
+  const P = (id: string, name: string, mono: string, color: string) => ({ id, name, path: `C:/dev/${name}`, mono, color });
+  projects.splice(0, projects.length, P("p1", "loja-web", "LW", "#8FA8FF"), P("p2", "api-pagamentos", "AP", "#F29B6B"), P("p3", "app-mobile", "AM", "#5FD3A0"), P("p4", "design-system", "DS", "#C9A2FF"));
+  const repo = (id: string) => projects.find((p) => p.id === id)!.name;
+  const u = (model: string, modelId: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
+  const S = (id: string, projectId: string, key: string | null, title: string, branch: string, summary: string, usage = u("Opus 5.5", "claude-opus-5-5", "medium")) => ({
+    id,
+    projectId,
+    title: key ? `${key} ${title}` : title,
+    branch,
+    cwd: key ? `C:/wt/${key}/${repo(projectId)}` : `C:/dev/${repo(projectId)}`,
+    worktreePath: key ? `C:/wt/${key}/${repo(projectId)}` : undefined,
+    card: key ? { key, url: `https://exemplo.atlassian.net/browse/${key}`, tracker: "jira" } : null,
+    summary,
+    claudeSession: `c-${id}`,
+    usage,
+  });
+  if (!firstRun) store.settings = { onboarded: true, resumeMode: "all", keySource: "jira", jiraUrl: "https://exemplo.atlassian.net" };
+  if (!firstRun) store.sessions = [
+    S("v1", "p1", "LOJA-142", "Desconto do cliente no total", "feature/LOJA-142-desconto", "Aplicar o desconto do cliente no total do pedido"),
+    S("v2", "p1", "LOJA-138", "Checkout em uma página", "feature/LOJA-138-checkout", "Juntar endereço, frete e pagamento numa tela", u("Sonnet 5.5", "claude-sonnet-5-5", "high")),
+    S("v8", "p1", null, "Investigar lentidão na busca", "main", "Perfilar a busca de produtos"),
+    S("v3", "p2", "PAG-57", "Webhook de estorno", "feature/PAG-57-estorno", "Receber o estorno do gateway e conciliar"),
+    S("v4", "p2", "PAG-51", "Retentativa de cobrança com backoff", "feature/PAG-51-retentativa", "Backoff exponencial com limite de 5 tentativas", u("Sonnet 5.5", "claude-sonnet-5-5", "medium")),
+    S("v5", "p3", "APP-64", "Modo escuro nas telas de conta", "feature/APP-64-modo-escuro", "Trocar cores fixas por tokens do tema"),
+    S("v7", "p3", null, "Atualizar React Native", "chore/react-native-0-82", "Subir o React Native e corrigir as quebras", u("Fable 5.2", "claude-fable-5-2", "high")),
+    S("v6", "p4", "DS-31", "Tokens de espaçamento", "feature/DS-31-espacamento", "Grade de 4 px para margens e paddings"),
+  ];
+  const cr = (number: number, title: string, more: Record<string, unknown>) => ({ provider: "github", number, title, state: "open", draft: false, webUrl: `https://github.com/exemplo/repo/pull/${number}`, targetBranch: "main", conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...more });
+  const reviews: Record<string, unknown> = {
+    "feature/LOJA-138-checkout": cr(87, "LOJA-138 Checkout em uma página", { draft: true, ci: "running" }),
+    "feature/PAG-57-estorno": cr(212, "PAG-57 Webhook de estorno", { comments: 2 }),
+    "feature/PAG-51-retentativa": cr(208, "PAG-51 Retentativa de cobrança", { review: "approved", approvedBy: ["marina"], comments: 4 }),
+    "feature/APP-64-modo-escuro": cr(64, "APP-64 Modo escuro nas telas de conta", { ci: "failed", comments: 1 }),
+    "feature/DS-31-espacamento": cr(31, "DS-31 Tokens de espaçamento", { state: "merged", review: "approved", approvedBy: ["rafa"] }),
+  };
+  (window as any).__review = (branch: string) => reviews[branch] ?? null;
+}
+/** Arquivo de exemplo da vitrine, antes (HEAD) e depois da alteração do Claude. */
+const PEDIDO_HEAD = `using Loja.Models;
+
+namespace Loja.Controllers;
+
+public class PedidoController
+{
+    public Pedido Pedido { get; }
+    public Cliente Cliente { get; }
+
+    public PedidoController(Pedido pedido, Cliente cliente)
+    {
+        Pedido = pedido;
+        Cliente = cliente;
+    }
+
+    public decimal Subtotal() => Pedido.Itens.Sum(i => i.Preco * i.Qtd);
+
+    public decimal Total() => Subtotal() + Pedido.Frete;
+}
+`;
+const PEDIDO_NOVO = PEDIDO_HEAD.replace(
+  "    public decimal Total() => Subtotal() + Pedido.Frete;",
+  `    /// <summary>Desconto do cliente vale só para os itens (contrato.md).</summary>
+    public decimal Desconto() => Math.Round(Subtotal() * Cliente.Desconto, 2);
+
+    public decimal Total() => Subtotal() - Desconto() + Pedido.Frete;`,
+);
+/** Chave do card nos exemplos de chat e aprovação. */
+const KEY = vitrine ? "LOJA-142" : "PF-123";
 let mcpRequest = 0;
-let lastWorktree = "C:/repos/meweb";
+let lastWorktree = vitrine ? "C:/wt/LOJA-142/loja-web" : "C:/repos/meweb";
 const usageById: Record<string, Record<string, unknown>> = {};
 // Ids previsíveis (s1, s2…) para simular eventos de cada sessão.
 let nextId = 0;
@@ -91,7 +162,7 @@ mockIPC(
         store[a.key] = a.value;
         return null;
       case "gitlab_status":
-        return { username: "joao", name: "João", scopes: ["read_api"], expiresAt: null };
+        return vitrine ? null : { username: "joao", name: "João", scopes: ["read_api"], expiresAt: null };
       case "mepro_status":
         return true;
       case "mepro_cards":
@@ -121,10 +192,10 @@ mockIPC(
       case "pdd_prepare":
         return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
       case "github_status":
-        return { username: "jpst-dev", name: null, scopes: [], expiresAt: null };
+        return { username: vitrine ? "ana-dev" : "jpst-dev", name: null, scopes: [], expiresAt: null };
       case "jira_connect":
       case "jira_status":
-        return { username: "joao@exemplo.com", name: "João", scopes: [], expiresAt: null };
+        return { username: "ana@exemplo.com", name: vitrine ? "Ana" : "João", scopes: [], expiresAt: null };
       case "jira_issue":
         return { key: a.key, title: "Login com SSO quebra no Safari", body: "Passos para reproduzir…", url: `https://acme.atlassian.net/browse/${a.key}`, kind: "Bug", status: "To Do" };
       case "repo_issue":
@@ -232,14 +303,22 @@ mockIPC(
           base: a.base ?? "develop",
           ahead: 3,
           behind: 1,
-          files: [
+          files: vitrine ? [
+            { path: "src/Controllers/PedidoController.cs", added: 64, removed: 21 },
+            { path: "src/Models/Cliente.cs", added: 18, removed: 6 },
+            { path: "tests/PedidoControllerTests.cs", added: 46, removed: 0 },
+            { path: "docs/contrato.md", added: 0, removed: 10 },
+          ] : [
             { path: "src/Frete/CalculoFrete.cs", added: 61, removed: 27 },
             { path: "src/Controllers/PedidoController.cs", added: 42, removed: 8 },
             { path: "tests/Frete/CalculoFreteTests.cs", added: 25, removed: 0 },
             { path: "src/Frete/Arredondamento.cs", added: 0, removed: 2 },
           ],
         };
+      case "git_head_file":
+        return vitrine && String(a.path).endsWith("PedidoController.cs") ? PEDIDO_HEAD : null;
       case "git_changes":
+        if (vitrine) return [{ path: "src/Controllers/PedidoController.cs", status: "M" }, { path: "tests/PedidoControllerTests.cs", status: "?" }];
         return [{ path: "src/App.tsx", status: "M" }, { path: "src/novo.ts", status: "?" }];
       // ask/message: guarda o texto em window.__dialogs e responde "sim".
       case "plugin:dialog|message":
@@ -282,6 +361,7 @@ mockIPC(
       case "log_tail":
         return ["2026-12-09T01:02:03Z INFO  app: ME.Maestro 0.1.1 (com.maestro.me) iniciado", "2026-12-09T01:05:10Z WARN  review_status: GitLab: 401 Unauthorized"];
       case "fs_read_file":
+        if (vitrine && String(a.path).endsWith("PedidoController.cs")) return { text: PEDIDO_NOVO, encoding: "utf-8", mtime: 1, size: PEDIDO_NOVO.length, binary: false, tooLarge: false };
         return { text: `// ${a.path}\nexport function exemplo() {\n  return "olá";\n}\n`, encoding: "utf-8", mtime: 1, size: 60, binary: false, tooLarge: false };
       default:
         return null;
@@ -327,7 +407,7 @@ window.preview = {
   permission: (id, kind) => {
     const toolInput: Record<string, unknown> =
       kind === "bash"
-        ? { command: 'git commit -am "PF-123 aplica desconto do cliente no total"', description: "Commita a correção" }
+        ? { command: `git commit -am "${KEY} aplica desconto do cliente no total"`, description: "Commita a correção" }
         : {
             questions: [
               {
@@ -380,7 +460,7 @@ window.preview = {
       t("u2", "user", "O frete também deveria ter o desconto do cliente? Confere a regra no contrato antes de mexer."),
       t("a10", "assistant", [{ type: "text", text: "Não: pelo **contrato.md**, o desconto vale só para os itens. O frete fica como está." }]),
       t("u3", "user", "Beleza. Commita com a chave do card."),
-      t("a9", "assistant", [{ type: "tool_use", id: "t6", name: "Bash", input: { command: 'git commit -am "PF-123 aplica desconto do cliente no total"' } }]),
+      t("a9", "assistant", [{ type: "tool_use", id: "t6", name: "Bash", input: { command: `git commit -am "${KEY} aplica desconto do cliente no total"` } }]),
     ];
     await emit("pty://transcript", { id, reset: true, entries: ask ? entries : entries.slice(0, -1) });
     await emit("pty://output", { id, data: footerLine((modeById[id] ??= "default")) });
@@ -389,11 +469,11 @@ window.preview = {
         "",
         "╭──────────────────────────────────────────────────────────────╮",
         "│ Bash command                                                  │",
-        "│   git commit -am \"PF-123 aplica desconto do cliente no total\" │",
+        `│   git commit -am "${KEY} aplica desconto do cliente no total" │`,
         "│ Do you want to proceed?                                       │",
         "│ ❯ 1. Yes                                                      │",
         "│   2. Yes, and don't ask again for git commit commands in      │",
-        "│      C:\\wt\\PF-123\\meweb                                     │",
+        vitrine ? "│      C:\\wt\\LOJA-142\\loja-web                               │" : "│      C:\\wt\\PF-123\\meweb                                     │",
         "│   3. No, and tell Claude what to do differently (esc)         │",
         "╰──────────────────────────────────────────────────────────────╯",
       ];
