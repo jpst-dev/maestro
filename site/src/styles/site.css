@@ -70,7 +70,7 @@ h2{font-size:clamp(32px,4vw,52px);line-height:1.05;letter-spacing:-.025em;margin
 .ok{color:var(--mut);font-size:15px}
 .hint{color:var(--dim);font-size:14px;padding:10px 14px 6px}
 .legend{display:flex;flex-wrap:wrap;gap:20px;margin-top:28px;color:var(--mut);font-size:15px}
-.legend span{display:inline-flex;align-items:center;gap:8px}
+.legend>span{display:inline-flex;align-items:center;gap:8px}
 /* movimentos */
 .mov{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
 .mv{background:var(--bg2);border:1px solid var(--line);border-radius:16px;padding:28px;transition:transform .4s var(--ease),border-color .4s}
