@@ -1,7 +1,9 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "./diagnostics";
+import { isWebLink } from "./shortcuts";
 
 /**
  * Um terminal por sessão, guardado fora do React para manter o histórico
@@ -37,6 +39,8 @@ export function getTerminal(id: string): Entry {
       cursorBlink: true,
       allowProposedApi: true,
       theme: themeFromTokens(),
+      // Sem isto o xterm pergunta "Do you want to navigate…" e chama window.open, que o WebView ignora.
+      linkHandler: { activate: (_e, uri) => void (isWebLink(uri) && openUrl(uri).catch(() => {})) },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

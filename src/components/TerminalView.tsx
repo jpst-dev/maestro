@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "../lib/diagnostics";
 import { enableGpu, getTerminal } from "../lib/terminals";
-import { isMac, matchShortcut } from "../lib/shortcuts";
+import { isMac, matchShortcut, terminalKey } from "../lib/shortcuts";
 import type { resumeRequest } from "../lib/restore";
 import type { GrantSpec } from "../lib/grant";
 
@@ -84,7 +84,17 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
     fitSafely();
 
     // Atalhos do app passam direto pelo terminal até a janela.
-    entry.term.attachCustomKeyEventHandler((e) => !(e.type === "keydown" && matchShortcut(e, isMac)));
+    entry.term.attachCustomKeyEventHandler((e) => {
+      const key = terminalKey(e, isMac);
+      // Ctrl+V: o xterm deixa passar e o colar do sistema entra pelo evento de colar.
+      if (key === "paste") return false;
+      if (key === "newline") {
+        e.preventDefault();
+        if (e.type === "keydown") entry.term.input("\x1b\r");
+        return false;
+      }
+      return !(e.type === "keydown" && matchShortcut(e, isMac));
+    });
 
     if (!deferred) spawnRef.current();
 

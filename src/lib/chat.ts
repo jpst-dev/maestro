@@ -436,6 +436,9 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
   return { question, options };
 }
 
+/** Pergunta do Claude Code ao abrir numa pasta nova: confiar nos arquivos dela? */
+export const isTrustPrompt = (p: TerminalPrompt | null) => !!p?.options.some((o) => /^Yes, I trust this folder/i.test(o.original));
+
 // ---------- Comandos "/" ----------
 
 export type SlashItem = {
