@@ -1,14 +1,14 @@
-import { useRef, useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { ChevronIcon, ForwardIcon, CommentIcon } from "./Icons";
+import { ChevronIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon } from "./Icons";
 import { loadFlag, saveFlag } from "../lib/layout";
 import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
-import { workChips } from "../lib/work";
+import { groupByWork, storyState, workChips, type StoryGroup } from "../lib/work";
 import { displayTitle } from "../lib/projects";
 import { describeTool, toolDetail } from "../lib/chat";
 import { allowDecision, allowSessionDecision, approvalTitle, denyDecision, isArmed, respond, ruleText, useRequests, type OpenRequest } from "../lib/permissions";
@@ -37,6 +37,8 @@ type Props = {
   onFeedback: (id: string, fb: Feedback) => void;
   /** Move o card no ME.PRO para o status que o MR pede (revisão ou merge). */
   onMoveCard: (key: string, event: MeproEvent) => void;
+  /** Abre o maestro do PDD, já focado na história (para abrir as abas dela). */
+  onOpenMaestro?: (pdd: string, story: string | null) => void;
 };
 
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
@@ -59,7 +61,7 @@ export function Board(p: Props) {
   };
   const withSessions = p.projects.filter((x) => p.sessions.some((s) => s.projectId === x.id));
   // PDDs e Bugs com abas abertas: o filtro mostra as abas do trabalho, de qualquer projeto.
-  const chips = workChips(p.sessions, p.trees);
+  const chips = workChips(p.sessions, p.trees, p.cards);
   const filter =
     projectId && (withSessions.some((x) => x.id === projectId) || chips.some((c) => `w:${c.key}` === projectId)) ? projectId : null;
   const sessions = !filter
@@ -67,20 +69,43 @@ export function Board(p: Props) {
     : filter.startsWith("w:")
       ? p.sessions.filter((s) => s.work?.key === filter.slice(2))
       : p.sessions.filter((s) => s.projectId === filter);
+  // Filtro num PDD: as histórias viram raias que atravessam as colunas.
+  const pdd = filter?.startsWith("w:") ? groupByWork(p.sessions, p.cards, p.trees, false).pdds.find((g) => g.work.key === filter.slice(2)) : undefined;
+  const storyMode = !!pdd && pdd.stories.length > 0;
+  const card = (s: Session) => {
+    const project = p.projects.find((x) => x.id === s.projectId);
+    return project ? (
+      <BoardCard
+        key={s.id}
+        session={s}
+        project={project}
+        state={p.states[s.id]}
+        builds={p.builds[s.id]}
+        card={meproKey(s) ? p.cards[meproKey(s)!] : undefined}
+        feedbackMode={p.feedbackMode}
+        onOpen={() => p.onOpen(s.id)}
+        onFeedback={(fb) => p.onFeedback(s.id, fb)}
+        onMoveCard={p.onMoveCard}
+      />
+    ) : null;
+  };
   const time = p.updatedAt ? new Date(p.updatedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
   const providers = joinNames(p.connected);
 
   return (
     <div className="board">
       <div className="board-bar">
-        <h1>Quadro</h1>
-        <span className="muted small">Sessões do trabalho à revisão e ao merge</span>
+        <div className="board-head">
+          <h1>Quadro</h1>
+          <span className="board-sub">Do trabalho à revisão e ao merge</span>
+        </div>
         <span className="spacer" />
-        <span className="muted small">
-          {p.connected.length > 0 ? (time ? `${providers} · atualizado às ${time}` : `Buscando no ${providers}…`) : "Sem GitHub, GitLab ou servidor de build, só o estado do Claude"}
+        <span className="board-live" data-live={(p.connected.length > 0 && !!time) || undefined}>
+          {p.connected.length > 0 ? (time ? `${providers} ao vivo · ${time}` : `Buscando no ${providers}…`) : "Sem GitHub, GitLab ou servidor de build, só o estado do Claude"}
         </span>
         {p.connected.length > 0 ? (
-          <button type="button" className="btn btn-ghost btn-small" onClick={p.onRefresh} disabled={p.refreshing}>
+          <button type="button" className="btn btn-ghost btn-small board-refresh" onClick={p.onRefresh} disabled={p.refreshing} data-spin={p.refreshing || undefined}>
+            <RefreshIcon />
             {p.refreshing ? "Atualizando…" : "Atualizar"}
           </button>
         ) : (
@@ -103,8 +128,16 @@ export function Board(p: Props) {
           ))}
           {chips.length > 0 && withSessions.length > 0 && <span className="board-filter-sep" aria-hidden="true" />}
           {chips.map((c) => (
-            <button key={c.key} type="button" className="mono" aria-pressed={filter === `w:${c.key}`} onClick={() => setProjectId(filter === `w:${c.key}` ? null : `w:${c.key}`)} data-tip={c.tip}>
-              {c.label}
+            <button key={c.key} type="button" className="board-chip-work" data-kind={c.kind} aria-pressed={filter === `w:${c.key}`} onClick={() => setProjectId(filter === `w:${c.key}` ? null : `w:${c.key}`)} data-tip={c.tip}>
+              {c.segs.length > 0 && (
+                <span className="board-chip-segs" aria-hidden="true">
+                  {c.segs.map((st, i) => (
+                    <i key={i} data-state={st} />
+                  ))}
+                </span>
+              )}
+              <span className="board-chip-key mono">{c.key}</span>
+              <span className="board-chip-title">{c.title ?? (c.kind === "bug" ? "Bug" : "PDD")}</span>
               <span className="board-count">{c.count}</span>
             </button>
           ))}
@@ -115,6 +148,15 @@ export function Board(p: Props) {
           <h1>Nenhuma sessão aberta</h1>
           <p className="muted">Abra uma tarefa e ela aparece aqui, andando de Trabalhando até Pronto para merge.</p>
         </div>
+      ) : storyMode ? (
+        <StoryBoard
+          pddKey={pdd!.work.key}
+          stories={pdd!.direct.length > 0 ? [...pdd!.stories, { key: "", title: "Fora das histórias", sessions: pdd!.direct, done: 0, total: 0 }] : pdd!.stories}
+          states={p.states}
+          builds={p.builds}
+          card={card}
+          onOpenMaestro={p.onOpenMaestro}
+        />
       ) : (
         <div className="board-columns">
           {LANES.map((lane) => {
@@ -142,29 +184,89 @@ export function Board(p: Props) {
                     </button>
                   )}
                 </header>
-                {items.map((s) => {
-                  const project = p.projects.find((x) => x.id === s.projectId);
-                  return project ? (
-                    <BoardCard
-                      key={s.id}
-                      session={s}
-                      project={project}
-                      state={p.states[s.id]}
-                      builds={p.builds[s.id]}
-                      card={meproKey(s) ? p.cards[meproKey(s)!] : undefined}
-                      feedbackMode={p.feedbackMode}
-                      onOpen={() => p.onOpen(s.id)}
-                      onFeedback={(fb) => p.onFeedback(s.id, fb)}
-                      onMoveCard={p.onMoveCard}
-                    />
-                  ) : null;
-                })}
+                {items.map(card)}
                 {items.length === 0 && <p className="muted small board-empty">Nada aqui</p>}
               </section>
             );
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+type StoryBoardProps = {
+  pddKey: string;
+  stories: StoryGroup[];
+  states: Record<string, ChangeState>;
+  builds: Record<string, BuildState>;
+  card: (s: Session) => ReactNode;
+  onOpenMaestro?: (pdd: string, story: string | null) => void;
+};
+
+/**
+ * PDD no quadro: cada história é uma raia que atravessa as colunas, com as
+ * abas dela no estágio em que estão. História sem aba pede ao maestro para abrir.
+ */
+function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: StoryBoardProps) {
+  const all = stories.flatMap((h) => h.sessions);
+  // Parada e Mergeado só aparecem quando têm abas; as do meio ficam sempre.
+  const lanes = LANES.map((l) => ({ ...l, items: laneSessions(all, l.id, states, builds) })).filter((l) => (l.id !== "idle" && l.id !== "merged") || l.items.length > 0);
+  const cols = { "--lanes": lanes.length } as CSSProperties;
+  return (
+    <div className="board-stories" style={cols}>
+      <div className="board-story-head">
+        <span className="board-story-label">Histórias de {pddKey}</span>
+        {lanes.map((l) => (
+          <span key={l.id} className="board-lane-h" data-lane={l.id} data-tip={l.hint} data-tip-side="below-start">
+            <span className="board-dot" />
+            <span className="board-lane-name">{l.label}</span>
+            <span className="board-count">{l.items.length}</span>
+          </span>
+        ))}
+      </div>
+      {stories.map((h) => {
+        const empty = h.sessions.length === 0;
+        const state = h.key ? storyState(h) : "active";
+        const devDone = h.total > 0 && h.done === h.total;
+        const meta = empty ? "a abrir" : [`${h.sessions.length} aba${h.sessions.length === 1 ? "" : "s"}`, h.total > 0 && !devDone ? `dev ${h.done}/${h.total}` : null].filter(Boolean).join(" · ");
+        const working = h.sessions.some((s) => s.status === "working");
+        return (
+          <section key={h.key || "fora"} className="board-story" data-state={state} data-empty={empty || undefined} data-loose={!h.key || undefined} aria-label={[h.key, h.title].filter(Boolean).join(" · ")}>
+            <div className="board-story-info">
+              <span className="board-story-dot" aria-hidden="true" />
+              {h.key && <span className="board-story-key mono">{h.key}</span>}
+              <span className="board-story-title">{h.title ?? h.key}</span>
+              <span className="board-story-meta">
+                {devDone ? <span className="board-story-done">✓ dev concluído</span> : meta}
+                {working && (
+                  <span className="meter" aria-label="trabalhando">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                )}
+              </span>
+            </div>
+            {empty ? (
+              <div className="board-story-open">
+                {onOpenMaestro && (
+                  <button type="button" className="btn btn-ghost btn-small" onClick={() => onOpenMaestro(pddKey, h.key)}>
+                    <PlusIcon />
+                    Abrir as abas de {h.key} pelo maestro
+                  </button>
+                )}
+              </div>
+            ) : (
+              lanes.map((l) => (
+                <div key={l.id} className="board-story-cell" data-lane={l.id}>
+                  {laneSessions(h.sessions, l.id, states, builds).map(card)}
+                </div>
+              ))
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -232,6 +334,13 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
                 </span>
               )}
             </>
+          )}
+          {session.status === "working" && (
+            <span className="meter board-card-meter" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
           )}
         </span>
         <span className="board-card-title">{title}</span>
