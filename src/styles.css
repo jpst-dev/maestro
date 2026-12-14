@@ -385,11 +385,16 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-row input.session-title { height: 22px; padding: 0 var(--space-1); border: 1px solid var(--accent); border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; font-size: var(--text-md); }
 .session-row[data-attention="true"] .session-title { font-weight: 600; }
 .session-key { flex-shrink: 0; font-size: var(--text-xs); color: var(--faint); }
-/* Título + tempo no estado; embaixo, o que a sessão faz (só quando há algo a dizer). */
+/* Duas linhas, como no protótipo: título + tempo no estado; embaixo, o que a aba faz
+   (dentro de PDD/Bug, com a sigla do projeto e a chave do card na frente). */
 .session-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-0); }
 .session-line { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
 .session-age { flex-shrink: 0; margin-left: auto; font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
-.session-detail { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-sm); color: var(--muted); }
+.session-sub { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.session-sub-key { flex-shrink: 0; font-size: var(--text-xs); color: var(--accent); }
+.session-sub-key[data-tone="attention"] { color: var(--attention-text); }
+.session-sub-key[data-tone="danger"] { color: var(--danger-text); }
+.session-detail { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-sm); color: var(--muted); }
 .session-age[data-tone="attention"], .session-detail[data-tone="attention"] { color: var(--attention-text); }
 .session-age[data-tone="danger"], .session-detail[data-tone="danger"] { color: var(--danger-text); }
 .session-row[data-detail] { height: auto; min-height: 30px; align-items: flex-start; padding-top: var(--space-1); padding-bottom: var(--space-1); }
