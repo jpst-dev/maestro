@@ -49,7 +49,7 @@ import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
-import { acceptedStatus, meproKey, mrEvent, nextStatus, parentStatus, trackCard, WAITING_BUILD, type MeproCard, type MeproEvent } from "./lib/mepro";
+import { acceptedStatus, evidencePrompt, meproKey, mrEvent, nextStatus, parentStatus, trackCard, WAITING_BUILD, type MeproCard, type MeproEvent } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
@@ -547,6 +547,20 @@ export default function App() {
       await invoke("pty_write", { id, data: agentPaste(text) });
       await pressEnter(id);
     },
+    // Comentário no card: sempre passa pelo usuário, com o texto à vista.
+    postComment: mepro
+      ? async (key, body) => {
+          const preview = body.length > 1200 ? `${body.slice(0, 1200)}…` : body;
+          const ok = await ask(`Enviar este comentário ao card ${key} no ME.PRO? Depois de enviado, não dá para editar nem apagar.\n\n${preview}`, {
+            title: "ME.PRO",
+            okLabel: "Enviar",
+            cancelLabel: "Não enviar",
+          }).catch(() => false);
+          if (!ok) return `O usuário não aprovou o envio ao ${key}. Pergunte o que ajustar.`;
+          await invoke("mepro_comment", { key, body });
+          return `Comentário enviado ao card ${key}.`;
+        }
+      : undefined,
     // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
     // (confere o que se perderia); sem, uma pergunta simples.
     requestClose: async (id) => {
@@ -1326,6 +1340,9 @@ export default function App() {
                       ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
                       : []),
                     ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(currentMr.provider)} ${crRef(currentMr)} no ${currentMr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(currentMr.webUrl) }] : []),
+                    ...(mepro && meproKey(current) && currentProject
+                      ? [{ icon: <CopyIcon />, label: "Pedir ao Claude a evidência para o QA", note: "Ele monta o comentário; você aprova antes de ir ao card", onClick: () => sendChatText(current.id, evidencePrompt(meproKey(current)!, currentProject.name)) }]
+                      : []),
                     ...(current.card ? [{ icon: <LinkIcon />, label: current.card.tracker === "jira" ? `Abrir a issue ${current.card.key} no Jira` : `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
                     "separator",
                     { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },

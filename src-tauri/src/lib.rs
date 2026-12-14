@@ -101,6 +101,7 @@ pub fn run() {
             mepro::mepro_transitions,
             mepro::mepro_return_details,
             mepro::mepro_deployed,
+            mepro::mepro_comment,
             mepro::mepro_issue,
             mepro::mepro_children,
             mepro::mepro_tree,

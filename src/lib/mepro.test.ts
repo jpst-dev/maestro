@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptedStatus, backKey, cardLine, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
+import { acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
 const card = (status: string, statusCategoria: string, macro = "PI", profundidade: string | null = "subtarefa"): MeproCard => ({ key: `${macro}-1`, titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro, profundidade, raizKey: null });
@@ -138,5 +138,14 @@ describe("deploy no trunk e pai junto", () => {
     // Iniciativa do PI não é pai que anda junto.
     expect(parentStatus(card("Desenvolvimento", "in_progress", "PI", "iniciativa"), [kid(READY_TESTING)], READY_TESTING)).toBeNull();
     expect(parentStatus(undefined, [kid(READY_TESTING)], READY_TESTING)).toBeNull();
+  });
+});
+
+describe("evidência para o QA", () => {
+  it("pede o formato do time e o envio só depois do ok", () => {
+    const p = evidencePrompt("PF-9", "meweb");
+    expect(p).toContain("*Evidência de teste – PF-9 (meweb)*");
+    expect(p).toContain("mepro_comment");
+    expect(p).toContain("Não invente dado de teste");
   });
 });

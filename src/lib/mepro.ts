@@ -156,3 +156,21 @@ export function trackCard(prev: MeproTrack | undefined, card: Pick<MeproCard, "k
 
 /** Chave do aviso de uma volta: card + número da volta (a próxima reprovação gera outra). */
 export const backKey = (t: MeproTrack) => `mepro:${t.key}:${t.returns}`;
+
+/**
+ * Pedido ao Claude da aba para montar o comentário de evidência para o QA, no
+ * formato que o time já usa nos cards, e enviar pela ferramenta mepro_comment
+ * depois do ok do usuário.
+ */
+export function evidencePrompt(key: string, repo: string): string {
+  return [
+    `Monte o comentário de evidência de teste do card ${key} para o QA, em wiki do Jira, neste formato:`,
+    `*Evidência de teste – ${key} (${repo})*`,
+    "*Ambiente:* (Trunk, QA ou STG) · *Data:* · *MR:* (número) · *Build:* (se houver)",
+    "h3. Análise e solução (só para Bug): causa e correção, em poucas linhas",
+    "h3. Cenário de teste: dados do teste (usuário, WF, pré-pedido, cotação…) e os passos, numerados",
+    "h3. Resultado: o que foi validado e o resultado de cada passo",
+    "Use o que sabe desta sessão (diff, testes rodados, MR). Não invente dado de teste: o que não souber, deixe [preencher] e me pergunte. Os prints eu anexo na tela do ME.PRO.",
+    "Mostre o texto e, quando eu aprovar, envie com a ferramenta mepro_comment do claude-workspace, uma vez só (o ME.PRO não deixa editar nem apagar comentário).",
+  ].join("\n");
+}
