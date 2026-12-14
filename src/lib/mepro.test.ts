@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { cardLine, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
+import { acceptedStatus, cardLine, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
-const card = (status: string, statusCategoria: string): MeproCard => ({ key: "PI-1", titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro: "PI", profundidade: "subtarefa", raizKey: null });
+const card = (status: string, statusCategoria: string, macro = "PI", profundidade: string | null = "subtarefa"): MeproCard => ({ key: `${macro}-1`, titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro, profundidade, raizKey: null });
 
 describe("mepro", () => {
   it("abrir a aba tira o card de To Do", () => {
@@ -29,6 +29,44 @@ describe("mepro", () => {
     expect(nextStatus(card(IN_REVIEW, "in_progress"), "review")).toBeNull();
     expect(nextStatus(card("QA", "in_progress"), "review")).toBeNull();
     expect(nextStatus(card(IN_REVIEW, "in_progress"), "merged")).toBe(WAITING_BUILD);
+  });
+
+  it("PD e PF partem de Tarefas pendentes e revisam em Code Review", () => {
+    for (const macro of ["PD", "PF"]) {
+      expect(nextStatus(card("Tarefas pendentes", "todo", macro, "tarefa"), "open")).toBe(IN_DEV);
+      expect(nextStatus(card("Ready for Development", "todo", macro, "tarefa"), "open")).toBe(IN_DEV);
+      expect(nextStatus(card(IN_DEV, "in_progress", macro, "tarefa"), "review")).toBe(CODE_REVIEW);
+      expect(nextStatus(card(CODE_REVIEW, "in_progress", macro, "tarefa"), "review")).toBeNull();
+      expect(nextStatus(card(CODE_REVIEW, "in_progress", macro, "tarefa"), "merged")).toBe(WAITING_BUILD);
+    }
+    expect(nextStatus(card("Em Andamento", "in_progress", "TASK", null), "review")).toBe(IN_REVIEW);
+  });
+
+  it("nunca mexe em card com o QA, o suporte ou fechado", () => {
+    for (const status of ["Return QA", "Devolvido Solicitante", "Devolução N2", "LIBERADO EM STG", "Preparation For Production"]) {
+      for (const event of ["open", "review", "merged"] as const) {
+        // Devolvido Solicitante é "a fazer" no ME.PRO, e mesmo assim não sai do lugar.
+        expect(nextStatus(card(status, status === "Devolvido Solicitante" ? "todo" : "in_progress", "PF", "tarefa"), event)).toBeNull();
+      }
+    }
+    expect(nextStatus(card("Concluído", "done", "PF", "tarefa"), "open")).toBeNull();
+  });
+
+  it("CP e níveis de produto não têm fluxo de dev", () => {
+    expect(nextStatus(card("A Iniciar", "todo", "CP", "tarefa"), "open")).toBeNull();
+    expect(nextStatus(card("Backlog de Produtos", "todo", "PI", "iniciativa"), "open")).toBeNull();
+    expect(nextStatus(card("Backlog de Produtos", "todo", "PI", null), "open")).toBeNull();
+    expect(nextStatus(card("Planejamento", "todo", "PD", "subprojeto"), "open")).toBeNull();
+    expect(nextStatus(card("To Do", "todo", "TASK", null), "open")).toBe(IN_DEV);
+  });
+
+  it("confere o destino com o que o card aceita", () => {
+    expect(acceptedStatus(IN_DEV, null)).toBe(IN_DEV);
+    expect(acceptedStatus(IN_DEV, [])).toBe(IN_DEV);
+    expect(acceptedStatus(IN_REVIEW, [IN_DEV, CODE_REVIEW])).toBe(CODE_REVIEW);
+    expect(acceptedStatus(CODE_REVIEW, [IN_DEV, IN_REVIEW])).toBe(IN_REVIEW);
+    expect(acceptedStatus(CODE_REVIEW, [IN_DEV, CODE_REVIEW, IN_REVIEW])).toBe(CODE_REVIEW);
+    expect(acceptedStatus(IN_DEV, ["A Iniciar", "Concluído"])).toBeNull();
   });
 
   it("aba maestro não tem chave para mover status", () => {

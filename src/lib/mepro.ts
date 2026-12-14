@@ -28,10 +28,32 @@ export const MEPRO_FLOWS: [MeproFlow, string][] = [
 ];
 
 export const IN_DEV = "In Development";
+/** Revisão nas tarefas do ME.PRO (TASK e tarefas do PI). */
 export const IN_REVIEW = "Revisão de Código";
+/** Revisão no PD e no PF, onde "Revisão de Código" não existe. */
+export const CODE_REVIEW = "Code Review";
 export const WAITING_BUILD = "Waiting for Build";
-/** Status de onde o merge do MR leva o card para Waiting for Build. */
-const BEFORE_BUILD = [IN_DEV, IN_REVIEW, "Em Andamento"];
+const REVIEWS = [IN_REVIEW, CODE_REVIEW];
+/** Status de dev de onde o MR aberto ou mergeado ainda leva o card adiante. */
+const DEV = [IN_DEV, "Em Andamento"];
+
+/**
+ * Status do QA, do suporte e de fechamento: o Maestro nunca move um card que
+ * está num deles (a volta do QA, por exemplo, é decisão de quem testou).
+ */
+const HANDS_OFF = ["Return QA", "Devolvido Solicitante", "Devolução N2", "Devolvido N2", "LIBERADO EM STG", "Preparation For Production"];
+
+/** Nome da revisão no projeto do card: PD e PF usam Code Review. */
+export const reviewStatus = (card: Pick<MeproCard, "macro" | "key">): string =>
+  /^(PD|PF)$/.test(card.macro ?? card.key.split("-")[0]) ? CODE_REVIEW : IN_REVIEW;
+
+/** Card com fluxo de dev: fora o CP (implantação) e os níveis de produto (Ideia, Iniciativa, subprojeto). */
+function hasDevFlow(card: MeproCard): boolean {
+  const macro = card.macro ?? card.key.split("-")[0];
+  if (macro === "CP") return false;
+  if (card.profundidade) return card.profundidade === "tarefa" || card.profundidade === "subtarefa";
+  return macro !== "PI";
+}
 
 /**
  * Chave do ME.PRO da sessão: a do card de onde nasceu ou, se abriu por uma
@@ -53,13 +75,29 @@ export function mrEvent(cr: { state: string; draft: boolean } | null | undefined
   return cr?.state === "open" && !cr.draft ? "review" : null;
 }
 
-/** Para onde o card deve ir neste momento, ou null para não mexer. Nunca volta um card. */
+/**
+ * Para onde o card deve ir neste momento, ou null para não mexer. Nunca volta
+ * um card e nunca tira um card das mãos do QA ou do suporte. O ponto de partida
+ * é qualquer status "a fazer" (To Do, Tarefas pendentes, Ready for Development…).
+ */
 export function nextStatus(card: MeproCard | undefined, event: MeproEvent): string | null {
-  if (!card) return null;
+  if (!card || !hasDevFlow(card)) return null;
+  const status = card.status ?? "";
+  if (HANDS_OFF.includes(status)) return null;
   const todo = card.statusCategoria === "todo";
   if (event === "open") return todo ? IN_DEV : null;
-  if (event === "review") return todo || card.status === IN_DEV ? IN_REVIEW : null;
-  return todo || BEFORE_BUILD.includes(card.status ?? "") ? WAITING_BUILD : null;
+  if (event === "review") return todo || DEV.includes(status) ? reviewStatus(card) : null;
+  return todo || DEV.includes(status) || REVIEWS.includes(status) ? WAITING_BUILD : null;
+}
+
+/**
+ * Confere o destino com os status que o card aceita (`/transitions`). Sem a
+ * lista, vale o destino; se a revisão tem o outro nome no projeto, usa ele.
+ */
+export function acceptedStatus(to: string, destinos: string[] | null): string | null {
+  if (!destinos?.length || destinos.includes(to)) return to;
+  if (REVIEWS.includes(to)) return REVIEWS.find((r) => destinos.includes(r)) ?? null;
+  return null;
 }
 
 /** "In Development · Ana Souza" */

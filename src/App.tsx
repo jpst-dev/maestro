@@ -49,7 +49,7 @@ import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
-import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "./lib/mepro";
+import { acceptedStatus, meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
@@ -477,8 +477,12 @@ export default function App() {
     if (flow === "off" || movedRef.current.has(id)) return;
     movedRef.current.add(id);
     const card = known ?? (await invoke<MeproCard[]>("mepro_cards", { keys: [key] }).catch(() => []))[0];
-    const to = nextStatus(card, event);
-    if (!card || !to) return;
+    const next = nextStatus(card, event);
+    if (!card || !next) return;
+    // O nome muda por projeto (Code Review no PD/PF): confere com o que o card aceita.
+    const destinos = await invoke<string[]>("mepro_transitions", { key }).catch(() => null);
+    const to = acceptedStatus(next, destinos);
+    if (!to) return;
     if (flow === "ask") {
       const why = { open: `Você abriu uma aba para o card ${key}.`, review: `O MR do card ${key} está aberto para revisão.`, merged: `O MR do card ${key} foi mergeado.` }[event];
       const ok = await ask(`${why} Mover de "${card.status}" para "${to}" no ME.PRO?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);

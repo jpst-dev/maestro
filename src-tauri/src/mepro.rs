@@ -175,6 +175,13 @@ pub fn transition(base: &str, token: &str, key: &str, status: &str) -> Result<St
     Ok(v.get("status").and_then(Value::as_str).unwrap_or(status).to_string())
 }
 
+/// Status para onde o card pode ir (`destinos`). Sem par no Jira, é o
+/// conjunto inteiro de status do projeto do card.
+pub fn transitions(base: &str, token: &str, key: &str) -> Result<Vec<String>, String> {
+    let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/transitions", valid_key(key)?), None)?;
+    Ok(v.get("destinos").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default())
+}
+
 /// UUID v4 (a API exige um na `idempotency_key`). Os bits aleatórios vêm do
 /// `RandomState` da biblioteca padrão, que é semeado pelo sistema a cada uso.
 fn uuid_v4() -> String {
@@ -261,6 +268,11 @@ pub async fn mepro_transition(key: String, status: String) -> Result<String, Str
     blocking(move || transition(API, &stored()?, &key, &status)).await
 }
 
+#[tauri::command]
+pub async fn mepro_transitions(key: String) -> Result<Vec<String>, String> {
+    blocking(move || transitions(API, &stored()?, &key)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +312,8 @@ mod tests {
                     (200, format!(r#"{{"items":[{}]}}"#, card("PI-2", "todo")))
                 } else if url.starts_with("/issues?responsavel=eu") {
                     (200, format!(r#"{{"items":[{},{}]}}"#, card("PI-3", "in_progress"), card("PI-4", "done")))
+                } else if url == "/issues/PF-2/transitions" {
+                    (200, r#"{"key":"PF-2","status_atual":"In Development","destinos":["In Development","Code Review","Return QA"],"fonte":"me_pro"}"#.into())
                 } else if url == "/issues/PI-2/transition" {
                     (200, r#"{"key":"PI-2","status":"In Development","version":4}"#.into())
                 } else {
@@ -341,6 +355,8 @@ mod tests {
         let last = seen.lock().unwrap().last().unwrap().clone();
         assert!(last.contains(r#""new_status":"In Development""#));
         assert!(!last.contains("maestro-"), "a chave precisa ser UUID: {last}");
+        assert_eq!(transitions(&base, "tok", "PF-2").unwrap(), ["In Development", "Code Review", "Return QA"]);
+        assert!(transitions(&base, "tok", "../x").is_err());
         assert_eq!(transition(&base, "tok", "PI-9", "X").unwrap_err(), "ME.PRO: Status inválido para este card");
     }
 
