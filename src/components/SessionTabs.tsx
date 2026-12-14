@@ -1,5 +1,7 @@
-import { useEffect, useRef } from "react";
-import type { Session } from "../types";
+import { useEffect, useRef, type CSSProperties } from "react";
+import type { Project, Session } from "../types";
+import { Monogram } from "./Monogram";
+import { LOGO } from "../lib/logo";
 import { lookOf, statusLabel } from "../lib/attention";
 import { displayTitle } from "../lib/projects";
 import type { FileTab } from "./code/CodePanel";
@@ -11,8 +13,8 @@ export type CenterTab = "claude" | `sh:${number}` | `file:${string}`;
 
 type Props = {
   session: Session;
-  /** Nome do projeto da sessão: a etiqueta [projeto] some do título, a faixa já mostra. */
-  projectName?: string;
+  /** Projeto da sessão: dá a sigla da aba, a cor da linha e tira a etiqueta [projeto] do título. */
+  project?: Project;
   shells: number[];
   files: FileTab[];
   active: CenterTab;
@@ -28,7 +30,7 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
  * Abas da sessão, como num navegador: o Claude primeiro, depois os terminais
  * abertos pelo "+" e os arquivos abertos pela coluna da direita.
  */
-export function SessionTabs({ session, projectName, shells, files, active, onSelect, onClose, onPin, onNewTerminal }: Props) {
+export function SessionTabs({ session, project, shells, files, active, onSelect, onClose, onPin, onNewTerminal }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     listRef.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -57,7 +59,13 @@ export function SessionTabs({ session, projectName, shells, files, active, onSel
   };
 
   return (
-    <div className="tabs" role="tablist" aria-label="Abas da sessão" ref={listRef}>
+    <div
+      className="tabs"
+      role="tablist"
+      aria-label="Abas da sessão"
+      ref={listRef}
+      style={project ? ({ "--pc": project.color } as CSSProperties) : undefined}
+    >
       <div className="tab" data-selected={active === "claude"}>
         <button
           type="button"
@@ -67,9 +75,15 @@ export function SessionTabs({ session, projectName, shells, files, active, onSel
           title={[session.title, session.summary].filter(Boolean).join("\n")}
           onClick={() => onSelect("claude")}
         >
-          <span className="tab-claude"><ClaudeIcon /></span>
+          {session.kind === "maestro" ? (
+            <img className="maestro-baton" src={LOGO} alt="" width={16} height={16} />
+          ) : project ? (
+            <Monogram project={project} size={16} />
+          ) : (
+            <span className="tab-claude"><ClaudeIcon /></span>
+          )}
           <span className="tab-text">
-            <span className="tab-title">{session.kind === "maestro" ? session.title : displayTitle(session.title, session.card?.key, projectName)}</span>
+            <span className="tab-title">{session.kind === "maestro" ? session.title : displayTitle(session.title, session.card?.key, project?.name)}</span>
           </span>
           <StatusIcon look={lookOf(session)} label={statusLabel(session)} />
         </button>

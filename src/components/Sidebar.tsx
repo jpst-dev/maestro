@@ -14,12 +14,10 @@ import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, NewTaskIc
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
-import logoPersonal from "../../src-tauri/icons/32x32.png";
-import logoMe from "../../src-tauri/icons-me/32x32.png";
+import { LOGO } from "../lib/logo";
 
 export type Filter = "all" | "attention";
 
-const LOGO = EDITION.id === "me" ? logoMe : logoPersonal;
 
 type Props = {
   projects: Project[];
@@ -51,6 +49,13 @@ type Props = {
   trees: Record<string, MeproCard[]>;
   onOpenMaestro: (key: string) => void;
 };
+
+/** Segunda linha do maestro: quantas abas ele coordena (ou o que está fazendo, se trabalha). */
+function maestroSub(g: WorkGroup): string | undefined {
+  const n = g.direct.length + g.stories.reduce((t, h) => t + h.sessions.length, 0);
+  if (g.maestro && ["working", "input", "error"].includes(lookOf(g.maestro))) return undefined;
+  return n === 0 ? "Nenhuma aba aberta ainda" : n === 1 ? "Coordenando 1 aba" : `Coordenando ${n} abas`;
+}
 
 const sessionsOf = (g: WorkGroup) => [...(g.maestro ? [g.maestro] : []), ...g.direct, ...g.stories.flatMap((h) => h.sessions)];
 
@@ -118,9 +123,17 @@ export function Sidebar(p: Props) {
   // Filtro ou busca sempre mostram as sessões achadas, mesmo em grupo recolhido.
   const folded = (key: string) => collapsed.has(key) && !narrowed;
 
-  const row = (s: Session, depth = 0) => {
+  /**
+   * Linha de uma aba em duas linhas, como no protótipo Regência: o título em cima
+   * e, embaixo, o que ela está fazendo. Dentro de um PDD ou Bug a sigla do
+   * projeto e a chave do card descem para a segunda linha, para saber de
+   * relance que agente é cada aba.
+   */
+  const row = (s: Session, depth = 0, inWork = false, sub?: string) => {
     const proj = projectOf(s);
     const g = glanceOf(s, now);
+    const detail = sub ?? g.detail ?? statusLabel(s);
+    const key = s.kind === "maestro" ? null : s.card?.key ?? null;
     return s.id === renaming ? (
       <div key={s.id} className="session-row" data-depth={depth || undefined} aria-current="page">
         <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
@@ -149,20 +162,29 @@ export function Sidebar(p: Props) {
         data-kind={s.kind === "maestro" ? "maestro" : undefined}
         data-attention={needsYou(s)}
         aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
-        data-detail={g.detail ? "" : undefined}
+        data-detail=""
+        data-work-row={inWork || undefined}
         title={[s.title, s.card && s.kind !== "maestro" ? s.card.key : null, s.summary, s.branch, proj?.name, "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
         onClick={() => p.onSelect(s.id)}
         onDoubleClick={() => startRename(s.id)}
         onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
       >
         <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
-        {s.kind === "maestro" ? <img className="maestro-baton" src={LOGO} alt="" width={16} height={16} /> : proj && <Monogram project={proj} size={14} />}
+        {s.kind === "maestro" ? (
+          <img className="maestro-baton" src={LOGO} alt="" width={16} height={16} />
+        ) : (
+          !inWork && proj && <Monogram project={proj} size={14} />
+        )}
         <span className="session-main">
           <span className="session-line">
-            <span className="session-title">{s.kind === "maestro" ? s.title : displayTitle(s.title, s.card?.key, proj?.name)}</span>
+            <span className="session-title">{s.kind === "maestro" ? "Maestro do PDD" : displayTitle(s.title, s.card?.key, proj?.name)}</span>
             {g.age && <span className="session-age" data-tone={g.tone}>{g.age}</span>}
           </span>
-          {g.detail && <span className="session-detail" data-tone={g.tone}>{g.detail}</span>}
+          <span className="session-sub">
+            {inWork && s.kind !== "maestro" && proj && <Monogram project={proj} size={14} />}
+            {inWork && key && <span className="session-sub-key mono" data-tone={g.tone}>{key}</span>}
+            <span className="session-detail" data-tone={g.tone}>{detail}</span>
+          </span>
         </span>
       </button>
     );
@@ -201,7 +223,7 @@ export function Sidebar(p: Props) {
         {!fold && (
           <>
             {g.maestro
-              ? row(g.maestro)
+              ? row(g.maestro, 0, true, maestroSub(g))
               : g.work.kind === "pdd" &&
                 !narrowed && (
                   <button type="button" className="session-row work-open" onClick={() => p.onOpenMaestro(key)} title={`Abrir a aba maestro de ${key}`}>
@@ -209,7 +231,7 @@ export function Sidebar(p: Props) {
                     <span className="session-title">Abrir maestro</span>
                   </button>
                 )}
-            {g.direct.map((s) => row(s))}
+            {g.direct.map((s) => row(s, 0, true))}
             {g.stories.map((h) => {
               const empty = h.sessions.length === 0;
               const hFold = empty || folded(`h:${h.key}`);
@@ -234,7 +256,7 @@ export function Sidebar(p: Props) {
                       <StatusIcon look={aggregateLook(h.sessions)!} size={12} label={`${h.key}: ${LOOK_LABEL[aggregateLook(h.sessions)!]}`} />
                     )}
                   </button>
-                  {!hFold && h.sessions.map((s) => row(s, 1))}
+                  {!hFold && h.sessions.map((s) => row(s, 1, true))}
                 </div>
               );
             })}
