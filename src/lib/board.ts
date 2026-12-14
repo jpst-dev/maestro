@@ -4,6 +4,7 @@
  * Parada → Trabalhando → Precisa de você → Em revisão → Pronto para merge.
  */
 import { needsYou, lookOf, LOOK_LABEL } from "./attention";
+import { backKey, BACK_LABEL } from "./mepro";
 import type { Session } from "../types";
 import { EDITION } from "./edition";
 
@@ -118,9 +119,15 @@ export const feedbackKey = (kind: "ci" | "changes" | "conflict", cr: Pick<Change
 const FIXING: Record<"ci" | "changes" | "conflict", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito" };
 
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
-export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback">, cr: ChangeRequest | null, builds: Build[] = []): CardStatus {
-  if (cr?.state === "merged") return { lane: "merged", label: "Mergeado", tone: "merged" };
+export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback" | "mepro">, cr: ChangeRequest | null, builds: Build[] = []): CardStatus {
   const look = lookOf(session);
+  // O card voltou do QA ou foi reaberto: vale mais que o MR, que já pode estar mergeado.
+  const back = session.mepro?.back;
+  if (back && session.mepro) {
+    if (look === "working" && session.feedback?.key === backKey(session.mepro)) return { lane: "working", label: "Tratando o retorno", tone: "working" };
+    if (look !== "error") return { lane: "action", label: BACK_LABEL[back], tone: "attention" };
+  }
+  if (cr?.state === "merged") return { lane: "merged", label: "Mergeado", tone: "merged" };
   if (look === "input") return { lane: "action", label: "Precisa de você", tone: "attention" };
   if (look === "error") return { lane: "action", label: "Erro", tone: "danger" };
 

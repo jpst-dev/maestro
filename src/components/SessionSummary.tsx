@@ -149,7 +149,7 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const status = cardStatus(session, cr, builds);
-  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds);
+  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
   const sent = fb && session.feedback?.key === fb.key ? session.feedback.at : null;
   const busy = !canSendNow(session);
   const error = state && "error" in state ? state.error : null;

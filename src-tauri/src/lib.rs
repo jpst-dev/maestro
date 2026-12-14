@@ -99,6 +99,7 @@ pub fn run() {
             mepro::mepro_my_cards,
             mepro::mepro_transition,
             mepro::mepro_transitions,
+            mepro::mepro_return_details,
             mepro::mepro_issue,
             mepro::mepro_children,
             mepro::mepro_tree,

@@ -49,7 +49,7 @@ import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
-import { acceptedStatus, meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "./lib/mepro";
+import { acceptedStatus, meproKey, mrEvent, nextStatus, trackCard, type MeproCard, type MeproEvent } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
@@ -633,7 +633,22 @@ export default function App() {
   const refreshCards = useCallback(async () => {
     if (!mepro || !meproKeys) return;
     const list = await invoke<MeproCard[]>("mepro_cards", { keys: meproKeys.split(",") }).catch(() => null);
-    if (list) setMeproCards(Object.fromEntries(list.map((c) => [c.key, c])));
+    if (!list) return;
+    const byKey = Object.fromEntries(list.map((c) => [c.key, c]));
+    setMeproCards(byKey);
+    // Volta do QA ou card reaberto: marca a sessão, que vai para "Precisa de você".
+    setSessions((prev) => {
+      let changed = false;
+      const next = prev.map((s) => {
+        const card = byKey[meproKey(s) ?? ""];
+        if (!card) return s;
+        const mepro = trackCard(s.mepro, card);
+        if (mepro === s.mepro) return s;
+        changed = true;
+        return { ...s, mepro, ...(mepro.back && !s.mepro?.back ? { attentionAt: Date.now() } : {}) };
+      });
+      return changed ? next : prev;
+    });
   }, [mepro, meproKeys]);
   useEffect(() => {
     refreshCards();
@@ -696,7 +711,9 @@ export default function App() {
     // os comentários de review, num arquivo que o Claude lê (o terminal só recebe uma linha).
     const failedBuilds = fb.kind === "ci" ? buildsOf(buildsRef.current[id]).filter((b) => b.ci === "failed") : [];
     const fromPr =
-      s?.branch && fb.kind !== "conflict" && crOf(mrsRef.current[id])
+      fb.kind === "mepro"
+        ? s?.mepro ? invoke<string>("mepro_return_details", { key: s.mepro.key }).catch(() => "") : Promise.resolve("")
+        : s?.branch && fb.kind !== "conflict" && crOf(mrsRef.current[id])
         ? invoke<string>("review_details", { githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind }).catch(() => "")
         : Promise.resolve("");
     const fromBuilds = failedBuilds.length
@@ -710,7 +727,7 @@ export default function App() {
       .then((path) =>
         invoke("pty_write", {
           id,
-          data: path ? `${fb.message} ${fb.kind === "ci" ? "O que falhou e o fim dos logs" : "Os comentários de review"} estão em ${path}.` : fb.message,
+          data: path ? `${fb.message} ${{ ci: "O que falhou e o fim dos logs", changes: "Os comentários de review", conflict: "Os detalhes", mepro: "Os comentários e anexos do card" }[fb.kind]} estão em ${path}.` : fb.message,
         }),
       )
       .then(() => pressEnter(id))
@@ -721,10 +738,10 @@ export default function App() {
   useEffect(() => {
     if (settings.feedbackMode !== "auto") return;
     for (const s of sessionsRef.current) {
-      const fb = feedbackFor(crOf(mrs[s.id]), buildsOf(builds[s.id]));
+      const fb = feedbackFor(crOf(mrs[s.id]), buildsOf(builds[s.id]), s.mepro);
       if (shouldAutoSend(s, fb, settings.feedbackMode)) sendFeedback(s.id, fb);
     }
-  }, [mrs, builds, settings.feedbackMode, sendFeedback]);
+  }, [mrs, builds, meproCards, settings.feedbackMode, sendFeedback]);
 
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});

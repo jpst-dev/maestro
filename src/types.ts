@@ -103,6 +103,8 @@ export type Session = {
   workingSince?: number;
   /** Chave do card da tarefa mãe (ex.: a PI), quando a sessão é uma subtarefa. */
   parent?: string | null;
+  /** Último status visto do card no ME.PRO e se ele voltou (QA reprovou ou reabriram). */
+  mepro?: MeproTrack;
   /** Último aviso do PR mandado ao Claude (CI, review, conflito). */
   feedback?: { key: string; at: number };
   /** Texto da issue de origem, entregue ao Claude num arquivo ao abrir. */
@@ -154,3 +156,9 @@ export type TaskTarget =
   | { kind: "new-worktree"; dirName: string; branch: string; existing: boolean; base?: string }
   | { kind: "main" }
   | { kind: "existing"; path: string; branch: string | null };
+
+/** O card voltou para o dev: reprovado pelo QA (Return QA) ou reaberto depois de concluído. */
+export type MeproBack = "qa" | "reopened";
+
+/** Acompanhamento do card da sessão no ME.PRO. `returns` conta as voltas, para cada uma virar um aviso. */
+export type MeproTrack = { key: string; status: string; category: string | null; returns: number; back?: MeproBack | null };

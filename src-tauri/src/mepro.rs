@@ -182,6 +182,34 @@ pub fn transitions(base: &str, token: &str, key: &str) -> Result<Vec<String>, St
     Ok(v.get("destinos").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default())
 }
 
+/// Retorno do card para o Claude: os comentários mais recentes (o "Retorno QA"
+/// costuma ser o último) e a lista de anexos, em Markdown.
+pub fn return_details(base: &str, token: &str, key: &str) -> Result<String, String> {
+    let key = valid_key(key)?;
+    let v = call(base, token, reqwest::Method::GET, &format!("/issues/{key}/comments?limit=10"), None)?;
+    let comments = v.pointer("/comentarios/itens").and_then(Value::as_array).cloned().unwrap_or_default();
+    let str_of = |c: &Value, f: &str| c.get(f).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut out = format!("Card {key}: comentários mais recentes primeiro.\n");
+    for c in &comments {
+        out += &format!("\n## {} · {}\n\n{}\n", str_of(c, "autor"), str_of(c, "criado_em"), str_of(c, "corpo").trim());
+    }
+    if comments.is_empty() {
+        out += "\nSem comentários.\n";
+    }
+    // Anexos (vídeo e prints do QA): só os nomes; baixar pede o link do ME.PRO.
+    if let Ok(a) = call(base, token, reqwest::Method::GET, &format!("/issues/{key}/attachments?limit=20"), None) {
+        let list = a.pointer("/anexos/itens").or_else(|| a.get("items")).and_then(Value::as_array).cloned().unwrap_or_default();
+        if !list.is_empty() {
+            out += "\n## Anexos (mais recentes primeiro)\n\n";
+            for f in &list {
+                out += &format!("- {} ({}), de {} em {}\n", str_of(f, "nome"), str_of(f, "tipo_mime"), str_of(f, "autor"), str_of(f, "criado_em"));
+            }
+            out += "\nPara ver um anexo, use o MCP do ME.PRO, se houver, ou peça ao usuário.\n";
+        }
+    }
+    Ok(out)
+}
+
 /// UUID v4 (a API exige um na `idempotency_key`). Os bits aleatórios vêm do
 /// `RandomState` da biblioteca padrão, que é semeado pelo sistema a cada uso.
 fn uuid_v4() -> String {
@@ -273,6 +301,11 @@ pub async fn mepro_transitions(key: String) -> Result<Vec<String>, String> {
     blocking(move || transitions(API, &stored()?, &key)).await
 }
 
+#[tauri::command]
+pub async fn mepro_return_details(key: String) -> Result<String, String> {
+    blocking(move || return_details(API, &stored()?, &key)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +345,10 @@ mod tests {
                     (200, format!(r#"{{"items":[{}]}}"#, card("PI-2", "todo")))
                 } else if url.starts_with("/issues?responsavel=eu") {
                     (200, format!(r#"{{"items":[{},{}]}}"#, card("PI-3", "in_progress"), card("PI-4", "done")))
+                } else if url == "/issues/PF-2/comments?limit=10" {
+                    (200, r#"{"key":"PF-2","comentarios":{"itens":[{"autor":"Otavio","corpo":"Retorno QA - 14/12/2026\nNão calcula.","criado_em":"2026-12-14T18:35:36Z"}],"next_cursor":null}}"#.into())
+                } else if url == "/issues/PF-2/attachments?limit=20" {
+                    (200, r#"{"anexos":{"itens":[{"nome":"retorno.mp4","tipo_mime":"video/mp4","autor":"Otavio","criado_em":"2026-12-14T18:35:40Z"}]}}"#.into())
                 } else if url == "/issues/PF-2/transitions" {
                     (200, r#"{"key":"PF-2","status_atual":"In Development","destinos":["In Development","Code Review","Return QA"],"fonte":"me_pro"}"#.into())
                 } else if url == "/issues/PI-2/transition" {
@@ -357,6 +394,9 @@ mod tests {
         assert!(!last.contains("maestro-"), "a chave precisa ser UUID: {last}");
         assert_eq!(transitions(&base, "tok", "PF-2").unwrap(), ["In Development", "Code Review", "Return QA"]);
         assert!(transitions(&base, "tok", "../x").is_err());
+        let back = return_details(&base, "tok", "PF-2").unwrap();
+        assert!(back.contains("## Otavio · 2026-12-14T18:35:36Z\n\nRetorno QA - 14/12/2026\nNão calcula."), "{back}");
+        assert!(back.contains("- retorno.mp4 (video/mp4), de Otavio"), "{back}");
         assert_eq!(transition(&base, "tok", "PI-9", "X").unwrap_err(), "ME.PRO: Status inválido para este card");
     }
 
