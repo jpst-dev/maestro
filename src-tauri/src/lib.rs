@@ -19,6 +19,7 @@ mod pty;
 mod repos;
 mod review;
 mod safety;
+mod templates;
 mod transcript;
 mod update;
 
@@ -103,6 +104,9 @@ pub fn run() {
             mepro::mepro_docs,
             mepro::mepro_bug_task,
             pdd::pdd_prepare,
+            templates::templates_read,
+            templates::template_edit,
+            templates::template_reset,
             gitlab::gitlab_connect,
             gitlab::gitlab_disconnect,
             gitlab::gitlab_status,

@@ -933,7 +933,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .field-row { display: flex; gap: var(--space-3); }
 .field { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .field-row .field > label { margin-top: 0 !important; }
-.dialog label:not(.choice):not(.check):not(.swatch) { margin: var(--space-4) 0 var(--space-2); font-weight: 500; }
+.dialog label:not(.choice):not(.check):not(.swatch):not(.set-label) { margin: var(--space-4) 0 var(--space-2); font-weight: 500; }
 .dialog form > label:first-of-type, .dialog-section > label:first-child, .dialog .section-title + label,
 .integration-body > label:first-child { margin-top: 0 !important; }
 .dialog input, .dialog select { height: var(--control-lg); padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); transition: border-color var(--fast); }
@@ -996,8 +996,27 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--space-6) var(--space-8) var(--space-8); }
 .settings-content > * { max-width: 680px; }
 .settings-content h1 { margin: 0 0 var(--space-5); font-size: var(--text-xl); font-weight: 600; }
-.settings-page .dialog-section { min-height: 0; padding: var(--space-5); border-radius: var(--radius-lg); background: var(--raised); }
-.settings-page .dialog-section:has(.integrations) { padding: 0; background: none; }
+.settings-page .dialog-section { min-height: 0; }
+.settings-page .dialog-section:has(.shortcuts) { padding: var(--space-5); border-radius: var(--radius-lg); background: var(--raised); }
+/* O form é coluna flex: sem isto as seções encolhem e o texto de baixo cobre o fim. */
+.settings-content > * { flex-shrink: 0; }
+
+/* Configurações: grupos em cartão, uma linha por configuração (como Integrações) */
+.set-group { margin: 0 0 var(--space-5); }
+.dialog .set-group-title { margin: 0 0 var(--space-2); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+.set-rows { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--raised); }
+.set-row { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); }
+.set-row + .set-row { border-top: 1px solid var(--border); }
+.set-row.stack { flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.set-text { display: flex; flex-direction: column; gap: var(--space-0); flex: 1; min-width: 0; }
+.dialog .set-label { margin: 0; font-size: var(--text-md); font-weight: 600; color: var(--text); }
+.set-hint { margin: 0; font-size: var(--text-sm); line-height: 1.45; color: var(--muted); }
+.set-hint .error { color: var(--danger-text); }
+.set-control { flex-shrink: 0; display: flex; align-items: center; }
+.set-row:not(.stack) .set-control select { width: 220px; }
+.set-row.stack .set-control > * { flex: 1; }
+.set-buttons { display: flex; gap: var(--space-2); }
+.dialog input.switch { width: 18px; height: 18px; padding: 0; accent-color: var(--accent); cursor: pointer; }
 .settings-saved { margin: var(--space-4) 0 0; }
 .dialog-section { min-height: 300px; display: flex; flex-direction: column; }
 .dialog-section[hidden] { display: none; }
@@ -1086,6 +1105,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .dialog .task-launch select { width: 100%; min-width: 0; }
 .dialog .update-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--text-sm); }
 .dialog .support-row { justify-content: flex-start; gap: var(--space-2); }
+/* Uma grade só para as linhas: os botões ficam alinhados mesmo sem o "Restaurar padrão". */
+.template-list { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: var(--space-1) var(--space-2); }
+.dialog .template-row { display: contents; }
 
 /* Configuração inicial (Onboarding.tsx): etapas à esquerda, conteúdo e ações à direita */
 .onboarding .onb-steps { width: 248px; flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-6) var(--space-3); border-right: 1px solid var(--border); }

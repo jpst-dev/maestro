@@ -118,6 +118,51 @@ export function withRequest(prompt: string | null, request: string): string | nu
   return prompt ? `${prompt}\n\nO que eu quero nesta tarefa: ${r}` : r;
 }
 
+/** Origens cujo primeiro pedido a pessoa pode trocar por um arquivo em `<dados do app>/modelos/<origem>.md`. */
+export const TEMPLATE_ORIGINS = ["card", "jira", "issue", "link"] as const;
+export type TemplateOrigin = (typeof TEMPLATE_ORIGINS)[number];
+
+/** Texto com que o arquivo nasce ao clicar em Editar: o padrão do app, com variáveis. */
+export const DEFAULT_TEMPLATES: Record<TemplateOrigin, string> = {
+  card:
+    "Vamos trabalhar no card {chave} do ME.PRO ({titulo}). " +
+    "Leia o card pelo MCP do ME.PRO (getIssue; vínculos e filhos se ajudarem) e me traga um resumo do que precisa ser feito e um plano curto. " +
+    "Não altere código nem o status do card antes de eu confirmar. " +
+    'Nos commits, use a mensagem no formato "[TIME] ME.PRO {chave} - Tempo HHhMM - descrição": pegue o começo pronto (sigla do time e tempo trabalhado) com a ferramenta commit_info do MCP do Maestro (claude-workspace) e confirme o tempo comigo.\n',
+  jira:
+    "Vamos trabalhar na issue {chave} do Jira ({titulo}). Leia a issue e me traga um resumo do que precisa ser feito e um plano curto. " +
+    "Não altere código antes de eu confirmar. Use a chave {chave} nos commits e no título do PR.\n",
+  issue:
+    "Vamos trabalhar na issue #{numero} deste repositório ({titulo}). Leia a issue e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código. " +
+    "No PR, referencie a issue (Closes #{numero}).\n",
+  link: "Vamos trabalhar a partir deste link: {url}. Leia o conteúdo e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código.\n",
+};
+
+/** Troca `{variável}` pelo valor (as desconhecidas ficam como estão) e tira o "()" de um título vazio. */
+export function fillTemplate(text: string, vars: Record<string, string>): string {
+  return text
+    .replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m)
+    .replace(/\s*\(\s*\)/g, "")
+    .trim();
+}
+
+/** Plano com o primeiro pedido do modelo da pessoa, se ela personalizou essa origem. */
+export function withTemplate(plan: TaskPlan, title: string, source: Source | null, templates: Partial<Record<TemplateOrigin, string>>, details: IssueDetails | null = null): TaskPlan {
+  if (!source || !(TEMPLATE_ORIGINS as readonly string[]).includes(source.kind)) return plan;
+  const text = templates[source.kind as TemplateOrigin]?.trim();
+  if (!text) return plan;
+  const titulo = title.trim() || details?.title.trim() || "";
+  const vars: Record<string, string> =
+    source.kind === "card" || source.kind === "jira"
+      ? { chave: source.key, titulo }
+      : source.kind === "issue"
+        ? { numero: String(source.number), titulo }
+        : source.kind === "link"
+          ? { url: source.url }
+          : {};
+  return { ...plan, prompt: fillTemplate(text, vars) };
+}
+
 /** Issue lida do Jira, GitHub ou GitLab (`jira_issue`/`repo_issue`). */
 export type IssueDetails = { key: string; title: string; body: string; url: string; kind: string | null; status: string | null };
 

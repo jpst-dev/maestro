@@ -13,6 +13,8 @@ const projects = [
 const params = new URLSearchParams(location.search);
 const firstRun = params.has("primeiro-uso");
 const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true } };
+// Modelos do primeiro pedido "editados" (Configurações › Tarefas).
+const templates: Record<string, string> = {};
 // ?builds na URL: TeamCity e Jenkins conectados e o meweb acompanhando builds.
 if (new URLSearchParams(location.search).has("builds")) {
   (projects[0] as any).builds = { teamcity: ["MeWeb_Build"], jenkins: [] };
@@ -358,6 +360,14 @@ mockIPC(
         return null;
       case "log_path":
         return "C:\\Users\\ana\\AppData\\Local\\com.maestro.me\\logs\\maestro.log";
+      case "templates_read":
+        return { ...templates };
+      case "template_edit":
+        templates[String(a.origin)] ??= String(a.default);
+        return null;
+      case "template_reset":
+        delete templates[String(a.origin)];
+        return null;
       case "log_tail":
         return ["2026-12-09T01:02:03Z INFO  app: ME.Maestro 0.1.1 (com.maestro.me) iniciado", "2026-12-09T01:05:10Z WARN  review_status: GitLab: 401 Unauthorized"];
       case "fs_read_file":

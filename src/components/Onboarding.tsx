@@ -49,7 +49,7 @@ const STATE_ICON = { ok: OkIcon, warn: WarnIcon, missing: MissingIcon, optional:
 /**
  * Configuração inicial, na primeira abertura: confere o computador, adiciona
  * os projetos, conecta as integrações e escolhe os padrões. Tudo é salvo na
- * hora; dá para pular e voltar em Configurações › Geral.
+ * hora; dá para pular e voltar em Configurações › Sobre.
  */
 export function Onboarding(p: Props) {
   const [step, setStep] = useState(0);
@@ -114,7 +114,7 @@ export function Onboarding(p: Props) {
             </button>
           );
         })}
-        <p className="onb-foot muted small">Dá para pular e voltar depois em Configurações › Geral › Configuração inicial.</p>
+        <p className="onb-foot muted small">Dá para pular e voltar depois em Configurações › Sobre › Configuração inicial.</p>
       </nav>
       <div className="onb-main">
         <div className="onb-content">
@@ -602,7 +602,7 @@ function DoneStep(p: Props & { env: EnvReport | null }) {
         ))}
       </div>
       <p className="onb-callout muted small">
-        Algo estranho? Em Configurações › Geral › Suporte, <b>Copiar diagnóstico</b> junta a versão do app, o que está instalado e o fim do log, sem tokens, para você mandar junto
+        Algo estranho? Em Configurações › Sobre › Suporte, <b>Copiar diagnóstico</b> junta a versão do app, o que está instalado e o fim do log, sem tokens, para você mandar junto
         com o que aconteceu.
       </p>
     </>
