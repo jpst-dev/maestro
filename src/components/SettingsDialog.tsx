@@ -12,7 +12,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdate, useUpdate } from "../lib/update";
 import { BackIcon, ClaudeIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
-import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
+import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
 type Props = {
@@ -389,7 +389,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                     ))}
                   </select>
                   <p className="muted small hint">
-                    Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}. Card que já passou não volta, e card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
+                    Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando a aba Desenvolvimento mostra o deploy no trunk, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card que já passou não volta, e card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
                   </p>
                 </>
               )}

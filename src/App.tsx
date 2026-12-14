@@ -49,7 +49,7 @@ import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
-import { acceptedStatus, meproKey, mrEvent, nextStatus, trackCard, type MeproCard, type MeproEvent } from "./lib/mepro";
+import { acceptedStatus, meproKey, mrEvent, nextStatus, parentStatus, trackCard, WAITING_BUILD, type MeproCard, type MeproEvent } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
@@ -114,6 +114,8 @@ export default function App() {
   const meproRef = useRef(mepro);
   meproRef.current = mepro;
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
+  const meproCardsRef = useRef(meproCards);
+  meproCardsRef.current = meproCards;
   // Builds do TeamCity/Jenkins de cada sessão, pela branch.
   const [builds, setBuilds] = useState<Record<string, BuildState>>({});
   const [mrs, setMrs] = useState<Record<string, ChangeState>>({});
@@ -484,18 +486,35 @@ export default function App() {
     const to = acceptedStatus(next, destinos);
     if (!to) return;
     if (flow === "ask") {
-      const why = { open: `Você abriu uma aba para o card ${key}.`, review: `O MR do card ${key} está aberto para revisão.`, merged: `O MR do card ${key} foi mergeado.` }[event];
+      const why = { open: `Você abriu uma aba para o card ${key}.`, review: `O MR do card ${key} está aberto para revisão.`, merged: `O MR do card ${key} foi mergeado.`, deployed: `O código do card ${key} chegou ao trunk.` }[event];
       const ok = await ask(`${why} Mover de "${card.status}" para "${to}" no ME.PRO?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
       if (!ok) return;
     }
     try {
       const status = await invoke<string>("mepro_transition", { key, status: to });
       setMeproCards((prev) => ({ ...prev, [key]: { ...card, status, statusCategoria: "in_progress" } }));
+      if (card.paiKey) moveParent(card.paiKey, key, status).catch(() => {});
     } catch (e) {
       movedRef.current.delete(id);
       message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
     }
   }, []);
+
+  // O pai (Bug, tarefa do PD, história) acompanha quando todas as filhas chegaram
+  // ao mesmo status. Sempre pergunta, mesmo no "mover sozinho": é outro card.
+  const moveParent = async (parentKey: string, childKey: string, to: string) => {
+    if (settingsRef.current.meproFlow === "off") return;
+    const [parent, children] = await Promise.all([invoke<MeproCard>("mepro_issue", { key: parentKey }), invoke<MeproCard[]>("mepro_children", { key: parentKey })]);
+    const list = children.map((c) => (c.key === childKey ? { ...c, status: to, statusCategoria: "in_progress" } : c));
+    const next = parentStatus(parent, list, to);
+    if (!next) return;
+    const dest = acceptedStatus(next, await invoke<string[]>("mepro_transitions", { key: parentKey }).catch(() => null));
+    if (!dest) return;
+    const others = list.length > 1 ? `As ${list.length} tarefas de ${parentKey} estão` : `A tarefa ${childKey} está`;
+    const ok = await ask(`${others} em "${to}" ou adiante. Mover ${parentKey} de "${parent.status}" para "${dest}" também?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
+    if (!ok) return;
+    await invoke<string>("mepro_transition", { key: parentKey, status: dest }).catch((e) => message(`Não deu para mover o card ${parentKey}: ${e}`, { title: "ME.PRO", kind: "error" }));
+  };
 
   // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
   // é registrado uma vez; o estado atual vem por esta ref.
@@ -663,6 +682,22 @@ export default function App() {
       if (key && event && meproCards[key]) moveCard(key, event, meproCards[key]);
     }
   }, [mepro, mrs, meproCards, moveCard]);
+  // Card esperando o build: quando a aba Desenvolvimento do ME.PRO mostra o
+  // deploy no trunk depois do merge, o card vai para Ready for Testing.
+  const waitingKey = Object.values(meproCards).filter((c) => c.status === WAITING_BUILD && sessionsRef.current.some((s) => meproKey(s) === c.key)).map((c) => c.key).sort().join(",");
+  useEffect(() => {
+    if (!mepro || !waitingKey || settingsRef.current.meproFlow === "off") return;
+    const check = async () => {
+      for (const key of waitingKey.split(",")) {
+        if (movedRef.current.has(`${key}:deployed`)) continue;
+        const card = meproCardsRef.current[key];
+        if (card && (await invoke<boolean>("mepro_deployed", { key }).catch(() => false))) moveCard(key, "deployed", card);
+      }
+    };
+    check();
+    const timer = window.setInterval(check, 120_000);
+    return () => window.clearInterval(timer);
+  }, [mepro, waitingKey, moveCard]);
 
   // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral), a cada 2 minutos.
   const [trees, setTrees] = useState<Record<string, MeproCard[]>>({});
