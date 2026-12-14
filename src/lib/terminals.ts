@@ -30,7 +30,7 @@ export function getTerminal(id: string): Entry {
   if (!entry) {
     const term = new Terminal({
       // Fontes de terminal que já vêm com cada sistema (Windows, macOS, Linux).
-      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "monospace",
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-code").trim() || "monospace",
       fontSize: 13,
       lineHeight: 1,
       // Desenha blocos e linhas (como o boneco do Claude) sem depender da fonte.

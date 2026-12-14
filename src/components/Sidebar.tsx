@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project, Session } from "../types";
 import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
 import { matchesSearch } from "../lib/search";
@@ -174,7 +174,7 @@ export function Sidebar(p: Props) {
     const look = fold ? aggregateLook(sessionsOf(g)) : null;
     const name = [key, g.title].filter(Boolean).join(" · ");
     return (
-      <section key={key} className="project" aria-label={name}>
+      <section key={key} className="project work-group" data-work={g.work.kind} aria-label={name}>
         <header className="project-header" data-folded={fold || undefined}>
           <button type="button" className="project-toggle" aria-expanded={!fold} title={name} onClick={() => toggle(`w:${key}`)}>
             <span className="work-key mono">{key}</span>
@@ -280,7 +280,7 @@ export function Sidebar(p: Props) {
       </label>
 
       <div className="sidebar-nav">
-        <button type="button" className="nav-row" onClick={p.onNewTask} disabled={p.projects.length === 0}>
+        <button type="button" className="nav-row nav-new" onClick={p.onNewTask} disabled={p.projects.length === 0}>
           <NewTaskIcon /> Nova tarefa <kbd>{shortcutLabel("T")}</kbd>
         </button>
         <button type="button" className="nav-row" aria-pressed={p.boardOpen} onClick={p.onBoard}>
@@ -348,7 +348,7 @@ export function Sidebar(p: Props) {
               </>
             );
             return (
-              <section key={proj.id} className="project" aria-label={proj.name}>
+              <section key={proj.id} className="project" aria-label={proj.name} style={{ "--pc": proj.color } as CSSProperties}>
                 <header className="project-header" data-folded={fold || undefined} title={proj.path}>
                   {rows.length > 0 ? (
                     <button

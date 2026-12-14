@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
@@ -217,7 +217,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
     .filter(Boolean)
     .join("\n");
   return (
-    <article className="board-card" data-attention={attention || undefined}>
+    <article className="board-card" data-attention={attention || undefined} data-working={session.status === "working" || undefined} style={{ "--pc": project.color } as CSSProperties}>
       <button type="button" className="board-card-main" onClick={onOpen} title={context}>
         <span className="board-card-ctx">
           <Monogram project={project} size={16} />
