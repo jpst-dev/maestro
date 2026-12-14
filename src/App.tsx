@@ -5,7 +5,7 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, reuseTarget, withRequest, type TaskPlan } from "./lib/source";
-import { bugPlan, classifyCard, findCardTab, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
+import { bugPlan, classifyCard, findCardTab, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
 import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
@@ -30,6 +30,7 @@ import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { markCommitted, trackWork } from "./lib/worktime";
 import { StaffLines } from "./components/StaffLines";
+import { Partitura } from "./components/Partitura";
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, clearReceipts, closeRequest, handledByCard, settle, type PermissionRequest } from "./lib/permissions";
@@ -1203,7 +1204,7 @@ export default function App() {
               </span>
               </div>
               <h1 className="session-strip-title" title={current.title}>
-                {current.kind === "maestro" ? current.title : displayTitle(current.title, current.card?.key, currentProject.name)}
+                {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name)}
               </h1>
               </div>
               <span className="spacer" />
@@ -1368,6 +1369,12 @@ export default function App() {
                         card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
                         where={whereOf(current, meproCards, trees)}
                         onCommand={(command) => sendLine(current.id, command)}
+                        score={
+                          current.kind === "maestro" && current.work && (() => {
+                            const g = groupByWork(sessions, meproCards, trees, false).pdds.find((x) => x.work.key === current.work!.key);
+                            return g ? <Partitura group={g} projects={projects} onSelect={(id) => setSelectedId(id)} /> : null;
+                          })()
+                        }
                         grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} />}
                       />
                     )

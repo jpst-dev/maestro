@@ -168,7 +168,8 @@ export function workOf(c: Classified): Work | null {
   return c.kind === "pdd" || c.kind === "repo-task" || c.kind === "bug" || c.kind === "bug-task" ? c.work : null;
 }
 
-export type StoryGroup = { key: string; title: string | null; sessions: Session[] };
+/** `done`/`total`: tarefas da história (no ME.PRO) com o dev concluído, para o progresso do PDD. */
+export type StoryGroup = { key: string; title: string | null; sessions: Session[]; done: number; total: number };
 /** Um PDD ou Bug na barra lateral: o maestro, as abas diretas e as histórias com as abas delas. */
 export type WorkGroup = { work: Work; title: string | null; maestro: Session | null; direct: Session[]; stories: StoryGroup[]; done: number; total: number };
 export type WorkGroups = { pdds: WorkGroup[]; bugs: WorkGroup[]; loose: Session[] };
@@ -227,7 +228,7 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
   const loose: Session[] = [];
   const storyOf = (g: WorkGroup, key: string) => {
     let h = g.stories.find((x) => x.key === key);
-    if (!h) g.stories.push((h = { key, title: cards[key]?.titulo ?? null, sessions: [] }));
+    if (!h) g.stories.push((h = { key, title: cards[key]?.titulo ?? null, sessions: [], done: 0, total: 0 }));
     return h;
   };
   for (const s of sessions) {
@@ -260,6 +261,11 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
     const tasks = tree.filter((c) => stories.some((h) => h.key === c.paiKey));
     g.total = tasks.length;
     g.done = tasks.filter(devDone).length;
+    for (const h of g.stories) {
+      const own = tasks.filter((c) => c.paiKey === h.key);
+      h.total = own.length;
+      h.done = own.filter(devDone).length;
+    }
     if (narrowed) g.stories = g.stories.filter((h) => h.sessions.length > 0);
     g.stories.sort(byKey);
   }
@@ -319,4 +325,10 @@ export function looseByProject(loose: Session[]): Map<string, LooseRow[]> {
 /** Árvores novas dos PDDs com aba; a que falhou agora fica com a anterior, para o progresso não sumir até a próxima leitura. */
 export function mergeTrees(prev: Record<string, MeproCard[]>, next: Record<string, MeproCard[]>, keys: string[]): Record<string, MeproCard[]> {
   return Object.fromEntries(keys.flatMap((k) => (next[k] ?? prev[k] ? [[k, next[k] ?? prev[k]]] : [])));
+}
+
+/** Estado de uma história na barra de progresso do PDD: dev concluído, em andamento ou ainda a abrir. */
+export function storyState(h: StoryGroup): "done" | "active" | "open" {
+  if (h.total > 0 && h.done === h.total) return "done";
+  return h.sessions.length > 0 || h.done > 0 ? "active" : "open";
 }
