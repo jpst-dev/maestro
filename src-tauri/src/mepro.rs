@@ -210,6 +210,43 @@ pub fn return_details(base: &str, token: &str, key: &str) -> Result<String, Stri
     Ok(out)
 }
 
+/// Primeira lista de objetos da resposta (a aba Desenvolvimento vem em
+/// `itens`, `items` ou dentro de um objeto, conforme a rota).
+fn first_list(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Array(a) => a.clone(),
+        Value::Object(o) => ["itens", "items"]
+            .iter()
+            .find_map(|k| o.get(*k).and_then(Value::as_array).cloned())
+            .or_else(|| o.values().map(first_list).find(|l| !l.is_empty()))
+            .unwrap_or_default(),
+        _ => vec![],
+    }
+}
+
+/// O código do card chegou ao trunk depois do último merge? Lê a aba
+/// Desenvolvimento: um deploy com sucesso no ambiente trunk mais novo que o
+/// último MR mergeado. Sem MR mergeado, não conta (o deploy pode ser antigo).
+pub fn deployed(base: &str, token: &str, key: &str) -> Result<bool, String> {
+    let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/development", valid_key(key)?), None)?;
+    let items = first_list(&v);
+    let text = |i: &Value, f: &str| i.get(f).and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let detail = |i: &Value, f: &str| i.pointer(&format!("/detalhe/{f}")).and_then(Value::as_str).unwrap_or("").to_string();
+    // Datas ISO em UTC ("2026-12-14T13:07:29Z") comparam como texto.
+    let merged = items
+        .iter()
+        .filter(|i| text(i, "tipo") == "mr" && text(i, "estado") == "merged")
+        .map(|i| Some(detail(i, "mergeado_em")).filter(|d| !d.is_empty()).unwrap_or_else(|| i.get("quando").and_then(Value::as_str).unwrap_or("").to_string()))
+        .max();
+    let Some(merged) = merged else { return Ok(false) };
+    Ok(items.iter().any(|i| {
+        text(i, "tipo") == "deploy"
+            && text(i, "estado") == "successful"
+            && detail(i, "ambiente").eq_ignore_ascii_case("trunk")
+            && i.get("quando").and_then(Value::as_str).unwrap_or("") > merged.as_str()
+    }))
+}
+
 /// UUID v4 (a API exige um na `idempotency_key`). Os bits aleatórios vêm do
 /// `RandomState` da biblioteca padrão, que é semeado pelo sistema a cada uso.
 fn uuid_v4() -> String {
@@ -306,6 +343,11 @@ pub async fn mepro_return_details(key: String) -> Result<String, String> {
     blocking(move || return_details(API, &stored()?, &key)).await
 }
 
+#[tauri::command]
+pub async fn mepro_deployed(key: String) -> Result<bool, String> {
+    blocking(move || deployed(API, &stored()?, &key)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +391,15 @@ mod tests {
                     (200, r#"{"key":"PF-2","comentarios":{"itens":[{"autor":"Otavio","corpo":"Retorno QA - 14/12/2026\nNão calcula.","criado_em":"2026-12-14T18:35:36Z"}],"next_cursor":null}}"#.into())
                 } else if url == "/issues/PF-2/attachments?limit=20" {
                     (200, r#"{"anexos":{"itens":[{"nome":"retorno.mp4","tipo_mime":"video/mp4","autor":"Otavio","criado_em":"2026-12-14T18:35:40Z"}]}}"#.into())
+                } else if url.starts_with("/issues/PF-") && url.ends_with("/development") {
+                    let mr = r#"{"tipo":"mr","estado":"merged","quando":"2026-12-14T13:07:29Z","detalhe":{"mergeado_em":"2026-12-14T13:07:29Z"}}"#;
+                    let deploy = |when: &str, env: &str| format!(r#"{{"tipo":"deploy","estado":"successful","quando":"{when}","detalhe":{{"ambiente":"{env}"}}}}"#);
+                    let items = match url.as_str() {
+                        "/issues/PF-5/development" => format!("{mr},{}", deploy("2026-12-14T15:00:00Z", "trunk")),
+                        "/issues/PF-6/development" => format!("{mr},{},{}", deploy("2026-12-13T10:00:00Z", "trunk"), deploy("2026-12-14T15:00:00Z", "qa")),
+                        _ => deploy("2026-12-14T15:00:00Z", "trunk"),
+                    };
+                    (200, format!(r#"{{"key":"x","desenvolvimento":{{"itens":[{items}]}}}}"#))
                 } else if url == "/issues/PF-2/transitions" {
                     (200, r#"{"key":"PF-2","status_atual":"In Development","destinos":["In Development","Code Review","Return QA"],"fonte":"me_pro"}"#.into())
                 } else if url == "/issues/PI-2/transition" {
@@ -394,6 +445,9 @@ mod tests {
         assert!(!last.contains("maestro-"), "a chave precisa ser UUID: {last}");
         assert_eq!(transitions(&base, "tok", "PF-2").unwrap(), ["In Development", "Code Review", "Return QA"]);
         assert!(transitions(&base, "tok", "../x").is_err());
+        assert!(deployed(&base, "tok", "PF-5").unwrap(), "deploy no trunk depois do merge");
+        assert!(!deployed(&base, "tok", "PF-6").unwrap(), "trunk antes do merge e QA depois não contam");
+        assert!(!deployed(&base, "tok", "PF-7").unwrap(), "sem MR mergeado não conta");
         let back = return_details(&base, "tok", "PF-2").unwrap();
         assert!(back.contains("## Otavio · 2026-12-14T18:35:36Z\n\nRetorno QA - 14/12/2026\nNão calcula."), "{back}");
         assert!(back.contains("- retorno.mp4 (video/mp4), de Otavio"), "{back}");

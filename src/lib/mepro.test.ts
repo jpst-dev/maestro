@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptedStatus, backKey, cardLine, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
+import { acceptedStatus, backKey, cardLine, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
 const card = (status: string, statusCategoria: string, macro = "PI", profundidade: string | null = "subtarefa"): MeproCard => ({ key: `${macro}-1`, titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro, profundidade, raizKey: null });
@@ -111,5 +111,32 @@ describe("volta do card", () => {
     expect(trackCard(undefined, c("Return QA", "in_progress")).back).toBe("qa");
     const t = trackCard(trackCard(undefined, c("Return QA", "in_progress")), c("Concluído", "done", "PF-2"));
     expect(t).toMatchObject({ key: "PF-2", returns: 0, back: null });
+  });
+});
+
+describe("deploy no trunk e pai junto", () => {
+  it("deploy no trunk leva a Ready for Testing, sem voltar quem já passou", () => {
+    expect(nextStatus(card(WAITING_BUILD, "in_progress", "PF", "tarefa"), "deployed")).toBe(READY_TESTING);
+    expect(nextStatus(card(IN_DEV, "in_progress", "PD", "subtarefa"), "deployed")).toBe(READY_TESTING);
+    expect(nextStatus(card(READY_TESTING, "in_progress", "PF", "tarefa"), "deployed")).toBeNull();
+    expect(nextStatus(card("Return QA", "in_progress", "PF", "tarefa"), "deployed")).toBeNull();
+    // Merge continua levando a Waiting for Build, e não passa dele.
+    expect(nextStatus(card(WAITING_BUILD, "in_progress", "PF", "tarefa"), "merged")).toBeNull();
+  });
+
+  it("o pai vai junto quando todas as filhas chegaram", () => {
+    const bug = card(IN_DEV, "in_progress", "PF", null);
+    const kid = (status: string, cat = "in_progress") => ({ status, statusCategoria: cat });
+    expect(parentStatus(bug, [kid(READY_TESTING)], READY_TESTING)).toBe(READY_TESTING);
+    expect(parentStatus(bug, [kid(READY_TESTING), kid("Concluído", "done"), kid("Cancelado", "done")], READY_TESTING)).toBe(READY_TESTING);
+    expect(parentStatus(bug, [kid(READY_TESTING), kid(IN_DEV)], READY_TESTING)).toBeNull();
+    expect(parentStatus(bug, [kid("Cancelado", "done")], READY_TESTING)).toBeNull();
+    // Nunca volta o pai, nem mexe nele com o QA.
+    expect(parentStatus(card("Preparação para QA", "in_progress", "PF", null), [kid(READY_TESTING)], READY_TESTING)).toBeNull();
+    expect(parentStatus(card("Return QA", "in_progress", "PF", null), [kid(READY_TESTING)], READY_TESTING)).toBeNull();
+    expect(parentStatus(card("Tarefas pendentes", "todo", "PD", "tarefa"), [kid(IN_DEV)], IN_DEV)).toBe(IN_DEV);
+    // Iniciativa do PI não é pai que anda junto.
+    expect(parentStatus(card("Desenvolvimento", "in_progress", "PI", "iniciativa"), [kid(READY_TESTING)], READY_TESTING)).toBeNull();
+    expect(parentStatus(undefined, [kid(READY_TESTING)], READY_TESTING)).toBeNull();
   });
 });

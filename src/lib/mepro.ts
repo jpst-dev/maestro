@@ -33,6 +33,8 @@ export const IN_REVIEW = "Revisão de Código";
 /** Revisão no PD e no PF, onde "Revisão de Código" não existe. */
 export const CODE_REVIEW = "Code Review";
 export const WAITING_BUILD = "Waiting for Build";
+/** Pronto para o QA testar; existe nos três conjuntos de status (tarefas, PF e PD). */
+export const READY_TESTING = "Ready for Testing";
 const REVIEWS = [IN_REVIEW, CODE_REVIEW];
 /** Status de dev de onde o MR aberto ou mergeado ainda leva o card adiante. */
 const DEV = [IN_DEV, "Em Andamento"];
@@ -51,6 +53,8 @@ export const reviewStatus = (card: Pick<MeproCard, "macro" | "key">): string =>
 function hasDevFlow(card: MeproCard): boolean {
   const macro = card.macro ?? card.key.split("-")[0];
   if (macro === "CP") return false;
+  // Bug, Incidente e as tarefas deles: todo o PF é de dev.
+  if (macro === "PF") return true;
   if (card.profundidade) return card.profundidade === "tarefa" || card.profundidade === "subtarefa";
   return macro !== "PI";
 }
@@ -66,8 +70,8 @@ export function meproKey(s: Pick<Session, "card" | "branch" | "kind">): string |
   return s.branch?.match(/(?:^|\/)([A-Z][A-Z0-9]*-\d+)(?![\w])/)?.[1] ?? null;
 }
 
-/** O que aconteceu: aba aberta, MR aberto para revisão ou MR mergeado. */
-export type MeproEvent = "open" | "review" | "merged";
+/** O que aconteceu: aba aberta, MR aberto para revisão, MR mergeado ou deploy no trunk. */
+export type MeproEvent = "open" | "review" | "merged" | "deployed";
 
 /** Evento do MR (rascunho ainda não é revisão). */
 export function mrEvent(cr: { state: string; draft: boolean } | null | undefined): MeproEvent | null {
@@ -87,7 +91,34 @@ export function nextStatus(card: MeproCard | undefined, event: MeproEvent): stri
   const todo = card.statusCategoria === "todo";
   if (event === "open") return todo ? IN_DEV : null;
   if (event === "review") return todo || DEV.includes(status) ? reviewStatus(card) : null;
-  return todo || DEV.includes(status) || REVIEWS.includes(status) ? WAITING_BUILD : null;
+  const built = todo || DEV.includes(status) || REVIEWS.includes(status);
+  if (event === "merged") return built ? WAITING_BUILD : null;
+  return built || status === WAITING_BUILD ? READY_TESTING : null;
+}
+
+/** Etapa de um card, para nunca levar o pai para trás. */
+function stage(c: Pick<MeproCard, "status" | "statusCategoria">): number {
+  const status = c.status ?? "";
+  if (c.statusCategoria === "done") return 9;
+  if (c.statusCategoria === "todo") return 0;
+  if (DEV.includes(status)) return 1;
+  if (REVIEWS.includes(status)) return 2;
+  if (status === WAITING_BUILD) return 3;
+  if (status === READY_TESTING || status === "Preparação para QA") return 4;
+  return 5;
+}
+
+/**
+ * O pai (Bug do PF, tarefa do PD, história) acompanha as tarefas: quando todas
+ * as filhas que não foram canceladas chegaram a `to` (ou passaram), devolve o
+ * status para o pai. Nunca volta o pai nem mexe nele com o QA ou o suporte.
+ */
+export function parentStatus(parent: MeproCard | undefined, children: Pick<MeproCard, "status" | "statusCategoria">[], to: string): string | null {
+  if (!parent || !hasDevFlow(parent) || HANDS_OFF.includes(parent.status ?? "")) return null;
+  const target = stage({ status: to, statusCategoria: "in_progress" });
+  const live = children.filter((c) => c.status !== "Cancelado");
+  if (!live.length || live.some((c) => stage(c) < target)) return null;
+  return stage(parent) < target ? to : null;
 }
 
 /**
