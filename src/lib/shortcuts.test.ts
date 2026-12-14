@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchShortcut, shortcutLabel } from "./shortcuts";
+import { isWebLink, matchShortcut, shortcutLabel, terminalKey } from "./shortcuts";
 
 const key = (code: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "shiftKey" | "altKey", boolean>> = {}) => ({
   code,
@@ -43,5 +43,35 @@ describe("shortcutLabel", () => {
   it("mostra o atalho de cada sistema", () => {
     expect(shortcutLabel("T", true)).toBe("⌘T");
     expect(shortcutLabel("T", false)).toBe("Ctrl+Shift+T");
+  });
+});
+
+describe("teclas do terminal", () => {
+  it("Ctrl+V no Windows cola pelo sistema", () => {
+    expect(terminalKey(key("KeyV", { ctrlKey: true }), false)).toBe("paste");
+  });
+  it("no macOS o Ctrl+V segue para o terminal (Cmd+V já cola)", () => {
+    expect(terminalKey(key("KeyV", { ctrlKey: true }), true)).toBeNull();
+  });
+  it("Ctrl+Shift+V e Ctrl+Alt+V não são o colar", () => {
+    expect(terminalKey(key("KeyV", { ctrlKey: true, shiftKey: true }), false)).toBeNull();
+    expect(terminalKey(key("KeyV", { ctrlKey: true, altKey: true }), false)).toBeNull();
+  });
+  it("Shift+Enter quebra linha nos dois sistemas", () => {
+    expect(terminalKey(key("Enter", { shiftKey: true }), false)).toBe("newline");
+    expect(terminalKey(key("NumpadEnter", { shiftKey: true }), true)).toBe("newline");
+  });
+  it("Enter e Ctrl+Enter seguem como estão", () => {
+    expect(terminalKey(key("Enter"), false)).toBeNull();
+    expect(terminalKey(key("Enter", { shiftKey: true, ctrlKey: true }), false)).toBeNull();
+  });
+});
+
+describe("links do terminal", () => {
+  it("abre só endereços da web", () => {
+    expect(isWebLink("https://localhost:9001/home/transactions")).toBe(true);
+    expect(isWebLink("HTTP://exemplo.com")).toBe(true);
+    expect(isWebLink("file:///C:/Windows/system32/calc.exe")).toBe(false);
+    expect(isWebLink("javascript:alert(1)")).toBe(false);
   });
 });

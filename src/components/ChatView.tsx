@@ -16,6 +16,7 @@ import {
   screenMode,
   withAttachments,
   parseTerminalPrompt,
+  isTrustPrompt,
   pendingTool,
   slashItems,
   toolActivity,
@@ -105,9 +106,12 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   // terminal (a caixa sumiu) antes do resultado chegar: o cartão fecha.
   const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
   const waiting = session.status === "input";
+  // Pasta nova: o Claude Code pergunta se confia nela antes de qualquer hook,
+  // com a aba ainda parada. A tela também é lida nesse estado.
+  const idle = session.status === "idle";
   const reqId = req?.id ?? null;
   useEffect(() => {
-    if ((!waiting && reqId == null) || !active) {
+    if ((!waiting && !idle && reqId == null) || !active) {
       setPrompt(null);
       return;
     }
@@ -125,7 +129,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     read();
     const t = window.setInterval(read, 400);
     return () => window.clearInterval(t);
-  }, [waiting, active, session.id, reqId]);
+  }, [waiting, idle, active, session.id, reqId]);
 
   // Modo de permissão lido no rodapé do terminal: o chip mostra o que o
   // terminal confirma (inclusive um Shift+Tab dado na visão terminal).
@@ -142,6 +146,8 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     return () => window.clearInterval(t);
   }, [active, session.id]);
 
+  const trust = idle && isTrustPrompt(prompt);
+  const asking = waiting || trust;
   const pending = useMemo(() => pendingTool(items), [items]);
   const todos = useMemo(() => latestTodos(items), [items]);
 
@@ -245,7 +251,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
           {items.map((it) => (
             <Item key={it.key} item={it} root={session.cwd} pendingId={pending?.id ?? null} receipts={receiptsById} onOpenFile={onOpenFile} />
           ))}
-          {waiting && !req && <PromptCard prompt={prompt} tool={pending} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
+          {asking && !req && <PromptCard prompt={prompt} tool={trust ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
         </div>
       </div>
@@ -266,7 +272,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             session={session}
             active={active}
             slash={slash}
-            locked={waiting && !!prompt}
+            locked={asking && !!prompt}
             working={working}
             onSend={onSend}
             onKeys={onKeys}
@@ -428,11 +434,11 @@ function ToolRow({ tool, root, running, receipt, onOpenFile }: { tool: ToolCall;
 
 // ---------- Aprovação e estado ----------
 
-function PromptCard({ prompt, tool, root, onKeys, onShowTerminal }: { prompt: TerminalPrompt | null; tool: ToolCall | null; root: string; onKeys: Props["onKeys"]; onShowTerminal: () => void }) {
+function PromptCard({ prompt, tool, trust, root, onKeys, onShowTerminal }: { prompt: TerminalPrompt | null; tool: ToolCall | null; trust?: boolean; root: string; onKeys: Props["onKeys"]; onShowTerminal: () => void }) {
   const v = tool ? describeTool(tool, root) : null;
   const detail = tool ? toolDetail(tool) : "";
   const question = tool?.name === "AskUserQuestion" || tool?.name === "ExitPlanMode";
-  const title = promptTitle(tool, v);
+  const title = trust ? "Confiar nesta pasta?" : promptTitle(tool, v);
   const [full, setFull] = useState(false);
   const lines = detail.split("\n");
   const long = lines.length > 14;
@@ -458,7 +464,14 @@ function PromptCard({ prompt, tool, root, onKeys, onShowTerminal }: { prompt: Te
           )}
         </>
       )}
-      {prompt?.question && (tool?.name === "AskUserQuestion" || !tool) && <div className="chat-card-question">{prompt.question}</div>}
+      {trust ? (
+        <div className="chat-card-question">
+          É a primeira vez que o Claude Code abre nesta pasta. Ele só começa, e só lê o seu primeiro pedido, depois que você confirmar que confia nos arquivos dela.
+          <div className="chat-card-target mono">{root}</div>
+        </div>
+      ) : (
+        prompt?.question && (tool?.name === "AskUserQuestion" || !tool) && <div className="chat-card-question">{prompt.question}</div>
+      )}
       {prompt ? (
         <div className="chat-card-actions">
           {prompt.options.map((o, i) => (

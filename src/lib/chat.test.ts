@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isTrustPrompt,
   buildChat,
   describeTool,
   groupTools,
@@ -373,5 +374,23 @@ describe("revisão final da parte 3", () => {
     expect(isFindKey({ ...k, defaultPrevented: true })).toBe(false);
     expect(isFindKey({ ...k, shiftKey: true })).toBe(false);
     expect(isFindKey({ ...k, ctrlKey: false })).toBe(false);
+  });
+});
+
+describe("pasta nova: pergunta de confiança", () => {
+  const trust = [
+    "╭──────────────────────────────────────────────╮",
+    "│ Do you trust the files in this folder?       │",
+    "│                                              │",
+    "│ ❯ 1. Yes, I trust this folder                │",
+    "│   2. No, exit                                │",
+    "╰──────────────────────────────────────────────╯",
+  ];
+  it("reconhece a pergunta pelas opções da tela", () => {
+    expect(isTrustPrompt(parseTerminalPrompt(trust))).toBe(true);
+  });
+  it("aprovação comum não é a pergunta de confiança", () => {
+    expect(isTrustPrompt(parseTerminalPrompt(["Do you want to proceed?", "❯ 1. Yes", "  2. No"]))).toBe(false);
+    expect(isTrustPrompt(null)).toBe(false);
   });
 });

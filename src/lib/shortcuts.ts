@@ -49,3 +49,17 @@ export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
 export function shortcutLabel(key: string, mac = isMac): string {
   return mac ? `⌘${key}` : `Ctrl+Shift+${key}`;
 }
+
+/**
+ * Teclas que o terminal trata diferente do xterm puro:
+ * - "paste": Ctrl+V no Windows/Linux vira o colar do sistema (o xterm mandaria ^V);
+ * - "newline": Shift+Enter quebra linha no Claude Code (ESC+Enter, como o /terminal-setup).
+ */
+export function terminalKey(e: KeyLike, mac: boolean): "paste" | "newline" | null {
+  if (!mac && e.code === "KeyV" && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) return "paste";
+  if ((e.code === "Enter" || e.code === "NumpadEnter") && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) return "newline";
+  return null;
+}
+
+/** Link do terminal que pode abrir no navegador do sistema. */
+export const isWebLink = (uri: string) => /^https?:\/\//i.test(uri);
