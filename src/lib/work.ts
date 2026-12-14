@@ -274,8 +274,20 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
 }
 
 /** Botões de filtro do quadro: um por PDD ou Bug, com o progresso do dev no PDD. Sem contar abas maestro. */
-export function workChips(sessions: Session[], trees: Record<string, MeproCard[]>): { key: string; label: string; count: number; tip: string }[] {
-  const g = groupByWork(sessions, {}, trees, false);
+export type WorkChip = {
+  key: string;
+  kind: Work["kind"];
+  /** Título do PDD/Bug no ME.PRO (null sem token ou ainda sem resposta). */
+  title: string | null;
+  label: string;
+  count: number;
+  tip: string;
+  /** Estado de cada história do PDD, na ordem: a barrinha do filtro. */
+  segs: ReturnType<typeof storyState>[];
+};
+
+export function workChips(sessions: Session[], trees: Record<string, MeproCard[]>, cards: Record<string, MeproCard> = {}): WorkChip[] {
+  const g = groupByWork(sessions, cards, trees, false);
   return [...g.pdds, ...g.bugs]
     .map((w) => {
       const count = sessions.filter((s) => s.kind !== "maestro" && s.work?.key === w.work.key).length;
@@ -283,10 +295,13 @@ export function workChips(sessions: Session[], trees: Record<string, MeproCard[]
       const tabs = `${count} aba${count === 1 ? "" : "s"}`;
       return {
         key: w.work.key,
+        kind: w.work.kind,
+        title: w.title,
         label: progress ? `${w.work.key} · ${w.done}/${w.total}` : w.work.key,
         count,
         // A dica diz o que cada número é: progresso do dev e quantas abas o filtro mostra.
-        tip: [w.work.kind === "pdd" ? `PDD ${w.work.key}` : `Bug ${w.work.key}`, progress && `${w.done} de ${w.total} tarefas com o dev concluído`, tabs].filter(Boolean).join(" · "),
+        tip: [w.work.kind === "pdd" ? `PDD ${w.work.key}` : `Bug ${w.work.key}`, w.title, progress && `${w.done} de ${w.total} tarefas com o dev concluído`, tabs].filter(Boolean).join(" · "),
+        segs: w.work.kind === "pdd" ? w.stories.map(storyState) : [],
       };
     })
     .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));

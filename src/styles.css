@@ -917,9 +917,25 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
    ========================================================================== */
 
 .board { flex-grow: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
-.board-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-height: 56px; padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--border); }
-.board-bar h1 { font-size: var(--text-lg); margin: 0; }
+/* Cabeçalho como o da sessão: título grande em cima, o que é embaixo; à direita, se está ao vivo. */
+.board-bar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-5) var(--space-3); border-bottom: 1px solid var(--border); background-image: linear-gradient(180deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent); }
+.board-head { display: flex; flex-direction: column; gap: var(--space-0); min-width: 0; }
+.board-bar h1 { font-size: var(--text-xl); font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; margin: 0; }
+.board-sub { font-size: var(--text-sm); color: var(--muted); }
+.board-live { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--muted); }
+.board-live[data-live]::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 22%, transparent); animation: breathe 2.6s ease-in-out infinite; }
+.board-refresh svg { width: 14px; height: 14px; }
+.board-refresh[data-spin] svg { animation: spin 0.9s linear infinite; }
 .board-filter { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-3) var(--space-5) 0; }
+/* Chip de PDD/Bug: barrinha das histórias, chave em pílula e o título do card. */
+.board-chip-work { max-width: 340px; }
+.board-chip-key { flex-shrink: 0; font-size: var(--text-xs); color: var(--accent); }
+.board-chip-work[data-kind="bug"] .board-chip-key { color: var(--danger-text); }
+.board-chip-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-chip-segs { display: inline-flex; gap: 2px; flex-shrink: 0; }
+.board-chip-segs i { width: 8px; height: 3px; border-radius: var(--radius-pill); background: var(--border-strong); }
+.board-chip-segs i[data-state="done"] { background: var(--success); }
+.board-chip-segs i[data-state="active"] { background: var(--accent); }
 .board-filter button { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--control-sm); padding: 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-pill); background-color: transparent; color: var(--muted); font-size: var(--text-sm); cursor: pointer; }
 .board-filter button:hover { color: var(--text); border-color: var(--border-strong); }
 .board-filter button[aria-pressed="true"] { background-color: var(--selected); border-color: var(--border-strong); color: var(--text); }
@@ -930,7 +946,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 /* Raias: cor só no ponto, no nome e num brilho suave no topo. Mesma largura,
    cheias ou vazias, sem passar de 340 px. */
 .board-columns { flex-grow: 1; min-height: 0; display: flex; margin-top: var(--space-3); border-top: 1px solid var(--border); overflow-x: auto; }
-.board-column { --lane: var(--faint); flex: 1 1 0; min-width: 260px; max-width: 360px; display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; overflow-y: auto; padding: var(--space-3); border-left: 1px solid var(--border); background-image: linear-gradient(color-mix(in srgb, var(--lane) 7%, transparent), transparent 140px); }
+.board-column { --lane: var(--faint); flex: 1 1 0; min-width: 220px; max-width: 360px; display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; overflow-y: auto; padding: var(--space-3); border-left: 1px solid var(--border); background-image: linear-gradient(color-mix(in srgb, var(--lane) 7%, transparent), transparent 140px); }
 .board-column:first-child { border-left: none; }
 /* Parada: primeira, mais estreita e recolhível num trilho com o total. */
 .board-column[data-lane="idle"] { --lane: var(--muted); flex: 0.75 1 0; min-width: 220px; max-width: 280px; }
@@ -943,17 +959,42 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-fold:hover { background-image: linear-gradient(var(--hover), var(--hover)); color: var(--text); }
 .board-fold .board-lane-name { writing-mode: vertical-rl; color: inherit; }
 .board-fold .board-count { margin: 0; }
-.board-column[data-lane="working"] { --lane: var(--working); }
-.board-column[data-lane="action"] { --lane: var(--attention); }
-.board-column[data-lane="review"] { --lane: var(--muted); }
-.board-column[data-lane="ready"] { --lane: var(--success); }
-.board-column[data-lane="merged"] { --lane: var(--merged); }
-.board-column > header { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-0) var(--space-1) var(--space-2); font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
-.board-lane-name { color: var(--lane); }
-.board-column[data-lane="review"] .board-lane-name { color: var(--text-secondary); }
+.board [data-lane] { --lane: var(--faint); }
+.board [data-lane="idle"] { --lane: var(--muted); }
+.board [data-lane="working"] { --lane: var(--working); }
+.board [data-lane="action"] { --lane: var(--attention); }
+.board [data-lane="review"] { --lane: var(--muted); }
+.board [data-lane="ready"] { --lane: var(--success); }
+.board [data-lane="merged"] { --lane: var(--merged); }
+.board-column > header, .board-lane-h { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-0) var(--space-1) var(--space-2); font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
+.board-lane-name { color: var(--text); }
 .board-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--lane); flex-shrink: 0; box-shadow: 0 0 0 3px color-mix(in srgb, var(--lane) 22%, transparent); }
 .board-count { margin-left: auto; color: var(--muted); font-weight: 500; font-size: var(--text-xs); letter-spacing: 0; }
 .board-empty { margin: var(--space-1) var(--space-0); }
+.board-card-meter { margin-left: auto; }
+
+/* PDD no quadro: uma raia por história atravessando as colunas, como uma pauta. */
+.board-stories { --story-w: 180px; flex-grow: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); padding: 0 var(--space-5) var(--space-5); }
+.board-story-head, .board-story { display: grid; grid-template-columns: minmax(150px, var(--story-w)) repeat(var(--lanes), minmax(170px, 1fr)); column-gap: var(--space-2); min-width: calc(150px + var(--lanes) * 178px); }
+.board-story-head { position: sticky; top: 0; z-index: 2; padding: var(--space-2) var(--space-3) 0; background: var(--panel); }
+.board-story-label { align-self: center; padding-bottom: var(--space-2); font-size: var(--text-sm); color: var(--muted); }
+.board-story { position: relative; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--bg-deep) 40%, transparent); }
+.board-story[data-state="active"]:has(.meter) { border-color: color-mix(in srgb, var(--working) 35%, var(--border)); }
+.board-story:has(.board-card[data-attention]) { border-color: color-mix(in srgb, var(--attention) 40%, var(--border)); }
+.board-story[data-empty] { border-style: dashed; background: none; }
+.board-story-info { display: grid; grid-template-columns: auto 1fr; align-content: start; column-gap: var(--space-2); row-gap: var(--space-1); min-width: 0; padding: var(--space-1) var(--space-2) 0 0; }
+.board-story-dot { grid-row: 1; width: 10px; height: 10px; margin-top: 3px; border-radius: 50%; border: 2px solid var(--accent); background: var(--accent); }
+.board-story[data-state="done"] .board-story-dot { border-color: var(--success); background: var(--success); }
+.board-story[data-state="open"] .board-story-dot { background: none; border-style: dashed; border-color: var(--faint); }
+.board-story[data-loose] .board-story-dot { background: none; border-color: var(--muted); }
+.board-story-key { grid-column: 2; font-size: var(--text-xs); color: var(--accent); }
+.board-story[data-state="open"] .board-story-key { color: var(--muted); }
+.board-story-title { grid-column: 2; font-size: var(--text-md); font-weight: 600; line-height: 1.3; color: var(--text); }
+.board-story-meta { grid-column: 2; display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-xs); color: var(--muted); }
+.board-story-done { color: var(--success-text); }
+.board-story-cell { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 64px; padding: var(--space-1); border-radius: var(--radius); background: rgb(157 180 255 / 0.018); }
+.board-story-open { grid-column: 2 / -1; display: flex; align-items: center; justify-content: center; min-height: 64px; }
+.board-story-open .btn { border: 1px dashed var(--border-strong); border-radius: var(--radius-pill); color: var(--accent); }
 
 /* Card: de quem é (projeto e card do ME.PRO), o que é (título), o que está
    acontecendo (último passo), como está o MR (rodapé) e, só quando há, a ação.
@@ -976,7 +1017,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-card-ctx > * { flex-shrink: 0; }
 /* Sem espaço, o nome do projeto some primeiro (o ícone já diz qual é); o status do card, por último. */
 .board-ctx-project { flex-shrink: 100; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board-ctx-key { color: var(--text); font-size: 11px; }
+.board-ctx-key { color: var(--accent); font-size: 11px; }
 .board-pill { flex-shrink: 1; min-width: 0; padding: 0 7px; border-radius: var(--radius-pill); line-height: 18px; font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--neutral-soft); color: var(--text-secondary); }
 .board-pill[data-cat="in_progress"] { background: var(--accent-soft); color: var(--accent-soft-text); }
 .board-pill[data-cat="done"] { background: var(--success-soft); color: var(--success-text); }

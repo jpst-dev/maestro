@@ -1153,6 +1153,11 @@ export default function App() {
                 setView("sessions");
               }}
               onConnect={() => setSettingsOpen(true)}
+              onOpenMaestro={(key, story) =>
+                openMaestro(key, story)
+                  .then(() => setView("sessions"))
+                  .catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))
+              }
               feedbackMode={settings.feedbackMode}
               onFeedback={sendFeedback}
             />

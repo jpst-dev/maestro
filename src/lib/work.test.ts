@@ -241,8 +241,8 @@ describe("groupByWork", () => {
 
   it("filtros do quadro por trabalho, com progresso", () => {
     expect(workChips([aba6034, aba6037, abaBug], { "PI-5877": [h6023, t6034, t6037] })).toEqual([
-      { key: "PF-94400", label: "PF-94400", count: 1, tip: "Bug PF-94400 · 1 aba" },
-      { key: "PI-5877", label: "PI-5877 · 1/2", count: 2, tip: "PDD PI-5877 · 1 de 2 tarefas com o dev concluído · 2 abas" },
+      { key: "PF-94400", kind: "bug", title: null, label: "PF-94400", count: 1, tip: "Bug PF-94400 · 1 aba", segs: [] },
+      { key: "PI-5877", kind: "pdd", title: null, label: "PI-5877 · 1/2", count: 2, tip: "PDD PI-5877 · 1 de 2 tarefas com o dev concluído · 2 abas", segs: ["active"] },
     ]);
   });
 });
