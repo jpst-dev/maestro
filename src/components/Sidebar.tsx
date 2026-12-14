@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project, Session } from "../types";
 import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
 import { matchesSearch } from "../lib/search";
 import { glanceOf, railLabel } from "../lib/glance";
 import { useNow } from "../lib/useNow";
-import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
+import { groupByWork, looseByProject, storyState, type WorkGroup } from "../lib/work";
 import { MAESTRO_PROJECT } from "../lib/maestro";
 import { displayTitle } from "../lib/projects";
 import type { MeproCard } from "../lib/mepro";
@@ -146,6 +146,7 @@ export function Sidebar(p: Props) {
         type="button"
         className="session-row"
         data-depth={depth || undefined}
+        data-kind={s.kind === "maestro" ? "maestro" : undefined}
         data-attention={needsYou(s)}
         aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
         data-detail={g.detail ? "" : undefined}
@@ -155,7 +156,7 @@ export function Sidebar(p: Props) {
         onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
       >
         <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
-        {proj && <Monogram project={proj} size={14} />}
+        {s.kind === "maestro" ? <img className="maestro-baton" src={LOGO} alt="" width={16} height={16} /> : proj && <Monogram project={proj} size={14} />}
         <span className="session-main">
           <span className="session-line">
             <span className="session-title">{s.kind === "maestro" ? s.title : displayTitle(s.title, s.card?.key, proj?.name)}</span>
@@ -174,7 +175,7 @@ export function Sidebar(p: Props) {
     const look = fold ? aggregateLook(sessionsOf(g)) : null;
     const name = [key, g.title].filter(Boolean).join(" · ");
     return (
-      <section key={key} className="project" aria-label={name}>
+      <section key={key} className="project work-group" data-work={g.work.kind} aria-label={name}>
         <header className="project-header" data-folded={fold || undefined}>
           <button type="button" className="project-toggle" aria-expanded={!fold} title={name} onClick={() => toggle(`w:${key}`)}>
             <span className="work-key mono">{key}</span>
@@ -190,6 +191,13 @@ export function Sidebar(p: Props) {
           </button>
           {look && <StatusIcon look={look} size={12} label={`${key}: ${LOOK_LABEL[look]}`} />}
         </header>
+        {g.work.kind === "pdd" && g.stories.length > 0 && (
+          <span className="work-segs" aria-hidden="true">
+            {g.stories.map((h) => (
+              <i key={h.key} data-state={storyState(h)} />
+            ))}
+          </span>
+        )}
         {!fold && (
           <>
             {g.maestro
@@ -207,7 +215,7 @@ export function Sidebar(p: Props) {
               const hFold = empty || folded(`h:${h.key}`);
               const hName = [h.key, h.title].filter(Boolean).join(" · ");
               return (
-                <div key={h.key} className="story" role="group" aria-label={hName}>
+                <div key={h.key} className="story" role="group" aria-label={hName} data-state={storyState(h)}>
                   <button
                     type="button"
                     className="session-row story-toggle"
@@ -280,7 +288,7 @@ export function Sidebar(p: Props) {
       </label>
 
       <div className="sidebar-nav">
-        <button type="button" className="nav-row" onClick={p.onNewTask} disabled={p.projects.length === 0}>
+        <button type="button" className="nav-row nav-new" onClick={p.onNewTask} disabled={p.projects.length === 0}>
           <NewTaskIcon /> Nova tarefa <kbd>{shortcutLabel("T")}</kbd>
         </button>
         <button type="button" className="nav-row" aria-pressed={p.boardOpen} onClick={p.onBoard}>
@@ -348,7 +356,7 @@ export function Sidebar(p: Props) {
               </>
             );
             return (
-              <section key={proj.id} className="project" aria-label={proj.name}>
+              <section key={proj.id} className="project" aria-label={proj.name} style={{ "--pc": proj.color } as CSSProperties}>
                 <header className="project-header" data-folded={fold || undefined} title={proj.path}>
                   {rows.length > 0 ? (
                     <button

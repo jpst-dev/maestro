@@ -26,7 +26,9 @@ type Props = {
   card?: MeproCard;
   /** História e PDD/Bug da aba ("onde estou"). */
   where: ReturnType<typeof whereOf>;
-  /** Aba maestro: a concessão do PDD, logo depois do PDD. */
+  /** Aba maestro: a partitura do PDD (histórias e abas), logo depois do PDD. */
+  score?: ReactNode;
+  /** Aba maestro: a concessão do PDD, depois da partitura. */
   grant?: ReactNode;
   /** Digita um comando no Claude da aba (ex.: /compact). */
   onCommand: (command: string) => void;
@@ -138,7 +140,7 @@ const REVIEW_LABELS = new Set(["Esperando review", "Mudanças pedidas", "Aprovad
  * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
  * seção recolhe pelo título.
  */
-export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where, grant, onCommand }: Props) {
+export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
   const [closed, toggle] = useClosed();
   const items = useChatItems(session.id);
   const entries = useTranscript(session.id);
@@ -257,6 +259,12 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
           )}
         </div>
       </Fold>
+
+      {score && (
+        <Fold id="score" title="Partitura do PDD" closed={closed} onToggle={toggle}>
+          {score}
+        </Fold>
+      )}
 
       {grant}
 

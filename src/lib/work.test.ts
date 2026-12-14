@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
-import { classifiedLabel, classifyCard, devDone, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, bugPlan, findCardTab, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -158,6 +158,16 @@ describe("groupByWork", () => {
     expect([p.done, p.total]).toEqual([1, 2]); // t6034 Waiting for Build
     expect(g.bugs.map((b) => [b.work.key, b.direct.length])).toEqual([["PF-94400", 1]]);
     expect(g.loose.map((s) => s.id)).toEqual([abaSolta.id]);
+  });
+
+  it("progresso por história: concluída, em andamento ou a abrir", () => {
+    const t6040 = mc("PI-6040", "Tarefa", "subtarefa", "PI-6024", { status: "Waiting for Build", statusCategoria: "in_progress" });
+    const h6025 = mc("PI-6025", "Tarefa", "tarefa", "PI-5877");
+    const g = groupByWork([aba6034, aba6037], cards, { "PI-5877": [h6023, t6034, t6037, h6024, t6040, h6025] }, false);
+    const [s23, s24, s25] = g.pdds[0].stories;
+    expect([s23.done, s23.total, storyState(s23)]).toEqual([1, 2, "active"]);
+    expect([s24.done, s24.total, storyState(s24)]).toEqual([1, 1, "done"]); // sem aba, mas com o dev concluído
+    expect([s25.done, s25.total, storyState(s25)]).toEqual([0, 0, "open"]);
   });
 
   it("história de sessão que ainda não está na árvore também aparece", () => {

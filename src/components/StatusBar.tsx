@@ -85,7 +85,7 @@ export function StatusBar({ sessions, onSettings }: { sessions: Session[]; onSet
       )}
       {working > 0 && (
         <span className="statusbar-item">
-          <span className="statusbar-dot" aria-hidden="true" />
+          <span className="meter" aria-hidden="true"><i /><i /><i /></span>
           {working} trabalhando
         </span>
       )}

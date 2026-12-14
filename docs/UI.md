@@ -3,8 +3,15 @@
 Regras para toda tela nova ou mudança visual. Se uma regra atrapalhar, mude o
 guia no mesmo PR e explique o porquê.
 
-Referência visual: o [agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)
-(Apache-2.0; ver `THIRD_PARTY_NOTICES.md`). Dele vêm a base grafite, o painel
+Identidade: **Regência** (2026-12). A marca do site e do logo levada para o app:
+fundo azul-noite (`#131317` da marca), traço azul `#9db4ff` para ação e foco, e
+o ponto laranja `#f5b14c` só para "precisa de você". Cada projeto é uma linha de
+pauta na barra lateral, e o estado de cada sessão é uma nota nela. Linhas de
+regência aparecem ao fundo da marca e do cabeçalho da sessão (`StaffLines`).
+Protótipo: `https://claude.ai/artifact/VwRdnom9fn4T3fQ3HY9zLr`.
+
+Estrutura vinda do [agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)
+(Apache-2.0; ver `THIRD_PARTY_NOTICES.md`). Dele vêm o painel
 central flutuante, as linhas de 1 px no lugar de cartões e a barra lateral
 compacta. Do Maestro fica a sigla colorida do projeto em todo lugar.
 
@@ -13,7 +20,7 @@ compacta. Do Maestro fica a sigla colorida do projeto em todo lugar.
 1. **Projeto à primeira vista.** Cor + sigla do projeto aparecem em todo lugar
    que mostra uma sessão (barra lateral, aba, cabeçalho, quadro). É a razão de
    existir do app; nada pode competir com isso.
-2. **A atenção vai para o que precisa de você.** Só "Precisa de você" (âmbar) e
+2. **A atenção vai para o que precisa de você.** Só "Precisa de você" (laranja do logo) e
    "Erro" (vermelho) têm cor de estado. Trabalhando, terminou e pronta ficam
    neutros (`--text-secondary`/`--faint`) e se distinguem pela forma do ícone.
    A cor do resto da tela é do projeto.
@@ -36,7 +43,7 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 | Superfícies | `--bg-deep` `--bg` `--panel` `--raised` `--selected` | grafite quase neutro, do fundo para a frente: fundo do app e barra lateral → painel central (terminal, editor, chat) → cartões e grupos → selecionado |
 | Bordas | `--border` `--border-strong` | branco a 7% / 12%: divisórias / contorno de campo e botão. Borda separa regiões; não contorne cada linha |
 | Texto | `--text` `--text-secondary` `--muted` | principal / resumo / metadados. `--faint` só em ícone, nunca em texto |
-| Ação | `--accent` `--accent-ink` `--accent-soft*` | quase branco: foco, link, botão principal (texto escuro), item escolhido. Cor de verdade fica para estado e projeto |
+| Ação | `--accent` `--accent-ink` `--accent-soft*` | azul do traço do logo: foco, link, botão principal (texto escuro), item escolhido |
 | Estados | `--working` `--attention*` `--danger*` `--success*` `--merged` `--exited` | sempre com forma ou texto junto (ver abaixo) |
 | Interação | `--hover` `--pressed` | camadas translúcidas por cima do fundo que já existe (ver "Hover") |
 | Espaço | `--space-1` 4 · `-2` 8 · `-3` 12 · `-4` 16 · `-5` 20 · `-6` 24 · `-8` 32 (`--space-0` 2 só dentro de controle) | todo `padding`, `margin` e `gap`. Grade de 4 px: nada de 5, 6, 10, 14, 18 |
@@ -50,8 +57,10 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 Cores de projeto ficam em `PROJECT_COLORS` (`src/lib/projects.ts`). Texto sobre
 a cor do projeto usa `--bg`.
 
-Fontes do sistema, sem empacotar nada (app leve): Segoe UI Variable/Segoe UI no
-Windows, San Francisco no macOS; Cascadia Mono no código, igual ao terminal.
+Geist (interface) e Geist Mono (branch, chave, atalho), empacotadas com
+`@fontsource` (SIL OFL 1.1, uns 150 KB) para o app funcionar sem internet.
+Terminal e editor usam `--font-code` (Cascadia Mono primeiro), que cobre os
+símbolos do Claude Code (⏺ ⎿ ✻) melhor que a Geist Mono.
 
 O editor (`src/components/code/editor.ts`) usa `var(--token)` no tema do
 CodeMirror e o terminal (`src/lib/terminals.ts`) lê os tokens com
@@ -251,3 +260,14 @@ no navegador com projetos de exemplo, sem o Tauri. No console, `preview.task(...
 - [ ] Ícones com `aria-label` e dica
 - [ ] Vazio, carregando, erro e nomes longos testados
 - [ ] Print no PR (antes/depois)
+
+## Movimento
+
+Movimento só onde há trabalho acontecendo, e tudo some com
+`prefers-reduced-motion`:
+
+- `.meter` (barras que sobem e descem): sessões trabalhando, na faixa de status.
+- Brilho lento (`glow-attention`) no cartão que precisa de você, no chat e no quadro.
+- Ponto do `StaffLines`: percorre as linhas quando a sessão trabalha (azul);
+  parado e pulsando quando espera você (laranja); sem ponto quando parada.
+- Quadro: uma luz corre na base do card que está trabalhando.
