@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
-import { DEFAULT_MEPRO_URL } from "../lib/source";
+import { DEFAULT_MEPRO_URL, DEFAULT_TEMPLATES, TEMPLATE_ORIGINS, type TemplateOrigin } from "../lib/source";
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { diagnosticsText, invoke, type EnvReport } from "../lib/diagnostics";
@@ -241,6 +241,9 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome da tarefa) e <span className="mono">{"{repo}"}</span> o nome do
           repositório. Cada projeto pode ter a sua em "…" › Configurações do projeto.
         </p>
+
+        <label>Primeiro pedido das tarefas</label>
+        <PromptTemplates />
 
         <label htmlFor="feedback-mode">Quando o PR pedir algo (CI falhou, mudanças pedidas, conflito)</label>
         <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
@@ -869,6 +872,58 @@ function BuildServerConnect(p: {
 }
 
 /** "Copiar diagnóstico" e "Abrir pasta de logs": o que mandar quando algo der errado. */
+const TEMPLATE_LABELS: Record<TemplateOrigin, string> = {
+  card: "Card do ME.PRO",
+  jira: "Issue do Jira",
+  issue: "Issue do GitHub ou GitLab",
+  link: "Link",
+};
+
+/** Modelos do primeiro pedido: editados num arquivo, fora do app; sem arquivo, vale o padrão. */
+function PromptTemplates() {
+  const [custom, setCustom] = useState<Partial<Record<TemplateOrigin, string>>>({});
+  const [error, setError] = useState<string | null>(null);
+  const load = () => void invoke<Partial<Record<TemplateOrigin, string>>>("templates_read").then(setCustom, () => {});
+  useEffect(() => {
+    load();
+    // Volta do editor: atualiza Padrão/Personalizado.
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, []);
+  const run = (p: Promise<unknown>) => p.then(() => (setError(null), load()), (e) => setError(String(e)));
+  return (
+    <>
+      <div className="template-list">
+        {TEMPLATE_ORIGINS.map((o) => (
+          <div key={o} className="update-row template-row">
+            <span>{TEMPLATE_LABELS[o]}</span>
+            <span className={`small${custom[o] ? "" : " muted"}`}>{custom[o] ? "Personalizado" : "Padrão"}</span>
+            <button type="button" className="btn-small" onClick={() => run(invoke("template_edit", { origin: o, default: DEFAULT_TEMPLATES[o] }))}>
+              Editar
+            </button>
+            {custom[o] ? (
+              <button type="button" className="btn-small btn-ghost" onClick={() => run(invoke("template_reset", { origin: o }))}>
+                Restaurar padrão
+              </button>
+            ) : (
+              <span />
+            )}
+          </div>
+        ))}
+      </div>
+      <p className={`small hint${error ? " error" : " muted"}`}>
+        {error ?? (
+          <>
+            O texto que vai sozinho para o Claude quando a tarefa nasce de cada origem. Editar abre o arquivo no seu editor (na primeira vez, com o texto padrão); vale
+            na próxima tarefa. Variáveis: <span className="mono">{"{chave}"}</span>, <span className="mono">{"{titulo}"}</span>, <span className="mono">{"{numero}"}</span> (issue) e{" "}
+            <span className="mono">{"{url}"}</span> (link). O que você escreve na Nova tarefa continua indo no fim.
+          </>
+        )}
+      </p>
+    </>
+  );
+}
+
 function SupportRow(p: { version: string }) {
   const [state, setState] = useState<"idle" | "busy" | "copied" | "error">("idle");
   const copy = async () => {

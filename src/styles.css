@@ -1086,6 +1086,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .dialog .task-launch select { width: 100%; min-width: 0; }
 .dialog .update-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--text-sm); }
 .dialog .support-row { justify-content: flex-start; gap: var(--space-2); }
+/* Uma grade só para as linhas: os botões ficam alinhados mesmo sem o "Restaurar padrão". */
+.template-list { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: var(--space-1) var(--space-2); }
+.dialog .template-row { display: contents; }
 
 /* Configuração inicial (Onboarding.tsx): etapas à esquerda, conteúdo e ações à direita */
 .onboarding .onb-steps { width: 248px; flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-6) var(--space-3); border-right: 1px solid var(--border); }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "../lib/diagnostics";
 import type { Project, TaskTarget, Worktree } from "../types";
-import { parseSource, planTask, SOURCE_HINT, type IssueDetails, type TaskPlan } from "../lib/source";
+import { parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type TaskPlan, type TemplateOrigin } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { MODE_LABEL } from "../lib/chat";
 import type { Settings } from "../lib/storage";
@@ -53,6 +53,9 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [target, setTarget] = useState<string>("new-worktree");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Modelos do primeiro pedido que a pessoa personalizou (Configurações › Geral).
+  const [templates, setTemplates] = useState<Partial<Record<TemplateOrigin, string>>>({});
+  useEffect(() => void invoke<Partial<Record<TemplateOrigin, string>>>("templates_read").then(setTemplates, () => {}), []);
   const [myCards, setMyCards] = useState<MeproCard[]>([]);
   useEffect(() => {
     if (meproConnected) invoke<MeproCard[]>("mepro_my_cards").then(setMyCards).catch(() => {});
@@ -152,7 +155,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const current = details && details.key === detailsKey ? details : null;
   const issue = current && "issue" in current ? current.issue : null;
   const reading = !!current && "loading" in current;
-  const plan = planTask(title, source, meproUrl, issue);
+  const plan = withTemplate(planTask(title, source, meproUrl, issue), title, source, templates, issue);
   const fromBranch = source?.kind === "branch";
   const maestroKey = action !== "maestro" ? null : classified?.kind === "pdd" ? classified.work.key : (initiative?.key ?? null);
   const maestroOpen = !!maestroKey && maestroKeys.includes(maestroKey);

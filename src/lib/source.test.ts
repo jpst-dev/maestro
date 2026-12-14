@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardUrl, parseSource, planTask, reuseTarget, withRequest } from "./source";
+import { cardUrl, DEFAULT_TEMPLATES, fillTemplate, parseSource, planTask, reuseTarget, withRequest, withTemplate } from "./source";
 import { ME_MEPRO_URL } from "./edition";
 
 /** Como no ME.Maestro: ME.PRO configurado. */
@@ -131,5 +131,38 @@ describe("withRequest", () => {
   it("pedido vazio não muda nada", () => {
     expect(withRequest("Leia o card PI-1.", "   ")).toBe("Leia o card PI-1.");
     expect(withRequest(null, "")).toBeNull();
+  });
+});
+
+describe("modelos do primeiro pedido", () => {
+  it("troca as variáveis e some com o parêntese vazio", () => {
+    expect(fillTemplate("Card {chave} ({titulo}). {nada}", { chave: "PF-1", titulo: "" })).toBe("Card PF-1. {nada}");
+    expect(fillTemplate("Card {chave} ({titulo})", { chave: "PF-1", titulo: "Login" })).toBe("Card PF-1 (Login)");
+  });
+
+  it("usa o modelo só da origem personalizada", () => {
+    const card = planTask("Login", { kind: "card", key: "PF-1" });
+    const own = withTemplate(card, "Login", { kind: "card", key: "PF-1" }, { card: "Faça o card {chave}: {titulo}" });
+    expect(own.prompt).toBe("Faça o card PF-1: Login");
+    expect(own.branch).toBe(card.branch);
+    // Jira sem modelo: segue o padrão.
+    const jira = planTask("", { kind: "jira", key: "APP-7" });
+    expect(withTemplate(jira, "", { kind: "jira", key: "APP-7" }, { card: "x" }).prompt).toBe(jira.prompt);
+    // Modelo em branco vale como padrão.
+    expect(withTemplate(card, "Login", { kind: "card", key: "PF-1" }, { card: "  \n" }).prompt).toBe(card.prompt);
+  });
+
+  it("issue e link têm as suas variáveis, branch não tem modelo", () => {
+    expect(withTemplate(planTask("", { kind: "issue", number: 12 }), "", { kind: "issue", number: 12 }, { issue: "Issue #{numero}" }).prompt).toBe("Issue #12");
+    expect(withTemplate(planTask("", { kind: "link", url: "https://x.dev/a" }), "", { kind: "link", url: "https://x.dev/a" }, { link: "Leia {url}" }).prompt).toBe("Leia https://x.dev/a");
+    const br = planTask("", { kind: "branch", branch: "feature/x" });
+    expect(withTemplate(br, "", { kind: "branch", branch: "feature/x" }, { card: "x" })).toBe(br);
+  });
+
+  it("o texto padrão de cada origem só usa variáveis conhecidas", () => {
+    const known: Record<string, string[]> = { card: ["chave", "titulo"], jira: ["chave", "titulo"], issue: ["numero", "titulo"], link: ["url"] };
+    for (const [o, text] of Object.entries(DEFAULT_TEMPLATES)) {
+      for (const [, v] of text.matchAll(/\{(\w+)\}/g)) expect(known[o]).toContain(v);
+    }
   });
 });
