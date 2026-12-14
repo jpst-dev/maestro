@@ -1,4 +1,4 @@
-import type { Session } from "../types";
+import type { MeproBack, MeproTrack, Session } from "../types";
 
 /** Card como a API do ME.PRO devolve (campos que o app pede). */
 export type MeproCard = {
@@ -102,3 +102,26 @@ export function acceptedStatus(to: string, destinos: string[] | null): string | 
 
 /** "In Development · Ana Souza" */
 export const cardLine = (c: MeproCard) => [c.status, c.responsavelNome].filter(Boolean).join(" · ");
+
+export const RETURN_QA = "Return QA";
+export const BACK_LABEL: Record<MeproBack, string> = { qa: "Voltou do QA", reopened: "Card reaberto" };
+
+/**
+ * Atualiza o acompanhamento do card com o status lido agora. Uma volta é
+ * entrar em Return QA ou sair de um status concluído para um não concluído;
+ * ela fica marcada até o card mudar de novo. Card já em Return QA na primeira
+ * leitura também conta, para o aviso não se perder com o app fechado.
+ */
+export function trackCard(prev: MeproTrack | undefined, card: Pick<MeproCard, "key" | "status" | "statusCategoria">): MeproTrack {
+  const status = card.status ?? "";
+  const category = card.statusCategoria;
+  // Outro card (a sessão trocou de branch): começa do zero.
+  if (prev?.key !== card.key) prev = undefined;
+  if (prev && prev.status === status) return prev;
+  const back: MeproBack | null =
+    status === RETURN_QA ? "qa" : prev?.category === "done" && category !== null && category !== "done" ? "reopened" : null;
+  return { key: card.key, status, category, returns: (prev?.returns ?? 0) + (back ? 1 : 0), back };
+}
+
+/** Chave do aviso de uma volta: card + número da volta (a próxima reprovação gera outra). */
+export const backKey = (t: MeproTrack) => `mepro:${t.key}:${t.returns}`;

@@ -295,7 +295,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
-  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds);
+  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
   const sent = fb && session.feedback?.key === fb.key ? session.feedback.at : null;
   const busy = !canSendNow(session);
   const status = cardStatus(session, cr, builds);

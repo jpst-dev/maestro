@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptedStatus, cardLine, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
+import { acceptedStatus, backKey, cardLine, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
 const card = (status: string, statusCategoria: string, macro = "PI", profundidade: string | null = "subtarefa"): MeproCard => ({ key: `${macro}-1`, titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro, profundidade, raizKey: null });
@@ -81,5 +81,35 @@ describe("mepro", () => {
     expect(meproKey({ card: null, branch: "develop" })).toBeNull();
     expect(meproKey({ card: { key: "PI-1", url: "" }, branch: "feature/PD-9" })).toBe("PI-1");
     expect(cardLine(card(IN_DEV, "in_progress"))).toBe("In Development · Ana");
+  });
+});
+
+describe("volta do card", () => {
+  const c = (status: string, statusCategoria: string, key = "PF-1") => ({ key, status, statusCategoria });
+
+  it("Return QA marca a volta e conta cada reprovação", () => {
+    let t = trackCard(undefined, c("Ready for Testing", "in_progress"));
+    expect(t).toMatchObject({ returns: 0, back: null });
+    t = trackCard(t, c("Return QA", "in_progress"));
+    expect(t).toMatchObject({ returns: 1, back: "qa" });
+    expect(backKey(t)).toBe("mepro:PF-1:1");
+    // Mesmo status: nada muda (nem a referência).
+    expect(trackCard(t, c("Return QA", "in_progress"))).toBe(t);
+    t = trackCard(t, c("In Development", "in_progress"));
+    expect(t).toMatchObject({ returns: 1, back: null });
+    t = trackCard(trackCard(t, c("Ready for Testing", "in_progress")), c("Return QA", "in_progress"));
+    expect(backKey(t)).toBe("mepro:PF-1:2");
+  });
+
+  it("card concluído que volta a pendente é reaberto", () => {
+    const t = trackCard(trackCard(undefined, c("Concluído", "done")), c("Tarefas pendentes", "todo"));
+    expect(t).toMatchObject({ back: "reopened", returns: 1 });
+    expect(trackCard(undefined, c("Tarefas pendentes", "todo")).back).toBeNull();
+  });
+
+  it("já em Return QA na primeira leitura também avisa; trocar de card zera", () => {
+    expect(trackCard(undefined, c("Return QA", "in_progress")).back).toBe("qa");
+    const t = trackCard(trackCard(undefined, c("Return QA", "in_progress")), c("Concluído", "done", "PF-2"));
+    expect(t).toMatchObject({ key: "PF-2", returns: 0, back: null });
   });
 });
