@@ -51,7 +51,8 @@ import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { acceptedStatus, evidencePrompt, meproKey, mrEvent, nextStatus, parentStatus, trackCard, WAITING_BUILD, type MeproCard, type MeproEvent } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
-import { feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
+import { canSendNow, feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
+import { childNews, childrenOf, newsMessage } from "./lib/maestroNews";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
 import { AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
@@ -791,6 +792,26 @@ export default function App() {
       if (shouldAutoSend(s, fb, settings.feedbackMode)) sendFeedback(s.id, fb);
     }
   }, [mrs, builds, meproCards, settings.feedbackMode, sendFeedback]);
+
+  // Avisos das abas de cada PDD para o maestro dele, no mesmo modo do retorno do PR.
+  // Na primeira vez, o que já existe só fica marcado como visto (não é novidade).
+  useEffect(() => {
+    if (settings.feedbackMode === "off") return;
+    const all = sessionsRef.current;
+    for (const m of all.filter((s) => s.kind === "maestro" && s.work)) {
+      const news = childNews(childrenOf(m, all), (s) => crOf(mrs[s.id]), (s) => buildsOf(builds[s.id]));
+      const seen = new Set(m.news ?? []);
+      const fresh = news.filter((n) => !seen.has(n.key));
+      if (!fresh.length) continue;
+      const keys = [...seen, ...fresh.map((n) => n.key)].slice(-200);
+      if (m.news) {
+        if (settings.feedbackMode !== "auto" || !canSendNow(m)) continue;
+        const text = newsMessage(m.work!.key, fresh);
+        if (text) invoke("pty_write", { id: m.id, data: agentPaste(text) }).then(() => pressEnter(m.id)).catch(() => {});
+      }
+      setSessions((prev) => prev.map((s) => (s.id === m.id ? { ...s, news: keys } : s)));
+    }
+  }, [mrs, builds, meproCards, sessions, settings.feedbackMode]);
 
   const removeSession = (id: string) => {
     invoke("pty_kill", { id }).catch(() => {});
