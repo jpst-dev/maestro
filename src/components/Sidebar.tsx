@@ -14,12 +14,10 @@ import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, NewTaskIc
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
-import logoPersonal from "../../src-tauri/icons/32x32.png";
-import logoMe from "../../src-tauri/icons-me/32x32.png";
+import { LOGO } from "../lib/logo";
 
 export type Filter = "all" | "attention";
 
-const LOGO = EDITION.id === "me" ? logoMe : logoPersonal;
 
 type Props = {
   projects: Project[];

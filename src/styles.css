@@ -456,20 +456,21 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 
 /* Abas: só a escolhida tem a faixa do projeto e se funde ao cabeçalho;
    as outras mostram a sigla colorida e o × só no hover. */
-.tabs { position: relative; display: flex; gap: var(--space-0); padding: 0 var(--space-1); height: 40px; background: var(--panel); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+/* Abas como no protótipo Regência: largura fixa, cantos de cima arredondados; a escolhida vira a superfície do painel, com a linha da cor do projeto em cima. */
+.tabs { position: relative; display: flex; align-items: flex-end; gap: var(--space-1); padding: var(--space-1) var(--space-2) 0; height: 42px; flex-shrink: 0; background: color-mix(in srgb, var(--bg-deep) 70%, var(--panel)); border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
-.tab { position: relative; display: flex; align-items: center; flex-shrink: 0; gap: var(--space-0); padding-right: var(--space-1); color: var(--muted); }
-.tab:not([data-selected="true"]):hover { color: var(--text); }
-.tab[data-selected="true"] { color: var(--text); }
-.tab[data-selected="true"]::after { content: ""; position: absolute; left: var(--space-2); right: var(--space-2); bottom: -1px; height: 2px; border-radius: var(--radius-pill); background: var(--pc, var(--accent)); }
-.tab-main { display: flex; align-items: center; gap: var(--space-2); height: 100%; padding: 0 var(--space-1) 0 var(--space-3); border: none; background: transparent; cursor: pointer; white-space: nowrap; font-size: var(--text-md); font-weight: 500; }
-.tab-text { display: flex; min-width: 0; max-width: 220px; }
-.tab-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab { --tab-w: 168px; position: relative; display: flex; align-items: center; flex: 0 0 var(--tab-w); width: var(--tab-w); height: 34px; margin-bottom: -1px; padding-right: var(--space-1); border: 1px solid transparent; border-bottom: none; border-radius: var(--radius) var(--radius) 0 0; color: var(--muted); transition: color 0.15s var(--ease), background-color 0.15s var(--ease); }
+.tab:first-child { --tab-w: 232px; }
+.tab:not([data-selected="true"]):hover { color: var(--text); background-image: linear-gradient(var(--hover), var(--hover)); }
+.tab[data-selected="true"] { color: var(--text); background: var(--panel); border-color: var(--border); box-shadow: inset 0 2px 0 var(--pc, var(--accent)); }
+.tab-main { display: flex; align-items: center; gap: var(--space-2); flex: 1 1 auto; min-width: 0; height: 100%; padding: 0 var(--space-1) 0 var(--space-3); border: none; background: transparent; color: inherit; cursor: pointer; white-space: nowrap; font-size: var(--text-md); font-weight: 500; }
+.tab-text { display: flex; flex: 1 1 auto; min-width: 0; }
+.tab-title { flex: 1 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .tab[data-attention="true"] .tab-title { color: var(--text); font-weight: 600; }
-.tab > .icon-btn { width: var(--control-xs); height: var(--control-xs); visibility: hidden; }
+.tab > .icon-btn { flex-shrink: 0; width: var(--control-xs); height: var(--control-xs); visibility: hidden; }
 .tab-claude { display: inline-flex; color: var(--claude); }
 .tab[data-preview] .tab-title { font-style: italic; }
-.tab-dirty { width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--text); }
+.tab-dirty { flex-shrink: 0; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--text); }
 .tab svg { flex-shrink: 0; }
 .tabs-new { align-self: center; flex-shrink: 0; margin-left: var(--space-1); }
 .tab:hover > .icon-btn, .tab[data-selected="true"] > .icon-btn, .tab > .icon-btn:focus-visible { visibility: visible; }

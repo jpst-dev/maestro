@@ -43,6 +43,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { Onboarding } from "./components/Onboarding";
 import { shouldOnboard } from "./lib/onboarding";
 import { Monogram } from "./components/Monogram";
+import { LOGO } from "./lib/logo";
 import { SessionMeta } from "./components/UsageInfo";
 import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
@@ -1161,7 +1162,7 @@ export default function App() {
           {current && (
             <SessionTabs
               session={current}
-              projectName={currentProject?.name}
+              project={currentProject}
               shells={centerOf(current.id).shells}
               files={fileTabs[current.id] ?? []}
               active={centerOf(current.id).active}
@@ -1177,7 +1178,11 @@ export default function App() {
               <StaffLines waiting={current.status === "input"} working={current.status === "working"} />
               <div className="session-strip-head">
               <div className="session-strip-line">
-              <Monogram project={currentProject} size={18} />
+              {current.kind === "maestro" ? (
+                <img className="maestro-baton" src={LOGO} alt="" width={18} height={18} />
+              ) : (
+                <Monogram project={currentProject} size={18} />
+              )}
               <span className="session-strip-project">{currentProject.name}</span>
               <span className="session-strip-meta">
                 {current.kind === "maestro" ? (
