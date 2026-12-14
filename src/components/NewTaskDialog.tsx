@@ -53,7 +53,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [target, setTarget] = useState<string>("new-worktree");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Modelos do primeiro pedido que a pessoa personalizou (Configurações › Geral).
+  // Modelos do primeiro pedido que a pessoa personalizou (Configurações › Tarefas).
   const [templates, setTemplates] = useState<Partial<Record<TemplateOrigin, string>>>({});
   useEffect(() => void invoke<Partial<Record<TemplateOrigin, string>>>("templates_read").then(setTemplates, () => {}), []);
   const [myCards, setMyCards] = useState<MeproCard[]>([]);

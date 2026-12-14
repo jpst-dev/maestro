@@ -11,7 +11,7 @@ import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdate, useUpdate } from "../lib/update";
-import { BackIcon, GeneralIcon, IntegrationsIcon, KeyboardIcon } from "./Icons";
+import { BackIcon, ClaudeIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
 import { IN_DEV, IN_REVIEW, MEPRO_FLOWS, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
@@ -60,16 +60,18 @@ const FIXED_SHORTCUTS: [string, string][] = [
   ["Ctrl+Shift+`", "Novo terminal na pasta da sessão"],
 ];
 
-type Section = "general" | "integrations" | "shortcuts";
+type Section = "sessions" | "tasks" | "integrations" | "shortcuts" | "about";
 const SECTIONS: [Section, string, () => React.ReactElement][] = [
-  ["general", "Geral", GeneralIcon],
+  ["sessions", "Sessões", ClaudeIcon],
+  ["tasks", "Tarefas", NewTaskIcon],
   ["integrations", "Integrações", IntegrationsIcon],
   ["shortcuts", "Atalhos", KeyboardIcon],
+  ["about", "Sobre", InfoIcon],
 ];
 
 export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const [section, setSection] = useState<Section>("general");
+  const [section, setSection] = useState<Section>("sessions");
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
@@ -177,130 +179,137 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
       <form className="settings-content" onSubmit={(e) => e.preventDefault()}>
         <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
 
-        <div className="dialog-section" role="tabpanel" hidden={section !== "general"}>
-        <div className="field-row">
-          <div className="field">
-            <label htmlFor="default-model">Modelo das sessões novas</label>
-            <select id="default-model" value={model} onChange={(e) => setModel(e.target.value)}>
-              <option value="">O da sua conta</option>
-              {MODELS.map((m) => (
-                <option key={m.alias} value={m.alias}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="default-effort">Esforço</label>
-            <select id="default-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
-              <option value="">Padrão do modelo</option>
-              {EFFORTS.map((e) => (
-                <option key={e.level} value={e.level}>
-                  {e.label}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="dialog-section" role="tabpanel" hidden={section !== "sessions"}>
+          <Group title="Claude">
+            <Row label="Modelo" htmlFor="default-model" hint="Das sessões novas. Numa aberta, troque pelo cabeçalho.">
+              <select id="default-model" value={model} onChange={(e) => setModel(e.target.value)}>
+                <option value="">O da sua conta</option>
+                {MODELS.map((m) => (
+                  <option key={m.alias} value={m.alias}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Esforço" htmlFor="default-effort" hint="Quanto o Claude pensa antes de responder.">
+              <select id="default-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
+                <option value="">Padrão do modelo</option>
+                {EFFORTS.map((e) => (
+                  <option key={e.level} value={e.level}>
+                    {e.label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Abrir em" labelId="default-view-label" hint={`O mesmo Claude nos dois. Troque em cada aba com ${shortcutLabel("M")}.`}>
+              <div className="segmented" role="group" aria-labelledby="default-view-label">
+                {(
+                  [
+                    ["terminal", "Terminal"],
+                    ["chat", "Chat"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button key={id} type="button" aria-pressed={defaultView === id} onClick={() => setDefaultView(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Row>
+          </Group>
+
+          <Group title="Ao abrir o app">
+            <Row label="Abas" htmlFor="resume-mode" hint="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve." stack>
+              <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
+                {RESUME_MODES.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Notificações" htmlFor="notify" hint="Quando uma sessão fora da tela terminar ou precisar de você. Clicar abre a sessão.">
+              <input id="notify" type="checkbox" className="switch" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+            </Row>
+          </Group>
+
+          <Advanced>
+            <div className="set-rows">
+              <Row label="Argumentos extras do Claude Code" htmlFor="claude-args" hint="Entram em toda sessão nova." stack>
+                <input id="claude-args" className="mono" placeholder="Ex.: --verbose" value={claudeArgs} onChange={(e) => setClaudeArgs(e.target.value)} />
+              </Row>
+            </div>
+          </Advanced>
         </div>
-        <p className="muted small hint">Para trocar numa sessão aberta, clique no modelo no cabeçalho dela.</p>
 
-        <label id="default-view-label">Sessões novas abrem em</label>
-        <div className="segmented" role="group" aria-labelledby="default-view-label">
-          {(
-            [
-              ["terminal", "Terminal"],
-              ["chat", "Chat"],
-            ] as const
-          ).map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={defaultView === id} onClick={() => setDefaultView(id)}>
-              {label}
-            </button>
-          ))}
+        <div className="dialog-section" role="tabpanel" hidden={section !== "tasks"}>
+          <Group>
+            <Row
+              label="Pasta das worktrees"
+              htmlFor="wt-template"
+              hint={
+                <>
+                  <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome) e <span className="mono">{"{repo}"}</span> o repositório. Cada projeto
+                  pode ter a sua em "…" › Configurações do projeto.
+                </>
+              }
+              stack
+            >
+              <input id="wt-template" className="mono" placeholder={DEFAULT_WORKTREE_TEMPLATE} value={worktreeTemplate} onChange={(e) => setWorktreeTemplate(e.target.value)} />
+            </Row>
+            <Row
+              label="Primeiro pedido"
+              hint={
+                <>
+                  O texto que vai sozinho para o Claude quando a tarefa nasce de cada origem. Editar abre o arquivo no seu editor. Variáveis:{" "}
+                  <span className="mono">{"{chave}"}</span>, <span className="mono">{"{titulo}"}</span>, <span className="mono">{"{numero}"}</span> e{" "}
+                  <span className="mono">{"{url}"}</span>.
+                </>
+              }
+              stack
+            >
+              <PromptTemplates />
+            </Row>
+            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint="CI falhou, mudanças pedidas ou conflito: o app pede a correção no terminal da sessão, uma vez por falha." stack>
+              <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
+                {FEEDBACK_MODES.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+          </Group>
         </div>
-        <p className="muted small hint">Nas duas é o mesmo Claude. Troque em cada aba pelo cabeçalho ({shortcutLabel("M")}).</p>
 
-        <label htmlFor="claude-args">Argumentos extras do Claude Code</label>
-        <input
-          id="claude-args"
-          className="mono"
-          placeholder="Ex.: --verbose"
-          value={claudeArgs}
-          onChange={(e) => setClaudeArgs(e.target.value)}
-        />
-        <p className="muted small hint">Usados em toda sessão nova. As sessões abertas não mudam.</p>
-
-        <label htmlFor="wt-template">Pasta das worktrees novas</label>
-        <input
-          id="wt-template"
-          className="mono"
-          placeholder={DEFAULT_WORKTREE_TEMPLATE}
-          value={worktreeTemplate}
-          onChange={(e) => setWorktreeTemplate(e.target.value)}
-        />
-        <p className="muted small hint">
-          <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome da tarefa) e <span className="mono">{"{repo}"}</span> o nome do
-          repositório. Cada projeto pode ter a sua em "…" › Configurações do projeto.
-        </p>
-
-        <label>Primeiro pedido das tarefas</label>
-        <PromptTemplates />
-
-        <label htmlFor="feedback-mode">Quando o PR pedir algo (CI falhou, mudanças pedidas, conflito)</label>
-        <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
-          {FEEDBACK_MODES.map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <p className="muted small hint">O app escreve no terminal da sessão um pedido de correção com o número do PR. Cada falha é avisada uma vez; um push novo conta como nova.</p>
-
-        <label htmlFor="resume-mode">Ao abrir o app</label>
-        <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
-          {RESUME_MODES.map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <p className="muted small hint">As abas voltam como estavam e o Claude continua cada conversa (claude --resume), com o mesmo modelo, esforço e modo. Retomar ao abrir a aba deixa o app leve com muitas abas.</p>
-        <label className="check">
-          <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
-          <span>Notificar quando uma sessão terminar ou precisar de você</span>
-        </label>
-        <p className="muted small hint">Notificação do sistema, só para sessões que não estão na tela. Clicar nela abre a sessão.</p>
-
-        <label>Versão</label>
-        <div className="update-row">
-          <span>
-            {EDITION.name} {version}
-          </span>
-          <button type="button" className="btn-small" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
-            {update.kind === "checking" ? "Procurando…" : "Procurar atualização"}
-          </button>
-        </div>
-        <p className={`small hint${update.kind === "error" ? " error" : " muted"}`}>
-          {update.kind === "latest"
-            ? "Você já está na versão mais recente."
-            : update.kind === "available"
-              ? `A versão ${update.info.version} está disponível. Instale pela faixa de status, embaixo.`
-              : update.kind === "installing"
-                ? `Baixando a versão ${update.info.version}. O app reinicia quando terminar.`
-                : update.kind === "error"
-                ? update.message
-                : "O app procura sozinho ao abrir e a cada 6 horas, e só instala quando você confirma."}
-        </p>
-
-        <label>Configuração inicial</label>
-        <div className="update-row support-row">
-          <button type="button" className="btn-small" onClick={onOnboarding}>
-            Abrir a configuração inicial
-          </button>
-        </div>
-        <p className="muted small hint">Confere o Claude Code e o Git, adiciona projetos de uma pasta e conecta as integrações, passo a passo.</p>
-
-        <label>Suporte</label>
-        <SupportRow version={version} />
+        <div className="dialog-section" role="tabpanel" hidden={section !== "about"}>
+          <Group>
+            <Row
+              label={`${EDITION.name} ${version}`}
+              hint={
+                <span className={update.kind === "error" ? "error" : undefined}>
+                  {update.kind === "latest"
+                    ? "Você já está na versão mais recente."
+                    : update.kind === "available"
+                      ? `A versão ${update.info.version} está disponível. Instale pela faixa de status, embaixo.`
+                      : update.kind === "installing"
+                        ? `Baixando a versão ${update.info.version}. O app reinicia quando terminar.`
+                        : update.kind === "error"
+                          ? update.message
+                          : "O app procura sozinho ao abrir e a cada 6 horas, e só instala quando você confirma."}
+                </span>
+              }
+            >
+              <button type="button" className="btn-small" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
+                {update.kind === "checking" ? "Procurando…" : "Procurar atualização"}
+              </button>
+            </Row>
+            <Row label="Configuração inicial" hint="Confere o Claude Code e o Git, adiciona projetos e conecta as integrações, passo a passo.">
+              <button type="button" className="btn-small" onClick={onOnboarding}>
+                Abrir
+              </button>
+            </Row>
+            <SupportRow version={version} />
+          </Group>
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>
@@ -465,6 +474,37 @@ export function Integration(p: {
 }
 
 /** Opções que quase ninguém mexe ficam recolhidas. */
+/** Grupo de configurações num cartão, com título opcional. */
+function Group(p: { title?: string; children: React.ReactNode }) {
+  return (
+    <section className="set-group">
+      {p.title && <h2 className="set-group-title">{p.title}</h2>}
+      <div className="set-rows">{p.children}</div>
+    </section>
+  );
+}
+
+/** Uma configuração: nome e uma frase à esquerda, o controle à direita (ou embaixo, com `stack`). */
+function Row(p: { label: string; hint?: React.ReactNode; htmlFor?: string; labelId?: string; stack?: boolean; children: React.ReactNode }) {
+  return (
+    <div className={`set-row${p.stack ? " stack" : ""}`}>
+      <div className="set-text">
+        {p.htmlFor ? (
+          <label className="set-label" htmlFor={p.htmlFor}>
+            {p.label}
+          </label>
+        ) : (
+          <span className="set-label" id={p.labelId}>
+            {p.label}
+          </span>
+        )}
+        {p.hint && <p className="set-hint">{p.hint}</p>}
+      </div>
+      <div className="set-control">{p.children}</div>
+    </div>
+  );
+}
+
 function Advanced(p: { children: React.ReactNode }) {
   return (
     <details className="advanced">
@@ -911,15 +951,7 @@ function PromptTemplates() {
           </div>
         ))}
       </div>
-      <p className={`small hint${error ? " error" : " muted"}`}>
-        {error ?? (
-          <>
-            O texto que vai sozinho para o Claude quando a tarefa nasce de cada origem. Editar abre o arquivo no seu editor (na primeira vez, com o texto padrão); vale
-            na próxima tarefa. Variáveis: <span className="mono">{"{chave}"}</span>, <span className="mono">{"{titulo}"}</span>, <span className="mono">{"{numero}"}</span> (issue) e{" "}
-            <span className="mono">{"{url}"}</span> (link). O que você escreve na Nova tarefa continua indo no fim.
-          </>
-        )}
-      </p>
+      {error && <p className="small hint error">{error}</p>}
     </>
   );
 }
@@ -942,22 +974,26 @@ function SupportRow(p: { version: string }) {
   };
   const openLogs = () => void invoke<string>("log_path").then((path) => revealItemInDir(path), () => setState("error"));
   return (
-    <>
-      <div className="update-row support-row">
+    <Row
+      label="Suporte"
+      hint={
+        <span className={state === "error" ? "error" : undefined}>
+          {state === "copied"
+            ? "Copiado. Cole na mensagem de suporte: vai a versão, o que está instalado e o fim do log, sem tokens."
+            : state === "error"
+              ? "Não deu para copiar. Abra a pasta de logs e mande o arquivo maestro.log."
+              : "Algo deu errado? Copie o diagnóstico (sem tokens) e mande junto com o que aconteceu."}
+        </span>
+      }
+    >
+      <div className="set-buttons">
         <button type="button" className="btn-small" disabled={state === "busy"} onClick={() => void copy()}>
           {state === "busy" ? "Conferindo…" : "Copiar diagnóstico"}
         </button>
         <button type="button" className="btn-small btn-ghost" onClick={openLogs}>
-          Abrir pasta de logs
+          Abrir logs
         </button>
       </div>
-      <p className={`small hint${state === "error" ? " error" : " muted"}`}>
-        {state === "copied"
-          ? "Copiado. Cole na mensagem de suporte: vai a versão, o que está instalado e o fim do log, sem tokens."
-          : state === "error"
-            ? "Não deu para copiar. Abra a pasta de logs e mande o arquivo maestro.log."
-            : "Algo deu errado? Copie o diagnóstico (versão, Claude Code, Git e o fim do log, sem tokens) e mande junto com o que aconteceu."}
-      </p>
-    </>
+    </Row>
   );
 }

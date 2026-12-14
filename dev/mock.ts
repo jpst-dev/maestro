@@ -13,7 +13,7 @@ const projects = [
 const params = new URLSearchParams(location.search);
 const firstRun = params.has("primeiro-uso");
 const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true } };
-// Modelos do primeiro pedido "editados" (Configurações › Geral).
+// Modelos do primeiro pedido "editados" (Configurações › Tarefas).
 const templates: Record<string, string> = {};
 // ?builds na URL: TeamCity e Jenkins conectados e o meweb acompanhando builds.
 if (new URLSearchParams(location.search).has("builds")) {
