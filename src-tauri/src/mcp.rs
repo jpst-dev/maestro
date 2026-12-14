@@ -182,6 +182,14 @@ pub fn tools() -> Value {
             }}
         },
         {
+            "name": "mepro_comment",
+            "description": "Posta um comentário no card do ME.PRO desta sessão (ex.: a evidência de teste para o QA ou a resposta a um Retorno QA). O app mostra o texto ao usuário numa janela e só envia se ele aprovar. Mostre o texto no chat antes. Mande uma vez só: o ME.PRO não deixa editar nem apagar comentário. Não serve para mudar status.",
+            "inputSchema": { "type": "object", "properties": {
+                "body": { "type": "string", "description": "O comentário, em wiki do Jira (*negrito*, h3. título, # lista numerada)." },
+                "key": { "type": "string", "description": "Opcional. Chave do card (ex.: PF-123). Padrão: o card desta sessão." }
+            }, "required": ["body"] }
+        },
+        {
             "name": "close_task",
             "description": "Pede para fechar outra sessão do Maestro (ex.: subtarefa com MR mergeado). O usuário sempre confirma na janela do app; numa worktree, ele também decide se remove a pasta, depois de o app mostrar o que se perderia. A branch e os commits ficam.",
             "inputSchema": { "type": "object", "properties": {
@@ -449,8 +457,9 @@ mod tests {
 
         let list = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), |_, _| unreachable!()).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "commit_info", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
-        let create = &list["result"]["tools"][6]["inputSchema"]["properties"];
+        assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "commit_info", "mepro_comment", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let create = &tools.iter().find(|t| t["name"] == "create_task").unwrap()["inputSchema"]["properties"];
         assert!(create["base"]["description"].as_str().unwrap().contains("branch padrão do remoto"));
 
         let prompts = handle_rpc(&json!({"jsonrpc":"2.0","id":5,"method":"prompts/list"}), |_, _| unreachable!()).unwrap();

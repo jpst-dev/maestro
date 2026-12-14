@@ -270,3 +270,23 @@ describe("ferramentas", () => {
     expect((await runTool("outra", {}, c)).ok).toBe(false);
   });
 });
+
+describe("mepro_comment", () => {
+  const card: Session = { id: "c", projectId: "p2", title: "Bug", status: "finished", branch: "feature/PF-9", cwd: "C:/wt/PF-9/x", card: { key: "PF-9", url: "" } };
+
+  it("posta no card da sessão, passando pelo usuário", async () => {
+    const postComment = vi.fn(async (key: string) => `Comentário enviado ao card ${key}.`);
+    const c = ctx({ sessionId: "c", sessions: [...sessions, card], postComment });
+    expect(await runTool("mepro_comment", { body: " *Evidência* " }, c)).toEqual({ ok: true, text: "Comentário enviado ao card PF-9." });
+    expect(postComment).toHaveBeenCalledWith("PF-9", "*Evidência*");
+    await runTool("mepro_comment", { body: "x", key: "pd-10" }, c);
+    expect(postComment).toHaveBeenLastCalledWith("PD-10", "x");
+  });
+
+  it("recusa sem card, sem texto ou sem ME.PRO", async () => {
+    expect((await runTool("mepro_comment", { body: "x" }, ctx({ postComment: vi.fn() }))).ok).toBe(false);
+    expect((await runTool("mepro_comment", { body: "  " }, ctx({ sessionId: "c", sessions: [card], postComment: vi.fn() }))).text).toBe("Comentário vazio.");
+    expect((await runTool("mepro_comment", { body: "x", key: "../x" }, ctx({ postComment: vi.fn() }))).ok).toBe(false);
+    expect((await runTool("mepro_comment", { body: "x" }, ctx({ sessionId: "c", sessions: [card] }))).text).toContain("não está conectado");
+  });
+});

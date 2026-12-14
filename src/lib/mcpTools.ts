@@ -8,6 +8,7 @@ import { EMPTY_RECIPE, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfi
 import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./source";
 import { MAESTRO_PROJECT_ID } from "./maestro";
 import { originLabel } from "./grant";
+import { meproKey } from "./mepro";
 
 /** O que as ferramentas do MCP precisam do app. */
 export type McpContext = {
@@ -42,6 +43,8 @@ export type McpContext = {
   createTask: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<Session>;
   saveProjectRecipe: (projectId: string, recipe: Recipe) => void;
   renameSession: (id: string, title: string) => void;
+  /** Mostra o comentário ao usuário e, se ele aprovar, posta no card do ME.PRO; diz o que aconteceu. */
+  postComment?: (key: string, body: string) => Promise<string>;
 };
 
 export type ToolResult = { ok: boolean; text: string };
@@ -253,6 +256,17 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
           next: "Mostre a mensagem completa ao usuário e deixe ele ajustar o tempo antes de commitar; o tempo dele (revisão, testes) também conta. Depois do commit, chame commit_info com committed: true.",
         }),
       };
+    }
+
+    case "mepro_comment": {
+      const s = ctx.sessions.find((x) => x.id === ctx.sessionId);
+      const given = str(args.key).toUpperCase();
+      const key = given || (s ? meproKey(s) : null);
+      if (!key || !KEY.test(key)) return { ok: false, text: given ? `Chave inválida: ${given}.` : "Esta sessão não tem card do ME.PRO; informe key." };
+      const body = typeof args.body === "string" ? args.body.trim() : "";
+      if (!body) return { ok: false, text: "Comentário vazio." };
+      if (!ctx.postComment) return { ok: false, text: "O ME.PRO não está conectado no Maestro (Configurações › Integrações)." };
+      return { ok: true, text: await ctx.postComment(key, body) };
     }
 
     case "close_task": {

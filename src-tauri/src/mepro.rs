@@ -210,6 +210,15 @@ pub fn return_details(base: &str, token: &str, key: &str) -> Result<String, Stri
     Ok(out)
 }
 
+/// Comentário novo no card (o ME.PRO não deixa editar nem apagar pela API).
+pub fn comment(base: &str, token: &str, key: &str, body: &str) -> Result<(), String> {
+    if body.trim().is_empty() {
+        return Err("Comentário vazio".into());
+    }
+    let req = json!({ "body": body, "idempotency_key": uuid_v4() });
+    call(base, token, reqwest::Method::POST, &format!("/issues/{}/comments", valid_key(key)?), Some(req)).map(|_| ())
+}
+
 /// Primeira lista de objetos da resposta (a aba Desenvolvimento vem em
 /// `itens`, `items` ou dentro de um objeto, conforme a rota).
 fn first_list(v: &Value) -> Vec<Value> {
@@ -348,6 +357,11 @@ pub async fn mepro_deployed(key: String) -> Result<bool, String> {
     blocking(move || deployed(API, &stored()?, &key)).await
 }
 
+#[tauri::command]
+pub async fn mepro_comment(key: String, body: String) -> Result<(), String> {
+    blocking(move || comment(API, &stored()?, &key, &body)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +401,8 @@ mod tests {
                     (200, format!(r#"{{"items":[{}]}}"#, card("PI-2", "todo")))
                 } else if url.starts_with("/issues?responsavel=eu") {
                     (200, format!(r#"{{"items":[{},{}]}}"#, card("PI-3", "in_progress"), card("PI-4", "done")))
+                } else if url == "/issues/PF-2/comments" && req.method().as_str() == "POST" {
+                    (201, r#"{"id":"c1"}"#.into())
                 } else if url == "/issues/PF-2/comments?limit=10" {
                     (200, r#"{"key":"PF-2","comentarios":{"itens":[{"autor":"Otavio","corpo":"Retorno QA - 14/12/2026\nNão calcula.","criado_em":"2026-12-14T18:35:36Z"}],"next_cursor":null}}"#.into())
                 } else if url == "/issues/PF-2/attachments?limit=20" {
@@ -448,6 +464,10 @@ mod tests {
         assert!(deployed(&base, "tok", "PF-5").unwrap(), "deploy no trunk depois do merge");
         assert!(!deployed(&base, "tok", "PF-6").unwrap(), "trunk antes do merge e QA depois não contam");
         assert!(!deployed(&base, "tok", "PF-7").unwrap(), "sem MR mergeado não conta");
+        comment(&base, "tok", "PF-2", "*Evidência de teste – PF-2*").unwrap();
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert!(last.starts_with("POST /issues/PF-2/comments ") && last.contains(r#""body":"*Evidência de teste – PF-2*""#) && last.contains("idempotency_key"), "{last}");
+        assert!(comment(&base, "tok", "PF-2", "  ").is_err());
         let back = return_details(&base, "tok", "PF-2").unwrap();
         assert!(back.contains("## Otavio · 2026-12-14T18:35:36Z\n\nRetorno QA - 14/12/2026\nNão calcula."), "{back}");
         assert!(back.contains("- retorno.mp4 (video/mp4), de Otavio"), "{back}");
