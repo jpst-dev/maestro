@@ -91,3 +91,58 @@ export function recentActivity(entries: TranscriptEntry[], root: string, limit =
     .reverse()
     .map(({ key, at, text }) => ({ key, at, text }));
 }
+
+/** Comando que o Claude deixou rodando em segundo plano (Bash com run_in_background). */
+export type BgShell = {
+  id: string;
+  label: string;
+  command: string;
+  /** Arquivo onde a saída vai sendo gravada. */
+  output: string | null;
+  at: number | null;
+  status: "running" | "completed" | "failed" | "killed";
+  exitCode: number | null;
+  endedAt: number | null;
+};
+
+const tag = (text: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text)?.[1]?.trim() ?? null;
+
+/**
+ * Shells em segundo plano, lidos da conversa: o começo vem do tool_use do Bash
+ * e do resultado ("Output is being written to: …"); o fim, do aviso
+ * <task-notification> que o Claude Code grava quando o comando termina.
+ */
+export function backgroundShells(entries: TranscriptEntry[]): BgShell[] {
+  const shells = new Map<string, BgShell>();
+  for (const e of entries) {
+    const at = e.timestamp ? Date.parse(e.timestamp) : NaN;
+    const time = Number.isNaN(at) ? null : at;
+    const content = e.message?.content;
+    if (typeof content === "string") {
+      if (e.type !== "user" || !content.includes("<task-notification>")) continue;
+      const s = shells.get(tag(content, "tool-use-id") ?? "");
+      if (!s) continue;
+      const status = tag(content, "status") ?? "completed";
+      const exit = /exit code (-?\d+)/.exec(tag(content, "summary") ?? "");
+      s.exitCode = exit ? Number(exit[1]) : null;
+      s.status = status === "killed" || status === "stopped" ? "killed" : status === "failed" || (s.exitCode ?? 0) !== 0 ? "failed" : "completed";
+      s.output = tag(content, "output-file") ?? s.output;
+      s.endedAt = time;
+      continue;
+    }
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (b.type === "tool_use" && b.name === "Bash" && b.input.run_in_background === true) {
+        const command = String(b.input.command ?? "");
+        const label = typeof b.input.description === "string" && b.input.description.trim() ? b.input.description.trim() : command;
+        shells.set(b.id, { id: b.id, label: clip(label, 70), command, output: null, at: time, status: "running", exitCode: null, endedAt: null });
+      } else if (b.type === "tool_result" && shells.has(b.tool_use_id)) {
+        const out = /Output is being written to: (.+?\.output)\b/.exec(b.content ?? "");
+        // Não começou (pedido recusado, erro): não é um shell rodando.
+        if (!out) shells.delete(b.tool_use_id);
+        else shells.get(b.tool_use_id)!.output = out[1];
+      }
+    }
+  }
+  return [...shells.values()];
+}

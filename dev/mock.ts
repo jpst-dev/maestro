@@ -331,6 +331,8 @@ mockIPC(
       case "plugin:dialog|open":
         // "+" do chat pede vários arquivos; os outros usos escolhem uma pasta.
         return a.options?.multiple ? ["C:/wt/PI-6034/meweb/src/Controllers/PedidoController.cs", "C:/Users/joao/Desktop/print do erro.png"] : "C:/www";
+      case "shell_output_tail":
+        return "Restaurando pacotes…\nCompilando meweb.Tests.csproj\n  meweb -> C:\\repos\\meweb\\bin\\Debug\\meweb.dll\n  42 avisos";
       case "chat_save_image":
         return `C:/tmp/claude-workspace/images/${a.session}/1.${a.ext}`;
       case "repos_scan":
@@ -389,6 +391,8 @@ declare global {
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
       chat: (id: string, ask?: boolean) => Promise<void>;
       output: (id: string, data: string) => Promise<void>;
+      /** Entradas da conversa (formato do pty://transcript), para testar o que é lido dela. */
+      transcript: (id: string, entries: unknown[], reset?: boolean) => Promise<void>;
       /** Pedido segurado pelo hook (cartão novo): aprovação de comando ou pergunta. */
       permission: (id: string, kind: "bash" | "ask") => Promise<void>;
     };
@@ -414,6 +418,7 @@ window.preview = {
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),
   output: (id: string, data: string) => emit("pty://output", { id, data }),
+  transcript: (id: string, entries: unknown[], reset = false) => emit("pty://transcript", { id, entries, reset }),
   permission: (id, kind) => {
     const toolInput: Record<string, unknown> =
       kind === "bash"
