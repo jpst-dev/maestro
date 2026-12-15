@@ -105,6 +105,8 @@ export type Session = {
   parent?: string | null;
   /** Último status visto do card no ME.PRO e se ele voltou (QA reprovou ou reabriram). */
   mepro?: MeproTrack;
+  /** Só no maestro: avisos das abas do PDD já mandados (ou já vistos ao abrir). */
+  news?: string[];
   /** Último aviso do PR mandado ao Claude (CI, review, conflito). */
   feedback?: { key: string; at: number };
   /** Texto da issue de origem, entregue ao Claude num arquivo ao abrir. */

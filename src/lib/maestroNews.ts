@@ -1,0 +1,39 @@
+/**
+ * Avisos das abas de um PDD para o maestro dele (fase 2 do desenho do chat
+ * maestro): MR aberto para revisão, MR mergeado, CI/build falhando e card que
+ * voltou do QA. Cada evento tem uma chave para ir uma vez só.
+ */
+import type { Session } from "../types";
+import { ciKey, crKind, crRef, type Build, type ChangeRequest } from "./board";
+import { backKey, BACK_LABEL, meproKey } from "./mepro";
+
+export type MaestroNews = { key: string; text: string };
+
+/** O que aconteceu nas abas filhas do PDD agora (estado atual, não histórico). */
+export function childNews(children: Session[], crOf: (s: Session) => ChangeRequest | null, buildsOf: (s: Session) => Build[] = () => []): MaestroNews[] {
+  const out: MaestroNews[] = [];
+  for (const s of children) {
+    const who = meproKey(s) ?? s.title;
+    const cr = crOf(s);
+    if (cr?.state === "open" && !cr.draft) out.push({ key: `${s.id}:review:${cr.number}`, text: `${who}: ${crKind(cr.provider)} ${crRef(cr)} aberto para revisão` });
+    if (cr?.state === "merged") out.push({ key: `${s.id}:merged:${cr.number}`, text: `${who}: ${crKind(cr.provider)} ${crRef(cr)} mergeado` });
+    const ci = ciKey(cr?.state === "open" ? cr : null, buildsOf(s));
+    if (ci) out.push({ key: `${s.id}:${ci}`, text: `${who}: CI ou build falhando` });
+    if (s.mepro?.back) out.push({ key: `${s.id}:${backKey(s.mepro)}`, text: `${who}: ${BACK_LABEL[s.mepro.back]} (${s.mepro.status})` });
+  }
+  return out;
+}
+
+/** Abas filhas de um maestro: as do mesmo PDD, fora ele. */
+export const childrenOf = (maestro: Session, sessions: Session[]) =>
+  sessions.filter((s) => s.kind !== "maestro" && s.work?.key === maestro.work?.key);
+
+/** Mensagem ao maestro com as novidades, ou null se não há nada novo. */
+export function newsMessage(pdd: string, news: MaestroNews[]): string | null {
+  if (!news.length) return null;
+  return (
+    `Novidades nas abas do PDD ${pdd}:\n${news.map((n) => `- ${n.text}`).join("\n")}\n` +
+    "Veja se alguma outra aba precisa saber disso (por exemplo, um contrato de API que já está no backend) e avise por send_to_session. " +
+    "Não mude status de card nem o escopo de uma aba sem me perguntar."
+  );
+}
