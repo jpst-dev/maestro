@@ -38,6 +38,12 @@ jobs:
           # Se a versão já foi publicada, não mexe nela: os builds iam trocar os
           # arquivos da release publicada sem mudar o número da versão.
           if [ -n "$existing" ] && [ "$(echo "$existing" | jq -r .draft)" != "true" ]; then
+            # Publicar o rascunho cria a tag e dispara este workflow de novo: aí
+            # não há nada a fazer, então sai sem erro e os builds são pulados.
+            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+              echo "::notice::A versão $tag já está publicada. Nada a fazer."
+              exit 0
+            fi
             echo "::error::A versão $tag já está publicada. Suba a versão em src-tauri/tauri.conf.json, package.json e src-tauri/Cargo.toml antes de rodar a release."
             exit 1
           fi
@@ -52,6 +58,7 @@ jobs:
 
   build:
     needs: release
+    if: needs.release.outputs.id != ''
     permissions:
       contents: write
     strategy:
