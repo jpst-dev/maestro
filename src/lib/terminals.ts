@@ -25,6 +25,16 @@ function themeFromTokens() {
   };
 }
 
+/** Linhas visíveis do terminal da sessão (vazio se ele ainda não existe). */
+export function terminalScreen(id: string): string[] {
+  const term = registry.get(id)?.term;
+  if (!term) return [];
+  const buf = term.buffer.active;
+  const out: string[] = [];
+  for (let y = buf.baseY; y < buf.baseY + term.rows; y++) out.push(buf.getLine(y)?.translateToString(true) ?? "");
+  return out;
+}
+
 export function getTerminal(id: string): Entry {
   let entry = registry.get(id);
   if (!entry) {

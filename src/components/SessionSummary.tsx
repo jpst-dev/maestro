@@ -6,7 +6,8 @@ import { statusLabel } from "../lib/attention";
 import { BUILD_NAME, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { CheckIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
-import { latestTodos } from "../lib/chat";
+import { footerShells, latestTodos } from "../lib/chat";
+import { terminalScreen } from "../lib/terminals";
 import { useChatItems, useTranscript } from "../lib/chatStore";
 import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, recentActivity, type BranchSummary } from "../lib/summary";
 import type { MeproCard } from "../lib/mepro";
@@ -140,6 +141,18 @@ const REVIEW_LABELS = new Set(["Esperando review", "Mudanças pedidas", "Aprovad
  * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
  * seção recolhe pelo título.
  */
+/** Shells em paralelo, lidos no rodapé do terminal (os hooks do Claude não contam). */
+function useShells(id: string): number {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    const read = () => setN(footerShells(terminalScreen(id)));
+    read();
+    const t = window.setInterval(read, 1000);
+    return () => window.clearInterval(t);
+  }, [id]);
+  return n;
+}
+
 export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
   const [closed, toggle] = useClosed();
   const items = useChatItems(session.id);
@@ -160,6 +173,7 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
   const maestro = session.kind === "maestro";
   const lines = taskLines(session, project.name, card, where);
   const u = session.usage;
+  const shells = useShells(session.id);
   const branchSum = useBranchSummary(session.cwd, cr?.targetBranch ?? null, !maestro && !!session.branch, `${session.status}:${session.tool ?? ""}:${session.statusAt ?? 0}`);
   const totals = branchSum ? diffTotals(branchSum.files) : u?.linesAdded != null ? { added: u.linesAdded, removed: u.linesRemoved ?? 0 } : null;
   const ctx = u?.contextPercent ?? null;
@@ -374,6 +388,11 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
             {statusLabel(session)}
             {session.status === "working" && session.tool ? ` · ${session.tool}` : ""}
             {session.subagents ? ` · ${session.subagents} subagente${session.subagents > 1 ? "s" : ""}` : ""}
+            {shells > 0 && (
+              <span data-tip="Comandos que o Claude deixou rodando em segundo plano. No terminal, ↓ mostra e para cada um.">
+                {` · ${shells} shell${shells > 1 ? "s" : ""} em paralelo`}
+              </span>
+            )}
           </span>
         </div>
         {session.summary && <p className="summary-note">{session.summary}</p>}
