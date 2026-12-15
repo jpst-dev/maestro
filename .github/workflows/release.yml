@@ -34,7 +34,14 @@ jobs:
         run: |
           version=$(node -p "require('./src-tauri/tauri.conf.json').version")
           tag="v$version"
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq "[.[] | select(.tag_name == \"$tag\")][0].id // empty")
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq "[.[] | select(.tag_name == \"$tag\")][0] // empty")
+          # Se a versão já foi publicada, não mexe nela: os builds iam trocar os
+          # arquivos da release publicada sem mudar o número da versão.
+          if [ -n "$existing" ] && [ "$(echo "$existing" | jq -r .draft)" != "true" ]; then
+            echo "::error::A versão $tag já está publicada. Suba a versão em src-tauri/tauri.conf.json, package.json e src-tauri/Cargo.toml antes de rodar a release."
+            exit 1
+          fi
+          id=$(echo "$existing" | jq -r '.id // empty')
           if [ -z "$id" ]; then
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
               -f name="Maestro $tag" -F draft=true \
