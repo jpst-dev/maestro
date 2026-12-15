@@ -21,6 +21,10 @@
   --pressed: rgba(157, 180, 255, 0.10);
   --overlay: rgba(6, 7, 12, 0.6);
   --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.45);
+  /* Camadas que flutuam por cima de tudo (portal no <body>, posição fixa):
+     menus/popovers (components/Popover.tsx) e, acima deles, as dicas. */
+  --z-popover: 900;
+  --z-tip: 1000;
   --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.5);
 
   /* --- Texto (contraste sobre --panel: 15:1, 11:1, 7:1) --- */
@@ -516,7 +520,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .menu .effort-row button { min-height: var(--control-sm); padding: 0 var(--space-2); font-size: var(--text-sm); color: var(--muted); }
 .menu .effort-row button[aria-checked="true"] { background-color: var(--selected); color: var(--text); font-weight: 600; }
 .chat-composer-row .model-btn { height: 32px; padding: 0 var(--space-2); font-size: var(--text-md); color: var(--text); }
-.chat-composer-row .menu-model { right: 0; left: auto; }
 .menu-heading { margin: var(--space-1) var(--space-3) var(--space-0); font-size: var(--text-xs); font-weight: 600; color: var(--muted); }
 .menu-notice { margin: var(--space-1) var(--space-3); font-size: var(--text-xs); color: var(--attention-text); }
 .menu-check { width: 14px; display: inline-flex; flex-shrink: 0; }
@@ -525,15 +528,13 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .header-actions { display: flex; align-items: center; gap: var(--space-1); }
 .header-icon { width: var(--control-md); height: var(--control-md); }
 .header-icon svg { width: 18px; height: 18px; }
-.header-actions .menu { top: calc(100% + var(--space-1)); }
 
 /* Preparo de worktree */
 .prep { font-size: var(--text-sm); }
 .prep-running { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-secondary); }
 .prep-spinner { width: 10px; height: 10px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.9s linear infinite; }
-.prep-problems { position: relative; color: var(--attention-text); }
-.prep-problems summary { cursor: pointer; }
-.prep-problems ul { position: absolute; right: 0; top: calc(100% + var(--space-1)); z-index: 5; width: 420px; margin: 0; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-6); background: var(--raised); border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text); white-space: pre-wrap; box-shadow: var(--shadow-pop); }
+.prep-problems { padding: 0; border: none; background: none; color: var(--attention-text); cursor: pointer; }
+.prep-list { width: min(420px, calc(100vw - 16px)); margin: 0; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-6); background: var(--raised); border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text); white-space: pre-wrap; box-shadow: var(--shadow-pop); }
 
 /* ==========================================================================
    Terminal e painel de código
@@ -707,8 +708,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .chat-mode { gap: 2px; height: 32px; padding: 0 var(--space-2); }
 .chat-mode:disabled { opacity: 0.55; cursor: default; }
 .chat-mode[data-mode="bypassPermissions"], .menu-mode [data-mode="bypassPermissions"] { color: var(--attention-text); }
-.menu.menu-up { top: auto; bottom: calc(100% + var(--space-1)); }
-.menu-anchor .menu-mode { left: 0; right: auto; min-width: 220px; }
+.menu-mode { min-width: 220px; }
 .menu-dot { width: 10px; font-size: 8px; color: var(--text); display: inline-flex; justify-content: center; flex-shrink: 0; }
 .chat-chip { display: inline-flex; align-items: center; height: var(--control-xs); padding: 0 var(--space-2); border: none; border-radius: var(--radius-sm); background-color: transparent; color: var(--muted); font-size: var(--text-sm); cursor: pointer; }
 .chat-chip:hover { color: var(--text); background-image: linear-gradient(var(--hover), var(--hover)); }
@@ -1216,7 +1216,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
    ========================================================================== */
 
 .menu-anchor { position: relative; display: inline-flex; }
-.menu { position: absolute; top: calc(100% + var(--space-1)); right: 0; z-index: 30; min-width: 250px; display: flex; flex-direction: column; gap: var(--space-0); padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow-pop); }
+/* Menus abrem num Popover: portal no <body>, fixo, nunca cortado por painel. */
+.popover { position: fixed; left: 0; top: 0; z-index: var(--z-popover); }
+.menu { min-width: 250px; display: flex; flex-direction: column; gap: var(--space-0); padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow-pop); }
 .menu button { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); padding: var(--space-1) var(--space-3); border: none; border-radius: var(--radius-sm); background-color: transparent; font-size: var(--text-md); text-align: left; cursor: pointer; }
 .menu button:disabled { opacity: 0.55; cursor: default; }
 .menu svg { color: var(--muted); flex-shrink: 0; }
@@ -1232,7 +1234,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
    "below-start" para o canto esquerdo, "right" para o trilho, "above-*" embaixo.
    Quebra de linha no texto (\n) vira linha nova; texto longo quebra em 360 px. */
 .tip-layer {
-  position: fixed; left: 0; top: 0; z-index: 1000; max-width: min(360px, calc(100vw - 16px)); width: max-content;
+  position: fixed; left: 0; top: 0; z-index: var(--z-tip); max-width: min(360px, calc(100vw - 16px)); width: max-content;
   padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--raised);
   color: var(--text); font-size: var(--text-sm); font-weight: 500; line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
   box-shadow: var(--shadow-pop); animation: tip-in var(--fast) both;

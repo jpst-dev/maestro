@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { Session } from "../types";
 import { EFFORTS, MODELS, effortCommand, modelAlias, modelCommand, switchBlocked } from "../lib/model";
 import { CheckIcon, DropdownIcon } from "./Icons";
+import { Popover } from "./Popover";
 
 type Props = {
   session: Session;
@@ -25,19 +26,6 @@ export function ModelMenu({ session, onCommand, up }: Props) {
   const effort = u?.effort ? EFFORTS.find((e) => e.level === u.effort)?.label ?? u.effort : null;
   const label = [u?.model ?? "Modelo", effort].filter(Boolean).join(" ");
 
-  useEffect(() => {
-    if (!open) return;
-    const onEvent = (e: MouseEvent | KeyboardEvent) => {
-      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener("mousedown", onEvent);
-    window.addEventListener("keydown", onEvent);
-    return () => {
-      window.removeEventListener("mousedown", onEvent);
-      window.removeEventListener("keydown", onEvent);
-    };
-  }, [open]);
-
   const pick = (command: string | null) => {
     setOpen(false);
     if (command) onCommand(command);
@@ -59,7 +47,7 @@ export function ModelMenu({ session, onCommand, up }: Props) {
         <DropdownIcon />
       </button>
       {open && (
-        <div className={`menu menu-model${up ? " menu-up" : ""}`} role="menu" aria-label="Modelo e esforço">
+        <Popover anchor={ref} side={up ? "above-end" : "below-end"} onClose={() => setOpen(false)} className="menu menu-model" role="menu" aria-label="Modelo e esforço">
           {blocked && <p className="menu-notice">{blocked}.</p>}
           {MODELS.map((m) => (
             <button key={m.alias} type="button" role="menuitemradio" aria-checked={alias === m.alias} disabled={!!blocked} onClick={() => pick(alias === m.alias ? null : modelCommand(m.alias))}>
@@ -80,7 +68,7 @@ export function ModelMenu({ session, onCommand, up }: Props) {
               </button>
             ))}
           </div>
-        </div>
+        </Popover>
       )}
     </div>
   );

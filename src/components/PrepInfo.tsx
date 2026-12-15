@@ -1,7 +1,11 @@
+import { useRef, useState } from "react";
 import type { PrepState } from "../types";
+import { Popover } from "./Popover";
 
 /** Andamento do preparo da worktree no cabeçalho da sessão. */
 export function PrepInfo({ prep }: { prep?: PrepState }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
   if (!prep) return null;
   if (!prep.done) {
     return (
@@ -12,15 +16,19 @@ export function PrepInfo({ prep }: { prep?: PrepState }) {
   }
   if (prep.problems.length === 0) return null;
   return (
-    <details className="prep prep-problems">
-      <summary>
+    <>
+      <button type="button" ref={ref} className="prep prep-problems" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         Preparo com {prep.problems.length} {prep.problems.length === 1 ? "aviso" : "avisos"}
-      </summary>
-      <ul>
-        {prep.problems.map((p) => (
-          <li key={p}>{p}</li>
-        ))}
-      </ul>
-    </details>
+      </button>
+      {open && (
+        <Popover anchor={ref} onClose={() => setOpen(false)}>
+          <ul className="prep-list">
+            {prep.problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </Popover>
+      )}
+    </>
   );
 }
