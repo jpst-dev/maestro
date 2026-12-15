@@ -258,7 +258,7 @@ pub fn quebrar_pi(card: &str) -> String {
         "- Iniciativa → histórias (tipo Tarefa, filhas da Iniciativa), com a descrição no formato 'Como <papel>, quero <o quê>, para <por quê>' e uma seção de critérios de aceite;".into(),
         "- cada história → uma Tarefa por repositório, filha da história, com o título '[repo] [camada] descrição' (ex.: '[meweb] [Backend] FRS · ...', '[Configurações FAST] [Front] ...'), dizendo o que muda naquele repositório e o contrato combinado com os outros (API, flags, campos).".into(),
         "Não repita o que já existe nos filhos atuais. Mostre tudo numa tabela e espere eu aprovar ou ajustar.".into(),
-        "4. Depois do meu OK: crie os cards pelo MCP do ME.PRO (createIssues, com o pai certo e eu como responsável) e me mostre as chaves criadas.".into(),
+        "4. Depois do meu OK: crie os cards pelo MCP do ME.PRO (createIssues, com o pai certo e eu como responsável) e me mostre as chaves criadas. Cada card nasce com o Time do pai (campo Time no getIssue do pai): sem Time o ME.PRO não deixa mudar o status. Se o createIssues não aceitar o Time, preencha logo depois com updateIssue (fields: time).".into(),
         "5. Pergunte se quero abrir as abas agora. Se sim, para cada Tarefa de repositório: add_project se o repositório não estiver no Maestro (confirmando comigo antes de clonar) e create_task com from = a chave da tarefa, where = worktree, parent = a história, e instructions com o escopo daquele repositório e o contrato combinado.".into(),
         String::new(),
         "Não mude status de card nem código nesta sessão.".into(),

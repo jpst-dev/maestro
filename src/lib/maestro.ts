@@ -56,7 +56,7 @@ export function maestroPrompt(key: string, focus: string | null): string {
     "4. Espere o meu ok. Ele é uma única aprovação: com ele você cria os cards e abre as abas da tabela, sem perguntar card por card.",
     "5. Depois do ok:",
     "   - releia os filhos com getIssueChildren logo antes do createIssues, para não duplicar card (o que já existir, use);",
-    "   - crie os cards com createIssues, com o pai certo e eu como responsável;",
+    "   - crie os cards com createIssues, com o pai certo, eu como responsável e o Time do pai (campo Time no getIssue do pai; sem Time o ME.PRO não deixa mudar o status). Se o createIssues não aceitar o Time, preencha logo depois com updateIssue (fields: time);",
     "   - escreva o contrato.md nesta pasta: flags, APIs e campos combinados entre os repositórios;",
     "   - abra as abas marcadas com create_task: project = o repositório, from = a chave da tarefa, parent = a história, where e base como na tabela, e instructions com o escopo daquele repositório, o que não é com ele e o caminho completo do contrato.md.",
     "",

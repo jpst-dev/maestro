@@ -30,7 +30,7 @@ describe("maestro", () => {
 
   it("primeiro pedido conduz a divisão com uma aprovação só", () => {
     const p = maestroPrompt("PI-5877", null);
-    for (const s of ["PDD.md", "contrato.md", "getIssueChildren", "createIssues", "create_task", "base", "where", "não edite código", "uma única aprovação", "add_project"]) expect(p).toContain(s);
+    for (const s of ["PDD.md", "contrato.md", "getIssueChildren", "createIssues", "create_task", "base", "where", "não edite código", "uma única aprovação", "add_project", "Time do pai"]) expect(p).toContain(s);
     expect(p).not.toContain("Comece pela história");
     expect(maestroPrompt("PI-5877", "PI-6024")).toContain("Comece pela história PI-6024");
   });
