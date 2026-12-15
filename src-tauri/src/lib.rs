@@ -72,6 +72,7 @@ pub fn run() {
             files::fs_write_file,
             files::fs_find,
             files::chat_save_image,
+            files::fs_copy_into,
             files::git_changes,
             files::git_summary,
             files::git_head_file,

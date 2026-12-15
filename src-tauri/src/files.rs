@@ -513,9 +513,84 @@ pub fn chat_save_image(session: String, ext: String, data: Vec<u8>) -> Result<St
     save_image(&crate::activity::session_dir(), &session, &ext, &data).map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Nome livre em `dir`: "foto.png", senão "foto (2).png", "foto (3).png"…
+fn free_name(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().unwrap_or(name).to_string_lossy();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|c| !c.exists()).unwrap()
+}
+
+fn copy_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        std::fs::create_dir(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copy_path(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(src, dst).map(|_| ())
+    }
+}
+
+/// Copia arquivos e pastas soltos de fora para `dir` da sessão, sem
+/// sobrescrever nada. Devolve os caminhos novos, relativos.
+fn copy_into(root: &str, dir: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    let dest = resolve(root, dir)?;
+    if !dest.is_dir() {
+        return Err(format!("Pasta não encontrada: {dir}"));
+    }
+    let mut out = Vec::new();
+    for p in paths {
+        let src = PathBuf::from(p);
+        let name = src.file_name().ok_or_else(|| format!("Caminho sem nome: {p}"))?;
+        if dest.starts_with(&src) {
+            return Err(format!("Não dá para copiar {} para dentro dela mesma", name.to_string_lossy()));
+        }
+        let target = free_name(&dest, name);
+        copy_path(&src, &target).map_err(|e| format!("Não foi possível copiar {}: {e}", name.to_string_lossy()))?;
+        out.push(relative(Path::new(root), &target));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn fs_copy_into(root: String, dir: String, paths: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || copy_into(&root, &dir, &paths))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copia_para_a_pasta_sem_sobrescrever() {
+        let base = std::env::temp_dir().join(format!("mae-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, fora) = (base.join("proj"), base.join("fora"));
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(fora.join("pasta")).unwrap();
+        std::fs::write(fora.join("a.txt"), "1").unwrap();
+        std::fs::write(fora.join("pasta/b.txt"), "2").unwrap();
+        std::fs::write(root.join("docs/a.txt"), "velho").unwrap();
+        let r = root.to_string_lossy().to_string();
+        let src = |n: &str| fora.join(n).to_string_lossy().to_string();
+
+        let out = copy_into(&r, "docs", &[src("a.txt"), src("pasta")]).unwrap();
+        assert_eq!(out, vec!["docs/a (2).txt", "docs/pasta"]);
+        assert_eq!(std::fs::read_to_string(root.join("docs/a.txt")).unwrap(), "velho");
+        assert_eq!(std::fs::read_to_string(root.join("docs/pasta/b.txt")).unwrap(), "2");
+        assert!(copy_into(&r, "docs", &[root.join("docs").to_string_lossy().to_string()]).is_err());
+        assert!(copy_into(&r, "../fora", &[src("a.txt")]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn le_numstat() {

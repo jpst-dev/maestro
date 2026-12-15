@@ -36,6 +36,7 @@ import { ChatFind } from "./ChatFind";
 import { ModelMenu } from "./ModelMenu";
 import { renderMarkdown } from "../lib/markdown";
 import { getTerminal } from "../lib/terminals";
+import { useFileDrop } from "../lib/drop";
 import { AttentionIcon, ChevronIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
@@ -627,6 +628,12 @@ function Composer({
       return next;
     });
   const addFile = (a: Attachment) => updateFiles((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  // Arquivo solto no campo vira anexo, como os do "+".
+  const composerRef = useRef<HTMLDivElement>(null);
+  useFileDrop(composerRef, (paths) => {
+    paths.forEach((path) => addFile({ path, image: IMAGE_EXT.test(path) }));
+    ref.current?.focus();
+  });
   const removeFile = (a: Attachment) => {
     if (a.preview) URL.revokeObjectURL(a.preview);
     updateFiles((prev) => prev.filter((x) => x.path !== a.path));
@@ -827,7 +834,7 @@ function Composer({
           {notice}
         </div>
       )}
-      <div className="chat-composer" data-locked={locked || undefined}>
+      <div className="chat-composer" ref={composerRef} data-drop data-locked={locked || undefined}>
         {files.length > 0 && (
           <div className="chat-attachments" aria-label="Anexos">
             {files.map((f) => (
