@@ -368,6 +368,9 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                 </select>
               </label>
             </div>
+            {mode === "bypassPermissions" && (
+              <p className="small hint warning-text">Acesso total: o Claude edita arquivos e roda comandos nesta aba sem pedir aprovação.</p>
+            )}
             <p className="muted small hint">
               {source && source.kind !== "name" ? "Vai junto com o pedido de ler a origem. " : ""}@arquivo funciona como no terminal. Ctrl+Enter abre a sessão.
             </p>
