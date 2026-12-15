@@ -69,7 +69,6 @@ function loadSlash(cwd: string): Promise<SlashItem[]> {
   return p;
 }
 
-/** Linhas visíveis do terminal da sessão (onde o Claude desenha o menu). */
 /** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */
 const drafts = new Map<string, string>();
 

@@ -615,6 +615,15 @@ export function footerMode(lines: string[]): string | null {
   return null;
 }
 
+/** Shells rodando em paralelo, pelo rodapé ("… · 1 shell · ↓ to manage"); 0 se não aparece. */
+export function footerShells(lines: string[]): number {
+  for (const line of lines.filter((l) => l.trim()).slice(-3)) {
+    const m = /(?:^|·)\s*(\d+) (?:shells?|background tasks?)\s*(?:·|$)/.exec(line.trim());
+    if (m) return Number(m[1]);
+  }
+  return 0;
+}
+
 /** Modo na tela, ou null com uma caixa de permissão aberta (lá o Shift+Tab aprova coisas). */
 export const screenMode = (lines: string[]): string | null => (parseTerminalPrompt(lines) ? null : footerMode(lines));
 
@@ -651,15 +660,6 @@ export function groupTools(tools: ToolCall[]): ToolGroup[] {
   const out: ToolGroup[] = [];
   let run: ToolCall[] = [];
   const flush = () => {
-/** Shells rodando em paralelo, pelo rodapé ("… · 1 shell · ↓ to manage"); 0 se não aparece. */
-export function footerShells(lines: string[]): number {
-  for (const line of lines.filter((l) => l.trim()).slice(-3)) {
-    const m = /(?:^|·)\s*(\d+) (?:shells?|background tasks?)\s*(?:·|$)/.exec(line.trim());
-    if (m) return Number(m[1]);
-  }
-  return 0;
-}
-
     if (run.length >= 2) {
       const files = run.filter((t) => t.name === "Read").length;
       const searches = run.length - files;
