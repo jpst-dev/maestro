@@ -1319,3 +1319,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .dialog.onboarding .onb-content > label:not(.check) { display: block; }
 .dialog.onboarding .onb-content > input, .dialog.onboarding .onb-content > select { display: block; width: 100%; }
 .dialog.onboarding .field-row { margin-top: var(--space-4); }
+
+/* Arquivo arrastado de fora em cima de um alvo (src/lib/drop.ts). */
+[data-drop-over] { outline: 2px dashed var(--accent-soft-border); outline-offset: -2px; background-color: var(--accent-soft); }

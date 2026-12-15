@@ -4,6 +4,8 @@ import { enableGpu, getTerminal } from "../lib/terminals";
 import { isMac, matchShortcut, terminalKey } from "../lib/shortcuts";
 import type { resumeRequest } from "../lib/restore";
 import type { GrantSpec } from "../lib/grant";
+import { attachmentRef, pasteImages } from "../lib/chat";
+import { useFileDrop } from "../lib/drop";
 
 type Props = {
   sessionId: string;
@@ -34,6 +36,14 @@ type Props = {
 
 export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, grant, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  // Arquivo colado ou solto entra como @caminho no Claude; no terminal comum, entre aspas.
+  const typePaths = (paths: string[]) => {
+    if (paths.length) getTerminal(sessionId).term.input(paths.map((p) => (shell ? `"${p}"` : attachmentRef(p, cwd))).join(" ") + " ");
+  };
+  useFileDrop(ref, (paths) => {
+    typePaths(paths);
+    getTerminal(sessionId).term.focus();
+  });
   // Valores da criação: a função é chamada uma vez, na montagem ou ao aparecer.
   const spawnRef = useRef<() => void>(() => {});
   spawnRef.current = () => {
@@ -96,11 +106,33 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       return !(e.type === "keydown" && matchShortcut(e, isMac));
     });
 
+    // Print colado vira arquivo e entra como @caminho, igual ao chat (o xterm só cola texto).
+    const onPaste = async (e: ClipboardEvent) => {
+      const images = pasteImages([...(e.clipboardData?.files ?? [])], e.clipboardData?.getData("text/plain") ?? "");
+      if (!images.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const paths: string[] = [];
+      for (const f of images) {
+        const ext = f.type.slice(6) === "jpeg" ? "jpg" : f.type.slice(6);
+        try {
+          paths.push(await invoke<string>("chat_save_image", { session: sessionId, ext, data: Array.from(new Uint8Array(await f.arrayBuffer())) }));
+        } catch (err) {
+          entry.term.write(`\r\n\x1b[31mNão deu para colar a imagem: ${String(err)}\x1b[0m\r\n`);
+        }
+      }
+      typePaths(paths);
+    };
+    host.addEventListener("paste", onPaste, true);
+
     if (!deferred) spawnRef.current();
 
     const observer = new ResizeObserver(fitSafely);
     observer.observe(host);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      host.removeEventListener("paste", onPaste, true);
+    };
     // claudeArgs, prompt e resume só valem na criação da sessão.
   }, [sessionId, cwd]);
 
@@ -124,5 +156,5 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
     }
   }, [visible, focus, sessionId]);
 
-  return <div ref={ref} className="terminal-host" style={{ display: visible ? "block" : "none" }} />;
+  return <div ref={ref} className="terminal-host" data-drop style={{ display: visible ? "block" : "none" }} />;
 }

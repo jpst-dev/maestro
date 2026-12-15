@@ -19,6 +19,7 @@ import {
 } from "../../lib/code";
 import { ChangesIcon, ChevronIcon, FilesIcon, RefreshIcon, SearchIcon, SummaryIcon, BrowserIcon } from "../Icons";
 import { clamp, startDrag } from "../../lib/layout";
+import { useFileDrop } from "../../lib/drop";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 
 type OpenFile = {
@@ -197,6 +198,19 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
 
   // Lista virtual: só as linhas visíveis vão para a tela.
   const treeRef = useRef<HTMLDivElement>(null);
+  // Arquivos soltos de fora: copiados para a pasta embaixo do cursor (fora de uma pasta, a raiz).
+  useFileDrop(treeRef, async (paths, target) => {
+    const dir = target.dataset.dir ?? "";
+    try {
+      await invoke("fs_copy_into", { root, dir, paths });
+      if (dir) panel.expanded.add(dir);
+      await refreshTree();
+      refreshChanges();
+    } catch (e) {
+      setProblem(String(e));
+    }
+  });
+
   const [scroll, setScroll] = useState({ top: 0, height: 600 });
   useLayoutEffect(() => {
     const el = treeRef.current;
@@ -816,7 +830,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
             ))}
           </div>
         ) : (
-          <div className="code-tree" ref={treeRef} onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
+          <div className="code-tree" ref={treeRef} data-drop data-dir="" onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
             <div style={{ height: rows.length * ROW, position: "relative" }}>
               {rows.slice(first, last).map((row, i) => {
                 const { entry } = row;
@@ -828,6 +842,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
                     className="code-row"
                     style={{ top: (first + i) * ROW, paddingLeft: 8 + row.depth * 14 }}
                     data-ignored={entry.ignored || undefined}
+                    data-drop={entry.dir || undefined}
+                    data-dir={entry.dir ? entry.path : undefined}
                     data-change={status}
                     aria-current={entry.path === panel.active || undefined}
                     aria-expanded={entry.dir ? row.open : undefined}
