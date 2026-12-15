@@ -472,12 +472,15 @@ export default function App() {
   // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
   // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
   const movedRef = useRef(new Set<string>());
+  // Movimentos que falharam (o erro já foi mostrado).
+  const failedRef = useRef(new Set<string>());
   // `manual`: o clique no quadro já é a confirmação, e vale mesmo com o automático desligado.
   const moveCard = useCallback(async (key: string, event: MeproEvent, known?: MeproCard, manual = false) => {
     const flow = manual ? "auto" : settingsRef.current.meproFlow;
     const id = `${key}:${event}`;
     if (manual) movedRef.current.delete(id);
-    if (flow === "off" || movedRef.current.has(id)) return;
+    // Depois de uma falha, só o mover manual tenta de novo (senão a pergunta e o erro voltariam a cada minuto).
+    if (flow === "off" || movedRef.current.has(id) || (!manual && failedRef.current.has(id))) return;
     movedRef.current.add(id);
     const card = known ?? (await invoke<MeproCard[]>("mepro_cards", { keys: [key] }).catch(() => []))[0];
     const next = nextStatus(card, event);
@@ -494,9 +497,11 @@ export default function App() {
     try {
       const status = await invoke<string>("mepro_transition", { key, status: to });
       setMeproCards((prev) => ({ ...prev, [key]: { ...card, status, statusCategoria: "in_progress" } }));
+      failedRef.current.delete(id);
       if (card.paiKey) moveParent(card.paiKey, key, status).catch(() => {});
     } catch (e) {
       movedRef.current.delete(id);
+      failedRef.current.add(id);
       message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
     }
   }, []);

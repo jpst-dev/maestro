@@ -389,6 +389,35 @@ describe("pasta nova: pergunta de confiança", () => {
   it("reconhece a pergunta pelas opções da tela", () => {
     expect(isTrustPrompt(parseTerminalPrompt(trust))).toBe(true);
   });
+  it("lê o menu sem número do Claude Code novo e responde com setas + Enter", () => {
+    const p = parseTerminalPrompt([
+      "Accessing workspace:",
+      "",
+      "C:\\Users\\x\\AppData\\Local\\com.maestro.me\\pdd\\PI-5652",
+      "",
+      "Quick safety check: Is this a project you created or one you trust?",
+      "",
+      "  No, exit",
+      "❯ Yes, I trust this folder",
+      "",
+      "enter to confirm · esc to cancel",
+    ]);
+    expect(isTrustPrompt(p)).toBe(true);
+    expect(p!.options.map((o) => [o.label, o.send])).toEqual([
+      ["Sim, confio nesta pasta", "\r"],
+      ["Não, sair", "\x1b[A\r"],
+    ]);
+  });
+  it("acha a pergunta no topo de um terminal alto (linhas vazias embaixo)", () => {
+    const blank = Array<string>(50).fill("");
+    const menu = ["Quick safety check: Is this a project you created or one you trust?", "", "  No, exit", "❯ Yes, I trust this folder", "", "enter to confirm · esc to cancel"];
+    expect(isTrustPrompt(parseTerminalPrompt([...menu, ...blank]))).toBe(true);
+    expect(isTrustPrompt(parseTerminalPrompt([...trust, ...blank]))).toBe(true);
+  });
+  it("um '❯ texto' solto no campo de mensagem não vira menu", () => {
+    expect(parseTerminalPrompt(["❯ Yes, I trust this folder"])).toBeNull();
+    expect(parseTerminalPrompt(["> oi", "  tudo bem?"])).toBeNull();
+  });
   it("aprovação comum não é a pergunta de confiança", () => {
     expect(isTrustPrompt(parseTerminalPrompt(["Do you want to proceed?", "❯ 1. Yes", "  2. No"]))).toBe(false);
     expect(isTrustPrompt(null)).toBe(false);
