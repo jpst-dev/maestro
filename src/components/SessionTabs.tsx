@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project, Session } from "../types";
 import { Monogram } from "./Monogram";
 import { LOGO } from "../lib/logo";
@@ -7,6 +7,7 @@ import { displayTitle } from "../lib/projects";
 import type { FileTab } from "./code/CodePanel";
 import { ClaudeIcon, CloseIcon, FileIcon, PlusIcon, TerminalIcon } from "./Icons";
 import { StatusIcon } from "./StatusBadge";
+import { ContextMenu, type MenuItem } from "./ActionMenu";
 
 /** Aba do centro da sessão: o Claude, um terminal comum ou um arquivo. */
 export type CenterTab = "claude" | `sh:${number}` | `file:${string}`;
@@ -22,6 +23,8 @@ type Props = {
   onClose: (tab: CenterTab) => void;
   onPin: (path: string) => void;
   onNewTerminal: () => void;
+  /** Mesmo menu do "…" do cabeçalho, aberto pelo clique direito na aba do Claude. */
+  menu: MenuItem[];
 };
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -30,8 +33,9 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
  * Abas da sessão, como num navegador: o Claude primeiro, depois os terminais
  * abertos pelo "+" e os arquivos abertos pela coluna da direita.
  */
-export function SessionTabs({ session, project, shells, files, active, onSelect, onClose, onPin, onNewTerminal }: Props) {
+export function SessionTabs({ session, project, shells, files, active, onSelect, onClose, onPin, onNewTerminal, menu }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
     listRef.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active]);
@@ -66,7 +70,15 @@ export function SessionTabs({ session, project, shells, files, active, onSelect,
       ref={listRef}
       style={project ? ({ "--pc": project.color } as CSSProperties) : undefined}
     >
-      <div className="tab" data-selected={active === "claude"}>
+      <div
+        className="tab tab-session"
+        data-selected={active === "claude"}
+        onMouseDown={middle("claude")}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuAt({ x: e.clientX, y: e.clientY });
+        }}
+      >
         <button
           type="button"
           role="tab"
@@ -85,8 +97,17 @@ export function SessionTabs({ session, project, shells, files, active, onSelect,
           <span className="tab-text">
             <span className="tab-title">{session.kind === "maestro" ? session.title : displayTitle(session.title, session.card?.key, project?.name)}</span>
           </span>
-          <StatusIcon look={lookOf(session)} label={statusLabel(session)} />
         </button>
+        {/* O status e o X dividem o lugar: com o mouse em cima, a bolinha vira o fechar. */}
+        <span className="tab-end">
+          <span className="tab-status">
+            <StatusIcon look={lookOf(session)} label={statusLabel(session)} />
+          </span>
+          <button type="button" className="icon-btn tab-close" aria-label="Fechar a sessão" data-tip="Fechar a sessão" onClick={() => onClose("claude")}>
+            <CloseIcon />
+          </button>
+        </span>
+        {menuAt && <ContextMenu label="Opções da sessão" items={menu} at={menuAt} onClose={() => setMenuAt(null)} />}
       </div>
       {shells.map((n, i) => {
         const tab: CenterTab = `sh:${n}`;

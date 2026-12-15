@@ -4,7 +4,7 @@ import type { Project, Session } from "../types";
 import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { ChevronIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon } from "./Icons";
+import { BackIcon, ChevronIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon } from "./Icons";
 import { loadFlag, saveFlag } from "../lib/layout";
 import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
@@ -39,6 +39,10 @@ type Props = {
   onMoveCard: (key: string, event: MeproEvent) => void;
   /** Abre o maestro do PDD, já focado na história (para abrir as abas dela). */
   onOpenMaestro?: (pdd: string, story: string | null) => void;
+  /** Volta para a sessão aberta antes do Quadro. */
+  onBack: () => void;
+  /** Título da sessão para onde o "Voltar" leva (sem sessão: "às sessões"). */
+  backTo?: string;
 };
 
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
@@ -96,6 +100,11 @@ export function Board(p: Props) {
     <div className="board">
       <div className="board-bar">
         <div className="board-head">
+          {/* Trilha de volta: diz para onde volta, sem disputar com o título. */}
+          <button type="button" className="board-back" data-tip="Esc" data-tip-side="below-start" onClick={p.onBack}>
+            <BackIcon />
+            <span>{p.backTo ? `Voltar para ${p.backTo}` : "Voltar às sessões"}</span>
+          </button>
           <h1>Quadro</h1>
           <span className="board-sub">Do trabalho à revisão e ao merge</span>
         </div>

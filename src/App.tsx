@@ -56,7 +56,7 @@ import { childNews, childrenOf, newsMessage } from "./lib/maestroNews";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
 import { AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
-import { ActionMenu } from "./components/ActionMenu";
+import { ActionMenu, type MenuItem } from "./components/ActionMenu";
 
 // O editor só é baixado quando o painel de código abre pela primeira vez.
 const CodePanel = lazy(() => import("./components/code/CodePanel"));
@@ -832,10 +832,21 @@ export default function App() {
   };
 
   // Sessão em worktree pergunta se a worktree deve ser removida.
-  const closeSession = (id: string) => {
+  const closeSession = async (id: string) => {
     const session = sessions.find((s) => s.id === id);
-    if (session?.worktreePath) setClosing(session);
-    else removeSession(id);
+    if (session?.worktreePath) return setClosing(session);
+    // Sem worktree o fechar é direto: com o Claude no meio de algo, pergunta antes.
+    if (session && (session.status === "working" || session.status === "input")) {
+      const doing = session.status === "working" ? "ainda está trabalhando" : "está esperando a sua resposta";
+      const ok = await ask(`O Claude ${doing} em "${session.title}". Fechar a sessão interrompe o que ele está fazendo.`, {
+        title: "Fechar a sessão?",
+        kind: "warning",
+        okLabel: "Fechar",
+        cancelLabel: "Cancelar",
+      }).catch(() => false);
+      if (!ok) return;
+    }
+    removeSession(id);
   };
 
   const confirmClose = async (removeWorktree: boolean, { force, skipArchive, archive }: CloseOptions) => {
@@ -1075,6 +1086,41 @@ export default function App() {
   ].filter((x): x is { kind: string; baseUrl: string } => !!x);
   const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null, teamcity ? "TeamCity" : null, jenkins ? "Jenkins" : null].filter((x): x is string => !!x);
 
+  // Esc sai do Quadro, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
+  useEffect(() => {
+    if (view !== "board") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
+      setView("sessions");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [view]);
+
+  // Menu da sessão: o "…" do cabeçalho e o clique direito na aba do Claude.
+  const sessionMenu: MenuItem[] = current
+    ? [
+        {
+          icon: <FolderIcon />,
+          label: `Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`,
+          note: current.worktreePath ? "Pasta da worktree desta tarefa" : "Pasta principal do projeto",
+          onClick: () => revealItemInDir(current.cwd),
+        },
+        ...(current.branch
+          ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
+          : []),
+        ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(currentMr.provider)} ${crRef(currentMr)} no ${currentMr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(currentMr.webUrl) }] : []),
+        ...(mepro && meproKey(current) && currentProject
+          ? [{ icon: <CopyIcon />, label: "Pedir ao Claude a evidência para o QA", note: "Ele monta o comentário; você aprova antes de ir ao card", onClick: () => sendChatText(current.id, evidencePrompt(meproKey(current)!, currentProject.name)) }]
+          : []),
+        ...(current.card ? [{ icon: <LinkIcon />, label: current.card.tracker === "jira" ? `Abrir a issue ${current.card.key} no Jira` : `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
+        "separator",
+        { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },
+      ]
+    : [];
+
   return (
     <div className="app">
       <Sidebar
@@ -1243,6 +1289,8 @@ export default function App() {
                 setSelectedId(id);
                 setView("sessions");
               }}
+              onBack={() => setView("sessions")}
+              backTo={current?.title}
               onConnect={() => setSettingsOpen(true)}
               onOpenMaestro={(key, story) =>
                 openMaestro(key, story)
@@ -1266,6 +1314,7 @@ export default function App() {
               onClose={(tab) => closeTab(current.id, tab)}
               onPin={(path) => setFileRequest((r) => ({ sessionId: current.id, action: "pin", path, n: (r?.n ?? 0) + 1 }))}
               onNewTerminal={() => newTerminal(current.id)}
+              menu={sessionMenu}
             />
           )}
 
@@ -1350,24 +1399,7 @@ export default function App() {
                   label="Opções da sessão"
                   tip="Opções da sessão"
                   buttonClass="icon-btn"
-                  items={[
-                    {
-                      icon: <FolderIcon />,
-                      label: `Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`,
-                      note: current.worktreePath ? "Pasta da worktree desta tarefa" : "Pasta principal do projeto",
-                      onClick: () => revealItemInDir(current.cwd),
-                    },
-                    ...(current.branch
-                      ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
-                      : []),
-                    ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(currentMr.provider)} ${crRef(currentMr)} no ${currentMr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(currentMr.webUrl) }] : []),
-                    ...(mepro && meproKey(current) && currentProject
-                      ? [{ icon: <CopyIcon />, label: "Pedir ao Claude a evidência para o QA", note: "Ele monta o comentário; você aprova antes de ir ao card", onClick: () => sendChatText(current.id, evidencePrompt(meproKey(current)!, currentProject.name)) }]
-                      : []),
-                    ...(current.card ? [{ icon: <LinkIcon />, label: current.card.tracker === "jira" ? `Abrir a issue ${current.card.key} no Jira` : `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
-                    "separator",
-                    { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },
-                  ]}
+                  items={sessionMenu}
                 />
               </span>
             </div>
