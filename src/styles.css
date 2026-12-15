@@ -425,8 +425,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 [data-level="high"] > .usage-bar > span { background: var(--danger); }
 .statusbar-usage[data-level="warn"] .usage-limit-value { color: var(--attention-text); }
 .statusbar-usage[data-level="high"] .usage-limit-value { color: var(--danger-text); font-weight: 600; }
-/* Dica com várias linhas (uso, reinício exato e quando foi lido) */
-.statusbar-usage[data-tip]:is(:hover, :focus-visible)::after { white-space: pre-line; line-height: 1.6; width: max-content; max-width: 320px; }
 
 /* Anel pequeno (contexto no campo do chat) */
 .usage-ring { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-xs); color: var(--muted); cursor: default; }
@@ -1228,20 +1226,19 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .menu-note { font-size: var(--text-xs); color: var(--muted); }
 .menu-hint { margin-left: auto; padding-left: var(--space-4); font-size: var(--text-xs); color: var(--muted); }
 
-/* Dicas (data-tip): abaixo e alinhadas à direita; "left" para colunas na
-   direita da tela, "below-start" para o canto esquerdo, "right" para o trilho. */
-[data-tip] { position: relative; }
-[data-tip]:hover::after, [data-tip]:focus-visible::after {
-  content: attr(data-tip); position: absolute; top: calc(100% + var(--space-1)); right: 0; z-index: 40;
+/* Dicas (data-tip): uma camada fixa no <body> (lib/tooltip.ts), sempre por cima
+   de tudo e dentro da janela; nunca corta nem cria rolagem. data-tip-side:
+   abaixo à direita (padrão), "left" para colunas na direita da tela,
+   "below-start" para o canto esquerdo, "right" para o trilho, "above-*" embaixo.
+   Quebra de linha no texto (\n) vira linha nova; texto longo quebra em 360 px. */
+.tip-layer {
+  position: fixed; left: 0; top: 0; z-index: 1000; max-width: min(360px, calc(100vw - 16px)); width: max-content;
   padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--raised);
-  color: var(--text); font-size: var(--text-sm); font-weight: 500; line-height: 1.4; white-space: nowrap; pointer-events: none;
-  box-shadow: var(--shadow-pop); animation: tip-in var(--fast) 0.3s both;
+  color: var(--text); font-size: var(--text-sm); font-weight: 500; line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
+  box-shadow: var(--shadow-pop); animation: tip-in var(--fast) both;
 }
-[data-tip][data-tip-side="left"]:hover::after, [data-tip][data-tip-side="left"]:focus-visible::after { top: 50%; right: calc(100% + var(--space-2)); transform: translateY(-50%); }
-[data-tip][data-tip-side="right"]:hover::after, [data-tip][data-tip-side="right"]:focus-visible::after { top: 50%; right: auto; left: calc(100% + var(--space-2)); transform: translateY(-50%); }
-[data-tip][data-tip-side="below-start"]:hover::after, [data-tip][data-tip-side="below-start"]:focus-visible::after { right: auto; left: 0; }
-[data-tip][data-tip-side="above-start"]:hover::after, [data-tip][data-tip-side="above-start"]:focus-visible::after { top: auto; bottom: calc(100% + var(--space-1)); right: auto; left: 0; }
-[data-tip][data-tip-side="above-end"]:hover::after, [data-tip][data-tip-side="above-end"]:focus-visible::after { top: auto; bottom: calc(100% + var(--space-1)); }
+.tip-layer[hidden] { display: none; }
+[data-tip] { position: relative; }
 @keyframes tip-in { from { opacity: 0; } to { opacity: 1; } }
 
 /* Busca na conversa (Ctrl+F na visão chat) */

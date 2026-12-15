@@ -11,8 +11,10 @@ import "@fontsource/geist-mono/500.css";
 import "./styles.css";
 import App from "./App";
 import { installLogging } from "./lib/diagnostics";
+import { installTooltips } from "./lib/tooltip";
 
 installLogging();
+installTooltips();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
