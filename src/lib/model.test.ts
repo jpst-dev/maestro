@@ -76,4 +76,7 @@ describe("launchArgs", () => {
     expect(launchArgs("--permission-mode bypassPermissions", settings, { mode: "plan" })).toBe("--model opus --effort high --permission-mode bypassPermissions");
     expect(launchArgs("", settings, { mode: "plan; rm -rf /" })).toBe("--model opus --effort high");
   });
+  it("Acesso total escolhido na Nova tarefa abre o Claude nesse modo", () => {
+    expect(launchArgs("", settings, { mode: "bypassPermissions" })).toBe("--permission-mode bypassPermissions --model opus --effort high");
+  });
 });

@@ -60,8 +60,8 @@ export function sessionArgs(extra: string, model: string, effort: string): strin
   return parts.join(" ");
 }
 
-/** Modos que a Nova tarefa oferece (o "Acesso total" fica nos argumentos extras). */
-export const LAUNCH_MODES = ["default", "plan", "acceptEdits", "auto"] as const;
+/** Modos que a Nova tarefa oferece (o MCP do app não escolhe modo: "Acesso total" só pela tela). */
+export const LAUNCH_MODES = ["default", "plan", "acceptEdits", "auto", "bypassPermissions"] as const;
 
 /**
  * Argumentos de uma sessão: o que a Nova tarefa escolheu vale mais que o
