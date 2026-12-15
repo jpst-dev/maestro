@@ -118,6 +118,10 @@ jobs:
 
   updater:
     needs: [release, build]
+    # Roda mesmo se algum build falhar ou for cancelado (ex.: fila do macOS no
+    # GitHub): monta os json com o que ficou pronto. Rodar de novo os builds que
+    # faltaram roda o updater de novo e completa os json.
+    if: ${{ !cancelled() && needs.release.outputs.id != '' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write

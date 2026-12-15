@@ -1,0 +1,28 @@
+name: Atualizador
+
+# Monta de novo latest.json (Maestro) e latest-me.json (ME.Maestro) de uma
+# release que já existe, com os arquivos que ela tem agora. Útil quando algum
+# build da Release não terminou e o app precisa enxergar a versão nova já.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release (ex.: v0.1.3). Vazio usa a versão do tauri.conf.json."
+        required: false
+
+jobs:
+  updater:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: latest.json de cada edição
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: node scripts/updater-json.mjs "${TAG:-v$(node -p "require('./src-tauri/tauri.conf.json').version")}"
