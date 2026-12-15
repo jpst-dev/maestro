@@ -4,6 +4,7 @@
 //   3. ajuste o `alt` se o que a imagem mostra mudou.
 // O Astro gera as versões WebP em vários tamanhos no build; não precisa otimizar à mão.
 // Os prints atuais saíram de `OUT_DIR=site/src/assets/prints node scripts/screenshots.mjs`
+// (06-primeiro-uso não é usado aqui; os 07 a 10 são recortes da mesma tela)
 // (modo ?vitrine, dados fictícios). Nunca use prints com dados da empresa.
 import type { ImageMetadata } from "astro";
 import chat from "../assets/prints/01-chat.png";
@@ -11,6 +12,10 @@ import terminal from "../assets/prints/02-terminal.png";
 import quadro from "../assets/prints/03-quadro.png";
 import novaTarefa from "../assets/prints/04-nova-tarefa.png";
 import codigo from "../assets/prints/05-codigo.png";
+import lateral from "../assets/prints/07-lateral.png";
+import aprovacaoImg from "../assets/prints/08-aprovacao.png";
+import raias from "../assets/prints/09-quadro-raias.png";
+import dialogo from "../assets/prints/10-nova-tarefa-dialogo.png";
 
 export interface Print {
   src: ImageMetadata;
@@ -19,9 +24,22 @@ export interface Print {
 
 /** Print grande da abertura, inclinado ao lado do título. */
 export const hero: Print = {
-  src: quadro,
-  alt: "Quadro do Maestro com sessões em raias: trabalhando, precisa de você, em revisão e pronto para merge",
+  src: chat,
+  alt: "Maestro com as sessões por projeto na lateral, uma conversa com o Claude pedindo para rodar um comando e o resumo da sessão à direita",
 };
+
+/** Recorte ao lado da lista de sessões: o cartão laranja de aprovação. */
+export const aprovacao: Print = {
+  src: aprovacaoImg,
+  alt: "Cartão laranja: o Claude quer rodar um git commit, com os botões Sim, Sim e não perguntar de novo, e Não",
+};
+
+/** Recortes dos três cartões de recursos, na ordem em que aparecem. */
+export const recortes: Print[] = [
+  { src: lateral, alt: "Barra lateral com as sessões agrupadas por projeto, cada projeto com sua sigla e cor" },
+  { src: dialogo, alt: "Diálogo de nova tarefa a partir de uma issue do GitHub, criando uma worktree nova" },
+  { src: raias, alt: "Raias Trabalhando e Precisa de você do quadro, com um comando para aprovar direto no cartão" },
+];
 
 /** Passos da seção "Da issue ao merge", na ordem em que aparecem ao rolar. */
 export const passos: (Print & { rotulo: string; titulo: string; texto: string })[] = [
