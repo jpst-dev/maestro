@@ -2,7 +2,7 @@
 // Página única do site. Textos aqui; imagens em src/data/prints.ts; sessões da
 // lista ao vivo em src/data/sessoes.ts.
 import { Image } from "astro:assets";
-import { hero, passos } from "../data/prints";
+import { hero, passos, aprovacao, recortes } from "../data/prints";
 import "../styles/site.css";
 
 const REPO = "https://github.com/jpst-dev/maestro";
@@ -72,6 +72,7 @@ const larguras = [800, 1400, 2000];
 <h2>Você só olha para o que ficou laranja.</h2>
 <p class="sub">O estado de cada sessão vem dos hooks do próprio Claude Code, não de adivinhação pela saída do terminal. Quando uma para e pede algo, ganha o ponto laranja do logo, uma notificação e um lugar na fila.</p>
 <div class="legend"><span><span class="spin"></span>Trabalhando</span><span><span class="q">?</span>Precisa de você</span><span><span class="ok">✓</span>Terminou</span></div>
+<Image class="crop ask" src={aprovacao.src} alt={aprovacao.alt} widths={[600, 1000, 1544]} sizes="(max-width: 900px) 100vw, 40vw" />
 </div>
 <div class="panel rv" aria-live="polite">
 <div class="ph"><span>Sessões</span><span class="sp"></span><span class="cnt" id="cnt"></span></div>
@@ -82,9 +83,9 @@ const larguras = [800, 1400, 2000];
 
 <section class="band" id="recursos" style="padding-top:0"><div class="wrap">
 <div class="mov">
-<div class="mv rv"><div class="n">i.</div><h3>Cada projeto, uma cor</h3><p>Sigla e cor do projeto na barra lateral, nas abas e no cabeçalho. Dá para saber de relance de onde é cada sessão.</p></div>
-<div class="mv rv"><div class="n">ii.</div><h3>Uma worktree por tarefa</h3><p>Cole o link de uma issue e o Maestro cria a branch e a worktree. O Claude já abre lendo a issue e trazendo um plano.</p></div>
-<div class="mv rv"><div class="n">iii.</div><h3>Até o merge</h3><p>PR, CI e reviews no quadro. Falhou o CI ou chegou um pedido de mudança? O log vai direto para o Claude da sessão.</p></div>
+<div class="mv rv"><div class="n">i.</div><h3>Cada projeto, uma cor</h3><p>Sigla e cor do projeto na barra lateral, nas abas e no cabeçalho. Dá para saber de relance de onde é cada sessão.</p><div class="pic"><Image src={recortes[0].src} alt={recortes[0].alt} widths={[280, 560]} sizes="280px" /></div></div>
+<div class="mv rv"><div class="n">ii.</div><h3>Uma worktree por tarefa</h3><p>Cole o link de uma issue e o Maestro cria a branch e a worktree. O Claude já abre lendo a issue e trazendo um plano.</p><div class="pic"><Image src={recortes[1].src} alt={recortes[1].alt} widths={[480, 960]} sizes="320px" /></div></div>
+<div class="mv rv"><div class="n">iii.</div><h3>Até o merge</h3><p>PR, CI e reviews no quadro. Falhou o CI ou chegou um pedido de mudança? O log vai direto para o Claude da sessão.</p><div class="pic"><Image src={recortes[2].src} alt={recortes[2].alt} widths={[531, 1062]} sizes="400px" /></div></div>
 </div>
 </div></section>
 

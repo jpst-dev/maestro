@@ -67,7 +67,7 @@ if (!reduce && matchMedia('(min-width: 901px)').matches) {
     const e = ev as MouseEvent;
     const r = shot.getBoundingClientRect();
     const dx = (e.clientX - (r.left + r.width / 2)) / innerWidth, dy = (e.clientY - (r.top + r.height / 2)) / innerHeight;
-    shot.style.transform = `rotateY(${-14 + dx * 10}deg) rotateX(${6 - dy * 8}deg) translateX(40px)`;
+    shot.style.transform = `rotateY(${-10 + dx * 8}deg) rotateX(${4 - dy * 6}deg)`;
   });
 }
 

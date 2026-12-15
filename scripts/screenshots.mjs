@@ -15,7 +15,8 @@ const SCALE = Number(process.env.SCALE ?? 2);
 const only = process.argv.slice(2);
 mkdirSync(OUT, { recursive: true });
 
-const browser = await chromium.launch();
+// Sem WebGL: no Chromium sem tela o xterm desenha as letras em dobro com a GPU emulada.
+const browser = await chromium.launch({ args: ["--disable-webgl", "--disable-webgl2"] });
 
 async function open(query = "vitrine") {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SCALE, colorScheme: "dark" });
@@ -62,10 +63,10 @@ async function populate(page) {
       "",
       dot(114, "\x1b[1mUpdate\x1b[0m(src/checkout/CheckoutPage.tsx)"),
       `  ${dim("⎿  Updated src/checkout/CheckoutPage.tsx with 42 additions and 8 removals")}`,
-      `     ${dim("31")}   \x1b[48;5;22m+  <Section title="Entrega"><AddressForm form={form} /></Section>\x1b[0m`,
-      `     ${dim("32")}   \x1b[48;5;22m+  <Section title="Frete"><ShippingOptions cep={form.cep} /></Section>\x1b[0m`,
-      `     ${dim("33")}   \x1b[48;5;22m+  <Section title="Pagamento"><PaymentForm total={total} /></Section>\x1b[0m`,
-      `     ${dim("34")}   \x1b[48;5;52m-  <Route path="/checkout/entrega" element={<StepAddress />} />\x1b[0m`,
+      `     ${dim("31")}   \x1b[48;2;24;58;38m+  <Section title="Entrega"><AddressForm form={form} /></Section>\x1b[0m`,
+      `     ${dim("32")}   \x1b[48;2;24;58;38m+  <Section title="Frete"><ShippingOptions cep={form.cep} /></Section>\x1b[0m`,
+      `     ${dim("33")}   \x1b[48;2;24;58;38m+  <Section title="Pagamento"><PaymentForm total={total} /></Section>\x1b[0m`,
+      `     ${dim("34")}   \x1b[48;2;74;30;36m-  <Route path="/checkout/entrega" element={<StepAddress />} />\x1b[0m`,
       "",
       dot(114, "\x1b[1mBash\x1b[0m(npm test -- checkout)"),
       `  ${dim("⎿  Test Files  4 passed (4)")}`,
@@ -83,6 +84,27 @@ async function populate(page) {
   await page.waitForTimeout(600);
 }
 
+/** Esconde o bloco do chat que fica cortado no alto da tela (o chat abre rolado até o fim). */
+async function alignChat(page) {
+  await page.evaluate(() => {
+    const s = document.querySelector(".chat-scroll");
+    if (!s) return;
+    const edge = s.getBoundingClientRect().top + (parseFloat(getComputedStyle(s).paddingTop) || 0) / 2;
+    for (const k of s.querySelectorAll("*")) {
+      const r = k.getBoundingClientRect();
+      if (r.top < edge && r.bottom > s.getBoundingClientRect().top && r.height < 60) k.style.visibility = "hidden";
+    }
+  });
+  await page.waitForTimeout(200);
+}
+
+/** Recorte de um pedaço da tela, com folga em volta (px da página). */
+async function around(locator, pad = 24, extra = {}) {
+  const b = await locator.boundingBox();
+  const x = Math.max(0, b.x - pad), y = Math.max(0, b.y - pad);
+  return { x, y, width: (extra.width ?? b.width) + pad * 2, height: (extra.height ?? b.height) + pad * 2 };
+}
+
 const shots = {
   // Chat com pedido de aprovação, resumo da sessão e faixa de uso.
   async "01-chat"() {
@@ -91,6 +113,7 @@ const shots = {
     await page.getByRole("button", { name: "Chat" }).first().click();
     await page.mouse.move(700, 450);
     await page.waitForTimeout(600);
+    await alignChat(page);
     return page;
   },
   // Terminal de verdade rodando o Claude Code.
@@ -146,6 +169,40 @@ const shots = {
     await page.mouse.move(700, 450);
     return page;
   },
+  // Recortes para o site: lateral com a cor de cada projeto.
+  async "07-lateral"() {
+    const page = await open();
+    await populate(page);
+    await page.getByRole("button", { name: "Chat" }).first().click();
+    await page.mouse.move(1430, 890);
+    await page.waitForTimeout(400);
+    const box = await around(page.locator(".project-list"), 0);
+    const last = await page.locator(".project-list").evaluate((l) => Math.max(...[...l.querySelectorAll("*")].map((k) => k.getBoundingClientRect().bottom)));
+    return { page, clip: { ...box, height: last - box.y + 16 } };
+  },
+  // Cartão de aprovação no chat.
+  async "08-aprovacao"() {
+    const page = await open();
+    await populate(page);
+    await page.getByRole("button", { name: "Chat" }).first().click();
+    await page.mouse.move(1430, 890);
+    await page.waitForTimeout(600);
+    return { page, clip: await around(page.locator(".chat-card").last(), 14) };
+  },
+  // Quadro: as duas primeiras raias, com a aprovação no cartão.
+  async "09-quadro-raias"() {
+    const page = await (shots["03-quadro"])();
+    const cols = page.locator(".board-column");
+    const a = await cols.nth(1).boundingBox();
+    const b = await cols.nth(2).boundingBox();
+    const cards = await cols.nth(2).evaluate((c) => Math.max(...[...c.children].map((k) => k.getBoundingClientRect().bottom)));
+    return { page, clip: { x: a.x, y: a.y, width: b.x + b.width - a.x, height: cards - a.y + 16 } };
+  },
+  // Nova tarefa: só o diálogo.
+  async "10-nova-tarefa-dialogo"() {
+    const page = await (shots["04-nova-tarefa"])();
+    return { page, clip: await around(page.locator("dialog[open], .dialog").first(), 0) };
+  },
   // Configuração inicial, para quem acabou de instalar.
   async "06-primeiro-uso"() {
     const page = await open("vitrine&primeiro-uso");
@@ -155,8 +212,9 @@ const shots = {
 
 for (const [name, run] of Object.entries(shots)) {
   if (only.length && !only.includes(name)) continue;
-  const page = await run();
-  await page.screenshot({ path: `${OUT}/${name}.png` });
+  const got = await run();
+  const page = got.page ?? got;
+  await page.screenshot({ path: `${OUT}/${name}.png`, clip: got.clip });
   console.log(`${OUT}/${name}.png`);
   await page.close();
 }
