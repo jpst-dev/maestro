@@ -300,21 +300,26 @@ export function Sidebar(p: Props) {
             }
           }}
         />
-        {searching ? (
+        {searching && (
           <button type="button" className="icon-btn" aria-label="Limpar a busca" onClick={() => setQuery("")}>
             <CloseIcon />
           </button>
-        ) : (
-          <kbd>{shortcutLabel("K")}</kbd>
         )}
       </label>
 
       <div className="sidebar-nav">
         <button type="button" className="nav-row nav-new" onClick={p.onNewTask} disabled={p.projects.length === 0}>
-          <NewTaskIcon /> Nova tarefa <kbd>{shortcutLabel("T")}</kbd>
+          <NewTaskIcon /> Nova tarefa
         </button>
-        <button type="button" className="nav-row" aria-pressed={p.boardOpen} onClick={p.onBoard}>
-          <BoardIcon /> Quadro <kbd>{shortcutLabel("B")}</kbd>
+        <button
+          type="button"
+          className="nav-row"
+          aria-pressed={p.boardOpen}
+          data-tip={p.boardOpen ? "Fechar o Quadro e voltar à sessão" : "Todas as sessões por estado: trabalhando, precisa de você, em revisão"}
+          data-tip-side="right"
+          onClick={p.onBoard}
+        >
+          <BoardIcon /> Quadro
         </button>
         <button
           type="button"
