@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MODES, MODE_LABEL } from "../lib/chat";
 import { DropdownIcon, ModeIcon } from "./Icons";
+import { Popover } from "./Popover";
 
 type Props = {
   /** Modo atual (lido no terminal ou vindo dos hooks). */
@@ -17,18 +18,6 @@ export function ModeMenu({ mode, disabled, onPick }: Props) {
   const current = mode ?? "default";
   const label = MODE_LABEL[current] ?? current;
 
-  useEffect(() => {
-    if (!open) return;
-    const onEvent = (e: MouseEvent | KeyboardEvent) => {
-      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener("mousedown", onEvent);
-    window.addEventListener("keydown", onEvent);
-    return () => {
-      window.removeEventListener("mousedown", onEvent);
-      window.removeEventListener("keydown", onEvent);
-    };
-  }, [open]);
   useEffect(() => {
     if (disabled) setOpen(false);
   }, [disabled]);
@@ -50,7 +39,7 @@ export function ModeMenu({ mode, disabled, onPick }: Props) {
         <DropdownIcon />
       </button>
       {open && (
-        <div className="menu menu-up menu-mode" role="menu" aria-label="Modo de permissão">
+        <Popover anchor={ref} side="above-start" onClose={() => setOpen(false)} className="menu menu-mode" role="menu" aria-label="Modo de permissão">
           {MODES.map((m) => (
             <button
               key={m}
@@ -68,7 +57,7 @@ export function ModeMenu({ mode, disabled, onPick }: Props) {
               <span className="menu-label">{MODE_LABEL[m]}</span>
             </button>
           ))}
-        </div>
+        </Popover>
       )}
     </div>
   );

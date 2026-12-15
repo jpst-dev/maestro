@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { MoreIcon } from "./Icons";
+import { Popover } from "./Popover";
 
 export type MenuItem =
   | "separator"
@@ -36,19 +37,6 @@ export function ActionMenu({ label, tip, items, buttonClass = "icon-btn" }: Prop
     setConfirming(null);
   };
 
-  useEffect(() => {
-    if (!open) return;
-    const onEvent = (e: MouseEvent | KeyboardEvent) => {
-      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) close();
-    };
-    window.addEventListener("mousedown", onEvent);
-    window.addEventListener("keydown", onEvent);
-    return () => {
-      window.removeEventListener("mousedown", onEvent);
-      window.removeEventListener("keydown", onEvent);
-    };
-  }, [open]);
-
   return (
     <div className="menu-anchor" ref={ref}>
       <button
@@ -63,7 +51,7 @@ export function ActionMenu({ label, tip, items, buttonClass = "icon-btn" }: Prop
         <MoreIcon />
       </button>
       {open && (
-        <div className="menu" role="menu">
+        <Popover anchor={ref} onClose={close} className="menu" role="menu" aria-label={label}>
           {items.map((item, i) => {
             if (item === "separator") return <hr key={i} />;
             const asking = confirming === i && item.confirm;
@@ -89,7 +77,7 @@ export function ActionMenu({ label, tip, items, buttonClass = "icon-btn" }: Prop
               </button>
             );
           })}
-        </div>
+        </Popover>
       )}
     </div>
   );
