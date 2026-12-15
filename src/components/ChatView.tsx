@@ -35,7 +35,7 @@ import { ModeMenu } from "./ModeMenu";
 import { ChatFind } from "./ChatFind";
 import { ModelMenu } from "./ModelMenu";
 import { renderMarkdown } from "../lib/markdown";
-import { getTerminal } from "../lib/terminals";
+import { terminalScreen } from "../lib/terminals";
 import { useFileDrop } from "../lib/drop";
 import { AttentionIcon, ChevronIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
@@ -67,15 +67,6 @@ function loadSlash(cwd: string): Promise<SlashItem[]> {
     commandsCache.set(cwd, p);
   }
   return p;
-}
-
-/** Linhas visíveis do terminal da sessão (onde o Claude desenha o menu). */
-function terminalScreen(id: string): string[] {
-  const term = getTerminal(id).term;
-  const buf = term.buffer.active;
-  const out: string[] = [];
-  for (let y = buf.baseY; y < buf.baseY + term.rows; y++) out.push(buf.getLine(y)?.translateToString(true) ?? "");
-  return out;
 }
 
 /** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */

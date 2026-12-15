@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
@@ -6,9 +6,10 @@ import { statusLabel } from "../lib/attention";
 import { BUILD_NAME, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
 import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { CheckIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
-import { latestTodos } from "../lib/chat";
+import { footerShells, latestTodos } from "../lib/chat";
+import { terminalScreen } from "../lib/terminals";
 import { useChatItems, useTranscript } from "../lib/chatStore";
-import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, recentActivity, type BranchSummary } from "../lib/summary";
+import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, recentActivity, backgroundShells, type BgShell, type BranchSummary } from "../lib/summary";
 import type { MeproCard } from "../lib/mepro";
 import { taskLines, type whereOf } from "../lib/work";
 
@@ -134,6 +135,59 @@ function useBranchSummary(cwd: string, base: string | null, enabled: boolean, ti
 const GENERIC = new Set(["Trabalhando", "Precisa de você", "Erro", "Terminou", "Parada"]);
 const REVIEW_LABELS = new Set(["Esperando review", "Mudanças pedidas", "Aprovado", "Pronto", "Rascunho", "Mergeado"]);
 
+/** Shells em paralelo, lidos no rodapé do terminal (os hooks do Claude não contam), e a hora de agora. */
+function useShells(id: string): { count: number; now: number } {
+  const [state, setState] = useState({ count: 0, now: Date.now() });
+  useEffect(() => {
+    const read = () => setState({ count: footerShells(terminalScreen(id)), now: Date.now() });
+    read();
+    const t = window.setInterval(read, 1000);
+    return () => window.clearInterval(t);
+  }, [id]);
+  return state;
+}
+
+/** Falha de um shell fica na lista por este tempo depois de acabar. */
+const FAILED_FOR = 10 * 60_000;
+
+/** Linha de um shell em segundo plano; "Ver saída" mostra o fim do arquivo e relê enquanto ele roda. */
+function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
+  const [open, setOpen] = useState(false);
+  const [tail, setTail] = useState<string | null>(null);
+  const running = shell.status === "running";
+  useEffect(() => {
+    if (!open || !shell.output) return;
+    const read = () =>
+      invoke<string>("shell_output_tail", { path: shell.output })
+        .then((t) => setTail(t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "") || "(sem saída ainda)"))
+        .catch((e) => setTail(String(e)));
+    read();
+    if (!running) return;
+    const t = window.setInterval(read, 2000);
+    return () => window.clearInterval(t);
+  }, [open, shell.output, running]);
+  const since = shell.at != null ? formatDuration(Math.max(0, now - shell.at)) : null;
+  return (
+    <li className="summary-shell" data-status={shell.status}>
+      <div className="summary-shell-row">
+        <span className="summary-dot" />
+        <span className="summary-shell-label" data-tip={shell.command}>
+          {shell.label}
+        </span>
+        <span className="summary-shell-meta">
+          {running ? (since ? `há ${since}` : "rodando") : `falhou${shell.exitCode != null ? ` (código ${shell.exitCode})` : ""}`}
+        </span>
+        {shell.output && (
+          <button type="button" className="btn btn-ghost btn-xs" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Esconder" : "Ver saída"}
+          </button>
+        )}
+      </div>
+      {open && <pre className="summary-shell-out">{tail ?? "Lendo…"}</pre>}
+    </li>
+  );
+}
+
 /**
  * Aba "Resumo" do painel da direita: quatro números no topo (contexto, lista
  * de tarefas do Claude, alterações da branch e tempo/custo) e, embaixo, a
@@ -160,6 +214,11 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
   const maestro = session.kind === "maestro";
   const lines = taskLines(session, project.name, card, where);
   const u = session.usage;
+  const { count: shells, now } = useShells(session.id);
+  // A lista vem da conversa; o número do rodapé confirma quantos ainda rodam.
+  const bg = useMemo(() => backgroundShells(entries), [entries]);
+  const running = shells > 0 ? bg.filter((s) => s.status === "running").slice(-shells) : [];
+  const failed = bg.filter((s) => s.status === "failed" && s.endedAt != null && now - s.endedAt < FAILED_FOR);
   const branchSum = useBranchSummary(session.cwd, cr?.targetBranch ?? null, !maestro && !!session.branch, `${session.status}:${session.tool ?? ""}:${session.statusAt ?? 0}`);
   const totals = branchSum ? diffTotals(branchSum.files) : u?.linesAdded != null ? { added: u.linesAdded, removed: u.linesRemoved ?? 0 } : null;
   const ctx = u?.contextPercent ?? null;
@@ -374,8 +433,20 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
             {statusLabel(session)}
             {session.status === "working" && session.tool ? ` · ${session.tool}` : ""}
             {session.subagents ? ` · ${session.subagents} subagente${session.subagents > 1 ? "s" : ""}` : ""}
+            {shells > 0 && (
+              <span data-tip="Comandos que o Claude deixou rodando em segundo plano. No terminal, ↓ mostra e para cada um.">
+                {` · ${shells} shell${shells > 1 ? "s" : ""} em paralelo`}
+              </span>
+            )}
           </span>
         </div>
+        {running.length + failed.length > 0 && (
+          <ul className="summary-shells" aria-label="Shells em segundo plano">
+            {[...running, ...failed].map((s) => (
+              <ShellRow key={s.id} shell={s} now={now} />
+            ))}
+          </ul>
+        )}
         {session.summary && <p className="summary-note">{session.summary}</p>}
         {session.error && <p className="summary-note summary-warn">{session.error}</p>}
         {activity.length > 0 && (

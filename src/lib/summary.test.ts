@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, recentActivity } from "./summary";
+import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, backgroundShells, recentActivity } from "./summary";
 import type { TranscriptEntry } from "./chat";
 
 describe("formatação", () => {
@@ -50,5 +50,45 @@ describe("recentActivity", () => {
 
   it("respeita o limite", () => {
     expect(recentActivity(entries, "C:/wt/x", 2)).toHaveLength(2);
+  });
+});
+
+describe("backgroundShells", () => {
+  const start = (id: string, description: string, at: string): TranscriptEntry[] => [
+    { type: "assistant", timestamp: at, message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: `msbuild ${id}`, description, run_in_background: true } }] } },
+    {
+      type: "user",
+      timestamp: at,
+      message: { content: [{ type: "tool_result", tool_use_id: id, is_error: false, content: `Command running in background with ID: b${id}. Output is being written to: C:\\Users\\João T\\Temp\\claude\\x\\tasks\\b${id}.output. You will be notified when it completes.` }] },
+    },
+  ];
+  const done = (id: string, status: string, exit: number): TranscriptEntry => ({
+    type: "user",
+    timestamp: "2026-12-15T10:05:00Z",
+    message: { content: `<task-notification>\n<task-id>b${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<output-file>C:\\t\\b${id}.output</output-file>\n<status>${status}</status>\n<summary>Background command "x" completed (exit code ${exit})</summary>\n</task-notification>` },
+  });
+
+  it("segue cada shell do começo ao fim", () => {
+    const list = backgroundShells([
+      ...start("t1", "Build the test project with MSBuild", "2026-12-15T10:00:00Z"),
+      ...start("t2", "Roda os testes", "2026-12-15T10:01:00Z"),
+      ...start("t3", "", "2026-12-15T10:02:00Z"),
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "t4", name: "Bash", input: { command: "ls" } }] } },
+      done("t1", "completed", 0),
+      done("t2", "completed", 1),
+    ]);
+    expect(list.map((s) => [s.label, s.status, s.exitCode])).toEqual([
+      ["Build the test project with MSBuild", "completed", 0],
+      ["Roda os testes", "failed", 1],
+      ["msbuild t3", "running", null],
+    ]);
+    expect(list[2].output).toBe("C:\\Users\\João T\\Temp\\claude\\x\\tasks\\bt3.output");
+    expect(list[2].at).toBe(Date.parse("2026-12-15T10:02:00Z"));
+  });
+
+  it("pedido recusado não vira shell", () => {
+    const [use] = start("t5", "x", "2026-12-15T10:00:00Z");
+    const refused: TranscriptEntry = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t5", is_error: true, content: "The user doesn't want to proceed" }] } };
+    expect(backgroundShells([use, refused])).toEqual([]);
   });
 });

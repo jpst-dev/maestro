@@ -566,9 +566,49 @@ pub async fn fs_copy_into(root: String, dir: String, paths: Vec<String>) -> Resu
         .map_err(|e| e.to_string())?
 }
 
+/// Últimas linhas da saída de um shell que o Claude deixou em segundo plano.
+/// Só lê o arquivo `.output` de uma pasta `tasks`, onde o Claude Code grava.
+fn output_tail(path: &Path, lines: usize) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let ours = path.extension().is_some_and(|e| e == "output") && path.parent().and_then(Path::file_name).is_some_and(|d| d == "tasks");
+    if !ours {
+        return Err("Esse arquivo não é a saída de um shell do Claude".into());
+    }
+    let mut f = std::fs::File::open(path).map_err(|e| format!("Não deu para abrir a saída: {e}"))?;
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // Só o fim: saídas de build podem ter megabytes.
+    f.seek(SeekFrom::Start(len.saturating_sub(64 * 1024))).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&buf).replace("\r\n", "\n");
+    let all: Vec<&str> = text.lines().collect();
+    Ok(all[all.len().saturating_sub(lines)..].join("\n"))
+}
+
+#[tauri::command]
+pub fn shell_output_tail(path: String) -> Result<String, String> {
+    output_tail(Path::new(&path), 40)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn le_so_o_fim_da_saida_do_shell() {
+        let dir = std::env::temp_dir().join(format!("mae-tail-{}", std::process::id())).join("tasks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("b1.output");
+        std::fs::write(&out, (1..=100).map(|n| format!("linha {n}\r\n")).collect::<String>()).unwrap();
+        let tail = output_tail(&out, 3).unwrap();
+        assert_eq!(tail, "linha 98\nlinha 99\nlinha 100");
+        // Fora da pasta tasks, ou outra extensão: recusa.
+        let other = dir.parent().unwrap().join("b1.output");
+        std::fs::write(&other, "x").unwrap();
+        assert!(output_tail(&other, 3).is_err());
+        assert!(output_tail(&dir.join("segredo.txt"), 3).is_err());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 
     #[test]
     fn copia_para_a_pasta_sem_sobrescrever() {
