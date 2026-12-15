@@ -155,24 +155,60 @@ pub fn bug_task(base: &str, token: &str, bug: &str, project: &str, title: &str) 
         return Ok(found);
     }
     let name = format!("[{project}] {title}");
+    // Sem Time o ME.PRO não deixa mudar o status: a tarefa nasce com o do Bug.
+    let mut dados = json!({ "tipo": "Tarefa", "subtipo": "pf_desenvolvimento" });
+    if let Ok(Some(team)) = team_of(base, token, bug) {
+        dados["campos"] = json!({ "time": team });
+    }
     let body = json!({
         "projeto": "PF",
         "card_type": "pf",
         "name": name,
         "parent_key": valid_key(bug)?,
         "idempotency_key": uuid_v4(),
-        "dados": { "tipo": "Tarefa", "subtipo": "pf_desenvolvimento" },
+        "dados": dados,
     });
     let v = call(base, token, reqwest::Method::POST, "/issues", Some(body))?;
     let key = v.get("key").and_then(Value::as_str).ok_or("O ME.PRO não devolveu a chave da tarefa criada")?;
     Ok(Card { key: key.into(), titulo: Some(name), pai_key: Some(bug.into()), ..Default::default() })
 }
 
-/// Move o card; devolve o status novo.
-pub fn transition(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
+/// Time do card (ex. "Time APIA") ou, se ele não tem, o do pai mais próximo que tenha.
+fn team_of(base: &str, token: &str, key: &str) -> Result<Option<String>, String> {
+    let mut key = valid_key(key)?.to_string();
+    for _ in 0..6 {
+        let v = call(base, token, reqwest::Method::GET, &format!("/issues/{key}?abas=campos"), None)?;
+        let team = v.get("campos").and_then(Value::as_array).and_then(|a| a.iter().find(|c| c.get("field_id").and_then(Value::as_str) == Some("team_id")));
+        if let Some(t) = team.and_then(|c| c.get("valor")).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+            return Ok(Some(t.to_string()));
+        }
+        match v.get("pai_key").and_then(Value::as_str) {
+            Some(p) => key = valid_key(p)?.to_string(),
+            None => break,
+        }
+    }
+    Ok(None)
+}
+
+fn move_card(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
     let body = json!({ "new_status": status, "idempotency_key": uuid_v4() });
     let v = call(base, token, reqwest::Method::POST, &format!("/issues/{key}/transition"), Some(body))?;
     Ok(v.get("status").and_then(Value::as_str).unwrap_or(status).to_string())
+}
+
+/// Move o card; devolve o status novo. Card sem Time (o ME.PRO recusa mudar o
+/// status) recebe o Time do pai e o app tenta de novo.
+pub fn transition(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
+    match move_card(base, token, key, status) {
+        Err(e) if e.contains("campo Time") => {
+            let Some(team) = team_of(base, token, key)? else { return Err(e) };
+            let body = json!({ "fields": { "team": team }, "idempotency_key": uuid_v4() });
+            call(base, token, reqwest::Method::PATCH, &format!("/issues/{}", valid_key(key)?), Some(body))
+                .map_err(|err| format!("{e} (não deu para preencher com o Time do pai, {team}: {err})"))?;
+            move_card(base, token, key, status)
+        }
+        r => r,
+    }
 }
 
 /// Status para onde o card pode ir (`destinos`). Sem par no Jira, é o
@@ -389,6 +425,19 @@ mod tests {
                     (200, r#"{"key":"PI-5877","titulo":"Obrigatoriedade","macro":"PI","tipo":"Iniciativa","profundidade":"iniciativa","raiz_key":"PI-5302","descricao":"d"}"#.into())
                 } else if url == "/issues/PI-5877/docs" {
                     (200, r#"{"docs":[{"texto":"a"},{"texto":"b"}]}"#.into())
+                } else if url == "/issues/PF-9?abas=campos" || url == "/issues/PI-8?abas=campos" {
+                    (200, r#"{"key":"x","campos":[{"field_id":"team_id","nome":"Time","valor":"Time APIA"}]}"#.into())
+                } else if url == "/issues/PI-7?abas=campos" {
+                    (200, r#"{"key":"PI-7","pai_key":"PI-8","campos":[{"field_id":"relator","valor":"Ana"}]}"#.into())
+                } else if url == "/issues/PI-7" && req.method().as_str() == "PATCH" {
+                    (200, r#"{"key":"PI-7","version":2}"#.into())
+                } else if url == "/issues/PI-7/transition" {
+                    // Recusa até o card ganhar um Time, como o ME.PRO real.
+                    if log.lock().unwrap().iter().any(|l| l.starts_with("PATCH /issues/PI-7 ")) {
+                        (200, r#"{"key":"PI-7","status":"In Development","version":3}"#.into())
+                    } else {
+                        (422, r#"{"type":"x","title":"Preencha o campo Time para mudar o status deste card.","status":422,"code":"invalid"}"#.into())
+                    }
                 } else if url == "/issues" && req.method().as_str() == "POST" {
                     (201, r#"{"key":"PF-10","name":"[meweb] Correção"}"#.into())
                 } else if url == "/search" && body.contains("parent = PF-1\"") {
@@ -498,9 +547,20 @@ mod tests {
         assert_eq!(t.key, "PF-10");
         assert_eq!(t.titulo.as_deref(), Some("[meweb] Correção"));
         let post = seen.lock().unwrap().iter().find(|l| l.starts_with("POST /issues ")).unwrap().clone();
-        for part in [r#""projeto":"PF""#, r#""card_type":"pf""#, r#""parent_key":"PF-9""#, r#""name":"[meweb] Correção""#, r#""tipo":"Tarefa""#, r#""subtipo":"pf_desenvolvimento""#, r#""idempotency_key":""#] {
+        for part in [r#""projeto":"PF""#, r#""card_type":"pf""#, r#""parent_key":"PF-9""#, r#""name":"[meweb] Correção""#, r#""tipo":"Tarefa""#, r#""subtipo":"pf_desenvolvimento""#, r#""idempotency_key":""#, r#""campos":{"time":"Time APIA"}"#] {
             assert!(post.contains(part), "{part} em {post}");
         }
+    }
+
+    #[test]
+    fn card_sem_time_recebe_o_do_pai_e_move() {
+        let (base, seen) = fake();
+        assert_eq!(transition(&base, "tok", "PI-7", "In Development").unwrap(), "In Development");
+        let patch = seen.lock().unwrap().iter().find(|l| l.starts_with("PATCH /issues/PI-7 ")).unwrap().clone();
+        assert!(patch.contains(r#""fields":{"team":"Time APIA"}"#), "{patch}");
+        // Outro erro não mexe no card.
+        assert!(transition(&base, "tok", "PI-99", "x").is_err());
+        assert!(!seen.lock().unwrap().iter().any(|l| l.contains("PI-99?abas")));
     }
 
     #[test]
