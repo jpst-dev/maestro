@@ -357,7 +357,8 @@ function diffText(before: string, after: string): string {
 
 // ---------- Menu de aprovação/pergunta na tela do terminal ----------
 
-export type PromptOption = { key: string; label: string; original: string; selected: boolean };
+/** `send`: teclas para escolher a opção quando o menu não tem número (setas + Enter). */
+export type PromptOption = { key: string; label: string; original: string; selected: boolean; send?: string };
 export type TerminalPrompt = { question: string | null; options: PromptOption[] };
 
 const BOX = /^[\s│┃|╭╮╰╯─━┌┐└┘]+|[\s│┃|╭╮╰╯─━┌┐└┘]+$/g;
@@ -389,8 +390,12 @@ export function translateOption(label: string): string {
  * botões do chat são sempre as opções de verdade, na ordem de verdade.
  */
 export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
+  // Terminal alto e pouca saída (pasta nova): o menu fica no topo e o resto são
+  // linhas vazias. Sem cortá-las, a busca nas últimas linhas não o acharia.
+  let end = screen.length;
+  while (end > 0 && !screen[end - 1].trim()) end--;
   // Tira só as bordas de caixa; os espaços da esquerda dizem o que é continuação.
-  const raw = screen.map((l) => l.replace(/^\s*[│┃|](?=\s)/, "").replace(/[\s│┃|╮╯┐┘]+$/, ""));
+  const raw = screen.slice(0, end).map((l) => l.replace(/^\s*[│┃|](?=\s)/, "").replace(/[\s│┃|╮╯┐┘]+$/, ""));
   const lines = raw.map((l) => l.replace(BOX, ""));
   // Procura o último bloco de opções 1., 2., 3. nas linhas de baixo.
   let last = -1;
@@ -400,7 +405,7 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
       break;
     }
   }
-  if (last < 0) return null;
+  if (last < 0) return trustMenu(lines);
   const found: { idx: number; key: string; text: string; selected: boolean }[] = [];
   for (let i = last; i >= 0 && last - i < 30; i--) {
     const m = OPTION.exec(lines[i]);
@@ -427,6 +432,41 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
   });
   let question: string | null = null;
   for (let i = found[0].idx - 1; i >= 0 && found[0].idx - i < 8; i--) {
+    const t = lines[i].trim();
+    if (t) {
+      question = t;
+      break;
+    }
+  }
+  return { question, options };
+}
+
+/**
+ * O Claude Code novo pergunta se confia na pasta num menu sem número
+ * ("No, exit" / "❯ Yes, I trust this folder"). Só esse menu é lido sem número:
+ * um "❯ texto" solto pode ser o próprio campo de mensagem.
+ */
+function trustMenu(lines: string[]): TerminalPrompt | null {
+  const ITEM = /^(?:([❯›>▶])\s*)?(Yes, I trust this folder|No, exit)\b.*$/i;
+  const start = Math.max(0, lines.length - 40);
+  const idx = lines.findIndex((l, i) => i >= start && /^(?:[❯›>▶]\s*)?Yes, I trust this folder/i.test(l.trim()));
+  if (idx < 0) return null;
+  // As opções ficam juntas: sobe e desce a partir do "Yes" enquanto forem opções.
+  let a = idx;
+  while (a > start && ITEM.test(lines[a - 1].trim())) a--;
+  let b = idx;
+  while (b + 1 < lines.length && ITEM.test(lines[b + 1].trim())) b++;
+  const items = lines.slice(a, b + 1).map((l) => ITEM.exec(l.trim())!);
+  if (items.length < 2) return null;
+  const cur = Math.max(0, items.findIndex((m) => m[1]));
+  const options = items.map((m, i) => {
+    const moves = (i > cur ? "\x1b[B" : "\x1b[A").repeat(Math.abs(i - cur));
+    return { key: String(i + 1), label: translateOption(m[2]), original: m[2], selected: !!m[1], send: moves + "\r" };
+  });
+  // "Sim" primeiro, como no menu numerado: o primeiro botão é o de destaque.
+  options.sort((x, y) => Number(/^Yes/i.test(y.original)) - Number(/^Yes/i.test(x.original)));
+  let question: string | null = null;
+  for (let i = a - 1; i >= 0 && a - i < 8; i--) {
     const t = lines[i].trim();
     if (t) {
       question = t;

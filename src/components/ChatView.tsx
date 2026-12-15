@@ -471,11 +471,11 @@ function PromptCard({ prompt, tool, trust, root, onKeys, onShowTerminal }: { pro
               key={o.key}
               type="button"
               className={`btn btn-small ${i === 0 ? "btn-accent" : "btn-primary"}`}
-              onClick={() => onKeys(o.key)}
+              onClick={() => onKeys(o.send ?? o.key)}
               data-tip={o.label !== o.original ? o.original : undefined}
             >
               {o.label}
-              <kbd>{o.key}</kbd>
+              {!o.send && <kbd>{o.key}</kbd>}
             </button>
           ))}
           <span className="spacer" />
@@ -786,7 +786,10 @@ function Composer({
       wait: (ms) => new Promise((ok) => window.setTimeout(ok, ms)),
     });
     setSwitching(false);
-    if (!r.reached) setNotice(r.mode ? "Este modo não está liberado nesta sessão" : "Não consegui ler o modo no terminal");
+    // Alguns modos (ex.: Acesso total) abrem uma confirmação no terminal, que o chat não mostra com a aba parada.
+    const confirm = !r.reached && parseTerminalPrompt(terminalScreen(session.id));
+    if (!r.reached)
+      setNotice(confirm ? "O Claude pediu uma confirmação no terminal: abra a visão terminal para responder" : r.mode ? "Este modo não está liberado nesta sessão" : "Não consegui ler o modo no terminal");
     ref.current?.focus();
   };
   const modeBlocked =
