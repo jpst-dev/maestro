@@ -10,7 +10,8 @@ import { displayTitle } from "../lib/projects";
 import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
-import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
+import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
+import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
@@ -27,6 +28,8 @@ type Props = {
   onFilter: (f: Filter) => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
+  /** Opções da sessão (as mesmas do "…" do cabeçalho). */
+  menuFor: (s: Session) => MenuItem[];
   onNewTask: () => void;
   /** Nova tarefa já com o projeto escolhido. */
   onNewTaskIn: (projectId: string) => void;
@@ -107,6 +110,7 @@ export function Sidebar(p: Props) {
     if (!cancelRename.current && title.trim()) p.onRename(id, title.trim());
     setRenaming(null);
   };
+  const [menuAt, setMenuAt] = useState<{ id: string; x: number; y: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (p.searchSignal) searchRef.current?.focus();
@@ -129,6 +133,12 @@ export function Sidebar(p: Props) {
    * projeto e a chave do card descem para a segunda linha, para saber de
    * relance que agente é cada aba.
    */
+  /** Renomear (só aqui na lateral, onde o nome é editado) + as opções do cabeçalho. */
+  const sessionItems = (s: Session): MenuItem[] => [
+    ...(s.kind === "maestro" ? [] : [{ icon: <EditIcon />, label: "Renomear", hint: "F2", onClick: () => startRename(s.id) }]),
+    ...p.menuFor(s),
+  ];
+
   const row = (s: Session, depth = 0, inWork = false, sub?: string) => {
     const proj = projectOf(s);
     const g = glanceOf(s, now);
@@ -154,39 +164,48 @@ export function Sidebar(p: Props) {
         />
       </div>
     ) : (
-      <button
-        key={s.id}
-        type="button"
-        className="session-row"
-        data-depth={depth || undefined}
-        data-kind={s.kind === "maestro" ? "maestro" : undefined}
-        data-attention={needsYou(s)}
-        aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
-        data-detail=""
-        data-work-row={inWork || undefined}
-        title={[s.title, s.card && s.kind !== "maestro" ? s.card.key : null, s.summary, s.branch, proj?.name, "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
-        onClick={() => p.onSelect(s.id)}
-        onDoubleClick={() => startRename(s.id)}
-        onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
-      >
-        <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
-        {s.kind === "maestro" ? (
-          <img className="maestro-baton" src={LOGO} alt="" width={16} height={16} />
-        ) : (
-          !inWork && proj && <Monogram project={proj} size={14} />
-        )}
-        <span className="session-main">
-          <span className="session-line">
-            <span className="session-title">{s.kind === "maestro" ? "Maestro do PDD" : displayTitle(s.title, s.card?.key, proj?.name)}</span>
-            {g.age && <span className="session-age" data-tone={g.tone}>{g.age}</span>}
+      <div key={s.id} className="session-row-wrap">
+        <button
+          type="button"
+          className="session-row"
+          data-depth={depth || undefined}
+          data-kind={s.kind === "maestro" ? "maestro" : undefined}
+          data-attention={needsYou(s)}
+          aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
+          data-detail=""
+          data-work-row={inWork || undefined}
+          title={[s.title, s.card && s.kind !== "maestro" ? s.card.key : null, s.summary, s.branch, proj?.name, "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
+          onClick={() => p.onSelect(s.id)}
+          onDoubleClick={() => startRename(s.id)}
+          onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setMenuAt({ id: s.id, x: e.clientX, y: e.clientY });
+          }}
+        >
+          <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
+          {s.kind === "maestro" ? (
+            <img className="maestro-baton" src={LOGO} alt="" width={16} height={16} />
+          ) : (
+            !inWork && proj && <Monogram project={proj} size={14} />
+          )}
+          <span className="session-main">
+            <span className="session-line">
+              <span className="session-title">{s.kind === "maestro" ? "Maestro do PDD" : displayTitle(s.title, s.card?.key, proj?.name)}</span>
+              {g.age && <span className="session-age" data-tone={g.tone}>{g.age}</span>}
+            </span>
+            <span className="session-sub">
+              {inWork && s.kind !== "maestro" && proj && <Monogram project={proj} size={14} />}
+              {inWork && key && <span className="session-sub-key mono" data-tone={g.tone}>{key}</span>}
+              <span className="session-detail" data-tone={g.tone}>{detail}</span>
+            </span>
           </span>
-          <span className="session-sub">
-            {inWork && s.kind !== "maestro" && proj && <Monogram project={proj} size={14} />}
-            {inWork && key && <span className="session-sub-key mono" data-tone={g.tone}>{key}</span>}
-            <span className="session-detail" data-tone={g.tone}>{detail}</span>
-          </span>
+        </button>
+        <span className="session-actions">
+          <ActionMenu label="Opções da sessão" tip="Opções da sessão" items={sessionItems(s)} />
         </span>
-      </button>
+        {menuAt?.id === s.id && <ContextMenu label="Opções da sessão" items={sessionItems(s)} at={menuAt} onClose={() => setMenuAt(null)} />}
+      </div>
     );
   };
 
