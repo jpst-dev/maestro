@@ -19,6 +19,7 @@ mod pty;
 mod repos;
 mod review;
 mod safety;
+mod ship;
 mod templates;
 mod transcript;
 mod update;
@@ -77,6 +78,10 @@ pub fn run() {
             files::git_changes,
             files::git_summary,
             files::git_head_file,
+            ship::ship_info,
+            ship::git_commit_all,
+            ship::git_push,
+            ship::change_request_open,
             git::git_branch,
             git::git_branches,
             git::git_clone,

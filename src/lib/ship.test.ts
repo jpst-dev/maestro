@@ -1,0 +1,73 @@
+import { describe, expect, it } from "vitest";
+import { defaultTarget, prTitle, reviewMessage, requestKind, sendBlock } from "./ship";
+
+describe("reviewMessage", () => {
+  it("ordena por arquivo e linha e mostra a linha comentada", () => {
+    const text = reviewMessage([
+      { id: "2", path: "src/b.ts", line: 3, text: "renomeia", snippet: "const x = 1;" },
+      { id: "1", path: "src/a.cs", line: 43, text: "Arredonda para 2 casas.\nComo no NF-e.", snippet: "  Itens.Sum(i => i.Preco * i.Qtd)  " },
+    ]);
+    expect(text).toBe(
+      [
+        "[Revisão das alterações, pelo Maestro]",
+        "Ajuste o código conforme estes comentários de revisão. O número é a linha no arquivo como está agora; não faça commit, eu reviso de novo antes.",
+        "",
+        "1. src/a.cs:43 (`Itens.Sum(i => i.Preco * i.Qtd)`)",
+        "   Arredonda para 2 casas.",
+        "   Como no NF-e.",
+        "2. src/b.ts:3 (`const x = 1;`)",
+        "   renomeia",
+      ].join("\n"),
+    );
+  });
+
+  it("um comentário só, linha vazia e crase", () => {
+    const text = reviewMessage([{ id: "1", path: "a.md", line: 1, text: "tira", snippet: "  " }]);
+    expect(text).toContain("conforme este comentário");
+    expect(text.endsWith("1. a.md:1\n   tira")).toBe(true);
+    expect(reviewMessage([{ id: "1", path: "a", line: 1, text: "x", snippet: "a `b`" }])).toContain("(`a 'b'`)");
+  });
+});
+
+describe("defaultTarget", () => {
+  const branches = ["develop", "master", "feature/PI-1"];
+  it("no ME: master no meweb, develop nos outros", () => {
+    expect(defaultTarget({ branches, remoteDefault: "master", repo: "meweb", me: true })).toBe("master");
+    expect(defaultTarget({ branches, remoteDefault: "master", repo: "tax-calculation-api", me: true })).toBe("develop");
+    expect(defaultTarget({ branches: ["master"], remoteDefault: "master", repo: "x-grpc", me: true })).toBe("master");
+  });
+  it("fora do ME: a padrão do remoto", () => {
+    expect(defaultTarget({ branches, remoteDefault: "master", repo: "api", me: false })).toBe("master");
+    expect(defaultTarget({ branches: ["main", "dev"], remoteDefault: null, repo: null, me: false })).toBe("main");
+    expect(defaultTarget({ branches: [], remoteDefault: null, repo: null, me: false })).toBe("main");
+  });
+  it("a última escolhida no projeto vale mais, se ainda existe e não é a própria branch", () => {
+    expect(defaultTarget({ branches, remoteDefault: "master", repo: "meweb", me: true, saved: "develop" })).toBe("develop");
+    expect(defaultTarget({ branches, remoteDefault: "master", repo: "meweb", me: true, saved: "sumiu" })).toBe("master");
+    expect(defaultTarget({ branches, remoteDefault: "master", repo: "a", me: false, saved: "feature/PI-1", current: "feature/PI-1" })).toBe("master");
+  });
+});
+
+describe("prTitle", () => {
+  it("padrão do ME.PRO com o título do card", () => {
+    expect(prTitle({ key: "PF-94971", cardTitle: "Corrige frete", sessionTitle: "PF-94971 frete" })).toBe("ME.PRO PF-94971 - Corrige frete");
+    expect(prTitle({ key: "PI-1", sessionTitle: "PI-1 · Ajusta total" })).toBe("ME.PRO PI-1 - Ajusta total");
+  });
+  it("sem card, o título da sessão", () => {
+    expect(prTitle({ key: null, sessionTitle: " Corrigir login " })).toBe("Corrigir login");
+    expect(requestKind("gitlab")).toBe("MR");
+    expect(requestKind(null)).toBe("PR");
+  });
+});
+
+describe("sendBlock", () => {
+  it("só manda com o Claude parado e sem pergunta aberta", () => {
+    expect(sendBlock("finished")).toBeNull();
+    expect(sendBlock("idle")).toBeNull();
+    expect(sendBlock("error")).toBeNull();
+    expect(sendBlock("working")).toContain("trabalhando");
+    expect(sendBlock("input")).toContain("resposta");
+    expect(sendBlock("paused")).toBeTruthy();
+    expect(sendBlock("exited")).toBeTruthy();
+  });
+});
