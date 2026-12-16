@@ -3,6 +3,7 @@
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
   ArrowUp,
+  Archive,
   ArrowLeft,
   ArrowRight,
   Asterisk,
@@ -167,3 +168,4 @@ export const ModeIcon = ({ mode }: { mode: string | null }) => {
   const Icon = MODE_ICONS[mode ?? "default"] ?? Hand;
   return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
 };
+export const ArchiveIcon = make(Archive, 14);

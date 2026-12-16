@@ -188,6 +188,35 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 .risk-ok { color: var(--success-text); background: var(--success-soft); }
 .risk summary { cursor: pointer; }
 .risk details ul { margin: var(--space-1) 0 0; padding-left: var(--space-3); max-height: 10rem; overflow-y: auto; font-size: var(--text-sm); color: var(--text); list-style: none; }
+
+/* Arquivar e limpar (depois do merge): o que sai (✓) e o que fica (–). */
+.archive-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.archive-steps > li { display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-2) var(--space-3); border-radius: var(--radius); font-size: var(--text-md); color: var(--attention-text); background: var(--attention-soft); }
+.archive-steps > li[data-done] { color: var(--text); background: var(--neutral-soft); }
+.archive-mark { flex-shrink: 0; width: 14px; text-align: center; font-weight: 600; }
+.archive-steps > li[data-done] .archive-mark { color: var(--success-text); }
+.archive-detail { margin: var(--space-1) 0 0; padding: 0; list-style: none; color: var(--text); max-height: 10rem; overflow-y: auto; }
+.archive-detail li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Lista de sessões arquivadas. */
+.dialog.archived-dialog { width: min(860px, 94vw); max-width: none; }
+.archived-head { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: var(--space-3); }
+.archived-head h2 { margin: 0; }
+.dialog input.archived-search { width: 100%; }
+.archived-group { margin-top: var(--space-4); }
+.archived-label { margin: 0 0 var(--space-1); font-size: var(--text-xs); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.archived-row { position: relative; display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-2) var(--space-2); border-radius: var(--radius); }
+.archived-row:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.archived-row > :first-child { margin-top: 2px; flex-shrink: 0; }
+.archived-mono { font-size: 9px; color: var(--muted); width: 16px; }
+.archived-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.archived-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archived-summary { color: var(--muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archived-meta { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archived-meta[data-kept] { color: var(--attention-text); }
+.archived-links { display: flex; align-items: center; gap: var(--space-1); flex-shrink: 0; }
+.archived-forget { opacity: 0; }
+.archived-row:hover .archived-forget, .archived-forget:focus-visible { opacity: 1; }
 .tag { padding: 1px var(--space-1); border-radius: var(--radius-sm); background: var(--neutral-soft); color: var(--muted); font-weight: 600; font-size: var(--text-xs); }
 .tag-warn { background: var(--attention-soft); color: var(--attention-text); }
 .tag-ok { background: var(--success-soft); color: var(--success-text); }
@@ -1071,6 +1100,8 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-action:hover:not(:disabled) { filter: brightness(1.12); }
 .board-action:disabled { cursor: default; font-weight: 400; color: var(--muted); background: none; }
 .board-action-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-action[data-tone="archive"] { color: var(--muted); background: none; }
+.board-action[data-tone="archive"]:hover { color: var(--text); background-image: linear-gradient(var(--hover), var(--hover)); filter: none; }
 .board-action svg { flex-shrink: 0; transition: transform var(--fast); }
 .board-action:hover:not(:disabled) svg { transform: translateX(2px); }
 .mr-link { margin-left: var(--space-1); }

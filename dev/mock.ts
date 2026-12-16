@@ -71,6 +71,18 @@ if (vitrine) {
     S("v7", "p3", null, "Atualizar React Native", "chore/react-native-0-82", "Subir o React Native e corrigir as quebras", u("Fable 5.2", "claude-fable-5-2", "high")),
     S("v6", "p4", "DS-31", "Tokens de espaçamento", "feature/DS-31-espacamento", "Grade de 4 px para margens e paddings"),
   ];
+  const day = 86_400_000;
+  const A = (id: string, projectId: string, key: string, title: string, pr: number, ago: number, more: Record<string, unknown> = {}) => ({
+    id, projectId, projectName: repo(projectId), title: `${key} ${title}`, branch: `feature/${key}`, card: { key, url: `https://exemplo.atlassian.net/browse/${key}`, tracker: "jira" },
+    pr: { kind: "PR", ref: `#${pr}`, url: `https://github.com/exemplo/repo/pull/${pr}`, title: `${key} ${title}` }, summary: null, workedMs: 95 * 60_000, claudeSession: null,
+    archivedAt: Date.now() - ago, worktree: "removed", branchState: "deleted", note: null, ...more,
+  });
+  if (!firstRun && !params.has("sem-arquivadas")) store.archived = [
+    A("a1", "p1", "LOJA-131", "Cupom no carrinho", 79, 3 * 3_600_000, { summary: "Validar o cupom antes de fechar o pedido" }),
+    A("a2", "p2", "PAG-49", "Pix com QR dinâmico", 201, day + 3_600_000, { worktree: "removed", branchState: "kept", note: "1 commit fora do PR" }),
+    A("a3", "p3", "APP-58", "Login com biometria", 58, 3 * day, { workedMs: 240 * 60_000 }),
+    A("a4", "p4", "DS-27", "Cores de feedback", 27, 21 * day),
+  ];
   const cr = (number: number, title: string, more: Record<string, unknown>) => ({ provider: "github", number, title, state: "open", draft: false, webUrl: `https://github.com/exemplo/repo/pull/${number}`, targetBranch: "main", conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...more });
   const reviews: Record<string, unknown> = {
     "feature/LOJA-138-checkout": cr(87, "LOJA-138 Checkout em uma página", { draft: true, ci: "running" }),
@@ -228,6 +240,11 @@ mockIPC(
           ? { found: true, setup: "dotnet restore", archive: "docker compose down", waitForSetup: false, sharedDirectories: ["dotNET/packages"], include: [".env", ".vscode/settings.json"], warnings: [] }
           : { found: false, setup: null, archive: null, waitForSetup: false, sharedDirectories: [], include: [], warnings: [] };
       case "worktree_safety":
+        // Vitrine: a sessão mergeada (DS-31) está limpa, a não ser com ?arquivar-risco.
+        if (vitrine && String(a.path).includes("DS-31") && !params.has("arquivar-risco"))
+          return { changeCount: 0, changes: [], unpushed: { count: 0, upstream: "origin/feature/DS-31-espacamento", commits: [] }, orphanCommits: 0, localFiles: [], localFilesComplete: true, errors: [] };
+        if (vitrine && String(a.path).includes("DS-31"))
+          return { changeCount: 1, changes: [{ status: " M", path: "tokens/spacing.json" }], unpushed: null, orphanCommits: 0, localFiles: [".env.local"], localFilesComplete: true, errors: [] };
         return {
           changeCount: 2,
           changes: [{ status: " M", path: "dotNET/Web/Login.aspx.cs" }, { status: "??", path: "docs/notas.md" }],
@@ -237,6 +254,12 @@ mockIPC(
           localFilesComplete: true,
           errors: [],
         };
+      case "branch_check":
+        return params.has("arquivar-risco") ? { exists: true, extra: 1, commits: ["9c1d2e3 Ajusta o gap do card"] } : { exists: true, extra: 0, commits: [] };
+      case "branch_delete_merged":
+        return true;
+      case "worktree_remove":
+        return null;
       case "worktree_create":
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
         return { path: lastWorktree, branch: a.branch, main: false };
