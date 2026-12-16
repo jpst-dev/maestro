@@ -89,6 +89,8 @@ pub fn run() {
             git::worktree_create,
             git::worktree_is_dirty,
             git::worktree_remove,
+            git::branch_check,
+            git::branch_delete_merged,
             prepare::worktree_prepare,
             prepare::repo_config_read,
             orca::orca_config_read,

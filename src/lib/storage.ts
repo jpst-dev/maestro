@@ -1,4 +1,5 @@
 import type { MeproFlow } from "./mepro";
+import { readArchived, type ArchivedSession } from "./archive";
 import { load } from "@tauri-apps/plugin-store";
 import type { Project, Session, SessionView } from "../types";
 import { restoreSessions, toSaved, type ResumeMode } from "./restore";
@@ -85,4 +86,13 @@ export async function loadSettings(): Promise<Settings> {
 
 export async function saveSettings(settings: Settings) {
   await (await store()).set("settings", settings);
+}
+
+/** Sessões arquivadas depois do merge (as mais novas primeiro). */
+export async function loadArchived(): Promise<ArchivedSession[]> {
+  return readArchived(await (await store()).get("archived"));
+}
+
+export async function saveArchived(list: ArchivedSession[]) {
+  await (await store()).set("archived", list);
 }

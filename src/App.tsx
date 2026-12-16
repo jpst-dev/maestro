@@ -13,7 +13,10 @@ import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { displayTitle, projectsFromPaths } from "./lib/projects";
 import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
-import { DEFAULT_SETTINGS, loadProjects, loadSessions, loadSettings, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
+import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
+import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
+import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
+import { ArchivedDialog } from "./components/ArchivedDialog";
 import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, writeToTerminal } from "./lib/terminals";
@@ -56,7 +59,7 @@ import { WindowControls } from "./components/WindowControls";
 import { canSendNow, feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
 import { childNews, childrenOf, newsMessage } from "./lib/maestroNews";
 import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
-import { AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
+import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu, type MenuItem } from "./components/ActionMenu";
 
@@ -98,6 +101,10 @@ export default function App() {
     if (!dialogOpen) setDialogProjectId(null);
   }, [dialogOpen]);
   const [closing, setClosing] = useState<Session | null>(null);
+  /** Sessão com PR mergeado sendo arquivada (diálogo aberto). */
+  const [archiving, setArchiving] = useState<Session | null>(null);
+  const [archived, setArchived] = useState<ArchivedSession[]>([]);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -154,6 +161,7 @@ export default function App() {
       setSessions(restored);
       setSelectedId(restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
       setLoaded(true);
+      loadArchived().then(setArchived).catch(() => {});
       invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
         .then(setGitlab)
         .catch(() => setGitlab(null));
@@ -862,10 +870,12 @@ export default function App() {
     removeSession(id);
   };
 
-  const confirmClose = async (removeWorktree: boolean, { force, skipArchive, archive }: CloseOptions) => {
-    if (!closing) return;
-    const project = projects.find((p) => p.id === closing.projectId);
-    if (removeWorktree && project && closing.worktreePath) {
+  /**
+   * Remove a worktree da sessão: roda o scripts.archive do orca.yaml (se
+   * houver), encerra o Claude, desfaz os links e remove a pasta.
+   */
+  const removeWorktreeOf = async (closing: Session, project: Project, { force, skipArchive, archive }: CloseOptions) => {
+    if (closing.worktreePath) {
       // scripts.archive do orca.yaml (como no Orca): se falhar, a remoção para
       // e o diálogo oferece remover sem ele. Comando do repositório pede aprovação.
       if (archive && !skipArchive) {
@@ -895,9 +905,58 @@ export default function App() {
         root: closing.root ?? null,
       });
     }
+  };
+
+  const confirmClose = async (removeWorktree: boolean, opts: CloseOptions) => {
+    if (!closing) return;
+    const project = projects.find((p) => p.id === closing.projectId);
+    if (removeWorktree && project) await removeWorktreeOf(closing, project, opts);
     removeSession(closing.id);
     setClosing(null);
   };
+
+  /**
+   * Arquivar e limpar depois do merge: remove a worktree e apaga a branch local
+   * só quando o plano permite (nada se perde), guarda o registro e fecha a
+   * sessão. O card no ME.PRO não é tocado: depois do merge é com o QA.
+   */
+  const confirmArchive = async (plan: ArchivePlan) => {
+    const s = archiving;
+    if (!s) return;
+    const project = projects.find((p) => p.id === s.projectId);
+    const cr = crOf(mrs[s.id]);
+    const notes = plan.note ? [plan.note] : [];
+    let worktree: ArchivedSession["worktree"] = s.worktreePath ? "kept" : "none";
+    let branch: ArchivedSession["branchState"] = s.worktreePath && s.branch ? "kept" : "none";
+    if (project && plan.removeWorktree) {
+      const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);
+      // Erro aqui (archive do orca.yaml ou git) para tudo e aparece no diálogo.
+      await removeWorktreeOf(s, project, { force: false, skipArchive: false, archive: orca.archive });
+      worktree = "removed";
+    }
+    if (project && plan.deleteBranch && s.branch && cr) {
+      // A worktree já saiu: se a branch não puder ser apagada, arquiva assim mesmo e anota.
+      try {
+        branch = (await invoke<boolean>("branch_delete_merged", { repo: project.path, branch: s.branch, head: cr.headSha })) ? "deleted" : "none";
+      } catch (e) {
+        notes.push(String(e));
+      }
+    }
+    const entry = toArchived(s, project?.name ?? "", cr, { worktree, branch, note: notes.join("; ") || null });
+    setArchived((prev) => {
+      const next = addArchived(prev, entry);
+      saveArchived(next).catch(() => {});
+      return next;
+    });
+    removeSession(s.id);
+    setArchiving(null);
+  };
+  const forgetArchived = (id: string) =>
+    setArchived((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      saveArchived(next).catch(() => {});
+      return next;
+    });
 
   const onStarted = useCallback((id: string) => {
     setSessions((prev) =>
@@ -1133,6 +1192,9 @@ export default function App() {
         : []),
       ...(s.card ? [{ icon: <LinkIcon />, label: s.card.tracker === "jira" ? `Abrir a issue ${s.card.key} no Jira` : `Abrir o card ${s.card.key} no ME.PRO`, onClick: () => openUrl(s.card!.url) }] : []),
       "separator",
+      ...(canArchive(s, mr)
+        ? [{ icon: <ArchiveIcon />, label: "Arquivar e limpar", note: `O ${crKind(mr!.provider)} entrou: fecha a sessão, remove a worktree e a branch local`, onClick: () => setArchiving(s) }]
+        : []),
       { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(s.id) },
     ];
   };
@@ -1317,6 +1379,12 @@ export default function App() {
               }
               feedbackMode={settings.feedbackMode}
               onFeedback={sendFeedback}
+              onArchive={(id) => {
+                const s = sessions.find((x) => x.id === id);
+                if (s) setArchiving(s);
+              }}
+              archivedCount={archived.length}
+              onShowArchived={() => setArchivedOpen(true)}
             />
           )}
 
@@ -1627,6 +1695,18 @@ export default function App() {
           onCancel={() => setClosing(null)}
         />
       )}
+
+      {archiving && crOf(mrs[archiving.id]) && (
+        <ArchiveSessionDialog
+          session={archiving}
+          cr={crOf(mrs[archiving.id])!}
+          mainPath={projects.find((p) => p.id === archiving.projectId)?.path ?? archiving.cwd}
+          meproCard={mepro && meproKey(archiving) ? meproKey(archiving) : null}
+          onConfirm={confirmArchive}
+          onCancel={() => setArchiving(null)}
+        />
+      )}
+      {archivedOpen && <ArchivedDialog list={archived} projects={projects} onForget={forgetArchived} onClose={() => setArchivedOpen(false)} />}
 
       <StatusBar sessions={sessions} onSettings={() => setSettingsOpen(true)} />
     </div>
