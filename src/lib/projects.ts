@@ -71,10 +71,12 @@ export function projectsFromPaths(existing: Project[], paths: string[]): Project
 /**
  * Título para exibir numa linha que já mostra a chave e o projeto: tira o
  * prefixo "CHAVE · " (ou "CHAVE ", "CHAVE - ", "CHAVE: ") e a etiqueta "[projeto]" do próprio projeto. Nunca vazio.
+ * Sessão nomeada só com a chave mostra o título do card, quando ele é conhecido.
  */
-export function displayTitle(title: string, key: string | null | undefined, projectName: string | undefined): string {
+export function displayTitle(title: string, key: string | null | undefined, projectName: string | undefined, cardTitle?: string | null): string {
   const esc = (x: string) => x.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
   let t = key ? title.replace(new RegExp("^" + esc(key) + "\\s*[·:\\-–]?\\s+"), "") : title;
   if (projectName) t = t.replace(new RegExp("^\\[" + esc(projectName) + "\\]\\s*", "i"), "");
-  return t.trim() || title;
+  const shown = t.trim() || title;
+  return key && shown === key && cardTitle?.trim() ? cardTitle.trim() : shown;
 }

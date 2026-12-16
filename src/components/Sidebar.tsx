@@ -191,12 +191,12 @@ export function Sidebar(p: Props) {
           )}
           <span className="session-main">
             <span className="session-line">
-              <span className="session-title">{s.kind === "maestro" ? "Maestro do PDD" : displayTitle(s.title, s.card?.key, proj?.name)}</span>
+              <span className="session-title">{s.kind === "maestro" ? "Maestro do PDD" : displayTitle(s.title, s.card?.key, proj?.name, s.card ? p.cards[s.card.key]?.titulo : null)}</span>
               {g.age && <span className="session-age" data-tone={g.tone}>{g.age}</span>}
             </span>
             <span className="session-sub">
               {inWork && s.kind !== "maestro" && proj && <Monogram project={proj} size={14} />}
-              {inWork && key && <span className="session-sub-key mono" data-tone={g.tone}>{key}</span>}
+              {key && <span className="session-sub-key mono" data-tone={g.tone}>{key}</span>}
               <span className="session-detail" data-tone={g.tone}>{detail}</span>
             </span>
           </span>

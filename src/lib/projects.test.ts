@@ -62,6 +62,11 @@ describe("projectsFromPaths", () => {
 });
 
 describe("displayTitle", () => {
+  it("troca a chave sozinha pelo título do card", () => {
+    expect(displayTitle("PI-6034", "PI-6034", "meweb", "Ajustar frete")).toBe("Ajustar frete");
+    expect(displayTitle("PI-6034 · Meu nome", "PI-6034", "meweb", "Ajustar frete")).toBe("Meu nome");
+    expect(displayTitle("PI-6034", "PI-6034", "meweb", null)).toBe("PI-6034");
+  });
   it("tira a chave e a etiqueta do próprio projeto", () => {
     expect(displayTitle("PI-6034 · [meweb] [Backend] FRS por nível", "PI-6034", "meweb")).toBe("[Backend] FRS por nível");
   });

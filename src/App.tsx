@@ -1316,6 +1316,7 @@ export default function App() {
           {current && (
             <SessionTabs
               session={current}
+              cardTitle={current.card ? meproCards[current.card.key]?.titulo : null}
               project={currentProject}
               shells={centerOf(current.id).shells}
               files={fileTabs[current.id] ?? []}
@@ -1364,7 +1365,7 @@ export default function App() {
               </span>
               </div>
               <h1 className="session-strip-title" title={current.title}>
-                {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name)}
+                {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name, current.card ? meproCards[current.card.key]?.titulo : null)}
               </h1>
               </div>
               <span className="spacer" />
