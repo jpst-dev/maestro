@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "../lib/diagnostics";
 import type { MaestroExtra } from "../lib/maestro";
 import { CloseIcon, FileIcon, PlusIcon } from "./Icons";
+import { SourceField } from "./SourceField";
 import type { Project, TaskTarget, Worktree } from "../types";
 import { parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type TaskPlan, type TemplateOrigin } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
@@ -167,6 +168,11 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const fromBranch = source?.kind === "branch";
   const maestroKey = action !== "maestro" ? null : classified?.kind === "pdd" ? classified.work.key : (initiative?.key ?? null);
   const maestroOpen = !!maestroKey && maestroKeys.includes(maestroKey);
+  const modelOpts = MODELS.map((m) => ({ value: m.alias, label: m.label }));
+  const effortOpts = EFFORTS.map((x) => ({ value: x.level, label: x.label }));
+  // Resumo na linha do "Avançado" fechado: o que vai ser usado, sem abrir.
+  const launchSummary = [MODE_LABEL[mode] ?? mode, pickLabel(model, settings.model, modelOpts), pickLabel(effort, settings.effort, effortOpts, "esforço")].join(" · ");
+  const maestroSummary = [pickLabel(model, settings.maestroModel || settings.model, modelOpts), pickLabel(effort, settings.maestroEffort || settings.effort, effortOpts, "esforço")].join(" · ");
   const pickFiles = async () => {
     const picked = await open({ multiple: true }).catch(() => null);
     const list = picked ? (Array.isArray(picked) ? picked : [picked]) : [];
@@ -242,24 +248,15 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
         <label htmlFor="task-from">
           Criar a partir de <span className="optional">[Opcional]</span>
         </label>
-        <input
+        <SourceField
           id="task-from"
-          ref={sourceRef}
-          list="task-branches"
-          autoComplete="off"
-          spellCheck={false}
+          inputRef={sourceRef}
           placeholder={sourcePlaceholder(meproUrl, settings.jiraUrl)}
           value={from}
-          onChange={(e) => setFrom(e.target.value)}
+          onChange={setFrom}
+          cards={myCards}
+          branches={branches}
         />
-        <datalist id="task-branches">
-          {myCards.map((c) => (
-            <option key={c.key} value={c.key} label={[c.titulo, c.status].filter(Boolean).join(" · ")} />
-          ))}
-          {branches.map((b) => (
-            <option key={b} value={b} />
-          ))}
-        </datalist>
         {source && source.kind !== "name" && (
           <p className="muted small hint source-hint">
             <span className="source-kind">{SOURCE_HINT[source.kind]}</span>{" "}
@@ -354,31 +351,38 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                 <PlusIcon /> Anexar arquivos
               </button>
             </div>
-            <div className="task-launch task-launch-2">
-              <label>
-                <span className="muted small">Modelo</span>
-                <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo do maestro">
-                  <option value="">{defaultLabel(settings.maestroModel || settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
-                  {MODELS.map((m) => (
-                    <option key={m.alias} value={m.alias}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="muted small">Esforço</span>
-                <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço do maestro">
-                  <option value="">{defaultLabel(settings.maestroEffort || settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
-                  {EFFORTS.map((x) => (
-                    <option key={x.level} value={x.level}>
-                      {x.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
             <p className="muted small hint">Vai junto com o primeiro pedido do maestro. Os arquivos (PDF, imagem, texto, código) são copiados para a pasta do PDD. Ctrl+Enter abre o maestro.</p>
+            <details className="advanced launch-advanced">
+              <summary>
+                Avançado <span className="advanced-sum">{maestroSummary}</span>
+              </summary>
+              <div className="advanced-body">
+                <div className="task-launch task-launch-2">
+                  <label>
+                    <span className="muted small">Modelo</span>
+                    <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo do maestro">
+                      <option value="">{defaultLabel(settings.maestroModel || settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
+                      {MODELS.map((m) => (
+                        <option key={m.alias} value={m.alias}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="muted small">Esforço</span>
+                    <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço do maestro">
+                      <option value="">{defaultLabel(settings.maestroEffort || settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
+                      {EFFORTS.map((x) => (
+                        <option key={x.level} value={x.level}>
+                          {x.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </details>
           </>
         )}
 
@@ -409,46 +413,53 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                 }
               }}
             />
-            <div className="task-launch">
-              <label>
-                <span className="muted small">Modo</span>
-                <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Modo de permissão">
-                  {LAUNCH_MODES.map((m) => (
-                    <option key={m} value={m}>
-                      {MODE_LABEL[m]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="muted small">Modelo</span>
-                <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo">
-                  <option value="">{defaultLabel(settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
-                  {MODELS.map((m) => (
-                    <option key={m.alias} value={m.alias}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="muted small">Esforço</span>
-                <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço">
-                  <option value="">{defaultLabel(settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
-                  {EFFORTS.map((x) => (
-                    <option key={x.level} value={x.level}>
-                      {x.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {mode === "bypassPermissions" && (
-              <p className="small hint warning-text">Acesso total: o Claude edita arquivos e roda comandos nesta aba sem pedir aprovação.</p>
-            )}
             <p className="muted small hint">
               {source && source.kind !== "name" ? "Vai junto com o pedido de ler a origem. " : ""}@arquivo funciona como no terminal. Ctrl+Enter abre a sessão.
             </p>
+            <details className="advanced launch-advanced">
+              <summary>
+                Avançado <span className="advanced-sum" data-warn={mode === "bypassPermissions" || undefined}>{launchSummary}</span>
+              </summary>
+              <div className="advanced-body">
+                <div className="task-launch">
+                  <label>
+                    <span className="muted small">Modo</span>
+                    <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Modo de permissão">
+                      {LAUNCH_MODES.map((m) => (
+                        <option key={m} value={m}>
+                          {MODE_LABEL[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="muted small">Modelo</span>
+                    <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo">
+                      <option value="">{defaultLabel(settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
+                      {MODELS.map((m) => (
+                        <option key={m.alias} value={m.alias}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="muted small">Esforço</span>
+                    <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço">
+                      <option value="">{defaultLabel(settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
+                      {EFFORTS.map((x) => (
+                        <option key={x.level} value={x.level}>
+                          {x.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {mode === "bypassPermissions" && (
+                  <p className="small hint warning-text">Acesso total: o Claude edita arquivos e roda comandos nesta aba sem pedir aprovação.</p>
+                )}
+              </div>
+            </details>
 
             <fieldset className="choices">
               <legend>Onde trabalhar</legend>
@@ -526,4 +537,11 @@ const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 function defaultLabel(value: string, options: { value: string; label: string }[]): string {
   const label = options.find((o) => o.value === value)?.label;
   return label ? `Padrão (${label})` : "Padrão";
+}
+
+/** Nome curto da escolha para o resumo: a escolhida, senão o padrão das Configurações. */
+function pickLabel(value: string, fallback: string, options: { value: string; label: string }[], what = "modelo"): string {
+  const label = options.find((o) => o.value === (value || fallback))?.label;
+  if (value && label) return label;
+  return label ? `${label} (padrão)` : `${what} padrão`;
 }
