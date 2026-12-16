@@ -4,7 +4,8 @@
 //   3. ajuste o `alt` se o que a imagem mostra mudou.
 // O Astro gera as versões WebP em vários tamanhos no build; não precisa otimizar à mão.
 // Os prints atuais saíram de `OUT_DIR=site/src/assets/prints node scripts/screenshots.mjs`
-// (06-primeiro-uso não é usado aqui; os 07 a 10 são recortes da mesma tela)
+// (06-primeiro-uso não é usado aqui; os 07 a 10 são recortes da mesma tela;
+// os recortes 07, 09 e 10 saem com SCALE=3 porque aparecem grandes nos cartões)
 // (modo ?vitrine, dados fictícios). Nunca use prints com dados da empresa.
 import type { ImageMetadata } from "astro";
 import chat from "../assets/prints/01-chat.png";
