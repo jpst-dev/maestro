@@ -390,7 +390,9 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    const { title, card, context, parent, work, launch } = plan;
+    const { title, card, context, parent, work } = plan;
+    // Sem modo escolhido (MCP, quadro, ME.PRO), vale o padrão das Configurações.
+    const launch = { ...plan.launch, mode: plan.launch?.mode ?? settings.permissionMode };
     const prompt = withRequest(plan.prompt, plan.request ?? "");
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);

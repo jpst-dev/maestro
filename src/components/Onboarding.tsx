@@ -7,7 +7,8 @@ import type { Settings } from "../lib/storage";
 import type { Project } from "../types";
 import type { TokenInfo } from "../lib/board";
 import { EDITION } from "../lib/edition";
-import { EFFORTS, MODELS } from "../lib/model";
+import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
+import { BYPASS_WARNING, MODE_LABEL } from "../lib/chat";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
@@ -40,7 +41,7 @@ const STEPS = [
   ["Ambiente", "Claude Code e Git"],
   ["Projetos", "Seus repositórios e worktrees"],
   ["Integrações", EDITION.mepro ? "ME.PRO, GitLab e Jira" : "GitHub, GitLab e Jira"],
-  ["Preferências", "Modelo, chat e avisos"],
+  ["Preferências", "Modelo, aprovações e avisos"],
   ["Pronto", "Abrir a primeira tarefa"],
 ] as const;
 
@@ -523,6 +524,20 @@ function PrefsStep(p: { settings: Settings; onSettings: (next: Settings) => void
           </select>
         </div>
       </div>
+      <label htmlFor="onb-mode">Aprovações</label>
+      <select id="onb-mode" value={s.permissionMode} onChange={(e) => set({ permissionMode: e.target.value })}>
+        {LAUNCH_MODES.map((m) => (
+          <option key={m} value={m}>
+            {MODE_LABEL[m]}
+            {m === "default" ? " (recomendado)" : ""}
+          </option>
+        ))}
+      </select>
+      {s.permissionMode === "bypassPermissions" ? (
+        <p className="small hint warning-text">{BYPASS_WARNING}</p>
+      ) : (
+        <p className="muted small hint">Se o Claude pede sua aprovação antes de editar arquivos e rodar comandos. Dá para trocar em cada aba pelo cabeçalho.</p>
+      )}
       <label id="onb-view">Sessões novas abrem em</label>
       <div className="segmented" role="group" aria-labelledby="onb-view">
         {(
@@ -582,7 +597,7 @@ function DoneStep(p: Props & { env: EnvReport | null }) {
       id: "login",
       state: "ok",
       title: `${model} · ${effort} · ${p.settings.defaultView === "chat" ? "chat" : "terminal"}`,
-      detail: p.settings.notify ? "Notificações ligadas" : "Notificações desligadas",
+      detail: `${MODE_LABEL[p.settings.permissionMode] ?? MODE_LABEL.default} · ${p.settings.notify ? "notificações ligadas" : "notificações desligadas"}`,
     },
   ];
   return (

@@ -45,7 +45,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [title, setTitle] = useState("");
   // O que o Claude deve fazer, e como abrir (vazio = padrão das Configurações).
   const [request, setRequest] = useState("");
-  const [mode, setMode] = useState("default");
+  const [mode, setMode] = useState(settings.permissionMode);
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   // Arquivos para a aba maestro (copiados para a pasta do PDD ao abrir).
