@@ -349,7 +349,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-row-wrap { position: relative; display: flex; flex-direction: column; }
 /* Respiro entre linhas: as caixas de hover e de seleção não encostam uma na outra. */
 .session-row-wrap + .session-row-wrap, .story + .session-row-wrap, .session-row-wrap + .story, .story + .story { margin-top: var(--space-0); }
-.session-actions { position: absolute; top: var(--space-1); right: var(--space-1); z-index: 2; display: none; align-items: center; }
+.session-actions { position: absolute; top: 50%; right: var(--space-1); transform: translateY(-50%); z-index: 2; display: none; align-items: center; }
 .session-actions .icon-btn { width: var(--control-xs); height: var(--control-xs); }
 .session-row-wrap:hover .session-actions, .session-row-wrap:has(:focus-visible) .session-actions, .session-row-wrap:has([aria-expanded="true"][aria-haspopup]) .session-actions { display: flex; }
 .session-row-wrap:hover .session-age, .session-row-wrap:has([aria-expanded="true"][aria-haspopup]) .session-age { visibility: hidden; }
