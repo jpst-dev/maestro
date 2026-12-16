@@ -17,6 +17,10 @@ export type Settings = {
   model: string;
   /** Esforço das sessões novas (`--effort`; vazio = o padrão do modelo). */
   effort: string;
+  /** Modelo da aba maestro de um PDD (vazio = o das sessões). */
+  maestroModel: string;
+  /** Esforço da aba maestro de um PDD (vazio = o das sessões). */
+  maestroEffort: string;
   /** Endereço do ME.PRO, para reconhecer links de card e abrir o card. */
   meproUrl: string;
   /** Sigla do time no começo dos commits de card (ex.: APIA); vazio = sem sigla. */
@@ -51,7 +55,7 @@ export type Settings = {
   onboarded: boolean;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal", onboarded: false };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal", onboarded: false };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

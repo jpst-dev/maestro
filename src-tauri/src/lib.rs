@@ -110,6 +110,7 @@ pub fn run() {
             mepro::mepro_docs,
             mepro::mepro_bug_task,
             pdd::pdd_prepare,
+            pdd::pdd_attach,
             templates::templates_read,
             templates::template_edit,
             templates::template_reset,
