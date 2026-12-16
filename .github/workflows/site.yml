@@ -3,6 +3,9 @@ name: Site
 # Gera o site (pasta site/) e publica no GitHub Pages.
 # Em PR só confere o build; publica no push para a main e a cada release
 # (para atualizar a versão mostrada na página).
+# O ambiente github-pages só aceita deploy a partir da main: um evento de
+# release roda na tag (ex.: v0.1.5) e seria recusado. Por isso, na release,
+# o job `release` só redispara este workflow na main.
 on:
   pull_request:
     paths: ["site/**", ".github/workflows/site.yml"]
@@ -17,13 +20,23 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write
 
 concurrency:
   group: site-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  release:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -40,12 +53,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-pages-artifact@v3
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         with:
           path: site/dist
 
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     environment:
