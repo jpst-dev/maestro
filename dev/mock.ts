@@ -376,6 +376,25 @@ mockIPC(
         return null;
       case "log_tail":
         return ["2026-12-09T01:02:03Z INFO  app: ME.Maestro 0.1.1 (com.maestro.me) iniciado", "2026-12-09T01:05:10Z WARN  review_status: GitLab: 401 Unauthorized"];
+      // Revisão e entrega (commit, push, PR/MR): as chamadas ficam em window.__ship.
+      case "ship_info":
+        return {
+          provider: vitrine ? "github" : "gitlab",
+          branches: vitrine ? ["main", "develop", "LOJA-142-desconto"] : ["master", "develop"],
+          remoteDefault: vitrine ? "main" : "master",
+          repo: vitrine ? "loja-web" : String(a.root).split("/").pop(),
+          added: 18,
+          removed: 4,
+          lastSubject: "Ajusta o total do pedido",
+        };
+      case "git_commit_all":
+      case "git_push":
+      case "change_request_open":
+        ((window as any).__ship ??= []).push({ cmd, ...a });
+        if (cmd === "git_commit_all") return "abc1234";
+        if (cmd === "change_request_open")
+          return { url: a.githubUrl && vitrine ? `https://github.com/exemplo/loja-web/pull/57` : "https://gitlab.com/g/r/-/merge_requests/12", created: true, note: null };
+        return null;
       case "fs_read_file":
         if (vitrine && String(a.path).endsWith("PedidoController.cs")) return { text: PEDIDO_NOVO, encoding: "utf-8", mtime: 1, size: PEDIDO_NOVO.length, binary: false, tooLarge: false };
         return { text: `// ${a.path}\nexport function exemplo() {\n  return "olá";\n}\n`, encoding: "utf-8", mtime: 1, size: 60, binary: false, tooLarge: false };

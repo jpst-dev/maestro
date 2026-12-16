@@ -28,7 +28,9 @@ import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
-import { markCommitted, trackWork } from "./lib/worktime";
+import { commitPrefix, markCommitted, roundedMinutes, trackWork, workedMs } from "./lib/worktime";
+import { prTitle, sendBlock } from "./lib/ship";
+import { EDITION } from "./lib/edition";
 import { StaffLines } from "./components/StaffLines";
 import { Partitura } from "./components/Partitura";
 import { endsInterrupted, todoProgress } from "./lib/glance";
@@ -1508,6 +1510,34 @@ export default function App() {
                   fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
                   onFiles={(tabs, active, opened) => onFiles(current.id, tabs, active, opened)}
                   browser={<BrowserPane sessionId={current.id} found={localUrls[current.id] ?? []} />}
+                  ship={
+                    current.kind === "maestro"
+                      ? undefined
+                      : (() => {
+                          const key = settings.meproUrl ? meproKey(current) : null;
+                          const card = key ? meproCards[key] : undefined;
+                          const fromCard = current.card && current.card.tracker !== "jira" ? current.card : null;
+                          return {
+                            projectId: current.projectId,
+                            branch: current.branch,
+                            cr: currentMr,
+                            sendBlocked: sendBlock(current.status),
+                            sendToClaude: async (text: string) => {
+                              await invoke("pty_write", { id: current.id, data: agentPaste(text) });
+                              await pressEnter(current.id);
+                            },
+                            commitMessage: () =>
+                              fromCard ? commitPrefix(settings.teamTag, fromCard.key, roundedMinutes(workedMs(current, Date.now()))) + (card?.titulo ?? "") : current.title,
+                            title: prTitle({ key, cardTitle: card?.titulo, sessionTitle: current.title }),
+                            body: current.card?.url ? `Card: ${current.card.url}` : "",
+                            me: EDITION.id === "me" || !!settings.meproUrl,
+                            githubUrl: settings.githubUrl,
+                            gitlabUrl: settings.gitlabUrl,
+                            onCommitted: () => setSessions((prev) => prev.map((s) => (s.id === current.id ? markCommitted(s, Date.now()) : s))),
+                            onOpened: () => void refreshMrs(),
+                          };
+                        })()
+                  }
                   summary={
                     currentProject && (
                       <SessionSummary
