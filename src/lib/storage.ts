@@ -49,13 +49,15 @@ export type Settings = {
   resumeMode: ResumeMode;
   /** Notificação do sistema quando uma sessão fora da tela termina ou precisa de você. */
   notify: boolean;
+  /** Modo de permissão das sessões novas ("default" = pedir aprovação). A Nova tarefa troca por sessão. */
+  permissionMode: string;
   /** Visão das sessões novas: terminal ou chat (dá para trocar em cada aba). */
   defaultView: SessionView;
   /** Configuração inicial concluída ou pulada (a tela só volta pelas Configurações). */
   onboarded: boolean;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal", onboarded: false };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", onboarded: false };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

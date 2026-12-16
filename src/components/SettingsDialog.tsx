@@ -6,7 +6,8 @@ import { DEFAULT_MEPRO_URL, DEFAULT_TEMPLATES, TEMPLATE_ORIGINS, type TemplateOr
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { diagnosticsText, invoke, type EnvReport } from "../lib/diagnostics";
-import { EFFORTS, MODELS } from "../lib/model";
+import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
+import { BYPASS_WARNING, MODE_LABEL } from "../lib/chat";
 import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
@@ -75,6 +76,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
+  const [permissionMode, setPermissionMode] = useState(settings.permissionMode);
   const [maestroModel, setMaestroModel] = useState(settings.maestroModel);
   const [maestroEffort, setMaestroEffort] = useState(settings.maestroEffort);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
@@ -122,6 +124,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             claudeArgs: claudeArgs.trim(),
             model,
             effort,
+            permissionMode,
             maestroModel,
             maestroEffort,
             meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL,
@@ -151,7 +154,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [claudeArgs, model, effort, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  }, [claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
   const back = () => {
     if (timer.current !== undefined) {
       window.clearTimeout(timer.current);
@@ -205,6 +208,16 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ))}
               </select>
             </Row>
+            <Row label="Modo" htmlFor="default-mode" hint="Das sessões novas. A Nova tarefa troca por tarefa; numa aba aberta, troque pelo cabeçalho.">
+              <select id="default-mode" value={permissionMode} onChange={(e) => setPermissionMode(e.target.value)}>
+                {LAUNCH_MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {MODE_LABEL[m]}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            {permissionMode === "bypassPermissions" && <p className="small hint warning-text">{BYPASS_WARNING}</p>}
             <Row label="Modelo do maestro" htmlFor="maestro-model" hint="Da aba maestro de um PDD, que lê e divide o PDD inteiro. Dá para trocar ao abrir o PDD na Nova tarefa.">
               <select id="maestro-model" value={maestroModel} onChange={(e) => setMaestroModel(e.target.value)}>
                 <option value="">O das sessões</option>
