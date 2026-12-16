@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "../lib/diagnostics";
+import type { MaestroExtra } from "../lib/maestro";
+import { CloseIcon, FileIcon, PlusIcon } from "./Icons";
 import type { Project, TaskTarget, Worktree } from "../types";
 import { parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type TaskPlan, type TemplateOrigin } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
@@ -19,7 +22,7 @@ type Props = {
   /** Rejeita com uma mensagem de erro para mostrar no diálogo. */
   onCreate: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<void>;
   /** PDD ou história: abre (ou foca) a aba maestro do PDD. Rejeita com a mensagem de erro. */
-  onOpenMaestro: (key: string, focus: string | null) => Promise<void>;
+  onOpenMaestro: (key: string, focus: string | null, extra?: MaestroExtra) => Promise<void>;
   /** PDDs que já têm a aba maestro aberta: o botão leva até ela. */
   maestroKeys: string[];
   onCancel: () => void;
@@ -44,6 +47,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [mode, setMode] = useState("default");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  // Arquivos para a aba maestro (copiados para a pasta do PDD ao abrir).
+  const [files, setFiles] = useState<string[]>([]);
   // Worktrees existentes: só lidas quando a pessoa pede (a leitura é lenta em
   // repositórios grandes). "loading" enquanto lê.
   const [worktrees, setWorktrees] = useState<Worktree[] | "loading" | null>(null);
@@ -159,6 +164,11 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const fromBranch = source?.kind === "branch";
   const maestroKey = action !== "maestro" ? null : classified?.kind === "pdd" ? classified.work.key : (initiative?.key ?? null);
   const maestroOpen = !!maestroKey && maestroKeys.includes(maestroKey);
+  const pickFiles = async () => {
+    const picked = await open({ multiple: true }).catch(() => null);
+    const list = picked ? (Array.isArray(picked) ? picked : [picked]) : [];
+    setFiles((cur) => [...cur, ...list.filter((p) => !cur.includes(p))]);
+  };
 
   const submit = async () => {
     if (busy || classifying) return;
@@ -166,8 +176,9 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
       setBusy(true);
       setError(null);
       try {
-        if (classified.kind === "pdd") await onOpenMaestro(classified.work.key, classified.focus);
-        else if (initiative) await onOpenMaestro(initiative.key, null);
+        const extra: MaestroExtra = { request: request.trim(), files, model, effort };
+        if (classified.kind === "pdd") await onOpenMaestro(classified.work.key, classified.focus, extra);
+        else if (initiative) await onOpenMaestro(initiative.key, null, extra);
       } catch (e) {
         setError(String(e));
         setBusy(false);
@@ -307,6 +318,67 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           </p>
         )}
 
+        {action === "maestro" && maestroKey && !maestroOpen && (
+          <>
+            <label htmlFor="task-maestro-context">
+              Contexto para o maestro <span className="optional">[Opcional]</span>
+            </label>
+            <textarea
+              id="task-maestro-context"
+              className="task-request"
+              rows={4}
+              value={request}
+              placeholder="Ex.: o front é só o meweb; a regra de negócio está no PDF da reunião; comece pela história de cadastro"
+              onChange={(e) => setRequest(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            <div className="task-files">
+              {files.map((f) => (
+                <span key={f} className="chat-attachment" title={f}>
+                  <FileIcon />
+                  <span className="chat-attachment-name">{fileName(f)}</span>
+                  <button type="button" aria-label={`Tirar ${fileName(f)}`} onClick={() => setFiles((cur) => cur.filter((x) => x !== f))}>
+                    <CloseIcon />
+                  </button>
+                </span>
+              ))}
+              <button type="button" className="btn btn-ghost btn-small" onClick={pickFiles}>
+                <PlusIcon /> Anexar arquivos
+              </button>
+            </div>
+            <div className="task-launch task-launch-2">
+              <label>
+                <span className="muted small">Modelo</span>
+                <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo do maestro">
+                  <option value="">{defaultLabel(settings.maestroModel || settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
+                  {MODELS.map((m) => (
+                    <option key={m.alias} value={m.alias}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="muted small">Esforço</span>
+                <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço do maestro">
+                  <option value="">{defaultLabel(settings.maestroEffort || settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
+                  {EFFORTS.map((x) => (
+                    <option key={x.level} value={x.level}>
+                      {x.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <p className="muted small hint">Vai junto com o primeiro pedido do maestro. Os arquivos (PDF, imagem, texto, código) são copiados para a pasta do PDD. Ctrl+Enter abre o maestro.</p>
+          </>
+        )}
+
         {action !== "maestro" && (
           <>
             <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
@@ -444,6 +516,8 @@ function sourcePlaceholder(meproUrl: string, jiraUrl: string): string {
   if (jiraUrl) return "Issue do Jira (ABC-123 ou link), branch, #issue ou link";
   return "Branch, #issue ou link";
 }
+
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 /** "Padrão (Opus)" quando as Configurações escolhem um valor; "Padrão" quando não. */
 function defaultLabel(value: string, options: { value: string; label: string }[]): string {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { MeproCard } from "./mepro";
 import { PROJECT_COLORS } from "./projects";
-import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./maestro";
+import { findMaestro, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown, withMaestroContext } from "./maestro";
 
 const mc = (key: string, tipo: string, profundidade: string, paiKey: string, more: Partial<MeproCard>): MeproCard => ({
   key, titulo: null, macro: "PI", tipo, profundidade, status: "To Do", statusCategoria: "todo", responsavelNome: null, paiKey, raizKey: null, ...more,
@@ -33,6 +33,22 @@ describe("maestro", () => {
     for (const s of ["PDD.md", "contrato.md", "getIssueChildren", "createIssues", "create_task", "base", "where", "não edite código", "uma única aprovação", "add_project", "Time do pai"]) expect(p).toContain(s);
     expect(p).not.toContain("Comece pela história");
     expect(maestroPrompt("PI-5877", "PI-6024")).toContain("Comece pela história PI-6024");
+  });
+
+  it("contexto da pessoa vai no fim do primeiro pedido", () => {
+    expect(withMaestroContext("P", "  ", [])).toBe("P");
+    const p = withMaestroContext("P", "só o meweb", ["anexos/regras.pdf", "anexos/ata reunião.docx"]);
+    expect(p.startsWith("P\n")).toBe(true);
+    expect(p).toContain("só o meweb");
+    expect(p).toContain('@anexos/regras.pdf @"anexos/ata reunião.docx"');
+    expect(withMaestroContext("P", "", ["anexos/a.png"])).toContain("@anexos/a.png");
+  });
+
+  it("modelo do maestro: escolhido, senão o padrão do maestro", () => {
+    const s = { maestroModel: "fable", maestroEffort: "" };
+    expect(maestroLaunch(s)).toEqual({ model: "fable", effort: null, mode: null });
+    expect(maestroLaunch(s, { model: "sonnet", effort: "high" })).toEqual({ model: "sonnet", effort: "high", mode: null });
+    expect(maestroLaunch({ maestroModel: "", maestroEffort: "" }, { model: "", effort: "" })).toEqual({ model: null, effort: null, mode: null });
   });
 
   it("acha o maestro do PDD", () => {

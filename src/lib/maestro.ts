@@ -66,6 +66,27 @@ export function maestroPrompt(key: string, focus: string | null): string {
   ].join("\n");
 }
 
+/** Contexto que a pessoa trouxe ao abrir o maestro: texto e arquivos (copiados para `anexos/`). */
+export type MaestroExtra = { request: string; files: string[]; model: string; effort: string };
+
+/**
+ * Primeiro pedido com o contexto da pessoa no fim: o texto e os anexos como
+ * `@anexos/arquivo`, que o Claude Code lê junto com o pedido.
+ */
+export function withMaestroContext(prompt: string, request: string, refs: string[]): string {
+  const text = request.trim();
+  if (!text && !refs.length) return prompt;
+  const parts = [prompt, "", "Contexto que eu trouxe para este PDD (leve em conta na leitura e na proposta):"];
+  if (text) parts.push("", text);
+  if (refs.length) parts.push("", "Arquivos anexados (cópias na pasta anexos/ desta pasta):", refs.map((r) => (/\s/.test(r) ? `@"${r}"` : `@${r}`)).join(" "));
+  return parts.join("\n");
+}
+
+/** Modelo e esforço do maestro: o escolhido ao abrir, senão o padrão do maestro, senão o das sessões. */
+export function maestroLaunch(settings: { maestroModel: string; maestroEffort: string }, extra?: Pick<MaestroExtra, "model" | "effort"> | null) {
+  return { model: extra?.model || settings.maestroModel || null, effort: extra?.effort || settings.maestroEffort || null, mode: null };
+}
+
 /** A aba maestro do PDD, se já existe (uma por PDD). */
 export function findMaestro(sessions: Session[], key: string): Session | null {
   return sessions.find((s) => s.kind === "maestro" && s.work?.key === key) ?? null;

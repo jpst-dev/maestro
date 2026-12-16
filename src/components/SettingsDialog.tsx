@@ -75,6 +75,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
+  const [maestroModel, setMaestroModel] = useState(settings.maestroModel);
+  const [maestroEffort, setMaestroEffort] = useState(settings.maestroEffort);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
   const [teamTag, setTeamTag] = useState(settings.teamTag);
   const [meproFlow, setMeproFlow] = useState(settings.meproFlow);
@@ -120,6 +122,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             claudeArgs: claudeArgs.trim(),
             model,
             effort,
+            maestroModel,
+            maestroEffort,
             meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL,
             teamTag: teamTag.trim().replace(/^\[|\]$/g, ""),
             meproFlow,
@@ -147,7 +151,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [claudeArgs, model, effort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  }, [claudeArgs, model, effort, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
   const back = () => {
     if (timer.current !== undefined) {
       window.clearTimeout(timer.current);
@@ -194,6 +198,26 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             <Row label="Esforço" htmlFor="default-effort" hint="Quanto o Claude pensa antes de responder.">
               <select id="default-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
                 <option value="">Padrão do modelo</option>
+                {EFFORTS.map((e) => (
+                  <option key={e.level} value={e.level}>
+                    {e.label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Modelo do maestro" htmlFor="maestro-model" hint="Da aba maestro de um PDD, que lê e divide o PDD inteiro. Dá para trocar ao abrir o PDD na Nova tarefa.">
+              <select id="maestro-model" value={maestroModel} onChange={(e) => setMaestroModel(e.target.value)}>
+                <option value="">O das sessões</option>
+                {MODELS.map((m) => (
+                  <option key={m.alias} value={m.alias}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Esforço do maestro" htmlFor="maestro-effort">
+              <select id="maestro-effort" value={maestroEffort} onChange={(e) => setMaestroEffort(e.target.value)}>
+                <option value="">O das sessões</option>
                 {EFFORTS.map((e) => (
                   <option key={e.level} value={e.level}>
                     {e.label}

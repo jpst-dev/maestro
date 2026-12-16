@@ -131,6 +131,7 @@ const mc = (key: string, tipo: string, profundidade: string | null, paiKey: stri
 const hierarchy = [
   mc("PI-5302", "Ideia", null, null, "FRS obrigatório"),
   mc("PI-5877", "Iniciativa", "iniciativa", "PI-5302", "Obrigatoriedade FRS", "In Development", { descricao: "Tornar o FRS obrigatório por nível." }),
+  mc("PI-5900", "Iniciativa", "iniciativa", "PI-5302", "Cotação em lote", "To Do", { descricao: "Permitir cotar vários itens de uma vez." }),
   mc("PI-6023", "Tarefa", "tarefa", "PI-5877", "Configurar por nível"),
   mc("PI-6034", "Tarefa", "subtarefa", "PI-6023", "[meweb] [Backend] FRS por nível", "Waiting for Build"),
   mc("PI-6037", "Tarefa", "subtarefa", "PI-6023", "[prefs] [BFF] FRS por nível", "In Development"),
@@ -191,6 +192,8 @@ mockIPC(
         return "Doc do PDD: regras de obrigatoriedade por nível.";
       case "mepro_bug_task":
         return { ...mc("PF-94999", "Tarefa", "tarefa", a.bug, `[${a.project}] ${a.title}`) };
+      case "pdd_attach":
+        return (a.paths as string[]).map((p) => `anexos/${p.split(/[\\/]/).pop()}`);
       case "pdd_prepare":
         return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
       case "github_status":
@@ -238,6 +241,7 @@ mockIPC(
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
         return { path: lastWorktree, branch: a.branch, main: false };
       case "pty_spawn": {
+        ((window as any).__spawns ??= []).push(a);
         if (a.shell) {
           setTimeout(() => emit("pty://output", { id: a.id, data: `PS ${a.cwd}> ` }), 50);
           return null;

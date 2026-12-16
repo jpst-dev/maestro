@@ -6,7 +6,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, reuseTarget, withRequest, type TaskPlan } from "./lib/source";
 import { bugPlan, classifyCard, findCardTab, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
-import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
+import { findMaestro, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown, withMaestroContext, type MaestroExtra } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -444,13 +444,16 @@ export default function App() {
    * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
    */
   const openingMaestro = useRef(new Map<string, Promise<void>>());
-  const openMaestro = (key: string, focus: string | null) => once(openingMaestro.current, key, async () => {
+  // `extra`: contexto, anexos, modelo e esforço escolhidos na Nova tarefa (só vale ao criar a aba).
+  const openMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => once(openingMaestro.current, key, async () => {
     const [pdd, docs, tree] = await Promise.all([
       invoke<MeproCard>("mepro_issue", { key }),
       invoke<string>("mepro_docs", { key }).catch(() => ""),
       invoke<MeproCard[]>("mepro_tree", { key }).catch(() => []),
     ]);
     const cwd = await invoke<string>("pdd_prepare", { key, content: pddMarkdown(pdd, docs, tree, sessionsRef.current) });
+    const isNew = !findMaestro(sessionsRef.current, key);
+    const refs = isNew && extra?.files.length ? await invoke<string[]>("pdd_attach", { key, paths: extra.files }) : [];
     const session: Session = findMaestro(sessionsRef.current, key) ?? {
       id: crypto.randomUUID(),
       projectId: MAESTRO_PROJECT_ID,
@@ -461,8 +464,9 @@ export default function App() {
       card: { key, url: cardUrl(key, settings.meproUrl) },
       kind: "maestro",
       work: { key, kind: "pdd" },
-      prompt: maestroPrompt(key, focus),
+      prompt: withMaestroContext(maestroPrompt(key, focus), extra?.request ?? "", refs),
       view: settings.defaultView,
+      launch: maestroLaunch(settings, extra),
     };
     if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
     setSelectedId(session.id);
