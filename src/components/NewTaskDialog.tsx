@@ -160,7 +160,10 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const current = details && details.key === detailsKey ? details : null;
   const issue = current && "issue" in current ? current.issue : null;
   const reading = !!current && "loading" in current;
-  const plan = withTemplate(planTask(title, source, meproUrl, issue), title, source, templates, issue);
+  // Sem nome digitado, a tarefa do ME.PRO leva o título do card (a chave fica na segunda linha da lateral).
+  const cardTitle = classified && "card" in classified ? classified.card?.titulo?.trim() || null : null;
+  const named = title.trim() || cardTitle || "";
+  const plan = withTemplate(planTask(named, source, meproUrl, issue), named, source, templates, issue);
   const fromBranch = source?.kind === "branch";
   const maestroKey = action !== "maestro" ? null : classified?.kind === "pdd" ? classified.work.key : (initiative?.key ?? null);
   const maestroOpen = !!maestroKey && maestroKeys.includes(maestroKey);
@@ -384,7 +387,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
             <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
             <input
               id="task-title"
-              placeholder={source?.kind === "name" ? source.text : issue?.title || "Ex.: Corrigir login SSO"}
+              placeholder={source?.kind === "name" ? source.text : issue?.title || cardTitle || "Ex.: Corrigir login SSO"}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />

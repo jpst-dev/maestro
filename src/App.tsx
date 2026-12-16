@@ -1109,26 +1109,30 @@ export default function App() {
   }, [view]);
 
   // Menu da sessão: o "…" do cabeçalho e o clique direito na aba do Claude.
-  const sessionMenu: MenuItem[] = current
-    ? [
-        {
-          icon: <FolderIcon />,
-          label: `Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`,
-          note: current.worktreePath ? "Pasta da worktree desta tarefa" : "Pasta principal do projeto",
-          onClick: () => revealItemInDir(current.cwd),
-        },
-        ...(current.branch
-          ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
-          : []),
-        ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(currentMr.provider)} ${crRef(currentMr)} no ${currentMr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(currentMr.webUrl) }] : []),
-        ...(mepro && meproKey(current) && currentProject
-          ? [{ icon: <CopyIcon />, label: "Pedir ao Claude a evidência para o QA", note: "Ele monta o comentário; você aprova antes de ir ao card", onClick: () => sendChatText(current.id, evidencePrompt(meproKey(current)!, currentProject.name)) }]
-          : []),
-        ...(current.card ? [{ icon: <LinkIcon />, label: current.card.tracker === "jira" ? `Abrir a issue ${current.card.key} no Jira` : `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
-        "separator",
-        { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },
-      ]
-    : [];
+  /** Menu de opções de uma sessão: o mesmo no "…" do cabeçalho, na aba e na barra lateral. */
+  const menuFor = (s: Session): MenuItem[] => {
+    const project = allProjects.find((x) => x.id === s.projectId);
+    const mr = crOf(mrs[s.id]);
+    return [
+      {
+        icon: <FolderIcon />,
+        label: `Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`,
+        note: s.worktreePath ? "Pasta da worktree desta tarefa" : "Pasta principal do projeto",
+        onClick: () => revealItemInDir(s.cwd),
+      },
+      ...(s.branch
+        ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(s.branch!).catch(() => {}) }]
+        : []),
+      ...(mr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(mr.provider)} ${crRef(mr)} no ${mr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(mr.webUrl) }] : []),
+      ...(mepro && meproKey(s) && project
+        ? [{ icon: <CopyIcon />, label: "Pedir ao Claude a evidência para o QA", note: "Ele monta o comentário; você aprova antes de ir ao card", onClick: () => sendChatText(s.id, evidencePrompt(meproKey(s)!, project.name)) }]
+        : []),
+      ...(s.card ? [{ icon: <LinkIcon />, label: s.card.tracker === "jira" ? `Abrir a issue ${s.card.key} no Jira` : `Abrir o card ${s.card.key} no ME.PRO`, onClick: () => openUrl(s.card!.url) }] : []),
+      "separator",
+      { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(s.id) },
+    ];
+  };
+  const sessionMenu: MenuItem[] = current ? menuFor(current) : [];
 
   return (
     <div className="app">
@@ -1147,6 +1151,7 @@ export default function App() {
           setSelectedId(id);
           setView("sessions");
         }}
+        menuFor={menuFor}
         onRename={(id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)))}
         onNewTask={() => {
           setDialogProjectId(null);
@@ -1315,6 +1320,7 @@ export default function App() {
           {current && (
             <SessionTabs
               session={current}
+              cardTitle={current.card ? meproCards[current.card.key]?.titulo : null}
               project={currentProject}
               shells={centerOf(current.id).shells}
               files={fileTabs[current.id] ?? []}
@@ -1363,7 +1369,7 @@ export default function App() {
               </span>
               </div>
               <h1 className="session-strip-title" title={current.title}>
-                {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name)}
+                {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name, current.card ? meproCards[current.card.key]?.titulo : null)}
               </h1>
               </div>
               <span className="spacer" />
