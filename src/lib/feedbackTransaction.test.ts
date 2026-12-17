@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
 import { feedbackTransaction } from "./feedbackDispatch";
+import { addRequest, endPermissionWait } from "./permissions";
 import { noteUserInput } from "./feedbackDelivery";
 import type { Feedback } from "./feedback";
 import { restoreSessions, toSaved } from "./restore";
@@ -37,6 +38,20 @@ function setup() {
 describe("entrega persistente", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it("aguarda o terminal quando o hook chega antes do estado de atividade", async () => {
+    const { send, events } = setup();
+    // O hook foi devolvido ao CLI, mas o último status observado ainda é finished.
+    expect(addRequest({ id: 87, session: task.id, toolName: "FutureTool", toolInput: {}, suggestions: null })).toBe(false);
+    try {
+      const sending = send();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await sending).toBe("cancelled");
+      expect(events).toEqual([]);
+    } finally {
+      endPermissionWait(task.id);
+    }
+  });
 
   it("duas correções e um terceiro push após reinício escrevem apenas dois pedidos", async () => {
     const { send, restart, events, current } = setup();

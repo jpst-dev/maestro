@@ -2,6 +2,7 @@ import type { Session } from "../types";
 import { buildsOf, crOf, type Build, type BuildState, type ChangeRequest, type ChangeState } from "./board";
 import { canSendNow, decideFeedback, feedbackFor, recordFeedback, type Feedback, type FeedbackMode } from "./feedback";
 import { deliverFeedback, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
+import { isPermissionPending } from "./permissions";
 import { childNews, childrenOf, newsMessage } from "./maestroNews";
 
 /** O Claude pode ter feito push entre a leitura do quadro e o fim da rodada. */
@@ -63,7 +64,7 @@ export async function feedbackTransaction(req: DeliveryRequest, tx: Transaction)
   let reserved = false;
   const valid = () => {
     const s = tx.current();
-    if (!s || !tx.valid() || (reserved && s.pendingFeedback !== req.key)) return false;
+    if (!s || isPermissionPending(req.id) || !tx.valid() || (reserved && s.pendingFeedback !== req.key)) return false;
     const target = reserved ? { ...s, pendingFeedback: undefined } : s;
     return canDispatch(req, start, target, req.key, tx.mode());
   };
