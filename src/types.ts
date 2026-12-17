@@ -107,8 +107,14 @@ export type Session = {
   mepro?: MeproTrack;
   /** Só no maestro: avisos das abas do PDD já mandados (ou já vistos ao abrir). */
   news?: string[];
-  /** Último aviso do PR mandado ao Claude (CI, review, conflito). */
+  /** Último aviso do PR ou do ME.PRO enviado ao terminal. */
   feedback?: { key: string; at: number };
+  /** Todos os avisos enviados nesta sessão, mas só as correções automáticas contam para o limite. */
+  automation?: { count: number; keys: string[]; lastAt?: number; paused?: boolean };
+  /** Chave reservada antes de escrever no terminal, até a confirmação do Enter. */
+  pendingFeedback?: string;
+  /** Não repetir automaticamente se o preparo ou a entrega ao terminal falhou. */
+  deliveryIssue?: "failed" | "uncertain";
   /** Texto da issue de origem, entregue ao Claude num arquivo ao abrir. */
   context?: string | null;
   /** Primeiro pedido enviado ao Claude ao abrir a sessão. */

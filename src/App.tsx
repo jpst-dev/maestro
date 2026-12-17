@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "./lib/diagnostics";
 import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
@@ -19,7 +19,7 @@ import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
 import { ArchivedDialog } from "./components/ArchivedDialog";
 import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
-import { disposeTerminal, writeToTerminal } from "./lib/terminals";
+import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
 import { SessionSummary } from "./components/SessionSummary";
 import { GrantPanel } from "./components/GrantPanel";
@@ -38,8 +38,8 @@ import { StaffLines } from "./components/StaffLines";
 import { Partitura } from "./components/Partitura";
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
-import { addRequest, clearReceipts, closeRequest, handledByCard, settle, type PermissionRequest } from "./lib/permissions";
-import { agentPaste, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
+import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, type PermissionRequest } from "./lib/permissions";
+import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { EditProjectDialog } from "./components/EditProjectDialog";
@@ -56,9 +56,13 @@ import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { acceptedStatus, evidencePrompt, meproKey, mrEvent, nextStatus, parentStatus, trackCard, WAITING_BUILD, type MeproCard, type MeproEvent } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
-import { canSendNow, feedbackFor, shouldAutoSend, type Feedback } from "./lib/feedback";
-import { childNews, childrenOf, newsMessage } from "./lib/maestroNews";
-import { buildsOf, cardStatus, crKind, crOf, crRef, expiryWarning, type Build, type BuildState, type ChangeRequest, type ChangeState, type TokenInfo } from "./lib/board";
+import { useFeedback } from "./lib/useFeedback";
+import type { FeedbackHandler } from "./components/FeedbackControls";
+import { applyFeedbackAction } from "./lib/feedback";
+import { flushSync } from "react-dom";
+import { noteUserInput } from "./lib/feedbackDelivery";
+import { useReviewPoll } from "./lib/useReviewPoll";
+import { cardStatus, crKind, crOf, crRef, expiryWarning, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu, type MenuItem } from "./components/ActionMenu";
@@ -67,23 +71,24 @@ import { ActionMenu, type MenuItem } from "./components/ActionMenu";
 const CodePanel = lazy(() => import("./components/code/CodePanel"));
 const disposeCodePanel = (id: string) => import("./components/code/CodePanel").then((m) => m.disposeCodePanel(id));
 
-/** O Enter vai separado para a TUI não tratar o texto como colagem com quebra de linha. */
-function pressEnter(id: string) {
-  return new Promise((r) => window.setTimeout(r, 150)).then(() => invoke("pty_write", { id, data: "\r" }));
+/** O Enter vai separado para a TUI não tratá-lo como parte da colagem.
+ * Um pedido que chega nesse intervalo não pode receber esse Enter. */
+async function sendTerminalLine(id: string, data: string) {
+  const blocked = () => isPermissionPending(id) || hasTrustCue(terminalScreen(id));
+  if (blocked()) throw new Error("Responda ao pedido no terminal antes de enviar uma mensagem.");
+  noteUserInput(id);
+  await invoke("pty_write", { id, data });
+  await new Promise((resolve) => window.setTimeout(resolve, 150));
+  if (blocked()) throw new Error("O texto chegou ao terminal. Confira o pedido antes de continuar.");
+  await invoke("pty_write", { id, data: "\r" });
 }
 
-/** Mensagem do chat: digitada no terminal (várias linhas vão como colagem) e enviada. */
 function sendChatText(id: string, text: string) {
-  invoke("pty_write", { id, data: typedText(text) })
-    .then(() => pressEnter(id))
-    .catch(() => {});
+  sendTerminalLine(id, typedText(text)).catch(() => {});
 }
 
-/** Digita uma linha no Claude da sessão, como se a pessoa tivesse digitado. */
 function sendLine(id: string, text: string) {
-  invoke("pty_write", { id, data: text })
-    .then(() => pressEnter(id))
-    .catch(() => {});
+  sendTerminalLine(id, text).catch(() => {});
 }
 
 export default function App() {
@@ -126,11 +131,11 @@ export default function App() {
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
   const meproCardsRef = useRef(meproCards);
   meproCardsRef.current = meproCards;
-  // Builds do TeamCity/Jenkins de cada sessão, pela branch.
-  const [builds, setBuilds] = useState<Record<string, BuildState>>({});
-  const [mrs, setMrs] = useState<Record<string, ChangeState>>({});
-  const [mrsAt, setMrsAt] = useState<number | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const reviewSource = useMemo(() => ({
+    connected: !!(github || gitlab), githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl,
+    teamcity: !!teamcity, jenkins: !!jenkins, teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl,
+  }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
+  const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
   // Painel de código ao lado do terminal.
   // Coluna de arquivos sempre na direita (recolhida em trilho); o editor só
   // abre ao abrir um arquivo. O painel informa o que está aberto.
@@ -195,7 +200,7 @@ export default function App() {
   // Os hooks mudam as sessões a toda hora: grava no máximo a cada meio segundo.
   useEffect(() => {
     if (!loaded) return;
-    const timer = window.setTimeout(() => saveSessions(sessions).catch(() => {}), 500);
+    const timer = window.setTimeout(() => saveSessions(sessionsRef.current).catch(() => {}), 500);
     return () => window.clearTimeout(timer);
   }, [sessions, loaded]);
   useEffect(() => {
@@ -249,11 +254,14 @@ export default function App() {
         }
       }),
       listen<ActivityPayload>("pty://activity", ({ payload }) => {
+        if (payload.status !== "finished") noteUserInput(payload.id);
         const watching = payload.id === selectedRef.current && document.hasFocus();
         // Estado anterior guardado aqui: dois eventos seguidos (pedido de
         // permissão + aviso) chegam antes do React atualizar a lista.
         const session = sessionsRef.current.find((s) => s.id === payload.id);
         const previous = lastStatus.get(payload.id) ?? session?.status;
+        if (payload.status === "input") beginPermissionWait(payload.id);
+        else endPermissionWait(payload.id);
         lastStatus.set(payload.id, payload.status);
         if (session && previous && settingsRef.current.notify) {
           const project = projectsRef.current.find((p) => p.id === session.projectId);
@@ -275,30 +283,39 @@ export default function App() {
         update(id, (s) => ({ ...s, prep }));
       }),
       // Histórico da conversa para a visão de chat (chega desde o começo da sessão).
-      listen<{ id: string; reset: boolean; entries: TranscriptEntry[] }>("pty://transcript", ({ payload }) => {
+      listen<{ id: string; reset: boolean; replay?: boolean; entries: TranscriptEntry[] }>("pty://transcript", ({ payload }) => {
         if (payload.reset) clearReceipts(payload.id);
         appendTranscript(payload.id, payload.entries, payload.reset);
-        // Lista de tarefas do Claude e Esc (que não dispara hook) lidos da conversa.
+        // O histórico também sinaliza Esc em versões sem o hook Interrupt.
         const todos = todoProgress(payload.entries);
-        const stopped = !payload.reset && endsInterrupted(payload.entries);
+        const stopped = !payload.reset && !payload.replay && endsInterrupted(payload.entries);
         if (todos || payload.reset || stopped) {
-          if (stopped) lastStatus.set(payload.id, "idle");
+          if (stopped) {
+            lastStatus.set(payload.id, "idle");
+            endPermissionWait(payload.id);
+            for (const { id } of openRequests(payload.id)) {
+              closeRequest(id);
+              invoke("permission_release", { id }).catch(() => {});
+            }
+          }
           update(payload.id, (s) => {
             let next = todos ? { ...s, todos } : payload.reset ? { ...s, todos: null } : s;
-            if (stopped && s.status === "working") next = { ...next, status: "idle", tool: null, subagents: 0, statusAt: Date.now() };
+            if (stopped && (s.status === "working" || s.status === "input")) next = { ...next, status: "idle", tool: null, subagents: 0, unseen: false, attentionAt: undefined, statusAt: Date.now() };
             return next;
           });
         }
         // Pedido já respondido no terminal: o resultado apareceu na conversa.
-        for (const id of settle(payload.id)) invoke("permission_release", { id }).catch(() => {});
+        for (const id of settle(payload.id, payload.replay)) invoke("permission_release", { id }).catch(() => {});
       }),
       // Pedido de permissão segurado pelo app: vira cartão no chat.
       listen<PermissionRequest>("chat://permission", ({ payload }) => {
-        if (handledByCard(payload)) addRequest(payload);
-        else invoke("permission_release", { id: payload.id }).catch(() => {});
+        noteUserInput(payload.session);
+        if (!addRequest(payload)) invoke("permission_release", { id: payload.id }).catch(() => {});
       }),
       listen<{ id: number }>("chat://permission-closed", ({ payload }) => closeRequest(payload.id)),
       listen<{ id: string }>("pty://exit", ({ payload }) => {
+        noteUserInput(payload.id);
+        endPermissionWait(payload.id);
         const shell = parseShellId(payload.id);
         if (shell) return dropShellRef.current(shell.sessionId, shell.n);
         if (relaunching.current.delete(payload.id)) {
@@ -327,12 +344,10 @@ export default function App() {
   const onGitlab = (info: TokenInfo | null, url: string) => {
     patchSettings({ gitlabUrl: url });
     setGitlab(info);
-    if (!info) setMrs({});
   };
   const onGithub = (info: TokenInfo | null, url: string) => {
     patchSettings({ githubUrl: url });
     setGithub(info);
-    if (!info) setMrs({});
   };
   const onJira = (info: TokenInfo | null, url: string) => {
     patchSettings({ jiraUrl: url });
@@ -562,13 +577,11 @@ export default function App() {
     saveProjectRecipe: (projectId, recipe) => setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, recipe } : p))),
     renameSession: (id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s))),
     changes: mrs,
+    builds,
     teamTag: settings.teamTag,
     markCommitted: (id) => setSessions((prev) => prev.map((s) => (s.id === id ? markCommitted(s, Date.now()) : s))),
     transcript: transcriptItems,
-    sendText: async (id, text) => {
-      await invoke("pty_write", { id, data: agentPaste(text) });
-      await pressEnter(id);
-    },
+    sendText: (id, text) => sendTerminalLine(id, agentPaste(text)),
     // Comentário no card: sempre passa pelo usuário, com o texto à vista.
     postComment: mepro
       ? async (key, body) => {
@@ -618,70 +631,10 @@ export default function App() {
     };
   }, []);
 
-  // MRs das sessões no GitLab: ao conectar, quando muda a branch de alguma
-  // sessão e a cada minuto.
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
-  const refreshMrs = useCallback(async () => {
-    setRefreshing(true);
-    // Branch atual da pasta: a pessoa pode ter trocado (`git checkout`) na aba.
-    const current = await Promise.all(
-      sessionsRef.current.map(async (s) => {
-        const branch = await invoke<string | null>("git_branch", { path: s.cwd }).catch(() => null);
-        return branch && branch !== "HEAD" && branch !== s.branch ? { ...s, branch } : s;
-      }),
-    );
-    const moved = new Map(current.filter((s, i) => s !== sessionsRef.current[i]).map((s) => [s.id, s.branch]));
-    if (moved.size) setSessions((prev) => prev.map((s) => (moved.has(s.id) ? { ...s, branch: moved.get(s.id)! } : s)));
-    const list = current.filter((s) => s.branch);
-    const forge = !!(github || gitlab);
-    const results = await Promise.all(
-      list.map(async (s): Promise<[string, ChangeState | null, BuildState | null]> => {
-        const cfg = projectsRef.current.find((p) => p.id === s.projectId)?.builds;
-        const teamcityJobs = teamcity ? (cfg?.teamcity ?? []) : [];
-        const jenkinsJobs = jenkins ? (cfg?.jenkins ?? []) : [];
-        const [change, build] = await Promise.all([
-          forge
-            ? invoke<ChangeRequest | null>("review_status", {
-                githubUrl: settings.githubUrl,
-                gitlabUrl: settings.gitlabUrl,
-                path: s.cwd,
-                branch: s.branch,
-              })
-                .then((cr): ChangeState => ({ cr }))
-                .catch((e): ChangeState => ({ error: String(e) }))
-            : Promise.resolve(null),
-          teamcityJobs.length || jenkinsJobs.length
-            ? invoke<{ builds: Build[]; error: string | null }>("build_status", {
-                teamcityUrl: settings.teamcityUrl,
-                jenkinsUrl: settings.jenkinsUrl,
-                teamcity: teamcityJobs,
-                jenkins: jenkinsJobs,
-                branch: s.branch,
-              })
-                .then((r): BuildState => ({ builds: r.builds, error: r.error }))
-                .catch((e): BuildState => ({ builds: [], error: String(e) }))
-            : Promise.resolve(null),
-        ]);
-        return [s.id, change, build];
-      }),
-    );
-    setMrs(Object.fromEntries(results.filter((r) => r[1]).map((r) => [r[0], r[1] as ChangeState])));
-    setBuilds(Object.fromEntries(results.filter((r) => r[2]).map((r) => [r[0], r[2] as BuildState])));
-    setMrsAt(Date.now());
-    setRefreshing(false);
-  }, [settings.gitlabUrl, settings.githubUrl, settings.teamcityUrl, settings.jenkinsUrl, github, gitlab, teamcity, jenkins]);
-  const branchKey = sessions.map((s) => `${s.id}:${s.branch}`).join("|");
-  // Mudar os jobs de um projeto também pede leitura nova.
-  const buildsKey = JSON.stringify(projects.map((p) => p.builds ?? null));
-  useEffect(() => {
-    if (!gitlab && !github && !teamcity && !jenkins) return;
-    refreshMrs();
-    const timer = window.setInterval(refreshMrs, 60_000);
-    return () => window.clearInterval(timer);
-  }, [gitlab, github, teamcity, jenkins, branchKey, buildsKey, refreshMrs]);
 
   // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: 1 chamada só.
   const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent, s.work?.key]).filter((k): k is string => !!k))].sort().join(",");
@@ -771,70 +724,10 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mepro, missingWork]);
 
-  // Retorno do PR: manda o pedido pronto ao Claude da sessão dona da branch.
-  const buildsRef = useRef(builds);
-  buildsRef.current = builds;
-  const mrsRef = useRef(mrs);
-  mrsRef.current = mrs;
-  const sendFeedback = useCallback((id: string, fb: Feedback) => {
-    const s = sessionsRef.current.find((x) => x.id === id);
-    // Como no orchestrator, o aviso leva o conteúdo: checks com o fim do log ou
-    // os comentários de review, num arquivo que o Claude lê (o terminal só recebe uma linha).
-    const failedBuilds = fb.kind === "ci" ? buildsOf(buildsRef.current[id]).filter((b) => b.ci === "failed") : [];
-    const fromPr =
-      fb.kind === "mepro"
-        ? s?.mepro ? invoke<string>("mepro_return_details", { key: s.mepro.key }).catch(() => "") : Promise.resolve("")
-        : s?.branch && fb.kind !== "conflict" && crOf(mrsRef.current[id])
-        ? invoke<string>("review_details", { githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind }).catch(() => "")
-        : Promise.resolve("");
-    const fromBuilds = failedBuilds.length
-      ? invoke<string>("build_details", { teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl, builds: failedBuilds }).catch(() => "")
-      : Promise.resolve("");
-    const details = Promise.all([fromPr, fromBuilds])
-      .then((parts) => parts.filter((t) => t.trim()).join("\n\n"))
-      .then((text) => (text.trim() ? invoke<string>("session_note", { id, name: `retorno-${fb.kind}`, text: `# ${fb.label}\n\n${text}\n` }) : null))
-      .catch(() => null);
-    details
-      .then((path) =>
-        invoke("pty_write", {
-          id,
-          data: path ? `${fb.message} ${{ ci: "O que falhou e o fim dos logs", changes: "Os comentários de review", conflict: "Os detalhes", mepro: "Os comentários e anexos do card" }[fb.kind]} estão em ${path}.` : fb.message,
-        }),
-      )
-      .then(() => pressEnter(id))
-      .catch(() => {});
-    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, feedback: { key: fb.key, at: Date.now() } } : s)));
-  }, [settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
-  // No modo automático, a cada leitura dos PRs, avisa quem está parado.
-  useEffect(() => {
-    if (settings.feedbackMode !== "auto") return;
-    for (const s of sessionsRef.current) {
-      const fb = feedbackFor(crOf(mrs[s.id]), buildsOf(builds[s.id]), s.mepro);
-      if (shouldAutoSend(s, fb, settings.feedbackMode)) sendFeedback(s.id, fb);
-    }
-  }, [mrs, builds, meproCards, settings.feedbackMode, sendFeedback]);
-
-  // Avisos das abas de cada PDD para o maestro dele, no mesmo modo do retorno do PR.
-  // Na primeira vez, o que já existe só fica marcado como visto (não é novidade).
-  useEffect(() => {
-    if (settings.feedbackMode === "off") return;
-    const all = sessionsRef.current;
-    for (const m of all.filter((s) => s.kind === "maestro" && s.work)) {
-      const news = childNews(childrenOf(m, all), (s) => crOf(mrs[s.id]), (s) => buildsOf(builds[s.id]));
-      const seen = new Set(m.news ?? []);
-      const fresh = news.filter((n) => !seen.has(n.key));
-      if (!fresh.length) continue;
-      const keys = [...seen, ...fresh.map((n) => n.key)].slice(-200);
-      if (m.news) {
-        if (settings.feedbackMode !== "auto" || !canSendNow(m)) continue;
-        const text = newsMessage(m.work!.key, fresh);
-        if (text) invoke("pty_write", { id: m.id, data: agentPaste(text) }).then(() => pressEnter(m.id)).catch(() => {});
-      }
-      setSessions((prev) => prev.map((s) => (s.id === m.id ? { ...s, news: keys } : s)));
-    }
-  }, [mrs, builds, meproCards, sessions, settings.feedbackMode]);
+  const sendFeedback = useFeedback({ sessions, settings, mrs, builds }, setSessions);
 
   const removeSession = (id: string) => {
+    noteUserInput(id);
     invoke("pty_kill", { id }).catch(() => {});
     disposeTerminal(id);
     for (const n of centersRef.current[id]?.shells ?? []) {
@@ -845,6 +738,7 @@ export default function App() {
     disposeBrowser(id);
     disposeTranscript(id);
     clearReceipts(id);
+    endPermissionWait(id);
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
       setSelectedId((sel) => (sel === id ? (next[next.length - 1]?.id ?? null) : sel));
@@ -966,6 +860,7 @@ export default function App() {
 
   /** Reabre o Claude da aba (a conversa continua), para valer a concessão nova. */
   const relaunch = (id: string) => {
+    noteUserInput(id);
     relaunching.current.add(id);
     invoke("pty_kill", { id }).catch(() => relaunching.current.delete(id));
   };
@@ -1021,6 +916,21 @@ export default function App() {
     patchCenter(id, (c) => ({ ...c, active: tab }));
     if (tab.startsWith("file:")) setFileRequest((r) => ({ sessionId: id, action: "activate", path: tab.slice(5), n: (r?.n ?? 0) + 1 }));
   };
+  const onFeedbackAction: FeedbackHandler = (id, action) => {
+    if (action === "open") {
+      setSelectedId(id);
+      selectTab(id, "claude");
+      setSessionView(id, "terminal");
+      return;
+    }
+    if (action === "pause") noteUserInput(id);
+    flushSync(() => setSessions((prev) => prev.map((s) => s.id === id ? applyFeedbackAction(s, action) : s)));
+    saveSessions(sessionsRef.current, true).catch(() => {
+      setSessions((prev) => prev.map((s) => s.id === id ? applyFeedbackAction(s, "pause") : s));
+      void message("Não foi possível salvar a alteração. A automação ficou pausada nesta execução.", { title: "Retorno ao Claude", kind: "error" });
+    });
+  };
+
   /** "+" das abas: terminal comum na pasta da sessão. */
   const newTerminal = (id: string) => {
     setView("sessions");
@@ -1300,13 +1210,11 @@ export default function App() {
               onTeamcity={(info, url) => {
                 patchSettings({ teamcityUrl: url });
                 setTeamcity(info);
-                if (!info) setBuilds({});
               }}
               jenkins={jenkins ?? null}
               onJenkins={(info, url) => {
                 patchSettings({ jenkinsUrl: url });
                 setJenkins(info);
-                if (!info) setBuilds({});
               }}
               github={github ?? null}
               onGithub={onGithub}
@@ -1357,7 +1265,7 @@ export default function App() {
               states={mrs}
               builds={builds}
               connected={connected}
-              updatedAt={mrsAt}
+              checkedAt={checkedAt}
               refreshing={refreshing}
               cards={meproCards}
               onMoveCard={(key, event) => moveCard(key, event, meproCards[key], true)}
@@ -1379,6 +1287,7 @@ export default function App() {
               }
               feedbackMode={settings.feedbackMode}
               onFeedback={sendFeedback}
+              onFeedbackAction={onFeedbackAction}
               onArchive={(id) => {
                 const s = sessions.find((x) => x.id === id);
                 if (s) setArchiving(s);
@@ -1435,7 +1344,7 @@ export default function App() {
                     <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
                       {crKind(currentMr.provider)} {crRef(currentMr)}
                     </button>{" "}
-                    {cardStatus(current, currentMr, buildsOf(builds[current.id])).label.toLowerCase()}
+                    {cardStatus(current, currentMr, builds[current.id]).label.toLowerCase()}
                   </span>
                 )}
               </span>
@@ -1511,6 +1420,16 @@ export default function App() {
               )}
             </div>
           )}
+          {current?.deliveryIssue === "uncertain" && (
+            <div className="feedback-controls" role="alert" data-alert>
+              <span>Envio incerto. Confira se o pedido já foi enviado ou ficou na linha de comando. A automação continuará pausada.</span>
+              {onClaude && current.view !== "chat" ? (
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => onFeedbackAction(current.id, "reviewed")}>Conferi o terminal</button>
+              ) : (
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => onFeedbackAction(current.id, "open")}>Abrir terminal</button>
+              )}
+            </div>
+          )}
           <div className="workspace" style={{ display: current ? "flex" : "none" }}>
           <div className="terminals" style={{ display: fileShown ? "none" : "flex" }}>
             {sessions.map((s) => (
@@ -1555,7 +1474,10 @@ export default function App() {
                 session={current}
                 active={view === "sessions"}
                 onSend={(text) => sendFromChat(current.id, text)}
-                onKeys={(data) => invoke("pty_write", { id: current.id, data }).catch(() => {})}
+                onKeys={(data) => {
+                  noteUserInput(current.id);
+                  invoke("pty_write", { id: current.id, data }).catch(() => {});
+                }}
                 onShowTerminal={() => setSessionView(current.id, "terminal")}
                 onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
                 onCommand={(command) => sendLine(current.id, command)}
@@ -1590,10 +1512,7 @@ export default function App() {
                             branch: current.branch,
                             cr: currentMr,
                             sendBlocked: sendBlock(current.status),
-                            sendToClaude: async (text: string) => {
-                              await invoke("pty_write", { id: current.id, data: agentPaste(text) });
-                              await pressEnter(current.id);
-                            },
+                            sendToClaude: (text: string) => sendTerminalLine(current.id, agentPaste(text)),
                             commitMessage: () =>
                               fromCard ? commitPrefix(settings.teamTag, fromCard.key, roundedMinutes(workedMs(current, Date.now()))) + (card?.titulo ?? "") : current.title,
                             title: prTitle({ key, cardTitle: card?.titulo, sessionTitle: current.title }),
@@ -1615,6 +1534,7 @@ export default function App() {
                         builds={builds[current.id]}
                         feedbackMode={settings.feedbackMode}
                         onFeedback={(fb) => sendFeedback(current.id, fb)}
+                        onFeedbackAction={onFeedbackAction}
                         connected={connected.length > 0}
                         onConnect={() => setSettingsOpen(true)}
                         card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}

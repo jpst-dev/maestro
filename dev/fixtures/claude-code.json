@@ -1,0 +1,102 @@
+{
+  "approval": {
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git status --short"
+    },
+    "permission_suggestions": [
+      {
+        "type": "addRules",
+        "rules": [
+          {
+            "toolName": "Bash",
+            "ruleContent": "git status --short"
+          }
+        ],
+        "behavior": "allow",
+        "destination": "session"
+      }
+    ]
+  },
+  "interrupt": {
+    "hook_event_name": "Interrupt",
+    "source": "user",
+    "reason": "permission_denied",
+    "via": "terminal"
+  },
+  "interruptedLine": {
+    "type": "user",
+    "uuid": "u-1",
+    "message": {
+      "content": [
+        {
+          "type": "text",
+          "text": "[Request interrupted by user for tool use]"
+        }
+      ]
+    }
+  },
+  "resume": {
+    "hook_event_name": "SessionStart",
+    "source": "resume",
+    "session_id": "sample-02",
+    "transcript_path": "work/sample-02.jsonl",
+    "permission_mode": "plan"
+  },
+  "history": {
+    "type": "assistant",
+    "uuid": "a-2",
+    "message": {
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "tool-2",
+          "name": "Bash",
+          "input": {
+            "command": "git status --short"
+          }
+        },
+        {
+          "type": "future_block",
+          "text": "skip"
+        },
+        {
+          "type": "tool_use",
+          "id": "broken",
+          "name": null,
+          "input": []
+        },
+        {
+          "type": "text",
+          "text": {
+            "value": "unexpected"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Retomado"
+        }
+      ]
+    }
+  },
+  "numbered": [
+    "Bash command",
+    "git status --short",
+    "Do you want to proceed?",
+    "❯ 1. Yes",
+    "  2. No",
+    "Esc to cancel"
+  ],
+  "ambiguous": [
+    "Passos futuros",
+    "1. Abrir um arquivo",
+    "2. Conferir alterações"
+  ],
+  "trust": [
+    "Quick safety check: Is this a project you created or one you trust?",
+    "  No, exit",
+    "❯ Yes, I trust this folder",
+    "enter to confirm · esc to cancel"
+  ]
+}

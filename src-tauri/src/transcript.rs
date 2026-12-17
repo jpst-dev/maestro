@@ -74,8 +74,9 @@ fn compact_input(input: &Value) -> Value {
 
 fn compact_block(block: &Value) -> Option<Value> {
     let kind = block.get("type").and_then(Value::as_str)?;
+    let identifier = |key: &str| block.get(key)?.as_str().filter(|s| !s.trim().is_empty());
     Some(match kind {
-        "text" => json!({ "type": "text", "text": block.get("text").cloned().unwrap_or(Value::Null) }),
+        "text" => json!({ "type": "text", "text": block.get("text")?.as_str()? }),
         "thinking" => {
             let text = block.get("thinking").and_then(Value::as_str).unwrap_or("");
             if text.trim().is_empty() {
@@ -85,13 +86,13 @@ fn compact_block(block: &Value) -> Option<Value> {
         }
         "tool_use" => json!({
             "type": "tool_use",
-            "id": block.get("id").cloned().unwrap_or(Value::Null),
-            "name": block.get("name").cloned().unwrap_or(Value::Null),
-            "input": compact_input(block.get("input").unwrap_or(&Value::Null)),
+            "id": identifier("id")?,
+            "name": identifier("name")?,
+            "input": compact_input(block.get("input").filter(|v| v.is_object())?),
         }),
         "tool_result" => json!({
             "type": "tool_result",
-            "tool_use_id": block.get("tool_use_id").cloned().unwrap_or(Value::Null),
+            "tool_use_id": identifier("tool_use_id")?,
             "content": compact_result_content(block.get("content").unwrap_or(&Value::Null)),
             "is_error": block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
         }),
@@ -229,6 +230,16 @@ pub async fn chat_commands(cwd: String) -> Result<Vec<SlashCommand>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatibility_skips_bad_blocks_and_keeps_interruptions() {
+        let cases: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let history = &cases["history"];
+        let line = compact_line(&history.to_string()).unwrap();
+        assert_eq!(line["message"]["content"], json!([history["message"]["content"][0], {"type":"text","text":"Retomado"}]));
+        let interrupted = &cases["interruptedLine"];
+        assert_eq!(compact_line(&interrupted.to_string()).unwrap(), *interrupted);
+    }
 
     #[test]
     fn pergunta_do_usuario_em_texto() {

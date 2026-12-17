@@ -16,7 +16,8 @@ import {
   screenMode,
   withAttachments,
   parseTerminalPrompt,
-  isTrustPrompt,
+  hasTrustCue,
+  promptReply,
   pendingTool,
   slashItems,
   toolActivity,
@@ -29,7 +30,7 @@ import {
   type ToolGroup,
 } from "../lib/chat";
 import { useChatItems } from "../lib/chatStore";
-import { closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, type Decision, type PromptWatch } from "../lib/permissions";
+import { closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
 import { ChatFind } from "./ChatFind";
@@ -97,6 +98,8 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   // Com um cartão aberto, a leitura também vê quando a pessoa respondeu no
   // terminal (a caixa sumiu) antes do resultado chegar: o cartão fecha.
   const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
+  const [trustHint, setTrustHint] = useState(false);
+  const hookPrompt = useHookPrompt(session.id);
   const waiting = session.status === "input";
   // Pasta nova: o Claude Code pergunta se confia nela antes de qualquer hook,
   // com a aba ainda parada. A tela também é lida nesse estado.
@@ -105,11 +108,14 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   useEffect(() => {
     if ((!waiting && !idle && reqId == null) || !active) {
       setPrompt(null);
+      setTrustHint(false);
       return;
     }
     let watch: PromptWatch | null = null;
     const read = () => {
-      const next = parseTerminalPrompt(terminalScreen(session.id));
+      const screen = terminalScreen(session.id);
+      setTrustHint(hasTrustCue(screen));
+      const next = parseTerminalPrompt(screen);
       setPrompt((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
       if (reqId == null) return;
       watch = trackTerminalPrompt(watch, reqId, next != null);
@@ -138,7 +144,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     return () => window.clearInterval(t);
   }, [active, session.id]);
 
-  const trust = idle && isTrustPrompt(prompt);
+  const trust = idle && trustHint;
   const asking = waiting || trust;
   const pending = useMemo(() => pendingTool(items), [items]);
   const todos = useMemo(() => latestTodos(items), [items]);
@@ -243,7 +249,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
           {items.map((it) => (
             <Item key={it.key} item={it} root={session.cwd} pendingId={pending?.id ?? null} receipts={receiptsById} onOpenFile={onOpenFile} />
           ))}
-          {asking && !req && <PromptCard prompt={prompt} tool={trust ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
+          {asking && !req && <PromptCard sessionId={session.id} prompt={hookPrompt ? null : prompt} tool={trust ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
         </div>
       </div>
@@ -264,7 +270,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             session={session}
             active={active}
             slash={slash}
-            locked={asking && !!prompt}
+            locked={asking}
             working={working}
             onSend={onSend}
             onKeys={onKeys}
@@ -426,10 +432,11 @@ function ToolRow({ tool, root, running, receipt, onOpenFile }: { tool: ToolCall;
 
 // ---------- Aprovação e estado ----------
 
-function PromptCard({ prompt, tool, trust, root, onKeys, onShowTerminal }: { prompt: TerminalPrompt | null; tool: ToolCall | null; trust?: boolean; root: string; onKeys: Props["onKeys"]; onShowTerminal: () => void }) {
+function PromptCard({ sessionId, prompt, tool, trust, root, onKeys, onShowTerminal }: { sessionId: string; prompt: TerminalPrompt | null; tool: ToolCall | null; trust?: boolean; root: string; onKeys: Props["onKeys"]; onShowTerminal: () => void }) {
   const v = tool ? describeTool(tool, root) : null;
   const detail = tool ? toolDetail(tool) : "";
   const question = tool?.name === "AskUserQuestion" || tool?.name === "ExitPlanMode";
+  const sent = useRef<TerminalPrompt | null>(null);
   const title = trust ? "Confiar nesta pasta?" : promptTitle(tool, v);
   const [full, setFull] = useState(false);
   const lines = detail.split("\n");
@@ -471,7 +478,13 @@ function PromptCard({ prompt, tool, trust, root, onKeys, onShowTerminal }: { pro
               key={o.key}
               type="button"
               className={`btn btn-small ${i === 0 ? "btn-accent" : "btn-primary"}`}
-              onClick={() => onKeys(o.send ?? o.key)}
+              onClick={() => {
+                if (sent.current === prompt) return;
+                const data = promptReply(prompt, o.key, terminalScreen(sessionId));
+                if (data === null) return onShowTerminal();
+                sent.current = prompt;
+                onKeys(data);
+              }}
               data-tip={o.label !== o.original ? o.original : undefined}
             >
               {o.label}
@@ -485,7 +498,7 @@ function PromptCard({ prompt, tool, trust, root, onKeys, onShowTerminal }: { pro
         </div>
       ) : (
         <div className="chat-card-actions">
-          <span className="muted small">Responda no terminal: esta tela não tem botões para ela.</span>
+          <span className="muted small">Confira o pedido e responda no terminal.</span>
           <span className="spacer" />
           <button type="button" className="btn btn-small btn-primary" onClick={onShowTerminal}>
             <TerminalIcon /> Abrir o terminal
@@ -793,10 +806,10 @@ function Composer({
     ref.current?.focus();
   };
   const modeBlocked =
-    session.status === "exited" ? "O Claude não está rodando nesta sessão" : session.status === "input" ? "Responda o pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
+    session.status === "exited" ? "O Claude não está rodando nesta sessão" : locked ? "Responda ao pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
 
   const placeholder = locked
-    ? "Responda ao cartão acima para o Claude continuar"
+    ? "Responda ao pedido acima ou abra o terminal"
     : working
       ? "Mande outra mensagem (entra na fila) · Esc para parar"
       : "Responda ao Claude…  ( / comandos · @ arquivos )";

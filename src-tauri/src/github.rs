@@ -120,6 +120,7 @@ fn review_of(reviews: &Value) -> (Review, Vec<String>) {
 fn ci_of(check_runs: &Value, status: &Value) -> Ci {
     let mut seen = false;
     let mut running = false;
+    let mut inconclusive = false;
     // Só a rodada mais recente de cada check conta (re-run substitui a anterior).
     let mut latest: HashMap<String, &Value> = HashMap::new();
     for run in check_runs.get("check_runs").and_then(Value::as_array).into_iter().flatten() {
@@ -136,8 +137,10 @@ fn ci_of(check_runs: &Value, status: &Value) -> Ci {
             running = true;
             continue;
         }
-        if matches!(run.get("conclusion").and_then(Value::as_str), Some("failure" | "timed_out" | "action_required" | "startup_failure")) {
-            return Ci::Failed;
+        match run["conclusion"].as_str() {
+            Some("failure" | "timed_out" | "action_required" | "startup_failure") => return Ci::Failed,
+            Some("success" | "neutral" | "skipped") => {}
+            _ => inconclusive = true,
         }
     }
     if status.get("total_count").and_then(Value::as_u64).unwrap_or(0) > 0 {
@@ -145,8 +148,12 @@ fn ci_of(check_runs: &Value, status: &Value) -> Ci {
         match status.get("state").and_then(Value::as_str) {
             Some("failure" | "error") => return Ci::Failed,
             Some("pending") => running = true,
-            _ => {}
+            Some("success") => {}
+            _ => inconclusive = true,
         }
+    }
+    if inconclusive {
+        return Ci::None;
     }
     match (seen, running) {
         (false, _) => Ci::None,
@@ -174,12 +181,12 @@ pub fn pull_request(base_url: &str, token: &str, repo: &str, branch: &str) -> Re
     let reviews = get(base_url, token, &format!("/repos/{repo}/pulls/{number}/reviews?per_page=100")).unwrap_or(Value::Null);
     let (review, approved_by) = review_of(&reviews);
     let sha = pr.pointer("/head/sha").and_then(Value::as_str).unwrap_or("").to_string();
-    let ci = if sha.is_empty() || state != "open" {
-        Ci::None
+    let (ci, ci_unconfirmed) = if sha.is_empty() || state != "open" {
+        (Ci::None, state == "open")
     } else {
         let runs = get(base_url, token, &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100")).unwrap_or(Value::Null);
         let status = get(base_url, token, &format!("/repos/{repo}/commits/{sha}/status")).unwrap_or(Value::Null);
-        ci_of(&runs, &status)
+        checked_ci(&runs, &status)
     };
     let mergeable_state = s("mergeable_state");
     let count = |k: &str| pr.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -201,7 +208,17 @@ pub fn pull_request(base_url: &str, token: &str, repo: &str, branch: &str) -> Re
         approved_by,
         comments: count("comments") + count("review_comments"),
         ci,
+        ci_unconfirmed: ci_unconfirmed || !one.is_object(),
     }))
+}
+
+fn checked_ci(runs: &Value, status: &Value) -> (Ci, bool) {
+    let ci = ci_of(runs, status);
+    let incomplete = !status["total_count"].is_u64() || runs["check_runs"].as_array().is_none_or(|list| {
+        runs["total_count"].as_u64().is_some_and(|total| total > list.len() as u64)
+            || (ci == Ci::None && (!list.is_empty() || status["total_count"].as_u64().unwrap_or(0) > 0))
+    });
+    if incomplete && ci != Ci::Failed { (Ci::None, true) } else { (ci, incomplete) }
 }
 
 fn keyring_entry(base_url: &str) -> Result<keyring::Entry, String> {
@@ -343,6 +360,20 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_ci_preserves_confirmed_failure_only() {
+        let passed = serde_json::json!({"state":"success", "total_count":1});
+        let failed = serde_json::json!({"state":"failure", "total_count":1});
+        assert_eq!(checked_ci(&Value::Null, &passed), (Ci::None, true));
+        assert_eq!(checked_ci(&Value::Null, &failed), (Ci::Failed, true));
+        let truncated = serde_json::json!({"total_count": 2, "check_runs":[{"status":"completed","conclusion":"success"}]});
+        assert_eq!(checked_ci(&truncated, &passed), (Ci::None, true));
+        let cancelled = serde_json::json!({"check_runs":[{"status":"completed","conclusion":"cancelled"}]});
+        assert_eq!(checked_ci(&cancelled, &passed), (Ci::None, true));
+        assert_eq!(checked_ci(&cancelled, &failed).0, Ci::Failed);
+        assert_eq!(checked_ci(&serde_json::json!({"check_runs":[]}), &passed), (Ci::Passed, false));
+    }
+
+    #[test]
     fn le_token_e_pr_do_github_simulado() {
         let base = fake_github();
         let info = token_info(&base, "tok").unwrap();
@@ -356,6 +387,7 @@ mod tests {
         assert!(pr.conflict);
         assert_eq!(pr.review, Review::Changes);
         assert_eq!(pr.ci, Ci::Failed);
+        assert!(!pr.ci_unconfirmed);
         assert_eq!(pr.comments, 3);
         assert_eq!(pr.target_branch, "main");
         assert_eq!(pr.head_sha, "abc");

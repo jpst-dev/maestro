@@ -1,6 +1,4 @@
-//! Log em arquivo para suporte: quando algo falha na máquina de alguém do
-//! time, dá para pedir o arquivo (ou o "Copiar diagnóstico" das
-//! Configurações) em vez de reproduzir o problema por conversa.
+//! Log local para suporte. O diagnóstico compartilhável não inclui o arquivo.
 //!
 //! - Fica na pasta de log do app (`%LOCALAPPDATA%\<identificador>\logs` no
 //!   Windows, `~/Library/Logs/<identificador>` no macOS).
@@ -61,16 +59,6 @@ pub fn write(level: &str, source: &str, message: &str) {
     }
 }
 
-/// Últimas `n` linhas (do arquivo antigo também, se o atual for curto).
-pub fn tail(n: usize) -> Vec<String> {
-    let Some(lock) = LOG.get() else { return Vec::new() };
-    let Ok(path) = lock.lock() else { return Vec::new() };
-    let read = |p: &Path| fs::read_to_string(p).unwrap_or_default();
-    let old = path.with_file_name(OLD);
-    let text = format!("{}{}", read(&old), read(&path));
-    last_lines(&text, n)
-}
-
 pub fn file() -> Option<PathBuf> {
     let lock = LOG.get()?;
     let path = lock.lock().ok()?;
@@ -81,11 +69,6 @@ fn rotate(path: &Path, max: u64) {
     if fs::metadata(path).map(|m| m.len() >= max).unwrap_or(false) {
         let _ = fs::rename(path, path.with_file_name(OLD));
     }
-}
-
-fn last_lines(text: &str, n: usize) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(n)..].iter().map(|s| s.to_string()).collect()
 }
 
 fn format_line(secs: u64, level: &str, source: &str, message: &str) -> String {
@@ -166,11 +149,6 @@ pub fn log_write(level: String, source: String, message: String) {
     write(level, &format!("ui:{source}"), &message);
 }
 
-#[tauri::command]
-pub fn log_tail(lines: Option<usize>) -> Vec<String> {
-    tail(lines.unwrap_or(200).min(2000))
-}
-
 /// Caminho do arquivo de log, para "Abrir pasta de logs" (mostra o arquivo
 /// selecionado no Explorer/Finder).
 #[tauri::command]
@@ -208,12 +186,6 @@ mod tests {
         let long = format_line(0, "INFO", "x", &"á".repeat(5000));
         assert!(long.len() < MAX_LINE + 100);
         assert!(long.ends_with("…\n"));
-    }
-
-    #[test]
-    fn ultimas_linhas() {
-        assert_eq!(last_lines("a\nb\nc\n", 2), vec!["b", "c"]);
-        assert_eq!(last_lines("a\n", 5), vec!["a"]);
     }
 
     #[test]

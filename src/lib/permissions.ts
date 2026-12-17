@@ -22,8 +22,57 @@ export type Decision = { behavior: "allow" | "deny"; message?: string; interrupt
 export type Question = { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] };
 export type QuestionPick = { labels: string[]; other: string };
 
+const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const text = (v: unknown): v is string => typeof v === "string" && !!v.trim();
+const edit = (v: unknown) => record(v) && typeof v.old_string === "string" && typeof v.new_string === "string";
+
+/** Uma pergunta incompleta não pode virar uma aprovação comum nem perder opções. */
+export function questionsOf(req: PermissionRequest): Question[] | null {
+  if (req.toolName !== "AskUserQuestion" || !record(req.toolInput)) return null;
+  const questions = req.toolInput.questions;
+  if (!Array.isArray(questions) || !questions.length) return null;
+  const seen = new Set<string>();
+  for (const q of questions) {
+    if (!record(q) || !text(q.question) || seen.has(q.question.trim()) || !Array.isArray(q.options) || !q.options.length ||
+        (q.header !== undefined && typeof q.header !== "string") ||
+        (q.multiSelect !== undefined && typeof q.multiSelect !== "boolean")) return null;
+    seen.add(q.question.trim());
+    const labels = new Set<string>();
+    for (const option of q.options) {
+      if (!record(option) || !text(option.label) || labels.has(option.label.trim()) ||
+          (option.description !== undefined && typeof option.description !== "string")) return null;
+      labels.add(option.label.trim());
+    }
+  }
+  return questions;
+}
+
+/** O JSON do hook vem de fora do TypeScript. Um formato desconhecido fica no terminal. */
 export function handledByCard(req: PermissionRequest): boolean {
-  return PLAN_BY_HOOK || req.toolName !== "ExitPlanMode";
+  const { toolName, toolInput: input, suggestions } = req;
+  if (!text(toolName) || !record(input)) return false;
+  if (suggestions != null && (!Array.isArray(suggestions) || !suggestions.every(s =>
+    record(s) && s.type === "addRules" && s.behavior === "allow" && Array.isArray(s.rules) &&
+    s.rules.length > 0 && s.rules.every(r => record(r) && text(r.toolName) &&
+      (r.ruleContent === undefined || typeof r.ruleContent === "string"))))) return false;
+  switch (toolName) {
+    case "AskUserQuestion": return questionsOf(req) !== null;
+    case "ExitPlanMode": return PLAN_BY_HOOK && text(input.plan);
+    case "Bash": return text(input.command);
+    case "Read": return text(input.file_path);
+    case "Write": return text(input.file_path) && typeof input.content === "string";
+    case "Edit": return text(input.file_path) && edit(input);
+    case "MultiEdit": return text(input.file_path) && Array.isArray(input.edits) && input.edits.length > 0 && input.edits.every(edit);
+    case "NotebookEdit": return text(input.notebook_path) && typeof input.new_source === "string";
+    case "WebFetch": return text(input.url);
+    case "WebSearch": return text(input.query);
+    case "Grep":
+    case "Glob": return text(input.pattern);
+    case "LS": return text(input.path);
+    case "Agent":
+    case "Task": return text(input.prompt);
+    default: return /^mcp__.+__.+$/.test(toolName);
+  }
 }
 
 // ---------- Decisões ----------
@@ -145,11 +194,32 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
-/** Guarda o pedido; `baseline` = chamadas iguais que já tinham resultado (de antes deste pedido). */
-export function addRequest(req: PermissionRequest): void {
-  if (open.some((r) => r.id === req.id)) return;
-  open = [...open, { ...req, baseline: countResolved(transcriptItems(req.session), req) }];
+// O menu pode continuar visível depois que o hook foi respondido ou devolvido ao CLI.
+// Só ExitPlanMode usa a leitura da tela como caminho principal.
+const waiting = new Map<string, "hook" | "screen">();
+export const hasHookPrompt = (session: string) => waiting.get(session) === "hook";
+export const isPermissionPending = (session: string) => waiting.has(session);
+
+export function beginPermissionWait(session: string): void {
+  if (!waiting.has(session)) waiting.set(session, "screen");
+}
+
+export function useHookPrompt(session: string): boolean {
+  return useSyncExternalStore(subscribe, () => hasHookPrompt(session));
+}
+
+export function endPermissionWait(session: string): void {
+  if (waiting.delete(session)) changed();
+}
+
+/** Retorna false para devolver o pedido ao CLI sem decisão. */
+export function addRequest(req: PermissionRequest): boolean {
+  if (open.some((r) => r.id === req.id)) return true;
+  const supported = handledByCard(req);
+  waiting.set(req.session, req.toolName === "ExitPlanMode" && !PLAN_BY_HOOK ? "screen" : "hook");
+  if (supported) open = [...open, { ...req, baseline: countResolved(transcriptItems(req.session), req) }];
   changed();
+  return supported;
 }
 
 export function closeRequest(id: number): void {
@@ -194,10 +264,15 @@ export function receiptMap(list: Receipt[], items: ChatItem[]): Map<string, stri
 }
 
 /** Pedidos da sessão já resolvidos no terminal (o resultado da chamada apareceu): fecha e devolve os ids. */
-export function settle(session: string): number[] {
+export function settle(session: string, replay = false): number[] {
   const mine = openRequests(session);
   if (!mine.length) return [];
   const items = transcriptItems(session);
+  if (replay) {
+    // Um pedido pode chegar antes do primeiro lote de histórico do --resume.
+    for (const req of mine) req.baseline = countResolved(items, req);
+    return [];
+  }
   const done = mine.filter((r) => countResolved(items, r) > r.baseline).map((r) => r.id);
   done.forEach(closeRequest);
   return done;
@@ -208,6 +283,7 @@ export function settle(session: string): number[] {
  * manda a decisão. Se o terminal respondeu antes, só fecha, sem marca.
  */
 export function respond(req: OpenRequest, d: Decision): void {
+  if (!open.includes(req) || !handledByCard(req)) return;
   closeRequest(req.id);
   invoke<boolean>("permission_respond", { id: req.id, decision: d })
     .then((ok) => ok && addReceipt(req, receiptText(d)))

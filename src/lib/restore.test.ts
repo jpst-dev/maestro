@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { pausedLabel, restoreSessions, resumeRequest, toSaved } from "./restore";
+import { decideFeedback, recordFeedback } from "./feedback";
 import type { Session } from "../types";
 
 const base: Session = { id: "a", projectId: "p", title: "PF-1", status: "working", branch: "feature/PF-1", cwd: "C:/wt/PF-1/meweb" };
@@ -39,6 +40,35 @@ describe("restoreSessions", () => {
     const out = restoreSessions(saved, ["p"]);
     expect(out.map((s) => [s.id, s.status])).toEqual([["a", "paused"]]);
     expect(restoreSessions(undefined, ["p"])).toEqual([]);
+  });
+
+  it("mantém o limite e não repete A depois de B ao reabrir a conversa", () => {
+    const second = recordFeedback(recordFeedback(base, "ci:1:a", true, 0), "changes:1:b", true, 60_000);
+    const [restored] = restoreSessions(toSaved([second]), ["p"]);
+    const resumed = { ...restored, status: "finished" as const };
+    expect(decideFeedback(resumed, { key: "ci:1:a" }, "auto", 120_000).reason).toBe("duplicate");
+    expect(decideFeedback(resumed, { key: "conflict:1:c" }, "auto", 120_000).reason).toBe("limit");
+  });
+
+  it("migra a última chave antiga sem presumir que o pedido foi automático", () => {
+    const [restored] = restoreSessions(toSaved([{ ...base, feedback: { key: "ci:1:a", at: 1 } }]), ["p"]);
+    expect(restored.automation).toEqual({ count: 0, keys: ["ci:1:a"] });
+    const resumed = { ...restored, status: "finished" as const };
+    expect(decideFeedback(resumed, { key: "ci:1:b" }, "auto", 2).action).toBe("auto");
+    const sent = recordFeedback(resumed, "ci:1:b", true, 2);
+    expect(decideFeedback(sent, { key: "ci:1:a" }, "auto", 61_000).reason).toBe("duplicate");
+  });
+
+  it("guarda a reserva, mas ao reabrir exige conferência sem registrar outro envio", () => {
+    const previous = recordFeedback(base, "ci:1:a", true, 1);
+    const saved = toSaved([{ ...previous, pendingFeedback: "ci:1:b" }]);
+    expect(saved[0].pendingFeedback).toBe("ci:1:b");
+    const [restored] = restoreSessions(saved, ["p"]);
+    expect(restored.pendingFeedback).toBeUndefined();
+    expect(restored.deliveryIssue).toBe("uncertain");
+    expect(restored.feedback).toEqual({ key: "ci:1:a", at: 1 });
+    expect(restored.automation).toEqual({ count: 1, lastAt: 1, keys: ["ci:1:a"] });
+    expect(decideFeedback({ ...restored, status: "finished" }, { key: "ci:1:b" }, "button", 70_000).action).toBe("blocked");
   });
 });
 

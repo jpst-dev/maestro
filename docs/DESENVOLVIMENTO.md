@@ -25,17 +25,15 @@ O que muda por edição fica em `src/lib/edition.ts` (valores do app) e `src-tau
 
 ## Instaladores para o time
 
-O workflow [Release](.github/workflows/release.yml) gera instaladores do Maestro para macOS (Apple Silicon e Intel), Windows e Linux, e do ME.Maestro para Windows e macOS (Apple Silicon), todos no mesmo rascunho de Release:
+Acompanhe a preparação da 0.2 no [checklist de publicação](plans/2026-12-17-v0.2-release.md) e no [roteiro do time](plans/2026-12-17-v0.2-team-tests.md).
 
-1. Atualize `version` em `src-tauri/tauri.conf.json` e `package.json`.
-2. Crie e envie uma tag: `git tag v0.2.0 && git push origin v0.2.0` (ou rode o workflow manualmente na aba Actions).
-3. Os arquivos aparecem num **rascunho de Release** no GitHub. Revise e publique.
-
-> Os instaladores ainda não são assinados. No macOS, a primeira abertura pede clique direito › Abrir (ou liberar em Ajustes › Privacidade e Segurança); no Windows, o SmartScreen pede "Mais informações › Executar assim mesmo". Para distribuir na empresa sem esses avisos, é preciso configurar certificados de assinatura (Apple Developer ID / certificado de code signing do Windows).
+1. Sincronize a versão em `src-tauri/tauri.conf.json`, `package.json` e `src-tauri/Cargo.toml`, incluindo os arquivos de lock correspondentes.
+2. Execute o [workflow Release](../.github/workflows/release.yml) no commit aprovado ou envie a tag correspondente. O workflow usa a versão de `tauri.conf.json` e reúne as duas edições no mesmo rascunho.
+3. Revise os instaladores, as assinaturas e os dois manifestos antes de publicar. Para validar em ambiente corporativo, use o canal aceito pela TI. Se o sistema bloquear a instalação, registre o aviso e confirme a política aplicável com a TI.
 
 ### Atualização automática
 
-O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X"; o app só baixa depois que você confirma, confere a assinatura, instala e reinicia (as abas voltam e o Claude continua cada conversa). Em Configurações › Geral dá para ver a versão e procurar na hora.
+O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X"; o app só baixa depois que você confirma, confere a assinatura, instala e reinicia (as abas voltam e o Claude continua cada conversa). Em **Configurações › Sobre**, confira a versão e clique em **Procurar atualização**.
 
 Para ligar, uma vez só:
 
@@ -50,6 +48,8 @@ Daí em diante, cada release assina os pacotes e envia os dois `latest*.json`. N
 
 O app grava um log em `maestro.log`, na pasta de log do sistema (`%LOCALAPPDATA%\<identificador>\logs` no Windows, `~/Library/Logs/<identificador>` no macOS): a abertura do app, os comandos que falharam (só o nome do comando e o erro, sem os argumentos), erros da interface e `panic` do backend. O mesmo erro só entra de novo depois de 10 minutos, o arquivo vira `maestro.1.log` ao passar de 2 MB, e tokens do GitLab, GitHub e ME.PRO e cabeçalhos de autorização são mascarados antes de gravar.
 
-Em Configurações › Geral › Suporte, **Copiar diagnóstico** copia a versão do app, o sistema, o Claude Code (versão e caminho), Git, Git Bash, `core.longpaths`, `gh`, `glab` e as 200 últimas linhas do log, pronto para colar numa mensagem. **Abrir pasta de logs** mostra o arquivo no Explorer/Finder.
+Em **Configurações › Suporte**, a prévia usa uma lista explícita de dados permitidos em `src/lib/diagnostics.ts`. O app consulta `env_check` ao preparar um diagnóstico e usa os estados de configuração que já estão na tela. Uma integração configurada pode estar indisponível ou com credenciais vencidas. A central não testa as conexões.
+
+A prévia omite o arquivo de log, caminhos, endereços de servidores, nomes de conta e detalhes do login. O texto livre passa por uma verificação de padrões comuns antes da prévia e após cada edição. A verificação pode deixar passar informações confidenciais. Revise o conteúdo antes de compartilhar. **Abrir logs** localiza o arquivo no Explorer ou Finder sem anexá-lo ao relatório.
 
 No código, importe `invoke` de `src/lib/diagnostics.ts` (não de `@tauri-apps/api/core`): é o que registra as falhas no log.

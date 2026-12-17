@@ -34,6 +34,7 @@ struct OutputEvent {
 struct TranscriptEvent {
     id: String,
     reset: bool,
+    replay: bool,
     entries: Vec<serde_json::Value>,
 }
 
@@ -495,6 +496,7 @@ pub fn pty_spawn(
             // Histórico da conversa (visão de chat): arquivo e posição lida.
             let mut transcript: Option<std::path::PathBuf> = None;
             let mut transcript_offset = 0u64;
+            let mut replay = false;
             loop {
                 // Detecta o fim do processo aqui também: no Windows a leitura
                 // do terminal não termina sozinha quando o processo sai.
@@ -520,7 +522,10 @@ pub fn pty_spawn(
                         {
                             transcript = Some(path);
                             transcript_offset = 0;
-                            let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: true, entries: vec![] });
+                            // Os lotes iniciais de uma conversa retomada podem conter
+                            // interrupções e resultados anteriores ao pedido atual.
+                            replay = matches!(ev["source"].as_str(), Some("resume" | "fork"));
+                            let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: true, replay, entries: vec![] });
                         }
                         changed |= activity::apply_event(&mut current, &ev);
                     }
@@ -532,7 +537,10 @@ pub fn pty_spawn(
                         .collect();
                     // Em lotes, para o histórico de um --resume longo não travar a tela.
                     for chunk in entries.chunks(200) {
-                        let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: false, entries: chunk.to_vec() });
+                        let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: false, replay, entries: chunk.to_vec() });
+                    }
+                    if transcript_offset > 0 {
+                        replay = false;
                     }
                 }
                 if changed {

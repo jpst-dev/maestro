@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { diagnosticsText, errorText, REPEAT_MS, shouldLog, type EnvReport } from "./diagnostics";
+import { EDITION } from "./edition";
+import { diagnosticsText, hasSensitiveData, supportText, errorText, REPEAT_MS, shouldLog, type EnvReport } from "./diagnostics";
 
 describe("shouldLog", () => {
   it("registra o mesmo erro de novo só depois do intervalo", () => {
@@ -32,21 +33,73 @@ describe("diagnosticsText", () => {
     glab: { version: "glab 1.50.0", path: null },
   };
 
-  it("lista o ambiente e o log", () => {
-    const text = diagnosticsText({ app: "ME.Maestro", version: "0.1.1", env, logPath: "C:\\logs", log: ["a", "b"], now: new Date(0) });
-    expect(text).toContain("ME.Maestro 0.1.1");
-    expect(text).toContain("- Claude Code: 2.1.326 (Claude Code) · C:\\Users\\ana\\.local\\bin\\claude.exe");
-    expect(text).toContain("- Git Bash: não encontrado");
-    expect(text).toContain("- core.longpaths: desligado");
-    expect(text).toContain("- gh: não instalado");
-    expect(text).toContain("Log (2 linhas mais recentes em C:\\logs)\na\nb");
+  const sample = {
+    version: "0.1.1",
+    now: new Date(0),
+    integrations: { github: true, gitlab: false, jira: false, teamcity: false, jenkins: false },
+    env: {
+      ...env,
+      login: { loggedIn: true, detail: "ana@empresa.test" },
+      gitBash: "C:\\Git\\bash.exe",
+      gh: { version: "gh version 2.60.1 (2024-12-01)", path: "/home/ana/gh" },
+    },
+    logPath: "C:\\logs",
+    log: ["secret text"],
+  };
+
+  it("inclui apenas versões e estados locais conhecidos", () => {
+    const text = diagnosticsText(sample);
+    expect(text).toContain(EDITION.name + " 0.1.1");
+    expect(text).toContain("windows x86_64");
+    expect(text).toContain("Claude Code: 2.1.326");
+    expect(text).toContain("Login do Claude Code: sim");
+    expect(text).toContain("Git: 2.47.1");
+    expect(text).toContain("Git Bash: instalado");
+    expect(text).toContain("core.longpaths: desligado");
+    expect(text).toContain("gh: 2.60.1");
+    expect(text).toContain("glab: 1.50.0");
+    expect(text).toContain("GitHub: configurado");
+    expect(text).toContain("GitLab: não configurado");
+    expect(text).not.toMatch(/ana|C:|\/home|secret|Microsoft|@|ME\.PRO/);
+    expect(hasSensitiveData(text)).toBe(false);
   });
 
-  it("sem Git Bash fora do Windows e sem ambiente", () => {
-    const mac = diagnosticsText({ app: "Maestro", version: "0.1.1", env: { ...env, os: "macos aarch64" }, logPath: null, log: [], now: new Date(0) });
-    expect(mac).not.toContain("Git Bash");
-    expect(mac).toContain("(vazio)");
-    const none = diagnosticsText({ app: "Maestro", version: "0.1.1", env: null, logPath: null, log: [], now: new Date(0) });
-    expect(none).toContain("- não foi possível conferir");
+  it("não repassa saídas livres nem nomes de integração desconhecidos", () => {
+    const integrations = { ...sample.integrations, mepro: false, "internal.test": true };
+    const git = { version: "git version 2.47.1\nsecret", path: null };
+    const text = diagnosticsText({ ...sample, integrations, version: "secret", env: { ...env, os: "secret", git } });
+    expect(text).toContain("ME.PRO: não configurado");
+    expect(text).not.toMatch(/internal|secret|Git Bash/);
+  });
+
+  it("distingue ausência de ferramenta, login desconhecido e falha na coleta", () => {
+    const mac = diagnosticsText({ ...sample, env: { ...env, os: "macos aarch64" } });
+    expect(mac).not.toMatch(/Git Bash|longpaths/);
+    expect(mac).toContain("gh: não instalado");
+    expect(mac).toContain("Login do Claude Code: não conferido");
+    const none = diagnosticsText({ ...sample, env: null });
+    expect(none).toContain("não foi possível conferir");
+    expect(none).toContain("GitHub: configurado");
+  });
+});
+
+describe("supportText", () => {
+  it("separa o diagnóstico do relato e aceita feedback sem ambiente", () => {
+    expect(supportText("diagnostic", "rascunho", "Ambiente")).toBe("Ambiente");
+    expect(supportText("problem", "  Falhou ao abrir. ", "Ambiente")).toBe("Problema\nFalhou ao abrir.\n\nAmbiente");
+    expect(supportText("suggestion", "Adicionar busca.", "")).toBe("Sugestão\nAdicionar busca.");
+  });
+
+  it.each([
+    "ana@empresa.test", "https://host.test/card", "C:\\Users\\ana", "\\\\host\\share",
+    "/Users/ana", "/home/dev", "Bearer exemplo", "token: teste", "senha=exemplo",
+    "glpat-exemplo", "ghp_exemplo", "github_pat_exemplo", "sk-ant-exemplo", "mepro_pat_exemplo", "gloas-exemplo",
+    "Basic ZXhhbXBsZQ==", "access_token=exemplo", '{"password":"exemplo"}', "eyJhbGciOi.test.demo",
+  ])("sinaliza %s inclusive em edições da prévia", (value) => {
+    expect(hasSensitiveData("Falha\n" + value)).toBe(true);
+  });
+
+  it("permite relatos comuns", () => {
+    expect(hasSensitiveData("Fiz login e troquei o token. O quadro de CI/CD não atualizou.")).toBe(false);
   });
 });

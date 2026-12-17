@@ -219,6 +219,9 @@ mockIPC(
         return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
         return ((r: any) => r && { headSha: "abc123", ...r })((window as any).__review?.(a.branch) ?? null);
+      case "review_details":
+      case "mepro_return_details":
+        return "";
       case "teamcity_status":
         return { username: "joao", name: "João Teixeira", scopes: [], expiresAt: null };
       case "jenkins_status":
@@ -397,8 +400,6 @@ mockIPC(
       case "template_reset":
         delete templates[String(a.origin)];
         return null;
-      case "log_tail":
-        return ["2026-12-09T01:02:03Z INFO  app: ME.Maestro 0.1.1 (com.maestro.me) iniciado", "2026-12-09T01:05:10Z WARN  review_status: GitLab: 401 Unauthorized"];
       // Revisão e entrega (commit, push, PR/MR): as chamadas ficam em window.__ship.
       case "ship_info":
         return {

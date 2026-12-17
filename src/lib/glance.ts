@@ -1,10 +1,10 @@
 /**
  * O que dá para saber de uma sessão sem abrir: há quanto tempo está no estado
  * atual, o que está fazendo, o progresso da lista de tarefas do Claude e se o
- * pedido foi interrompido (Esc não dispara hook; a conversa registra).
+ * pedido foi interrompido (o histórico cobre versões sem o hook Interrupt).
  */
 import { lookOf } from "./attention";
-import type { TranscriptEntry } from "./chat";
+import { validTodos, type TranscriptEntry } from "./chat";
 import type { Session } from "../types";
 
 export type TodoProgress = { done: number; total: number };
@@ -26,8 +26,9 @@ export function todoProgress(entries: TranscriptEntry[]): TodoProgress | undefin
     if (entries[i].type !== "assistant" || !Array.isArray(c)) continue;
     for (let j = c.length - 1; j >= 0; j--) {
       const b = c[j];
-      if (b.type === "tool_use" && b.name === "TodoWrite" && Array.isArray(b.input.todos)) {
-        const todos = b.input.todos as { status?: string }[];
+      if (b.type === "tool_use" && b.name === "TodoWrite") {
+        const todos = b.input.todos;
+        if (!validTodos(todos)) return undefined;
         return { done: todos.filter((t) => t.status === "completed").length, total: todos.length };
       }
     }

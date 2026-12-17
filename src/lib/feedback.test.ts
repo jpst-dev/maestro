@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { feedbackFor, shouldAutoSend } from "./feedback";
-import { cardStatus, type ChangeRequest } from "./board";
+import type { Session } from "../types";
+import { applyFeedbackAction, decideFeedback, feedbackFor, recordFeedback } from "./feedback";
+import { cardStatus, ciKey, crOf, type Build, type ChangeRequest } from "./board";
+
+const tab: Session = { id: "a", projectId: "p", cwd: "x", title: "A", status: "finished", branch: "fix" };
 
 const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
   provider: "github",
@@ -45,17 +48,129 @@ describe("feedbackFor", () => {
   });
 });
 
-describe("shouldAutoSend", () => {
-  const fb = feedbackFor(cr({ ci: "failed" }));
-  it("só no automático, com o Claude parado e uma vez por aviso", () => {
-    expect(shouldAutoSend({ status: "finished" }, fb, "auto")).toBe(true);
-    expect(shouldAutoSend({ status: "idle" }, fb, "auto")).toBe(false);
-    expect(shouldAutoSend({ status: "working" }, fb, "auto")).toBe(false);
-    expect(shouldAutoSend({ status: "input" }, fb, "auto")).toBe(false);
-    expect(shouldAutoSend({ status: "exited" }, fb, "auto")).toBe(false);
-    expect(shouldAutoSend({ status: "finished" }, fb, "button")).toBe(false);
-    expect(shouldAutoSend({ status: "finished", feedback: { key: "ci:52:abc", at: 1 } }, fb, "auto")).toBe(false);
-    expect(shouldAutoSend({ status: "finished" }, null, "auto")).toBe(false);
+describe("correções de CI por revisão", () => {
+  const headSha = "b".repeat(40);
+  const open = cr({ headSha });
+  const old: Build = {
+    provider: "teamcity", config: "test", name: "Test", id: "1", number: "1",
+    ci: "failed", webUrl: "u", revision: "a".repeat(40), statusText: "Falha antiga",
+  };
+  const current: Build = { ...old, provider: "jenkins", name: "Lint", id: "2", revision: headSha, statusText: "Erro atual" };
+
+  it("após o push B, só a falha de A não dispara correção", () => {
+    const fb = feedbackFor(open, [old]);
+    expect(decideFeedback(tab, fb, "auto", 0).action).toBe("blocked");
+    expect(fb).toBeNull();
+    expect(ciKey(open, [old])).toBeNull();
+  });
+
+  it("não pede correção sem PR aberto e revisão confirmada", () => {
+    for (const change of [null, crOf({ error: "GitHub" }), cr({ state: "closed", ci: "failed", headSha }), cr({ state: "merged", headSha })]) {
+      expect(feedbackFor(change, [current])).toBeNull();
+      expect(ciKey(change, [current])).toBeNull();
+    }
+    expect(feedbackFor(open, [{ ...current, revision: null }])).toBeNull();
+    expect(feedbackFor(cr(), [{ ...current, revision: "abc" }])).toBeNull();
+  });
+
+  it("inclui na chave e no pedido apenas os jobs com falha confirmada", () => {
+    const fb = feedbackFor(open, [old, current])!;
+    expect(fb.key).toBe(`ci:52:${headSha}:b=jenkins#2`);
+    expect(fb.message).toContain("Erro atual");
+    expect(fb.message).not.toContain("Falha antiga");
+    const native = feedbackFor({ ...open, ci: "failed" }, [old])!;
+    expect(native.key).toBe(`ci:52:${headSha}`);
+    expect(native.message).toContain("PR #52");
+    expect(native.message).not.toContain("Falha antiga");
+  });
+
+  it("a ordem dos resultados não muda a chave", () => {
+    const teamcity = { ...old, revision: headSha };
+    expect(ciKey(open, [teamcity, current])).toBe(`ci:52:${headSha}:b=jenkins#2,teamcity#1`);
+    expect(ciKey(open, [current, teamcity])).toBe(`ci:52:${headSha}:b=jenkins#2,teamcity#1`);
+  });
+});
+
+describe("decideFeedback", () => {
+  const a = feedbackFor(cr({ ci: "failed", headSha: "a" }))!;
+  const b = feedbackFor(cr({ review: "changes", headSha: "b" }))!;
+  const c = feedbackFor(cr({ conflict: true, headSha: "c" }))!;
+
+  it("distingue envio automático, clique e ausência de pedido", () => {
+    expect(decideFeedback(tab, a, "auto", 0)).toEqual({ action: "auto", reason: "ready" });
+    expect(decideFeedback(tab, a, "button", 0)).toEqual({ action: "manual", reason: "button" });
+    expect(decideFeedback(tab, a, "off", 0)).toEqual({ action: "blocked", reason: "off" });
+    expect(decideFeedback(tab, null, "auto", 0)).toEqual({ action: "blocked", reason: "missing" });
+  });
+
+  it("um modo desconhecido no arquivo salvo não autoriza envio automático", () => {
+    const saved = JSON.parse('{"feedbackMode":"unknown"}');
+    expect(decideFeedback(tab, a, saved.feedbackMode, 0).action).toBe("manual");
+  });
+
+  it("bloqueia até o clique se o terminal estiver ocupado, reservado ou sem confirmação", () => {
+    for (const status of ["idle", "working", "input", "error", "exited", "paused"] as const) {
+      expect(decideFeedback({ ...tab, status }, a, "auto", 0)).toEqual({ action: "blocked", reason: "busy" });
+    }
+    expect(decideFeedback({ ...tab, pendingFeedback: b.key }, a, "button", 0)).toEqual({ action: "blocked", reason: "pending" });
+    const uncertain: Session = { ...tab, deliveryIssue: "uncertain" };
+    expect(decideFeedback(uncertain, a, "button", 0)).toEqual({ action: "blocked", reason: "uncertain" });
+    const reviewed = applyFeedbackAction(uncertain, "reviewed");
+    expect(reviewed.deliveryIssue).toBeUndefined();
+    expect(decideFeedback(reviewed, a, "auto", 0)).toEqual({ action: "manual", reason: "paused" });
+    expect(decideFeedback(applyFeedbackAction(reviewed, "resume"), a, "auto", 0).action).toBe("auto");
+  });
+
+  it("após falha de preparo, permite clique e só registra o aviso entregue", () => {
+    const failed: Session = { ...tab, deliveryIssue: "failed" };
+    expect(decideFeedback(failed, a, "auto", 0)).toEqual({ action: "manual", reason: "failed" });
+    const sent = recordFeedback({ ...failed, pendingFeedback: a.key }, a.key, false, 1);
+    expect(sent.feedback).toEqual({ key: a.key, at: 1 });
+    expect(sent.pendingFeedback).toBeUndefined();
+    expect(sent.deliveryIssue).toBeUndefined();
+    expect(decideFeedback(sent, a, "auto", 2).reason).toBe("duplicate");
+    expect(decideFeedback(sent, b, "auto", 2).action).toBe("auto");
+  });
+
+  it("aguarda 60 segundos desde a correção automática, mesmo com um clique no intervalo", () => {
+    const first = recordFeedback(tab, a.key, true, 0);
+    const clicked = recordFeedback(first, c.key, false, 50_000);
+    expect(decideFeedback(clicked, b, "auto", 59_000)).toEqual({ action: "manual", reason: "cooldown" });
+    expect(decideFeedback(clicked, b, "auto", 60_000)).toEqual({ action: "auto", reason: "ready" });
+  });
+
+  it("soma CI, review e conflito entre commits, sem repetir A após B", () => {
+    const first = recordFeedback(tab, a.key, true, 0);
+    const second = recordFeedback(first, b.key, true, 60_000);
+    expect(decideFeedback(second, c, "auto", 120_000)).toEqual({ action: "manual", reason: "limit" });
+    expect(decideFeedback(second, a, "auto", 120_000)).toEqual({ action: "manual", reason: "duplicate" });
+    const clicked = recordFeedback(second, c.key, false, 120_000);
+    expect(clicked.automation).toMatchObject({ count: 2, lastAt: 60_000, keys: [a.key, b.key, c.key] });
+    expect(decideFeedback(clicked, feedbackFor(cr({ ci: "failed", headSha: "d" })), "auto", 180_000).reason).toBe("limit");
+  });
+
+  it("pausar e retomar mantém o contador, reiniciar preserva a pausa, as chaves e o intervalo", () => {
+    const first = recordFeedback(tab, a.key, true, 0);
+    const paused = applyFeedbackAction(recordFeedback(first, b.key, true, 60_000), "pause");
+    expect(decideFeedback(applyFeedbackAction(paused, "resume"), c, "auto", 120_000).reason).toBe("limit");
+    const reset = applyFeedbackAction(paused, "reset");
+    expect(decideFeedback(reset, c, "auto", 120_000).reason).toBe("paused");
+    const resumed = applyFeedbackAction(reset, "resume");
+    expect(decideFeedback(resumed, a, "auto", 120_000).reason).toBe("duplicate");
+    expect(decideFeedback(resumed, c, "auto", 119_000).reason).toBe("cooldown");
+    expect(decideFeedback(resumed, c, "auto", 120_000).action).toBe("auto");
+  });
+
+  it("o QA respeita pausa e deduplicação, sem usar o limite nem o intervalo", () => {
+    const qa = feedbackFor(null, [], { key: "PF-1", status: "Return QA", category: null, returns: 1, back: "qa" })!;
+    const first = recordFeedback(tab, a.key, true, 0);
+    const second = recordFeedback(first, b.key, true, 60_000);
+    expect(decideFeedback(first, qa, "auto", 1).action).toBe("auto");
+    expect(decideFeedback(second, qa, "auto", 60_001).action).toBe("auto");
+    expect(decideFeedback(applyFeedbackAction(second, "pause"), qa, "auto", 60_001).reason).toBe("paused");
+    const sent = recordFeedback(second, qa.key, true, 60_001);
+    expect(sent.automation).toMatchObject({ count: 2, lastAt: 60_000 });
+    expect(decideFeedback(sent, qa, "auto", 60_002).reason).toBe("duplicate");
   });
 });
 

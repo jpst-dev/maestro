@@ -5,14 +5,15 @@ import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL, DEFAULT_TEMPLATES, TEMPLATE_ORIGINS, type TemplateOrigin } from "../lib/source";
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
-import { diagnosticsText, invoke, type EnvReport } from "../lib/diagnostics";
+import { invoke } from "../lib/diagnostics";
+import { SupportCenter } from "./SupportCenter";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { BYPASS_WARNING, MODE_LABEL } from "../lib/chat";
-import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdate, useUpdate } from "../lib/update";
-import { BackIcon, ClaudeIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
+import { AttentionIcon, BackIcon, ClaudeIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
 import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
@@ -61,12 +62,13 @@ const FIXED_SHORTCUTS: [string, string][] = [
   ["Ctrl+Shift+`", "Novo terminal na pasta da sessão"],
 ];
 
-type Section = "sessions" | "tasks" | "integrations" | "shortcuts" | "about";
+type Section = "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
 const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["sessions", "Sessões", ClaudeIcon],
   ["tasks", "Tarefas", NewTaskIcon],
   ["integrations", "Integrações", IntegrationsIcon],
   ["shortcuts", "Atalhos", KeyboardIcon],
+  ["support", "Suporte", AttentionIcon],
   ["about", "Sobre", InfoIcon],
 ];
 
@@ -306,7 +308,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             >
               <PromptTemplates />
             </Row>
-            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint="CI falhou, mudanças pedidas ou conflito: o app pede a correção no terminal da sessão, uma vez por falha." stack>
+            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint={FEEDBACK_HINT} stack>
               <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
                 {FEEDBACK_MODES.map(([id, label]) => (
                   <option key={id} value={id}>
@@ -345,8 +347,20 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 Abrir
               </button>
             </Row>
-            <SupportRow version={version} />
+            <Row label="Suporte" hint="Prepare um diagnóstico, relate um problema ou sugira uma melhoria.">
+              <button type="button" className="btn-small" onClick={() => setSection("support")}>Abrir suporte</button>
+            </Row>
           </Group>
+        </div>
+
+        <div className="dialog-section" role="tabpanel" hidden={section !== "support"}>
+          <SupportCenter
+            version={version}
+            integrations={{
+              github: !!github, gitlab: !!gitlab, jira: !!jira, teamcity: !!teamcity, jenkins: !!jenkins,
+              mepro: EDITION.mepro || settings.meproUrl || mepro ? mepro : undefined,
+            }}
+          />
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>
@@ -460,7 +474,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           ))}
         </dl>
         </div>
-        <p className="muted small settings-saved">As mudanças são salvas na hora. Sessões já abertas não mudam.</p>
+        {section !== "support" && <p className="muted small settings-saved">As mudanças são salvas na hora. Sessões já abertas não mudam.</p>}
       </form>
     </div>
   );
@@ -948,7 +962,6 @@ function BuildServerConnect(p: {
   );
 }
 
-/** "Copiar diagnóstico" e "Abrir pasta de logs": o que mandar quando algo der errado. */
 const TEMPLATE_LABELS: Record<TemplateOrigin, string> = {
   card: "Card do ME.PRO",
   jira: "Issue do Jira",
@@ -990,47 +1003,5 @@ function PromptTemplates() {
       </div>
       {error && <p className="small hint error">{error}</p>}
     </>
-  );
-}
-
-function SupportRow(p: { version: string }) {
-  const [state, setState] = useState<"idle" | "busy" | "copied" | "error">("idle");
-  const copy = async () => {
-    setState("busy");
-    try {
-      const [env, log, logPath] = await Promise.all([
-        invoke<EnvReport>("env_check").catch(() => null),
-        invoke<string[]>("log_tail", { lines: 200 }).catch(() => []),
-        invoke<string>("log_path").catch(() => null),
-      ]);
-      await navigator.clipboard.writeText(diagnosticsText({ app: EDITION.name, version: p.version, env, logPath, log, now: new Date() }));
-      setState("copied");
-    } catch {
-      setState("error");
-    }
-  };
-  const openLogs = () => void invoke<string>("log_path").then((path) => revealItemInDir(path), () => setState("error"));
-  return (
-    <Row
-      label="Suporte"
-      hint={
-        <span className={state === "error" ? "error" : undefined}>
-          {state === "copied"
-            ? "Copiado. Cole na mensagem de suporte: vai a versão, o que está instalado e o fim do log, sem tokens."
-            : state === "error"
-              ? "Não deu para copiar. Abra a pasta de logs e mande o arquivo maestro.log."
-              : "Algo deu errado? Copie o diagnóstico (sem tokens) e mande junto com o que aconteceu."}
-        </span>
-      }
-    >
-      <div className="set-buttons">
-        <button type="button" className="btn-small" disabled={state === "busy"} onClick={() => void copy()}>
-          {state === "busy" ? "Conferindo…" : "Copiar diagnóstico"}
-        </button>
-        <button type="button" className="btn-small btn-ghost" onClick={openLogs}>
-          Abrir logs
-        </button>
-      </div>
-    </Row>
   );
 }
