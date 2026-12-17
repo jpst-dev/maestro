@@ -147,6 +147,14 @@ pub fn docs(base: &str, token: &str, key: &str) -> Result<String, String> {
     Ok(list.iter().filter_map(|d| d.get("texto").and_then(Value::as_str)).collect::<Vec<_>>().join("\n\n---\n\n"))
 }
 
+/// "[projeto] título", sem repetir o prefixo quando o título do Bug já começa com ele.
+fn task_name(project: &str, title: &str) -> String {
+    let prefix = format!("[{project}]");
+    let head = title.get(..prefix.len()).filter(|h| fold(h) == fold(&prefix));
+    let rest = head.map_or(title, |h| title[h.len()..].trim_start());
+    format!("{prefix} {}", if rest.is_empty() { title } else { rest })
+}
+
 /// Tarefa do projeto sob o Bug: reusa a que já começa com `[projeto]` ou cria
 /// uma (tipo Tarefa, subtipo Desenvolvimento). O responsável é quem cria.
 pub fn bug_task(base: &str, token: &str, bug: &str, project: &str, title: &str) -> Result<Card, String> {
@@ -154,7 +162,7 @@ pub fn bug_task(base: &str, token: &str, bug: &str, project: &str, title: &str) 
     if let Some(found) = children(base, token, bug)?.into_iter().find(|c| c.titulo.as_deref().is_some_and(|t| fold(t).starts_with(&prefix))) {
         return Ok(found);
     }
-    let name = format!("[{project}] {title}");
+    let name = task_name(project, title);
     // Sem Time o ME.PRO não deixa mudar o status: a tarefa nasce com o do Bug.
     let mut dados = json!({ "tipo": "Tarefa", "subtipo": "pf_desenvolvimento" });
     if let Ok(Some(team)) = team_of(base, token, bug) {
@@ -561,6 +569,15 @@ mod tests {
         // Outro erro não mexe no card.
         assert!(transition(&base, "tok", "PI-99", "x").is_err());
         assert!(!seen.lock().unwrap().iter().any(|l| l.contains("PI-99?abas")));
+    }
+
+    #[test]
+    fn nome_da_tarefa_nao_repete_o_projeto() {
+        assert_eq!(task_name("meweb", "Correção"), "[meweb] Correção");
+        assert_eq!(task_name("meweb", "[meweb] Envio em lote"), "[meweb] Envio em lote");
+        assert_eq!(task_name("meweb", "[MeWeb]  Envio"), "[meweb] Envio");
+        assert_eq!(task_name("meweb", "[outro] Envio"), "[meweb] [outro] Envio");
+        assert_eq!(task_name("meweb", "[meweb]"), "[meweb] [meweb]");
     }
 
     #[test]

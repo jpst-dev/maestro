@@ -12,6 +12,7 @@ import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeV
 import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { displayTitle, projectsFromPaths } from "./lib/projects";
+import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
 import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
@@ -42,6 +43,7 @@ import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermis
 import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
+import { OpeningView } from "./components/OpeningView";
 import { EditProjectDialog } from "./components/EditProjectDialog";
 import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -374,7 +376,9 @@ export default function App() {
   const removeProject = (id: string) => setProjects((prev) => prev.filter((p) => p.id !== id));
 
   /** Abre uma sessão. Pelo diálogo ela vai para a tela; pelo MCP, só aparece na lista. */
-  const createSession = async (projectId: string, plan: TaskPlan, target: TaskTarget, select = true): Promise<Session> => {
+  /** Aba provisória da Nova tarefa: `id` dela e o aviso de cada etapa (a aba pronta toma o lugar dela). */
+  type OpeningHooks = { id: string; step: (key: StepKey, patch: Partial<OpeningStep>) => void };
+  const createSession = async (projectId: string, plan: TaskPlan, target: TaskTarget, select = true, opening?: OpeningHooks): Promise<Session> => {
     const project = projects.find((p) => p.id === projectId);
     if (!project) throw new Error("Projeto não encontrado");
     let cwd = project.path;
@@ -395,6 +399,7 @@ export default function App() {
       target = reuseTarget(target, known, wts);
     }
     if (target.kind === "new-worktree") {
+      opening?.step("worktree", { state: "run", at: Date.now(), detail: target.branch });
       const wt = await invoke<Worktree>("worktree_create", {
         repo: project.path,
         name: target.dirName,
@@ -408,13 +413,15 @@ export default function App() {
       branch = wt.branch;
       root = wt.root;
       wtWarning = wt.warning;
+      opening?.step("worktree", { state: "done", label: "Worktree criada", detail: wt.branch ?? target.branch });
     } else if (target.kind === "existing") {
       cwd = worktreePath = target.path;
       branch = target.branch;
     } else {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
-    const id = crypto.randomUUID();
+    opening?.step("claude", { state: "run", at: Date.now() });
+    const id = opening?.id ?? crypto.randomUUID();
     const { title, card, context, parent, work } = plan;
     // Sem modo escolhido (MCP, quadro, ME.PRO), vale o padrão das Configurações.
     const launch = { ...plan.launch, mode: plan.launch?.mode ?? settings.permissionMode };
@@ -455,7 +462,11 @@ export default function App() {
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
     const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView, launch, permissionMode: launch?.mode ?? undefined };
-    setSessions((prev) => [...prev, session]);
+    // A aba provisória vira a de verdade (mesmo id); se ela foi fechada no meio, nada abre.
+    if (opening) {
+      if (!sessionsRef.current.some((s) => s.id === id)) return session;
+      setSessions((prev) => prev.map((s) => (s.id === id ? session : s)));
+    } else setSessions((prev) => [...prev, session]);
     const key = meproKey(session);
     if (key && meproRef.current) moveCard(key, "open");
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backend });
@@ -464,6 +475,66 @@ export default function App() {
       setDialogOpen(false);
     }
     return session;
+  };
+
+  /**
+   * Nova tarefa: a aba aparece na hora e mostra as etapas (tarefa do Bug no
+   * ME.PRO, worktree, Claude) até a de verdade tomar o lugar dela. Com erro, a
+   * aba fica com a etapa em vermelho e "Tentar de novo" roda tudo outra vez
+   * (a tarefa do Bug é reusada, não duplicada).
+   */
+  const openingTasks = useRef(new Map<string, { projectId: string; plan: TaskPlan; target: TaskTarget }>());
+  const patchOpening = (id: string, f: (o: Opening) => Opening) =>
+    setSessions((prev) => prev.map((s) => (s.id === id && s.opening ? { ...s, opening: f(s.opening) } : s)));
+  const runOpening = async (id: string) => {
+    const task = openingTasks.current.get(id);
+    if (!task) return;
+    let { plan, target } = task;
+    const step = (key: StepKey, patch: Partial<OpeningStep>) => patchOpening(id, (o) => setStep(o, key, patch));
+    try {
+      // Bug: a aba abre na tarefa do projeto sob o Bug (criada ou reusada).
+      if (plan.bug) {
+        const project = projects.find((p) => p.id === task.projectId);
+        if (!project) throw new Error("Projeto não encontrado");
+        step("mepro", { state: "run", at: Date.now() });
+        const card = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
+        plan = { ...bugPlan(card, plan.bug, settings.meproUrl), request: plan.request, launch: plan.launch };
+        if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
+        step("mepro", { state: "done", label: `Tarefa ${card.key} pronta no ME.PRO`, detail: card.titulo ?? undefined });
+        step("worktree", { detail: target.kind === "new-worktree" ? target.branch : undefined });
+        setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title: plan.title, card: plan.card, parent: plan.parent, work: plan.work } : s)));
+      }
+      // Card que já tem aba: foca ela, em vez de abrir um segundo Claude na mesma pasta.
+      const open = plan.card && findCardTab(sessionsRef.current.filter((s) => s.id !== id), plan.card.key);
+      if (open) {
+        openingTasks.current.delete(id);
+        setSessions((prev) => prev.filter((s) => s.id !== id));
+        setSelectedId(open.id);
+        return;
+      }
+      await createSession(task.projectId, plan, target, false, { id, step });
+      openingTasks.current.delete(id);
+    } catch (e) {
+      patchOpening(id, (o) => failOpening(o, String(e)));
+    }
+  };
+  const startTask = (projectId: string, plan: TaskPlan, target: TaskTarget) => {
+    const project = projects.find((p) => p.id === projectId);
+    if (!project) throw new Error("Projeto não encontrado");
+    const id = crypto.randomUUID();
+    const opening = openingSteps({ bug: plan.bug?.key ?? null, worktree: target.kind === "new-worktree" ? target.branch : null });
+    const title = plan.bug ? `[${project.name}] ${displayTitle(plan.bug.title, null, project.name)}` : plan.title;
+    const work = plan.bug ? { key: plan.bug.key, kind: "bug" as const } : plan.work;
+    const placeholder: Session = { id, projectId, title, status: "idle", branch: null, cwd: project.path, card: plan.card, parent: plan.parent ?? plan.bug?.key, work, view: settings.defaultView, opening };
+    openingTasks.current.set(id, { projectId, plan, target });
+    setSessions((prev) => [...prev, placeholder]);
+    setSelectedId(id);
+    setDialogOpen(false);
+    void runOpening(id);
+  };
+  const retryOpening = (id: string) => {
+    patchOpening(id, (o) => ({ steps: o.steps.map((s) => (s.state === "done" ? s : { ...s, state: "wait", detail: s.key === "worktree" ? s.detail : undefined })) }));
+    void runOpening(id);
   };
 
   /**
@@ -1326,7 +1397,7 @@ export default function App() {
               )}
               <span className="session-strip-project">{currentProject.name}</span>
               <span className="session-strip-meta">
-                {current.kind === "maestro" ? (
+                {current.opening ? null : current.kind === "maestro" ? (
                   <span title={current.cwd}>pasta do PDD</span>
                 ) : (
                   <>
@@ -1432,7 +1503,19 @@ export default function App() {
           )}
           <div className="workspace" style={{ display: current ? "flex" : "none" }}>
           <div className="terminals" style={{ display: fileShown ? "none" : "flex" }}>
-            {sessions.map((s) => (
+            {current?.opening && centerOf(current.id).active === "claude" && (
+              <OpeningView
+                session={current}
+                projectName={currentProject?.name}
+                onRetry={() => retryOpening(current.id)}
+                onClose={() => {
+                  openingTasks.current.delete(current.id);
+                  removeSession(current.id);
+                }}
+              />
+            )}
+            {/* Aba ainda abrindo não tem terminal: ele nasce na pasta certa quando ela fica pronta. */}
+            {sessions.filter((s) => !s.opening).map((s) => (
               <TerminalView
                 key={`${s.id}:${s.restarts ?? 0}`}
                 sessionId={s.id}
@@ -1468,7 +1551,7 @@ export default function App() {
                 />
               )),
             )}
-            {current?.view === "chat" && centerOf(current.id).active === "claude" && (
+            {current?.view === "chat" && !current.opening && centerOf(current.id).active === "claude" && (
               <ChatView
                 key={current.id}
                 session={current}
@@ -1485,7 +1568,8 @@ export default function App() {
               />
             )}
           </div>
-          {current && (
+          {/* Aba ainda abrindo: a pasta dela não existe ainda (o painel nasce com a pasta certa). */}
+          {current && !current.opening && (
             <div className="workspace-code" style={fileShown ? { flex: 1 } : undefined}>
               <Suspense fallback={null}>
                 <CodePanel
@@ -1568,14 +1652,6 @@ export default function App() {
           jiraConnected={!!jira}
           meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
-            // Bug: a aba abre na tarefa do projeto sob o Bug (criada ou reusada). Se falhar, nada abre.
-            if (plan.bug) {
-              const project = projects.find((p) => p.id === projectId);
-              if (!project) throw new Error("Projeto não encontrado");
-              const task = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
-              plan = { ...bugPlan(task, plan.bug, settings.meproUrl), request: plan.request, launch: plan.launch };
-              if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
-            }
             // Card que já tem aba: foca ela, em vez de abrir um segundo Claude na mesma pasta.
             const open = plan.card && findCardTab(sessions, plan.card.key);
             if (open) {
@@ -1583,7 +1659,7 @@ export default function App() {
               setDialogOpen(false);
               return;
             }
-            await createSession(projectId, plan, target);
+            startTask(projectId, plan, target);
           }}
           onOpenMaestro={openMaestro}
           maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}

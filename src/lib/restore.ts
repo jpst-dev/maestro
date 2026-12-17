@@ -17,7 +17,8 @@ export type SavedSession = Omit<Session, "status" | "unseen" | "attentionAt" | "
 const busy = (s: Session) => s.status === "working" || s.status === "input" || (s.status === "paused" && !!s.interrupted);
 
 export function toSaved(sessions: Session[]): SavedSession[] {
-  return sessions.map((s) => {
+  // Aba ainda abrindo não tem Claude nem pasta certa: some ao fechar o app.
+  return sessions.filter((s) => !s.opening).map((s) => {
     // O primeiro pedido e o texto da issue nunca são repetidos: a conversa já os tem.
     const { status: _st, unseen: _u, attentionAt: _a, tool: _t, subagents: _sa, error: _e, prep: _p, prompt: _pr, context: _c, restarts: _r, grantApplied: _g, workingSince, usage, ...rest } = s;
     return {

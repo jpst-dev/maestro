@@ -1457,3 +1457,19 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .dialog-actions [role="status"] { margin-right: auto; align-self: center; }
 .ship-tip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ship-send { align-self: stretch; }
+
+/* Aba que ainda está abrindo (Nova tarefa): etapas no lugar do terminal. */
+.opening { flex: 1; display: flex; align-items: flex-start; justify-content: center; padding: 12vh var(--space-6) 0; overflow: auto; }
+.opening-card { width: min(520px, 100%); }
+.opening-card h2 { margin: var(--space-1) 0 var(--space-4); font-size: var(--text-lg); font-weight: 600; }
+.opening-steps { list-style: none; margin: 0 0 var(--space-4); padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.opening-steps li { display: flex; align-items: flex-start; gap: var(--space-3); font-size: var(--text-md); }
+.opening-steps li[data-state="wait"] { color: var(--muted); }
+.opening-mark { width: 16px; flex: none; display: inline-flex; justify-content: center; padding-top: 2px; font-weight: 600; }
+.opening-steps li[data-state="run"] .opening-mark { color: var(--accent); }
+.opening-steps li[data-state="done"] .opening-mark { color: var(--success); }
+.opening-steps li[data-state="error"] .opening-mark { color: var(--danger); }
+.opening-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.opening-detail { color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.opening-error { color: var(--danger-text); white-space: pre-wrap; }
+.opening-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }

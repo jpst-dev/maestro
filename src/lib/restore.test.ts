@@ -26,6 +26,10 @@ describe("toSaved", () => {
     expect(s.interrupted).toBe(true);
   });
 
+  it("aba ainda abrindo não é guardada", () => {
+    expect(toSaved([base, { ...base, id: "b", opening: { steps: [] } }]).map((s) => s.id)).toEqual(["a"]);
+  });
+
   it("marca interrompida só quem estava ocupado", () => {
     expect(toSaved([{ ...base, status: "finished" }])[0].interrupted).toBeUndefined();
     expect(toSaved([{ ...base, status: "input" }])[0].interrupted).toBe(true);

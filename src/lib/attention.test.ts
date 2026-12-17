@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityPayload, Session } from "../types";
+import { failOpening, openingSteps } from "./opening";
 import { aggregateLook, applyActivity, attentionQueue, latestLimits, limitNow, lookOf, nextInQueue, notificationFor, resetLabel, statusLabel, timeUntil, usageLevel } from "./attention";
 
 const base: Session = { id: "a", projectId: "p", title: "t", status: "idle", branch: null, cwd: "/" };
@@ -19,6 +20,13 @@ describe("lookOf", () => {
     expect(lookOf({ status: "finished", unseen: true })).toBe("finished");
     expect(lookOf({ status: "finished", unseen: false })).toBe("ready");
     expect(lookOf({ status: "idle" })).toBe("ready");
+  });
+  it("aba abrindo: trabalhando enquanto prepara, erro se uma etapa falhou", () => {
+    const opening = openingSteps({ bug: "PF-1", worktree: null });
+    expect(lookOf({ status: "idle", opening })).toBe("working");
+    expect(lookOf({ status: "idle", opening: failOpening(opening, "sem token") })).toBe("error");
+    expect(statusLabel({ ...base, opening })).toBe("Abrindo");
+    expect(statusLabel({ ...base, opening: failOpening(opening, "sem token") })).toBe("Não abriu: sem token");
   });
 });
 

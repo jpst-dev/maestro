@@ -20,7 +20,8 @@ export const LOOK_LABEL: Record<Look, string> = {
 /** Do mais urgente para o menos: o projeto herda o primeiro que tiver. */
 const PRIORITY: Look[] = ["input", "error", "finished", "working", "ready", "paused", "exited"];
 
-export function lookOf(s: Pick<Session, "status" | "unseen">): Look {
+export function lookOf(s: Pick<Session, "status" | "unseen" | "opening">): Look {
+  if (s.opening) return s.opening.error ? "error" : "working";
   switch (s.status) {
     case "input":
     case "error":
@@ -37,6 +38,7 @@ export function lookOf(s: Pick<Session, "status" | "unseen">): Look {
 
 /** Dica do ícone de estado: o erro, a explicação da pausa ou o nome do estado. */
 export function statusLabel(s: Session): string {
+  if (s.opening) return s.opening.error ? `Não abriu: ${s.opening.error}` : "Abrindo";
   if (s.status === "error" && s.error) return s.error;
   if (s.status === "paused") return pausedLabel(s);
   return LOOK_LABEL[lookOf(s)];
