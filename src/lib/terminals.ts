@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "./diagnostics";
 import { isWebLink } from "./shortcuts";
 import { noteTerminalData } from "./feedbackDelivery";
+import { promptSuggestion } from "./chat";
 
 /**
  * Um terminal por sessão, guardado fora do React para manter o histórico
@@ -34,6 +35,26 @@ export function terminalScreen(id: string): string[] {
   const out: string[] = [];
   for (let y = buf.baseY; y < buf.baseY + term.rows; y++) out.push(buf.getLine(y)?.translateToString(true) ?? "");
   return out;
+}
+
+/** Sugestão de resposta que o Claude Code mostra em cinza na caixa de digitação (ver `promptSuggestion`). */
+export function terminalSuggestion(id: string): string | null {
+  const term = registry.get(id)?.term;
+  if (!term) return null;
+  const buf = term.buffer.active;
+  // A caixa fica embaixo; linhas "❯ …" mais acima são pedidos antigos.
+  for (let y = buf.baseY + term.rows - 1; y >= buf.baseY; y--) {
+    const line = buf.getLine(y);
+    const text = line?.translateToString(true) ?? "";
+    if (!text.startsWith("❯")) continue;
+    let dim = true;
+    for (let x = 2; x < line!.length; x++) {
+      const cell = line!.getCell(x);
+      if (cell && cell.getChars().trim() && !cell.isDim()) dim = false;
+    }
+    return promptSuggestion(text, dim);
+  }
+  return null;
 }
 
 export function getTerminal(id: string): Entry {
