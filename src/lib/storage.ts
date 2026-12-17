@@ -9,6 +9,7 @@ import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "./board";
 import { EDITION } from "./edition";
 import type { FeedbackMode } from "./feedback";
+import { readHistory, type History } from "./sessionHistory";
 
 const FILE = "workspace.json";
 
@@ -107,4 +108,22 @@ export async function loadArchived(): Promise<ArchivedSession[]> {
 
 export async function saveArchived(list: ArchivedSession[]) {
   await (await store()).set("archived", list);
+}
+
+// O histórico fica num arquivo só dele: o workspace.json é regravado a cada
+// mudança das abas, e uma falha aqui não pode encostar nas reservas de envio.
+const historyStore = () => load("history.json", { autoSave: true, defaults: {} });
+
+/** Rejeita se o disco falhar ou se o arquivo for de uma versão mais nova (não gravar por cima). */
+export async function loadHistory(): Promise<History> {
+  const history = readHistory(await (await historyStore()).get("history"));
+  if (!history) throw new Error("Histórico gravado por uma versão mais nova do Maestro");
+  return history;
+}
+
+let historyWrites = Promise.resolve();
+export function saveHistory(history: History) {
+  const write = historyWrites.then(async () => (await historyStore()).set("history", history));
+  historyWrites = write.catch(() => {});
+  return write;
 }

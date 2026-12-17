@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
-import { loadSettings, saveSessions } from "./storage";
+import { emptyHistory } from "./sessionHistory";
+import { loadHistory, loadSettings, saveHistory, saveSessions } from "./storage";
 
 const disk = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), save: vi.fn() }));
-vi.mock("@tauri-apps/plugin-store", () => ({ load: async () => disk }));
+const historyDisk = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), save: vi.fn() }));
+vi.mock("@tauri-apps/plugin-store", () => ({ load: async (file: string) => (file === "history.json" ? historyDisk : disk) }));
 const tab: Session = { id: "s", projectId: "p", status: "finished", title: "s", branch: "topic", cwd: "x" };
 
 beforeEach(() => vi.resetAllMocks());
@@ -47,5 +49,51 @@ describe("modo de retorno", () => {
   it.each(["button", "auto", "off"])("preserva a escolha %s ao atualizar", async (feedbackMode) => {
     disk.get.mockResolvedValue({ feedbackMode });
     expect((await loadSettings()).feedbackMode).toBe(feedbackMode);
+  });
+});
+
+describe("histórico observado", () => {
+  const at = (seq: number) => ({ ...emptyHistory(), seq });
+
+  it("fica num arquivo próprio, fora do workspace.json", async () => {
+    historyDisk.get.mockResolvedValue({ version: 1, seq: 4, sessions: {} });
+    expect(await loadHistory()).toEqual(at(4));
+    expect(historyDisk.get).toHaveBeenCalledWith("history");
+    await saveHistory(at(5));
+    expect(historyDisk.set).toHaveBeenCalledWith("history", at(5));
+    expect(disk.get).not.toHaveBeenCalled();
+    expect(disk.set).not.toHaveBeenCalled();
+  });
+
+  it("sem a chave começa vazio; ilegível ou de versão mais nova avisa quem chamou", async () => {
+    expect(await loadHistory()).toEqual(emptyHistory());
+    historyDisk.get.mockResolvedValueOnce({ version: 2 });
+    await expect(loadHistory()).rejects.toThrow("versão");
+    historyDisk.get.mockRejectedValueOnce(new Error("disco"));
+    await expect(loadHistory()).rejects.toThrow("disco");
+  });
+
+  it("grava em fila: a gravação lenta nunca passa por cima da mais nova", async () => {
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    const writes: number[] = [];
+    historyDisk.set.mockImplementation(async (_key, history) => {
+      if (history.seq === 1) await wait;
+      writes.push(history.seq);
+    });
+    const earlier = saveHistory(at(1));
+    const later = saveHistory(at(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    await Promise.all([earlier, later]);
+    expect(writes).toEqual([1, 2]);
+  });
+
+  it("disco indisponível informa o erro, não trava a fila e não encosta nas sessões", async () => {
+    historyDisk.set.mockRejectedValueOnce(new Error("disco"));
+    await expect(saveHistory(at(1))).rejects.toThrow("disco");
+    await expect(saveHistory(at(2))).resolves.toBeUndefined();
+    await expect(saveSessions([tab], true)).resolves.toBeUndefined();
+    expect(disk.set).toHaveBeenCalledWith("sessions", expect.anything());
   });
 });

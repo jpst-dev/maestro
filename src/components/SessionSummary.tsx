@@ -15,8 +15,14 @@ import { useChatItems, useTranscript } from "../lib/chatStore";
 import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, recentActivity, backgroundShells, type BgShell, type BranchSummary } from "../lib/summary";
 import type { MeproCard } from "../lib/mepro";
 import { taskLines, type whereOf } from "../lib/work";
+import type { SessionLog } from "../lib/sessionHistory";
+import { SessionTimeline } from "./SessionHistory";
 
 type Props = {
+  /** O que o Maestro viu mudar nesta sessão. */
+  history: SessionLog | undefined;
+  /** Abre o histórico completo, com o seletor das outras sessões. */
+  onHistory: () => void;
   overlap: OverlapState;
   sessions: Session[];
   onPeer: (id: string) => void;
@@ -128,6 +134,7 @@ function Tile({ label, value, sub, level, tip }: { label: string; value: ReactNo
 
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const FILES_SHOWN = 8;
+const HISTORY_SHOWN = 6;
 
 /** Branch comparada com a base, relida quando o Claude mexe e a cada 30 s. */
 function useBranchSummary(cwd: string, base: string | null, enabled: boolean, tick: unknown): BranchSummary | null {
@@ -213,7 +220,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
  * seção recolhe pelo título.
  */
-export function SessionSummary({ overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
+export function SessionSummary({ history, onHistory, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
   const [closed, toggle] = useClosed(reveal);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -514,6 +521,12 @@ export function SessionSummary({ overlap, sessions, onPeer, reveal, onRevealed, 
             ))}
           </ol>
         )}
+      </Fold>
+
+      <Fold id="history" title="Histórico" meta={history?.events.length || undefined} closed={closed} onToggle={toggle}>
+        <p className="summary-empty">O que o Maestro viu mudar nesta sessão: Claude, PR, CI, QA e avisos.</p>
+        <SessionTimeline log={history} limit={HISTORY_SHOWN} onMore={onHistory} />
+        <button type="button" className="link-btn history-link" onClick={onHistory}>Histórico de outras sessões</button>
       </Fold>
     </div>
   );

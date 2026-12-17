@@ -32,6 +32,8 @@ type Props = {
   decisions: DecisionRow[];
   pending: number;
   onDecision: (id: string, key: string) => void;
+  /** Último fato do histórico de uma sessão, para a fila. */
+  lastFact: (id: string) => { text: string; at: number } | undefined;
   onFilter: (f: Filter) => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
@@ -367,7 +369,7 @@ export function Sidebar(p: Props) {
         )}
         {queue ? (
           <DecisionList rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
-            projectName={s => projectOf(s)?.name ?? s.projectId} onOpen={p.onDecision} />
+            projectName={s => projectOf(s)?.name ?? s.projectId} onOpen={p.onDecision} lastFact={p.lastFact} />
         ) : <>
         {groups.pdds.length > 0 && (
           <>
