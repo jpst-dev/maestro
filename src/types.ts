@@ -1,6 +1,7 @@
 import type { Recipe } from "./lib/recipe";
 import type { Work } from "./lib/work";
 import type { Grant } from "./lib/grant";
+import type { Opening } from "./lib/opening";
 
 export type Project = {
   id: string;
@@ -149,6 +150,8 @@ export type Session = {
   grantApplied?: string;
   /** Vezes que o app reabriu o Claude da aba nesta execução (remonta o terminal). */
   restarts?: number;
+  /** Aba pedida na Nova tarefa que ainda está abrindo (sem terminal; não vai para o disco). */
+  opening?: Opening;
 };
 
 export type SessionView = "terminal" | "chat";

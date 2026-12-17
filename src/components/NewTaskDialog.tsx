@@ -10,6 +10,7 @@ import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { MODE_LABEL } from "../lib/chat";
 import type { Settings } from "../lib/storage";
 import type { MeproCard } from "../lib/mepro";
+import { displayTitle } from "../lib/projects";
 import { classifiedLabel, classifyCard, dialogAction, findBugTask, meproApi, type Classified } from "../lib/work";
 
 type Props = {
@@ -312,7 +313,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               </>
             ) : (
               <>
-                Vou criar a tarefa <span className="mono">[{project.name}] {classified.card.titulo ?? classified.work.key}</span> sob {classified.work.key} e abrir em {project.name}.
+                Vou criar a tarefa <span className="mono">[{project.name}] {displayTitle(classified.card.titulo ?? classified.work.key, null, project.name)}</span> sob {classified.work.key} e abrir em {project.name}.
               </>
             )}
           </p>

@@ -157,6 +157,9 @@ const byKey = Object.fromEntries(hierarchy.map((c) => [c.key, c]));
 mockWindows("main");
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
+/** Resposta (ou erro) depois de `window.__slow` ms; sem ele, na hora. */
+const later = <T,>(value: T, error?: string): Promise<T> =>
+  new Promise((ok, fail) => setTimeout(() => (error ? fail(error) : ok(value)), (window as any).__slow ?? 0));
 mockIPC(
   (cmd, args) => {
     const a = (args ?? {}) as Record<string, any>;
@@ -202,8 +205,9 @@ mockIPC(
       }
       case "mepro_docs":
         return "Doc do PDD: regras de obrigatoriedade por nível.";
+      // window.__slow = ms: segura a resposta (ver as etapas da aba que está abrindo).
       case "mepro_bug_task":
-        return { ...mc("PF-94999", "Tarefa", "tarefa", a.bug, `[${a.project}] ${a.title}`) };
+        return later({ ...mc("PF-94999", "Tarefa", "tarefa", a.bug, `[${a.project}] ${a.title}`) });
       case "pdd_attach":
         return (a.paths as string[]).map((p) => `anexos/${p.split(/[\\/]/).pop()}`);
       case "pdd_prepare":
@@ -263,9 +267,11 @@ mockIPC(
         return true;
       case "worktree_remove":
         return null;
+      // window.__failWorktree = "msg": a criação da worktree falha (ver o erro da aba).
       case "worktree_create":
+        if ((window as any).__failWorktree) return later(null, (window as any).__failWorktree);
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
-        return { path: lastWorktree, branch: a.branch, main: false };
+        return later({ path: lastWorktree, branch: a.branch, main: false });
       case "pty_spawn": {
         ((window as any).__spawns ??= []).push(a);
         if (a.shell) {
