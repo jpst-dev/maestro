@@ -1,0 +1,106 @@
+import type { Overlap } from "./overlap";
+import type { Session } from "../types";
+import { buildsOf, ciKey, crOf, feedbackKey, type BuildState, type ChangeState } from "./board";
+import { BACK_LABEL, backKey } from "./mepro";
+
+export const decisionGroups = ["Decidir agora", "Revisar", "Resultados novos"] as const;
+export type SummaryTarget = "task" | "pr" | "feedback" | "overlap";
+type Target = "terminal" | "chat" | "session" | SummaryTarget;
+type Kind = "input" | "uncertain" | "opening" | "error" | "failed" | "qa" | "review" | "conflict" | "ci" | "overlap" | "result";
+type Reason = {
+  kind: Kind;
+  key: string;
+  label: string;
+  action: string;
+  target: Target;
+  since?: number;
+};
+export type DecisionRow = {
+  sessionId: string;
+  session: Session;
+  reasons: Reason[];
+  target: Target;
+  since?: number;
+  group: 0 | 1 | 2;
+};
+export type DecisionInput = {
+  sessions: Session[];
+  mrs?: Record<string, ChangeState>;
+  builds?: Record<string, BuildState>;
+  checkedAt?: Record<string, number>;
+  requests?: ReadonlyMap<string, "card" | "terminal">;
+  comparison?: { at: number; pairs: Overlap[] };
+  previous?: DecisionRow[];
+  now?: number;
+};
+
+const priority: Record<Kind, number> = {
+  input: 0, uncertain: 1, opening: 2, error: 2, failed: 2,
+  qa: 3, review: 4, conflict: 5, ci: 6, overlap: 7, result: 8,
+};
+
+/** Só projeta sinais já disponíveis. O horário acompanha a causa, não a linha ou o último refresh. */
+export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comparison, previous, now }: DecisionInput): DecisionRow[] {
+  const old = new Map(previous?.map(row => [row.sessionId, row.reasons]));
+  const rows: DecisionRow[] = [];
+  const shared = new Map<string, boolean>();
+  for (const pair of comparison?.pairs ?? []) {
+    for (const id of [pair.left, pair.right]) shared.set(id, pair.shared || !!shared.get(id));
+  }
+  for (const session of sessions) {
+    const { id, status, opening, mepro } = session;
+    const reasons: Reason[] = [];
+    const add = (kind: Kind, label: string, action: string, target: Target, key: string, at?: number) => {
+      const prior = old.get(id)?.find(r => r.kind === kind && r.key === key);
+      reasons.push({ kind, label, action, target, key, since: prior?.since ?? at ?? now });
+    };
+    const pending = requests?.get(id);
+    if (status === "input" || pending) {
+      const card = pending === "card";
+      add("input", "Claude aguarda resposta", card ? "Abrir pedido" : "Ver no terminal", card ? "chat" : "terminal",
+        "input", session.attentionAt ?? session.statusAt);
+    }
+    const inactive = status === "paused" || status === "exited";
+    if (session.deliveryIssue === "uncertain")
+      add("uncertain", "Envio incerto", inactive ? "Ver sessão" : "Conferir terminal", inactive ? "session" : "terminal", "uncertain");
+    if (opening?.error) add("opening", "Tarefa não abriu", "Ver erro", "session", "opening", opening.steps.find(step => step.state === "error")?.at);
+    else if (status === "error") add("error", "Erro na sessão", "Ver erro", "session", "error", session.statusAt);
+    if (session.deliveryIssue === "failed") add("failed", "Falha no envio", "Ver envio", "feedback", "failed");
+
+    const handling = (key: string) => status === "working" && session.feedback?.key === key;
+    if (mepro?.back && !handling(backKey(mepro)))
+      add("qa", BACK_LABEL[mepro.back], "Ver retorno", "task", backKey(mepro), session.attentionAt);
+
+    const cr = crOf(mrs?.[id]);
+    if (cr?.state === "open") {
+      const checked = checkedAt?.[id];
+      const review = feedbackKey("changes", cr);
+      const conflict = feedbackKey("conflict", cr);
+      const ci = ciKey(cr, buildsOf(builds?.[id]));
+      if (cr.review === "changes" && !handling(review))
+        add("review", "Mudanças pedidas", "Ver revisão", "pr", review, checked);
+      else if (cr.blocker === "discussions")
+        add("review", "Discussões abertas", "Ver revisão", "pr", review + ":discussions", checked);
+      if (cr.conflict && !handling(conflict))
+        add("conflict", "Conflito de merge", "Ver conflito", "pr", conflict, checked);
+      else if (cr.blocker === "rebase")
+        add("conflict", "Precisa de rebase", "Ver revisão", "pr", conflict + ":rebase", checked);
+      if (ci && !handling(ci)) add("ci", cr.ci === "failed" ? "CI falhou" : "Build falhou", "Ver build", "pr", ci, checked);
+    }
+    if (comparison && shared.has(id))
+      add("overlap", shared.get(id) ? "Pasta compartilhada" : "Arquivos em comum", "Ver comparação", "overlap", "overlap:" + comparison.at, comparison.at);
+    if (status === "finished" && session.unseen)
+      add("result", "Claude terminou", "Ver resultado", "session", "finished", session.attentionAt ?? session.statusAt);
+    if (!reasons.length) continue;
+    const { kind, target, since } = reasons[0];
+    rows.push({ sessionId: id, session, reasons, target, since, group: priority[kind] <= 2 ? 0 : kind === "result" ? 2 : 1 });
+  }
+  return rows.sort((a, b) => priority[a.reasons[0].kind] - priority[b.reasons[0].kind]
+    || (a.since ?? Infinity) - (b.since ?? Infinity) || a.sessionId.localeCompare(b.sessionId));
+}
+
+export function nextDecision(rows: DecisionRow[], currentId: string | null): DecisionRow | null {
+  const index = rows.findIndex(row => row.sessionId === currentId);
+  if (!rows.length || (rows.length === 1 && index === 0)) return null;
+  return rows[(index + 1) % rows.length];
+}

@@ -60,6 +60,26 @@ export function sessionArgs(extra: string, model: string, effort: string): strin
   return parts.join(" ");
 }
 
+/** Mesma separação por espaço usada pelo lançador do terminal. */
+export function launchOverrides(extra: string) {
+  const tokens = extra.trim().split(/\s+/);
+  const flags: string[] = [];
+  const value = (flag: string) => {
+    let result = "";
+    tokens.forEach((token, i) => {
+      if (token !== flag && !token.startsWith(flag + "=")) return;
+      if (!flags.includes(flag)) flags.push(flag);
+      const next = token === flag ? tokens[i + 1] : token.slice(flag.length + 1);
+      result = next && !next.startsWith("-") ? next : "";
+    });
+    return result;
+  };
+  const model = value("--model"), effort = value("--effort"), mode = value("--permission-mode");
+  const bypass = "--dangerously-skip-permissions";
+  if (tokens.includes(bypass)) flags.push(bypass);
+  return { model, effort, mode: tokens.includes(bypass) ? "bypassPermissions" : mode, flags };
+}
+
 /** Modos que a Nova tarefa oferece (o MCP do app não escolhe modo: "Acesso total" só pela tela). */
 export const LAUNCH_MODES = ["default", "plan", "acceptEdits", "auto", "bypassPermissions"] as const;
 
@@ -71,6 +91,6 @@ export function launchArgs(extra: string, settings: { model: string; effort: str
   const args = sessionArgs(extra, launch?.model || settings.model, launch?.effort || settings.effort);
   const mode = launch?.mode;
   const has = /(^|\s)--permission-mode(=|\s|$)/.test(extra);
-  if (!mode || mode === "default" || has || !(LAUNCH_MODES as readonly string[]).includes(mode)) return args;
+  if (!mode || mode === "default" || has || /(^|\s)--dangerously-skip-permissions(\s|$)/.test(extra) || !(LAUNCH_MODES as readonly string[]).includes(mode)) return args;
   return [`--permission-mode ${mode}`, args].filter(Boolean).join(" ");
 }

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import type { OverlapState } from "../lib/useOverlap";
+import type { SummaryTarget } from "../lib/decisionQueue";
 import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
@@ -15,6 +17,11 @@ import type { MeproCard } from "../lib/mepro";
 import { taskLines, type whereOf } from "../lib/work";
 
 type Props = {
+  overlap: OverlapState;
+  sessions: Session[];
+  onPeer: (id: string) => void;
+  reveal?: SummaryTarget;
+  onRevealed?: () => void;
   session: Session;
   project: Project;
   state: ChangeState | undefined;
@@ -62,8 +69,18 @@ function readClosed(): string[] {
   }
 }
 
-function useClosed(): [Set<string>, (id: string) => void] {
+function useClosed(reveal?: SummaryTarget): [Set<string>, (id: string) => void] {
   const [closed, setClosed] = useState(() => new Set(readClosed()));
+  // Abrir um destino da fila não altera a preferência salva pelo usuário.
+  useEffect(() => {
+    if (!reveal) return;
+    setClosed(prev => {
+      if (!prev.has(reveal)) return prev;
+      const next = new Set(prev);
+      next.delete(reveal);
+      return next;
+    });
+  }, [reveal]);
   const toggle = (id: string) =>
     setClosed((prev) => {
       const next = new Set(prev);
@@ -78,7 +95,7 @@ function useClosed(): [Set<string>, (id: string) => void] {
 function Fold({ id, title, meta, closed, onToggle, children }: { id: string; title: string; meta?: ReactNode; closed: Set<string>; onToggle: (id: string) => void; children: ReactNode }) {
   const open = !closed.has(id);
   return (
-    <section className="summary-fold" data-open={open}>
+    <section className="summary-fold" data-fold={id} data-open={open}>
       <button type="button" className="summary-fold-h" aria-expanded={open} onClick={() => onToggle(id)} data-tip={open ? "Recolher" : "Mostrar"}>
         <DropdownIcon />
         <h3 className="summary-h">{title}</h3>
@@ -196,13 +213,24 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
  * seção recolhe pelo título.
  */
-export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
-  const [closed, toggle] = useClosed();
+export function SessionSummary({ overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
+  const [closed, toggle] = useClosed(reveal);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!reveal || closed.has(reveal)) return;
+    const selector = reveal === "feedback" ? ".feedback-controls" : `[data-fold="${reveal}"]`;
+    const section = root.current?.querySelector<HTMLElement>(selector);
+    section?.scrollIntoView({ block: "start" });
+    onRevealed?.();
+  }, [reveal, closed, onRevealed]);
   const items = useChatItems(session.id);
   const entries = useTranscript(session.id);
   const todos = latestTodos(items);
   const activity = recentActivity(entries, session.cwd);
   const cr = crOf(state);
+  const { comparison, busy, stale, count, compare } = overlap;
+  const matches = comparison?.pairs.filter(p => p.left === session.id || p.right === session.id) ?? [];
+  const base = comparison?.bases.get(session.id);
   const builds = buildsOf(buildState);
   const status = cardStatus(session, cr, buildState);
   const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
@@ -229,7 +257,7 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
   const review = cr?.review === "approved" ? `Aprovado${cr.approvedBy.length ? ` por ${cr.approvedBy.join(", ")}` : ""}` : cr?.review === "changes" ? "Mudanças pedidas" : "Esperando review";
 
   return (
-    <div className="summary">
+    <div className="summary" ref={root}>
       <Fold id="numbers" title="Visão geral" closed={closed} onToggle={toggle}>
         <div className="summary-tiles">
           <Tile
@@ -288,6 +316,43 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
         )}
       </Fold>
 
+      {!maestro && (
+        <Fold id="overlap" title="Entre sessões" meta={matches.length ? `${matches.length} em comum` : undefined} closed={closed} onToggle={toggle}>
+          <div className="overlap-actions">
+            <button className="btn btn-ghost btn-xs" type="button" disabled={busy || count < 2} onClick={compare}>
+              {busy ? "Comparando…" : comparison || stale ? "Atualizar comparação" : "Comparar alterações"}
+            </button>
+            <span>{count} {count === 1 ? "sessão" : "sessões"}</span>
+          </div>
+          <div role="status" className="summary-empty">
+            {count < 2 ? "Abra outra sessão para comparar." : stale ? "As sessões mudaram. Atualize a comparação." : comparison ? (
+              <>
+                {new Date(comparison.at).toLocaleTimeString("pt-BR")} · {base ? "Base " + base : "Base desconhecida"}
+                {comparison.estimated && <div>Há bases estimadas pela branch padrão.</div>}
+                {!!comparison.partial && <div className="overlap-warning">Comparação parcial em {comparison.partial} de {count} sessões. Pode haver outros arquivos em comum.</div>}
+                {!matches.length && !comparison.partial && <div>Nenhum arquivo em comum com esta sessão.</div>}
+                <div>Atualize após novas alterações.</div>
+              </>
+            ) : "Verifique se outras sessões alteraram os mesmos arquivos."}
+          </div>
+          {matches.map(pair => {
+            const peer = sessions.find(s => s.id === (pair.left === session.id ? pair.right : pair.left));
+            if (!peer) return null;
+            return (
+              <div key={peer.id} className="overlap-peer">
+                <button type="button" onClick={() => onPeer(peer.id)} title={peer.branch ?? peer.title}>{peer.title} →</button>
+                {pair.shared ? <span className="overlap-warning">Pasta compartilhada</span> : (
+                  <details open={pair.paths.length <= 3}>
+                    <summary>{pair.paths.length === 1 ? "1 arquivo em comum" : pair.paths.length + " arquivos em comum"}</summary>
+                    {pair.paths.map(path => <code key={path}>{path}</code>)}
+                  </details>
+                )}
+              </div>
+            );
+          })}
+        </Fold>
+      )}
+
       <Fold id="task" title={maestro ? "PDD" : "Tarefa"} meta={todos?.length ? `${todoDone} de ${todos.length}` : undefined} closed={closed} onToggle={toggle}>
         <div className="summary-box">
           <div className="summary-title" title={session.title}>
@@ -298,6 +363,7 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
               <LinkIcon /> {session.card.key} · {lines.status ?? (session.card.tracker === "jira" ? "Jira" : "ME.PRO")}
             </button>
           )}
+          {session.launch?.profileName && <div className="summary-sub">Perfil inicial · {session.launch.profileName}</div>}
           {lines.place && (
             <div className="summary-sub" title={maestro ? session.cwd : undefined}>
               {lines.place}

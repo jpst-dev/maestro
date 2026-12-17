@@ -13,7 +13,7 @@ import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { displayTitle, projectsFromPaths } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
-import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
+import { applyActivity, notificationFor } from "./lib/attention";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
@@ -22,6 +22,9 @@ import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
+import { decisionQueue, nextDecision, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
+import { matchesSearch } from "./lib/search";
+import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
 import { GrantPanel } from "./components/GrantPanel";
 import { canRelaunch, grantFor, grantStamp, type Grant } from "./lib/grant";
@@ -39,7 +42,7 @@ import { StaffLines } from "./components/StaffLines";
 import { Partitura } from "./components/Partitura";
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
-import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, type PermissionRequest } from "./lib/permissions";
+import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
 import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
@@ -100,6 +103,8 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [summaryRequest, setSummaryRequest] = useState<{ id: string; section: SummaryTarget } | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   // Projeto já escolhido ao abrir a nova tarefa pelo "+" do projeto.
@@ -212,7 +217,11 @@ export default function App() {
   }, [selectedId, loaded]);
 
   // Sessão na tela: os eventos chegam fora do ciclo do React.
-  const selectedRef = useRef(selectedId);
+  const pageOpen = settingsOpen || onboardingOpen;
+  const visibleClaude = selectedId && view === "sessions" && !pageOpen && (centers[selectedId] ?? NEW_CENTER).active === "claude"
+    ? selectedId : null;
+  const visibleClaudeRef = useRef(visibleClaude);
+  visibleClaudeRef.current = visibleClaude;
   const centersRef = useRef(centers);
   centersRef.current = centers;
   // O fim de um terminal comum fecha a aba dele (lido pelo listener de pty://exit).
@@ -220,19 +229,18 @@ export default function App() {
   // Abas reabertas para aplicar a concessão do PDD: o fim do Claude velho
   // reabre a aba (com --resume) em vez de marcá-la como encerrada.
   const relaunching = useRef(new Set<string>());
-  selectedRef.current = selectedId;
 
   // Abrir a sessão (ou voltar para a janela com ela na tela) conta como ver.
   useEffect(() => {
     const markSeen = () => {
-      const id = selectedRef.current;
+      const id = visibleClaudeRef.current;
       if (!id || !document.hasFocus()) return;
       setSessions((prev) => (prev.some((s) => s.id === id && s.unseen) ? prev.map((s) => (s.id === id ? { ...s, unseen: false } : s)) : prev));
     };
     markSeen();
     window.addEventListener("focus", markSeen);
     return () => window.removeEventListener("focus", markSeen);
-  }, [selectedId]);
+  }, [visibleClaude]);
 
   // Saída dos terminais, estado vindo dos hooks e da statusLine, fim dos processos.
   useEffect(() => {
@@ -257,7 +265,7 @@ export default function App() {
       }),
       listen<ActivityPayload>("pty://activity", ({ payload }) => {
         if (payload.status !== "finished") noteUserInput(payload.id);
-        const watching = payload.id === selectedRef.current && document.hasFocus();
+        const watching = payload.id === visibleClaudeRef.current && document.hasFocus();
         // Estado anterior guardado aqui: dois eventos seguidos (pedido de
         // permissão + aviso) chegam antes do React atualizar a lista.
         const session = sessionsRef.current.find((s) => s.id === payload.id);
@@ -425,7 +433,7 @@ export default function App() {
     const { title, card, context, parent, work } = plan;
     // Sem modo escolhido (MCP, quadro, ME.PRO), vale o padrão das Configurações.
     const launch = { ...plan.launch, mode: plan.launch?.mode ?? settings.permissionMode };
-    const prompt = withRequest(plan.prompt, plan.request ?? "");
+    const prompt = withRequest(plan.prompt, plan.request ?? "", plan.profileInstructions);
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
     // Formato do Orca: o que copiar/ligar vem do checkout principal; o setup,
@@ -498,7 +506,7 @@ export default function App() {
         if (!project) throw new Error("Projeto não encontrado");
         step("mepro", { state: "run", at: Date.now() });
         const card = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
-        plan = { ...bugPlan(card, plan.bug, settings.meproUrl), request: plan.request, launch: plan.launch };
+        plan = { ...bugPlan(card, plan.bug, settings.meproUrl), request: plan.request, launch: plan.launch, profileInstructions: plan.profileInstructions };
         if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
         step("mepro", { state: "done", label: `Tarefa ${card.key} pronta no ME.PRO`, detail: card.titulo ?? undefined });
         step("worktree", { detail: target.kind === "new-worktree" ? target.branch : undefined });
@@ -948,9 +956,33 @@ export default function App() {
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "error", error: message } : s)));
   }, []);
 
-  const next = nextInQueue(sessions, selectedId);
+  const overlap = useOverlap(sessions, mrs);
+  const requests = useDecisionRequests();
+  const previousRows = useRef<DecisionRow[]>([]);
+  const decisions = useMemo(() =>
+    decisionQueue({ sessions, mrs, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
+    [sessions, mrs, builds, checkedAt, requests, overlap.comparison]);
+  useEffect(() => { previousRows.current = decisions; }, [decisions]);
+  const visibleDecisions = filter === "attention" && query.trim()
+    ? decisions.filter(({ session }) => matchesSearch(session, allProjects.find(p => p.id === session.projectId), query))
+    : decisions;
+
+  const openDecision = (id: string, key: string) => {
+    const row = visibleDecisions.find(item => item.sessionId === id);
+    const reason = row?.reasons.find(r => r.key === key);
+    if (!reason || !sessionsRef.current.some(s => s.id === id)) return;
+    setSettingsOpen(false);
+    setOnboardingOpen(false);
+    setSelectedId(id);
+    setView("sessions");
+    selectTab(id, "claude");
+    const { target } = reason;
+    if (target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
+    else if (target === "terminal" || target === "chat") setSessionView(id, target);
+  };
+  const next = nextDecision(visibleDecisions, visibleClaude);
   const goToNext = () => {
-    if (next) setSelectedId(next.id);
+    if (next) openDecision(next.sessionId, next.reasons[0].key);
   };
 
   /** Troca a aba entre o terminal e o chat (o Claude é o mesmo). */
@@ -1078,7 +1110,6 @@ export default function App() {
     );
   };
 
-  const pageOpen = settingsOpen || onboardingOpen;
   const anyDialog = dialogOpen || closing !== null || editingId !== null || pageOpen || importRoot !== null;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
@@ -1097,7 +1128,10 @@ export default function App() {
         const c = centerOf(selectedId);
         selectTab(selectedId, cycleTab(tabOrder(c, fileTabs[selectedId] ?? []), c.active, action.step));
       }
-      if (action.type === "toggle-attention") setFilter((f) => (f === "all" ? "attention" : "all"));
+      if (action.type === "toggle-attention") {
+        if (sidebarCollapsed) setCollapsedSaved(false);
+        setFilter(f => sidebarCollapsed || f === "all" ? "attention" : "all");
+      }
       if (action.type === "next-attention") goToNext();
       if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
       if (action.type === "toggle-code") toggleCode();
@@ -1126,8 +1160,8 @@ export default function App() {
   const onClaude = !!current && centerOf(current.id).active === "claude";
   const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
   const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
-  const pending = attentionQueue(sessions).length;
-  const nextProject = next ? allProjects.find((p) => p.id === next.projectId) : undefined;
+  const pending = decisions.length;
+  const nextProject = next ? allProjects.find((p) => p.id === next.session.projectId) : undefined;
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
@@ -1194,6 +1228,11 @@ export default function App() {
         selectedId={selectedId}
         filter={filter}
         onFilter={setFilter}
+        query={query}
+        onQuery={setQuery}
+        decisions={visibleDecisions}
+        pending={pending}
+        onDecision={openDecision}
         onSelect={(id) => {
           setSelectedId(id);
           setView("sessions");
@@ -1259,10 +1298,10 @@ export default function App() {
               className="attention-pill"
               disabled={!next}
               onClick={goToNext}
-              data-tip={next ? `Ir para ${nextProject?.name ?? ""} · ${next.title}` : "Nenhuma outra sessão precisa de você"}
+              data-tip={next ? `Ir para ${nextProject?.name ?? ""} · ${next.session.title}` : "Nenhuma outra sessão precisa de você"}
             >
               <AttentionIcon />
-              <b>{pending}</b> {pending === 1 ? "precisa" : "precisam"} de você
+              <b>{visibleDecisions.length === pending ? pending : visibleDecisions.length + "/" + pending}</b> {visibleDecisions.length === 1 ? "precisa" : "precisam"} de você
               <span className="mono">{shortcutLabel("U")}</span>
             </button>
           )}
@@ -1530,7 +1569,7 @@ export default function App() {
                 resume={s.status === "paused" ? resumeRequest(s) : null}
                 deferred={s.status === "paused" && settings.resumeMode === "lazy" && !s.restarts}
                 grant={grantFor(s, sessions)}
-                visible={s.id === selectedId && view === "sessions" && !pageOpen && centerOf(s.id).active === "claude"}
+                visible={s.id === visibleClaude}
                 focus={s.view !== "chat"}
                 onStarted={onStarted}
                 onSpawnError={onSpawnError}
@@ -1579,6 +1618,7 @@ export default function App() {
                   searchSignal={findSignal}
                   openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
                   sideSignal={sideSignal}
+                  showSummary={summaryRequest?.id === current.id}
                   onLayout={setCodeLayout}
                   showEditor={fileShown}
                   fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
@@ -1612,6 +1652,16 @@ export default function App() {
                   summary={
                     currentProject && (
                       <SessionSummary
+                        overlap={overlap}
+                        sessions={sessions}
+                        onPeer={id => {
+                          if (!sessionsRef.current.some(s => s.id === id)) return;
+                          setSelectedId(id);
+                          selectTab(id, "claude");
+                          setSummaryRequest({ id, section: "overlap" });
+                        }}
+                        reveal={summaryRequest?.id === current.id ? summaryRequest.section : undefined}
+                        onRevealed={() => setSummaryRequest(null)}
                         session={current}
                         project={currentProject}
                         state={mrs[current.id]}

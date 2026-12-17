@@ -34,6 +34,12 @@ describe("gravações das sessões", () => {
   });
 });
 
+it("migra configurações anteriores aos perfis e respeita exclusões", async () => {
+  disk.get.mockResolvedValueOnce({}).mockResolvedValueOnce({ agentProfiles: [] });
+  expect((await loadSettings()).agentProfiles).toHaveLength(4);
+  expect((await loadSettings()).agentProfiles).toEqual([]);
+});
+
 describe("modo de retorno", () => {
   it("começa por clique nas duas edições", async () => {
     expect((await loadSettings()).feedbackMode).toBe("button");

@@ -157,7 +157,7 @@ export type Session = {
 export type SessionView = "terminal" | "chat";
 
 /** Como abrir o Claude de uma tarefa nova; vazio = o padrão das Configurações. */
-export type Launch = { model?: string | null; effort?: string | null; mode?: string | null };
+export type Launch = { profileName?: string; model?: string | null; effort?: string | null; mode?: string | null };
 
 export type Worktree = { path: string; branch: string | null; main: boolean; root?: string; warning?: string };
 

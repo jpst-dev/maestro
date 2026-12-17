@@ -106,14 +106,16 @@ export type TaskPlan = {
   launch?: Launch | null;
   /** O que a pessoa escreveu no campo de pedido; vai depois do prompt da origem. */
   request?: string | null;
+  profileInstructions?: string;
 };
 
 /**
  * Primeiro pedido: o da origem (ler o card, a issue…) seguido do que a pessoa
  * escreveu na Nova tarefa. Sem origem, só o que ela escreveu.
  */
-export function withRequest(prompt: string | null, request: string): string | null {
+export function withRequest(prompt: string | null, request: string, instructions = ""): string | null {
   const r = request.trim();
+  if ((prompt || r) && instructions.trim()) prompt = [prompt, instructions.trim()].filter(Boolean).join("\n\n");
   if (!r) return prompt;
   return prompt ? `${prompt}\n\nO que eu quero nesta tarefa: ${r}` : r;
 }

@@ -55,16 +55,6 @@ export function needsYou(s: Pick<Session, "status" | "unseen">): boolean {
   return s.status === "input" || (!!s.unseen && (s.status === "finished" || s.status === "error"));
 }
 
-/** Fila "precisa de você", da mais antiga para a mais nova. */
-export function attentionQueue<T extends Session>(sessions: T[]): T[] {
-  return sessions.filter(needsYou).sort((a, b) => (a.attentionAt ?? 0) - (b.attentionAt ?? 0));
-}
-
-/** Próxima sessão da fila que não é a atual. */
-export function nextInQueue(sessions: Session[], currentId: string | null): Session | null {
-  return attentionQueue(sessions).find((s) => s.id !== currentId) ?? null;
-}
-
 /**
  * Aplica um evento dos hooks. `watching` = a sessão está na tela e a janela
  * em foco; nesse caso "terminou" já conta como visto.

@@ -132,6 +132,7 @@ type Props = {
   openRequest?: { path: string; diff: boolean; n: number } | null;
   /** Muda a cada pedido de abrir/recolher o painel da sessão (botão da faixa e atalho). */
   sideSignal?: number;
+  showSummary?: boolean;
   /** Avisa o app se o editor está aberto e se a coluna está aberta, para ajustar a largura. */
   onLayout?: (layout: { editor: boolean; expanded: boolean }) => void;
   /** O editor aparece só quando a aba de um arquivo está escolhida no app. */
@@ -148,7 +149,7 @@ type Props = {
   ship?: ShipProps;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, onLayout, showEditor, fileRequest, onFiles, summary, browser, ship }: Props) {
+export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, showSummary, onLayout, showEditor, fileRequest, onFiles, summary, browser, ship }: Props) {
   const panel = panelOf(sessionId);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -629,6 +630,12 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     lastLayout.current = key;
     onLayout?.({ editor: panel.editor, expanded: !layout.collapsed });
   });
+  useEffect(() => {
+    if (!showSummary) return;
+    panel.inspector = "summary";
+    setCollapsed(false);
+  }, [showSummary]);
+
   const lastSideSignal = useRef(sideSignal);
   useEffect(() => {
     if (sideSignal === lastSideSignal.current) return;

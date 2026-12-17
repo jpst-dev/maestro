@@ -1,3 +1,4 @@
+import { readProfiles, type AgentProfile } from "./agentProfiles";
 import type { MeproFlow } from "./mepro";
 import { readArchived, type ArchivedSession } from "./archive";
 import { load } from "@tauri-apps/plugin-store";
@@ -12,6 +13,7 @@ import type { FeedbackMode } from "./feedback";
 const FILE = "workspace.json";
 
 export type Settings = {
+  agentProfiles: AgentProfile[];
   /** Argumentos extras passados ao `claude` em toda sessão nova (ex.: --model opus). */
   claudeArgs: string;
   /** Modelo das sessões novas (apelido do `--model`; vazio = o da conta). */
@@ -58,7 +60,7 @@ export type Settings = {
   onboarded: boolean;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", onboarded: false };
+export const DEFAULT_SETTINGS: Settings = { agentProfiles: readProfiles(undefined), claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", onboarded: false };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
@@ -91,11 +93,11 @@ export function saveSessions(sessions: Session[], durable = false) {
 
 export async function loadSettings(): Promise<Settings> {
   const saved = (await (await store()).get<Partial<Settings>>("settings")) ?? {};
-  return { ...DEFAULT_SETTINGS, ...saved, mcp: { ...DEFAULT_SETTINGS.mcp, ...saved.mcp } };
+  return { ...DEFAULT_SETTINGS, ...saved, agentProfiles: readProfiles(saved.agentProfiles), mcp: { ...DEFAULT_SETTINGS.mcp, ...saved.mcp } };
 }
 
 export async function saveSettings(settings: Settings) {
-  await (await store()).set("settings", settings);
+  await (await store()).set("settings", { ...settings, agentProfiles: readProfiles(settings.agentProfiles) });
 }
 
 /** Sessões arquivadas depois do merge (as mais novas primeiro). */

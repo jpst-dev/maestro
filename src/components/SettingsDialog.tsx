@@ -1,3 +1,5 @@
+import { readProfiles } from "../lib/agentProfiles";
+import { AgentProfiles } from "./AgentProfiles";
 import { useEffect, useRef, useState } from "react";
 import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import type { Settings } from "../lib/storage";
@@ -62,10 +64,11 @@ const FIXED_SHORTCUTS: [string, string][] = [
   ["Ctrl+Shift+`", "Novo terminal na pasta da sessão"],
 ];
 
-type Section = "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
+type Section = "profiles" | "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
 const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["sessions", "Sessões", ClaudeIcon],
   ["tasks", "Tarefas", NewTaskIcon],
+  ["profiles", "Perfis de agentes", ClaudeIcon],
   ["integrations", "Integrações", IntegrationsIcon],
   ["shortcuts", "Atalhos", KeyboardIcon],
   ["support", "Suporte", AttentionIcon],
@@ -75,6 +78,7 @@ const SECTIONS: [Section, string, () => React.ReactElement][] = [
 export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<Section>("sessions");
+  const [agentProfiles, setAgentProfiles] = useState(settings.agentProfiles);
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
@@ -123,6 +127,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
 
   const build = (): Settings => ({
             ...settings,
+            agentProfiles: readProfiles(agentProfiles.map(p => p.name.trim() ? p : settings.agentProfiles.find(saved => saved.id === p.id))),
             claudeArgs: claudeArgs.trim(),
             model,
             effort,
@@ -156,7 +161,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  }, [agentProfiles, claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
   const back = () => {
     if (timer.current !== undefined) {
       window.clearTimeout(timer.current);
@@ -187,6 +192,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
       </nav>
       <form className="settings-content" onSubmit={(e) => e.preventDefault()}>
         <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
+
+        {section === "profiles" && <AgentProfiles profiles={agentProfiles} onChange={setAgentProfiles} />}
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "sessions"}>
           <Group title="Claude">
