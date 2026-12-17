@@ -1,5 +1,5 @@
 import type { Session } from "../types";
-import { AUTO_LIMIT, automationFor, decideFeedback, type Feedback, type FeedbackAction, type FeedbackMode } from "../lib/feedback";
+import { AUTO_LIMIT, FEEDBACK_HINT, automationFor, decideFeedback, type Feedback, type FeedbackAction, type FeedbackMode } from "../lib/feedback";
 
 export type FeedbackHandler = (id: string, action: FeedbackAction | "open") => void;
 
@@ -44,8 +44,11 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
         <button className="btn btn-ghost btn-xs" type="button" onClick={() => onAction(id, "reviewed")}>Dispensar e pausar</button>
       )}
       {showPolicy && !deliveryIssue && (
-        <div className="feedback-policy">
-          <span>{paused ? "Pausado" : limit ? "Limite atingido" : "Automático"} · {count}/{AUTO_LIMIT}</span>
+        <div className="feedback-policy" title={FEEDBACK_HINT}>
+          <span>
+            {!paused && limit ? `Correções automáticas esgotadas · ${count} de ${AUTO_LIMIT}`
+              : `Correção automática ${paused ? "pausada" : "do PR"} · ${count} de ${AUTO_LIMIT} usadas`}
+          </span>
           <button type="button" className="link-btn" onClick={() => onAction(id, paused ? "resume" : "pause")}>
             {paused ? "Retomar" : "Pausar"}
           </button>
