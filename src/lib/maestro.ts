@@ -44,11 +44,18 @@ export function pddMarkdown(pdd: MeproCard, docs: string, tree: MeproCard[], ses
   ].join("\n");
 }
 
-/** Primeiro pedido da aba maestro: conduz a divisão do PDD com uma única aprovação. */
-export function maestroPrompt(key: string, focus: string | null): string {
-  return [
-    `Você é o maestro do PDD ${key} no Maestro: coordena o PDD inteiro (todas as histórias) a partir desta pasta.` +
-      (focus ? ` Comece pela história ${focus}, que foi a colada na Nova tarefa.` : ""),
+/** Variáveis do modelo do maestro: a chave do PDD e o trecho da história em foco (vazio sem história). */
+export const MAESTRO_VARS = ["pdd", "foco"] as const;
+
+/**
+ * Padrão do primeiro pedido da aba maestro: conduz a divisão do PDD com uma
+ * única aprovação. É o texto que Configurações › Prompts mostra; a pessoa pode
+ * salvar outro em `modelos/maestro.md`. O texto só orienta: concessões,
+ * ferramentas e modo de permissão do maestro não dependem dele.
+ */
+export const DEFAULT_MAESTRO_TEMPLATE =
+  [
+    "Você é o maestro do PDD {pdd} no Maestro: coordena o PDD inteiro (todas as histórias) a partir desta pasta. {foco}",
     "",
     "1. Leia o PDD.md desta pasta: descrição, docs, histórias e tarefas com status, e quais já têm aba aberta. Se precisar de mais, leia pelo MCP do ME.PRO (getIssue, getIssueChildren).",
     "2. Descubra os repositórios: list_projects do Maestro, os títulos e descrições das histórias (costumam listar os repositórios) e, se precisar, o código dos projetos (só leitura).",
@@ -63,23 +70,63 @@ export function maestroPrompt(key: string, focus: string | null): string {
     "Pergunte sempre, mesmo depois do ok: antes de clonar um repositório novo (add_project), de editar ou cancelar um card que já existe, de mudar o escopo de uma aba filha que está trabalhando e de mudar status de card.",
     "Não precisa perguntar para ler, comparar, escrever nesta pasta e mandar avisos informativos às abas filhas (send_to_session).",
     "Regra: não edite código. Você lê os repositórios e escreve só nesta pasta (o PDD.md é do app; o contrato.md e suas notas são seus).",
-  ].join("\n");
+  ].join("\n") + "\n";
+
+/** Primeiro pedido da aba maestro, do modelo salvo (`template`) ou do padrão. Variável desconhecida fica como texto. */
+export function maestroPrompt(key: string, focus: string | null, template?: string | null): string {
+  const vars: Record<string, string> = { pdd: key, foco: focus ? `Comece pela história ${focus}, que foi a colada na Nova tarefa.` : "" };
+  return (template?.trim() ? template : DEFAULT_MAESTRO_TEMPLATE)
+    .replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m)
+    .replace(/[ \t]+$/gm, "")
+    .trim();
 }
 
-/** Contexto que a pessoa trouxe ao abrir o maestro: texto e arquivos (copiados para `anexos/`). */
-export type MaestroExtra = { request: string; files: string[]; model: string; effort: string };
+/** Avisos sobre um modelo do maestro: o que ele deixa de dizer ao Claude. Nenhum impede salvar. */
+export function maestroTemplateIssues(text: string): string[] {
+  const used = new Set([...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]));
+  const unknown = [...used].filter((v) => !(MAESTRO_VARS as readonly string[]).includes(v));
+  return [
+    !used.has("pdd") && "O modelo não usa {pdd}: o pedido não dirá qual é o PDD.",
+    !used.has("foco") && "O modelo não usa {foco}: a história colada na Nova tarefa ou escolhida no Quadro não será citada.",
+    !text.includes("PDD.md") && "O modelo não cita o PDD.md: é nele que o app grava a descrição, as histórias e as abas abertas do PDD.",
+    unknown.length > 0 && `${unknown.length === 1 ? "Variável desconhecida" : "Variáveis desconhecidas"}: ${unknown.map((v) => `{${v}}`).join(", ")}. Vai para o pedido como texto, sem troca.`,
+  ].filter((x): x is string => !!x);
+}
+
+/**
+ * O que a pessoa escolheu na Nova tarefa ao abrir o maestro: o texto final do
+ * editor (`null` abre sem mensagem; ausente, vale o modelo), os arquivos
+ * (copiados para `anexos/`), o modelo e o esforço.
+ */
+export type MaestroExtra = { firstPrompt?: string | null; files: string[]; model: string; effort: string };
+
+const refToken = (r: string) => (/\s/.test(r) ? `@"${r}"` : `@${r}`);
 
 /**
  * Primeiro pedido com o contexto da pessoa no fim: o texto e os anexos como
- * `@anexos/arquivo`, que o Claude Code lê junto com o pedido.
+ * `@anexos/arquivo`, que o Claude Code lê junto com o pedido. Cada anexo entra
+ * uma vez (o que a pessoa já citou no texto não é repetido). Sem pedido, não
+ * há mensagem: os anexos sozinhos não viram um envio.
  */
-export function withMaestroContext(prompt: string, request: string, refs: string[]): string {
+export function withMaestroContext(prompt: string | null, request: string, refs: string[]): string | null {
+  if (!prompt?.trim()) return null;
   const text = request.trim();
-  if (!text && !refs.length) return prompt;
+  const fresh = [...new Set(refs)].filter((r) => !prompt.includes(refToken(r)));
+  if (!text && !fresh.length) return prompt;
   const parts = [prompt, "", "Contexto que eu trouxe para este PDD (leve em conta na leitura e na proposta):"];
   if (text) parts.push("", text);
-  if (refs.length) parts.push("", "Arquivos anexados (cópias na pasta anexos/ desta pasta):", refs.map((r) => (/\s/.test(r) ? `@"${r}"` : `@${r}`)).join(" "));
+  if (fresh.length) parts.push("", "Arquivos anexados (cópias na pasta anexos/ desta pasta):", fresh.map(refToken).join(" "));
   return parts.join("\n");
+}
+
+/**
+ * Mensagem que o maestro recebe ao abrir. Pela Nova tarefa, é o texto do
+ * editor (`firstPrompt`); pela barra lateral ou pelo Quadro, o modelo salvo ou
+ * o padrão. `refs` são os anexos já copiados para a pasta do PDD.
+ */
+export function maestroFirstPrompt(key: string, focus: string | null, o: { template?: string | null; firstPrompt?: string | null; refs: string[] }): string | null {
+  const text = o.firstPrompt !== undefined ? o.firstPrompt?.trim() || null : maestroPrompt(key, focus, o.template);
+  return withMaestroContext(text, "", o.refs);
 }
 
 /** Modelo e esforço do maestro: o escolhido ao abrir, senão o padrão do maestro, senão o das sessões. */

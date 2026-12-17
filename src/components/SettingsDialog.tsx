@@ -1,10 +1,11 @@
 import { readProfiles } from "../lib/agentProfiles";
 import { AgentProfiles } from "./AgentProfiles";
+import { PromptTemplates, type LeaveGuard } from "./PromptTemplates";
 import { useEffect, useRef, useState } from "react";
 import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
-import { DEFAULT_MEPRO_URL, DEFAULT_TEMPLATES, TEMPLATE_ORIGINS, type TemplateOrigin } from "../lib/source";
+import { DEFAULT_MEPRO_URL } from "../lib/source";
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { invoke } from "../lib/diagnostics";
@@ -15,7 +16,7 @@ import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedbac
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdate, useUpdate } from "../lib/update";
-import { AttentionIcon, BackIcon, ClaudeIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
+import { AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
 import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
@@ -64,10 +65,11 @@ const FIXED_SHORTCUTS: [string, string][] = [
   ["Ctrl+Shift+`", "Novo terminal na pasta da sessão"],
 ];
 
-type Section = "profiles" | "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
+type Section = "profiles" | "prompts" | "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
 const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["sessions", "Sessões", ClaudeIcon],
   ["tasks", "Tarefas", NewTaskIcon],
+  ["prompts", "Prompts", FileIcon],
   ["profiles", "Perfis de agentes", ClaudeIcon],
   ["integrations", "Integrações", IntegrationsIcon],
   ["shortcuts", "Atalhos", KeyboardIcon],
@@ -162,13 +164,20 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
     timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentProfiles, claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
-  const back = () => {
-    if (timer.current !== undefined) {
-      window.clearTimeout(timer.current);
-      onSave(buildRef.current());
-    }
-    onCancel();
+  // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
+  const promptGuard = useRef<LeaveGuard | null>(null);
+  const leave = (proceed: () => void) => {
+    if (section === "prompts" && promptGuard.current) promptGuard.current(proceed);
+    else proceed();
   };
+  const back = () =>
+    leave(() => {
+      if (timer.current !== undefined) {
+        window.clearTimeout(timer.current);
+        onSave(buildRef.current());
+      }
+      onCancel();
+    });
   // Esc volta, como fechava o diálogo.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -185,7 +194,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           <BackIcon /> Voltar
         </button>
         {SECTIONS.map(([id, label, Icon]) => (
-          <button key={id} type="button" className="settings-nav-item" aria-current={section === id || undefined} onClick={() => setSection(id)}>
+          <button key={id} type="button" className="settings-nav-item" aria-current={section === id || undefined} onClick={() => id !== section && leave(() => setSection(id))}>
             <Icon /> {label}
           </button>
         ))}
@@ -194,6 +203,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
 
         {section === "profiles" && <AgentProfiles profiles={agentProfiles} onChange={setAgentProfiles} />}
+        {section === "prompts" && <PromptTemplates guard={promptGuard} />}
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "sessions"}>
           <Group title="Claude">
@@ -304,16 +314,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             </Row>
             <Row
               label="Primeiro pedido"
-              hint={
-                <>
-                  O texto que vai sozinho para o Claude quando a tarefa nasce de cada origem. Editar abre o arquivo no seu editor. Variáveis:{" "}
-                  <span className="mono">{"{chave}"}</span>, <span className="mono">{"{titulo}"}</span>, <span className="mono">{"{numero}"}</span> e{" "}
-                  <span className="mono">{"{url}"}</span>.
-                </>
-              }
-              stack
+              hint="O texto que abre a tarefa conforme a origem (card, issue, link) agora é editado em Prompts."
             >
-              <PromptTemplates />
+              <button type="button" className="btn-small" onClick={() => setSection("prompts")}>
+                Abrir Prompts
+              </button>
             </Row>
             <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint={FEEDBACK_HINT} stack>
               <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
@@ -481,7 +486,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           ))}
         </dl>
         </div>
-        {section !== "support" && <p className="muted small settings-saved">As mudanças são salvas na hora. Sessões já abertas não mudam.</p>}
+        {section !== "support" && (
+          <p className="muted small settings-saved">
+            {section === "prompts" ? "Os modelos só mudam ao clicar em Salvar. Sessões já abertas não mudam." : "As mudanças são salvas na hora. Sessões já abertas não mudam."}
+          </p>
+        )}
       </form>
     </div>
   );
@@ -966,49 +975,5 @@ function BuildServerConnect(p: {
         </>
       )}
     </Integration>
-  );
-}
-
-const TEMPLATE_LABELS: Record<TemplateOrigin, string> = {
-  card: "Card do ME.PRO",
-  jira: "Issue do Jira",
-  issue: "Issue do GitHub ou GitLab",
-  link: "Link",
-};
-
-/** Modelos do primeiro pedido: editados num arquivo, fora do app; sem arquivo, vale o padrão. */
-function PromptTemplates() {
-  const [custom, setCustom] = useState<Partial<Record<TemplateOrigin, string>>>({});
-  const [error, setError] = useState<string | null>(null);
-  const load = () => void invoke<Partial<Record<TemplateOrigin, string>>>("templates_read").then(setCustom, () => {});
-  useEffect(() => {
-    load();
-    // Volta do editor: atualiza Padrão/Personalizado.
-    window.addEventListener("focus", load);
-    return () => window.removeEventListener("focus", load);
-  }, []);
-  const run = (p: Promise<unknown>) => p.then(() => (setError(null), load()), (e) => setError(String(e)));
-  return (
-    <>
-      <div className="template-list">
-        {TEMPLATE_ORIGINS.map((o) => (
-          <div key={o} className="update-row template-row">
-            <span>{TEMPLATE_LABELS[o]}</span>
-            <span className={`small${custom[o] ? "" : " muted"}`}>{custom[o] ? "Personalizado" : "Padrão"}</span>
-            <button type="button" className="btn-small" onClick={() => run(invoke("template_edit", { origin: o, default: DEFAULT_TEMPLATES[o] }))}>
-              Editar
-            </button>
-            {custom[o] ? (
-              <button type="button" className="btn-small btn-ghost" onClick={() => run(invoke("template_reset", { origin: o }))}>
-                Restaurar padrão
-              </button>
-            ) : (
-              <span />
-            )}
-          </div>
-        ))}
-      </div>
-      {error && <p className="small hint error">{error}</p>}
-    </>
   );
 }

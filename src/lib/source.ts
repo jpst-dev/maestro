@@ -107,11 +107,29 @@ export type TaskPlan = {
   /** O que a pessoa escreveu no campo de pedido; vai depois do prompt da origem. */
   request?: string | null;
   profileInstructions?: string;
+  /**
+   * Texto final do editor da Nova tarefa. Ausente: o pedido é montado como
+   * sempre (MCP, quadro, ME.PRO). Texto: vai exatamente ele, no lugar de modelo,
+   * perfil e pedido. `null`: a sessão abre sem mensagem.
+   */
+  firstPrompt?: string | null;
 };
 
 /**
- * Primeiro pedido: o da origem (ler o card, a issue…) seguido do que a pessoa
- * escreveu na Nova tarefa. Sem origem, só o que ela escreveu.
+ * O que a sessão recebe ao abrir. Sem `firstPrompt`, origem + perfil + pedido.
+ * Com o texto do editor, só ele. Sem texto, nada: o arquivo da origem também
+ * fica de fora, senão o Claude receberia só a referência a ele.
+ */
+export function firstMessage(plan: TaskPlan): { prompt: string | null; context: string | null } {
+  if (plan.firstPrompt === undefined) return { prompt: withRequest(plan.prompt, plan.request ?? "", plan.profileInstructions), context: plan.context };
+  const prompt = plan.firstPrompt?.trim() || null;
+  return { prompt, context: prompt ? plan.context : null };
+}
+
+/**
+ * Primeiro pedido sugerido: o da origem (ler o card, a issue…), as instruções
+ * do perfil e o que a pessoa escreveu. Sem origem, só o que ela escreveu.
+ * É o texto que preenche o editor da Nova tarefa e o caminho de quem abre sem ele.
  */
 export function withRequest(prompt: string | null, request: string, instructions = ""): string | null {
   const r = request.trim();
@@ -124,7 +142,18 @@ export function withRequest(prompt: string | null, request: string, instructions
 export const TEMPLATE_ORIGINS = ["card", "jira", "issue", "link"] as const;
 export type TemplateOrigin = (typeof TEMPLATE_ORIGINS)[number];
 
-/** Texto com que o arquivo nasce ao clicar em Editar: o padrão do app, com variáveis. */
+/** Variáveis que cada origem preenche; as outras ficam como texto. */
+export const TEMPLATE_VARS: Record<TemplateOrigin, readonly string[]> = {
+  card: ["chave", "titulo"],
+  jira: ["chave", "titulo"],
+  issue: ["numero", "titulo"],
+  link: ["url"],
+};
+
+/**
+ * Padrão do app para cada origem, com variáveis: é o texto que as Configurações
+ * mostram e o que `planTask` gera. Para Jira e issue, vale com a issue lida.
+ */
 export const DEFAULT_TEMPLATES: Record<TemplateOrigin, string> = {
   card:
     "Vamos trabalhar no card {chave} do ME.PRO ({titulo}). " +
@@ -132,19 +161,46 @@ export const DEFAULT_TEMPLATES: Record<TemplateOrigin, string> = {
     "Não altere código nem o status do card antes de eu confirmar. " +
     'Nos commits, use a mensagem no formato "[TIME] ME.PRO {chave} - Tempo HHhMM - descrição": pegue o começo pronto (sigla do time e tempo trabalhado) com a ferramenta commit_info do MCP do Maestro (claude-workspace) e confirme o tempo comigo.\n',
   jira:
-    "Vamos trabalhar na issue {chave} do Jira ({titulo}). Leia a issue e me traga um resumo do que precisa ser feito e um plano curto. " +
+    "Vamos trabalhar na issue {chave} do Jira ({titulo}). Leia o texto dela e me traga um resumo do que precisa ser feito e um plano curto. " +
     "Não altere código antes de eu confirmar. Use a chave {chave} nos commits e no título do PR.\n",
   issue:
-    "Vamos trabalhar na issue #{numero} deste repositório ({titulo}). Leia a issue e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código. " +
+    "Vamos trabalhar na issue #{numero} deste repositório ({titulo}). Leia o texto dela e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código. " +
     "No PR, referencie a issue (Closes #{numero}).\n",
   link: "Vamos trabalhar a partir deste link: {url}. Leia o conteúdo e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código.\n",
 };
 
-/** Troca `{variável}` pelo valor (as desconhecidas ficam como estão) e tira o "()" de um título vazio. */
+/**
+ * Padrão do app quando a issue não pôde ser lida antes de abrir (Jira
+ * desconectado, issue não encontrada): o pedido manda o Claude buscar.
+ */
+const UNREAD_TEMPLATES: Partial<Record<TemplateOrigin, string>> = {
+  jira:
+    "Vamos trabalhar na issue {chave} do Jira. Leia a issue (pelo MCP do Jira, se houver) e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código. " +
+    "Use a chave {chave} nos commits e no título do PR.\n",
+  issue:
+    "Vamos trabalhar na issue #{numero} deste repositório. Leia a issue (gh ou glab, conforme o remoto) " +
+    "e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código.\n",
+};
+
+/** Padrão do app para a origem; `read: false` é a variante de Jira e issue sem a leitura prévia. */
+export function defaultTemplate(origin: TemplateOrigin, read = true): string {
+  return (!read && UNREAD_TEMPLATES[origin]) || DEFAULT_TEMPLATES[origin];
+}
+
+/** Variáveis do texto que a origem não preenche (sem repetir): ficam como estão no pedido. */
+export function unknownVars(origin: TemplateOrigin, text: string): string[] {
+  const found = [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+  return [...new Set(found)].filter((v) => !TEMPLATE_VARS[origin].includes(v));
+}
+
+/**
+ * Troca `{variável}` pelo valor (as desconhecidas ficam como estão). O
+ * parêntese de uma variável vazia some, como em "({titulo})" sem título.
+ */
 export function fillTemplate(text: string, vars: Record<string, string>): string {
   return text
+    .replace(/\s*\(\s*\{(\w+)\}\s*\)/g, (m, k: string) => (vars[k] === "" ? "" : m))
     .replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m)
-    .replace(/\s*\(\s*\)/g, "")
     .trim();
 }
 
@@ -186,11 +242,7 @@ export function planTask(title: string, source: Source | null, meproUrl = DEFAUL
         dirName: key,
         branch: `feature/${key}`,
         existingBranch: false,
-        prompt:
-          `Vamos trabalhar no card ${key} do ME.PRO${t ? ` (${t})` : ""}. ` +
-          "Leia o card pelo MCP do ME.PRO (getIssue; vínculos e filhos se ajudarem) e me traga um resumo do que precisa ser feito e um plano curto. " +
-          "Não altere código nem o status do card antes de eu confirmar. " +
-          `Nos commits, use a mensagem no formato "[TIME] ME.PRO ${key} - Tempo HHhMM - descrição": pegue o começo pronto (sigla do time e tempo trabalhado) com a ferramenta commit_info do MCP do Maestro (claude-workspace) e confirme o tempo comigo.`,
+        prompt: fillTemplate(defaultTemplate("card"), { chave: key, titulo: t }),
         context: null,
         card: { key, url: cardUrl(key, meproUrl) },
       };
@@ -203,12 +255,7 @@ export function planTask(title: string, source: Source | null, meproUrl = DEFAUL
         dirName: `${key}${suffix}`,
         branch: `feature/${key}${suffix}`,
         existingBranch: false,
-        prompt: details
-          ? `Vamos trabalhar na issue ${key} do Jira (${details.title}). Leia o texto dela e me traga um resumo do que precisa ser feito e um plano curto. ` +
-            "Não altere código antes de eu confirmar. " +
-            `Use a chave ${key} nos commits e no título do PR.`
-          : `Vamos trabalhar na issue ${key} do Jira. Leia a issue (pelo MCP do Jira, se houver) e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código. ` +
-            `Use a chave ${key} nos commits e no título do PR.`,
+        prompt: fillTemplate(defaultTemplate("jira", !!details), { chave: key, titulo: details?.title ?? "" }),
         context: details ? issueContext(details, "Jira") : null,
         card: details ? { key, url: details.url, tracker: "jira" } : null,
       };
@@ -231,11 +278,7 @@ export function planTask(title: string, source: Source | null, meproUrl = DEFAUL
         dirName: `issue-${source.number}${t ? `-${slugify(t)}` : ""}`,
         branch: `issue-${source.number}${t ? `-${slugify(t)}` : ""}`,
         existingBranch: false,
-        prompt: details
-          ? `Vamos trabalhar na issue #${source.number} deste repositório (${details.title}). Leia o texto dela e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código. ` +
-            `No PR, referencie a issue (Closes #${source.number}).`
-          : `Vamos trabalhar na issue #${source.number} deste repositório. Leia a issue (gh ou glab, conforme o remoto) ` +
-            "e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código.",
+        prompt: fillTemplate(defaultTemplate("issue", !!details), { numero: String(source.number), titulo: details?.title ?? "" }),
         context: details ? issueContext(details, "Issue") : null,
         card: null,
       };
@@ -245,7 +288,7 @@ export function planTask(title: string, source: Source | null, meproUrl = DEFAUL
         dirName: slugify(t || "tarefa"),
         branch: slugify(t || "tarefa"),
         existingBranch: false,
-        prompt: `Vamos trabalhar a partir deste link: ${source.url}. Leia o conteúdo e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código.`,
+        prompt: fillTemplate(defaultTemplate("link"), { url: source.url }),
         context: null,
         card: null,
       };

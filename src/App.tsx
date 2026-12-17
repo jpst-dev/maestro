@@ -4,9 +4,9 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import { cardUrl, reuseTarget, withRequest, type TaskPlan } from "./lib/source";
-import { bugPlan, classifyCard, findCardTab, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
-import { findMaestro, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown, withMaestroContext, type MaestroExtra } from "./lib/maestro";
+import { cardUrl, firstMessage, reuseTarget, type TaskPlan } from "./lib/source";
+import { bugTaskPlan, classifyCard, findCardTab, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
+import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -430,10 +430,11 @@ export default function App() {
     }
     opening?.step("claude", { state: "run", at: Date.now() });
     const id = opening?.id ?? crypto.randomUUID();
-    const { title, card, context, parent, work } = plan;
+    const { title, card, parent, work } = plan;
     // Sem modo escolhido (MCP, quadro, ME.PRO), vale o padrão das Configurações.
     const launch = { ...plan.launch, mode: plan.launch?.mode ?? settings.permissionMode };
-    const prompt = withRequest(plan.prompt, plan.request ?? "", plan.profileInstructions);
+    // Texto do editor da Nova tarefa, se houver; apagado de propósito, nem o arquivo da origem vai.
+    const { prompt, context } = firstMessage(plan);
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
     // Formato do Orca: o que copiar/ligar vem do checkout principal; o setup,
@@ -506,7 +507,7 @@ export default function App() {
         if (!project) throw new Error("Projeto não encontrado");
         step("mepro", { state: "run", at: Date.now() });
         const card = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
-        plan = { ...bugPlan(card, plan.bug, settings.meproUrl), request: plan.request, launch: plan.launch, profileInstructions: plan.profileInstructions };
+        plan = bugTaskPlan(card, plan, settings.meproUrl);
         if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
         step("mepro", { state: "done", label: `Tarefa ${card.key} pronta no ME.PRO`, detail: card.titulo ?? undefined });
         step("worktree", { detail: target.kind === "new-worktree" ? target.branch : undefined });
@@ -550,7 +551,7 @@ export default function App() {
    * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
    */
   const openingMaestro = useRef(new Map<string, Promise<void>>());
-  // `extra`: contexto, anexos, modelo e esforço escolhidos na Nova tarefa (só vale ao criar a aba).
+  // `extra`: texto do editor, anexos, modelo e esforço escolhidos na Nova tarefa (só vale ao criar a aba).
   const openMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => once(openingMaestro.current, key, async () => {
     const [pdd, docs, tree] = await Promise.all([
       invoke<MeproCard>("mepro_issue", { key }),
@@ -558,8 +559,14 @@ export default function App() {
       invoke<MeproCard[]>("mepro_tree", { key }).catch(() => []),
     ]);
     const cwd = await invoke<string>("pdd_prepare", { key, content: pddMarkdown(pdd, docs, tree, sessionsRef.current) });
-    const isNew = !findMaestro(sessionsRef.current, key);
-    const refs = isNew && extra?.files.length ? await invoke<string[]>("pdd_attach", { key, paths: extra.files }) : [];
+    // Aba que já existe só recebe foco (o PDD.md acima já foi atualizado): nada é copiado nem enviado de novo.
+    let prompt: string | null = null;
+    if (!findMaestro(sessionsRef.current, key)) {
+      const refs = extra?.files.length ? await invoke<string[]>("pdd_attach", { key, paths: extra.files }) : [];
+      // Barra lateral e Quadro não passam pelo editor: vale o modelo salvo em Configurações › Prompts.
+      const template = extra?.firstPrompt === undefined ? (await invoke<Record<string, string>>("templates_read").catch(() => ({}) as Record<string, string>)).maestro : null;
+      prompt = maestroFirstPrompt(key, focus, { template, firstPrompt: extra?.firstPrompt, refs });
+    }
     const session: Session = findMaestro(sessionsRef.current, key) ?? {
       id: crypto.randomUUID(),
       projectId: MAESTRO_PROJECT_ID,
@@ -570,7 +577,7 @@ export default function App() {
       card: { key, url: cardUrl(key, settings.meproUrl) },
       kind: "maestro",
       work: { key, kind: "pdd" },
-      prompt: withMaestroContext(maestroPrompt(key, focus), extra?.request ?? "", refs),
+      prompt,
       view: settings.defaultView,
       launch: maestroLaunch(settings, extra),
     };

@@ -13,8 +13,17 @@ const projects = [
 const params = new URLSearchParams(location.search);
 const firstRun = params.has("primeiro-uso");
 const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true } };
-// Modelos do primeiro pedido "editados" (Configurações › Tarefas).
+// Modelos do primeiro pedido "editados" (Configurações › Prompts): o "arquivo" de cada origem e a versão dele.
 const templates: Record<string, string> = {};
+const templateVersions: Record<string, number> = {};
+const templateVersion = (origin: string) => (origin in templates ? `v${templateVersions[origin] ?? 0}` : "absent");
+const setTemplate = (origin: string, text: string | null) => {
+  templateVersions[origin] = (templateVersions[origin] ?? 0) + 1;
+  if (text === null) delete templates[origin];
+  else templates[origin] = text;
+};
+const templateText = (origin: string) => (templates[origin]?.trim() ? templates[origin] : null);
+const TEMPLATE_ORIGINS = ["card", "jira", "issue", "link", "maestro"];
 // ?builds na URL: TeamCity e Jenkins conectados e o meweb acompanhando builds.
 if (new URLSearchParams(location.search).has("builds")) {
   (projects[0] as any).builds = { teamcity: ["MeWeb_Build"], jenkins: [] };
@@ -144,6 +153,8 @@ const hierarchy = [
   mc("PI-5302", "Ideia", null, null, "FRS obrigatório"),
   mc("PI-5877", "Iniciativa", "iniciativa", "PI-5302", "Obrigatoriedade FRS", "In Development", { descricao: "Tornar o FRS obrigatório por nível." }),
   mc("PI-5900", "Iniciativa", "iniciativa", "PI-5302", "Cotação em lote", "To Do", { descricao: "Permitir cotar vários itens de uma vez." }),
+  // História do PDD sem aba maestro: colar PI-5910 abre o maestro de PI-5900 com ela em foco.
+  mc("PI-5910", "Tarefa", "tarefa", "PI-5900", "Cotar por fornecedor"),
   mc("PI-6023", "Tarefa", "tarefa", "PI-5877", "Configurar por nível"),
   mc("PI-6034", "Tarefa", "subtarefa", "PI-6023", "[meweb] [Backend] FRS por nível", "Waiting for Build"),
   mc("PI-6037", "Tarefa", "subtarefa", "PI-6023", "[prefs] [BFF] FRS por nível", "In Development"),
@@ -208,7 +219,10 @@ mockIPC(
       // window.__slow = ms: segura a resposta (ver as etapas da aba que está abrindo).
       case "mepro_bug_task":
         return later({ ...mc("PF-94999", "Tarefa", "tarefa", a.bug, `[${a.project}] ${a.title}`) });
+      // window.__failAttach = "msg": a cópia dos anexos falha (nada é copiado). As cópias ficam em window.__attached.
       case "pdd_attach":
+        if ((window as any).__failAttach) throw (window as any).__failAttach;
+        ((window as any).__attached ??= []).push({ key: a.key, paths: a.paths });
         return (a.paths as string[]).map((p) => `anexos/${p.split(/[\\/]/).pop()}`);
       case "pdd_prepare":
         return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
@@ -416,13 +430,35 @@ mockIPC(
       case "log_path":
         return "C:\\Users\\ana\\AppData\\Local\\com.maestro.me\\logs\\maestro.log";
       case "templates_read":
-        return { ...templates };
+        return Object.fromEntries(Object.entries(templates).filter(([, t]) => t.trim()));
+      // window.__templateError = { link: "msg" }: a leitura dessa origem falha (não é o mesmo que ausente).
+      case "templates_state":
+        return Object.fromEntries(
+          TEMPLATE_ORIGINS.map((o) => {
+            const error = (window as any).__templateError?.[o] ?? null;
+            return [o, { text: error ? null : templateText(o), version: templateVersion(o), error }];
+          }),
+        );
       case "template_edit":
-        templates[String(a.origin)] ??= String(a.default);
+        if (!(String(a.origin) in templates)) setTemplate(String(a.origin), String(a.default));
         return null;
-      case "template_reset":
-        delete templates[String(a.origin)];
-        return null;
+      // window.__failTemplateSave = "msg": a gravação falha e o "arquivo" fica como estava.
+      case "template_save": {
+        const o = String(a.origin);
+        if (!TEMPLATE_ORIGINS.includes(o)) throw `Origem de modelo desconhecida: ${o}`;
+        if (!String(a.text).trim()) throw "O modelo não pode ficar vazio. Para voltar ao texto do app, restaure o padrão.";
+        if ((window as any).__failTemplateSave) throw (window as any).__failTemplateSave;
+        if (templateVersion(o) !== a.expected) return { status: "conflict", text: templateText(o), version: templateVersion(o) };
+        setTemplate(o, String(a.text));
+        ((window as any).__templateSaves ??= []).push({ origin: o, text: a.text });
+        return { status: "done", version: templateVersion(o) };
+      }
+      case "template_reset": {
+        const o = String(a.origin);
+        if (a.expected != null && templateVersion(o) !== a.expected) return { status: "conflict", text: templateText(o), version: templateVersion(o) };
+        setTemplate(o, null);
+        return { status: "done", version: "absent" };
+      }
       // Revisão e entrega (commit, push, PR/MR): as chamadas ficam em window.__ship.
       case "ship_info":
         return {
@@ -461,6 +497,8 @@ declare global {
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
       chat: (id: string, ask?: boolean) => Promise<void>;
       output: (id: string, data: string) => Promise<void>;
+      /** Simula a edição do arquivo do modelo fora do app (null apaga o arquivo). */
+      templateExternal: (origin: string, text: string | null) => void;
       /** Entradas da conversa (formato do pty://transcript), para testar o que é lido dela. */
       transcript: (id: string, entries: unknown[], reset?: boolean) => Promise<void>;
       /** Pedido segurado pelo hook (cartão novo): aprovação de comando ou pergunta. */
@@ -488,6 +526,11 @@ window.preview = {
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),
   output: (id: string, data: string) => emit("pty://output", { id, data }),
+  templateExternal: (origin, text) => {
+    setTemplate(origin, text);
+    // A tela relê os arquivos quando a janela volta a ter foco.
+    window.dispatchEvent(new Event("focus"));
+  },
   transcript: (id: string, entries: unknown[], reset = false) => emit("pty://transcript", { id, entries, reset }),
   permission: (id, kind) => {
     const toolInput: Record<string, unknown> =

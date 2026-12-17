@@ -319,6 +319,17 @@ export function bugPlan(task: MeproCard, bug: { key: string; title: string }, me
   return { ...own, prompt, parent: bug.key, work: { key: bug.key, kind: "bug" } };
 }
 
+/**
+ * Plano da tarefa filha criada na abertura do Bug, com as escolhas da Nova
+ * tarefa. Sugestão intocada: o pedido ganha os dados da filha. Texto editado
+ * (ou apagado) no editor: fica o que a pessoa decidiu.
+ */
+export function bugTaskPlan(task: MeproCard, asked: TaskPlan, meproUrl: string): TaskPlan {
+  const child = bugPlan(task, asked.bug!, meproUrl);
+  const kept: TaskPlan = { ...child, request: asked.request, launch: asked.launch, profileInstructions: asked.profileInstructions };
+  return asked.firstPrompt === undefined ? kept : { ...kept, firstPrompt: asked.firstPrompt };
+}
+
 export type LooseRow = { session: Session; depth: 0 | 1 };
 
 /**

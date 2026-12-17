@@ -169,6 +169,16 @@ pub fn push_prompt(argv: &mut Vec<String>, prompt: Option<&str>) {
     }
 }
 
+/// Primeiro pedido com a referência ao arquivo da origem (a issue lida). Sem
+/// arquivo, o pedido como veio. O app manda os dois nulos quando a pessoa apaga
+/// o pedido na Nova tarefa: com o arquivo sozinho, o Claude receberia só a referência.
+pub fn prompt_with_context(prompt: Option<String>, context_path: Option<&str>) -> Option<String> {
+    match context_path {
+        Some(path) => Some(format!("{} O texto da origem está em {path}.", prompt.unwrap_or_default()).trim().to_string()),
+        None => prompt,
+    }
+}
+
 /// Concessão do PDD para o Claude da aba (ver `src/lib/grant.ts`): `autoMode`
 /// vai no `--settings` (classificador) e o texto em `--append-system-prompt` (modelo).
 #[derive(serde::Deserialize, Debug, Default)]
@@ -419,10 +429,9 @@ pub fn pty_spawn(
                 Some(text) => {
                     let f = dir.join(format!("{id}.task.md"));
                     std::fs::write(&f, text).map_err(|e| e.to_string())?;
-                    let path = hook_path(&f, cfg!(windows));
-                    Some(format!("{} O texto da origem está em {path}.", prompt.unwrap_or_default()).trim().to_string())
+                    prompt_with_context(prompt, Some(&hook_path(&f, cfg!(windows))))
                 }
-                None => prompt,
+                None => prompt_with_context(prompt, None),
             };
             // Aba reaberta: continua a conversa em vez de começar outra. Sem o
             // arquivo da conversa (nunca recebeu pedido), abre uma nova, sem
@@ -626,6 +635,26 @@ mod tests {
         assert!(grant_argv(Some(&vazio)).is_empty());
         let g = GrantRequest { auto_mode: serde_json::json!({}), system_prompt: "Concessão da aba \"Painel\"\n".into() };
         assert_eq!(grant_argv(Some(&g)), ["--append-system-prompt", "Concessão da aba 'Painel'"]);
+    }
+
+    #[test]
+    fn primeiro_pedido_com_e_sem_arquivo_da_origem() {
+        // Texto do editor com a issue lida: uma ocorrência do texto e a referência ao arquivo no fim.
+        let com = prompt_with_context(Some("Leia a issue\ne rode os testes".into()), Some("C:/dados/s1.task.md"));
+        assert_eq!(com.as_deref(), Some("Leia a issue\ne rode os testes O texto da origem está em C:/dados/s1.task.md."));
+        // Sem arquivo, o pedido vai como veio.
+        assert_eq!(prompt_with_context(Some("corrige o login".into()), None).as_deref(), Some("corrige o login"));
+        // Pedido apagado na Nova tarefa: o app manda pedido e contexto nulos e nada é enviado.
+        assert_eq!(prompt_with_context(None, None), None);
+        let mut argv = claude_argv("--model opus", "s.json", None, None);
+        push_prompt(&mut argv, prompt_with_context(None, None).as_deref());
+        assert_eq!(argv, ["claude", "--model", "opus", "--settings", "s.json"]);
+        // Por isso o contexto precisa vir nulo: com ele, só a referência seria enviada.
+        assert_eq!(prompt_with_context(None, Some("s1.task.md")).as_deref(), Some("O texto da origem está em s1.task.md."));
+        // O pedido continua depois de `--`, mesmo começando com hífen.
+        let mut argv = claude_argv("", "s.json", Some("m.json"), None);
+        push_prompt(&mut argv, prompt_with_context(Some("--não é opção".into()), None).as_deref());
+        assert_eq!(argv, ["claude", "--settings", "s.json", "--mcp-config", "m.json", "--", "--não é opção"]);
     }
 
     #[test]
