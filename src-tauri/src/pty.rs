@@ -151,7 +151,9 @@ pub fn ps_quote(s: &str) -> String {
 
 /// O executável é o Windows PowerShell (5.1), e não o PowerShell 7 (`pwsh`).
 pub fn is_windows_powershell(program: &str) -> bool {
-    std::path::Path::new(program).file_stem().is_some_and(|s| s.eq_ignore_ascii_case("powershell"))
+    // Separa na mão: o caminho é do Windows, e `Path` só entende `\` quando roda lá.
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem).eq_ignore_ascii_case("powershell")
 }
 
 /// Argumento de um programa nativo como o Windows PowerShell 5.1 precisa
@@ -731,7 +733,8 @@ mod tests {
         let new = session_argv(&claude, true, "", "C:\\Program Files\\PowerShell\\7\\pwsh.exe").pop().unwrap();
         assert!(new.contains("'diga \"oi\" e don’’t'"), "{new}");
         assert!(is_windows_powershell("powershell.exe") && is_windows_powershell("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\PowerShell.EXE"));
-        assert!(!is_windows_powershell("pwsh.exe") && !is_windows_powershell(""));
+        assert!(is_windows_powershell("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe") && is_windows_powershell("powershell"));
+        assert!(!is_windows_powershell("pwsh.exe") && !is_windows_powershell("") && !is_windows_powershell("C:\\powershell\\pwsh.exe"));
     }
 
     #[test]

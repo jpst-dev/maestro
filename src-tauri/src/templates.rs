@@ -57,9 +57,11 @@ fn version_of(bytes: &[u8]) -> String {
 
 /// Bytes do arquivo; `None` se ele não existe. Outros erros (permissão, arquivo em uso) sobem.
 fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     match std::fs::read(path) {
         Ok(b) => Ok(Some(b)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // Pasta `modelos` ausente ou ocupada por um arquivo: o modelo não existe (no Linux o erro é outro).
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
         Err(e) => Err(format!("Não foi possível ler {}: {e}", path.display())),
     }
 }
@@ -331,10 +333,12 @@ mod tests {
     #[test]
     fn falha_de_gravacao_e_erro_de_leitura_nao_viram_padrao() {
         let base = temp("falha");
-        // `modelos` é um arquivo: não dá para criar a pasta.
+        // `modelos` é um arquivo: não dá para criar a pasta. O modelo conta como ausente e a gravação falha, sem mexer nele.
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("modelos"), "não sou pasta").unwrap();
+        assert_eq!(load_in(&base, "card").unwrap(), TemplateFile { text: None, version: ABSENT.into() });
         assert!(save_in(&base, "card", "x", ABSENT).is_err());
+        assert_eq!(std::fs::read_to_string(base.join("modelos")).unwrap(), "não sou pasta");
         std::fs::remove_file(base.join("modelos")).unwrap();
         // Arquivo que não é UTF-8: erro de leitura, diferente de ausente.
         std::fs::create_dir_all(base.join("modelos")).unwrap();
