@@ -10,11 +10,13 @@ type Props = {
   list: ArchivedSession[];
   projects: Project[];
   onForget: (id: string) => void;
+  /** Abre o histórico observado da sessão; `undefined` quando ela não tem mais fatos guardados. */
+  onHistory: (id: string) => (() => void) | undefined;
   onClose: () => void;
 };
 
 /** Sessões arquivadas depois do merge: busca, PR e card a um clique. */
-export function ArchivedDialog({ list, projects, onForget, onClose }: Props) {
+export function ArchivedDialog({ list, projects, onForget, onHistory, onClose }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   useEffect(() => ref.current?.showModal(), []);
@@ -51,6 +53,7 @@ export function ArchivedDialog({ list, projects, onForget, onClose }: Props) {
               <h3 className="archived-label">{label}</h3>
               {items.map((a) => {
                 const project = projects.find((p) => p.id === a.projectId);
+                const showHistory = onHistory(a.id);
                 const time = new Date(a.archivedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
                 const meta = [a.branch, a.workedMs ? `${formatTempo(Math.round(a.workedMs / 60_000))} de Claude` : null, `arquivada ${time}`].filter(Boolean).join(" · ");
                 return (
@@ -67,6 +70,11 @@ export function ArchivedDialog({ list, projects, onForget, onClose }: Props) {
                       </span>
                     </div>
                     <div className="archived-links">
+                      {showHistory && (
+                        <button type="button" className="btn btn-ghost btn-small" onClick={showHistory} data-tip="O que o Maestro viu mudar nesta sessão">
+                          Histórico
+                        </button>
+                      )}
                       {a.pr && (
                         <button type="button" className="btn btn-ghost btn-small" onClick={() => openUrl(a.pr!.url)} data-tip={a.pr.title}>
                           <LinkIcon />

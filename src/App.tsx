@@ -68,6 +68,9 @@ import { applyFeedbackAction } from "./lib/feedback";
 import { flushSync } from "react-dom";
 import { noteUserInput } from "./lib/feedbackDelivery";
 import { useReviewPoll } from "./lib/useReviewPoll";
+import { useSessionHistory } from "./lib/useSessionHistory";
+import { describeFact, lastFact } from "./lib/sessionHistory";
+import { HistoryDialog } from "./components/SessionHistory";
 import { cardStatus, crKind, crOf, crRef, expiryWarning, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
@@ -980,6 +983,22 @@ export default function App() {
   }, []);
 
   const overlap = useOverlap(sessions, mrs);
+  const { history, unsaved: historyUnsaved, clear: clearHistory } = useSessionHistory({ ready: loaded, sessions, mrs, builds, cards: meproCards, heads: overlap.comparison?.heads });
+  /** Histórico aberto no diálogo: `id` da sessão escolhida (null = a primeira da lista). */
+  const [historyOf, setHistoryOf] = useState<{ id: string | null } | null>(null);
+  const lastHistoryFact = (id: string) => {
+    const fact = lastFact(history, id);
+    return fact && { text: describeFact(fact).text, at: fact.at };
+  };
+  const confirmClearHistory = async () => {
+    const ok = await ask("Apaga os fatos observados de todas as sessões, inclusive das arquivadas. As conversas do Claude, as preferências e a automação dos avisos continuam como estão.", {
+      title: "Limpar todo o histórico?",
+      kind: "warning",
+      okLabel: "Limpar",
+      cancelLabel: "Cancelar",
+    }).catch(() => false);
+    if (ok) clearHistory();
+  };
   const requests = useDecisionRequests();
   const previousRows = useRef<DecisionRow[]>([]);
   const decisions = useMemo(() =>
@@ -1261,6 +1280,7 @@ export default function App() {
         decisions={visibleDecisions}
         pending={pending}
         onDecision={openDecision}
+        lastFact={lastHistoryFact}
         onSelect={(id) => {
           setSelectedId(id);
           setView("sessions");
@@ -1681,6 +1701,8 @@ export default function App() {
                   summary={
                     currentProject && (
                       <SessionSummary
+                        history={history.sessions[current.id]}
+                        onHistory={() => setHistoryOf({ id: current.id })}
                         overlap={overlap}
                         sessions={sessions}
                         onPeer={id => {
@@ -1783,7 +1805,31 @@ export default function App() {
           onCancel={() => setArchiving(null)}
         />
       )}
-      {archivedOpen && <ArchivedDialog list={archived} projects={projects} onForget={forgetArchived} onClose={() => setArchivedOpen(false)} />}
+      {archivedOpen && (
+        <ArchivedDialog
+          list={archived}
+          projects={projects}
+          onForget={forgetArchived}
+          onHistory={(id) => (history.sessions[id] ? () => {
+            setArchivedOpen(false);
+            setHistoryOf({ id });
+          } : undefined)}
+          onClose={() => setArchivedOpen(false)}
+        />
+      )}
+      {historyOf && (
+        <HistoryDialog
+          history={history}
+          sessions={sessions}
+          archived={archived}
+          projectName={(id) => allProjects.find((p) => p.id === id)?.name}
+          selected={historyOf.id}
+          onSelect={(id) => setHistoryOf({ id })}
+          unsaved={historyUnsaved}
+          onClear={confirmClearHistory}
+          onClose={() => setHistoryOf(null)}
+        />
+      )}
 
       <StatusBar sessions={sessions} onSettings={() => setSettingsOpen(true)} />
     </div>

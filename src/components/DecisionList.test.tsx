@@ -27,3 +27,15 @@ it("respeita a seleção filtrada e não deixa ações de abas removidas", () =>
   expect(render(rows.slice(1))).not.toContain("Frete");
   expect(render([])).not.toContain("<button");
 });
+
+it("mostra o último fato do histórico sem mexer na ordem da fila", () => {
+  const plain = render();
+  const html = renderToStaticMarkup(
+    <DecisionList rows={rows} selectedId="A" projectName={() => "Loja"} onOpen={() => {}} lastFact={(id) => (id === "B" ? { text: "CI do PR #57 passou", at: 5 } : undefined)} />,
+  );
+  expect(plain).not.toContain("Último fato");
+  expect(html.match(/Último fato/g)).toHaveLength(1);
+  expect(html).toContain("CI do PR #57 passou");
+  expect(html.indexOf("Frete")).toBeLessThan(html.indexOf("Cotação"));
+  expect(html.indexOf("Cotação")).toBeLessThan(html.indexOf("CI do PR #57 passou"));
+});

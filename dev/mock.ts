@@ -49,6 +49,8 @@ if (new URLSearchParams(location.search).has("retomar")) {
     { id: "b2", projectId: "p2", work: { key: "PF-94400", kind: "bug" }, parent: "PF-94400", card: { key: "PF-94533", url: "https://me.pro.mercadoe.rocks/pf-94533" }, title: "PF-94533 · [service-sheet-api] Flag Emissor", branch: "feature/PF-94533", cwd: "C:/wt/PF-94533/service-sheet-api", worktreePath: "C:/wt/PF-94533/service-sheet-api", claudeSession: "c-b2" },
   ];
 }
+/** SHA de exemplo do PR (o histórico só aceita SHA de verdade). */
+const MOCK_SHA = "abc123".padEnd(40, "0");
 // ?vitrine na URL: dados de exemplo neutros (sem nomes da empresa) para os
 // prints do README. Os prints saem de `node scripts/screenshots.mjs`.
 const vitrine = params.has("vitrine");
@@ -101,7 +103,39 @@ if (vitrine) {
     "feature/DS-31-espacamento": cr(31, "DS-31 Tokens de espaçamento", { state: "merged", review: "approved", approvedBy: ["rafa"] }),
   };
   (window as any).__review = (branch: string) => reviews[branch] ?? null;
+
+  // Histórico observado (etapa 4 da 0.3): fatos de exemplo. APP-64 e DS-31 guardam
+  // uma leitura mais velha que o estado de agora, para aparecer "visto ao reabrir".
+  // ?historico=futuro simula um arquivo gravado por uma versão mais nova.
+  const hour = 3_600_000;
+  const now = Date.now();
+  let seq = 0;
+  const E = (ago: number, type: string, origin: string, more: Record<string, unknown> = {}) => ({ seq: ++seq, at: now - ago, type, origin, ...more });
+  const seenPr = (number: number, more: Record<string, unknown> = {}) => ({ provider: "github", number, state: "open", review: "pending", conflict: false, sha: MOCK_SHA.slice(0, 12), ci: "passed", ...more });
+  const logs = {
+    a1: { projectId: "p1", since: now - 4 * day, events: [
+      E(4 * day, "opened", "app"), E(3 * day, "mr", "github", { number: 79, state: "open" }), E(2 * day, "ci", "github", { number: 79, ci: "passed" }),
+      E(day, "review", "github", { number: 79, review: "approved" }), E(4 * hour, "mr", "github", { number: 79, state: "merged" }), E(3 * hour, "closed", "app"),
+    ] },
+    x1: { projectId: "p2", since: now - 2 * day, events: [E(2 * day, "opened", "app"), E(47 * hour, "claude", "claude", { state: "finished" }), E(46 * hour, "closed", "app")] },
+    v4: { projectId: "p2", since: now - 3 * day, seen: { claude: "paused", pr: seenPr(208, { review: "approved" }) }, events: [
+      E(3 * day, "opened", "app"), E(50 * hour, "mr", "github", { number: 208, state: "open" }), E(26 * hour, "review", "github", { number: 208, review: "changes" }),
+      E(25 * hour, "delivery", "app", { result: "sent", kind: "changes" }), E(24 * hour, "claude", "claude", { state: "finished" }),
+      E(24 * hour - 60_000, "revision", "github", { number: 208, sha: MOCK_SHA.slice(0, 12) }), E(23 * hour, "ci", "github", { number: 208, ci: "passed" }),
+      E(5 * hour, "review", "github", { number: 208, review: "approved" }),
+    ] },
+    v5: { projectId: "p3", since: now - 2 * day, seen: { claude: "paused", pr: seenPr(64, { ci: "running" }) }, events: [
+      E(2 * day, "opened", "app"), E(20 * hour, "claude", "claude", { state: "finished" }), E(19 * hour, "mr", "github", { number: 64, state: "open" }), E(19 * hour - 30_000, "ci", "github", { number: 64, ci: "running" }),
+    ] },
+    v6: { projectId: "p4", since: now - 5 * day, seen: { claude: "paused", pr: seenPr(31, { review: "approved" }) }, events: [
+      E(30 * hour, "mr", "github", { number: 31, state: "open" }), E(28 * hour, "ci", "github", { number: 31, ci: "passed" }), E(18 * hour, "review", "github", { number: 31, review: "approved" }),
+    ] },
+  };
+  if (!firstRun) store.history = params.get("historico") === "futuro" ? { version: 2 } : { version: 1, seq, sessions: logs };
 }
+// ?historico=sessao: o histórico sobrevive ao recarregar a página (como fechar e reabrir o app).
+const keepHistory = params.get("historico") === "sessao";
+if (keepHistory && sessionStorage.getItem("mock.history")) store.history = JSON.parse(sessionStorage.getItem("mock.history")!);
 /** Arquivo de exemplo da vitrine, antes (HEAD) e depois da alteração do Claude. */
 const PEDIDO_HEAD = `using Loja.Models;
 
@@ -174,6 +208,10 @@ const later = <T,>(value: T, error?: string): Promise<T> =>
 mockIPC(
   (cmd, args) => {
     const a = (args ?? {}) as Record<string, any>;
+    // window.__calls: quantas vezes cada comando foi chamado (para conferir que nada consulta a mais).
+    const calls = ((window as any).__calls ??= {});
+    const name = cmd === "plugin:store|set" ? `set:${a.key}` : cmd;
+    calls[name] = (calls[name] ?? 0) + 1;
     switch (cmd) {
       case "plugin:app|version":
         return "0.1.0";
@@ -188,6 +226,9 @@ mockIPC(
       case "plugin:store|get":
         return [store[a.key], a.key in store];
       case "plugin:store|set":
+        // window.__failHistory: disco indisponível só para o histórico.
+        if (a.key === "history" && (window as any).__failHistory) throw (window as any).__failHistory;
+        if (a.key === "history" && keepHistory) sessionStorage.setItem("mock.history", JSON.stringify(a.value));
         store[a.key] = a.value;
         return null;
       case "gitlab_status":
@@ -240,7 +281,7 @@ mockIPC(
       case "repo_issue":
         return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
-        return ((r: any) => r && { headSha: "abc123", ...r })((window as any).__review?.(a.branch) ?? null);
+        return ((r: any) => r && { headSha: MOCK_SHA, ...r })((window as any).__review?.(a.branch) ?? null);
       case "review_details":
       case "mepro_return_details":
         return "";
@@ -368,7 +409,7 @@ mockIPC(
         const repo = root.split("/").pop();
         const common = /LOJA-142|LOJA-138|PAG-57/.test(root);
         const partial = params.has("partial") && root.includes("PAG-57");
-        return later({ repo, root, head: "abc", base: partial ? null : a.base ?? "develop", complete: !partial,
+        return later({ repo, root, head: (window as any).__head?.(root) ?? MOCK_SHA, base: partial ? null : a.base ?? "develop", complete: !partial,
           ignoreCase: true, paths: common ? ["src/Services/PedidoService.cs"] : [] });
       }
       case "git_summary":

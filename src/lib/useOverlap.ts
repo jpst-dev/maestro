@@ -11,6 +11,8 @@ type Comparison = {
   partial: number;
   estimated: boolean;
   bases: Map<string, string | null>;
+  /** HEAD local lido em cada pasta, para o histórico. */
+  heads: Map<string, string>;
 };
 
 export function useOverlap(sessions: Session[], mrs: Record<string, ChangeState>) {
@@ -49,6 +51,7 @@ export function useOverlap(sessions: Session[], mrs: Record<string, ChangeState>
       partial: snapshots.filter(s => !s.complete).length,
       estimated: inputs.some((input, i) => !input.base && snapshots[i].base),
       bases: new Map(snapshots.map(s => [s.id, s.base])),
+      heads: new Map(snapshots.map(s => [s.id, s.head])),
     });
   }
 
