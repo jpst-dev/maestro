@@ -11,7 +11,7 @@ type Props = {
   placeholder: string;
   /** O que acontece na abertura além do texto (arquivo da origem, tarefa do Bug…). */
   notes: string[];
-  /** Fim da dica: atalhos que valem naquele campo. */
+  /** Dica de mouse do campo: atalhos que valem nele. */
   hint?: string;
   /** Muda a cada tentativa de abrir sem escolher: o foco vai para a escolha. */
   attention: number;
@@ -46,6 +46,7 @@ export function PromptEditor({ id, draft, onAction, onSubmit, placeholder, notes
         onChange={(text) => onAction({ type: "edit", text })}
         onSubmit={onSubmit}
         placeholder={placeholder}
+        tip={hint}
         tools={
           canRestore(draft) && (
             <button type="button" className="link-btn" onClick={() => onAction({ type: "restore" })}>
@@ -84,7 +85,7 @@ export function PromptEditor({ id, draft, onAction, onSubmit, placeholder, notes
           Pedido muito longo: perto de 30 mil caracteres o Windows não consegue abrir a sessão. Encurte o texto ou ponha o conteúdo num arquivo e cite com @arquivo.
         </p>
       )}
-      <p className="muted small hint">{[...notes, hint].join(" ")}</p>
+      {notes.length > 0 && <p className="muted small hint">{notes.join(" ")}</p>}
     </div>
   );
 }

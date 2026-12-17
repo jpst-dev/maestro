@@ -8,22 +8,29 @@ const show = (draft: PromptDraft, notes: string[] = []) =>
 const suggest = (d: PromptDraft, origin: string, profile: string, text: string) => promptDraft(d, { type: "suggest", origin, profile, suggestion: { origin, profile, text, request: "" } });
 const filled = suggest(emptyDraft, "jira:LOJA-876", "investigar", "Leia a issue. Investigue.");
 
-it("mostra a sugestão com contador, sem restaurar nem escolha enquanto intocada", () => {
+it("mostra a sugestão, sem restaurar nem escolha enquanto intocada", () => {
   const html = show(filled, ["Nota da abertura."]);
   expect(html).toContain("Primeiro pedido");
   expect(html).toContain("Leia a issue. Investigue.</textarea>");
-  expect(html).toContain("25 caracteres");
   expect(html).toContain("Expandir");
-  expect(html).toContain("Nota da abertura. @arquivo funciona como no terminal.");
   expect(html).not.toContain("Restaurar sugestão");
   expect(html).not.toContain("Manter meu texto");
 });
 
-it("texto editado ganha Restaurar; apagado conta zero", () => {
+it("embaixo do campo só fica o que muda a abertura: os atalhos vão para a dica e o contador some até perto do limite", () => {
+  const html = show(filled, ["Nota da abertura."]);
+  expect(html).toContain('<p class="muted small hint">Nota da abertura.</p>');
+  expect(html).toMatch(/<textarea[^>]*title="@arquivo funciona como no terminal\. Ctrl\+Enter abre a sessão\."/);
+  expect(html.replace(/title="[^"]*"/g, "")).not.toContain("@arquivo");
+  expect(html).not.toContain("caracteres");
+  // Sem nota, não sobra parágrafo vazio.
+  expect(show(filled)).not.toContain('class="muted small hint"');
+  expect(show(promptDraft(filled, { type: "edit", text: "x".repeat(12_001) }))).toContain("12001 caracteres");
+});
+
+it("texto editado ganha Restaurar, mesmo apagado", () => {
   expect(show(promptDraft(filled, { type: "edit", text: "Leia a issue hoje." }))).toContain("Restaurar sugestão");
-  const cleared = show(promptDraft(filled, { type: "edit", text: "" }));
-  expect(cleared).toContain("0 caracteres");
-  expect(cleared).toContain("Restaurar sugestão");
+  expect(show(promptDraft(filled, { type: "edit", text: "" }))).toContain("Restaurar sugestão");
 });
 
 it("perfil ou origem trocados depois de editar: as duas escolhas, como alerta", () => {
