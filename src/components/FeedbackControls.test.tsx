@@ -15,6 +15,12 @@ it("mantém o clique disponível no limite e na pausa", () => {
   expect(limit).toContain("Mandar ao Claude");
   expect(show({ automation: { count: 1, keys: [], paused: true } })).toContain("Retomar");
 });
+it("diz o que é automático e quanto do limite já foi usado", () => {
+  expect(show({})).toContain("Correção automática do PR · 0 de 2 usadas");
+  expect(show({ automation: { count: 1, keys: [], paused: true } })).toContain("Correção automática pausada · 1 de 2 usadas");
+  expect(show({ automation: { count: 2, keys: [] } })).toContain("Correções automáticas esgotadas · 2 de 2");
+  expect(show({ automation: { count: 2, keys: [], paused: true } })).toContain("pausada · 2 de 2 usadas");
+});
 it("exige conferência no terminal sem oferecer reenvio", () => {
   const html = show({ deliveryIssue: "uncertain" }, "button");
   expect(html).toContain("Abrir terminal");
