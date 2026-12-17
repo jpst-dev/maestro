@@ -17,7 +17,11 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { ChangesIcon, ChevronIcon, FilesIcon, RefreshIcon, SearchIcon, SummaryIcon, BrowserIcon } from "../Icons";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ChangesIcon, ChevronIcon, CloseIcon, FilesIcon, RefreshIcon, SearchIcon, SummaryIcon, BrowserIcon } from "../Icons";
+import { commentExtension, setComments, type CommentHandlers, type LineComment } from "./comments";
+import { ShipDialog, type ShipProps } from "./ShipDialog";
+import { requestKind, reviewMessage, type ReviewComment, type ShipInfo } from "../../lib/ship";
 import { clamp, startDrag } from "../../lib/layout";
 import { useFileDrop } from "../../lib/drop";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
@@ -59,8 +63,10 @@ type PanelState = {
   editor: boolean;
   /** Conta as aberturas de arquivo: o app mostra a aba do arquivo a cada uma. */
   opened: number;
+  /** Comentários de revisão (guardados e rascunhos), de todos os arquivos. */
+  comments: (ReviewComment & { draft?: boolean })[];
   /** Chamados pelo editor; trocados a cada montagem do painel. */
-  handlers: { save: () => void; change: (doc: Text) => void };
+  handlers: { save: () => void; change: (doc: Text) => void; comments: CommentHandlers };
 };
 
 const panels = new Map<string, PanelState>();
@@ -79,7 +85,12 @@ function panelOf(id: string): PanelState {
       changes: [],
       editor: false,
       opened: 0,
-      handlers: { save: () => {}, change: () => {} },
+      comments: [],
+      handlers: {
+        save: () => {},
+        change: () => {},
+        comments: { add: () => {}, keep: () => {}, send: () => {}, cancel: () => {}, remove: () => {}, edit: () => {}, type: () => {}, blocked: () => null },
+      },
     };
     panels.set(id, p);
   }
@@ -133,9 +144,11 @@ type Props = {
   summary?: React.ReactNode;
   /** Conteúdo da aba "Navegador" (fica montado para a página não recarregar). */
   browser?: React.ReactNode;
+  /** Revisão e entrega: mandar comentários ao Claude, commit e PR/MR. */
+  ship?: ShipProps;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, onLayout, showEditor, fileRequest, onFiles, summary, browser }: Props) {
+export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, onLayout, showEditor, fileRequest, onFiles, summary, browser, ship }: Props) {
   const panel = panelOf(sessionId);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -173,10 +186,15 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     await Promise.all(dirs.map(loadDir));
   }, [panel, loadDir]);
 
+  const [info, setInfo] = useState<ShipInfo | null>(null);
+  const shipOn = !!ship;
+  const githubUrl = ship?.githubUrl ?? "";
+  const gitlabUrl = ship?.gitlabUrl ?? "";
   const refreshChanges = useCallback(async () => {
     panel.changes = await invoke<Change[]>("git_changes", { root }).catch(() => []);
     bump();
-  }, [root, panel]);
+    if (shipOn) invoke<ShipInfo>("ship_info", { root, githubUrl, gitlabUrl }).then(setInfo, () => {});
+  }, [root, panel, shipOn, githubUrl, gitlabUrl]);
 
   useEffect(() => {
     if (!panel.children.has("")) loadDir("");
@@ -288,6 +306,110 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     }
   };
 
+  // ---------- Comentários de revisão ----------
+
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  /** Mostra os comentários de cada arquivo aberto no editor dele. */
+  const syncComments = (only?: OpenFile) => {
+    for (const tab of only ? [only] : panel.tabs) {
+      if (tab.kind !== "text" || !tab.state) continue;
+      const list: LineComment[] = panel.comments.filter((c) => c.path === tab.path).map((c) => ({ id: c.id, line: c.line, text: c.text, draft: !!c.draft }));
+      updateTab(tab, { effects: setComments.of(list) });
+    }
+  };
+  const kept = panel.comments.filter((c) => !c.draft);
+
+  const sendComments = async (list: ReviewComment[]) => {
+    if (!ship || !list.length) return;
+    const why = ship.sendBlocked;
+    if (why) {
+      setNotice(why);
+      return;
+    }
+    setSending(true);
+    try {
+      await ship.sendToClaude(reviewMessage(list));
+      const sent = new Set(list.map((c) => c.id));
+      panel.comments = panel.comments.filter((c) => !sent.has(c.id));
+      setNotice(`${list.length === 1 ? "Comentário mandado" : `${list.length} comentários mandados`} ao Claude da sessão.`);
+      syncComments();
+    } catch (e) {
+      setProblem(`Não foi possível mandar ao Claude: ${String(e)}`);
+    }
+    setSending(false);
+    bump();
+  };
+
+  const lineText = (path: string, line: number) => {
+    const tab = panel.tabs.find((t) => t.path === path);
+    const doc = tab && stateOf(tab)?.doc;
+    return doc && line <= doc.lines ? doc.line(line).text : "";
+  };
+
+  panel.handlers.comments = {
+    add: (line) => {
+      const path = shownRef.current?.path;
+      if (!path) return;
+      // Um rascunho por vez: o anterior vazio some.
+      panel.comments = panel.comments.filter((c) => !(c.draft && !c.text.trim()));
+      const open = panel.comments.find((c) => c.draft && c.path === path && c.line === line);
+      if (!open) panel.comments.push({ id: `c${Date.now()}`, path, line, text: "", snippet: lineText(path, line), draft: true });
+      syncComments();
+      bump();
+    },
+    type: (id, text) => {
+      const c = panel.comments.find((x) => x.id === id);
+      if (c) c.text = text;
+    },
+    keep: (id, text) => {
+      const c = panel.comments.find((x) => x.id === id);
+      if (!c) return;
+      Object.assign(c, { text: text.trim(), draft: false, snippet: lineText(c.path, c.line) || c.snippet });
+      syncComments();
+      bump();
+    },
+    send: (id, text) => {
+      const c = panel.comments.find((x) => x.id === id);
+      if (!c) return;
+      Object.assign(c, { text: text.trim(), draft: false });
+      void sendComments(panel.comments.filter((x) => !x.draft));
+    },
+    cancel: (id) => {
+      panel.comments = panel.comments.filter((c) => c.id !== id);
+      syncComments();
+      bump();
+    },
+    remove: (id) => {
+      panel.comments = panel.comments.filter((c) => c.id !== id);
+      syncComments();
+      bump();
+    },
+    edit: (id) => {
+      const c = panel.comments.find((x) => x.id === id);
+      if (!c) return;
+      c.draft = true;
+      syncComments();
+      bump();
+    },
+    blocked: () => (ship ? ship.sendBlocked : "Indisponível."),
+  };
+
+  /** Abre o arquivo do comentário com as diferenças e leva até a linha. */
+  const goToComment = async (c: ReviewComment) => {
+    const status = changeOf.get(c.path);
+    await openFile(c.path, { diff: !!status && status !== "?" && status !== "A" });
+    requestAnimationFrame(() => {
+      const view = viewRef.current;
+      if (!view || shownRef.current?.path !== c.path) return;
+      const line = view.state.doc.line(Math.min(c.line, view.state.doc.lines));
+      view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
+    });
+  };
+
+  const [shipping, setShipping] = useState<"commit" | "pr" | null>(null);
+
   const newState = (text: string, readOnly = false) =>
     EditorState.create({
       doc: text,
@@ -296,7 +418,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
           () => panel.handlers.save(),
           (doc) => panel.handlers.change(doc),
         ),
-        readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [],
+        readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : commentExtension(() => panel.handlers.comments),
       ],
     });
 
@@ -370,6 +492,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       const lang = await languageFor(path);
       updateTab(tab, { effects: languageSlot.reconfigure(lang) });
       if (tab.diff) await applyDiff(tab);
+      syncComments(tab);
     }
   };
 
@@ -811,6 +934,75 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
           </div>
         ) : panel.mode === "changes" ? (
           <div className="code-list">
+            {ship && (
+              <div className="ship-bar">
+                {changeCount > 0 && (
+                  <div className="ship-stat small">
+                    {changeCount} {changeCount === 1 ? "arquivo" : "arquivos"}
+                    {info && (info.added > 0 || info.removed > 0) && (
+                      <>
+                        {" "}
+                        <span className="ship-added">+{info.added}</span> <span className="ship-removed">−{info.removed}</span>
+                      </>
+                    )}
+                    {ship.branch && <span className="mono muted ship-branch" title={ship.branch}>{ship.branch}</span>}
+                  </div>
+                )}
+                <div className="ship-actions">
+                  {kept.length === 0 && changeCount > 0 && <span className="muted small ship-tip">Comente pelo + da linha</span>}
+                  <span className="spacer" />
+                  <button type="button" className="btn btn-ghost btn-small" disabled={!changeCount} data-tip="Commitar as alterações" onClick={() => setShipping("commit")}>
+                    Commit…
+                  </button>
+                  {ship.cr?.state === "open" ? (
+                    <button type="button" className="btn btn-ghost btn-small" data-tip={ship.cr.title} onClick={() => openUrl(ship.cr!.webUrl)}>
+                      Ver {ship.cr.provider === "gitlab" ? "MR !" : "PR #"}
+                      {ship.cr.number}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-accent btn-small" disabled={!ship.branch} data-tip={ship.branch ? undefined : "A sessão não está numa branch"} onClick={() => setShipping("pr")}>
+                      Abrir {requestKind(info?.provider ?? null)}
+                    </button>
+                  )}
+                </div>
+                {notice && (
+                  <div className="ship-notice small" role="status">
+                    <span>{notice}</span>
+                    <button type="button" className="cm-review-link" onClick={() => setNotice(null)}>
+                      Ok
+                    </button>
+                  </div>
+                )}
+                {kept.length > 0 && (
+                  <ul className="ship-comments" aria-label="Comentários guardados">
+                    {kept.map((c) => (
+                      <li key={c.id}>
+                        <button type="button" className="ship-comment" onClick={() => goToComment(c)} title={c.text}>
+                          <span className="mono small">
+                            {baseName(c.path)}:{c.line}
+                          </span>
+                          <span className="ship-comment-text">{c.text}</span>
+                        </button>
+                        <button type="button" className="icon-btn" aria-label="Remover comentário" data-tip="Remover" data-tip-side="left" onClick={() => panel.handlers.comments.remove(c.id)}>
+                          <CloseIcon />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {kept.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-small ship-send"
+                    disabled={sending || !!ship.sendBlocked}
+                    data-tip={ship.sendBlocked ?? "Manda os comentários ao Claude da sessão para ele ajustar"}
+                    onClick={() => sendComments(kept)}
+                  >
+                    {sending ? "Mandando…" : `Mandar ${kept.length === 1 ? "o comentário" : `${kept.length} comentários`} ao Claude`}
+                  </button>
+                )}
+              </div>
+            )}
             {changeCount === 0 && <div className="code-note">Nenhuma alteração desde o último commit.</div>}
             {panel.changes.map((c) => (
               <button
@@ -876,6 +1068,21 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
         )}
       </div>
         </>
+      )}
+      {ship && shipping && (
+        <ShipDialog
+          mode={shipping}
+          root={root}
+          ship={ship}
+          info={info}
+          changes={panel.changes}
+          onClose={() => setShipping(null)}
+          onDone={(msg) => {
+            setShipping(null);
+            setNotice(msg);
+            refreshChanges();
+          }}
+        />
       )}
     </div>
   );

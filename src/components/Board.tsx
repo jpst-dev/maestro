@@ -5,12 +5,13 @@ import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LAN
 import { Monogram } from "./Monogram";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { BackIcon, ChevronIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon } from "./Icons";
+import { ArchiveIcon, BackIcon, ChevronIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon } from "./Icons";
 import { loadFlag, saveFlag } from "../lib/layout";
 import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { groupByWork, storyState, workChips, type StoryGroup } from "../lib/work";
 import { displayTitle } from "../lib/projects";
+import { canArchive } from "../lib/archive";
 import { describeTool, toolDetail } from "../lib/chat";
 import { questionsOf, allowDecision, allowSessionDecision, approvalTitle, denyDecision, isArmed, respond, ruleText, useRequests, type OpenRequest } from "../lib/permissions";
 import { NoteField } from "./PermissionCard";
@@ -45,6 +46,11 @@ type Props = {
   onBack: () => void;
   /** Título da sessão para onde o "Voltar" leva (sem sessão: "às sessões"). */
   backTo?: string;
+  /** Arquivar e limpar uma sessão cujo PR já entrou (abre a confirmação). */
+  onArchive: (id: string) => void;
+  /** Quantas sessões já foram arquivadas e o botão que abre a lista. */
+  archivedCount: number;
+  onShowArchived: () => void;
 };
 
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
@@ -94,6 +100,7 @@ export function Board(p: Props) {
         onOpen={() => p.onOpen(s.id)}
         onFeedback={(fb) => p.onFeedback(s.id, fb)}
         onMoveCard={p.onMoveCard}
+        onArchive={() => p.onArchive(s.id)}
       />
     ) : null;
   };
@@ -114,6 +121,12 @@ export function Board(p: Props) {
           <span className="board-sub">Do trabalho à revisão e ao merge</span>
         </div>
         <span className="spacer" />
+        {p.archivedCount > 0 && (
+          <button type="button" className="btn btn-ghost btn-small" onClick={p.onShowArchived} data-tip="Sessões arquivadas depois do merge">
+            <ArchiveIcon />
+            Arquivadas <span className="board-count">{p.archivedCount}</span>
+          </button>
+        )}
         <span className="board-live" data-live={(p.connected.length > 0 && !!time) || undefined}>
           {p.connected.length > 0 ? (time ? `${providers} · última consulta às ${time}` : `Buscando no ${providers}…`) : "Sem GitHub, GitLab ou servidor de build, só o estado do Claude"}
         </span>
@@ -297,6 +310,7 @@ type CardProps = {
   onOpen: () => void;
   onFeedback: (fb: Feedback) => void;
   onMoveCard: (key: string, event: MeproEvent) => void;
+  onArchive: () => void;
 };
 
 /**
@@ -305,7 +319,7 @@ type CardProps = {
  * o MR (estado e sinais) e, só quando há, a ação a tomar. Cada informação
  * aparece uma vez; branch, responsável e aprovadores ficam no tooltip.
  */
-function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onFeedbackAction, onFeedback, onMoveCard }: CardProps) {
+function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onFeedbackAction, onFeedback, onMoveCard, onArchive }: CardProps) {
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
@@ -420,6 +434,12 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
             <ForwardIcon />
           </button>
         )}
+      {canArchive(session, cr) && (
+        <button type="button" className="board-action" data-tone="archive" onClick={onArchive} data-tip="Fecha a sessão, remove a worktree e apaga a branch local. Confere antes o que se perderia." data-tip-side="below-start">
+          <ArchiveIcon />
+          <span className="board-action-text">Arquivar e limpar</span>
+        </button>
+      )}
     </article>
   );
 }

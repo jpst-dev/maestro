@@ -676,6 +676,9 @@ export const MODE_LABEL: Record<string, string> = {
   dontAsk: "Sem perguntar",
 };
 
+/** Aviso de quem escolhe "Acesso total" (Nova tarefa, Configurações, primeiro uso). */
+export const BYPASS_WARNING = "Acesso total: o Claude edita arquivos e roda comandos sem pedir aprovação, inclusive os que apagam coisas ou saem para a internet. Use só em repositórios em que você confia.";
+
 /** Linha do rodapé do Claude Code (2.1.339): "⏸ manual mode on", "⏵⏵ accept edits on (shift+tab…)". */
 const FOOTER_LINE = /^\s*(?:⏸|⏵⏵)\s+(manual mode|accept edits|plan mode|auto mode|bypass permissions) on\b/;
 const FOOTER_MODE: Record<string, string> = {

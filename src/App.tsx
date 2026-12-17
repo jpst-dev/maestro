@@ -6,14 +6,17 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, reuseTarget, withRequest, type TaskPlan } from "./lib/source";
 import { bugPlan, classifyCard, findCardTab, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
-import { findMaestro, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown } from "./lib/maestro";
+import { findMaestro, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, maestroPrompt, pddMarkdown, withMaestroContext, type MaestroExtra } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { displayTitle, projectsFromPaths } from "./lib/projects";
 import { applyActivity, attentionQueue, nextInQueue, notificationFor } from "./lib/attention";
-import { DEFAULT_SETTINGS, loadProjects, loadSessions, loadSettings, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
+import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
+import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
+import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
+import { ArchivedDialog } from "./components/ArchivedDialog";
 import { resumeRequest } from "./lib/restore";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
@@ -28,7 +31,9 @@ import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
-import { markCommitted, trackWork } from "./lib/worktime";
+import { commitPrefix, markCommitted, roundedMinutes, trackWork, workedMs } from "./lib/worktime";
+import { prTitle, sendBlock } from "./lib/ship";
+import { EDITION } from "./lib/edition";
 import { StaffLines } from "./components/StaffLines";
 import { Partitura } from "./components/Partitura";
 import { endsInterrupted, todoProgress } from "./lib/glance";
@@ -58,7 +63,7 @@ import { flushSync } from "react-dom";
 import { noteUserInput } from "./lib/feedbackDelivery";
 import { useReviewPoll } from "./lib/useReviewPoll";
 import { cardStatus, crKind, crOf, crRef, expiryWarning, type TokenInfo } from "./lib/board";
-import { AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
+import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu, type MenuItem } from "./components/ActionMenu";
 
@@ -101,6 +106,10 @@ export default function App() {
     if (!dialogOpen) setDialogProjectId(null);
   }, [dialogOpen]);
   const [closing, setClosing] = useState<Session | null>(null);
+  /** Sessão com PR mergeado sendo arquivada (diálogo aberto). */
+  const [archiving, setArchiving] = useState<Session | null>(null);
+  const [archived, setArchived] = useState<ArchivedSession[]>([]);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -157,6 +166,7 @@ export default function App() {
       setSessions(restored);
       setSelectedId(restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
       setLoaded(true);
+      loadArchived().then(setArchived).catch(() => {});
       invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
         .then(setGitlab)
         .catch(() => setGitlab(null));
@@ -405,7 +415,9 @@ export default function App() {
       branch = await invoke<string | null>("git_branch", { path: project.path }).catch(() => null);
     }
     const id = crypto.randomUUID();
-    const { title, card, context, parent, work, launch } = plan;
+    const { title, card, context, parent, work } = plan;
+    // Sem modo escolhido (MCP, quadro, ME.PRO), vale o padrão das Configurações.
+    const launch = { ...plan.launch, mode: plan.launch?.mode ?? settings.permissionMode };
     const prompt = withRequest(plan.prompt, plan.request ?? "");
     const vars: RecipeVars = { worktree: cwd, main: project.path, raiz: root ?? cwd, tarefa: plan.card?.key ?? plan.title };
     const env = recipeEnv(recipe, vars);
@@ -459,13 +471,16 @@ export default function App() {
    * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
    */
   const openingMaestro = useRef(new Map<string, Promise<void>>());
-  const openMaestro = (key: string, focus: string | null) => once(openingMaestro.current, key, async () => {
+  // `extra`: contexto, anexos, modelo e esforço escolhidos na Nova tarefa (só vale ao criar a aba).
+  const openMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => once(openingMaestro.current, key, async () => {
     const [pdd, docs, tree] = await Promise.all([
       invoke<MeproCard>("mepro_issue", { key }),
       invoke<string>("mepro_docs", { key }).catch(() => ""),
       invoke<MeproCard[]>("mepro_tree", { key }).catch(() => []),
     ]);
     const cwd = await invoke<string>("pdd_prepare", { key, content: pddMarkdown(pdd, docs, tree, sessionsRef.current) });
+    const isNew = !findMaestro(sessionsRef.current, key);
+    const refs = isNew && extra?.files.length ? await invoke<string[]>("pdd_attach", { key, paths: extra.files }) : [];
     const session: Session = findMaestro(sessionsRef.current, key) ?? {
       id: crypto.randomUUID(),
       projectId: MAESTRO_PROJECT_ID,
@@ -476,8 +491,9 @@ export default function App() {
       card: { key, url: cardUrl(key, settings.meproUrl) },
       kind: "maestro",
       work: { key, kind: "pdd" },
-      prompt: maestroPrompt(key, focus),
+      prompt: withMaestroContext(maestroPrompt(key, focus), extra?.request ?? "", refs),
       view: settings.defaultView,
+      launch: maestroLaunch(settings, extra),
     };
     if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
     setSelectedId(session.id);
@@ -748,10 +764,12 @@ export default function App() {
     removeSession(id);
   };
 
-  const confirmClose = async (removeWorktree: boolean, { force, skipArchive, archive }: CloseOptions) => {
-    if (!closing) return;
-    const project = projects.find((p) => p.id === closing.projectId);
-    if (removeWorktree && project && closing.worktreePath) {
+  /**
+   * Remove a worktree da sessão: roda o scripts.archive do orca.yaml (se
+   * houver), encerra o Claude, desfaz os links e remove a pasta.
+   */
+  const removeWorktreeOf = async (closing: Session, project: Project, { force, skipArchive, archive }: CloseOptions) => {
+    if (closing.worktreePath) {
       // scripts.archive do orca.yaml (como no Orca): se falhar, a remoção para
       // e o diálogo oferece remover sem ele. Comando do repositório pede aprovação.
       if (archive && !skipArchive) {
@@ -781,9 +799,58 @@ export default function App() {
         root: closing.root ?? null,
       });
     }
+  };
+
+  const confirmClose = async (removeWorktree: boolean, opts: CloseOptions) => {
+    if (!closing) return;
+    const project = projects.find((p) => p.id === closing.projectId);
+    if (removeWorktree && project) await removeWorktreeOf(closing, project, opts);
     removeSession(closing.id);
     setClosing(null);
   };
+
+  /**
+   * Arquivar e limpar depois do merge: remove a worktree e apaga a branch local
+   * só quando o plano permite (nada se perde), guarda o registro e fecha a
+   * sessão. O card no ME.PRO não é tocado: depois do merge é com o QA.
+   */
+  const confirmArchive = async (plan: ArchivePlan) => {
+    const s = archiving;
+    if (!s) return;
+    const project = projects.find((p) => p.id === s.projectId);
+    const cr = crOf(mrs[s.id]);
+    const notes = plan.note ? [plan.note] : [];
+    let worktree: ArchivedSession["worktree"] = s.worktreePath ? "kept" : "none";
+    let branch: ArchivedSession["branchState"] = s.worktreePath && s.branch ? "kept" : "none";
+    if (project && plan.removeWorktree) {
+      const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);
+      // Erro aqui (archive do orca.yaml ou git) para tudo e aparece no diálogo.
+      await removeWorktreeOf(s, project, { force: false, skipArchive: false, archive: orca.archive });
+      worktree = "removed";
+    }
+    if (project && plan.deleteBranch && s.branch && cr) {
+      // A worktree já saiu: se a branch não puder ser apagada, arquiva assim mesmo e anota.
+      try {
+        branch = (await invoke<boolean>("branch_delete_merged", { repo: project.path, branch: s.branch, head: cr.headSha })) ? "deleted" : "none";
+      } catch (e) {
+        notes.push(String(e));
+      }
+    }
+    const entry = toArchived(s, project?.name ?? "", cr, { worktree, branch, note: notes.join("; ") || null });
+    setArchived((prev) => {
+      const next = addArchived(prev, entry);
+      saveArchived(next).catch(() => {});
+      return next;
+    });
+    removeSession(s.id);
+    setArchiving(null);
+  };
+  const forgetArchived = (id: string) =>
+    setArchived((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      saveArchived(next).catch(() => {});
+      return next;
+    });
 
   const onStarted = useCallback((id: string) => {
     setSessions((prev) =>
@@ -1015,26 +1082,33 @@ export default function App() {
   }, [view]);
 
   // Menu da sessão: o "…" do cabeçalho e o clique direito na aba do Claude.
-  const sessionMenu: MenuItem[] = current
-    ? [
-        {
-          icon: <FolderIcon />,
-          label: `Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`,
-          note: current.worktreePath ? "Pasta da worktree desta tarefa" : "Pasta principal do projeto",
-          onClick: () => revealItemInDir(current.cwd),
-        },
-        ...(current.branch
-          ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(current.branch!).catch(() => {}) }]
-          : []),
-        ...(currentMr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(currentMr.provider)} ${crRef(currentMr)} no ${currentMr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(currentMr.webUrl) }] : []),
-        ...(mepro && meproKey(current) && currentProject
-          ? [{ icon: <CopyIcon />, label: "Pedir ao Claude a evidência para o QA", note: "Ele monta o comentário; você aprova antes de ir ao card", onClick: () => sendChatText(current.id, evidencePrompt(meproKey(current)!, currentProject.name)) }]
-          : []),
-        ...(current.card ? [{ icon: <LinkIcon />, label: current.card.tracker === "jira" ? `Abrir a issue ${current.card.key} no Jira` : `Abrir o card ${current.card.key} no ME.PRO`, onClick: () => openUrl(current.card!.url) }] : []),
-        "separator",
-        { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(current.id) },
-      ]
-    : [];
+  /** Menu de opções de uma sessão: o mesmo no "…" do cabeçalho, na aba e na barra lateral. */
+  const menuFor = (s: Session): MenuItem[] => {
+    const project = allProjects.find((x) => x.id === s.projectId);
+    const mr = crOf(mrs[s.id]);
+    return [
+      {
+        icon: <FolderIcon />,
+        label: `Abrir a pasta da sessão no ${isMac ? "Finder" : "Explorer"}`,
+        note: s.worktreePath ? "Pasta da worktree desta tarefa" : "Pasta principal do projeto",
+        onClick: () => revealItemInDir(s.cwd),
+      },
+      ...(s.branch
+        ? [{ icon: <CopyIcon />, label: "Copiar o nome da branch", onClick: () => void navigator.clipboard.writeText(s.branch!).catch(() => {}) }]
+        : []),
+      ...(mr ? [{ icon: <LinkIcon />, label: `Abrir o ${crKind(mr.provider)} ${crRef(mr)} no ${mr.provider === "gitlab" ? "GitLab" : "GitHub"}`, onClick: () => openUrl(mr.webUrl) }] : []),
+      ...(mepro && meproKey(s) && project
+        ? [{ icon: <CopyIcon />, label: "Pedir ao Claude a evidência para o QA", note: "Ele monta o comentário; você aprova antes de ir ao card", onClick: () => sendChatText(s.id, evidencePrompt(meproKey(s)!, project.name)) }]
+        : []),
+      ...(s.card ? [{ icon: <LinkIcon />, label: s.card.tracker === "jira" ? `Abrir a issue ${s.card.key} no Jira` : `Abrir o card ${s.card.key} no ME.PRO`, onClick: () => openUrl(s.card!.url) }] : []),
+      "separator",
+      ...(canArchive(s, mr)
+        ? [{ icon: <ArchiveIcon />, label: "Arquivar e limpar", note: `O ${crKind(mr!.provider)} entrou: fecha a sessão, remove a worktree e a branch local`, onClick: () => setArchiving(s) }]
+        : []),
+      { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(s.id) },
+    ];
+  };
+  const sessionMenu: MenuItem[] = current ? menuFor(current) : [];
 
   return (
     <div className="app">
@@ -1053,6 +1127,7 @@ export default function App() {
           setSelectedId(id);
           setView("sessions");
         }}
+        menuFor={menuFor}
         onRename={(id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)))}
         onNewTask={() => {
           setDialogProjectId(null);
@@ -1213,6 +1288,12 @@ export default function App() {
               feedbackMode={settings.feedbackMode}
               onFeedback={sendFeedback}
               onFeedbackAction={onFeedbackAction}
+              onArchive={(id) => {
+                const s = sessions.find((x) => x.id === id);
+                if (s) setArchiving(s);
+              }}
+              archivedCount={archived.length}
+              onShowArchived={() => setArchivedOpen(true)}
             />
           )}
 
@@ -1220,6 +1301,7 @@ export default function App() {
           {current && (
             <SessionTabs
               session={current}
+              cardTitle={current.card ? meproCards[current.card.key]?.titulo : null}
               project={currentProject}
               shells={centerOf(current.id).shells}
               files={fileTabs[current.id] ?? []}
@@ -1268,7 +1350,7 @@ export default function App() {
               </span>
               </div>
               <h1 className="session-strip-title" title={current.title}>
-                {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name)}
+                {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name, current.card ? meproCards[current.card.key]?.titulo : null)}
               </h1>
               </div>
               <span className="spacer" />
@@ -1418,6 +1500,31 @@ export default function App() {
                   fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
                   onFiles={(tabs, active, opened) => onFiles(current.id, tabs, active, opened)}
                   browser={<BrowserPane sessionId={current.id} found={localUrls[current.id] ?? []} />}
+                  ship={
+                    current.kind === "maestro"
+                      ? undefined
+                      : (() => {
+                          const key = settings.meproUrl ? meproKey(current) : null;
+                          const card = key ? meproCards[key] : undefined;
+                          const fromCard = current.card && current.card.tracker !== "jira" ? current.card : null;
+                          return {
+                            projectId: current.projectId,
+                            branch: current.branch,
+                            cr: currentMr,
+                            sendBlocked: sendBlock(current.status),
+                            sendToClaude: (text: string) => sendTerminalLine(current.id, agentPaste(text)),
+                            commitMessage: () =>
+                              fromCard ? commitPrefix(settings.teamTag, fromCard.key, roundedMinutes(workedMs(current, Date.now()))) + (card?.titulo ?? "") : current.title,
+                            title: prTitle({ key, cardTitle: card?.titulo, sessionTitle: current.title }),
+                            body: current.card?.url ? `Card: ${current.card.url}` : "",
+                            me: EDITION.id === "me" || !!settings.meproUrl,
+                            githubUrl: settings.githubUrl,
+                            gitlabUrl: settings.gitlabUrl,
+                            onCommitted: () => setSessions((prev) => prev.map((s) => (s.id === current.id ? markCommitted(s, Date.now()) : s))),
+                            onOpened: () => void refreshMrs(),
+                          };
+                        })()
+                  }
                   summary={
                     currentProject && (
                       <SessionSummary
@@ -1508,6 +1615,18 @@ export default function App() {
           onCancel={() => setClosing(null)}
         />
       )}
+
+      {archiving && crOf(mrs[archiving.id]) && (
+        <ArchiveSessionDialog
+          session={archiving}
+          cr={crOf(mrs[archiving.id])!}
+          mainPath={projects.find((p) => p.id === archiving.projectId)?.path ?? archiving.cwd}
+          meproCard={mepro && meproKey(archiving) ? meproKey(archiving) : null}
+          onConfirm={confirmArchive}
+          onCancel={() => setArchiving(null)}
+        />
+      )}
+      {archivedOpen && <ArchivedDialog list={archived} projects={projects} onForget={forgetArchived} onClose={() => setArchivedOpen(false)} />}
 
       <StatusBar sessions={sessions} onSettings={() => setSettingsOpen(true)} />
     </div>

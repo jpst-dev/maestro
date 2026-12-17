@@ -1,4 +1,5 @@
 import type { MeproFlow } from "./mepro";
+import { readArchived, type ArchivedSession } from "./archive";
 import { load } from "@tauri-apps/plugin-store";
 import type { Project, Session, SessionView } from "../types";
 import { restoreSessions, toSaved, type ResumeMode } from "./restore";
@@ -17,6 +18,10 @@ export type Settings = {
   model: string;
   /** Esforço das sessões novas (`--effort`; vazio = o padrão do modelo). */
   effort: string;
+  /** Modelo da aba maestro de um PDD (vazio = o das sessões). */
+  maestroModel: string;
+  /** Esforço da aba maestro de um PDD (vazio = o das sessões). */
+  maestroEffort: string;
   /** Endereço do ME.PRO, para reconhecer links de card e abrir o card. */
   meproUrl: string;
   /** Sigla do time no começo dos commits de card (ex.: APIA); vazio = sem sigla. */
@@ -45,13 +50,15 @@ export type Settings = {
   resumeMode: ResumeMode;
   /** Notificação do sistema quando uma sessão fora da tela termina ou precisa de você. */
   notify: boolean;
+  /** Modo de permissão das sessões novas ("default" = pedir aprovação). A Nova tarefa troca por sessão. */
+  permissionMode: string;
   /** Visão das sessões novas: terminal ou chat (dá para trocar em cada aba). */
   defaultView: SessionView;
   /** Configuração inicial concluída ou pulada (a tela só volta pelas Configurações). */
   onboarded: boolean;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal", onboarded: false };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", onboarded: false };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
@@ -89,4 +96,13 @@ export async function loadSettings(): Promise<Settings> {
 
 export async function saveSettings(settings: Settings) {
   await (await store()).set("settings", settings);
+}
+
+/** Sessões arquivadas depois do merge (as mais novas primeiro). */
+export async function loadArchived(): Promise<ArchivedSession[]> {
+  return readArchived(await (await store()).get("archived"));
+}
+
+export async function saveArchived(list: ArchivedSession[]) {
+  await (await store()).set("archived", list);
 }

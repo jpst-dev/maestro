@@ -71,6 +71,18 @@ if (vitrine) {
     S("v7", "p3", null, "Atualizar React Native", "chore/react-native-0-82", "Subir o React Native e corrigir as quebras", u("Fable 5.2", "claude-fable-5-2", "high")),
     S("v6", "p4", "DS-31", "Tokens de espaçamento", "feature/DS-31-espacamento", "Grade de 4 px para margens e paddings"),
   ];
+  const day = 86_400_000;
+  const A = (id: string, projectId: string, key: string, title: string, pr: number, ago: number, more: Record<string, unknown> = {}) => ({
+    id, projectId, projectName: repo(projectId), title: `${key} ${title}`, branch: `feature/${key}`, card: { key, url: `https://exemplo.atlassian.net/browse/${key}`, tracker: "jira" },
+    pr: { kind: "PR", ref: `#${pr}`, url: `https://github.com/exemplo/repo/pull/${pr}`, title: `${key} ${title}` }, summary: null, workedMs: 95 * 60_000, claudeSession: null,
+    archivedAt: Date.now() - ago, worktree: "removed", branchState: "deleted", note: null, ...more,
+  });
+  if (!firstRun && !params.has("sem-arquivadas")) store.archived = [
+    A("a1", "p1", "LOJA-131", "Cupom no carrinho", 79, 3 * 3_600_000, { summary: "Validar o cupom antes de fechar o pedido" }),
+    A("a2", "p2", "PAG-49", "Pix com QR dinâmico", 201, day + 3_600_000, { worktree: "removed", branchState: "kept", note: "1 commit fora do PR" }),
+    A("a3", "p3", "APP-58", "Login com biometria", 58, 3 * day, { workedMs: 240 * 60_000 }),
+    A("a4", "p4", "DS-27", "Cores de feedback", 27, 21 * day),
+  ];
   const cr = (number: number, title: string, more: Record<string, unknown>) => ({ provider: "github", number, title, state: "open", draft: false, webUrl: `https://github.com/exemplo/repo/pull/${number}`, targetBranch: "main", conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...more });
   const reviews: Record<string, unknown> = {
     "feature/LOJA-138-checkout": cr(87, "LOJA-138 Checkout em uma página", { draft: true, ci: "running" }),
@@ -131,6 +143,7 @@ const mc = (key: string, tipo: string, profundidade: string | null, paiKey: stri
 const hierarchy = [
   mc("PI-5302", "Ideia", null, null, "FRS obrigatório"),
   mc("PI-5877", "Iniciativa", "iniciativa", "PI-5302", "Obrigatoriedade FRS", "In Development", { descricao: "Tornar o FRS obrigatório por nível." }),
+  mc("PI-5900", "Iniciativa", "iniciativa", "PI-5302", "Cotação em lote", "To Do", { descricao: "Permitir cotar vários itens de uma vez." }),
   mc("PI-6023", "Tarefa", "tarefa", "PI-5877", "Configurar por nível"),
   mc("PI-6034", "Tarefa", "subtarefa", "PI-6023", "[meweb] [Backend] FRS por nível", "Waiting for Build"),
   mc("PI-6037", "Tarefa", "subtarefa", "PI-6023", "[prefs] [BFF] FRS por nível", "In Development"),
@@ -191,6 +204,8 @@ mockIPC(
         return "Doc do PDD: regras de obrigatoriedade por nível.";
       case "mepro_bug_task":
         return { ...mc("PF-94999", "Tarefa", "tarefa", a.bug, `[${a.project}] ${a.title}`) };
+      case "pdd_attach":
+        return (a.paths as string[]).map((p) => `anexos/${p.split(/[\\/]/).pop()}`);
       case "pdd_prepare":
         return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
       case "github_status":
@@ -228,6 +243,11 @@ mockIPC(
           ? { found: true, setup: "dotnet restore", archive: "docker compose down", waitForSetup: false, sharedDirectories: ["dotNET/packages"], include: [".env", ".vscode/settings.json"], warnings: [] }
           : { found: false, setup: null, archive: null, waitForSetup: false, sharedDirectories: [], include: [], warnings: [] };
       case "worktree_safety":
+        // Vitrine: a sessão mergeada (DS-31) está limpa, a não ser com ?arquivar-risco.
+        if (vitrine && String(a.path).includes("DS-31") && !params.has("arquivar-risco"))
+          return { changeCount: 0, changes: [], unpushed: { count: 0, upstream: "origin/feature/DS-31-espacamento", commits: [] }, orphanCommits: 0, localFiles: [], localFilesComplete: true, errors: [] };
+        if (vitrine && String(a.path).includes("DS-31"))
+          return { changeCount: 1, changes: [{ status: " M", path: "tokens/spacing.json" }], unpushed: null, orphanCommits: 0, localFiles: [".env.local"], localFilesComplete: true, errors: [] };
         return {
           changeCount: 2,
           changes: [{ status: " M", path: "dotNET/Web/Login.aspx.cs" }, { status: "??", path: "docs/notas.md" }],
@@ -237,10 +257,17 @@ mockIPC(
           localFilesComplete: true,
           errors: [],
         };
+      case "branch_check":
+        return params.has("arquivar-risco") ? { exists: true, extra: 1, commits: ["9c1d2e3 Ajusta o gap do card"] } : { exists: true, extra: 0, commits: [] };
+      case "branch_delete_merged":
+        return true;
+      case "worktree_remove":
+        return null;
       case "worktree_create":
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
         return { path: lastWorktree, branch: a.branch, main: false };
       case "pty_spawn": {
+        ((window as any).__spawns ??= []).push(a);
         if (a.shell) {
           setTimeout(() => emit("pty://output", { id: a.id, data: `PS ${a.cwd}> ` }), 50);
           return null;
@@ -372,6 +399,25 @@ mockIPC(
         return null;
       case "template_reset":
         delete templates[String(a.origin)];
+        return null;
+      // Revisão e entrega (commit, push, PR/MR): as chamadas ficam em window.__ship.
+      case "ship_info":
+        return {
+          provider: vitrine ? "github" : "gitlab",
+          branches: vitrine ? ["main", "develop", "LOJA-142-desconto"] : ["master", "develop"],
+          remoteDefault: vitrine ? "main" : "master",
+          repo: vitrine ? "loja-web" : String(a.root).split("/").pop(),
+          added: 18,
+          removed: 4,
+          lastSubject: "Ajusta o total do pedido",
+        };
+      case "git_commit_all":
+      case "git_push":
+      case "change_request_open":
+        ((window as any).__ship ??= []).push({ cmd, ...a });
+        if (cmd === "git_commit_all") return "abc1234";
+        if (cmd === "change_request_open")
+          return { url: a.githubUrl && vitrine ? `https://github.com/exemplo/loja-web/pull/57` : "https://gitlab.com/g/r/-/merge_requests/12", created: true, note: null };
         return null;
       case "fs_read_file":
         if (vitrine && String(a.path).endsWith("PedidoController.cs")) return { text: PEDIDO_NOVO, encoding: "utf-8", mtime: 1, size: PEDIDO_NOVO.length, binary: false, tooLarge: false };

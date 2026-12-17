@@ -266,6 +266,65 @@ pub fn worktree_remove(repo: String, path: String, force: bool, links: Option<Ve
     Ok(())
 }
 
+/// Situação da branch local de uma sessão cujo PR/MR já entrou.
+#[derive(Serialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchCheck {
+    /// A branch ainda existe no repositório local.
+    pub exists: bool,
+    /// Commits da branch que não entraram no PR (depois do último commit dele)
+    /// e não estão em nenhum remoto: se perderiam ao apagá-la.
+    pub extra: usize,
+    /// Até 5 desses commits, `abc1234 assunto`.
+    pub commits: Vec<String>,
+}
+
+/// Compara a branch local com o último commit do PR (`head`). Com o commit do
+/// PR no repositório, o que veio depois dele e não foi enviado conta como
+/// fora do PR (merge por squash não deixa os commits na main). Sem ele, conta
+/// o que não está em nenhum remoto.
+fn branch_outside(repo: &Path, branch: &str, head: &str) -> Result<BranchCheck, String> {
+    let r = format!("refs/heads/{branch}");
+    if git(repo, &["rev-parse", "--verify", "--quiet", &r]).is_err() {
+        return Ok(BranchCheck::default());
+    }
+    let head_ok = !head.is_empty() && !head.starts_with('-') && git(repo, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_ok();
+    let mut not: Vec<&str> = vec!["--not", "--remotes"];
+    if head_ok {
+        not.push(head);
+    }
+    let count: usize = git(repo, &[&["rev-list", "--count", &r][..], &not].concat())?.parse().unwrap_or(0);
+    let commits = if count > 0 {
+        git(repo, &[&["log", "--format=%h %s", "-5", &r][..], &not].concat())?.lines().map(String::from).collect()
+    } else {
+        vec![]
+    };
+    Ok(BranchCheck { exists: true, extra: count, commits })
+}
+
+/// Confere se a branch local pode ser apagada depois do merge do PR.
+#[tauri::command(async)]
+pub fn branch_check(repo: String, branch: String, head: String) -> Result<BranchCheck, String> {
+    branch_outside(Path::new(&repo), &branch, &head)
+}
+
+/// Apaga a branch local de um PR já mergeado, só se nada nela ficar de fora
+/// (confere de novo na hora). `false` se ela já não existia.
+#[tauri::command(async)]
+pub fn branch_delete_merged(repo: String, branch: String, head: String) -> Result<bool, String> {
+    let repo = Path::new(&repo);
+    let check = branch_outside(repo, &branch, &head)?;
+    if !check.exists {
+        return Ok(false);
+    }
+    if check.extra > 0 {
+        return Err(format!("A branch {branch} tem {} commit(s) fora do PR; ela foi mantida.", check.extra));
+    }
+    // -D: com squash ou rebase o git não vê a branch como mergeada, mas tudo nela está no PR.
+    git(repo, &["branch", "-D", "--", &branch])?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,4 +493,44 @@ mod tests {
         assert!(!Path::new(wt.root.as_deref().unwrap()).exists(), "pasta da tarefa vazia é apagada");
         let _ = std::fs::remove_dir_all(repo.parent().unwrap());
     }
+
+    #[test]
+    fn apaga_branch_so_sem_nada_fora_do_pr() {
+        let base = std::env::temp_dir().join(format!("cw-test-branch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let c = |dir: &Path, args: &[&str]| git(dir, &[&["-c", "user.name=t", "-c", "user.email=t@t"][..], args].concat()).unwrap();
+        c(&base, &["init", "-q", "--bare", "-b", "main", "remoto.git"]);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        c(&repo, &["init", "-q", "-b", "main"]);
+        c(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        c(&repo, &["remote", "add", "origin", &base.join("remoto.git").to_string_lossy()]);
+        c(&repo, &["push", "-q", "-u", "origin", "main"]);
+        c(&repo, &["checkout", "-q", "-b", "tarefa"]);
+        c(&repo, &["commit", "-q", "--allow-empty", "-m", "do PR"]);
+        c(&repo, &["push", "-q", "-u", "origin", "tarefa"]);
+        let head = c(&repo, &["rev-parse", "HEAD"]);
+        // Merge por squash e a branch remota apagada: o commit do PR só existe aqui.
+        c(&repo, &["push", "-q", "origin", "--delete", "tarefa"]);
+        c(&repo, &["fetch", "-q", "--prune"]);
+        c(&repo, &["commit", "-q", "--allow-empty", "-m", "depois do PR"]);
+        c(&repo, &["checkout", "-q", "main"]);
+        let (r, b) = (repo.to_string_lossy().to_string(), "tarefa".to_string());
+
+        let check = branch_check(r.clone(), b.clone(), head.clone()).unwrap();
+        assert_eq!((check.exists, check.extra), (true, 1));
+        assert!(check.commits[0].ends_with("depois do PR"));
+        assert!(branch_delete_merged(r.clone(), b.clone(), head.clone()).is_err());
+        // Sem o commit do PR conhecido, conta tudo que não está em remoto.
+        assert_eq!(branch_check(r.clone(), b.clone(), "0".repeat(40)).unwrap().extra, 2);
+
+        c(&repo, &["branch", "-q", "-f", "tarefa", &head]);
+        assert_eq!(branch_check(r.clone(), b.clone(), head.clone()).unwrap().extra, 0);
+        assert!(branch_delete_merged(r.clone(), b.clone(), head.clone()).unwrap());
+        assert!(!branch_check(r.clone(), b.clone(), head.clone()).unwrap().exists);
+        assert!(!branch_delete_merged(r, b, head).unwrap());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
 }

@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "../lib/diagnostics";
+import type { MaestroExtra } from "../lib/maestro";
+import { CloseIcon, FileIcon, PlusIcon } from "./Icons";
+import { SourceField } from "./SourceField";
 import type { Project, TaskTarget, Worktree } from "../types";
 import { parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type TaskPlan, type TemplateOrigin } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
@@ -19,7 +23,7 @@ type Props = {
   /** Rejeita com uma mensagem de erro para mostrar no diálogo. */
   onCreate: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<void>;
   /** PDD ou história: abre (ou foca) a aba maestro do PDD. Rejeita com a mensagem de erro. */
-  onOpenMaestro: (key: string, focus: string | null) => Promise<void>;
+  onOpenMaestro: (key: string, focus: string | null, extra?: MaestroExtra) => Promise<void>;
   /** PDDs que já têm a aba maestro aberta: o botão leva até ela. */
   maestroKeys: string[];
   onCancel: () => void;
@@ -41,9 +45,11 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [title, setTitle] = useState("");
   // O que o Claude deve fazer, e como abrir (vazio = padrão das Configurações).
   const [request, setRequest] = useState("");
-  const [mode, setMode] = useState("default");
+  const [mode, setMode] = useState(settings.permissionMode);
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  // Arquivos para a aba maestro (copiados para a pasta do PDD ao abrir).
+  const [files, setFiles] = useState<string[]>([]);
   // Worktrees existentes: só lidas quando a pessoa pede (a leitura é lenta em
   // repositórios grandes). "loading" enquanto lê.
   const [worktrees, setWorktrees] = useState<Worktree[] | "loading" | null>(null);
@@ -155,10 +161,23 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const current = details && details.key === detailsKey ? details : null;
   const issue = current && "issue" in current ? current.issue : null;
   const reading = !!current && "loading" in current;
-  const plan = withTemplate(planTask(title, source, meproUrl, issue), title, source, templates, issue);
+  // Sem nome digitado, a tarefa do ME.PRO leva o título do card (a chave fica na segunda linha da lateral).
+  const cardTitle = classified && "card" in classified ? classified.card?.titulo?.trim() || null : null;
+  const named = title.trim() || cardTitle || "";
+  const plan = withTemplate(planTask(named, source, meproUrl, issue), named, source, templates, issue);
   const fromBranch = source?.kind === "branch";
   const maestroKey = action !== "maestro" ? null : classified?.kind === "pdd" ? classified.work.key : (initiative?.key ?? null);
   const maestroOpen = !!maestroKey && maestroKeys.includes(maestroKey);
+  const modelOpts = MODELS.map((m) => ({ value: m.alias, label: m.label }));
+  const effortOpts = EFFORTS.map((x) => ({ value: x.level, label: x.label }));
+  // Resumo na linha do "Avançado" fechado: o que vai ser usado, sem abrir.
+  const launchSummary = [MODE_LABEL[mode] ?? mode, pickLabel(model, settings.model, modelOpts), pickLabel(effort, settings.effort, effortOpts, "esforço")].join(" · ");
+  const maestroSummary = [pickLabel(model, settings.maestroModel || settings.model, modelOpts), pickLabel(effort, settings.maestroEffort || settings.effort, effortOpts, "esforço")].join(" · ");
+  const pickFiles = async () => {
+    const picked = await open({ multiple: true }).catch(() => null);
+    const list = picked ? (Array.isArray(picked) ? picked : [picked]) : [];
+    setFiles((cur) => [...cur, ...list.filter((p) => !cur.includes(p))]);
+  };
 
   const submit = async () => {
     if (busy || classifying) return;
@@ -166,8 +185,9 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
       setBusy(true);
       setError(null);
       try {
-        if (classified.kind === "pdd") await onOpenMaestro(classified.work.key, classified.focus);
-        else if (initiative) await onOpenMaestro(initiative.key, null);
+        const extra: MaestroExtra = { request: request.trim(), files, model, effort };
+        if (classified.kind === "pdd") await onOpenMaestro(classified.work.key, classified.focus, extra);
+        else if (initiative) await onOpenMaestro(initiative.key, null, extra);
       } catch (e) {
         setError(String(e));
         setBusy(false);
@@ -228,24 +248,15 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
         <label htmlFor="task-from">
           Criar a partir de <span className="optional">[Opcional]</span>
         </label>
-        <input
+        <SourceField
           id="task-from"
-          ref={sourceRef}
-          list="task-branches"
-          autoComplete="off"
-          spellCheck={false}
+          inputRef={sourceRef}
           placeholder={sourcePlaceholder(meproUrl, settings.jiraUrl)}
           value={from}
-          onChange={(e) => setFrom(e.target.value)}
+          onChange={setFrom}
+          cards={myCards}
+          branches={branches}
         />
-        <datalist id="task-branches">
-          {myCards.map((c) => (
-            <option key={c.key} value={c.key} label={[c.titulo, c.status].filter(Boolean).join(" · ")} />
-          ))}
-          {branches.map((b) => (
-            <option key={b} value={b} />
-          ))}
-        </datalist>
         {source && source.kind !== "name" && (
           <p className="muted small hint source-hint">
             <span className="source-kind">{SOURCE_HINT[source.kind]}</span>{" "}
@@ -307,12 +318,80 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           </p>
         )}
 
+        {action === "maestro" && maestroKey && !maestroOpen && (
+          <>
+            <label htmlFor="task-maestro-context">
+              Contexto para o maestro <span className="optional">[Opcional]</span>
+            </label>
+            <textarea
+              id="task-maestro-context"
+              className="task-request"
+              rows={4}
+              value={request}
+              placeholder="Ex.: o front é só o meweb; a regra de negócio está no PDF da reunião; comece pela história de cadastro"
+              onChange={(e) => setRequest(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            <div className="task-files">
+              {files.map((f) => (
+                <span key={f} className="chat-attachment" title={f}>
+                  <FileIcon />
+                  <span className="chat-attachment-name">{fileName(f)}</span>
+                  <button type="button" aria-label={`Tirar ${fileName(f)}`} onClick={() => setFiles((cur) => cur.filter((x) => x !== f))}>
+                    <CloseIcon />
+                  </button>
+                </span>
+              ))}
+              <button type="button" className="btn btn-ghost btn-small" onClick={pickFiles}>
+                <PlusIcon /> Anexar arquivos
+              </button>
+            </div>
+            <p className="muted small hint">Vai junto com o primeiro pedido do maestro. Os arquivos (PDF, imagem, texto, código) são copiados para a pasta do PDD. Ctrl+Enter abre o maestro.</p>
+            <details className="advanced launch-advanced">
+              <summary>
+                Avançado <span className="advanced-sum">{maestroSummary}</span>
+              </summary>
+              <div className="advanced-body">
+                <div className="task-launch task-launch-2">
+                  <label>
+                    <span className="muted small">Modelo</span>
+                    <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo do maestro">
+                      <option value="">{defaultLabel(settings.maestroModel || settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
+                      {MODELS.map((m) => (
+                        <option key={m.alias} value={m.alias}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="muted small">Esforço</span>
+                    <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço do maestro">
+                      <option value="">{defaultLabel(settings.maestroEffort || settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
+                      {EFFORTS.map((x) => (
+                        <option key={x.level} value={x.level}>
+                          {x.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </details>
+          </>
+        )}
+
         {action !== "maestro" && (
           <>
             <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
             <input
               id="task-title"
-              placeholder={source?.kind === "name" ? source.text : issue?.title || "Ex.: Corrigir login SSO"}
+              placeholder={source?.kind === "name" ? source.text : issue?.title || cardTitle || "Ex.: Corrigir login SSO"}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
@@ -334,46 +413,53 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                 }
               }}
             />
-            <div className="task-launch">
-              <label>
-                <span className="muted small">Modo</span>
-                <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Modo de permissão">
-                  {LAUNCH_MODES.map((m) => (
-                    <option key={m} value={m}>
-                      {MODE_LABEL[m]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="muted small">Modelo</span>
-                <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo">
-                  <option value="">{defaultLabel(settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
-                  {MODELS.map((m) => (
-                    <option key={m.alias} value={m.alias}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="muted small">Esforço</span>
-                <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço">
-                  <option value="">{defaultLabel(settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
-                  {EFFORTS.map((x) => (
-                    <option key={x.level} value={x.level}>
-                      {x.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {mode === "bypassPermissions" && (
-              <p className="small hint warning-text">Acesso total: o Claude edita arquivos e roda comandos nesta aba sem pedir aprovação.</p>
-            )}
             <p className="muted small hint">
               {source && source.kind !== "name" ? "Vai junto com o pedido de ler a origem. " : ""}@arquivo funciona como no terminal. Ctrl+Enter abre a sessão.
             </p>
+            <details className="advanced launch-advanced">
+              <summary>
+                Avançado <span className="advanced-sum" data-warn={mode === "bypassPermissions" || undefined}>{launchSummary}</span>
+              </summary>
+              <div className="advanced-body">
+                <div className="task-launch">
+                  <label>
+                    <span className="muted small">Modo</span>
+                    <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Modo de permissão">
+                      {LAUNCH_MODES.map((m) => (
+                        <option key={m} value={m}>
+                          {MODE_LABEL[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="muted small">Modelo</span>
+                    <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo">
+                      <option value="">{defaultLabel(settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
+                      {MODELS.map((m) => (
+                        <option key={m.alias} value={m.alias}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="muted small">Esforço</span>
+                    <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço">
+                      <option value="">{defaultLabel(settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
+                      {EFFORTS.map((x) => (
+                        <option key={x.level} value={x.level}>
+                          {x.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {mode === "bypassPermissions" && (
+                  <p className="small hint warning-text">Acesso total: o Claude edita arquivos e roda comandos nesta aba sem pedir aprovação.</p>
+                )}
+              </div>
+            </details>
 
             <fieldset className="choices">
               <legend>Onde trabalhar</legend>
@@ -445,8 +531,17 @@ function sourcePlaceholder(meproUrl: string, jiraUrl: string): string {
   return "Branch, #issue ou link";
 }
 
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
 /** "Padrão (Opus)" quando as Configurações escolhem um valor; "Padrão" quando não. */
 function defaultLabel(value: string, options: { value: string; label: string }[]): string {
   const label = options.find((o) => o.value === value)?.label;
   return label ? `Padrão (${label})` : "Padrão";
+}
+
+/** Nome curto da escolha para o resumo: a escolhida, senão o padrão das Configurações. */
+function pickLabel(value: string, fallback: string, options: { value: string; label: string }[], what = "modelo"): string {
+  const label = options.find((o) => o.value === (value || fallback))?.label;
+  if (value && label) return label;
+  return label ? `${label} (padrão)` : `${what} padrão`;
 }

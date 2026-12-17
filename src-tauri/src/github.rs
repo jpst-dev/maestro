@@ -48,6 +48,24 @@ pub(crate) fn get(base_url: &str, token: &str, path: &str) -> Result<Value, Stri
     send(base_url, token, path)?.json().map_err(|e| e.to_string())
 }
 
+/// POST na API; devolve o código e o corpo (o chamador decide o que é erro).
+pub(crate) fn post(base_url: &str, token: &str, path: &str, body: &Value) -> Result<(u16, Value), String> {
+    let resp = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?
+        .post(format!("{}{path}", api(base_url)))
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("User-Agent", "claude-workspace")
+        .json(body)
+        .send()
+        .map_err(|e| format!("Não foi possível falar com o GitHub: {e}"))?;
+    let code = resp.status().as_u16();
+    Ok((code, resp.json().unwrap_or(Value::Null)))
+}
+
 /// Codifica um valor de query (`feature/x` -> `feature%2Fx`).
 pub(crate) fn encode(s: &str) -> String {
     s.bytes()

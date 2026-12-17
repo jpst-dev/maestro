@@ -1,0 +1,226 @@
+import { useEffect, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "../../lib/diagnostics";
+import type { Change } from "../../lib/code";
+import type { ChangeRequest } from "../../lib/board";
+import { defaultTarget, requestKind, targetKey, type Opened, type ShipInfo } from "../../lib/ship";
+
+/** O que o app passa ao painel para revisar e entregar a sessão. */
+export type ShipProps = {
+  projectId: string;
+  /** Branch da sessão (null = HEAD solto). */
+  branch: string | null;
+  /** PR/MR aberto da branch, se já existe. */
+  cr: ChangeRequest | null;
+  /** null = dá para mandar ao Claude agora; senão, o motivo. */
+  sendBlocked: string | null;
+  sendToClaude: (text: string) => Promise<void>;
+  /** Mensagem de commit sugerida (no ME com card: "[APIA] ME.PRO PI-1 - Tempo 01h00 - "). */
+  commitMessage: () => string;
+  /** Título e descrição sugeridos do PR/MR. */
+  title: string;
+  body: string;
+  /** Edição ME: destino por repo (master no meweb, develop nos outros). */
+  me: boolean;
+  githubUrl: string;
+  gitlabUrl: string;
+  /** Depois do commit (zera o tempo do card). */
+  onCommitted: () => void;
+  /** Depois de abrir o PR/MR (relê o estado do quadro). */
+  onOpened: () => void;
+};
+
+type Props = {
+  mode: "commit" | "pr";
+  root: string;
+  ship: ShipProps;
+  info: ShipInfo | null;
+  changes: Change[];
+  onClose: () => void;
+  onDone: (message: string) => void;
+};
+
+/**
+ * Commit e PR/MR sem sair do app. No modo "pr", commita o que estiver
+ * pendente, envia a branch e abre o PR/MR para o destino escolhido.
+ */
+export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone }: Props) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [message, setMessage] = useState(() => ship.commitMessage());
+  const [push, setPush] = useState(ship.cr?.state === "open");
+  const [title, setTitle] = useState(ship.title);
+  const [body, setBody] = useState(ship.body);
+  const [draft, setDraft] = useState(false);
+  const [target, setTarget] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [opened, setOpened] = useState<Opened | null>(null);
+
+  const kind = requestKind(info?.provider ?? null);
+  const pending = changes.length > 0;
+  const branches = (info?.branches ?? []).filter((b) => b !== ship.branch);
+
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  useEffect(() => {
+    if (!info || target) return;
+    setTarget(defaultTarget({ ...info, me: ship.me, saved: localStorage.getItem(targetKey(ship.projectId)), current: ship.branch }));
+  }, [info, target, ship.me, ship.projectId, ship.branch]);
+
+  const commit = async () => {
+    setBusy("Commitando…");
+    await invoke<string>("git_commit_all", { root, message });
+    ship.onCommitted();
+  };
+
+  const runCommit = async () => {
+    setError(null);
+    try {
+      await commit();
+      if (push && ship.branch) {
+        setBusy("Enviando…");
+        await invoke("git_push", { root, branch: ship.branch });
+      }
+      onDone(push ? "Commit feito e enviado." : "Commit feito.");
+    } catch (e) {
+      setError(String(e));
+      setBusy(null);
+    }
+  };
+
+  const runPr = async () => {
+    setError(null);
+    try {
+      if (pending) await commit();
+      setBusy(`Enviando a branch e abrindo o ${kind}…`);
+      const result = await invoke<Opened>("change_request_open", {
+        root,
+        githubUrl: ship.githubUrl,
+        gitlabUrl: ship.gitlabUrl,
+        branch: ship.branch,
+        target,
+        title,
+        body,
+        draft,
+      });
+      localStorage.setItem(targetKey(ship.projectId), target);
+      ship.onOpened();
+      if (result.created && !result.note) {
+        if (result.url) openUrl(result.url).catch(() => {});
+        onDone(`${kind} aberto para ${target}.`);
+        return;
+      }
+      setOpened(result);
+      setBusy(null);
+    } catch (e) {
+      setError(String(e));
+      setBusy(null);
+    }
+  };
+
+  const canCommit = !!message.trim();
+  const canPr = !!title.trim() && !!target && (!pending || canCommit) && !!ship.branch;
+
+  return (
+    <dialog ref={ref} className="dialog dialog-scroll ship-dialog" onClose={onClose}>
+      <h2>{mode === "commit" ? "Commit" : `Abrir ${kind}`}</h2>
+      {opened ? (
+        <>
+          <p>{opened.note}</p>
+          <div className="dialog-actions">
+            <button type="button" className="btn btn-ghost" onClick={() => onDone(opened.created ? `${kind} aberto.` : "Branch enviada.")}>
+              Fechar
+            </button>
+            {opened.url && (
+              <button type="button" className="btn btn-accent" onClick={() => (openUrl(opened.url!).catch(() => {}), onDone(opened.created ? `${kind} aberto.` : "Branch enviada."))}>
+                Abrir no navegador
+              </button>
+            )}
+          </div>
+        </>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (mode === "commit" ? canCommit : canPr) void (mode === "commit" ? runCommit() : runPr());
+          }}
+        >
+          {(mode === "commit" || pending) && (
+            <>
+              <label htmlFor="ship-message">
+                Mensagem do commit{" "}
+                <span className="muted small">
+                  · {changes.length} {changes.length === 1 ? "arquivo" : "arquivos"}, inclusive os novos
+                </span>
+              </label>
+              <textarea id="ship-message" className="mono" rows={3} value={message} onChange={(e) => setMessage(e.target.value)} autoFocus={mode === "commit"} spellCheck={false} />
+            </>
+          )}
+          {mode === "commit" ? (
+            <label className="check">
+              <input type="checkbox" checked={push} disabled={!ship.branch} onChange={(e) => setPush(e.target.checked)} />
+              Enviar (push) depois do commit{ship.cr?.state === "open" ? `, para atualizar o ${kind}` : ""}
+            </label>
+          ) : (
+            <>
+              <label htmlFor="ship-title">Título</label>
+              <input id="ship-title" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus={!pending} />
+              <div className="field-row">
+                <div className="field">
+                  <label htmlFor="ship-from">De</label>
+                  <input id="ship-from" className="mono" value={ship.branch ?? ""} readOnly tabIndex={-1} />
+                </div>
+                <div className="field">
+                  <label htmlFor="ship-target">Para</label>
+                  <select id="ship-target" className="mono" value={target} onChange={(e) => setTarget(e.target.value)} disabled={!info}>
+                    {!info && <option value="">Carregando…</option>}
+                    {target && !branches.includes(target) && <option value={target}>{target}</option>}
+                    {branches.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <label htmlFor="ship-body">
+                Descrição <span className="muted small">· opcional</span>
+              </label>
+              <textarea id="ship-body" rows={3} value={body} onChange={(e) => setBody(e.target.value)} />
+              <label className="check">
+                <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
+                Abrir como rascunho
+              </label>
+              <p className="muted small ship-hint">
+                {info?.provider === "gitlab"
+                  ? "O MR nasce do próprio push, com o seu login do git; o token do app continua só de leitura."
+                  : info?.provider === "github"
+                    ? "O PR é criado com o token do GitHub das Integrações. Sem token, o app abre a página do PR já preenchida."
+                    : "O remoto não é do GitHub nem do GitLab das Integrações; dá para commitar, mas não abrir o PR daqui."}
+              </p>
+            </>
+          )}
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="dialog-actions">
+            {busy && (
+              <span className="muted small" role="status">
+                {busy}
+              </span>
+            )}
+            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={!!busy}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn btn-accent" disabled={!!busy || (mode === "commit" ? !canCommit : !canPr || !info?.provider)}>
+              {mode === "commit" ? (push ? "Commitar e enviar" : "Commitar") : pending ? `Commitar e abrir ${kind}` : `Abrir ${kind}`}
+            </button>
+          </div>
+        </form>
+      )}
+    </dialog>
+  );
+}

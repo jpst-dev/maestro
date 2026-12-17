@@ -19,6 +19,7 @@ mod pty;
 mod repos;
 mod review;
 mod safety;
+mod ship;
 mod templates;
 mod transcript;
 mod update;
@@ -76,6 +77,10 @@ pub fn run() {
             files::git_changes,
             files::git_summary,
             files::git_head_file,
+            ship::ship_info,
+            ship::git_commit_all,
+            ship::git_push,
+            ship::change_request_open,
             git::git_branch,
             git::git_branches,
             git::git_clone,
@@ -83,6 +88,8 @@ pub fn run() {
             git::worktree_create,
             git::worktree_is_dirty,
             git::worktree_remove,
+            git::branch_check,
+            git::branch_delete_merged,
             prepare::worktree_prepare,
             prepare::repo_config_read,
             orca::orca_config_read,
@@ -109,6 +116,7 @@ pub fn run() {
             mepro::mepro_docs,
             mepro::mepro_bug_task,
             pdd::pdd_prepare,
+            pdd::pdd_attach,
             templates::templates_read,
             templates::template_edit,
             templates::template_reset,

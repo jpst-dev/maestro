@@ -3,6 +3,7 @@
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
   ArrowUp,
+  Archive,
   ArrowLeft,
   ArrowRight,
   Asterisk,
@@ -25,7 +26,9 @@ import {
   CircleDashed,
   CircleX,
   CircleDot,
+  GitBranch,
   GitPullRequest,
+  Ticket,
   ListTodo,
   MessagesSquare,
   Info,
@@ -103,6 +106,8 @@ export const PassIcon = make(CircleCheck, 14);
 export const FailIcon = make(CircleX, 14);
 export const RunningIcon = make(CircleDot, 14);
 export const PullRequestIcon = make(GitPullRequest, 14);
+export const BranchIcon = make(GitBranch, 14);
+export const CardIcon = make(Ticket, 14);
 export const FileIcon = make(FileText, 14);
 export const UpdateIcon = make(CircleArrowDown, 14);
 /** Estados da verificação do ambiente (tela de primeiro uso). */
@@ -163,3 +168,4 @@ export const ModeIcon = ({ mode }: { mode: string | null }) => {
   const Icon = MODE_ICONS[mode ?? "default"] ?? Hand;
   return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
 };
+export const ArchiveIcon = make(Archive, 14);

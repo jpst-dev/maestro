@@ -25,6 +25,47 @@ pub fn prepare_in(base: &Path, key: &str, content: &str) -> Result<PathBuf, Stri
     Ok(dir)
 }
 
+/// Copia os arquivos para `base/pdd/KEY/anexos/` e devolve os caminhos
+/// relativos à pasta do PDD (`anexos/nome`). Nome repetido ganha `-2`, `-3`…
+pub fn attach_in(base: &Path, key: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    if !valid_key(key) {
+        return Err(format!("Chave de PDD inválida: {key}"));
+    }
+    let dir = base.join("pdd").join(key).join("anexos");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Não foi possível criar {}: {e}", dir.display()))?;
+    let mut out = Vec::new();
+    for p in paths {
+        let src = Path::new(p);
+        if !src.is_file() {
+            return Err(format!("Arquivo não encontrado: {p}"));
+        }
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "anexo".into());
+        let dest = free_name(&dir, &name);
+        std::fs::copy(src, &dest).map_err(|e| format!("Não foi possível copiar {p}: {e}"))?;
+        out.push(format!("anexos/{}", dest.file_name().unwrap().to_string_lossy()));
+    }
+    Ok(out)
+}
+
+/// `dir/nome`, ou `dir/nome-2.ext`, `dir/nome-3.ext`… se já existir.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (2..).map(|n| dir.join(format!("{stem}-{n}{ext}"))).find(|p| !p.exists()).unwrap()
+}
+
+#[tauri::command]
+pub fn pdd_attach(app: AppHandle, key: String, paths: Vec<String>) -> Result<Vec<String>, String> {
+    let base = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    attach_in(&base, &key, &paths)
+}
+
 #[tauri::command]
 pub fn pdd_prepare(app: AppHandle, key: String, content: String) -> Result<String, String> {
     let base = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
@@ -47,6 +88,21 @@ mod tests {
         for bad in ["../x", "PI-5877/..", "pi-1", "PI-", ""] {
             assert!(prepare_in(&base, bad, "").is_err(), "{bad}");
         }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn copia_os_anexos_sem_sobrescrever() {
+        let base = std::env::temp_dir().join(format!("cw-pdd-anexos-{}", std::process::id()));
+        let src = base.join("origem");
+        std::fs::create_dir_all(&src).unwrap();
+        let a = src.join("regras.pdf");
+        std::fs::write(&a, "1").unwrap();
+        let a = a.to_string_lossy().into_owned();
+        assert_eq!(attach_in(&base, "PI-1", &[a.clone()]).unwrap(), vec!["anexos/regras.pdf"]);
+        assert_eq!(attach_in(&base, "PI-1", &[a.clone()]).unwrap(), vec!["anexos/regras-2.pdf"]);
+        assert!(attach_in(&base, "PI-1", &[src.join("nada").to_string_lossy().into_owned()]).is_err());
+        assert!(attach_in(&base, "../x", &[a]).is_err());
         let _ = std::fs::remove_dir_all(base);
     }
 }
