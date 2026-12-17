@@ -201,7 +201,9 @@ export const hasHookPrompt = (session: string) => waiting.get(session) === "hook
 export const isPermissionPending = (session: string) => waiting.has(session);
 
 export function beginPermissionWait(session: string): void {
-  if (!waiting.has(session)) waiting.set(session, "screen");
+  if (waiting.has(session)) return;
+  waiting.set(session, "screen");
+  changed();
 }
 
 export function useHookPrompt(session: string): boolean {
@@ -229,6 +231,17 @@ export function closeRequest(id: number): void {
 }
 
 export const openRequests = (session: string): OpenRequest[] => open.filter((r) => r.session === session);
+
+/** A fila enxerga também o intervalo entre a chegada do hook e a atualização do status. */
+export function useDecisionRequests() {
+  const v = useSyncExternalStore(subscribe, () => version);
+  return useMemo(() => {
+    const requests = new Map<string, "card" | "terminal">();
+    for (const session of waiting.keys()) requests.set(session, "terminal");
+    for (const req of open) requests.set(req.session, "card");
+    return requests;
+  }, [v]);
+}
 
 export function useRequests(session: string): OpenRequest[] {
   const v = useSyncExternalStore(subscribe, () => version);

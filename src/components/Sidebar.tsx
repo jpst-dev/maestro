@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project, Session } from "../types";
 import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
+import { DecisionList } from "./DecisionList";
+import type { DecisionRow } from "../lib/decisionQueue";
 import { matchesSearch } from "../lib/search";
 import { glanceOf, railLabel } from "../lib/glance";
 import { useNow } from "../lib/useNow";
@@ -25,6 +27,11 @@ type Props = {
   sessions: Session[];
   selectedId: string | null;
   filter: Filter;
+  query: string;
+  onQuery: (query: string) => void;
+  decisions: DecisionRow[];
+  pending: number;
+  onDecision: (id: string, key: string) => void;
   onFilter: (f: Filter) => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
@@ -98,7 +105,7 @@ export function Sidebar(p: Props) {
       localStorage.setItem("collapsedProjects", JSON.stringify([...next]));
       return next;
     });
-  const [query, setQuery] = useState("");
+  const { query, onQuery: setQuery, pending } = p;
   const now = useNow();
   const [renaming, setRenaming] = useState<string | null>(null);
   const cancelRename = useRef(false);
@@ -118,10 +125,10 @@ export function Sidebar(p: Props) {
 
   if (p.railOnly) return <SidebarRail {...p} />;
 
-  const pending = p.sessions.filter(needsYou).length;
   const searching = query.trim() !== "";
   const projectOf = (s: Session) => (s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId));
-  const visible = p.sessions.filter((s) => (p.filter === "all" || needsYou(s)) && matchesSearch(s, projectOf(s), query));
+  const queue = p.filter === "attention";
+  const visible = queue ? p.decisions.map(row => row.session) : p.sessions.filter(s => matchesSearch(s, projectOf(s), query));
   const narrowed = p.filter === "attention" || searching;
   const groups = groupByWork(visible, p.cards, p.trees, narrowed);
   // Filtro ou busca sempre mostram as sessões achadas, mesmo em grupo recolhido.
@@ -314,7 +321,8 @@ export function Sidebar(p: Props) {
               e.currentTarget.blur();
             }
             if (e.key === "Enter" && visible[0]) {
-              p.onSelect(visible[0].id);
+              if (queue) p.onDecision(visible[0].id, p.decisions[0].reasons[0].key);
+              else p.onSelect(visible[0].id);
               e.currentTarget.blur();
             }
           }}
@@ -344,19 +352,23 @@ export function Sidebar(p: Props) {
           type="button"
           className="nav-row"
           aria-pressed={p.filter === "attention"}
-          data-tip={`Sessões que pediram algo ou terminaram e você ainda não viu (${shortcutLabel("E")})`}
+          data-tip={`Decisões, revisões e resultados novos (${shortcutLabel("E")})`}
           data-tip-side="right"
           onClick={() => p.onFilter(p.filter === "all" ? "attention" : "all")}
         >
           <AttentionIcon /> Precisa de você
-          {pending > 0 && <span className="nav-count">{pending}</span>}
+          {pending > 0 && <span className="nav-count">{queue && searching ? p.decisions.length + "/" + pending : pending}</span>}
         </button>
       </div>
 
-      <div className="project-list">
+      <div className="project-list" key={p.filter}>
         {narrowed && visible.length === 0 && (
           <p className="muted small empty-filter">{searching ? "Nenhuma sessão com esse nome." : "Nada esperando por você agora."}</p>
         )}
+        {queue ? (
+          <DecisionList rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
+            projectName={s => projectOf(s)?.name ?? s.projectId} onOpen={p.onDecision} />
+        ) : <>
         {groups.pdds.length > 0 && (
           <>
             <div className="sidebar-section">
@@ -445,6 +457,7 @@ ${fold ? "Mostrar" : "Recolher"} as sessões`}
               </section>
             );
           })}
+        </>}
       </div>
 
     </nav>
@@ -475,6 +488,7 @@ function SidebarRail(p: Props) {
           <div key={label} className="rail-group" role="group" aria-label={label}>
             {sessions.map((s) => {
               const look = lookOf(s);
+              const decision = p.filter === "attention" && p.decisions.find(row => row.sessionId === s.id);
               const proj = s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId);
               if (!proj) return null;
               return (
@@ -486,7 +500,7 @@ function SidebarRail(p: Props) {
                   aria-label={`${proj.name} · ${s.title}: ${LOOK_LABEL[look]}`}
                   data-tip={[`${proj.name} · ${s.title}`, glanceOf(s).detail].filter(Boolean).join("\n")}
                   data-tip-side="right"
-                  onClick={() => p.onSelect(s.id)}
+                  onClick={() => decision ? p.onDecision(s.id, decision.reasons[0].key) : p.onSelect(s.id)}
                 >
                   <Monogram project={proj} size={24} />
                   <span className="rail-label mono" aria-hidden="true">{railLabel(s)}</span>
@@ -503,8 +517,8 @@ function SidebarRail(p: Props) {
 
 /** Grupos do trilho, na mesma ordem das seções: cada PDD, cada Bug e cada projeto. */
 function railGroups(p: Props): { label: string; sessions: Session[] }[] {
-  const own = p.sessions.filter((s) => p.filter === "all" || needsYou(s));
-  const g = groupByWork(own, p.cards, p.trees, true);
+  if (p.filter === "attention") return [{ label: "Precisa de você", sessions: p.decisions.map(row => row.session) }];
+  const g = groupByWork(p.sessions, p.cards, p.trees, true);
   const loose = looseByProject(g.loose);
   return [
     ...[...g.pdds, ...g.bugs].map((w) => ({ label: w.work.key, sessions: sessionsOf(w) })),

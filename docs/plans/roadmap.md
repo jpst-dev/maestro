@@ -21,6 +21,10 @@ O objetivo é acompanhar uma demanda desde a análise até a entrega ao QA, mant
 
 ## 0.3 | Produtividade individual
 
+[Desenho e perfis de agentes](2026-12-17-v0.3-product.md) · [Plano de implementação em seis etapas](2026-12-17-v0.3-productivity.md)
+
+A proposta amplia “Precisa de você” e começa com quatro perfis editáveis. O limite de simultaneidade segue no backlog para avaliação após os seis itens priorizados.
+
 | Entrega | Primeira experiência | Esforço |
 |---|---|---|
 | Central de comando | Ver decisões pendentes, entregas e atividade recente | Médio |

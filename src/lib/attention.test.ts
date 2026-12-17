@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityPayload, Session } from "../types";
+import { decisionQueue, nextDecision } from "./decisionQueue";
 import { failOpening, openingSteps } from "./opening";
-import { aggregateLook, applyActivity, attentionQueue, latestLimits, limitNow, lookOf, nextInQueue, notificationFor, resetLabel, statusLabel, timeUntil, usageLevel } from "./attention";
+import { aggregateLook, applyActivity, latestLimits, limitNow, lookOf, notificationFor, resetLabel, statusLabel, timeUntil, usageLevel } from "./attention";
 
 const base: Session = { id: "a", projectId: "p", title: "t", status: "idle", branch: null, cwd: "/" };
 const s = (over: Partial<Session>): Session => ({ ...base, ...over });
@@ -68,13 +69,13 @@ describe("fila", () => {
     s({ id: "4", status: "working" }),
     s({ id: "5", status: "error", unseen: true, attentionAt: 20 }),
   ];
-  it("ordena da mais antiga para a mais nova e ignora o que já foi visto", () => {
-    expect(attentionQueue(sessions).map((x) => x.id)).toEqual(["2", "5", "1"]);
+  it("prioriza decisões e ignora resultados já vistos", () => {
+    expect(decisionQueue({ sessions }).map((x) => x.sessionId)).toEqual(["2", "5", "1"]);
   });
   it("próxima pula a sessão atual", () => {
-    expect(nextInQueue(sessions, "2")?.id).toBe("5");
-    expect(nextInQueue(sessions, null)?.id).toBe("2");
-    expect(nextInQueue([s({ id: "2", status: "input" })], "2")).toBeNull();
+    expect(nextDecision(decisionQueue({ sessions }), "2")?.sessionId).toBe("5");
+    expect(nextDecision(decisionQueue({ sessions }), null)?.sessionId).toBe("2");
+    expect(nextDecision(decisionQueue({ sessions: [s({ id: "2", status: "input" })] }), "2")).toBeNull();
   });
 });
 

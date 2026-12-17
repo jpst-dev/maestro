@@ -285,6 +285,15 @@ mockIPC(
           ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n${grant}\r\n` + banner(a.cwd)
           : grant + banner(a.cwd);
         setTimeout(() => emit("pty://output", { id: a.id, data: text }), 50);
+        // ?vitrine&central: oito sessões, uma aprovação, um CI falho e um resultado novo.
+        if (vitrine && params.has("central") && a.id === "v1") {
+          setTimeout(async () => {
+            await window.preview.chat("v1", true);
+            await window.preview.permission("v1", "bash");
+          }, 350);
+        }
+        if (vitrine && params.has("central") && a.id === "v7")
+          setTimeout(() => window.preview.activity("v7", "finished", "Atualização concluída"), 350);
         if (r) setTimeout(() => emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId }), 120);
         return null;
       }
@@ -336,6 +345,14 @@ mockIPC(
               { name: "README.md", path: "README.md", dir: false, ignored: false },
             ];
       // Branch comparada com a base, para a aba Resumo (window.__gitSummary troca o exemplo).
+      case "git_overlap": {
+        const root = String(a.root);
+        const repo = root.split("/").pop();
+        const common = /LOJA-142|LOJA-138|PAG-57/.test(root);
+        const partial = params.has("partial") && root.includes("PAG-57");
+        return later({ repo, root, head: "abc", base: partial ? null : a.base ?? "develop", complete: !partial,
+          ignoreCase: true, paths: common ? ["src/Services/PedidoService.cs"] : [] });
+      }
       case "git_summary":
         return (window as any).__gitSummary ?? {
           base: a.base ?? "develop",

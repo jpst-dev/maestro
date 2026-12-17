@@ -76,6 +76,7 @@ pub fn run() {
             files::fs_copy_into,
             files::git_changes,
             files::git_summary,
+            files::git_overlap,
             files::git_head_file,
             ship::ship_info,
             ship::git_commit_all,

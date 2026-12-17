@@ -59,11 +59,13 @@ describe("findProject", () => {
 describe("ferramentas", () => {
   it("create_task a partir de card abre worktree com a branch da empresa", async () => {
     const c = ctx();
-    const r = await runTool("create_task", { project: "meweb", from: "PF-123", name: "Login" }, c);
+    const r = await runTool("create_task", { project: "meweb", from: "PF-123", name: "Login", profileInstructions: "Editar", launch: { mode: "auto" } }, c);
     expect(r.ok).toBe(true);
     const [projectId, plan, target] = (c.createTask as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(projectId).toBe("p1");
     expect(plan.card.key).toBe("PF-123");
+    expect(plan.profileInstructions).toBeUndefined();
+    expect(plan.launch).toBeUndefined();
     expect(target).toEqual({ kind: "new-worktree", dirName: "PF-123", branch: "feature/PF-123", existing: false });
     expect(r.text).toContain("PF-123 · Login");
   });

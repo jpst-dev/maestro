@@ -5,7 +5,8 @@ import type { MaestroExtra } from "../lib/maestro";
 import { CloseIcon, FileIcon, PlusIcon } from "./Icons";
 import { SourceField } from "./SourceField";
 import type { Project, TaskTarget, Worktree } from "../types";
-import { parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type TaskPlan, type TemplateOrigin } from "../lib/source";
+import { resolveProfile } from "../lib/agentProfiles";
+import { withRequest, parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type TaskPlan, type TemplateOrigin } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { MODE_LABEL } from "../lib/chat";
 import type { Settings } from "../lib/storage";
@@ -46,7 +47,9 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [title, setTitle] = useState("");
   // O que o Claude deve fazer, e como abrir (vazio = padrão das Configurações).
   const [request, setRequest] = useState("");
-  const [mode, setMode] = useState(settings.permissionMode);
+  const [profileId, setProfileId] = useState("");
+  const [manualMode, setMode] = useState("");
+  const mode = manualMode || settings.permissionMode;
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   // Arquivos para a aba maestro (copiados para a pasta do PDD ao abrir).
@@ -172,7 +175,16 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const modelOpts = MODELS.map((m) => ({ value: m.alias, label: m.label }));
   const effortOpts = EFFORTS.map((x) => ({ value: x.level, label: x.label }));
   // Resumo na linha do "Avançado" fechado: o que vai ser usado, sem abrir.
-  const launchSummary = [MODE_LABEL[mode] ?? mode, pickLabel(model, settings.model, modelOpts), pickLabel(effort, settings.effort, effortOpts, "esforço")].join(" · ");
+  const profile = settings.agentProfiles.find(p => p.id === profileId);
+  const { launch, instructions, warnings, origins } = resolveProfile({ settings, profile, manual: { model, effort, mode: manualMode } });
+  const preview = withRequest(plan.prompt, request, instructions);
+  const originLabels = { settings: "Padrão", manual: "Manual", profile: "Perfil", cli: "Argumentos extras" };
+  const effective = [
+    { value: MODE_LABEL[launch.mode] ?? launch.mode, from: origins.mode },
+    { value: modelOpts.find(m => m.value === launch.model)?.label ?? launch.model ?? "Modelo da conta", from: origins.model },
+    { value: effortOpts.find(e => e.value === launch.effort)?.label ?? launch.effort ?? "Esforço padrão", from: origins.effort },
+  ];
+  const launchSummary = effective.map(item => item.value).join(" · ");
   const maestroSummary = [pickLabel(model, settings.maestroModel || settings.model, modelOpts), pickLabel(effort, settings.maestroEffort || settings.effort, effortOpts, "esforço")].join(" · ");
   const pickFiles = async () => {
     const picked = await open({ multiple: true }).catch(() => null);
@@ -207,7 +219,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     setBusy(true);
     setError(null);
     // Tarefa de PDD ou de Bug entra no grupo dele; Bug cria (ou reusa) a tarefa do projeto.
-    const asked: TaskPlan = { ...plan, request: request.trim() || null, launch: { model: model || null, effort: effort || null, mode } };
+    const asked: TaskPlan = { ...plan, request: request.trim() || null, launch, profileInstructions: instructions };
     const full: TaskPlan =
       classified?.kind === "repo-task" || classified?.kind === "bug-task"
         ? { ...asked, parent: classified.parent, work: classified.work }
@@ -417,9 +429,20 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
             <p className="muted small hint">
               {source && source.kind !== "name" ? "Vai junto com o pedido de ler a origem. " : ""}@arquivo funciona como no terminal. Ctrl+Enter abre a sessão.
             </p>
+            <label htmlFor="task-profile">Perfil de agente <span className="optional">[Opcional]</span></label>
+            <select id="task-profile" value={profileId} onChange={e => setProfileId(e.target.value)}>
+              <option value="">Sem perfil</option>
+              {settings.agentProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <details className="profile-preview">
+              <summary>Prévia do primeiro pedido</summary>
+              {classified?.kind === "bug" && <p className="muted small">A abertura acrescentará os dados da tarefa do projeto vinculada ao Bug.</p>}
+              <div className="profile-prompt">{preview || "A sessão abre sem enviar mensagem. As instruções só acompanham um pedido."}</div>
+            </details>
+            {warnings.map(w => <p key={w} className="small hint warning-text">{w}</p>)}
             <details className="advanced launch-advanced">
               <summary>
-                Avançado <span className="advanced-sum" data-warn={mode === "bypassPermissions" || undefined}>{launchSummary}</span>
+                Avançado <span className="advanced-sum" data-warn={warnings.length > 0 || undefined}>{launchSummary}</span>
               </summary>
               <div className="advanced-body">
                 <div className="task-launch">
@@ -436,7 +459,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                   <label>
                     <span className="muted small">Modelo</span>
                     <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Modelo">
-                      <option value="">{defaultLabel(settings.model, MODELS.map((m) => ({ value: m.alias, label: m.label })))}</option>
+                      <option value="">{profile?.model ? "Perfil (" + modelOpts.find(m => m.value === profile.model)?.label + ")" : defaultLabel(settings.model, modelOpts)}</option>
                       {MODELS.map((m) => (
                         <option key={m.alias} value={m.alias}>
                           {m.label}
@@ -447,7 +470,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                   <label>
                     <span className="muted small">Esforço</span>
                     <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Esforço">
-                      <option value="">{defaultLabel(settings.effort, EFFORTS.map((x) => ({ value: x.level, label: x.label })))}</option>
+                      <option value="">{profile?.effort ? "Perfil (" + effortOpts.find(e => e.value === profile.effort)?.label + ")" : defaultLabel(settings.effort, effortOpts)}</option>
                       {EFFORTS.map((x) => (
                         <option key={x.level} value={x.level}>
                           {x.label}
@@ -456,9 +479,11 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                     </select>
                   </label>
                 </div>
-                {mode === "bypassPermissions" && (
-                  <p className="small hint warning-text">Acesso total: o Claude edita arquivos e roda comandos nesta aba sem pedir aprovação.</p>
-                )}
+                <div className="profile-origins">
+                  {effective.map(({ value, from }, i) => (
+                    <span key={i} data-origin={from}>{value} · {originLabels[from]}</span>
+                  ))}
+                </div>
               </div>
             </details>
 
