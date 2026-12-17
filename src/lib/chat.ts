@@ -520,6 +520,19 @@ export function hasTrustCue(lines: string[]): boolean {
   return currentDialog(lines).slice(-6).some(l => /^(?:[❯›>▶]\s*)?(?:\d\.\s*)?Yes, I trust this folder\b/i.test(l));
 }
 
+/**
+ * Sugestão de resposta do Claude Code: texto em cinza (dim) na caixa de
+ * digitação, logo depois do "❯", quando a resposta termina. `line` é a linha
+ * da caixa e `dim` diz se todo o texto depois do "❯" está em cinza. A dica
+ * inicial (`Try "…"`) usa o mesmo cinza e não é sugestão.
+ */
+export function promptSuggestion(line: string, dim: boolean): string | null {
+  const m = /^❯[\s\u00a0]+(.+)$/.exec(line.trimEnd());
+  if (!m || !dim) return null;
+  const text = m[1].trim();
+  return /^Try "/.test(text) ? null : text;
+}
+
 /** Pergunta do Claude Code ao abrir numa pasta nova: confiar nos arquivos dela? */
 export const isTrustPrompt = (p: TerminalPrompt | null) => !!p?.options.some((o) => /^Yes, I trust this folder/i.test(o.original));
 

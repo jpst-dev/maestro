@@ -36,7 +36,7 @@ import { ModeMenu } from "./ModeMenu";
 import { ChatFind } from "./ChatFind";
 import { ModelMenu } from "./ModelMenu";
 import { renderMarkdown } from "../lib/markdown";
-import { terminalScreen } from "../lib/terminals";
+import { terminalScreen, terminalSuggestion } from "../lib/terminals";
 import { useFileDrop } from "../lib/drop";
 import { AttentionIcon, ChevronIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
@@ -99,6 +99,8 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   // terminal (a caixa sumiu) antes do resultado chegar: o cartão fecha.
   const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
   const [trustHint, setTrustHint] = useState(false);
+  // Sugestão de resposta do Claude Code (texto em cinza na caixa do terminal).
+  const [suggestion, setSuggestion] = useState<string | null>(null);
   const hookPrompt = useHookPrompt(session.id);
   const waiting = session.status === "input";
   // Pasta nova: o Claude Code pergunta se confia nela antes de qualquer hook,
@@ -109,12 +111,14 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     if ((!waiting && !idle && reqId == null) || !active) {
       setPrompt(null);
       setTrustHint(false);
+      setSuggestion(null);
       return;
     }
     let watch: PromptWatch | null = null;
     const read = () => {
       const screen = terminalScreen(session.id);
       setTrustHint(hasTrustCue(screen));
+      setSuggestion(idle ? terminalSuggestion(session.id) : null);
       const next = parseTerminalPrompt(screen);
       setPrompt((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
       if (reqId == null) return;
@@ -272,6 +276,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             slash={slash}
             locked={asking}
             working={working}
+            suggestion={suggestion}
             onSend={onSend}
             onKeys={onKeys}
             onCommand={onCommand}
@@ -606,6 +611,7 @@ function Composer({
   slash,
   locked,
   working,
+  suggestion,
   onSend,
   onKeys,
   onCommand,
@@ -615,6 +621,7 @@ function Composer({
   slash: SlashItem[];
   locked: boolean;
   working: boolean;
+  suggestion: string | null;
   onSend: Props["onSend"];
   onKeys: Props["onKeys"];
   onCommand: Props["onCommand"];
@@ -769,6 +776,13 @@ function Composer({
         return;
       }
     }
+    // → ou Tab com o campo vazio: usa a sugestão do Claude (dá para editar antes de mandar).
+    if (offer && (e.key === "ArrowRight" || (e.key === "Tab" && !e.shiftKey))) {
+      e.preventDefault();
+      setText(offer);
+      requestAnimationFrame(() => ref.current?.setSelectionRange(offer.length, offer.length));
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       send();
@@ -808,9 +822,12 @@ function Composer({
   const modeBlocked =
     session.status === "exited" ? "O Claude não está rodando nesta sessão" : locked ? "Responda ao pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
 
+  const offer = !locked && !working && !text && !files.length ? suggestion : null;
   const placeholder = locked
     ? "Responda ao pedido acima ou abra o terminal"
-    : working
+    : offer
+      ? `${offer}   (→ para usar)`
+      : working
       ? "Mande outra mensagem (entra na fila) · Esc para parar"
       : "Responda ao Claude…  ( / comandos · @ arquivos )";
 

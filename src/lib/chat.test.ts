@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isTrustPrompt,
+  promptSuggestion,
   buildChat,
   describeTool,
   groupTools,
@@ -421,5 +422,21 @@ describe("pasta nova: pergunta de confiança", () => {
   it("aprovação comum não é a pergunta de confiança", () => {
     expect(isTrustPrompt(parseTerminalPrompt(["Do you want to proceed?", "❯ 1. Yes", "  2. No"]))).toBe(false);
     expect(isTrustPrompt(null)).toBe(false);
+  });
+});
+
+describe("promptSuggestion", () => {
+  it("lê a sugestão em cinza depois do ❯", () => {
+    expect(promptSuggestion("❯\u00a0quais arquivos não têm teste?   ", true)).toBe("quais arquivos não têm teste?");
+  });
+  it("ignora texto digitado (não está em cinza)", () => {
+    expect(promptSuggestion("❯ roda os testes", false)).toBeNull();
+  });
+  it("ignora a dica inicial do Claude Code", () => {
+    expect(promptSuggestion('❯\u00a0Try "fix lint errors"', true)).toBeNull();
+  });
+  it("caixa vazia ou outra linha não é sugestão", () => {
+    expect(promptSuggestion("❯\u00a0", true)).toBeNull();
+    expect(promptSuggestion("Yes, I trust this folder", true)).toBeNull();
   });
 });
