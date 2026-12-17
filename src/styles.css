@@ -1124,6 +1124,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-ask-wide { grid-column: 1 / -1; }
 .board-status-age { flex-shrink: 0; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .board-status-age::before { content: "· "; }
+.board-status .sr-only + .board-status-age::before { content: none; }
 .board-status[data-tone="attention"] { --tone: var(--attention-text); }
 .board-status[data-tone="danger"] { --tone: var(--danger-text); }
 .board-status[data-tone="working"] { --tone: var(--working); }

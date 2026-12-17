@@ -238,14 +238,15 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const promptNotes = [
     isBug && !investigate && draft.text.includes(BUG_TASK_TOKEN) && `${BUG_TASK_TOKEN} vira a chave da tarefa do projeto, criada na abertura.`,
     onlyProfile && "Só as instruções do perfil não são enviadas: escreva o seu pedido junto delas. Sem ele, a sessão abre sem mensagem.",
-    !sending && !onlyProfile && (plan.context ? "Sem texto, a sessão abre sem enviar mensagem: o arquivo com o texto da issue também não é enviado." : "Sem texto, a sessão abre sem enviar mensagem."),
+    // "Sem texto, a sessão abre sem enviar mensagem" já está escrito dentro do campo.
+    !sending && !onlyProfile && plan.context && "Sem texto, o arquivo com o texto da issue também não é enviado.",
     sending && plan.context && "O texto completo da issue vai num arquivo: na abertura, o Maestro acrescenta ao fim do pedido a referência a ele.",
   ].filter((n): n is string => !!n);
   // Pedido editado que ainda não foi usado: fechar pede confirmação.
   const unsaved = draft.edited && !!finalPrompt(draft) && !tabKey && !maestroOpen;
   const close = () => (unsaved && !confirmClose ? setConfirmClose(true) : onCancel());
   const maestroNotes = [
-    !sending && (files.length ? "Sem texto, o maestro abre sem mensagem: os anexos são copiados para a pasta do PDD, mas não são enviados sozinhos." : "Sem texto, o maestro abre sem enviar mensagem."),
+    !sending && files.length > 0 && "Sem texto, os anexos são copiados para a pasta do PDD, mas não são enviados sozinhos.",
     sending && files.length > 0 && "Na abertura, os anexos são copiados para a pasta do PDD e a referência a cada um entra uma vez no fim do pedido.",
     "O texto orienta a coordenação; permissões e ferramentas do maestro não mudam com ele.",
   ].filter((n): n is string => !!n);
@@ -398,7 +399,6 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               source.kind === "card" && !classifying && <>· o Claude abre lendo o card {source.key} e espera você confirmar o plano.</>
             )}
             {classifying && <> · lendo o card no ME.PRO…</>}
-            {source.kind === "branch" && <>· a worktree abre na branch <span className="mono">{source.branch}</span>.</>}
             {source.kind === "jira" && !issue && <>· o Claude abre lendo a issue {source.key}{jiraConnected ? "" : " (conecte o Jira nas Configurações para trazer o texto)"}.</>}
             {source.kind === "issue" && !issue && <>· o Claude abre lendo a issue #{source.number}.</>}
             {issue && (
@@ -549,11 +549,10 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               draft={draft}
               onAction={editDraft}
               onSubmit={submit}
-              placeholder={source && source.kind !== "name" ? "Sem texto, a sessão abre sem enviar mensagem" : "Ex.: corrige o login SSO que falha com conta convidada e roda os testes"}
+              placeholder="Sem texto, a sessão abre sem enviar mensagem"
               notes={promptNotes}
               attention={choiceAsked}
             />
-            {warnings.map(w => <p key={w} className="small hint warning-text">{w}</p>)}
             <details className="advanced launch-advanced">
               <summary>
                 Avançado <span className="advanced-sum" data-warn={warnings.length > 0 || undefined}>{launchSummary}</span>
@@ -593,6 +592,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                     </select>
                   </label>
                 </div>
+                {/* Fechado, o resumo já fica amarelo; as frases aparecem aqui, ao lado do que dá para mudar. */}
+                {warnings.map(w => <p key={w} className="small hint warning-text">{w}</p>)}
                 <div className="profile-origins">
                   {effective.map(({ value, from }, i) => (
                     <span key={i} data-origin={from}>{value} · {originLabels[from]}</span>
@@ -613,7 +614,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                       <span className="muted small block">
                         {fromBranch ? "Branch existente " : action === "bug" ? "Branch " : "Branch nova "}
                         {/* Bug: a aba abre na branch da tarefa do projeto, não na do Bug. */}
-                        <span className="mono">{action === "bug" ? `feature/${bugTask?.key ?? "<tarefa criada>"}` : plan.branch}</span>, numa pasta separada. Ideal para várias tarefas no mesmo repo.
+                        <span className="mono">{action === "bug" ? `feature/${bugTask?.key ?? "<tarefa criada>"}` : plan.branch}</span>
                       </span>
                     </span>
                   </label>

@@ -336,6 +336,7 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
   // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
   const title = displayTitle(card?.titulo && session.title === session.branch ? card.titulo : session.title, card?.key, project.name);
   const attention = status.tone === "attention" || status.tone === "danger";
+  const sameAsLane = LANES.some((l) => l.id === status.lane && l.label.startsWith(status.label));
   const context = [
     project.name,
     checkedAt ? "Consulta de revisão e CI às " + new Date(checkedAt).toLocaleTimeString("pt-BR") : null,
@@ -377,7 +378,8 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
       <footer className="board-card-foot small">
         <span className="board-status" data-tone={status.tone}>
           {status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />}
-          <span className="board-status-text">{status.label}</span>
+          {/* Igual ao nome da raia ("Parada", "Pronto" em "Pronto para merge"): a raia já diz, fica só para leitor de tela. */}
+          <span className={sameAsLane ? "sr-only" : "board-status-text"}>{status.label}</span>
           {since != null && <span className="board-status-age">{ago(since)}</span>}
         </span>
         <span className="board-signals mono">
@@ -390,7 +392,8 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
               erro
             </span>
           ) : (
-            <span className="muted">{state && "loading" in state ? "…" : `sem ${session.branch ? "MR" : "git"}`}</span>
+            // Sem MR não se escreve nada: a falta do número já diz ("sem git" está na dica do cartão).
+            state && "loading" in state && <span className="muted">…</span>
           )}
           {cr?.state === "open" && cr.ci !== "none" && (
             <span className="board-ci" data-ci={cr.ci} title={CI_LABEL[cr.ci]}>
