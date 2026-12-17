@@ -141,7 +141,7 @@ export type Session = {
   /** Visão da aba: o terminal do Claude ou a conversa em formato de chat. */
   view?: SessionView;
   /** Aba maestro: coordena um PDD inteiro, na pasta do PDD. */
-  kind?: "maestro";
+  kind?: "maestro" | "investigation";
   /** PDD ou Bug de que a sessão faz parte (agrupa a barra lateral e o quadro). */
   work?: Work | null;
   /** Aba maestro: o que a coordenadora pode pedir às abas do PDD (ver lib/grant). */

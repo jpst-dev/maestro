@@ -224,6 +224,10 @@ mockIPC(
         if ((window as any).__failAttach) throw (window as any).__failAttach;
         ((window as any).__attached ??= []).push({ key: a.key, paths: a.paths });
         return (a.paths as string[]).map((p) => `anexos/${p.split(/[\\/]/).pop()}`);
+      // Resposta das ferramentas do MCP do app (ex.: create_task): fica em window.__mcpReplies.
+      case "mcp_respond":
+        ((window as any).__mcpReplies ??= []).push({ ok: a.ok, text: a.text });
+        return null;
       case "pdd_prepare":
         return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
       case "github_status":
@@ -491,7 +495,8 @@ mockIPC(
 declare global {
   interface Window {
     preview: {
-      task: (project: string, name: string, from?: string) => Promise<void>;
+      /** Chama create_task como um Claude chamaria; `extra` leva outros argumentos (ex.: { bug: "PF-94400" }) e `sessionId` diz de qual aba veio. */
+      task: (project: string, name: string, from?: string, extra?: Record<string, unknown>, sessionId?: string) => Promise<void>;
       activity: (id: string, status: string, summary?: string, error?: string) => Promise<void>;
       usage: (id: string, usage: Record<string, unknown>) => Promise<void>;
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
@@ -520,8 +525,8 @@ const FOOTER: Record<string, string> = {
 const footerLine = (mode: string) => `\r\n${FOOTER[mode]}`;
 
 window.preview = {
-  task: (project, name, from = "") =>
-    emit("mcp://call", { requestId: ++mcpRequest, sessionId: "", tool: "create_task", args: { project, name, from } }),
+  task: (project, name, from = "", extra = {}, sessionId = "") =>
+    emit("mcp://call", { requestId: ++mcpRequest, sessionId, tool: "create_task", args: { project, name, from, ...extra } }),
   activity: (id, status, summary, error) =>
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),

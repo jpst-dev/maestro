@@ -202,6 +202,7 @@ pub fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "project": project,
                 "from": { "type": "string", "description": "Opcional. Chave ou link de card do ME.PRO (ex.: PF-123), branch existente, #issue ou link." },
+                "bug": { "type": "string", "description": "Opcional, no lugar de from. Chave de um Bug do ME.PRO (ex.: PF-95129): cria (ou reusa) a tarefa do projeto sob o Bug e abre a aba nela. Use depois que o usuário confirmar em qual repositório está a correção; where aceita worktree (padrão) ou main." },
                 "name": { "type": "string", "description": "Opcional. Nome curto da tarefa." },
                 "where": { "type": "string", "description": "worktree (padrão: worktree e branch novas), main (pasta principal do projeto) ou o caminho/branch de uma worktree que já existe (ex.: uma criada pelo Orca)." },
                 "parent": { "type": "string", "description": "Opcional. Chave do card da tarefa mãe (ex.: PI-6024), para agrupar as subtarefas. Padrão: a tarefa desta sessão." },
@@ -461,6 +462,7 @@ mod tests {
         let tools = list["result"]["tools"].as_array().unwrap();
         let create = &tools.iter().find(|t| t["name"] == "create_task").unwrap()["inputSchema"]["properties"];
         assert!(create["base"]["description"].as_str().unwrap().contains("branch padrão do remoto"));
+        assert!(create["bug"]["description"].as_str().unwrap().contains("tarefa do projeto sob o Bug"));
 
         let prompts = handle_rpc(&json!({"jsonrpc":"2.0","id":5,"method":"prompts/list"}), |_, _| unreachable!()).unwrap();
         assert_eq!(prompts["result"]["prompts"][0]["name"], "quebrar-pi");

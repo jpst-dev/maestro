@@ -3,6 +3,8 @@ import type { Project, Session } from "../types";
 import { findProject, runTool, type McpContext } from "./mcpTools";
 import { MEWEB_DRAFT, type RepoConfig } from "./recipe";
 import { MAESTRO_PROJECT, MAESTRO_PROJECT_ID } from "./maestro";
+import type { MeproCard } from "./mepro";
+import type { Classified } from "./work";
 
 const projects: Project[] = [
   { id: "p1", name: "meweb", path: "C:\\ME\\Sandboxes\\MEWeb", color: "#fff", mono: "ME" },
@@ -74,6 +76,34 @@ describe("ferramentas", () => {
     const c = ctx({ createTask: async () => Promise.reject("fatal: não é um repositório") });
     const r = await runTool("create_task", { project: "meweb", where: "main" }, c);
     expect(r).toEqual({ ok: false, text: "Não foi possível abrir a tarefa: fatal: não é um repositório" });
+  });
+
+  it("create_task com bug: abre a tarefa do projeto sob o Bug (criada na abertura), com as instruções da investigação", async () => {
+    const card = (key: string, titulo: string) => ({ key, titulo }) as MeproCard;
+    const classify = vi.fn(async (key: string): Promise<Classified> => ({ kind: "bug", work: { key, kind: "bug" }, card: card(key, "Faturas do substituto") }));
+    const c = ctx({ classify });
+    const r = await runTool("create_task", { project: "meweb", bug: " pf-95129 ", instructions: "Causa provável: filtro por usuário." }, c);
+    expect(r.ok).toBe(true);
+    expect(classify).toHaveBeenCalledWith("PF-95129");
+    const [projectId, plan, target] = (c.createTask as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(projectId).toBe("p1");
+    // O app cria (ou reusa) a tarefa do projeto e abre nela: o plano leva o Bug, não o card dele como tarefa.
+    expect(plan.bug).toEqual({ key: "PF-95129", title: "Faturas do substituto" });
+    expect(plan.work).toEqual({ key: "PF-95129", kind: "bug" });
+    expect(plan.parent).toBe("PF-95129");
+    expect(plan.context).toContain("Causa provável: filtro por usuário.");
+    expect(plan.firstPrompt).toBeUndefined();
+    expect(target.kind).toBe("new-worktree");
+    // Card que não é Bug, ME.PRO fora do ar ou sem ME.PRO: erro claro, nada é aberto.
+    const notBug = ctx({ classify: vi.fn(async (key: string): Promise<Classified> => ({ kind: "plain", card: card(key, "Preferências") })) });
+    const bad = await runTool("create_task", { project: "meweb", bug: "PI-6024" }, notBug);
+    expect(bad).toMatchObject({ ok: false });
+    expect(bad.text).toContain("não é um Bug");
+    expect(notBug.createTask).not.toHaveBeenCalled();
+    expect((await runTool("create_task", { project: "meweb", bug: "PF-95129" }, ctx())).text).toContain("ME.PRO");
+    expect((await runTool("create_task", { project: "meweb", bug: "isto não é chave" }, c)).ok).toBe(false);
+    const down = ctx({ classify: vi.fn(async (): Promise<Classified> => ({ kind: "plain", card: null, error: "ME.PRO: sem resposta" })) });
+    expect((await runTool("create_task", { project: "meweb", bug: "PF-95129" }, down)).text).toContain("sem resposta");
   });
 
   it("create_task de subtarefa: mãe, instruções e worktree existente", async () => {

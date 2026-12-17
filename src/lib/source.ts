@@ -102,6 +102,8 @@ export type TaskPlan = {
   work?: Work | null;
   /** Bug do PF: o app cria (ou reusa) a tarefa do projeto sob ele antes de abrir. */
   bug?: { key: string; title: string } | null;
+  /** Aba que só investiga um Bug para descobrir o repositório, antes de existir a tarefa do projeto. */
+  investigation?: boolean;
   /** Modelo, esforço e modo escolhidos na Nova tarefa. */
   launch?: Launch | null;
   /** O que a pessoa escreveu no campo de pedido; vai depois do prompt da origem. */
