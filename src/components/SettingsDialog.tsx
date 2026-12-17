@@ -21,6 +21,8 @@ import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUI
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
 type Props = {
+  /** Onde registrar a pergunta de saída, para quem fecha as Configurações por fora. */
+  leaveRef?: React.MutableRefObject<LeaveGuard | null>;
   settings: Settings;
   /** Tokens guardados (null = não conectado). */
   gitlab: TokenInfo | null;
@@ -77,7 +79,7 @@ const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["about", "Sobre", InfoIcon],
 ];
 
-export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding }: Props) {
+export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<Section>("sessions");
   const [agentProfiles, setAgentProfiles] = useState(settings.agentProfiles);
@@ -167,9 +169,18 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
   const promptGuard = useRef<LeaveGuard | null>(null);
   const leave = (proceed: () => void) => {
-    if (section === "prompts" && promptGuard.current) promptGuard.current(proceed);
-    else proceed();
+    if (section === "prompts" && promptGuard.current) return promptGuard.current(proceed);
+    proceed();
+    return true;
   };
+  // Quem fecha as Configurações por fora (ex.: o botão "precisam de você") passa pela mesma pergunta.
+  useEffect(() => {
+    if (!leaveRef) return;
+    leaveRef.current = leave;
+    return () => {
+      leaveRef.current = null;
+    };
+  });
   const back = () =>
     leave(() => {
       if (timer.current !== undefined) {
@@ -203,7 +214,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
 
         {section === "profiles" && <AgentProfiles profiles={agentProfiles} onChange={setAgentProfiles} />}
-        {section === "prompts" && <PromptTemplates guard={promptGuard} />}
+        {section === "prompts" && <PromptTemplates guard={promptGuard} mepro={EDITION.mepro || !!settings.meproUrl} />}
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "sessions"}>
           <Group title="Claude">

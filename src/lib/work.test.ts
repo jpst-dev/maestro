@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
 import { firstMessage, planTask } from "./source";
-import { classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, bugPlan, bugTaskPlan, findCardTab, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -255,6 +255,15 @@ describe("groupByWork", () => {
     expect(edited.card?.key).toBe("PF-94999");
     expect(edited.branch).toBe("feature/PF-94999");
     expect(firstMessage(edited).prompt).toBe("Olhe só o log do Bug PF-94400.");
+    // Tarefa ainda não criada: o editor mostra o pedido da filha com {tarefa}, que vira a chave na abertura,
+    // inclusive no texto editado (a chave dos commits é a da filha, não a do Bug).
+    const shown = bugPlan({ key: BUG_TASK_TOKEN, titulo: "[meweb] Flag" }, bug, "https://me").prompt!;
+    expect(shown).toContain("Vamos trabalhar no card {tarefa} do ME.PRO");
+    expect(shown).toContain("ME.PRO {tarefa} - Tempo");
+    const opened = firstMessage(bugTaskPlan(task, { ...asked, firstPrompt: `${shown}\n\nFoque no emissor.` }, "https://me")).prompt!;
+    expect(opened).toBe(`${bugPlan(task, bug, "https://me").prompt}\n\nFoque no emissor.`);
+    expect(opened).not.toContain(BUG_TASK_TOKEN);
+    expect(opened).toContain("ME.PRO PF-94999 - Tempo");
     // Apagada: abre sem mensagem; nova tentativa após erro repete a mesma escolha.
     const cleared = bugTaskPlan(task, { ...asked, firstPrompt: null }, "https://me");
     expect(firstMessage(cleared)).toEqual({ prompt: null, context: null });

@@ -45,7 +45,8 @@ pub struct TemplateState {
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum Outcome {
     Done { version: String },
-    Conflict { text: Option<String>, version: String },
+    /// `error`: o arquivo que está lá agora não pôde ser lido (não é o mesmo que apagado).
+    Conflict { text: Option<String>, version: String, error: Option<String> },
 }
 
 fn version_of(bytes: &[u8]) -> String {
@@ -63,7 +64,7 @@ fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// Lê o modelo de uma origem, sem a marca de BOM que alguns editores gravam.
+/// Lê o modelo de uma origem, sem a marca de BOM que alguns editores gravam e com fim de linha "\n".
 pub fn load_in(base: &Path, origin: &str) -> Result<TemplateFile, String> {
     let path = path_in(base, origin)?;
     let Some(bytes) = read_bytes(&path)? else {
@@ -71,7 +72,8 @@ pub fn load_in(base: &Path, origin: &str) -> Result<TemplateFile, String> {
     };
     let version = version_of(&bytes);
     let text = String::from_utf8(bytes).map_err(|_| format!("{} não está em UTF-8. Abra no editor externo e salve como UTF-8, ou restaure o padrão.", path.display()))?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
+    // Sem BOM e com "\n" no fim de linha: a tela conta as posições do cursor em "\n".
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text).replace("\r\n", "\n");
     Ok(TemplateFile { text: (!text.trim().is_empty()).then_some(text), version })
 }
 
@@ -106,7 +108,10 @@ pub fn read_all_in(base: &Path) -> HashMap<String, String> {
 /// O arquivo mudou desde a versão que a tela leu: devolve o que está lá agora.
 fn conflict(base: &Path, origin: &str, path: &Path, expected: &str) -> Option<Outcome> {
     let now = current_version(path);
-    (now != expected).then(|| Outcome::Conflict { text: load_in(base, origin).ok().and_then(|f| f.text), version: now })
+    (now != expected).then(|| match load_in(base, origin) {
+        Ok(f) => Outcome::Conflict { text: f.text, version: now, error: None },
+        Err(e) => Outcome::Conflict { text: None, version: now, error: Some(e) },
+    })
 }
 
 /// Grava o modelo se o arquivo ainda está na versão `expected`. Escreve num
@@ -246,6 +251,9 @@ mod tests {
         std::fs::write(base.join("modelos").join("link.md"), "\u{feff}Leia {url}").unwrap();
         assert_eq!(load_in(&base, "link").unwrap().text.as_deref(), Some("Leia {url}"));
         assert_eq!(read_all_in(&base).get("link").map(String::as_str), Some("Leia {url}"));
+        // Arquivo com fim de linha do Windows: a tela e o pedido recebem só "\n".
+        std::fs::write(base.join("modelos").join("issue.md"), "Issue #{numero}\r\nsegunda linha\r\n").unwrap();
+        assert_eq!(load_in(&base, "issue").unwrap().text.as_deref(), Some("Issue #{numero}\nsegunda linha\n"));
         // Em branco existe (tem versão própria), mas vale como padrão.
         std::fs::write(base.join("modelos").join("card.md"), " \n").unwrap();
         let blank = load_in(&base, "card").unwrap();
@@ -281,8 +289,9 @@ mod tests {
         // A pessoa edita o arquivo no editor externo com a tela aberta.
         std::fs::write(base.join("modelos").join("card.md"), "De fora").unwrap();
         let out = save_in(&base, "card", "Rascunho da tela", &v1).unwrap();
-        let Outcome::Conflict { text, version } = out else { panic!("devia ser conflito") };
+        let Outcome::Conflict { text, version, error } = out else { panic!("devia ser conflito") };
         assert_eq!(text.as_deref(), Some("De fora"));
+        assert_eq!(error, None);
         assert_ne!(version, v1);
         assert_eq!(std::fs::read_to_string(base.join("modelos").join("card.md")).unwrap(), "De fora");
         // Restaurar com a versão antiga também não apaga a edição externa.
@@ -294,7 +303,12 @@ mod tests {
         // Arquivo apagado por fora: a versão lida não vale mais.
         std::fs::remove_file(base.join("modelos").join("card.md")).unwrap();
         let gone = save_in(&base, "card", "Rascunho", &version).unwrap();
-        assert_eq!(gone, Outcome::Conflict { text: None, version: ABSENT.into() });
+        assert_eq!(gone, Outcome::Conflict { text: None, version: ABSENT.into(), error: None });
+        // Arquivo trocado por um que não dá para ler: o conflito diz isso, em vez de parecer apagado.
+        std::fs::write(base.join("modelos").join("jira.md"), [0xff, 0xfe, 0x00]).unwrap();
+        let Outcome::Conflict { text, error, .. } = save_in(&base, "jira", "Rascunho", ABSENT).unwrap() else { panic!("devia ser conflito") };
+        assert_eq!(text, None);
+        assert!(error.is_some_and(|e| e.contains("UTF-8")));
         // Com a versão atual, salva.
         let saved = done(save_in(&base, "card", "Rascunho", ABSENT).unwrap());
         assert_eq!(load_in(&base, "card").unwrap(), TemplateFile { text: Some("Rascunho".into()), version: saved });

@@ -166,6 +166,22 @@ describe("primeiro pedido do maestro na abertura", () => {
     expect(sent).toContain("@anexos/a.png");
   });
 
+  it("contexto já escrito no pedido: o cabeçalho não se repete ao entrar os anexos", () => {
+    const withContext = withMaestroContext("Coordene PI-1.", "o front é só o loja-web", [])!;
+    const sent = maestroFirstPrompt("PI-1", null, { firstPrompt: withContext, refs: ["anexos/a.png"] })!;
+    expect(sent.split("Contexto que eu trouxe para este PDD")).toHaveLength(2);
+    expect(sent).toContain("o front é só o loja-web");
+    expect(sent.endsWith("Arquivos anexados (cópias na pasta anexos/ desta pasta):\n@anexos/a.png")).toBe(true);
+  });
+
+  it("anexo com nome parecido com um já citado ainda entra", () => {
+    const sent = maestroFirstPrompt("PI-1", null, { firstPrompt: "Leia @anexos/ata.docx primeiro.", refs: ["anexos/ata.doc", "anexos/ata.docx"] })!;
+    expect(sent).toContain("\n@anexos/ata.doc");
+    expect(sent.split("@anexos/ata.docx")).toHaveLength(2);
+    // Citado no fim da frase, com ponto: conta como citado.
+    expect(maestroFirstPrompt("PI-1", null, { firstPrompt: "Veja @anexos/a.png.", refs: ["anexos/a.png"] })).toBe("Veja @anexos/a.png.");
+  });
+
   it("texto vazio: nada é enviado, nem uma mensagem só com os anexos", () => {
     expect(maestroFirstPrompt("PI-1", null, { firstPrompt: null, refs })).toBeNull();
     expect(maestroFirstPrompt("PI-1", null, { firstPrompt: "  \n", refs })).toBeNull();

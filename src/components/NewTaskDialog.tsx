@@ -7,14 +7,14 @@ import { SourceField } from "./SourceField";
 import { PromptEditor } from "./PromptEditor";
 import type { Project, TaskTarget, Worktree } from "../types";
 import { resolveProfile } from "../lib/agentProfiles";
-import { emptyDraft, finalPrompt, mustChoose, ownRequest, promptDraft } from "../lib/promptDraft";
+import { draftPlan, emptyDraft, finalPrompt, mustChoose, promptDraft, promptToSend, requestFor } from "../lib/promptDraft";
 import { withRequest, parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type Source, type TaskPlan, type TemplateOrigin } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { MODE_LABEL } from "../lib/chat";
 import type { Settings } from "../lib/storage";
 import type { MeproCard } from "../lib/mepro";
 import { displayTitle } from "../lib/projects";
-import { classifiedLabel, classifyCard, dialogAction, findBugTask, meproApi, type Classified } from "../lib/work";
+import { BUG_TASK_TOKEN, bugPlan, classifiedLabel, classifyCard, dialogAction, findBugTask, meproApi, type Classified } from "../lib/work";
 
 type Props = {
   projects: Project[];
@@ -30,6 +30,8 @@ type Props = {
   onOpenMaestro: (key: string, focus: string | null, extra?: MaestroExtra) => Promise<void>;
   /** PDDs que já têm a aba maestro aberta: o botão leva até ela. */
   maestroKeys: string[];
+  /** Cards que já têm aba aberta: a Nova tarefa só leva até ela, sem enviar outro pedido. */
+  cardKeys: string[];
   onCancel: () => void;
 };
 
@@ -40,7 +42,7 @@ type Classification = { key: string; c: Classified; bugChildren: MeproCard[] };
 /** O que foi lido da origem: nada a ler, lendo, lido ou erro. */
 type Details = { key: string } & ({ loading: true } | { issue: IssueDetails | null } | { error: string });
 
-export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, maestroKeys, onCancel }: Props) {
+export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, maestroKeys, cardKeys, onCancel }: Props) {
   const meproUrl = settings.meproUrl;
   const ref = useRef<HTMLDialogElement>(null);
   const sourceRef = useRef<HTMLInputElement>(null);
@@ -50,6 +52,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   // Primeiro pedido: sugestão da origem e do perfil (ou do modelo do maestro, num PDD), editável (ver promptDraft).
   const [draft, editDraft] = useReducer(promptDraft, emptyDraft);
   const [choiceAsked, setChoiceAsked] = useState(0);
+  // Esc ou Cancelar com o pedido editado: confirma antes de descartar.
+  const [confirmClose, setConfirmClose] = useState(false);
   const [profileId, setProfileId] = useState("");
   const [manualMode, setMode] = useState("");
   const mode = manualMode || settings.permissionMode;
@@ -182,21 +186,42 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const { launch, instructions, warnings, origins } = resolveProfile({ settings, profile, manual: { model, effort, mode: manualMode } });
   // Sugestão do primeiro pedido: modelo da origem, instruções do perfil e o pedido livre da pessoa.
   // Num PDD, o modelo do coordenador (os perfis não entram) com o que a pessoa já tinha escrito como contexto.
-  const mine = ownRequest(draft);
   const maestroFocus = classified?.kind === "pdd" ? classified.focus : null;
-  const suggested = (maestroKey ? withMaestroContext(maestroPrompt(maestroKey, maestroFocus, templates.maestro), mine, []) : withRequest(plan.prompt, mine, instructions)) ?? "";
-  // Origem da sugestão: trocar o card, a issue, o link, o PDD ou o perfil depois de editar pede uma escolha.
-  const origin = maestroKey ? `maestro:${maestroKey}|${maestroFocus ?? ""}` : `${detailsKey ?? sourceId(source)}|${profileId}`;
-  useEffect(() => editDraft({ type: "suggest", current: origin, suggestion: { origin, text: suggested, request: mine } }), [origin, suggested, mine]);
-  const sending = finalPrompt(draft);
+  // Origem e perfil da sugestão: trocar um deles depois de editar pede uma escolha (o maestro não usa perfil).
+  const origin = maestroKey ? `maestro:${maestroKey}|${maestroFocus ?? ""}` : (detailsKey ?? sourceId(source));
+  const suggestProfile = maestroKey ? "" : profileId;
+  const mine = requestFor(draft, origin, suggestProfile);
   const isBug = classified?.kind === "bug";
+  // Bug: o pedido é o da tarefa do projeto sob ele. Sem a tarefa ainda, a chave fica como {tarefa} e entra na abertura.
+  const bugPrompt =
+    isBug && project
+      ? bugPlan(
+          { key: bugTask?.key ?? BUG_TASK_TOKEN, titulo: bugTask?.titulo ?? `[${project.name}] ${displayTitle(classified.card.titulo ?? classified.work.key, null, project.name)}` },
+          { key: classified.work.key, title: classified.card.titulo ?? classified.work.key },
+          meproUrl,
+        ).prompt
+      : null;
+  const suggested = maestroKey
+    ? (withMaestroContext(maestroPrompt(maestroKey, maestroFocus, templates.maestro), mine, []) ?? "")
+    : // Perfil sem origem nem pedido: as instruções aparecem para a pessoa escrever junto delas.
+      (withRequest(bugPrompt ?? plan.prompt, mine, instructions) ?? instructions.trim());
+  useEffect(
+    () => editDraft({ type: "suggest", origin, profile: suggestProfile, suggestion: { origin, profile: suggestProfile, text: suggested, request: mine } }),
+    [origin, suggestProfile, suggested, mine],
+  );
+  // Card (ou tarefa do Bug) que já tem aba: o botão só leva até ela.
+  const tabKey = action === "maestro" ? null : isBug ? (bugTask && cardKeys.includes(bugTask.key) ? bugTask.key : null) : plan.card && cardKeys.includes(plan.card.key) ? plan.card.key : null;
+  const sending = maestroKey ? finalPrompt(draft) : promptToSend(draft, !!plan.prompt);
+  const onlyProfile = !maestroKey && !sending && !!finalPrompt(draft);
   const promptNotes = [
-    isBug && (draft.edited
-      ? "A chave da tarefa do projeto só é conhecida na abertura. Como você editou o texto, ele vai como está, sem os dados dela."
-      : "A chave da tarefa do projeto só é conhecida na abertura: o Maestro completa este pedido com os dados dela."),
-    !sending && (plan.context ? "Sem texto, a sessão abre sem enviar mensagem: o arquivo com o texto da issue também não é enviado." : "Sem texto, a sessão abre sem enviar mensagem."),
+    isBug && draft.text.includes(BUG_TASK_TOKEN) && `${BUG_TASK_TOKEN} vira a chave da tarefa do projeto, criada na abertura.`,
+    onlyProfile && "Só as instruções do perfil não são enviadas: escreva o seu pedido junto delas. Sem ele, a sessão abre sem mensagem.",
+    !sending && !onlyProfile && (plan.context ? "Sem texto, a sessão abre sem enviar mensagem: o arquivo com o texto da issue também não é enviado." : "Sem texto, a sessão abre sem enviar mensagem."),
     sending && plan.context && "O texto completo da issue vai num arquivo: na abertura, o Maestro acrescenta ao fim do pedido a referência a ele.",
   ].filter((n): n is string => !!n);
+  // Pedido editado que ainda não foi usado: fechar pede confirmação.
+  const unsaved = draft.edited && !!finalPrompt(draft) && !tabKey && !maestroOpen;
+  const close = () => (unsaved && !confirmClose ? setConfirmClose(true) : onCancel());
   const maestroNotes = [
     !sending && (files.length ? "Sem texto, o maestro abre sem mensagem: os anexos são copiados para a pasta do PDD, mas não são enviados sozinhos." : "Sem texto, o maestro abre sem enviar mensagem."),
     sending && files.length > 0 && "Na abertura, os anexos são copiados para a pasta do PDD e a referência a cada um entra uma vez no fim do pedido.",
@@ -239,7 +264,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     }
     if (!projectId) return;
     // Texto escrito para outra origem ou outro perfil: a pessoa decide antes de abrir.
-    if (mustChoose(draft)) {
+    if (!tabKey && mustChoose(draft)) {
       setError(null);
       setChoiceAsked((n) => n + 1);
       return;
@@ -255,12 +280,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     setBusy(true);
     setError(null);
     // Tarefa de PDD ou de Bug entra no grupo dele; Bug cria (ou reusa) a tarefa do projeto.
-    // O que está no editor é o que vai. Bug com a sugestão intocada: o pedido é
-    // montado na abertura, com os dados da tarefa do projeto criada sob ele.
-    const asked: TaskPlan =
-      classified?.kind === "bug" && !draft.edited
-        ? { ...plan, launch, request: draft.base.request || null, profileInstructions: instructions }
-        : { ...plan, launch, firstPrompt: sending };
+    // O que está no editor é o que vai (no Bug, com a chave da tarefa do projeto no lugar de {tarefa}).
+    const asked = draftPlan(plan, draft, launch);
     const full: TaskPlan =
       classified?.kind === "repo-task" || classified?.kind === "bug-task"
         ? { ...asked, parent: classified.parent, work: classified.work }
@@ -276,7 +297,18 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   };
 
   return (
-    <dialog ref={ref} className="dialog" onClose={onCancel}>
+    <dialog
+      ref={ref}
+      className="dialog"
+      onClose={onCancel}
+      onCancel={(e) => {
+        // Esc com o pedido editado: pergunta antes de descartar.
+        if (unsaved && !confirmClose) {
+          e.preventDefault();
+          setConfirmClose(true);
+        }
+      }}
+    >
       <form
         method="dialog"
         onSubmit={(e) => {
@@ -384,7 +416,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               hint="Acrescente no fim o contexto deste PDD (ex.: o front é só o meweb). Ctrl+Enter abre o maestro."
               attention={choiceAsked}
             />
-            <label>
+            <label htmlFor="task-attach">
               Anexos <span className="optional">[Opcional]</span>
             </label>
             <div className="task-files">
@@ -397,7 +429,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                   </button>
                 </span>
               ))}
-              <button type="button" className="btn btn-ghost btn-small" onClick={pickFiles}>
+              <button id="task-attach" type="button" className="btn btn-ghost btn-small" onClick={pickFiles}>
                 <PlusIcon /> Anexar arquivos
               </button>
             </div>
@@ -436,7 +468,13 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           </>
         )}
 
-        {action !== "maestro" && (
+        {tabKey && (
+          <p className="muted small hint" role="status">
+            Já existe uma aba aberta para <span className="mono">{tabKey}</span>: o botão leva até ela e nenhum pedido novo é enviado.
+          </p>
+        )}
+
+        {action !== "maestro" && !tabKey && (
           <>
             <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
             <input
@@ -552,7 +590,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
         )}
 
         {/* Some sozinho quando a pessoa escolhe. */}
-        {!maestroOpen && choiceAsked > 0 && mustChoose(draft) && (
+        {!maestroOpen && !tabKey && choiceAsked > 0 && mustChoose(draft) && (
           <p className="error" role="alert">
             Antes de abrir, escolha entre manter o seu texto e usar a nova sugestão do primeiro pedido.
           </p>
@@ -563,12 +601,26 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           </p>
         )}
 
+        {confirmClose && (
+          <div className="note" role="alertdialog" aria-label="Descartar o pedido editado">
+            O pedido que você editou ainda não foi usado. Fechar descarta o texto.
+            <div className="profiles-list">
+              <button type="button" className="btn btn-ghost" onClick={onCancel}>
+                Descartar e fechar
+              </button>
+              <button type="button" className="btn btn-ghost" autoFocus onClick={() => setConfirmClose(false)}>
+                Continuar editando
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="dialog-actions">
-          <button type="button" className="btn btn-ghost" onClick={onCancel}>
+          <button type="button" className="btn btn-ghost" onClick={close}>
             Cancelar
           </button>
           <button type="submit" className="btn btn-accent" disabled={busy || classifying}>
-            {busy ? "Abrindo…" : action === "maestro" ? (maestroOpen ? "Ir para o maestro" : "Abrir maestro") : action === "bug" ? "Criar tarefa e abrir" : "Abrir sessão"}
+            {busy ? "Abrindo…" : tabKey ? "Ir para a aba" : action === "maestro" ? (maestroOpen ? "Ir para o maestro" : "Abrir maestro") : action === "bug" ? "Criar tarefa e abrir" : "Abrir sessão"}
           </button>
         </div>
       </form>

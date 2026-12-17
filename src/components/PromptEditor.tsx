@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { PromptText } from "./PromptText";
-import { canRestore, mustChoose, type DraftAction, type PromptDraft } from "../lib/promptDraft";
+import { canRestore, mustChoose, tooLong, type DraftAction, type PromptDraft } from "../lib/promptDraft";
 
 type Props = {
   id: string;
@@ -29,8 +29,12 @@ export function PromptEditor({ id, draft, onAction, onSubmit, placeholder, notes
   useEffect(() => {
     if (!pending) setPeek(false);
   }, [pending]);
+  // Só quando a pessoa tenta abrir sem escolher; montar o editor de novo não puxa o foco.
+  const seen = useRef(attention);
   useEffect(() => {
-    if (attention) keepRef.current?.focus();
+    if (attention === seen.current) return;
+    seen.current = attention;
+    keepRef.current?.focus();
   }, [attention]);
 
   return (
@@ -74,6 +78,11 @@ export function PromptEditor({ id, draft, onAction, onSubmit, placeholder, notes
             </div>
           )}
         </div>
+      )}
+      {tooLong(draft.text) && (
+        <p className="small hint warning-text" role="status">
+          Pedido muito longo: perto de 30 mil caracteres o Windows não consegue abrir a sessão. Encurte o texto ou ponha o conteúdo num arquivo e cite com @arquivo.
+        </p>
       )}
       <p className="muted small hint">{[...notes, hint].join(" ")}</p>
     </div>

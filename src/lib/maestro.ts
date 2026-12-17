@@ -101,6 +101,18 @@ export function maestroTemplateIssues(text: string): string[] {
 export type MaestroExtra = { firstPrompt?: string | null; files: string[]; model: string; effort: string };
 
 const refToken = (r: string) => (/\s/.test(r) ? `@"${r}"` : `@${r}`);
+const CONTEXT_HEADER = "Contexto que eu trouxe para este PDD (leve em conta na leitura e na proposta):";
+
+/** O texto já cita o anexo inteiro (e não outro de nome mais longo, como `ata.docx` para `ata.doc`). */
+function cites(text: string, ref: string): boolean {
+  const token = refToken(ref);
+  for (let i = text.indexOf(token); i >= 0; i = text.indexOf(token, i + 1)) {
+    const rest = text.slice(i + token.length);
+    // Depois do nome vem o fim, um espaço ou pontuação; um ponto só conta se não continuar o nome.
+    if (token.endsWith('"') || !/^(?:[\w\-/\\]|\.\w)/.test(rest)) return true;
+  }
+  return false;
+}
 
 /**
  * Primeiro pedido com o contexto da pessoa no fim: o texto e os anexos como
@@ -111,9 +123,10 @@ const refToken = (r: string) => (/\s/.test(r) ? `@"${r}"` : `@${r}`);
 export function withMaestroContext(prompt: string | null, request: string, refs: string[]): string | null {
   if (!prompt?.trim()) return null;
   const text = request.trim();
-  const fresh = [...new Set(refs)].filter((r) => !prompt.includes(refToken(r)));
+  const fresh = [...new Set(refs)].filter((r) => !cites(prompt, r));
   if (!text && !fresh.length) return prompt;
-  const parts = [prompt, "", "Contexto que eu trouxe para este PDD (leve em conta na leitura e na proposta):"];
+  // O cabeçalho entra uma vez: o pedido pode já ter o contexto que a pessoa escreveu antes de colar o PDD.
+  const parts = prompt.includes(CONTEXT_HEADER) ? [prompt] : [prompt, "", CONTEXT_HEADER];
   if (text) parts.push("", text);
   if (fresh.length) parts.push("", "Arquivos anexados (cópias na pasta anexos/ desta pasta):", fresh.map(refToken).join(" "));
   return parts.join("\n");

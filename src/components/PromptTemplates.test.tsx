@@ -6,7 +6,7 @@ import { PromptTemplates } from "./PromptTemplates";
 
 const absent = { text: null, version: ABSENT, error: null };
 const states: TemplateStates = { card: absent, jira: { text: "Meu jira {chave}", version: "v1", error: null }, issue: absent, link: absent };
-const show = (edit: TemplateEdit, s = states) => renderToStaticMarkup(<PromptTemplates guard={{ current: null }} initial={{ states: s, edit }} />);
+const show = (edit: TemplateEdit, s = states, mepro = true) => renderToStaticMarkup(<PromptTemplates guard={{ current: null }} mepro={mepro} initial={{ states: s, edit }} />);
 
 it("lista as origens com o indicador de personalização e mostra o modelo salvo", () => {
   const html = show(openTemplate("jira", states.jira!));
@@ -79,4 +79,13 @@ it("coordenador de PDD: grupo à parte, variáveis próprias, PDD.md na prévia 
   expect(own).toContain("O modelo não usa {pdd}");
   expect(own).toContain("O modelo não cita o PDD.md");
   expect(own).toMatch(/<button type="button" class="btn btn-accent">Salvar<\/button>/);
+});
+
+it("edição pessoal sem ME.PRO: só Jira, issue e link", () => {
+  const html = show(openTemplate("jira", states.jira!), states, false);
+  expect(html).toContain("Issue do Jira");
+  expect(html).toContain("Link");
+  expect(html).not.toContain("Card do ME.PRO");
+  expect(html).not.toContain("Coordenador de PDD");
+  expect(html).not.toContain("Maestro de PDD");
 });

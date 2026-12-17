@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultTemplate, TEMPLATE_ORIGINS } from "./source";
 import { DEFAULT_MAESTRO_TEMPLATE } from "./maestro";
-import { ABSENT, editDirty, insertVar, openTemplate, PROMPT_KINDS, promptIssues, promptVars, refreshTemplate, reloadTemplate, saveProblem, savedTemplate, TEMPLATE_LABELS, templatePreview, type TemplateState } from "./promptTemplates";
+import { ABSENT, afterReset, afterSave, editDirty, insertVar, openTemplate, PROMPT_KINDS, visibleKinds, promptIssues, promptVars, refreshTemplate, reloadTemplate, saveProblem, savedTemplate, TEMPLATE_LABELS, templatePreview, type TemplateState } from "./promptTemplates";
 
 const file = (text: string | null, version: string, error: string | null = null): TemplateState => ({ text, version, error });
 const absent = file(null, ABSENT);
@@ -111,5 +111,51 @@ describe("modelo do coordenador de PDD na Central", () => {
     expect(issues).toContain("{pdd}");
     expect(issues).toContain("{foco}");
     expect(issues).toContain("PDD.md");
+  });
+});
+
+describe("gravar e restaurar", () => {
+  const edited = { ...openTemplate("jira", file("Do app", "v1")), draft: "Meu rascunho" };
+
+  it("gravado: o arquivo passa a ser o texto salvo e o rascunho deixa de estar pendente", () => {
+    const r = afterSave(edited, "Meu rascunho", { status: "done", version: "v2" });
+    expect(r.ok).toBe(true);
+    expect(r.state).toEqual(file("Meu rascunho", "v2"));
+    expect(editDirty(r.edit)).toBe(false);
+    // A pessoa digitou enquanto gravava: o que está na tela fica, como não salvo.
+    const late = afterSave({ ...edited, draft: "Meu rascunho e mais" }, "Meu rascunho", { status: "done", version: "v2" });
+    expect(late.edit.draft).toBe("Meu rascunho e mais");
+    expect(editDirty(late.edit)).toBe(true);
+  });
+
+  it("conflito ao gravar: nada muda no rascunho e o arquivo atual espera a decisão", () => {
+    const r = afterSave(edited, "Meu rascunho", { status: "conflict", text: "De fora", version: "v9" });
+    expect(r.ok).toBe(false);
+    expect(r.edit.draft).toBe("Meu rascunho");
+    expect(r.edit.conflict).toEqual(file("De fora", "v9"));
+    // Arquivo que ficou ilegível: o conflito leva o erro, não parece apagado.
+    const broken = afterSave(edited, "Meu rascunho", { status: "conflict", text: null, version: "v9", error: "não está em UTF-8" });
+    expect(broken.edit.conflict?.error).toBe("não está em UTF-8");
+  });
+
+  it("restaurado: volta ao padrão do app, descartando o rascunho de propósito", () => {
+    const r = afterReset(edited, { status: "done", version: ABSENT });
+    expect(r).toMatchObject({ ok: true, state: absent });
+    expect(r.edit).toEqual(openTemplate("jira", absent));
+  });
+
+  it("conflito ao restaurar: nada é apagado; sem rascunho, a tela mostra o arquivo atual", () => {
+    const clean = openTemplate("jira", file("Do app", "v1"));
+    const r = afterReset(clean, { status: "conflict", text: "De fora", version: "v9" });
+    expect(r.ok).toBe(false);
+    expect(r.edit).toMatchObject({ draft: "De fora", conflict: null });
+    expect(afterReset(edited, { status: "conflict", text: "De fora", version: "v9" }).edit).toMatchObject({ draft: "Meu rascunho", conflict: file("De fora", "v9") });
+  });
+});
+
+describe("edição pessoal", () => {
+  it("sem ME.PRO, os modelos de card e do maestro de PDD não aparecem", () => {
+    expect(visibleKinds(true)).toEqual(["card", "jira", "issue", "link", "maestro"]);
+    expect(visibleKinds(false)).toEqual(["jira", "issue", "link"]);
   });
 });

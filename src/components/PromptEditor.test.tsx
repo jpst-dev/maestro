@@ -5,8 +5,8 @@ import { PromptEditor } from "./PromptEditor";
 
 const show = (draft: PromptDraft, notes: string[] = []) =>
   renderToStaticMarkup(<PromptEditor id="p" draft={draft} onAction={() => {}} onSubmit={() => {}} placeholder="Ex." notes={notes} attention={0} />);
-const suggest = (d: PromptDraft, origin: string, text: string) => promptDraft(d, { type: "suggest", current: origin, suggestion: { origin, text, request: "" } });
-const filled = suggest(emptyDraft, "jira:LOJA-876|investigar", "Leia a issue. Investigue.");
+const suggest = (d: PromptDraft, origin: string, profile: string, text: string) => promptDraft(d, { type: "suggest", origin, profile, suggestion: { origin, profile, text, request: "" } });
+const filled = suggest(emptyDraft, "jira:LOJA-876", "investigar", "Leia a issue. Investigue.");
 
 it("mostra a sugestão com contador, sem restaurar nem escolha enquanto intocada", () => {
   const html = show(filled, ["Nota da abertura."]);
@@ -28,7 +28,7 @@ it("texto editado ganha Restaurar; apagado conta zero", () => {
 
 it("perfil ou origem trocados depois de editar: as duas escolhas, como alerta", () => {
   const edited = promptDraft(filled, { type: "edit", text: "Leia a issue hoje." });
-  const html = show(suggest(edited, "jira:LOJA-876|revisar", "Leia a issue. Revise."));
+  const html = show(suggest(edited, "jira:LOJA-876", "revisar", "Leia a issue. Revise."));
   expect(html).toContain('role="alert"');
   expect(html).toContain("Manter meu texto");
   expect(html).toContain("Usar nova sugestão");
@@ -40,7 +40,12 @@ it("perfil ou origem trocados depois de editar: as duas escolhas, como alerta", 
 
 it("mesma origem com sugestão atualizada: aviso sem bloquear", () => {
   const edited = promptDraft(filled, { type: "edit", text: "Leia a issue hoje." });
-  const html = show(suggest(edited, "jira:LOJA-876|investigar", "Leia a issue (Frete). Investigue."));
+  const html = show(suggest(edited, "jira:LOJA-876", "investigar", "Leia a issue (Frete). Investigue."));
   expect(html).toContain('role="status"');
   expect(html).not.toContain("data-blocking");
+});
+
+it("avisa quando o pedido está perto do limite da linha de comando", () => {
+  expect(show(promptDraft(filled, { type: "edit", text: "x".repeat(24_001) }))).toContain("Pedido muito longo");
+  expect(show(filled)).not.toContain("Pedido muito longo");
 });

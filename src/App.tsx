@@ -38,6 +38,7 @@ import { ChatView } from "./components/ChatView";
 import { commitPrefix, markCommitted, roundedMinutes, trackWork, workedMs } from "./lib/worktime";
 import { prTitle, sendBlock } from "./lib/ship";
 import { EDITION } from "./lib/edition";
+import type { LeaveGuard } from "./components/PromptTemplates";
 import { StaffLines } from "./components/StaffLines";
 import { Partitura } from "./components/Partitura";
 import { endsInterrupted, todoProgress } from "./lib/glance";
@@ -120,6 +121,8 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // As Configurações registram aqui a pergunta de saída (alterações não salvas em Prompts).
+  const settingsLeave = useRef<LeaveGuard | null>(null);
   // Configuração inicial: na primeira abertura sem projetos, ou pelas Configurações.
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const settingsRef = useRef(settings);
@@ -978,14 +981,19 @@ export default function App() {
     const row = visibleDecisions.find(item => item.sessionId === id);
     const reason = row?.reasons.find(r => r.key === key);
     if (!reason || !sessionsRef.current.some(s => s.id === id)) return;
-    setSettingsOpen(false);
-    setOnboardingOpen(false);
-    setSelectedId(id);
-    setView("sessions");
-    selectTab(id, "claude");
-    const { target } = reason;
-    if (target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
-    else if (target === "terminal" || target === "chat") setSessionView(id, target);
+    const go = () => {
+      setSettingsOpen(false);
+      setOnboardingOpen(false);
+      setSelectedId(id);
+      setView("sessions");
+      selectTab(id, "claude");
+      const { target } = reason;
+      if (target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
+      else if (target === "terminal" || target === "chat") setSessionView(id, target);
+    };
+    // Configurações abertas com um modelo de prompt não salvo: pergunta antes de sair de lá.
+    if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
+    else go();
   };
   const next = nextDecision(visibleDecisions, visibleClaude);
   const goToNext = () => {
@@ -1318,6 +1326,7 @@ export default function App() {
         <main className="center-panel">
           {settingsOpen && (
             <SettingsDialog
+              leaveRef={settingsLeave}
               settings={settings}
               gitlab={gitlab ?? null}
               onGitlab={onGitlab}
@@ -1720,6 +1729,7 @@ export default function App() {
           }}
           onOpenMaestro={openMaestro}
           maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}
+          cardKeys={sessions.flatMap((s) => (s.kind !== "maestro" && s.card ? [s.card.key] : []))}
           onCancel={() => setDialogOpen(false)}
         />
       )}

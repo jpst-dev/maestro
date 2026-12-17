@@ -95,13 +95,15 @@ pub fn session_argv(claude: &[String], windows: bool, unix_shell: &str, powershe
     if windows {
         // Get-Command -CommandType Application acha claude.exe/claude.cmd e
         // ignora claude.ps1, que a política de execução pode bloquear.
-        let args = claude[1..].iter().map(|a| ps_quote(a)).collect::<Vec<_>>().join(" ");
+        let legacy = is_windows_powershell(powershell);
+        let arg = |a: &String| if legacy { ps_quote(&ps51_native(a)) } else { ps_quote(a) };
+        let args = claude[1..].iter().map(arg).collect::<Vec<_>>().join(" ");
         // `claude` digitado depois no terminal (ex.: `claude --resume <id>`)
         // também leva os hooks e o MCP do app, para a aba seguir a conversa.
         let hooks = claude
             .windows(2)
             .filter(|w| w[0] == "--settings" || w[0] == "--mcp-config")
-            .flat_map(|w| [ps_quote(&w[0]), ps_quote(&w[1])])
+            .flat_map(|w| [arg(&w[0]), arg(&w[1])])
             .collect::<Vec<_>>()
             .join(" ");
         let line = format!(
@@ -131,9 +133,62 @@ pub fn shell_argv(windows: bool, unix_shell: &str, powershell: &str) -> Vec<Stri
     }
 }
 
-/// Aspas simples do PowerShell (literal; `'` vira `''`).
+/// Aspas simples do PowerShell (literal; a aspa vira duas). O PowerShell também
+/// fecha o literal com as aspas tipográficas ‘ ’ ‚ ‛, comuns em texto colado e
+/// em títulos de issue: todas são dobradas, senão o resto do pedido viraria comando.
 pub fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// O executável é o Windows PowerShell (5.1), e não o PowerShell 7 (`pwsh`).
+pub fn is_windows_powershell(program: &str) -> bool {
+    std::path::Path::new(program).file_stem().is_some_and(|s| s.eq_ignore_ascii_case("powershell"))
+}
+
+/// Argumento de um programa nativo como o Windows PowerShell 5.1 precisa
+/// receber: ele não escapa `"` nem a barra antes da aspa de fechamento, e só
+/// embrulha o argumento em aspas se achar um espaço depois de um número par de
+/// `"`. Aqui as aspas viram `\"` (com as barras antes delas dobradas), a barra
+/// do fim é dobrada quando ele vai embrulhar e, se nenhum espaço o faria
+/// embrulhar, um espaço entra no começo (inofensivo para o pedido).
+/// O PowerShell 7.3+ faz tudo isso sozinho e não passa por aqui.
+pub fn ps51_native(s: &str) -> String {
+    // Char.IsWhiteSpace do .NET também conta os separadores U+001C a U+001F.
+    let is_ws = |c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c);
+    let wraps = s.chars().any(is_ws);
+    let mut quotes = 0;
+    let wraps_alone = s.chars().any(|c| {
+        if c == '"' {
+            quotes += 1;
+        }
+        is_ws(c) && quotes % 2 == 0
+    });
+    let mut out = String::with_capacity(s.len() + 8);
+    if wraps && !wraps_alone {
+        out.push(' ');
+    }
+    let mut slashes = 0;
+    for c in s.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        let n = if c == '"' { slashes * 2 + 1 } else { slashes };
+        out.extend(std::iter::repeat_n('\\', n));
+        out.push(c);
+        slashes = 0;
+    }
+    out.extend(std::iter::repeat_n('\\', if wraps { slashes * 2 } else { slashes }));
+    out
 }
 
 /// PowerShell 7 (`pwsh`) se estiver instalado; senão o Windows PowerShell.
@@ -635,6 +690,48 @@ mod tests {
         assert!(grant_argv(Some(&vazio)).is_empty());
         let g = GrantRequest { auto_mode: serde_json::json!({}), system_prompt: "Concessão da aba \"Painel\"\n".into() };
         assert_eq!(grant_argv(Some(&g)), ["--append-system-prompt", "Concessão da aba 'Painel'"]);
+    }
+
+    #[test]
+    fn aspas_tipograficas_nao_fecham_o_literal_do_powershell() {
+        // O PowerShell trata ‘ ’ ‚ ‛ como aspa simples: sem dobrar, um título de issue
+        // com `’; comando; ‘` sairia do literal e o comando rodaria.
+        assert_eq!(ps_quote("don’t"), "'don’’t'");
+        assert_eq!(ps_quote("a’; calc; ‘b"), "'a’’; calc; ‘‘b'");
+        assert_eq!(ps_quote("‚x‛ it's"), "'‚‚x‛‛ it''s'");
+        let claude = claude_argv("", "s.json", None, Some("Issue (Não abre’; Remove-Item x; ‘)"));
+        let line = session_argv(&claude, true, "", "pwsh.exe").pop().unwrap();
+        assert!(line.contains("'Issue (Não abre’’; Remove-Item x; ‘‘)'"), "{line}");
+    }
+
+    #[test]
+    fn windows_powershell_antigo_recebe_aspas_duplas_escapadas() {
+        // O Windows PowerShell 5.1 não escapa `"` ao chamar um programa: sem isto, o
+        // pedido padrão do card (com aspas) chegava ao Claude partido em vários argumentos.
+        // Conferido no powershell.exe 5.1 real e no CommandLineToArgvW.
+        for (raw, want) in [
+            ("simples", "simples"),
+            ("com espaço", "com espaço"),
+            ("formato \"[TIME] PF-1\": ok", "formato \\\"[TIME] PF-1\\\": ok"),
+            ("\"Corrigir login\" é o título", "\\\"Corrigir login\\\" é o título"),
+            ("x\"", "x\\\""),
+            // Barra no fim: dobrada só quando o PowerShell vai embrulhar o argumento em aspas.
+            ("C:\\dir com espaço\\", "C:\\dir com espaço\\\\"),
+            ("semespaco\\", "semespaco\\"),
+            // Todo espaço depois de um número ímpar de aspas: o 5.1 não embrulharia; um espaço no começo resolve.
+            ("a\\\"b c", " a\\\\\\\"b c"),
+            ("linha 1\n\"dois\"", "linha 1\n\\\"dois\\\""),
+        ] {
+            assert_eq!(ps51_native(raw), want, "{raw:?}");
+        }
+        let claude = claude_argv("", "s.json", None, Some("diga \"oi\" e don’t"));
+        let old = session_argv(&claude, true, "", "powershell.exe").pop().unwrap();
+        assert!(old.contains("'diga \\\"oi\\\" e don’’t'"), "{old}");
+        // O PowerShell 7 já passa as aspas certo: o pedido vai sem o escape.
+        let new = session_argv(&claude, true, "", "C:\\Program Files\\PowerShell\\7\\pwsh.exe").pop().unwrap();
+        assert!(new.contains("'diga \"oi\" e don’’t'"), "{new}");
+        assert!(is_windows_powershell("powershell.exe") && is_windows_powershell("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\PowerShell.EXE"));
+        assert!(!is_windows_powershell("pwsh.exe") && !is_windows_powershell(""));
     }
 
     #[test]

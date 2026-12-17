@@ -19,7 +19,7 @@ export type TemplateState = { text: string | null; version: string; error: strin
 export type TemplateStates = Partial<Record<PromptKind, TemplateState>>;
 
 /** Resposta de gravar ou restaurar: feito, ou o arquivo mudou desde a leitura (nada foi alterado). */
-export type TemplateOutcome = { status: "done"; version: string } | { status: "conflict"; text: string | null; version: string };
+export type TemplateOutcome = { status: "done"; version: string } | { status: "conflict"; text: string | null; version: string; error?: string | null };
 
 export const TEMPLATE_LABELS: Record<PromptKind, string> = {
   card: "Card do ME.PRO",
@@ -84,6 +84,36 @@ export function refreshTemplate(e: TemplateEdit, fresh: TemplateState): Template
   if (fresh.version === e.base.version && fresh.error === e.base.error) return e.conflict ? { ...e, conflict: null } : e;
   if (!editDirty(e)) return openTemplate(e.origin, fresh);
   return { ...e, conflict: fresh };
+}
+
+/** Modelos que a tela mostra: os do ME.PRO (card e maestro de PDD) só com o ME.PRO em uso. */
+export const visibleKinds = (mepro: boolean): PromptKind[] => PROMPT_KINDS.filter((k) => mepro || (k !== "card" && k !== "maestro"));
+
+const absentState: TemplateState = { text: null, version: ABSENT, error: null };
+
+/**
+ * Resultado de gravar o texto `saved`. Feito: o arquivo passa a ser ele (o
+ * rascunho segue o que estiver na tela, que pode ter mudado enquanto gravava).
+ * Conflito: nada foi gravado, o rascunho fica e o arquivo atual espera a decisão.
+ */
+export function afterSave(e: TemplateEdit, saved: string, out: TemplateOutcome): { edit: TemplateEdit; state: TemplateState; ok: boolean } {
+  if (out.status === "done") {
+    const state = { text: saved, version: out.version, error: null };
+    return { edit: { ...e, base: state, conflict: null }, state, ok: true };
+  }
+  const state = { text: out.text, version: out.version, error: out.error ?? null };
+  return { edit: refreshTemplate(e, state), state, ok: false };
+}
+
+/**
+ * Resultado de restaurar o padrão. Feito: o arquivo some e o rascunho volta ao
+ * padrão do app. Conflito: nada foi apagado; com rascunho, ele fica e o
+ * conflito aparece; sem rascunho, a tela passa a mostrar o arquivo atual.
+ */
+export function afterReset(e: TemplateEdit, out: TemplateOutcome): { edit: TemplateEdit; state: TemplateState; ok: boolean } {
+  if (out.status === "done") return { edit: openTemplate(e.origin, absentState), state: absentState, ok: true };
+  const state = { text: out.text, version: out.version, error: out.error ?? null };
+  return { edit: refreshTemplate(e, state), state, ok: false };
 }
 
 /** Recarregar o arquivo: descarta o rascunho e mostra o que está no disco. */

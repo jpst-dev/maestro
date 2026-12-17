@@ -3,6 +3,8 @@ import { invoke } from "../lib/diagnostics";
 import { TEMPLATE_ORIGINS } from "../lib/source";
 import {
   ABSENT,
+  afterReset,
+  afterSave,
   editDirty,
   insertVar,
   openTemplate,
@@ -14,6 +16,7 @@ import {
   saveProblem,
   TEMPLATE_LABELS,
   templatePreview,
+  visibleKinds,
   type PromptKind,
   type TemplateEdit,
   type TemplateOutcome,
@@ -28,6 +31,8 @@ export type LeaveGuard = (proceed: () => void) => boolean;
 type Props = {
   /** As Configurações chamam antes de trocar de seção ou voltar. */
   guard: MutableRefObject<LeaveGuard | null>;
+  /** ME.PRO em uso: mostra também os modelos de card e do maestro de PDD. */
+  mepro: boolean;
   /** Estado inicial (testes); sem ele, a tela lê os arquivos. */
   initial?: { states: TemplateStates; edit: TemplateEdit };
 };
@@ -41,7 +46,8 @@ const reveal = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "neares
  * coordenador de PDD, para as próximas aberturas. Salvar é explícito; o arquivo
  * fica em `<dados do app>/modelos/<origem>.md` e também pode ser editado por fora.
  */
-export function PromptTemplates({ guard, initial }: Props) {
+export function PromptTemplates({ guard, mepro, initial }: Props) {
+  const kinds = visibleKinds(mepro);
   const [states, setStates] = useState<TemplateStates | null>(initial?.states ?? null);
   const [edit, setEdit] = useState<TemplateEdit | null>(initial?.edit ?? null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -62,7 +68,7 @@ export function PromptTemplates({ guard, initial }: Props) {
         (fresh) => {
           if (!alive) return;
           setStates(fresh);
-          setEdit((cur) => (cur ? refreshTemplate(cur, fresh[cur.origin] ?? absent) : openTemplate(TEMPLATE_ORIGINS[0], fresh[TEMPLATE_ORIGINS[0]] ?? absent)));
+          setEdit((cur) => (cur ? refreshTemplate(cur, fresh[cur.origin] ?? absent) : openTemplate(kinds[0], fresh[kinds[0]] ?? absent)));
         },
         (e) => alive && setError(String(e)),
       );
@@ -104,10 +110,10 @@ export function PromptTemplates({ guard, initial }: Props) {
     setError(null);
     setConfirmRestore(false);
   };
-  // O arquivo desta origem passou a ser `fresh`; o rascunho segue o que estiver na tela agora
+  // O arquivo desta origem mudou; o rascunho segue o que estiver na tela agora
   // (a pessoa pode ter digitado enquanto a gravação terminava).
-  const adopt = (fresh: TemplateState, next: (cur: TemplateEdit) => TemplateEdit) => {
-    setStates((s) => ({ ...s, [origin]: fresh }));
+  const apply = (state: TemplateState, next: (cur: TemplateEdit) => TemplateEdit) => {
+    setStates((s) => ({ ...s, [origin]: state }));
     setEdit((cur) => (cur && cur.origin === origin ? next(cur) : cur));
   };
 
@@ -118,16 +124,10 @@ export function PromptTemplates({ guard, initial }: Props) {
     setBusy(true);
     try {
       const out = await invoke<TemplateOutcome>("template_save", { origin, text: draft, expected });
-      if (out.status === "done") {
-        const fresh = { text: draft, version: out.version, error: null };
-        adopt(fresh, (cur) => ({ ...cur, base: fresh, conflict: null }));
-        setNotice(`Modelo de ${label} salvo. Vale para as próximas tarefas.`);
-        return true;
-      }
-      // O arquivo mudou desde a leitura: nada foi gravado e o rascunho continua na tela.
-      const fresh = { text: out.text, version: out.version, error: null };
-      adopt(fresh, (cur) => refreshTemplate(cur, fresh));
-      return false;
+      const r = afterSave(edit, draft, out);
+      apply(r.state, (cur) => afterSave(cur, draft, out).edit);
+      if (r.ok) setNotice(`Modelo de ${label} salvo. Vale para as próximas aberturas.`);
+      return r.ok;
     } catch (e) {
       setError(String(e));
       return false;
@@ -141,14 +141,10 @@ export function PromptTemplates({ guard, initial }: Props) {
     setBusy(true);
     try {
       const out = await invoke<TemplateOutcome>("template_reset", { origin, expected: (conflict ?? base).version });
-      if (out.status === "done") {
-        adopt(absent, () => openTemplate(origin, absent));
-        setNotice(`${label} voltou ao padrão do app.`);
-      } else {
-        const fresh = { text: out.text, version: out.version, error: null };
-        adopt(fresh, (cur) => refreshTemplate(cur, fresh));
-        if (!refreshTemplate(edit, fresh).conflict) setNotice("O arquivo mudou fora do Maestro e nada foi restaurado. A tela mostra a versão atual; restaure de novo se ainda quiser.");
-      }
+      const r = afterReset(edit, out);
+      apply(r.state, (cur) => afterReset(cur, out).edit);
+      if (r.ok) setNotice(`${label} voltou ao padrão do app.`);
+      else if (!r.edit.conflict) setNotice("O arquivo mudou fora do Maestro e nada foi restaurado. A tela mostra a versão atual; restaure de novo se ainda quiser.");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -189,16 +185,20 @@ export function PromptTemplates({ guard, initial }: Props) {
   return (
     <div className="dialog-section profiles-editor prompt-templates">
       <p className="muted small">
-        O texto que abre as próximas tarefas de cada origem e o maestro de cada PDD. Na Nova tarefa você ainda ajusta o pedido só daquela abertura. Instruções, modelo e esforço por atividade continuam em Perfis de agentes.
+        O texto que abre as próximas tarefas de cada origem{kinds.includes("maestro") ? " e o maestro de cada PDD" : ""}. Na Nova tarefa você ainda ajusta o pedido só daquela abertura. Instruções, modelo e esforço por atividade continuam em Perfis de agentes.
       </p>
       <p className="muted small prompt-group-label">Tarefas comuns</p>
       <div className="profiles-list" role="group" aria-label="Origem do modelo">
-        {TEMPLATE_ORIGINS.map(pick)}
+        {TEMPLATE_ORIGINS.filter((o) => kinds.includes(o)).map(pick)}
       </div>
-      <p className="muted small prompt-group-label">Coordenador de PDD</p>
-      <div className="profiles-list" role="group" aria-label="Modelo do coordenador de PDD">
-        {pick("maestro")}
-      </div>
+      {kinds.includes("maestro") && (
+        <>
+          <p className="muted small prompt-group-label">Coordenador de PDD</p>
+          <div className="profiles-list" role="group" aria-label="Modelo do coordenador de PDD">
+            {pick("maestro")}
+          </div>
+        </>
+      )}
 
       <div className="profile-fields">
         {base.error && !conflict && (
