@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { readProfiles, resolveProfile } from "./agentProfiles";
+import { readProfiles, resolveProfile, savedLaunch } from "./agentProfiles";
 import { launchArgs } from "./model";
 import { firstMessage, planTask, withRequest, withTemplate } from "./source";
 import { restoreSessions, resumeRequest, toSaved } from "./restore";
@@ -97,4 +97,11 @@ it("perfil sem modelo ou esforço herda as configurações sem trocar aprovaçã
   expect(inherited.launch).toEqual({ model: "sonnet", effort: "low", mode: "default", profileName: profile.name });
   expect(inherited.origins).toEqual({ model: "settings", effort: "settings", mode: "settings" });
   expect(inherited.warnings).toEqual([]);
+});
+
+it("guarda só o modelo e o esforço escolhidos, para o resto seguir as Configurações", () => {
+  expect(savedLaunch(resolveProfile({ settings }))).toEqual({ model: null, effort: null, mode: "default" });
+  expect(savedLaunch(resolveProfile({ settings: { ...settings, claudeArgs: "--model opus" } })).model).toBeNull();
+  expect(savedLaunch(resolveProfile({ settings, profile: { ...profile, effort: "" }, manual: { effort: "max" } })))
+    .toEqual({ model: "opus", effort: "max", mode: "default", profileName: "Investigar" });
 });

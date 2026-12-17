@@ -6,7 +6,7 @@ import { CloseIcon, FileIcon, PlusIcon } from "./Icons";
 import { SourceField } from "./SourceField";
 import { PromptEditor } from "./PromptEditor";
 import type { Project, TaskTarget, Worktree } from "../types";
-import { resolveProfile } from "../lib/agentProfiles";
+import { resolveProfile, savedLaunch } from "../lib/agentProfiles";
 import { draftPlan, emptyDraft, finalPrompt, mustChoose, promptDraft, promptToSend, requestFor } from "../lib/promptDraft";
 import { withRequest, parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type Source, type TaskPlan, type TemplateOrigin } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
@@ -183,7 +183,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const effortOpts = EFFORTS.map((x) => ({ value: x.level, label: x.label }));
   // Resumo na linha do "Avançado" fechado: o que vai ser usado, sem abrir.
   const profile = settings.agentProfiles.find(p => p.id === profileId);
-  const { launch, instructions, warnings, origins } = resolveProfile({ settings, profile, manual: { model, effort, mode: manualMode } });
+  const resolved = resolveProfile({ settings, profile, manual: { model, effort, mode: manualMode } });
+  const { launch, instructions, warnings, origins } = resolved;
   // Sugestão do primeiro pedido: modelo da origem, instruções do perfil e o pedido livre da pessoa.
   // Num PDD, o modelo do coordenador (os perfis não entram) com o que a pessoa já tinha escrito como contexto.
   const maestroFocus = classified?.kind === "pdd" ? classified.focus : null;
@@ -281,7 +282,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     setError(null);
     // Tarefa de PDD ou de Bug entra no grupo dele; Bug cria (ou reusa) a tarefa do projeto.
     // O que está no editor é o que vai (no Bug, com a chave da tarefa do projeto no lugar de {tarefa}).
-    const asked = draftPlan(plan, draft, launch);
+    // A sessão guarda só o modelo e o esforço escolhidos (perfil ou ajuste manual); o resto segue as Configurações.
+    const asked = draftPlan(plan, draft, savedLaunch(resolved));
     const full: TaskPlan =
       classified?.kind === "repo-task" || classified?.kind === "bug-task"
         ? { ...asked, parent: classified.parent, work: classified.work }

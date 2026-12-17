@@ -71,3 +71,10 @@ export function resolveProfile({ settings, profile, manual }: ProfileInput): Res
     warnings,
   };
 }
+
+/** O que a sessão guarda: modelo e esforço só quando vieram do perfil ou da
+ *  escolha manual. Os demais seguem as Configurações ao abrir e ao retomar. */
+export function savedLaunch({ launch, origins }: Pick<ResolvedLaunch, "launch" | "origins">): Launch {
+  const own = (key: "model" | "effort") => origins[key] === "profile" || origins[key] === "manual" ? launch[key] : null;
+  return { ...launch, model: own("model"), effort: own("effort") };
+}

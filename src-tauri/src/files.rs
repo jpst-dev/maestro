@@ -418,18 +418,25 @@ fn untracked_lines(path: &Path) -> Option<u64> {
     Some(if bytes.last().is_some_and(|&b| b != b'\n') { n + 1 } else { n })
 }
 
-fn branch_base(root: &str, base: Option<&str>, head: &str) -> Option<(String, String)> {
+/// Base da branch e o ancestral comum. Sem ancestral (clone raso, históricos
+/// sem ligação), tenta o próximo candidato e, por fim, devolve a primeira
+/// base que existe sem ele.
+fn branch_base(root: &str, base: Option<&str>, head: &str) -> Option<(String, Option<String>)> {
     let candidates = match base {
         Some(b) => vec![format!("refs/remotes/origin/{b}"), format!("refs/heads/{b}")],
         None => vec![git_out(root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?],
     };
+    let mut found = None;
     for reference in candidates {
         if git_out(root, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).is_some() {
-            let ancestor = git_out(root, &["merge-base", &reference, head])?;
-            return Some((reference, ancestor));
+            let ancestor = git_out(root, &["merge-base", &reference, head]);
+            if ancestor.is_some() {
+                return Some((reference, ancestor));
+            }
+            found.get_or_insert((reference, None));
         }
     }
-    None
+    found
 }
 
 fn branch_name(reference: &str) -> &str {
@@ -465,7 +472,7 @@ fn overlap_snapshot(root: &str, base: Option<&str>, limit: usize) -> Result<Over
     if lines.next().is_some() { return Err(error.into()); }
     let resolved = branch_base(folder, base, &head);
     let case = git_out(folder, &["config", "--bool", "--default=false", "core.ignorecase"]);
-    let mut complete = resolved.is_some() && case.is_some();
+    let mut complete = resolved.as_ref().is_some_and(|(_, a)| a.is_some()) && case.is_some();
     let mut paths = std::collections::BTreeSet::new();
     // Git -z preserva espaços, acentos e quebras de linha. Renomeações contam nas duas pontas.
     let mut collect = |args: &[&str], prefix: usize| {
@@ -482,7 +489,7 @@ fn overlap_snapshot(root: &str, base: Option<&str>, limit: usize) -> Result<Over
             paths.insert(path.to_owned());
         }
     };
-    if let Some((_, ancestor)) = &resolved {
+    if let Some((_, Some(ancestor))) = &resolved {
         collect(&["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", ancestor, &head, "--"], 0);
     }
     collect(&["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"], 3);
@@ -518,7 +525,9 @@ pub async fn git_summary(root: String, base: Option<String>) -> Result<BranchSum
                 sum.behind = n.next().unwrap_or(0);
                 sum.ahead = n.next().unwrap_or(0);
             }
-            from = ancestor;
+            if let Some(a) = ancestor {
+                from = a;
+            }
         }
         let diff = git_out(&root, &["-c", "core.quotepath=off", "diff", "--numstat", "-z", "--no-renames", &from, "--"]).unwrap_or_default();
         sum.files = parse_numstat(&diff);
@@ -752,6 +761,15 @@ mod tests {
         assert_eq!(two.paths, ["ação.cs", "delete", "new", "novo arquivo", "old"]);
         assert!(!read(&b, "missing", 100).complete);
         assert!(!read(&b, "main", 1).complete);
+        // Sem ancestral comum: a base continua conhecida, a comparação fica parcial.
+        run(&a, &["checkout", "-q", "--orphan", "solo"]);
+        run(&a, &["commit", "-qm", "solo"]);
+        let a_str = a.to_str().unwrap();
+        let head = git_out(a_str, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(branch_base(a_str, Some("main"), &head), Some(("refs/heads/main".into(), None)));
+        let solo = read(&a, "main", 100);
+        assert_eq!(solo.base.as_deref(), Some("main"));
+        assert!(!solo.complete);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
