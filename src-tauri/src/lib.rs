@@ -120,6 +120,8 @@ pub fn run() {
             pdd::pdd_attach,
             templates::templates_read,
             templates::template_edit,
+            templates::templates_state,
+            templates::template_save,
             templates::template_reset,
             gitlab::gitlab_connect,
             gitlab::gitlab_disconnect,

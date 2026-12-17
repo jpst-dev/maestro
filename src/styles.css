@@ -1335,21 +1335,34 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .profile-fields > input, .profile-fields > textarea { width: 100%; }
 .profile-fields > label:first-child { margin-top: 0; }
 .profile-fields textarea { line-height: 1.55; }
-.profile-preview { margin-top: var(--space-2); font-size: var(--text-sm); }
-.profile-preview summary { cursor: pointer; color: var(--accent); }
 .profile-prompt { margin-top: var(--space-2); padding: var(--space-3); background: var(--bg-deep); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; line-height: 1.5; }
 .profile-origins { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-top: var(--space-2); color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .profile-origins [data-origin="manual"] { color: var(--accent); }
 .profile-origins [data-origin="cli"] { color: var(--attention-text); }
 .dialog textarea.task-request { min-height: 72px; font-family: var(--font-ui); }
+/* Primeiro pedido da Nova tarefa: editor único, com contador, restaurar e expandir. */
+.prompt-editor-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--space-3); }
+.prompt-editor-tools { display: flex; align-items: baseline; gap: var(--space-3); margin-left: auto; font-size: var(--text-xs); white-space: nowrap; }
+.dialog textarea.prompt-editor-text { width: 100%; height: 132px; line-height: 1.5; }
+.dialog textarea.prompt-editor-text[data-expanded] { height: min(52vh, 420px); }
+.prompt-choice { margin-top: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg-deep); font-size: var(--text-sm); }
+.prompt-choice[data-blocking] { border-color: var(--attention-text); }
+.prompt-choice p { margin: 0; line-height: 1.45; }
+.prompt-choice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-top: var(--space-2); }
 .dialog .task-launch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-top: var(--space-2); }
 .dialog .task-launch label { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 !important; font-weight: 400 !important; }
 .dialog .task-launch select { width: 100%; min-width: 0; }
 .dialog .update-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--text-sm); }
 .dialog .support-row { justify-content: flex-start; gap: var(--space-2); }
 /* Uma grade só para as linhas: os botões ficam alinhados mesmo sem o "Restaurar padrão". */
-.template-list { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: var(--space-1) var(--space-2); }
-.dialog .template-row { display: contents; }
+/* Configurações › Prompts: modelo por origem, variáveis, prévia e salvar explícito. */
+.prompt-templates .profiles-list .tag { margin-left: var(--space-2); }
+.prompt-templates .prompt-vars { margin-top: var(--space-2); }
+.prompt-templates .prompt-group-label { margin: var(--space-4) 0 0; }
+.prompt-templates .prompt-group-label + .profiles-list { margin-top: var(--space-1); }
+.prompt-templates .prompt-preview-label { margin: var(--space-4) 0 0; }
+.prompt-templates .profile-prompt { margin-top: var(--space-1); font-size: var(--text-sm); }
+.prompt-templates .prompt-editor-head label { margin-top: 0; }
 
 /* Configuração inicial (Onboarding.tsx): etapas à esquerda, conteúdo e ações à direita */
 .onboarding .onb-steps { width: 248px; flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-6) var(--space-3); border-right: 1px solid var(--border); }

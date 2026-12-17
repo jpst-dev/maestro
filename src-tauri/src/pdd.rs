@@ -31,14 +31,15 @@ pub fn attach_in(base: &Path, key: &str, paths: &[String]) -> Result<Vec<String>
     if !valid_key(key) {
         return Err(format!("Chave de PDD inválida: {key}"));
     }
+    // Confere todos antes de copiar: se um faltar, nada é copiado e a nova tentativa não duplica os outros.
+    if let Some(missing) = paths.iter().find(|p| !Path::new(p).is_file()) {
+        return Err(format!("Arquivo não encontrado: {missing}"));
+    }
     let dir = base.join("pdd").join(key).join("anexos");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Não foi possível criar {}: {e}", dir.display()))?;
     let mut out = Vec::new();
     for p in paths {
         let src = Path::new(p);
-        if !src.is_file() {
-            return Err(format!("Arquivo não encontrado: {p}"));
-        }
         let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "anexo".into());
         let dest = free_name(&dir, &name);
         std::fs::copy(src, &dest).map_err(|e| format!("Não foi possível copiar {p}: {e}"))?;
@@ -103,6 +104,28 @@ mod tests {
         assert_eq!(attach_in(&base, "PI-1", &[a.clone()]).unwrap(), vec!["anexos/regras-2.pdf"]);
         assert!(attach_in(&base, "PI-1", &[src.join("nada").to_string_lossy().into_owned()]).is_err());
         assert!(attach_in(&base, "../x", &[a]).is_err());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn anexos_com_espacos_e_acentos_e_falha_sem_copia_parcial() {
+        let base = std::env::temp_dir().join(format!("cw-pdd-anexos-nomes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("origem com espaço");
+        std::fs::create_dir_all(&src).unwrap();
+        let ata = src.join("ata reunião.docx");
+        let preco = src.join("política de preço.pdf");
+        std::fs::write(&ata, "a").unwrap();
+        std::fs::write(&preco, "p").unwrap();
+        let paths = |v: &[&Path]| v.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        // Um arquivo que não existe no meio da lista: nada é copiado, para a nova tentativa não duplicar os outros.
+        let missing = src.join("sumiu.txt");
+        assert!(attach_in(&base, "PI-1", &paths(&[&ata, &missing, &preco])).unwrap_err().contains("sumiu.txt"));
+        let dir = base.join("pdd").join("PI-1").join("anexos");
+        assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none());
+        // Nova tentativa só com os que existem: nomes preservados, sem "-2".
+        assert_eq!(attach_in(&base, "PI-1", &paths(&[&ata, &preco])).unwrap(), vec!["anexos/ata reunião.docx", "anexos/política de preço.pdf"]);
+        assert_eq!(std::fs::read_to_string(dir.join("política de preço.pdf")).unwrap(), "p");
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -312,11 +312,27 @@ export function findCardTab(sessions: Session[], key: string): Session | null {
   return sessions.find((s) => s.kind !== "maestro" && s.card?.key === key) ?? null;
 }
 
+/** Na Nova tarefa, lugar da chave da tarefa do projeto que só é criada na abertura do Bug. */
+export const BUG_TASK_TOKEN = "{tarefa}";
+
 /** Plano da aba que abre na tarefa do projeto sob o Bug: o primeiro pedido manda ler o Bug, onde está o problema. */
-export function bugPlan(task: MeproCard, bug: { key: string; title: string }, meproUrl: string): TaskPlan {
+export function bugPlan(task: Pick<MeproCard, "key" | "titulo">, bug: { key: string; title: string }, meproUrl: string): TaskPlan {
   const own = planTask(task.titulo ?? "", { kind: "card", key: task.key }, meproUrl);
   const prompt = `Esta tarefa é do Bug ${bug.key} (${bug.title}): leia o Bug pelo MCP do ME.PRO (getIssue ${bug.key}) para entender o problema. ${own.prompt ?? ""}`;
   return { ...own, prompt, parent: bug.key, work: { key: bug.key, kind: "bug" } };
+}
+
+/**
+ * Plano da tarefa filha criada na abertura do Bug, com as escolhas da Nova
+ * tarefa. O texto do editor fica como a pessoa deixou, só com a chave da
+ * filha no lugar de `{tarefa}`; apagado, continua sem mensagem. Sem texto do
+ * editor (outros caminhos), o pedido é o da filha, com perfil e pedido.
+ */
+export function bugTaskPlan(task: MeproCard, asked: TaskPlan, meproUrl: string): TaskPlan {
+  const child = bugPlan(task, asked.bug!, meproUrl);
+  const kept: TaskPlan = { ...child, request: asked.request, launch: asked.launch, profileInstructions: asked.profileInstructions };
+  if (asked.firstPrompt === undefined) return kept;
+  return { ...kept, firstPrompt: asked.firstPrompt?.split(BUG_TASK_TOKEN).join(task.key) ?? null };
 }
 
 export type LooseRow = { session: Session; depth: 0 | 1 };

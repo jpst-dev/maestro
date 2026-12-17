@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { readProfiles, resolveProfile, savedLaunch } from "./agentProfiles";
 import { launchArgs } from "./model";
-import { planTask, withRequest, withTemplate } from "./source";
+import { firstMessage, planTask, withRequest, withTemplate } from "./source";
 import { restoreSessions, resumeRequest, toSaved } from "./restore";
 
 const settings = { model: "sonnet", effort: "low", claudeArgs: "", permissionMode: "default", feedbackMode: "button" };
@@ -51,6 +51,21 @@ it("insere instruções entre template e pedido uma vez e mantém sessões vazia
   expect(withRequest(null, "texto", profile.instructions)).toContain(profile.instructions);
   expect(withRequest(null, " ", profile.instructions)).toBeNull();
   expect(withRequest(null, "texto")).toBe("texto");
+});
+
+it("texto editado no editor vai como está: as instruções do perfil não entram de novo", () => {
+  const source = { kind: "card", key: "PF-1" } as const;
+  const plan = withTemplate(planTask("Login", source, ""), "Login", source, { card: "Ler {chave}" });
+  const { launch, instructions } = resolveProfile({ settings, profile });
+  const suggestion = withRequest(plan.prompt, "Confira o frete", instructions)!;
+  const edited = suggestion.replace("Confira o frete", "Confira o frete e o cupom");
+  const sent = firstMessage({ ...plan, launch, request: "Confira o frete", profileInstructions: instructions, firstPrompt: edited }).prompt!;
+  expect(sent).toBe(edited);
+  expect(sent.split(profile.instructions)).toHaveLength(2);
+  expect(sent.split("Ler PF-1")).toHaveLength(2);
+  // Perfil escolhido e pedido apagado: a sessão abre vazia, com o nome do perfil nas escolhas.
+  expect(firstMessage({ ...plan, launch, profileInstructions: instructions, firstPrompt: null }).prompt).toBeNull();
+  expect(launch.profileName).toBe("Investigar");
 });
 
 it("preserva a escolha após edição e remoção sem repetir instruções ao retomar", () => {

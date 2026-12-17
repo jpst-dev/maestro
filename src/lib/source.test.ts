@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardUrl, DEFAULT_TEMPLATES, fillTemplate, parseSource, planTask, reuseTarget, withRequest, withTemplate } from "./source";
+import { cardUrl, DEFAULT_TEMPLATES, defaultTemplate, fillTemplate, TEMPLATE_VARS, unknownVars, firstMessage, issueContext, parseSource, planTask, reuseTarget, TEMPLATE_ORIGINS, withRequest, withTemplate } from "./source";
 import { ME_MEPRO_URL } from "./edition";
 
 /** Como no ME.Maestro: ME.PRO configurado. */
@@ -134,6 +134,38 @@ describe("withRequest", () => {
   });
 });
 
+describe("firstMessage (o que vai para o Claude ao abrir)", () => {
+  const details = { key: "LOJA-876", title: "Frete em dobro", body: "Passos…", url: "https://jira/browse/LOJA-876", kind: "Bug", status: "To Do" };
+  const jira = planTask("", { kind: "jira", key: "LOJA-876" }, "", details);
+
+  it("sem firstPrompt, monta como antes (MCP, quadro): origem, perfil e pedido", () => {
+    const m = firstMessage({ ...jira, request: "foque no backend", profileInstructions: "Investigue." });
+    expect(m.prompt).toBe(`${jira.prompt}\n\nInvestigue.\n\nO que eu quero nesta tarefa: foque no backend`);
+    expect(m.context).toBe(issueContext(details, "Jira"));
+    expect(firstMessage(planTask("Login", null))).toEqual({ prompt: null, context: null });
+  });
+
+  it("texto explícito prevalece sobre template, perfil e pedido, sem duplicar nada", () => {
+    const edited = `${jira.prompt}\n\nInvestigue só o frete.\n\nO que eu quero nesta tarefa: foque no backend`;
+    const m = firstMessage({ ...jira, request: "foque no backend", profileInstructions: "Investigue.", firstPrompt: edited });
+    expect(m.prompt).toBe(edited);
+    expect(m.prompt!.split("foque no backend")).toHaveLength(2);
+    expect(m.prompt!.split("Vamos trabalhar na issue")).toHaveLength(2);
+    expect(m.prompt).not.toContain("Investigue.\n");
+    // A issue lida continua indo no arquivo de contexto.
+    expect(m.context).toBe(jira.context);
+  });
+
+  it("pedido apagado numa issue com descrição: nenhum envio, nem a referência ao arquivo", () => {
+    expect(firstMessage({ ...jira, request: "x", profileInstructions: "Investigue.", firstPrompt: null })).toEqual({ prompt: null, context: null });
+    expect(firstMessage({ ...jira, firstPrompt: "  \n " })).toEqual({ prompt: null, context: null });
+  });
+
+  it("mantém as quebras de linha do texto editado", () => {
+    expect(firstMessage({ ...planTask("Login", null), firstPrompt: "linha 1\n\n  linha 2\n" }).prompt).toBe("linha 1\n\n  linha 2");
+  });
+});
+
 describe("modelos do primeiro pedido", () => {
   it("troca as variáveis e some com o parêntese vazio", () => {
     expect(fillTemplate("Card {chave} ({titulo}). {nada}", { chave: "PF-1", titulo: "" })).toBe("Card PF-1. {nada}");
@@ -159,10 +191,58 @@ describe("modelos do primeiro pedido", () => {
     expect(withTemplate(br, "", { kind: "branch", branch: "feature/x" }, { card: "x" })).toBe(br);
   });
 
+  it("parênteses do título e do texto ficam; só some o da variável vazia", () => {
+    expect(fillTemplate("Card {chave} ({titulo})", { chave: "PF-1", titulo: "Corrigir foo()" })).toBe("Card PF-1 (Corrigir foo())");
+    expect(fillTemplate("Chame init() no card {chave} ({titulo}).", { chave: "PF-1", titulo: "" })).toBe("Chame init() no card PF-1.");
+    // O valor não é expandido de novo.
+    expect(fillTemplate("({titulo})", { titulo: "{chave}", chave: "X" })).toBe("({chave})");
+  });
+
+  it("o padrão exibido é exatamente o que o app gera, com e sem a issue lida", () => {
+    const jira = { key: "APP-7", title: "Login com SSO", body: "Passos", url: "u", kind: "Bug", status: "To Do" };
+    const issue = { key: "#12", title: "Quebra no Safari", body: "", url: "u", kind: null, status: "open" };
+    // Textos de hoje, fixados: alinhar o padrão não muda o que as tarefas recebem.
+    expect(planTask("", { kind: "jira", key: "APP-7" }, "", jira).prompt).toBe(
+      "Vamos trabalhar na issue APP-7 do Jira (Login com SSO). Leia o texto dela e me traga um resumo do que precisa ser feito e um plano curto. Não altere código antes de eu confirmar. Use a chave APP-7 nos commits e no título do PR.",
+    );
+    expect(planTask("", { kind: "jira", key: "APP-7" }, "").prompt).toBe(
+      "Vamos trabalhar na issue APP-7 do Jira. Leia a issue (pelo MCP do Jira, se houver) e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código. Use a chave APP-7 nos commits e no título do PR.",
+    );
+    expect(planTask("", { kind: "issue", number: 12 }, "", issue).prompt).toBe(
+      "Vamos trabalhar na issue #12 deste repositório (Quebra no Safari). Leia o texto dela e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código. No PR, referencie a issue (Closes #12).",
+    );
+    expect(planTask("", { kind: "issue", number: 12 }, "").prompt).toBe(
+      "Vamos trabalhar na issue #12 deste repositório. Leia a issue (gh ou glab, conforme o remoto) e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código.",
+    );
+    expect(planTask("Login", { kind: "card", key: "PF-1" }, "").prompt).toBe(
+      'Vamos trabalhar no card PF-1 do ME.PRO (Login). Leia o card pelo MCP do ME.PRO (getIssue; vínculos e filhos se ajudarem) e me traga um resumo do que precisa ser feito e um plano curto. Não altere código nem o status do card antes de eu confirmar. Nos commits, use a mensagem no formato "[TIME] ME.PRO PF-1 - Tempo HHhMM - descrição": pegue o começo pronto (sigla do time e tempo trabalhado) com a ferramenta commit_info do MCP do Maestro (claude-workspace) e confirme o tempo comigo.',
+    );
+    expect(planTask("", { kind: "card", key: "PF-1" }, "").prompt).toContain("Vamos trabalhar no card PF-1 do ME.PRO. Leia o card");
+    expect(planTask("", { kind: "link", url: "https://x.dev/a" }, "").prompt).toBe(
+      "Vamos trabalhar a partir deste link: https://x.dev/a. Leia o conteúdo e me traga um resumo do que precisa ser feito e um plano curto antes de mudar código.",
+    );
+    // E o padrão que as Configurações mostram gera esses mesmos textos.
+    expect(fillTemplate(defaultTemplate("jira"), { chave: "APP-7", titulo: "Login com SSO" })).toBe(planTask("", { kind: "jira", key: "APP-7" }, "", jira).prompt);
+    expect(fillTemplate(defaultTemplate("jira", false), { chave: "APP-7", titulo: "" })).toBe(planTask("", { kind: "jira", key: "APP-7" }, "").prompt);
+    expect(fillTemplate(defaultTemplate("issue"), { numero: "12", titulo: "Quebra no Safari" })).toBe(planTask("", { kind: "issue", number: 12 }, "", issue).prompt);
+    expect(fillTemplate(defaultTemplate("issue", false), { numero: "12", titulo: "" })).toBe(planTask("", { kind: "issue", number: 12 }, "").prompt);
+    expect(fillTemplate(defaultTemplate("card"), { chave: "PF-1", titulo: "Login" })).toBe(planTask("Login", { kind: "card", key: "PF-1" }, "").prompt);
+    expect(fillTemplate(defaultTemplate("link"), { url: "https://x.dev/a" })).toBe(planTask("", { kind: "link", url: "https://x.dev/a" }, "").prompt);
+    // Card e link não têm variante sem leitura.
+    expect(defaultTemplate("card", false)).toBe(DEFAULT_TEMPLATES.card);
+    expect(defaultTemplate("link", false)).toBe(DEFAULT_TEMPLATES.link);
+  });
+
+  it("variável desconhecida é avisada e fica como texto", () => {
+    expect(unknownVars("jira", "Leia {chave} ({titulo}) em {url} e {numero}. {url}")).toEqual(["url", "numero"]);
+    expect(unknownVars("link", "Leia {url}")).toEqual([]);
+    expect(unknownVars("issue", "#{numero} {titulo} {chave}")).toEqual(["chave"]);
+    expect(TEMPLATE_VARS.card).toEqual(["chave", "titulo"]);
+    const plan = withTemplate(planTask("", { kind: "link", url: "https://x.dev/a" }), "", { kind: "link", url: "https://x.dev/a" }, { link: "Leia {url} do {cliente}" });
+    expect(plan.prompt).toBe("Leia https://x.dev/a do {cliente}");
+  });
+
   it("o texto padrão de cada origem só usa variáveis conhecidas", () => {
-    const known: Record<string, string[]> = { card: ["chave", "titulo"], jira: ["chave", "titulo"], issue: ["numero", "titulo"], link: ["url"] };
-    for (const [o, text] of Object.entries(DEFAULT_TEMPLATES)) {
-      for (const [, v] of text.matchAll(/\{(\w+)\}/g)) expect(known[o]).toContain(v);
-    }
+    for (const o of TEMPLATE_ORIGINS) for (const read of [true, false]) expect(unknownVars(o, defaultTemplate(o, read))).toEqual([]);
   });
 });
