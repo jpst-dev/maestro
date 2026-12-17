@@ -887,8 +887,9 @@ export default function App() {
         }
         if (run) await invoke("worktree_archive", { main: project.path, worktree: closing.worktreePath, script: archive, env: closing.env ?? null });
       }
-      // Encerra o Claude antes, para a pasta não estar em uso.
-      await invoke("pty_kill", { id: closing.id }).catch(() => {});
+      // Encerra o Claude e os terminais da aba antes, para a pasta não estar em uso.
+      const ids = [closing.id, ...(centersRef.current[closing.id]?.shells ?? []).map((n) => shellId(closing.id, n))];
+      await Promise.all(ids.map((id) => invoke("pty_kill", { id }).catch(() => {})));
       // Links da receita e pastas compartilhadas do orca.yaml são desfeitos
       // antes, para nada do checkout principal ser apagado.
       const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);

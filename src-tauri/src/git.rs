@@ -248,7 +248,15 @@ pub fn worktree_remove(repo: String, path: String, force: bool, links: Option<Ve
         args.push("--force");
     }
     args.push(&path);
-    git(Path::new(&repo), &args)?;
+    if let Err(e) = git(Path::new(&repo), &args) {
+        // No Windows, um processo que acabou de ser encerrado pode ainda segurar
+        // a pasta. O git já tirou a worktree do registro e apagou o que pôde:
+        // falta só a pasta, que tentamos apagar por alguns segundos.
+        if !e.contains("failed to delete") {
+            return Err(e);
+        }
+        remove_dir_retrying(Path::new(&path)).map_err(|_| e)?;
+    }
     if let Some(root) = root {
         // Só apaga pastas vazias, subindo de dentro da worktree até a raiz.
         let root = PathBuf::from(root);
@@ -264,6 +272,21 @@ pub fn worktree_remove(repo: String, path: String, force: bool, links: Option<Ve
         }
     }
     Ok(())
+}
+
+/// Apaga `dir`, tentando de novo por até 5 s enquanto estiver em uso.
+fn remove_dir_retrying(dir: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            r => return r,
+        }
+    }
 }
 
 /// Situação da branch local de uma sessão cujo PR/MR já entrou.
@@ -390,6 +413,22 @@ mod tests {
 
         // A branch continua existindo.
         assert!(git(&repo, &["rev-parse", "--verify", "corrigir-login"]).is_ok());
+        let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_worktree_ainda_em_uso_por_um_processo_que_esta_saindo() {
+        let repo = temp_repo("em-uso");
+        let repo_s = repo.to_string_lossy().into_owned();
+        let wt = worktree_create(repo_s.clone(), "em-uso".into(), None, None, None, None, None).unwrap();
+        // Processo com a worktree como diretório atual, que sai em ~2 s (como o
+        // claude logo depois de ser encerrado).
+        let mut busy = std::process::Command::new("ping").args(["-n", "3", "127.0.0.1"]).current_dir(&wt.path).stdout(std::process::Stdio::null()).spawn().unwrap();
+        worktree_remove(repo_s.clone(), wt.path.clone(), false, None, None).unwrap();
+        let _ = busy.wait();
+        assert!(!Path::new(&wt.path).exists());
+        assert_eq!(worktree_list(repo_s).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(repo.parent().unwrap());
     }
 

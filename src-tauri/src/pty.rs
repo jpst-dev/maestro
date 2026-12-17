@@ -676,6 +676,17 @@ pub fn pty_resize(state: State<'_, PtyManager>, id: String, cols: u16, rows: u16
 #[tauri::command]
 pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> {
     if let Some(s) = state.sessions.lock().unwrap().get_mut(&id) {
+        // No Windows, encerra a árvore toda: matar só o shell deixaria o claude e
+        // os filhos dele vivos, com a pasta da worktree como diretório atual, e o
+        // git não conseguiria apagá-la ("Permission denied").
+        #[cfg(windows)]
+        if let Some(pid) = s.child.process_id() {
+            let pid = pid.to_string();
+            let tree = crate::hidden_command("taskkill").args(["/T", "/F", "/PID", &pid]).output();
+            if tree.is_ok_and(|o| o.status.success()) {
+                return Ok(());
+            }
+        }
         s.child.kill().map_err(|e| e.to_string())?;
     }
     Ok(())
