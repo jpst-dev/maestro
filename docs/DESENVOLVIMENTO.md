@@ -25,17 +25,15 @@ O que muda por edição fica em `src/lib/edition.ts` (valores do app) e `src-tau
 
 ## Instaladores para o time
 
-O workflow [Release](.github/workflows/release.yml) gera instaladores do Maestro para macOS (Apple Silicon e Intel), Windows e Linux, e do ME.Maestro para Windows e macOS (Apple Silicon), todos no mesmo rascunho de Release:
+Acompanhe a preparação da 0.2 no [checklist de publicação](plans/2026-12-17-v0.2-release.md) e no [roteiro do time](plans/2026-12-17-v0.2-team-tests.md).
 
-1. Atualize `version` em `src-tauri/tauri.conf.json` e `package.json`.
-2. Crie e envie uma tag: `git tag v0.2.0 && git push origin v0.2.0` (ou rode o workflow manualmente na aba Actions).
-3. Os arquivos aparecem num **rascunho de Release** no GitHub. Revise e publique.
-
-> Os instaladores ainda não são assinados. No macOS, a primeira abertura pede clique direito › Abrir (ou liberar em Ajustes › Privacidade e Segurança); no Windows, o SmartScreen pede "Mais informações › Executar assim mesmo". Para distribuir na empresa sem esses avisos, é preciso configurar certificados de assinatura (Apple Developer ID / certificado de code signing do Windows).
+1. Sincronize a versão em `src-tauri/tauri.conf.json`, `package.json` e `src-tauri/Cargo.toml`, incluindo os arquivos de lock correspondentes.
+2. Execute o [workflow Release](../.github/workflows/release.yml) no commit aprovado ou envie a tag correspondente. O workflow usa a versão de `tauri.conf.json` e reúne as duas edições no mesmo rascunho.
+3. Revise os instaladores, as assinaturas e os dois manifestos antes de publicar. Para validar em ambiente corporativo, use o canal aceito pela TI. Se o sistema bloquear a instalação, registre o aviso e confirme a política aplicável com a TI.
 
 ### Atualização automática
 
-O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X"; o app só baixa depois que você confirma, confere a assinatura, instala e reinicia (as abas voltam e o Claude continua cada conversa). Em Configurações › Geral dá para ver a versão e procurar na hora.
+O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X"; o app só baixa depois que você confirma, confere a assinatura, instala e reinicia (as abas voltam e o Claude continua cada conversa). Em **Configurações › Sobre**, confira a versão e clique em **Procurar atualização**.
 
 Para ligar, uma vez só:
 
