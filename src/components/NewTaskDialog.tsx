@@ -14,7 +14,7 @@ import { MODE_LABEL } from "../lib/chat";
 import type { Settings } from "../lib/storage";
 import type { MeproCard } from "../lib/mepro";
 import { displayTitle } from "../lib/projects";
-import { BUG_TASK_TOKEN, bugPlan, classifiedLabel, classifyCard, dialogAction, findBugTask, meproApi, type Classified } from "../lib/work";
+import { BUG_TASK_TOKEN, bugPlan, classifiedLabel, classifyCard, dialogAction, findBugTask, investigationPlan, investigationPrompt, meproApi, type Classified } from "../lib/work";
 
 type Props = {
   projects: Project[];
@@ -32,6 +32,8 @@ type Props = {
   maestroKeys: string[];
   /** Cards que já têm aba aberta: a Nova tarefa só leva até ela, sem enviar outro pedido. */
   cardKeys: string[];
+  /** Bugs que já têm uma aba de investigação aberta. */
+  investigations: string[];
   onCancel: () => void;
 };
 
@@ -42,7 +44,7 @@ type Classification = { key: string; c: Classified; bugChildren: MeproCard[] };
 /** O que foi lido da origem: nada a ler, lendo, lido ou erro. */
 type Details = { key: string } & ({ loading: true } | { issue: IssueDetails | null } | { error: string });
 
-export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, maestroKeys, cardKeys, onCancel }: Props) {
+export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, maestroKeys, cardKeys, investigations, onCancel }: Props) {
   const meproUrl = settings.meproUrl;
   const ref = useRef<HTMLDialogElement>(null);
   const sourceRef = useRef<HTMLInputElement>(null);
@@ -54,6 +56,8 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [choiceAsked, setChoiceAsked] = useState(0);
   // Esc ou Cancelar com o pedido editado: confirma antes de descartar.
   const [confirmClose, setConfirmClose] = useState(false);
+  // Bug sem repositório certo: investigar primeiro, sem criar a tarefa do projeto.
+  const [unsure, setUnsure] = useState(false);
   const [profileId, setProfileId] = useState("");
   const [manualMode, setMode] = useState("");
   const mode = manualMode || settings.permissionMode;
@@ -189,13 +193,17 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   // Num PDD, o modelo do coordenador (os perfis não entram) com o que a pessoa já tinha escrito como contexto.
   const maestroFocus = classified?.kind === "pdd" ? classified.focus : null;
   // Origem e perfil da sugestão: trocar um deles depois de editar pede uma escolha (o maestro não usa perfil).
-  const origin = maestroKey ? `maestro:${maestroKey}|${maestroFocus ?? ""}` : (detailsKey ?? sourceId(source));
+  const investigate = classified?.kind === "bug" && unsure;
+  const origin = maestroKey ? `maestro:${maestroKey}|${maestroFocus ?? ""}` : investigate ? `investigar:${classified.work.key}` : (detailsKey ?? sourceId(source));
   const suggestProfile = maestroKey ? "" : profileId;
   const mine = requestFor(draft, origin, suggestProfile);
   const isBug = classified?.kind === "bug";
   // Bug: o pedido é o da tarefa do projeto sob ele. Sem a tarefa ainda, a chave fica como {tarefa} e entra na abertura.
+  // Investigar primeiro: o pedido é só de leitura, e a tarefa nasce depois, pela ferramenta do Maestro.
   const bugPrompt =
-    isBug && project
+    investigate && project
+      ? investigationPrompt({ key: classified.work.key, title: classified.card.titulo ?? classified.work.key }, project.name)
+      : isBug && project
       ? bugPlan(
           { key: bugTask?.key ?? BUG_TASK_TOKEN, titulo: bugTask?.titulo ?? `[${project.name}] ${displayTitle(classified.card.titulo ?? classified.work.key, null, project.name)}` },
           { key: classified.work.key, title: classified.card.titulo ?? classified.work.key },
@@ -211,11 +219,24 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     [origin, suggestProfile, suggested, mine],
   );
   // Card (ou tarefa do Bug) que já tem aba: o botão só leva até ela.
-  const tabKey = action === "maestro" ? null : isBug ? (bugTask && cardKeys.includes(bugTask.key) ? bugTask.key : null) : plan.card && cardKeys.includes(plan.card.key) ? plan.card.key : null;
+  const tabKey =
+    action === "maestro"
+      ? null
+      : investigate
+        ? investigations.includes(classified.work.key)
+          ? classified.work.key
+          : null
+        : isBug
+          ? bugTask && cardKeys.includes(bugTask.key)
+            ? bugTask.key
+            : null
+          : plan.card && cardKeys.includes(plan.card.key)
+            ? plan.card.key
+            : null;
   const sending = maestroKey ? finalPrompt(draft) : promptToSend(draft, !!plan.prompt);
   const onlyProfile = !maestroKey && !sending && !!finalPrompt(draft);
   const promptNotes = [
-    isBug && draft.text.includes(BUG_TASK_TOKEN) && `${BUG_TASK_TOKEN} vira a chave da tarefa do projeto, criada na abertura.`,
+    isBug && !investigate && draft.text.includes(BUG_TASK_TOKEN) && `${BUG_TASK_TOKEN} vira a chave da tarefa do projeto, criada na abertura.`,
     onlyProfile && "Só as instruções do perfil não são enviadas: escreva o seu pedido junto delas. Sem ele, a sessão abre sem mensagem.",
     !sending && !onlyProfile && (plan.context ? "Sem texto, a sessão abre sem enviar mensagem: o arquivo com o texto da issue também não é enviado." : "Sem texto, a sessão abre sem enviar mensagem."),
     sending && plan.context && "O texto completo da issue vai num arquivo: na abertura, o Maestro acrescenta ao fim do pedido a referência a ele.",
@@ -270,6 +291,19 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
       setChoiceAsked((n) => n + 1);
       return;
     }
+    // Investigar primeiro: aba na pasta principal, no grupo do Bug, sem criar a tarefa do projeto.
+    if (investigate && project) {
+      setBusy(true);
+      setError(null);
+      const bug = { key: classified.work.key, title: classified.card.titulo ?? classified.work.key };
+      try {
+        await onCreate(projectId, draftPlan(investigationPlan(bug, project.name), draft, savedLaunch(resolved)), { kind: "main" });
+      } catch (e) {
+        setError(String(e));
+        setBusy(false);
+      }
+      return;
+    }
     let t: TaskTarget;
     if (target === "new-worktree") t = { kind: "new-worktree", dirName: plan.dirName, branch: plan.branch, existing: plan.existingBranch };
     else if (target === "main") t = { kind: "main" };
@@ -322,7 +356,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
 
         {action !== "maestro" && (
           <>
-            <label htmlFor="task-project">Projeto</label>
+            <label htmlFor="task-project">{investigate ? "Projeto por onde começar a procurar" : "Projeto"}</label>
             <select id="task-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -393,6 +427,19 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
           </>
         )}
         {classified?.kind === "bug" && project && (
+          <>
+            <label className="check">
+              <input type="checkbox" checked={unsure} onChange={(e) => setUnsure(e.target.checked)} />
+              <span>Ainda não sei o projeto: investigar antes de criar a tarefa</span>
+            </label>
+            {investigate && (
+              <p className="muted small hint">
+                Nada é criado no ME.PRO agora. A aba abre na pasta principal de {project.name}, só para investigar em qual repositório está a correção. Com o seu ok, o Claude abre a tarefa no repositório certo.
+              </p>
+            )}
+          </>
+        )}
+        {classified?.kind === "bug" && project && !investigate && (
           <p className="muted small hint">
             {bugTask ? (
               <>
@@ -472,19 +519,25 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
 
         {tabKey && (
           <p className="muted small hint" role="status">
-            Já existe uma aba aberta para <span className="mono">{tabKey}</span>: o botão leva até ela e nenhum pedido novo é enviado.
+            {investigate ? "Já existe uma aba investigando " : "Já existe uma aba aberta para "}
+            <span className="mono">{tabKey}</span>: o botão leva até ela e nenhum pedido novo é enviado.
           </p>
         )}
 
         {action !== "maestro" && !tabKey && (
           <>
-            <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
-            <input
-              id="task-title"
-              placeholder={source?.kind === "name" ? source.text : issue?.title || cardTitle || "Ex.: Corrigir login SSO"}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
+            {/* A aba de investigação tem nome fixo; a tarefa ganha o dela quando for criada. */}
+            {!investigate && (
+              <>
+                <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
+                <input
+                  id="task-title"
+                  placeholder={source?.kind === "name" ? source.text : issue?.title || cardTitle || "Ex.: Corrigir login SSO"}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </>
+            )}
 
             <label htmlFor="task-profile">Perfil de agente <span className="optional">[Opcional]</span></label>
             <select id="task-profile" value={profileId} onChange={e => setProfileId(e.target.value)}>
@@ -548,46 +601,49 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               </div>
             </details>
 
-            <fieldset className="choices">
-              <legend>Onde trabalhar</legend>
-              {isGit && (
-                <label className="choice">
-                  <input type="radio" name="target" checked={target === "new-worktree"} onChange={() => setTarget("new-worktree")} />
-                  <span>
-                    Nova worktree
-                    <span className="muted small block">
-                      {fromBranch ? "Branch existente " : action === "bug" ? "Branch " : "Branch nova "}
-                      {/* Bug: a aba abre na branch da tarefa do projeto, não na do Bug. */}
-                      <span className="mono">{action === "bug" ? `feature/${bugTask?.key ?? "<tarefa criada>"}` : plan.branch}</span>, numa pasta separada. Ideal para várias tarefas no mesmo repo.
+            {/* Investigar primeiro: a aba abre sempre na pasta principal. */}
+            {!investigate && (
+              <fieldset className="choices">
+                <legend>Onde trabalhar</legend>
+                {isGit && (
+                  <label className="choice">
+                    <input type="radio" name="target" checked={target === "new-worktree"} onChange={() => setTarget("new-worktree")} />
+                    <span>
+                      Nova worktree
+                      <span className="muted small block">
+                        {fromBranch ? "Branch existente " : action === "bug" ? "Branch " : "Branch nova "}
+                        {/* Bug: a aba abre na branch da tarefa do projeto, não na do Bug. */}
+                        <span className="mono">{action === "bug" ? `feature/${bugTask?.key ?? "<tarefa criada>"}` : plan.branch}</span>, numa pasta separada. Ideal para várias tarefas no mesmo repo.
+                      </span>
                     </span>
-                  </span>
-                </label>
-              )}
-              <label className="choice">
-                <input type="radio" name="target" checked={target === "main"} onChange={() => setTarget("main")} />
-                <span>
-                  Pasta principal do projeto
-                  {!isGit && <span className="muted small block">Esta pasta não é um repositório git.</span>}
-                  {isGit && fromBranch && <span className="muted small block">Fica na branch atual da pasta principal.</span>}
-                </span>
-              </label>
-              {existing.map((w) => (
-                <label key={w.path} className="choice">
-                  <input type="radio" name="target" checked={target === w.path} onChange={() => setTarget(w.path)} />
+                  </label>
+                )}
+                <label className="choice">
+                  <input type="radio" name="target" checked={target === "main"} onChange={() => setTarget("main")} />
                   <span>
-                    Worktree existente <span className="mono">{w.branch ?? "(sem branch)"}</span>
-                    <span className="muted small block mono">{w.path}</span>
+                    Pasta principal do projeto
+                    {!isGit && <span className="muted small block">Esta pasta não é um repositório git.</span>}
+                    {isGit && fromBranch && <span className="muted small block">Fica na branch atual da pasta principal.</span>}
                   </span>
                 </label>
-              ))}
-              {isGit && worktrees === null && (
-                <button type="button" className="link-btn" onClick={findWorktrees}>
-                  Procurar worktrees existentes
-                </button>
-              )}
-              {worktrees === "loading" && <p className="muted small">Procurando worktrees…</p>}
-              {Array.isArray(worktrees) && existing.length === 0 && <p className="muted small">Nenhuma outra worktree neste repositório.</p>}
-            </fieldset>
+                {existing.map((w) => (
+                  <label key={w.path} className="choice">
+                    <input type="radio" name="target" checked={target === w.path} onChange={() => setTarget(w.path)} />
+                    <span>
+                      Worktree existente <span className="mono">{w.branch ?? "(sem branch)"}</span>
+                      <span className="muted small block mono">{w.path}</span>
+                    </span>
+                  </label>
+                ))}
+                {isGit && worktrees === null && (
+                  <button type="button" className="link-btn" onClick={findWorktrees}>
+                    Procurar worktrees existentes
+                  </button>
+                )}
+                {worktrees === "loading" && <p className="muted small">Procurando worktrees…</p>}
+                {Array.isArray(worktrees) && existing.length === 0 && <p className="muted small">Nenhuma outra worktree neste repositório.</p>}
+              </fieldset>
+            )}
           </>
         )}
 
@@ -622,7 +678,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
             Cancelar
           </button>
           <button type="submit" className="btn btn-accent" disabled={busy || classifying}>
-            {busy ? "Abrindo…" : tabKey ? "Ir para a aba" : action === "maestro" ? (maestroOpen ? "Ir para o maestro" : "Abrir maestro") : action === "bug" ? "Criar tarefa e abrir" : "Abrir sessão"}
+            {busy ? "Abrindo…" : tabKey ? "Ir para a aba" : investigate ? "Abrir investigação" : action === "maestro" ? (maestroOpen ? "Ir para o maestro" : "Abrir maestro") : action === "bug" ? "Criar tarefa e abrir" : "Abrir sessão"}
           </button>
         </div>
       </form>

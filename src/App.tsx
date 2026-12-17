@@ -5,7 +5,7 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, firstMessage, reuseTarget, type TaskPlan } from "./lib/source";
-import { bugTaskPlan, classifyCard, findCardTab, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
+import { bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
 import { runTool, type McpContext } from "./lib/mcpTools";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
@@ -473,7 +473,7 @@ export default function App() {
     const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView, launch, permissionMode: launch?.mode ?? undefined };
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView, launch, permissionMode: launch?.mode ?? undefined, ...(plan.investigation && { kind: "investigation" as const }) };
     // A aba provisória vira a de verdade (mesmo id); se ela foi fechada no meio, nada abre.
     if (opening) {
       if (!sessionsRef.current.some((s) => s.id === id)) return session;
@@ -662,7 +662,20 @@ export default function App() {
     readRepoConfig: (repo) => invoke<RepoConfig | null>("repo_config_read", { repo }),
     writeRepoConfig: (repo, config) => invoke("repo_config_write", { repo, config }),
     branches: (repo) => invoke<string[]>("git_branches", { repo }),
-    createTask: (projectId, plan, target) => createSession(projectId, plan, target, false),
+    createTask: async (projectId, plan, target) => {
+      // Bug (pedido pela aba de investigação): cria ou reusa a tarefa do projeto sob ele, como a Nova tarefa.
+      if (plan.bug) {
+        const project = projects.find((p) => p.id === projectId);
+        if (!project) throw new Error("Projeto não encontrado");
+        const card = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
+        plan = bugTaskPlan(card, plan, settings.meproUrl);
+        if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
+        const open = findCardTab(sessionsRef.current, card.key);
+        if (open) throw new Error(`a tarefa ${card.key} deste Bug em ${project.name} já tem a aba "${open.title}" (id ${open.id}). Use send_to_session.`);
+      }
+      return createSession(projectId, plan, target, false);
+    },
+    classify: mepro ? (key) => classifyCard(key, meproApi) : undefined,
     saveProjectRecipe: (projectId, recipe) => setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, recipe } : p))),
     renameSession: (id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s))),
     changes: mrs,
@@ -1718,8 +1731,8 @@ export default function App() {
           jiraConnected={!!jira}
           meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
-            // Card que já tem aba: foca ela, em vez de abrir um segundo Claude na mesma pasta.
-            const open = plan.card && findCardTab(sessions, plan.card.key);
+            // Card que já tem aba, ou Bug que já tem a aba de investigação: foca ela, em vez de abrir um segundo Claude na mesma pasta.
+            const open = plan.investigation && plan.work ? findInvestigation(sessions, plan.work.key) : plan.card && findCardTab(sessions, plan.card.key);
             if (open) {
               setSelectedId(open.id);
               setDialogOpen(false);
@@ -1730,6 +1743,7 @@ export default function App() {
           onOpenMaestro={openMaestro}
           maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}
           cardKeys={sessions.flatMap((s) => (s.kind !== "maestro" && s.card ? [s.card.key] : []))}
+          investigations={sessions.flatMap((s) => (s.kind === "investigation" && s.work ? [s.work.key] : []))}
           onCancel={() => setDialogOpen(false)}
         />
       )}

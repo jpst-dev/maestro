@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
 import { firstMessage, planTask } from "./source";
-import { classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
+import { classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, findInvestigation, investigationPlan, investigationPrompt, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -264,6 +264,10 @@ describe("groupByWork", () => {
     expect(opened).toBe(`${bugPlan(task, bug, "https://me").prompt}\n\nFoque no emissor.`);
     expect(opened).not.toContain(BUG_TASK_TOKEN);
     expect(opened).toContain("ME.PRO PF-94999 - Tempo");
+    // Instruções de quem pediu a tarefa (a aba de investigação, pela ferramenta do Maestro) seguem no arquivo de contexto.
+    const briefed = bugTaskPlan(task, { ...asked, context: "# Instruções\n\nCausa provável: a flag não chega ao emissor." }, "https://me");
+    expect(firstMessage(briefed).context).toContain("Causa provável");
+    expect(firstMessage(briefed).prompt).toContain("getIssue PF-94400");
     // Apagada: abre sem mensagem; nova tentativa após erro repete a mesma escolha.
     const cleared = bugTaskPlan(task, { ...asked, firstPrompt: null }, "https://me");
     expect(firstMessage(cleared)).toEqual({ prompt: null, context: null });
@@ -343,5 +347,37 @@ describe("taskLines", () => {
 
   it("aba solta: sem linha de lugar", () => {
     expect(taskLines(ses({ title: "Retomar conversas" }), "claude-workspace", undefined, null)).toEqual({ title: "Retomar conversas", status: null, place: null });
+  });
+});
+
+describe("investigar o Bug antes de escolher o projeto", () => {
+  const bug = { key: "PF-95129", title: "Usuário substituto não vê as faturas" };
+
+  it("o pedido manda ler o Bug, procurar nos projetos e só abrir a tarefa depois do ok", () => {
+    const p = investigationPrompt(bug, "meweb");
+    for (const s of ["PF-95129", "Usuário substituto não vê as faturas", "getIssue PF-95129", "list_projects", "meweb", "Não altere código", "create_task", "bug = PF-95129"]) expect(p).toContain(s);
+    // Nada é criado nem movido antes da confirmação.
+    expect(p).toMatch(/não crie branch nem card/i);
+    expect(p).toMatch(/Quando eu confirmar/);
+  });
+
+  it("o plano abre agrupado no Bug, sem card, sem tarefa filha e sem arquivo de contexto", () => {
+    const plan = investigationPlan(bug, "meweb");
+    expect(plan).toMatchObject({ title: "Investigar PF-95129", card: null, parent: "PF-95129", work: { key: "PF-95129", kind: "bug" }, context: null, investigation: true });
+    expect(plan.bug).toBeUndefined();
+    expect(plan.prompt).toBe(investigationPrompt(bug, "meweb"));
+    // Sem passar pelo editor, o pedido é o da investigação; com ele, o texto da pessoa.
+    expect(firstMessage(plan).prompt).toBe(plan.prompt);
+    expect(firstMessage({ ...plan, firstPrompt: "Só olhe o meweb." }).prompt).toBe("Só olhe o meweb.");
+  });
+
+  it("acha a aba de investigação do Bug, sem confundir com a tarefa filha, outro Bug ou aba sem card", () => {
+    const base = { projectId: "p1", status: "idle" as const, branch: "develop", cwd: "C:/repos/meweb" };
+    const inv: Session = { ...base, id: "i1", title: "Investigar PF-95129", kind: "investigation", work: { key: "PF-95129", kind: "bug" }, parent: "PF-95129" };
+    const child: Session = { ...base, id: "c1", title: "[meweb] Faturas", card: { key: "PF-95200", url: "u" }, work: { key: "PF-95129", kind: "bug" }, parent: "PF-95129" };
+    const loose: Session = { ...base, id: "l1", title: "feature/x", work: { key: "PF-95129", kind: "bug" } };
+    const other: Session = { ...inv, id: "i2", work: { key: "PF-1", kind: "bug" } };
+    expect(findInvestigation([child, loose, other, inv], "PF-95129")).toBe(inv);
+    expect(findInvestigation([child, loose, other], "PF-95129")).toBeNull();
   });
 });

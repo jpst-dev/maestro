@@ -330,9 +330,46 @@ export function bugPlan(task: Pick<MeproCard, "key" | "titulo">, bug: { key: str
  */
 export function bugTaskPlan(task: MeproCard, asked: TaskPlan, meproUrl: string): TaskPlan {
   const child = bugPlan(task, asked.bug!, meproUrl);
-  const kept: TaskPlan = { ...child, request: asked.request, launch: asked.launch, profileInstructions: asked.profileInstructions };
+  // O contexto que veio com o pedido (instruções de quem abriu a tarefa pela ferramenta) segue para a filha.
+  const kept: TaskPlan = { ...child, context: child.context ?? asked.context, request: asked.request, launch: asked.launch, profileInstructions: asked.profileInstructions };
   if (asked.firstPrompt === undefined) return kept;
   return { ...kept, firstPrompt: asked.firstPrompt?.split(BUG_TASK_TOKEN).join(task.key) ?? null };
+}
+
+/**
+ * Primeiro pedido da aba que investiga um Bug quando a pessoa ainda não sabe o
+ * repositório: só leitura, e a tarefa do projeto só nasce depois do ok dela.
+ * `likely` é o projeto escolhido na Nova tarefa, em cuja pasta a aba abre.
+ */
+export function investigationPrompt(bug: { key: string; title: string }, likely: string): string {
+  return [
+    `Vamos investigar o Bug ${bug.key} do ME.PRO (${bug.title}) antes de abrir a tarefa: ainda não sei em qual repositório está a correção.`,
+    "",
+    `1. Leia o Bug pelo MCP do ME.PRO (getIssue ${bug.key}; comentários, vínculos e filhos se ajudarem).`,
+    `2. Veja os repositórios cadastrados com list_projects do MCP do Maestro (claude-workspace) e procure neles, só lendo, onde está o código envolvido. Comece por ${likely}, que é a pasta desta sessão.`,
+    "3. Me diga qual é o repositório (ou quais), com os arquivos e o motivo, e o que ainda ficou em dúvida.",
+    "",
+    "Não altere código, não crie branch nem card e não mude o status do Bug.",
+    `Quando eu confirmar o repositório, abra a tarefa com create_task do MCP do Maestro: project = o repositório confirmado, bug = ${bug.key} e instructions com o que você descobriu (causa provável, arquivos e como reproduzir). Isso cria a tarefa do projeto sob o Bug e abre a aba nela.`,
+  ].join("\n");
+}
+
+/** Plano da aba de investigação: fica no grupo do Bug, sem card próprio e sem criar a tarefa do projeto. */
+export function investigationPlan(bug: { key: string; title: string }, likely: string): TaskPlan {
+  const name = `Investigar ${bug.key}`;
+  return {
+    ...planTask(name, null),
+    title: name,
+    prompt: investigationPrompt(bug, likely),
+    parent: bug.key,
+    work: { key: bug.key, kind: "bug" },
+    investigation: true,
+  };
+}
+
+/** A aba que já investiga este Bug, se existe: a Nova tarefa leva até ela em vez de abrir outra na mesma pasta. */
+export function findInvestigation(sessions: Session[], bugKey: string): Session | null {
+  return sessions.find((s) => s.kind === "investigation" && s.work?.key === bugKey) ?? null;
 }
 
 export type LooseRow = { session: Session; depth: 0 | 1 };

@@ -9,6 +9,7 @@ import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./sour
 import { MAESTRO_PROJECT_ID } from "./maestro";
 import { originLabel } from "./grant";
 import { meproKey } from "./mepro";
+import type { Classified } from "./work";
 
 /** O que as ferramentas do MCP precisam do app. */
 export type McpContext = {
@@ -42,6 +43,8 @@ export type McpContext = {
   writeRepoConfig: (repo: string, config: RepoConfig) => Promise<void>;
   branches: (repo: string) => Promise<string[]>;
   createTask: (projectId: string, plan: TaskPlan, target: TaskTarget) => Promise<Session>;
+  /** Lê o card no ME.PRO e diz o que ele é (PDD, Bug, tarefa…). Sem ME.PRO conectado, ausente. */
+  classify?: (key: string) => Promise<Classified>;
   saveProjectRecipe: (projectId: string, recipe: Recipe) => void;
   renameSession: (id: string, title: string) => void;
   /** Mostra o comentário ao usuário e, se ele aprovar, posta no card do ME.PRO; diz o que aconteceu. */
@@ -311,10 +314,30 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       const caller = ctx.sessions.find((s) => s.id === ctx.sessionId);
       if (str(args.parent) && !parentKey(args.parent, caller)) return { ok: false, text: `parent deve ser a chave de um card (ex.: PI-6024), não "${str(args.parent)}".` };
       const parent = parentKey(args.parent, caller);
+      const instructions = str(args.instructions);
+      // Bug do ME.PRO: a tarefa do projeto é criada (ou reusada) sob ele na abertura, como na Nova tarefa.
+      const bugKey = str(args.bug).toUpperCase();
+      if (bugKey) {
+        if (!/^[A-Z][A-Z0-9]*-\d+$/.test(bugKey)) return { ok: false, text: `bug deve ser a chave de um Bug do ME.PRO (ex.: PF-95129), não "${str(args.bug)}".` };
+        if (!ctx.classify) return { ok: false, text: "O ME.PRO não está conectado no Maestro: não dá para criar a tarefa do Bug." };
+        const c = await ctx.classify(bugKey).catch((e): Classified => ({ kind: "plain", card: null, error: String(e) }));
+        if (c.kind !== "bug") return { ok: false, text: c.kind === "plain" && c.error ? `Não foi possível ler ${bugKey} no ME.PRO: ${c.error}` : `${bugKey} não é um Bug do ME.PRO. Para outros cards, use from.` };
+        const bugBase = planTask(str(args.name), { kind: "card", key: bugKey }, ctx.meproUrl);
+        const bugPlan: TaskPlan = { ...bugBase, bug: { key: bugKey, title: c.card.titulo ?? bugKey }, parent: bugKey, work: c.work, context: withInstructions(bugBase.context, instructions, bugKey) };
+        const where = str(args.where) || "worktree";
+        if (where !== "worktree" && where !== "main") return { ok: false, text: 'Com bug, where é "worktree" (padrão) ou "main".' };
+        const target: TaskTarget =
+          where === "main" ? { kind: "main" } : { kind: "new-worktree", dirName: bugBase.dirName, branch: bugBase.branch, existing: false, base: str(args.base) || undefined };
+        try {
+          const s = await ctx.createTask(project.id, bugPlan, target);
+          return { ok: true, text: `Tarefa do Bug ${bugKey} aberta numa aba nova do Maestro: "${s.title}" em ${s.cwd} (branch ${s.branch ?? "?"}). O Claude dessa aba começa lendo o Bug e as instruções.` };
+        } catch (e) {
+          return { ok: false, text: `Não foi possível abrir a tarefa do Bug: ${String(e)}` };
+        }
+      }
       const branches = await ctx.branches(project.path).catch(() => []);
       const source = parseSource(str(args.from), branches, ctx.sourceOptions ?? { meproUrl: ctx.meproUrl });
       const base = planTask(str(args.name), source, ctx.meproUrl);
-      const instructions = str(args.instructions);
       // A própria mãe não é mãe de si mesma (ex.: abrir a PI de dentro de uma subtarefa).
       const own = parent && parent !== base.card?.key ? parent : null;
       // Uma aba por card: a que já existe recebe o pedido por send_to_session.
