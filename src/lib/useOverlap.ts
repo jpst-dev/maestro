@@ -13,7 +13,7 @@ type Comparison = {
   bases: Map<string, string | null>;
 };
 
-export function useOverlap(sessions: Session[], mrs: Record<string, ChangeState>, selectedId: string | null) {
+export function useOverlap(sessions: Session[], mrs: Record<string, ChangeState>) {
   const inputs = useMemo(() => sessions.filter(s => s.cwd && !s.kind && !s.opening).map(s => {
     const cr = crOf(mrs[s.id]);
     return { id: s.id, root: s.cwd, branch: s.branch, base: cr?.targetBranch || null, revision: cr?.headSha };
@@ -29,7 +29,7 @@ export function useOverlap(sessions: Session[], mrs: Record<string, ChangeState>
       setStale(true);
     }
     return () => { generation.current++; };
-  }, [signature, selectedId]);
+  }, [signature]);
 
   async function compare() {
     if (busy) return;

@@ -956,7 +956,7 @@ export default function App() {
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "error", error: message } : s)));
   }, []);
 
-  const overlap = useOverlap(sessions, mrs, selectedId);
+  const overlap = useOverlap(sessions, mrs);
   const requests = useDecisionRequests();
   const previousRows = useRef<DecisionRow[]>([]);
   const decisions = useMemo(() =>
