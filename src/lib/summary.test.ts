@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, backgroundShells, recentActivity } from "./summary";
+import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, backgroundShells, isFoldOpen, readFolds, recentActivity, toggleFold } from "./summary";
 import type { TranscriptEntry } from "./chat";
 
 describe("formatação", () => {
@@ -90,5 +90,40 @@ describe("backgroundShells", () => {
     const [use] = start("t5", "x", "2026-12-15T10:00:00Z");
     const refused: TranscriptEntry = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t5", is_error: true, content: "The user doesn't want to proceed" }] } };
     expect(backgroundShells([use, refused])).toEqual([]);
+  });
+});
+
+describe("seções do Resumo", () => {
+  it("por padrão só o essencial fica aberto", () => {
+    for (const id of ["numbers", "task", "score", "pr"]) expect(isFoldOpen({}, id)).toBe(true);
+    for (const id of ["overlap", "changes", "activity", "history"]) expect(isFoldOpen({}, id)).toBe(false);
+  });
+
+  it("a escolha da pessoa vale mais que o padrão, nos dois sentidos", () => {
+    const folds = readFolds('{"history":true,"pr":false}', null);
+    expect(isFoldOpen(folds, "history")).toBe(true);
+    expect(isFoldOpen(folds, "pr")).toBe(false);
+    expect(isFoldOpen(folds, "changes")).toBe(false);
+    expect(isFoldOpen(toggleFold(folds, "changes"), "changes")).toBe(true);
+    expect(isFoldOpen(toggleFold(folds, "history"), "history")).toBe(false);
+    expect(toggleFold(folds, "pr")).toEqual({ history: true, pr: true });
+  });
+
+  it("quem já tinha recolhido seções continua com elas recolhidas", () => {
+    const folds = readFolds(null, '["pr","numbers"]');
+    expect(isFoldOpen(folds, "pr")).toBe(false);
+    expect(isFoldOpen(folds, "numbers")).toBe(false);
+    expect(isFoldOpen(folds, "task")).toBe(true);
+    // O que estava aberto só por ser o padrão antigo segue o padrão novo.
+    expect(isFoldOpen(folds, "activity")).toBe(false);
+  });
+
+  it("conteúdo estragado volta ao padrão", () => {
+    for (const [saved, legacy] of [["x", "{"], ["[1]", "3"], ['{"pr":"sim"}', '[4,"task"]']] as const) {
+      const folds = readFolds(saved, legacy);
+      expect(isFoldOpen(folds, "pr")).toBe(true);
+      expect(isFoldOpen(folds, "history")).toBe(false);
+    }
+    expect(isFoldOpen(readFolds('{"pr":"sim"}', '[4,"task"]'), "task")).toBe(false);
   });
 });

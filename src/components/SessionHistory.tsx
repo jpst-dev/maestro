@@ -11,14 +11,15 @@ const when = (at: number, now: number) =>
 
 type TimelineProps = {
   log: SessionLog | undefined;
-  /** No Resumo: só os mais novos, com o resto a um clique. */
+  /** No Resumo: só os mais novos e sem os textos de apoio, que ficam no histórico completo. */
   limit?: number;
-  onMore?: () => void;
+  /** Marca de leitura: os fatos depois dela aparecem como novos. */
+  newAfter?: number;
   now?: number;
 };
 
 /** Linha do tempo de uma sessão: o que o Maestro viu mudar, a fonte e a hora em que viu. */
-export function SessionTimeline({ log, limit, onMore, now = Date.now() }: TimelineProps) {
+export function SessionTimeline({ log, limit, newAfter, now = Date.now() }: TimelineProps) {
   if (!log) return <p className="summary-empty">O Maestro ainda não leu esta sessão.</p>;
   const events = [...log.events].reverse();
   const shown = limit ? events.slice(0, limit) : events;
@@ -28,26 +29,26 @@ export function SessionTimeline({ log, limit, onMore, now = Date.now() }: Timeli
       <ol className="history-list">
         {shown.map((event) => {
           const { text, source } = describeFact(event);
+          const fresh = newAfter !== undefined && event.seq > newAfter;
           return (
-            <li key={event.seq} data-type={event.type}>
+            <li key={event.seq} data-type={event.type} data-new={fresh || undefined} title={fresh ? "Novo desde a última visita" : undefined}>
               <time dateTime={new Date(event.at).toISOString()} title={`Observado em ${new Date(event.at).toLocaleString("pt-BR")}`}>{when(event.at, now)}</time>
               <span className="history-text">
                 {text}
-                {event.gap && <small>Visto ao reabrir o Maestro. Pode ter acontecido com ele fechado.</small>}
+                {event.gap && <small>{limit ? "visto ao reabrir" : "Visto ao reabrir o Maestro. Pode ter acontecido com ele fechado."}</small>}
               </span>
               <span className="history-source">{source}</span>
             </li>
           );
         })}
       </ol>
-      {events.length > shown.length && (
-        <button type="button" className="link-btn history-link" onClick={onMore}>Ver os {events.length} fatos</button>
+      {!limit && (
+        <p className="history-foot">
+          {log.cut
+            ? `Fatos mais antigos saíram pela retenção (${RETENTION.days} dias ou ${RETENTION.perSession} por sessão).`
+            : `${log.seen ? "Observando desde" : "Observada a partir de"} ${when(log.since, now)}. O que aconteceu antes não está aqui.`}
+        </p>
       )}
-      <p className="history-foot">
-        {log.cut
-          ? `Fatos mais antigos saíram pela retenção (${RETENTION.days} dias ou ${RETENTION.perSession} por sessão).`
-          : `${log.seen ? "Observando desde" : "Observada a partir de"} ${when(log.since, now)}. O que aconteceu antes não está aqui.`}
-      </p>
     </div>
   );
 }

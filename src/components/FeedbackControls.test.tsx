@@ -12,7 +12,7 @@ function show(over: Partial<Session>, mode: "auto" | "button" | "off" = "auto") 
 it("mantém o clique disponível no limite e na pausa", () => {
   const limit = show({ automation: { count: 2, keys: [] } });
   expect(limit).toContain("Reiniciar limite");
-  expect(limit).toContain("Mandar ao Claude");
+  expect(limit).toContain("Avisar o Claude");
   expect(show({ automation: { count: 1, keys: [], paused: true } })).toContain("Retomar");
 });
 it("diz o que é automático e quanto do limite já foi usado", () => {
@@ -24,9 +24,31 @@ it("diz o que é automático e quanto do limite já foi usado", () => {
 it("exige conferência no terminal sem oferecer reenvio", () => {
   const html = show({ deliveryIssue: "uncertain" }, "button");
   expect(html).toContain("Abrir terminal");
-  expect(html).not.toContain("Mandar ao Claude");
+  expect(html).not.toContain("Avisar o Claude");
 });
 it("não oferece envio no modo desligado ou com reserva pendente", () => {
   expect(show({}, "off")).toBe("");
-  expect(show({ pendingFeedback: "ci:1:a" })).not.toContain("Mandar ao Claude");
+  expect(show({ pendingFeedback: "ci:1:a" })).not.toContain("Avisar o Claude");
+});
+
+it("não aparece enquanto não há o que clicar nem o que relatar", () => {
+  for (const status of ["working", "input", "idle", "paused", "exited"] as const) expect(show({ status }, "button")).toBe("");
+  // No automático fica só o controle da correção automática, sem frase de espera.
+  const auto = show({ status: "working" });
+  expect(auto).toContain("Correção automática do PR");
+  expect(auto).not.toContain("Dá para avisar");
+  const cooldown = show({ automation: { count: 1, keys: [], lastAt: Date.now() } });
+  expect(cooldown).toContain("Avisar o Claude");
+  expect(cooldown).not.toContain("próximo aviso");
+});
+it("diz que é um aviso ao Claude depois de enviar e enquanto envia", () => {
+  const sent = show({ automation: { count: 0, keys: ["ci:1:a"] }, feedback: { key: "ci:1:a", at: new Date(2026, 11, 17, 14, 2).getTime() } }, "button");
+  expect(sent).toContain("Aviso enviado ao terminal às 14:02");
+  expect(sent).toContain("Avisar de novo");
+  expect(show({ pendingFeedback: "ci:1:a" }, "button")).toContain("Enviando o aviso ao terminal…");
+});
+it("com o Claude parado, oferece só o botão: o motivo já está logo acima", () => {
+  const html = show({}, "button");
+  expect(html).toContain("Avisar o Claude");
+  expect(html).not.toContain("CI falhou");
 });

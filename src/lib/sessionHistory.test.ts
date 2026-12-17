@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { Build, BuildState, ChangeRequest, ChangeState, Ci } from "./board";
 import { deliveryUpdate } from "./feedbackDispatch";
-import { clearHistory, collect, describeFact, diffObservation, emptyHistory, eventsOf, lastFact, mergeObservation, observe, prune, readHistory, type History, type HistoryEvent, type Observation, type SessionLog } from "./sessionHistory";
+import { clearHistory, collect, describeFact, diffObservation, emptyHistory, eventsOf, lastFact, markRead, mergeObservation, observe, prune, readHistory, unread, type History, type HistoryEvent, type Observation, type SessionLog } from "./sessionHistory";
 
 const SHA1 = "a".repeat(40);
 const SHA2 = "b".repeat(40);
@@ -395,5 +395,77 @@ describe("retenção e limpeza", () => {
     const based = collect(cleared, [{ session: { ...tab, status: "finished" } }], 300, new Set(["s"]));
     expect(eventsOf(based)).toEqual([]);
     expect(eventsOf(collect(based, [{ session: { ...tab, status: "input" } }], 400, new Set(["s"]))).map((e) => e.seq)).toEqual([3]);
+  });
+});
+
+describe("marca de leitura", () => {
+  const known = new Set(["s", "t"]);
+  const other: Session = { ...tab, id: "t" };
+  const read = (history: History, id = "s") => history.sessions[id].read;
+  const step = (history: History, session: Session, change: ChangeState, at: number, watching?: string) =>
+    collect(history, [{ session, change }, { session: other, change: pr() }], at, known, watching);
+
+  it("a primeira visita com a aba na tela define a base; em segundo plano, não", () => {
+    let history = step(emptyHistory(), tab, pr(), 100);
+    history = step(history, tab, pr({ ci: "failed" }), 200);
+    expect(read(history)).toBeUndefined();
+    history = step(history, tab, pr({ ci: "failed" }), 300, "s");
+    expect(read(history)).toBe(1);
+    expect(read(history, "t")).toBeUndefined();
+    expect(step(history, tab, pr({ ci: "failed" }), 400, "s")).toBe(history);
+  });
+
+  it("o que o Claude faz na sua frente já conta como visto; o que vem de fora espera o botão", () => {
+    let history = step(emptyHistory(), tab, pr(), 100, "s");
+    history = step(history, { ...tab, status: "finished" }, pr(), 200, "s");
+    expect(read(history)).toBe(1);
+    history = step(history, { ...tab, status: "finished" }, pr({ ci: "failed" }), 300, "s");
+    expect(read(history)).toBe(1);
+    // Com novidade pendente, o término seguinte também espera.
+    history = step(history, { ...tab, status: "input" }, pr({ ci: "failed" }), 400, "s");
+    expect(eventsOf(history, "s").map((e) => e.seq)).toEqual([1, 2, 3]);
+    expect(read(history)).toBe(1);
+  });
+
+  it("fora da tela, o término do Claude fica como novidade", () => {
+    let history = step(emptyHistory(), tab, pr(), 100, "s");
+    history = step(history, { ...tab, status: "finished" }, pr(), 200, "t");
+    expect(eventsOf(history, "s")).toHaveLength(1);
+    expect(read(history)).toBe(0);
+  });
+
+  it("marcar como visto vai só até a sequência apresentada e nunca volta", () => {
+    let history = step(emptyHistory(), tab, pr(), 100, "s");
+    history = step(history, tab, pr({ ci: "failed" }), 200);
+    history = step(history, tab, pr({ ci: "passed" }), 300);
+    const marked = markRead(history, "s", 1);
+    expect(read(marked)).toBe(1);
+    expect(marked.sessions.s.events).toBe(history.sessions.s.events);
+    expect(marked.sessions.s.seen).toBe(history.sessions.s.seen);
+    expect(read(markRead(marked, "s", 0))).toBe(1);
+    expect(markRead(marked, "s", 1)).toBe(marked);
+    expect(read(markRead(marked, "s", 99))).toBe(2);
+    expect(markRead(marked, "nenhuma", 2)).toBe(marked);
+  });
+
+  it("conta o que chegou depois da marca; sem visita ainda, nada é novo", () => {
+    let history = step(emptyHistory(), tab, pr(), 100);
+    history = step(history, tab, pr({ ci: "failed" }), 200);
+    expect(unread(history.sessions.s)).toBe(0);
+    expect(unread(undefined)).toBe(0);
+    history = step(history, tab, pr({ ci: "failed" }), 300, "s");
+    history = step(history, { ...tab, status: "finished" }, pr({ ci: "passed" }), 400);
+    expect(unread(history.sessions.s)).toBe(2);
+    const shown = history.sessions.s.events[history.sessions.s.events.length - 1].seq;
+    // Um fato que chega durante a leitura continua novo depois de marcar.
+    history = step(history, tab, pr({ ci: "failed" }), 500);
+    expect(unread(markRead(history, "s", shown).sessions.s)).toBe(1);
+  });
+
+  it("a marca volta do disco e some ao limpar o histórico", () => {
+    const history = markRead(step(step(emptyHistory(), tab, pr(), 100, "s"), tab, pr({ ci: "failed" }), 200), "s", 1);
+    expect(readHistory(JSON.parse(JSON.stringify(history)))!.sessions.s.read).toBe(1);
+    expect(readHistory({ version: 1, seq: 1, sessions: { s: { projectId: "p", since: 1, read: "SEGREDO", events: [] } } })!.sessions.s.read).toBeUndefined();
+    expect(clearHistory(history).sessions).toEqual({});
   });
 });

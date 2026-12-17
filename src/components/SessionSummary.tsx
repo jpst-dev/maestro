@@ -12,10 +12,10 @@ import { CheckIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon,
 import { footerShells, latestTodos } from "../lib/chat";
 import { terminalScreen } from "../lib/terminals";
 import { useChatItems, useTranscript } from "../lib/chatStore";
-import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, recentActivity, backgroundShells, type BgShell, type BranchSummary } from "../lib/summary";
+import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, isFoldOpen, readFolds, recentActivity, backgroundShells, toggleFold, type BgShell, type BranchSummary, type Folds } from "../lib/summary";
 import type { MeproCard } from "../lib/mepro";
 import { taskLines, type whereOf } from "../lib/work";
-import type { SessionLog } from "../lib/sessionHistory";
+import { unread, type SessionLog } from "../lib/sessionHistory";
 import { SessionTimeline } from "./SessionHistory";
 
 type Props = {
@@ -23,6 +23,8 @@ type Props = {
   history: SessionLog | undefined;
   /** Abre o histórico completo, com o seletor das outras sessões. */
   onHistory: () => void;
+  /** "Marcar como visto": avança a marca de leitura até a sequência que estava na tela. */
+  onMarkRead: (through: number) => void;
   overlap: OverlapState;
   sessions: Session[];
   onPeer: (id: string) => void;
@@ -64,45 +66,34 @@ function CiLine({ ci, text }: { ci: Ci; text: string }) {
 }
 
 
-/** Seções que você recolheu (vale para todas as abas e volta igual ao reabrir). */
+/** Seções que você abriu ou recolheu (vale para todas as abas e volta igual ao reabrir). */
+const FOLDS_KEY = "summary.folds";
+/** Formato antigo: só a lista das recolhidas. */
 const CLOSED_KEY = "summary.closed";
-function readClosed(): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(CLOSED_KEY) ?? "[]");
-    return Array.isArray(v) ? v : [];
-  } catch {
-    return [];
-  }
-}
 
-function useClosed(reveal?: SummaryTarget): [Set<string>, (id: string) => void] {
-  const [closed, setClosed] = useState(() => new Set(readClosed()));
+function useFolds(reveal?: SummaryTarget): [Folds, (id: string) => void] {
+  const [folds, setFolds] = useState(() => readFolds(localStorage.getItem(FOLDS_KEY), localStorage.getItem(CLOSED_KEY)));
   // Abrir um destino da fila não altera a preferência salva pelo usuário.
   useEffect(() => {
-    if (!reveal) return;
-    setClosed(prev => {
-      if (!prev.has(reveal)) return prev;
-      const next = new Set(prev);
-      next.delete(reveal);
-      return next;
-    });
+    if (reveal) setFolds((prev) => (isFoldOpen(prev, reveal) ? prev : { ...prev, [reveal]: true }));
   }, [reveal]);
   const toggle = (id: string) =>
-    setClosed((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      localStorage.setItem(CLOSED_KEY, JSON.stringify([...next]));
+    setFolds((prev) => {
+      const next = toggleFold(prev, id);
+      // Só a seção clicada é gravada: a que a fila abriu continua como estava no disco.
+      const saved = readFolds(localStorage.getItem(FOLDS_KEY), localStorage.getItem(CLOSED_KEY));
+      localStorage.setItem(FOLDS_KEY, JSON.stringify({ ...saved, [id]: next[id] }));
       return next;
     });
-  return [closed, toggle];
+  return [folds, toggle];
 }
 
 /** Seção do Resumo que abre e fecha pelo título; `meta` fica visível mesmo fechada. */
-function Fold({ id, title, meta, closed, onToggle, children }: { id: string; title: string; meta?: ReactNode; closed: Set<string>; onToggle: (id: string) => void; children: ReactNode }) {
-  const open = !closed.has(id);
+function Fold({ id, title, meta, hint, folds, onToggle, children }: { id: string; title: string; meta?: ReactNode; hint?: string; folds: Folds; onToggle: (id: string) => void; children: ReactNode }) {
+  const open = isFoldOpen(folds, id);
   return (
     <section className="summary-fold" data-fold={id} data-open={open}>
-      <button type="button" className="summary-fold-h" aria-expanded={open} onClick={() => onToggle(id)} data-tip={open ? "Recolher" : "Mostrar"}>
+      <button type="button" className="summary-fold-h" aria-expanded={open} onClick={() => onToggle(id)} data-tip={hint ?? (open ? "Recolher" : "Mostrar")}>
         <DropdownIcon />
         <h3 className="summary-h">{title}</h3>
         {meta != null && <span className="summary-fold-meta">{meta}</span>}
@@ -220,27 +211,34 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
  * seção recolhe pelo título.
  */
-export function SessionSummary({ history, onHistory, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
-  const [closed, toggle] = useClosed(reveal);
+export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
+  const cr = crOf(state);
+  const builds = buildsOf(buildState);
+  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
+  // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
+  const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
+  const feedbackControls = <FeedbackControls session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />;
+  const revealFold = reveal === "feedback" ? (feedbackInTask ? "task" : "pr") : reveal;
+  const [folds, toggle] = useFolds(revealFold);
+  const fresh = unread(history);
+  // A marca vai só até o que estava na tela no clique.
+  const lastSeq = history?.events[history.events.length - 1]?.seq ?? 0;
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!reveal || closed.has(reveal)) return;
+    if (!reveal || !revealFold || !isFoldOpen(folds, revealFold)) return;
     const selector = reveal === "feedback" ? ".feedback-controls" : `[data-fold="${reveal}"]`;
     const section = root.current?.querySelector<HTMLElement>(selector);
     section?.scrollIntoView({ block: "start" });
     onRevealed?.();
-  }, [reveal, closed, onRevealed]);
+  }, [reveal, folds, onRevealed]);
   const items = useChatItems(session.id);
   const entries = useTranscript(session.id);
   const todos = latestTodos(items);
   const activity = recentActivity(entries, session.cwd);
-  const cr = crOf(state);
   const { comparison, busy, stale, count, compare } = overlap;
   const matches = comparison?.pairs.filter(p => p.left === session.id || p.right === session.id) ?? [];
   const base = comparison?.bases.get(session.id);
-  const builds = buildsOf(buildState);
   const status = cardStatus(session, cr, buildState);
-  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
   const error = state && "error" in state ? state.error : null;
   const loading = state && "loading" in state;
   // Estado do Claude já aparece em "Atividade"; aqui só o que vem do PR.
@@ -265,7 +263,7 @@ export function SessionSummary({ history, onHistory, overlap, sessions, onPeer, 
 
   return (
     <div className="summary" ref={root}>
-      <Fold id="numbers" title="Visão geral" closed={closed} onToggle={toggle}>
+      <Fold id="numbers" title="Visão geral" folds={folds} onToggle={toggle}>
         <div className="summary-tiles">
           <Tile
             label="Contexto"
@@ -323,8 +321,137 @@ export function SessionSummary({ history, onHistory, overlap, sessions, onPeer, 
         )}
       </Fold>
 
+      <Fold id="task" title={maestro ? "PDD" : "Tarefa"} meta={todos?.length ? `${todoDone} de ${todos.length}` : undefined} folds={folds} onToggle={toggle}>
+        <div className="summary-box">
+          <div className="summary-title" title={session.title}>
+            {lines.title}
+          </div>
+          {session.card && (
+            <button type="button" className="summary-sub summary-link" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
+              <LinkIcon /> {session.card.key} · {lines.status ?? (session.card.tracker === "jira" ? "Jira" : "ME.PRO")}
+            </button>
+          )}
+          {session.launch?.profileName && <div className="summary-sub">Perfil inicial · {session.launch.profileName}</div>}
+          {lines.place && (
+            <div className="summary-sub" title={maestro ? session.cwd : undefined}>
+              {lines.place}
+            </div>
+          )}
+          {!!todos?.length && (
+            <>
+              <div className="summary-sep" />
+              <ul className="summary-todos">
+                {todos.map((t, i) => (
+                  <li key={i} data-s={t.status}>
+                    <span className="summary-todo-box">{t.status === "completed" ? <CheckIcon /> : t.status === "in_progress" ? <RunningIcon /> : null}</span>
+                    <span>{t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+        {feedbackInTask && feedbackControls}
+      </Fold>
+
+      {score && (
+        <Fold id="score" title="Partitura do PDD" folds={folds} onToggle={toggle}>
+          {score}
+        </Fold>
+      )}
+
+      {grant}
+
       {!maestro && (
-        <Fold id="overlap" title="Entre sessões" meta={matches.length ? `${matches.length} em comum` : undefined} closed={closed} onToggle={toggle}>
+      <Fold id="pr" title={cr ? crKind(cr.provider) : "Pull request"} meta={cr ? crRef(cr) : undefined} folds={folds} onToggle={toggle}>
+        {cr ? (
+          <div className="summary-box">
+            <button type="button" className="summary-title summary-link" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir no ${cr.provider === "gitlab" ? "GitLab" : "GitHub"}`}>
+              {cr.title}
+            </button>
+            <div className="summary-sub mono">
+              <PullRequestIcon /> {crRef(cr)} → {cr.targetBranch}
+              {cr.comments > 0 && ` · ${cr.comments} comentário${cr.comments > 1 ? "s" : ""}`}
+            </div>
+            <div className="summary-sep" />
+            {prStatus && (
+              <div className="summary-status" data-tone={status.tone}>
+                {status.label}
+              </div>
+            )}
+            {cr.state === "open" && (
+              <>
+                {!REVIEW_LABELS.has(prStatus ?? "") && <div className="summary-sub">{cr.draft ? "Rascunho" : review}</div>}
+                {cr.conflict && <div className="summary-sub summary-warn">Conflito com {cr.targetBranch}</div>}
+                {cr.ci !== "none" && prStatus !== CI_TEXT[cr.ci] && <CiLine ci={cr.ci} text={CI_TEXT[cr.ci]} />}
+              </>
+            )}
+          </div>
+        ) : (
+          <p className="summary-empty">
+            {!session.branch
+              ? "Sessão fora de um repositório git."
+              : loading
+                ? "Procurando o PR da branch…"
+                : error
+                  ? error
+                  : connected
+                    ? "Nenhum PR aberto para esta branch ainda."
+                    : (
+                      <>
+                        Conecte o GitHub ou GitLab para ver o PR, o CI e a revisão aqui.{" "}
+                        <button type="button" className="link-btn" onClick={onConnect}>
+                          Conectar
+                        </button>
+                      </>
+                    )}
+          </p>
+        )}
+        {!feedbackInTask && feedbackControls}
+        {builds.map((b) => {
+          const hint = buildHint(b, cr);
+          return (
+            <button type="button" key={`${b.provider}:${b.config}`} className="summary-link" onClick={() => openUrl(b.webUrl)}>
+              <CiLine ci={hint ? "none" : b.ci} text={`${b.name} · ${BUILD_NAME[b.provider]} #${b.number}${hint ? ` · ${hint}` : ""}`} />
+            </button>
+          );
+        })}
+        {buildState && "error" in buildState && buildState.error && <div className="summary-sub summary-warn">{buildState.error}</div>}
+      </Fold>
+      )}
+
+      {branchSum && (
+        <Fold id="changes" title="Alterações" meta={totals && branchSum.files.length > 0 ? <Diff {...totals} /> : undefined} folds={folds} onToggle={toggle}>
+          <div className="summary-branch mono" title={session.branch ?? undefined}>
+            <span className="summary-branch-name">{session.branch}</span>
+            {branchSum.base && (
+              <span className="summary-branch-ab">
+                ↑{branchSum.ahead} ↓{branchSum.behind} → {branchSum.base}
+              </span>
+            )}
+          </div>
+          {branchSum.files.length === 0 ? (
+            <p className="summary-empty">Nenhum arquivo alterado {branchSum.base ? `em relação a ${branchSum.base}` : "desde o último commit"}.</p>
+          ) : (
+            <ul className="summary-files">
+              {branchSum.files.slice(0, FILES_SHOWN).map((f) => {
+                const parts = f.path.split("/");
+                return (
+                  <li key={f.path} title={f.path}>
+                    <span className="summary-file-name">{parts.pop()}</span>
+                    <span className="summary-file-dir">{parts.join("/")}</span>
+                    {f.added == null ? <span className="summary-file-bin">binário</span> : <Diff added={f.added} removed={f.removed ?? 0} hideZero />}
+                  </li>
+                );
+              })}
+              {branchSum.files.length > FILES_SHOWN && <li className="summary-files-more">e mais {branchSum.files.length - FILES_SHOWN} na aba Arquivos</li>}
+            </ul>
+          )}
+        </Fold>
+      )}
+
+      {!maestro && (
+        <Fold id="overlap" title="Entre sessões" meta={matches.length ? `${matches.length} em comum` : undefined} folds={folds} onToggle={toggle}>
           <div className="overlap-actions">
             <button className="btn btn-ghost btn-xs" type="button" disabled={busy || count < 2} onClick={compare}>
               {busy ? "Comparando…" : comparison || stale ? "Atualizar comparação" : "Comparar alterações"}
@@ -360,135 +487,7 @@ export function SessionSummary({ history, onHistory, overlap, sessions, onPeer, 
         </Fold>
       )}
 
-      <Fold id="task" title={maestro ? "PDD" : "Tarefa"} meta={todos?.length ? `${todoDone} de ${todos.length}` : undefined} closed={closed} onToggle={toggle}>
-        <div className="summary-box">
-          <div className="summary-title" title={session.title}>
-            {lines.title}
-          </div>
-          {session.card && (
-            <button type="button" className="summary-sub summary-link" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
-              <LinkIcon /> {session.card.key} · {lines.status ?? (session.card.tracker === "jira" ? "Jira" : "ME.PRO")}
-            </button>
-          )}
-          {session.launch?.profileName && <div className="summary-sub">Perfil inicial · {session.launch.profileName}</div>}
-          {lines.place && (
-            <div className="summary-sub" title={maestro ? session.cwd : undefined}>
-              {lines.place}
-            </div>
-          )}
-          {!!todos?.length && (
-            <>
-              <div className="summary-sep" />
-              <ul className="summary-todos">
-                {todos.map((t, i) => (
-                  <li key={i} data-s={t.status}>
-                    <span className="summary-todo-box">{t.status === "completed" ? <CheckIcon /> : t.status === "in_progress" ? <RunningIcon /> : null}</span>
-                    <span>{t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content}</span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      </Fold>
-
-      {score && (
-        <Fold id="score" title="Partitura do PDD" closed={closed} onToggle={toggle}>
-          {score}
-        </Fold>
-      )}
-
-      <FeedbackControls session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />
-      {grant}
-
-      {!maestro && (
-      <Fold id="pr" title={cr ? crKind(cr.provider) : "Pull request"} meta={cr ? crRef(cr) : undefined} closed={closed} onToggle={toggle}>
-        {cr ? (
-          <div className="summary-box">
-            <button type="button" className="summary-title summary-link" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir no ${cr.provider === "gitlab" ? "GitLab" : "GitHub"}`}>
-              {cr.title}
-            </button>
-            <div className="summary-sub mono">
-              <PullRequestIcon /> {crRef(cr)} → {cr.targetBranch}
-              {cr.comments > 0 && ` · ${cr.comments} comentário${cr.comments > 1 ? "s" : ""}`}
-            </div>
-            <div className="summary-sep" />
-            {prStatus && (
-              <div className="summary-status" data-tone={status.tone}>
-                {status.label}
-              </div>
-            )}
-            {cr.state === "open" && (
-              <>
-                {!REVIEW_LABELS.has(prStatus ?? "") && <div className="summary-sub">{cr.draft ? "Rascunho" : review}</div>}
-                {cr.conflict && <div className="summary-sub summary-warn">Conflito com {cr.targetBranch}</div>}
-                {cr.ci !== "none" && <CiLine ci={cr.ci} text={CI_TEXT[cr.ci]} />}
-              </>
-            )}
-          </div>
-        ) : (
-          <p className="summary-empty">
-            {!session.branch
-              ? "Sessão fora de um repositório git."
-              : loading
-                ? "Procurando o PR da branch…"
-                : error
-                  ? error
-                  : connected
-                    ? "Nenhum PR aberto para esta branch ainda."
-                    : (
-                      <>
-                        Conecte o GitHub ou GitLab para ver o PR, o CI e a revisão aqui.{" "}
-                        <button type="button" className="link-btn" onClick={onConnect}>
-                          Conectar
-                        </button>
-                      </>
-                    )}
-          </p>
-        )}
-        {builds.map((b) => {
-          const hint = buildHint(b, cr);
-          return (
-            <button type="button" key={`${b.provider}:${b.config}`} className="summary-link" onClick={() => openUrl(b.webUrl)}>
-              <CiLine ci={hint ? "none" : b.ci} text={`${b.name} · ${BUILD_NAME[b.provider]} #${b.number}${hint ? ` · ${hint}` : ""}`} />
-            </button>
-          );
-        })}
-        {buildState && "error" in buildState && buildState.error && <div className="summary-sub summary-warn">{buildState.error}</div>}
-      </Fold>
-      )}
-
-      {branchSum && (
-        <Fold id="changes" title="Alterações" meta={totals && branchSum.files.length > 0 ? <Diff {...totals} /> : undefined} closed={closed} onToggle={toggle}>
-          <div className="summary-branch mono" title={session.branch ?? undefined}>
-            <span className="summary-branch-name">{session.branch}</span>
-            {branchSum.base && (
-              <span className="summary-branch-ab">
-                ↑{branchSum.ahead} ↓{branchSum.behind} → {branchSum.base}
-              </span>
-            )}
-          </div>
-          {branchSum.files.length === 0 ? (
-            <p className="summary-empty">Nenhum arquivo alterado {branchSum.base ? `em relação a ${branchSum.base}` : "desde o último commit"}.</p>
-          ) : (
-            <ul className="summary-files">
-              {branchSum.files.slice(0, FILES_SHOWN).map((f) => {
-                const parts = f.path.split("/");
-                return (
-                  <li key={f.path} title={f.path}>
-                    <span className="summary-file-name">{parts.pop()}</span>
-                    <span className="summary-file-dir">{parts.join("/")}</span>
-                    {f.added == null ? <span className="summary-file-bin">binário</span> : <Diff added={f.added} removed={f.removed ?? 0} hideZero />}
-                  </li>
-                );
-              })}
-              {branchSum.files.length > FILES_SHOWN && <li className="summary-files-more">e mais {branchSum.files.length - FILES_SHOWN} na aba Arquivos</li>}
-            </ul>
-          )}
-        </Fold>
-      )}
-
-      <Fold id="activity" title="Atividade" closed={closed} onToggle={toggle}>
+      <Fold id="activity" title="Atividade" folds={folds} onToggle={toggle}>
         <div className="summary-activity" data-status={session.status}>
           <span className="summary-dot" />
           <span>
@@ -523,10 +522,12 @@ export function SessionSummary({ history, onHistory, overlap, sessions, onPeer, 
         )}
       </Fold>
 
-      <Fold id="history" title="Histórico" meta={history?.events.length || undefined} closed={closed} onToggle={toggle}>
-        <p className="summary-empty">O que o Maestro viu mudar nesta sessão: Claude, PR, CI, QA e avisos.</p>
-        <SessionTimeline log={history} limit={HISTORY_SHOWN} onMore={onHistory} />
-        <button type="button" className="link-btn history-link" onClick={onHistory}>Histórico de outras sessões</button>
+      <Fold id="history" title="Histórico" hint="O que o Maestro viu mudar nesta sessão: Claude, PR, CI, QA e avisos" meta={fresh ? `${fresh} ${fresh === 1 ? "novo" : "novos"}` : undefined} folds={folds} onToggle={toggle}>
+        <SessionTimeline log={history} limit={HISTORY_SHOWN} newAfter={history?.read} />
+        <div className="history-actions">
+          <button type="button" className="link-btn" onClick={onHistory}>Histórico completo</button>
+          {fresh > 0 && <button type="button" className="btn btn-ghost btn-xs" onClick={() => onMarkRead(lastSeq)}>Marcar como visto</button>}
+        </div>
       </Fold>
     </div>
   );
