@@ -984,7 +984,7 @@ export default function App() {
   }, []);
 
   const overlap = useOverlap(sessions, mrs);
-  const { history, unsaved: historyUnsaved, clear: clearHistory } = useSessionHistory({ ready: loaded, sessions, mrs, builds, cards: meproCards, heads: overlap.comparison?.heads });
+  const { history, unsaved: historyUnsaved, clear: clearHistory, mark: markHistoryRead } = useSessionHistory({ ready: loaded, sessions, mrs, builds, cards: meproCards, heads: overlap.comparison?.heads, visible: visibleClaude });
   /** Histórico aberto no diálogo: `id` da sessão escolhida (null = a primeira da lista). */
   const [historyOf, setHistoryOf] = useState<{ id: string | null } | null>(null);
   const lastHistoryFact = (id: string) => {
@@ -1704,6 +1704,7 @@ export default function App() {
                       <SessionSummary
                         history={history.sessions[current.id]}
                         onHistory={() => setHistoryOf({ id: current.id })}
+                        onMarkRead={(through) => markHistoryRead(current.id, through)}
                         overlap={overlap}
                         sessions={sessions}
                         onPeer={id => {

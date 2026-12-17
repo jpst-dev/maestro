@@ -371,7 +371,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .decision-meta time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .decision-main strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; font-size: var(--text-md); font-weight: 600; }
 .decision-label { color: var(--text-secondary); font-size: var(--text-sm); }
-.decision-fact { margin-top: 2px; color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .decision-action { margin-top: 2px; color: var(--signal); font-size: var(--text-sm); font-weight: 500; }
 .decision-row details { border-top: 1px solid var(--border); }
 .decision-row summary, .decision-row details button { padding: 5px 10px; font-size: var(--text-xs); cursor: pointer; color: var(--muted); }
@@ -835,6 +834,11 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .feedback-controls, .feedback-policy { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); font-size: var(--text-xs); color: var(--muted); }
 .feedback-controls { position: relative; padding: var(--space-2) var(--space-3); background: var(--neutral-soft); border-top: 1px solid var(--border); }
 .feedback-controls > span { flex: 1 1 100px; }
+/* No Resumo a faixa é o rodapé do cartão que a motiva (PR ou tarefa). */
+.summary-fold .feedback-controls { border-radius: var(--radius); }
+.summary-fold .summary-box:has(+ .feedback-controls) { border-radius: var(--radius) var(--radius) 0 0; }
+.summary-fold .summary-box + .feedback-controls { margin-top: calc(-1 * var(--space-2)); border-radius: 0 0 var(--radius) var(--radius); background: var(--raised); }
+.summary-fold .summary-box + .feedback-controls[data-alert] { background: var(--attention-soft); }
 .feedback-controls[data-alert] { color: var(--attention-text); background: var(--attention-soft); }
 .feedback-policy { flex-basis: 100%; }
 .feedback-policy > span { margin-right: auto; }
@@ -947,7 +951,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .history-text small { display: block; color: var(--muted); font-size: var(--text-xs); }
 .history-source { color: var(--muted); font-size: var(--text-xs); white-space: nowrap; }
 .history-list li[data-type="claude"] .history-text, .history-list li[data-type="opened"] .history-text, .history-list li[data-type="closed"] .history-text { color: var(--muted); }
-.history-link { align-self: flex-start; font-size: var(--text-sm); }
+.history-list li[data-new] time::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: var(--space-1); border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.history-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.history-actions .link-btn { font-size: var(--text-sm); }
 .history-foot { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.5; }
 .dialog.history-dialog { width: min(640px, 94vw); max-width: none; }
 .dialog.history-dialog select { width: 100%; margin-bottom: var(--space-4); }

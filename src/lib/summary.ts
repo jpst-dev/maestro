@@ -146,3 +146,34 @@ export function backgroundShells(entries: TranscriptEntry[]): BgShell[] {
   }
   return [...shells.values()];
 }
+
+/** Seções do Resumo: `true` aberta, `false` recolhida. Só entra aqui o que a pessoa escolheu. */
+export type Folds = Record<string, boolean>;
+
+/** Complementares: começam recolhidas. O resto responde "como está esta tarefa?" e começa aberto. */
+const CLOSED_BY_DEFAULT = ["overlap", "changes", "activity", "history"];
+
+export const isFoldOpen = (folds: Folds, id: string) => folds[id] ?? !CLOSED_BY_DEFAULT.includes(id);
+
+export const toggleFold = (folds: Folds, id: string): Folds => ({ ...folds, [id]: !isFoldOpen(folds, id) });
+
+/**
+ * Escolhas guardadas. `legacy` é a lista antiga, só das seções recolhidas: elas
+ * continuam recolhidas; o que estava aberto só por ser o padrão segue o padrão novo.
+ */
+export function readFolds(saved: string | null, legacy: string | null): Folds {
+  const parse = (text: string | null): unknown => {
+    try {
+      return JSON.parse(text ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  const folds: Folds = {};
+  const closed = parse(legacy);
+  if (Array.isArray(closed)) for (const id of closed) if (typeof id === "string") folds[id] = false;
+  const chosen = parse(saved);
+  if (chosen && typeof chosen === "object" && !Array.isArray(chosen))
+    for (const [id, open] of Object.entries(chosen)) if (typeof open === "boolean") folds[id] = open;
+  return folds;
+}

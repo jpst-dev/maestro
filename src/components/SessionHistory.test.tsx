@@ -34,11 +34,13 @@ it("mostra as lacunas: o que foi visto ao reabrir, desde quando observa e o que 
   expect(timeline({ log: { ...log, cut: 9 } })).toContain("Fatos mais antigos saíram pela retenção");
 });
 
-it("no Resumo corta a lista e oferece o resto", () => {
+it("no Resumo mostra só os mais novos, sem os textos de apoio", () => {
   const html = timeline({ limit: 2 });
   expect(html).toContain("Claude terminou");
   expect(html).not.toContain("PR #57 mergeado");
-  expect(html).toContain("Ver os 4 fatos");
+  for (const text of ["Observando desde", "Fatos mais antigos", "Visto ao reabrir o Maestro."]) expect(html).not.toContain(text);
+  // A marca de reabertura continua, curta.
+  expect(timeline({ limit: 3 })).toContain("visto ao reabrir");
 });
 
 it("diferencia a sessão ainda não lida da que não teve mudança", () => {
@@ -68,4 +70,10 @@ it("avisa quando o histórico só vale até fechar o app e quando está vazio", 
   const empty = dialog({ history: { version: 1, seq: 9, sessions: {} } });
   expect(empty).toContain("Nenhuma sessão observada ainda");
   expect(empty).toMatch(/<button[^>]*disabled=""[^>]*>Limpar todo o histórico/);
+});
+
+it("marca os fatos posteriores à última visita e só eles", () => {
+  expect(timeline().match(/data-new/g)).toBeNull();
+  expect(timeline({ newAfter: 2 }).match(/data-new="true"/g)).toHaveLength(2);
+  expect(timeline({ newAfter: 4 }).match(/data-new/g)).toBeNull();
 });

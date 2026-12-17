@@ -24,20 +24,22 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
   const at = feedback && session.feedback?.key === feedback.key ? session.feedback.at : null;
   const limit = count >= AUTO_LIMIT;
   const issue = deliveryIssue === "uncertain";
-  const status = pendingFeedback ? "Enviando ao terminal…"
+  // Só aparece com algo para clicar ou relatar. Enquanto o aviso não pode sair (Claude no meio da
+  // rodada ou sem ter respondido), não há nada a dizer: o botão surge quando der.
+  const status = pendingFeedback ? "Enviando o aviso ao terminal…"
     : issue ? "Envio incerto. Confira o terminal antes de repetir."
     : deliveryIssue ? "Envio interrompido. Verifique antes de tentar de novo."
-    : sent ? `Enviado ao terminal${at ? " às " + new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : ""}`
-    : decision.reason === "cooldown" ? "Aguardando o intervalo de 60 s"
-    : decision.reason === "busy" ? "Aguardando o Claude terminar"
-    : feedback?.label;
+    : sent ? `Aviso enviado ao terminal${at ? " às " + new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : ""}`
+    : null;
+  const canSend = !!feedback && decision.action !== "blocked";
+  if (!status && !canSend && !showPolicy) return null;
   return (
     <div className="feedback-controls" data-alert={!!deliveryIssue || undefined}>
       {status && <span role="status">{status}</span>}
       {issue && <button className="btn btn-ghost btn-xs" type="button" onClick={() => onAction(id, "open")}>Abrir terminal</button>}
-      {feedback && decision.action !== "blocked" && (
+      {canSend && (
         <button className="btn btn-ghost btn-xs" type="button" onClick={() => onSend(feedback)}>
-          {sent ? "Mandar de novo" : "Mandar ao Claude"}
+          {sent ? "Avisar de novo" : "Avisar o Claude"}
         </button>
       )}
       {deliveryIssue === "failed" && (

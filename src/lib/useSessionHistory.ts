@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "../types";
 import type { BuildState, ChangeState } from "./board";
 import { meproKey, type MeproCard } from "./mepro";
-import { clearHistory, collect, emptyHistory, prune, type History } from "./sessionHistory";
+import { clearHistory, collect, emptyHistory, markRead, prune, type History } from "./sessionHistory";
 import { loadHistory, saveHistory } from "./storage";
 
 type Input = {
@@ -15,6 +15,8 @@ type Input = {
   cards: Record<string, MeproCard>;
   /** HEAD local de cada sessão, quando a comparação entre sessões leu. */
   heads?: ReadonlyMap<string, string>;
+  /** Sessão com o Claude na tela. Só conta como visita com a janela em foco. */
+  visible: string | null;
 };
 
 /**
@@ -51,7 +53,8 @@ export function useSessionHistory(input: Input) {
   }, [save]);
 
   const pass = useCallback(() => {
-    const { sessions, mrs, builds, cards, heads } = latest.current;
+    const { sessions, mrs, builds, cards, heads, visible } = latest.current;
+    const watching = visible && document.hasFocus() ? visible : undefined;
     const open = sessions.filter((s) => !s.opening);
     known.current ??= new Set(open.map((s) => s.id));
     const now = Date.now();
@@ -59,7 +62,7 @@ export function useSessionHistory(input: Input) {
       session, change: mrs[session.id], build: builds[session.id], cardRead: !!cards[meproKey(session) ?? ""], head: heads?.get(session.id),
     }));
     // A retenção só é conferida quando algo mudou: a passada comum não percorre os fatos.
-    const next = collect(current.current, inputs, now, known.current);
+    const next = collect(current.current, inputs, now, known.current, watching);
     if (next !== current.current) publish(prune(next, now));
     else if (dirty.current) save();
   }, [publish, save]);
@@ -73,10 +76,17 @@ export function useSessionHistory(input: Input) {
     }, () => setDisk("failed"));
   }, []);
 
-  const { ready, sessions, mrs, builds, cards, heads } = input;
+  const { ready, sessions, mrs, builds, cards, heads, visible } = input;
+  const collecting = ready && disk !== "loading";
   useEffect(() => {
-    if (ready && disk !== "loading") pass();
-  }, [ready, disk, sessions, mrs, builds, cards, heads, pass]);
+    if (collecting) pass();
+  }, [collecting, sessions, mrs, builds, cards, heads, visible, pass]);
+  // Voltar para a janela com a aba na tela também é visita.
+  useEffect(() => {
+    if (!collecting) return;
+    window.addEventListener("focus", pass);
+    return () => window.removeEventListener("focus", pass);
+  }, [collecting, pass]);
 
   const clear = useCallback(() => {
     // As abas abertas voltam a ter só a base, sem "Sessão aberta" de novo.
@@ -85,5 +95,11 @@ export function useSessionHistory(input: Input) {
     pass();
   }, [publish, pass]);
 
-  return { history, unsaved: disk === "failed", clear };
+  /** "Marcar como visto": só a marca de leitura muda. */
+  const mark = useCallback((id: string, through: number) => {
+    const next = markRead(current.current, id, through);
+    if (next !== current.current) publish(next);
+  }, [publish]);
+
+  return { history, unsaved: disk === "failed", clear, mark };
 }

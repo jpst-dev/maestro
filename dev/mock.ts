@@ -131,6 +131,12 @@ if (vitrine) {
       E(30 * hour, "mr", "github", { number: 31, state: "open" }), E(28 * hour, "ci", "github", { number: 31, ci: "passed" }), E(18 * hour, "review", "github", { number: 31, review: "approved" }),
     ] },
   };
+  // Marcas de leitura (etapa 5): PAG-51 com seis fatos depois da última visita; APP-64 e DS-31
+  // em dia até fechar o app (a novidade é o que foi visto ao reabrir). As outras abas nunca foram visitadas.
+  const last = (log: { events: { seq: number }[] }) => log.events[log.events.length - 1].seq;
+  Object.assign(logs.v4, { read: logs.v4.events[1].seq });
+  Object.assign(logs.v5, { read: last(logs.v5) });
+  Object.assign(logs.v6, { read: last(logs.v6) });
   if (!firstRun) store.history = params.get("historico") === "futuro" ? { version: 2 } : { version: 1, seq, sessions: logs };
 }
 // ?historico=sessao: o histórico sobrevive ao recarregar a página (como fechar e reabrir o app).

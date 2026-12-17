@@ -166,6 +166,8 @@ export type SessionLog = {
   events: Stored[];
   /** Sequência do fato mais novo já removido pela retenção. */
   cut?: number;
+  /** Visto até esta sequência. Ausente = a aba ainda não foi visitada. */
+  read?: number;
 };
 export type History = { version: 1; seq: number; sessions: Record<string, SessionLog> };
 /** Fato com a sequência local, que ordena o que foi visto no mesmo milissegundo. */
@@ -181,8 +183,12 @@ const same = (a: unknown, b: unknown): boolean =>
  * Uma passada da coleta sobre as sessões abertas. `known` são as que já existiam
  * antes de o histórico começar a olhar (abas reabertas com o app): elas ganham
  * a base sem o fato de abertura. Sem novidade, devolve o mesmo objeto.
+ *
+ * `watching` é a sessão na tela com a janela em foco. A primeira visita define a
+ * marca de leitura; depois disso, só o que o Claude faz na frente da pessoa
+ * avança a marca sozinho. O que vem de fora espera o "Marcar como visto".
  */
-export function collect(history: History, inputs: ObserveInput[], at: number, known: ReadonlySet<string>): History {
+export function collect(history: History, inputs: ObserveInput[], at: number, known: ReadonlySet<string>, watching?: string): History {
   let { seq, sessions } = history;
   const put = (id: string, log: SessionLog) => {
     if (sessions === history.sessions) sessions = { ...sessions };
@@ -197,12 +203,19 @@ export function collect(history: History, inputs: ObserveInput[], at: number, kn
     const next = observe(input);
     if (!log?.seen) {
       const opened: HistoryFact[] = log || known.has(id) ? [] : [{ type: "opened", origin: "app", at }];
-      put(id, { projectId, since: log?.since ?? at, seen: next, events: [...(log?.events ?? []), ...stamp(opened)] });
+      const events = [...(log?.events ?? []), ...stamp(opened)];
+      put(id, { ...log, projectId, since: log?.since ?? at, seen: next, events, read: log?.read ?? (id === watching ? seq : undefined) });
       continue;
     }
     const facts = diffObservation(log.seen, next, at);
     const seen = mergeObservation(log.seen, next);
-    if (facts.length || !same(seen, log.seen)) put(id, { ...log, seen, events: facts.length ? [...log.events, ...stamp(facts)] : log.events });
+    const events = facts.length ? [...log.events, ...stamp(facts)] : log.events;
+    let { read } = log;
+    if (id === watching) {
+      const upToDate = read !== undefined && read >= (log.events[log.events.length - 1]?.seq ?? 0);
+      if (read === undefined || (upToDate && facts.length && facts.every((fact) => fact.type === "claude"))) read = seq;
+    }
+    if (facts.length || read !== log.read || !same(seen, log.seen)) put(id, { ...log, seen, events, read });
   }
   for (const [id, { seen, ...log }] of Object.entries(history.sessions)) {
     if (seen && !open.has(id)) put(id, { ...log, events: [...log.events, ...stamp([{ type: "closed", origin: "app", at }])] });
@@ -279,7 +292,21 @@ export function prune(history: History, now: number): History {
   return sessions === history.sessions ? history : { ...history, sessions };
 }
 
-/** Apaga fatos e bases; as abas abertas voltam a ser observadas do zero. A sequência continua. */
+/** Fatos que chegaram depois da marca de leitura. Antes da primeira visita, nada é novo. */
+export function unread(log: SessionLog | undefined): number {
+  const read = log?.read;
+  return read === undefined ? 0 : log!.events.filter((event) => event.seq > read).length;
+}
+
+/** "Marcar como visto": avança a marca até a sequência apresentada, nunca além do que existe nem para trás. */
+export function markRead(history: History, sessionId: string, through: number): History {
+  const log = history.sessions[sessionId];
+  const read = Math.min(through, history.seq);
+  if (!log || read <= (log.read ?? -1)) return history;
+  return { ...history, sessions: { ...history.sessions, [sessionId]: { ...log, read } } };
+}
+
+/** Apaga fatos, bases e marcas de leitura; as abas abertas voltam a ser observadas do zero. A sequência continua. */
 export const clearHistory = (history: History): History => ({ version: 1, seq: history.seq, sessions: {} });
 
 type Rule = ((value: unknown) => boolean) | Shape;
@@ -331,7 +358,7 @@ const SEEN: Shape = {
 };
 
 function readLog(raw: unknown): SessionLog | undefined {
-  const log = clean<{ projectId: string; since: number; cut?: number }>({ projectId: (v) => typeof v === "string", since: count, "cut?": count }, raw);
+  const log = clean<{ projectId: string; since: number; cut?: number; read?: number }>({ projectId: (v) => typeof v === "string", since: count, "cut?": count, "read?": count }, raw);
   if (!log) return undefined;
   const { seen: rawSeen, events } = raw as { seen?: { pr?: unknown }; events?: unknown };
   const seen = clean<Observation>(SEEN, rawSeen);

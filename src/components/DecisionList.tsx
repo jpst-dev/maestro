@@ -9,7 +9,7 @@ type Props = {
   selectedId: string | null;
   projectName: (session: Session) => string;
   onOpen: (id: string, reasonKey: string) => void;
-  /** Último fato do histórico da sessão. Só informa: a ordem da fila não muda. */
+  /** Último fato do histórico da sessão, para a dica da linha. A ordem da fila não muda. */
   lastFact?: (sessionId: string) => { text: string; at: number } | undefined;
 };
 
@@ -34,7 +34,7 @@ export function DecisionList({ rows, selectedId, projectName, onOpen, lastFact }
               return (
                 <div className="decision-row" key={session.id}>
                   <button type="button" className="decision-main" aria-current={selectedId === session.id ? "page" : undefined}
-                    title={[name, session.title, session.branch, first.label].filter(Boolean).join(" · ")}
+                    title={[name, session.title, session.branch, first.label, fact && `Último fato: ${fact.text}, ${ago(fact.at, now)}`].filter(Boolean).join(" · ")}
                     onClick={() => onOpen(session.id, first.key)}>
                     <span className="decision-meta">
                       <span>{name}{key && !session.title.includes(key) && " · " + key}</span>
@@ -43,11 +43,6 @@ export function DecisionList({ rows, selectedId, projectName, onOpen, lastFact }
                     <strong>{session.title}</strong>
                     <span className="decision-label">{first.label}</span>
                     <span className="decision-action">{first.action}<ForwardIcon /></span>
-                    {fact && (
-                      <span className="decision-fact" title={`Observado em ${new Date(fact.at).toLocaleString("pt-BR")}`}>
-                        Último fato: {fact.text} · {ago(fact.at, now)}
-                      </span>
-                    )}
                   </button>
                   {!!others.length && (
                     <details>
