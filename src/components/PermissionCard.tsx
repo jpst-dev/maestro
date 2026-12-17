@@ -11,6 +11,7 @@ import {
   isRecommended,
   mayTakeFocus,
   ruleText,
+  questionsOf,
   type Decision,
   type OpenRequest,
   type Question,
@@ -38,13 +39,6 @@ type Props = {
 export function PermissionCard(props: Props) {
   const questions = questionsOf(props.req);
   return questions ? <QuestionCard key={props.req.id} {...props} questions={questions} /> : <ApprovalCard key={props.req.id} {...props} />;
-}
-
-/** Perguntas de um `AskUserQuestion` (null se a entrada não tem o formato esperado: vira aprovação comum). */
-export function questionsOf(req: OpenRequest): Question[] | null {
-  if (req.toolName !== "AskUserQuestion" || !Array.isArray(req.toolInput.questions)) return null;
-  const qs = (req.toolInput.questions as Question[]).filter((q) => q && typeof q.question === "string" && Array.isArray(q.options));
-  return qs.length ? qs : null;
 }
 
 /**

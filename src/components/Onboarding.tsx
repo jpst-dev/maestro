@@ -8,7 +8,7 @@ import type { Project } from "../types";
 import type { TokenInfo } from "../lib/board";
 import { EDITION } from "../lib/edition";
 import { EFFORTS, MODELS } from "../lib/model";
-import { FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
+import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "../lib/board";
@@ -550,6 +550,7 @@ function PrefsStep(p: { settings: Settings; onSettings: (next: Settings) => void
           </option>
         ))}
       </select>
+      <p className="muted small hint">{FEEDBACK_HINT}</p>
       <label htmlFor="onb-resume">Ao abrir o app</label>
       <select id="onb-resume" value={s.resumeMode} onChange={(e) => set({ resumeMode: e.target.value as ResumeMode })}>
         {RESUME_MODES.map(([id, label]) => (
@@ -602,8 +603,7 @@ function DoneStep(p: Props & { env: EnvReport | null }) {
         ))}
       </div>
       <p className="onb-callout muted small">
-        Algo estranho? Em Configurações › Sobre › Suporte, <b>Copiar diagnóstico</b> junta a versão do app, o que está instalado e o fim do log, sem tokens, para você mandar junto
-        com o que aconteceu.
+        Em <b>Configurações › Suporte</b>, você pode relatar um problema e incluir um diagnóstico local. Revise a prévia antes de copiar e compartilhar.
       </p>
     </>
   );

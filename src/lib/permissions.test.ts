@@ -114,6 +114,16 @@ describe("casamento com a conversa", () => {
     expect(openRequests(s)).toEqual([]);
   });
 
+  test("a retomada não responde a um cartão atual com um resultado do histórico", () => {
+    const s = "settle-resume";
+    addRequest(req(202, s));
+    appendTranscript(s, [use("old", { command: "dotnet test" }), result("old")], true);
+    expect(settle(s, true)).toEqual([]);
+    expect(settle(s)).toEqual([]);
+    appendTranscript(s, [use("new", { command: "dotnet test" }), result("new")], false);
+    expect(settle(s)).toEqual([202]);
+  });
+
   test("receiptMap marca a chamada certa", () => {
     const s = "recibo-1";
     appendTranscript(s, [use("t1", { command: "dotnet test" }), result("t1"), use("t2", { command: "dotnet test" }), result("t2")], true);

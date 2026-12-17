@@ -155,6 +155,7 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
             // Fica esperando o chat responder (o terminal continua podendo responder).
             "PermissionRequest": hook(json!({ "timeout": crate::permission::HOOK_TIMEOUT_SECS })),
             "Notification": sync(),
+            "Interrupt": sync(),
             "Stop": sync(),
             "StopFailure": sync(),
             "SubagentStart": sync(),
@@ -230,6 +231,9 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
     }
     match s("hook_event_name").unwrap_or("") {
         "SessionStart" => {
+            if matches!(s("source"), Some("clear" | "resume" | "fork")) {
+                a.agents.clear();
+            }
             if s("source") == Some("clear") {
                 a.summary = None;
             }
@@ -267,6 +271,13 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
             if asks && a.status != Status::Exited {
                 a.status = Status::Input;
             }
+        }
+        // Uma interrupção encerra a rodada sem liberar o feedback de "finished".
+        "Interrupt" => {
+            a.status = Status::Idle;
+            a.tool = None;
+            a.error = None;
+            a.agents.clear();
         }
         "Stop" => {
             a.status = Status::Finished;
@@ -444,6 +455,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compatibility_interrupt_and_resume() {
+        let cases: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let mut a = Activity::default();
+        apply_event(&mut a, &cases["approval"]);
+        assert_eq!(a.status, Status::Input);
+        apply_event(&mut a, &cases["interrupt"]);
+        assert_eq!(a.status, Status::Idle);
+        assert!(a.tool.is_none());
+        apply_event(&mut a, &json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}));
+        assert_eq!(a.status, Status::Idle);
+
+        apply_event(&mut a, &json!({"hook_event_name":"SubagentStart","agent_id":"previous"}));
+        apply_event(&mut a, &cases["resume"]);
+        assert_eq!(a.status, Status::Idle);
+        assert_eq!(a.subagents, 0);
+        assert_eq!(a.claude_session.as_deref(), Some("sample-02"));
+        assert_eq!(a.transcript.as_deref(), Some("work/sample-02.jsonl"));
+        assert_eq!(a.permission_mode.as_deref(), Some("plan"));
+    }
+
+    #[test]
     fn fluxo_com_aprovacao() {
         let mut a = Activity::default();
         assert!(apply_event(&mut a, &json!({"hook_event_name":"UserPromptSubmit","prompt":"Corrige o login\nmais detalhes"})));
@@ -584,7 +616,7 @@ mod tests {
     #[test]
     fn settings_tem_hooks_e_statusline() {
         let v: Value = serde_json::from_str(&hooks_settings(None, None, None)).unwrap();
-        for e in ["UserPromptSubmit", "PermissionRequest", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
+        for e in ["UserPromptSubmit", "PermissionRequest", "Interrupt", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
             assert_eq!(v["hooks"][e][0]["hooks"][0]["command"], APPEND_EVENT, "{e}");
         }
         assert_eq!(v["hooks"]["PostToolUse"][0]["hooks"][0]["async"], true);
@@ -601,7 +633,7 @@ mod tests {
     fn hooks_por_http_sem_shell() {
         let ep = HookEndpoint { port: 4321, token: "tok".into(), session_id: "abc-1".into() };
         let v: Value = serde_json::from_str(&hooks_settings(None, Some(&ep), None)).unwrap();
-        for e in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
+        for e in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Interrupt", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
             let h = &v["hooks"][e][0]["hooks"][0];
             assert_eq!(h["type"], "http", "{e}");
             assert_eq!(h["url"], "http://127.0.0.1:4321/hook/abc-1", "{e}");

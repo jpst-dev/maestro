@@ -47,7 +47,7 @@ pub struct Permissions {
 }
 
 /// Eventos que encerram a rodada ou a sessão: soltam todos os pedidos dela.
-const RELEASES_ALL: [&str; 4] = ["Stop", "StopFailure", "UserPromptSubmit", "SessionEnd"];
+const RELEASES_ALL: [&str; 6] = ["SessionStart", "Interrupt", "Stop", "StopFailure", "UserPromptSubmit", "SessionEnd"];
 
 impl Permissions {
     /// Hook de uma sessão. `PermissionRequest`: segura até decidir, soltar ou
@@ -191,11 +191,25 @@ mod tests {
     }
 
     #[test]
+    fn compatibility_interrupt_closes_only_its_own_request() {
+        let p = Arc::new(Permissions::default());
+        let (first, id, _) = hold_in_thread(&p, "one", LONG);
+        let (second, other, _) = hold_in_thread(&p, "two", LONG);
+        let cases: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        p.on_hook("one", &cases["interrupt"], LONG, &|_| {});
+        assert!(!p.respond(id, json!({"behavior":"allow"})));
+        assert_eq!(first.join().unwrap(), None);
+        assert!(p.respond(other, json!({"behavior":"deny"})));
+        assert!(second.join().unwrap().is_some());
+    }
+
+    #[test]
     fn eventos_que_soltam() {
         let p = Arc::new(Permissions::default());
-        for e in ["Stop", "StopFailure", "UserPromptSubmit", "SessionEnd"] {
-            let (h, _, _r) = hold_in_thread(&p, "s1", LONG);
+        for e in ["Stop", "StopFailure", "UserPromptSubmit", "SessionEnd", "SessionStart"] {
+            let (h, id, _r) = hold_in_thread(&p, "s1", LONG);
             assert_eq!(p.on_hook("s1", &json!({"hook_event_name": e}), LONG, &|_| {}), None, "{e}");
+            assert!(!p.respond(id, json!({"behavior":"allow"})), "{e}");
             assert_eq!(h.join().unwrap(), None, "{e}");
         }
         let (first, id1, _r1) = hold_in_thread(&p, "s1", LONG);

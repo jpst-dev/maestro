@@ -107,6 +107,21 @@ fn ci_of(status: &str) -> Ci {
     }
 }
 
+fn pipeline_ci(mr: &Value) -> (Ci, bool) {
+    let head = mr["sha"].as_str().unwrap_or("").trim();
+    let pipeline = &mr["head_pipeline"];
+    if pipeline.is_null() {
+        return (Ci::None, head.is_empty());
+    }
+    let revision = pipeline["sha"].as_str().unwrap_or("").trim();
+    if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit()) || !head.eq_ignore_ascii_case(revision) {
+        return (Ci::None, true);
+    }
+    let status = pipeline["status"].as_str().unwrap_or("");
+    let ci = ci_of(status);
+    (ci, ci == Ci::None)
+}
+
 /// MR mais recente da branch no projeto (`grupo/repo`), com aprovações e pipeline.
 pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -> Result<Option<ChangeRequest>, String> {
     let list = get(
@@ -136,6 +151,7 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -
         "merged" => "merged",
         _ => "closed",
     };
+    let (ci, ci_unconfirmed) = pipeline_ci(mr);
     Ok(Some(ChangeRequest {
         provider: "gitlab",
         number: iid,
@@ -160,7 +176,8 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -
         },
         approved_by,
         comments: mr.get("user_notes_count").and_then(Value::as_u64).unwrap_or(0),
-        ci: ci_of(mr.pointer("/head_pipeline/status").and_then(Value::as_str).unwrap_or("")),
+        ci,
+        ci_unconfirmed: ci_unconfirmed || !one.is_object(),
     }))
 }
 
@@ -239,7 +256,7 @@ mod tests {
                 } else if url.starts_with("/api/v4/projects/meweb%2Fmeweb/merge_requests?source_branch=feature%2FPF-1") {
                     (200, r#"[{"iid":42,"title":"PF-1 login","state":"opened","draft":false,"web_url":"https://g/mr/42","has_conflicts":true,"detailed_merge_status":"conflict","user_notes_count":3,"target_branch":"master"}]"#.into())
                 } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42" {
-                    (200, r#"{"iid":42,"title":"PF-1 login","state":"opened","draft":false,"web_url":"https://g/mr/42","has_conflicts":true,"detailed_merge_status":"conflict","user_notes_count":3,"target_branch":"master","head_pipeline":{"status":"failed"}}"#.into())
+                    (200, r#"{"iid":42,"title":"PF-1 login","state":"opened","draft":false,"web_url":"https://g/mr/42","has_conflicts":true,"detailed_merge_status":"conflict","user_notes_count":3,"target_branch":"master","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_pipeline":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"failed"}}"#.into())
                 } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42/approvals" {
                     (200, r#"{"approved_by":[{"user":{"name":"Maria"}}]}"#.into())
                 } else if url.contains("/merge_requests?") {
@@ -251,6 +268,24 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn pipeline_must_belong_to_current_commit() {
+        let sha = "a".repeat(40);
+        for status in ["canceled", "manual"] {
+            let mr = serde_json::json!({"sha": sha, "head_pipeline":{"status":status,"sha":sha}});
+            assert_eq!(pipeline_ci(&mr), (Ci::None, true));
+        }
+        for status in ["failed", "success"] {
+            for revision in [Some("b".repeat(40)), Some("a".repeat(7)), None] {
+                let mr = serde_json::json!({"sha": sha, "head_pipeline":{"status":status, "sha":revision}});
+                assert_eq!(pipeline_ci(&mr), (Ci::None, true));
+            }
+        }
+        assert_eq!(pipeline_ci(&serde_json::json!({"sha": sha, "head_pipeline":null})), (Ci::None, false));
+        let mr = serde_json::json!({"sha": sha, "head_pipeline":{"status":"failed","sha":sha.to_uppercase()}});
+        assert_eq!(pipeline_ci(&mr), (Ci::Failed, false));
     }
 
     #[test]

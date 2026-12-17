@@ -57,7 +57,6 @@ pub fn run() {
             update::update_check,
             update::update_install,
             log::log_write,
-            log::log_tail,
             log::log_path,
             env::env_check,
             env::env_enable_longpaths,

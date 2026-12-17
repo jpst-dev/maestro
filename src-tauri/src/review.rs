@@ -51,6 +51,8 @@ pub struct ChangeRequest {
     pub approved_by: Vec<String>,
     pub comments: u64,
     pub ci: Ci,
+    /// Falta uma consulta de CI ou a revisão do pipeline não confere.
+    pub ci_unconfirmed: bool,
 }
 
 pub(crate) fn origin(path: &str) -> Option<String> {

@@ -5,7 +5,7 @@
  */
 import { needsYou, lookOf, LOOK_LABEL } from "./attention";
 import { backKey, BACK_LABEL } from "./mepro";
-import type { Session } from "../types";
+import type { ProjectBuilds, Session } from "../types";
 import { EDITION } from "./edition";
 
 export const DEFAULT_GITLAB_URL = EDITION.defaults.gitlabUrl;
@@ -34,6 +34,7 @@ export type ChangeRequest = {
   approvedBy: string[];
   comments: number;
   ci: Ci;
+  ciUnconfirmed?: boolean;
 };
 
 export type TokenInfo = { username: string | null; name: string | null; scopes: string[]; expiresAt: string | null };
@@ -61,11 +62,53 @@ export type Build = {
 };
 
 /** Builds de uma sessão: carregando, os achados (e o primeiro erro) ou nada configurado. */
-export type BuildState = { loading: true } | { builds: Build[]; error: string | null };
+export type BuildState = { loading: true } | { builds: Build[]; error: string | null; expected?: ProjectBuilds };
 
 export const buildsOf = (state: BuildState | undefined): Build[] => (state && "builds" in state ? state.builds : []);
 
 export const BUILD_NAME: Record<BuildProvider, string> = { teamcity: "TeamCity", jenkins: "Jenkins" };
+
+const WAITING_BUILD = "Aguardando build atual";
+const UNKNOWN_REVISION = "Revisão não confirmada";
+
+function fullSha(value: string | null): string | null {
+  const sha = value?.trim().toLowerCase();
+  return sha && /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(sha) && !/^0+$/.test(sha) ? sha : null;
+}
+
+/** Sem SHA completo do commit, a branch sozinha não confirma a revisão. */
+export function classifyBuild(build: Build, headSha: string | null): "current" | "stale" | "unknown" {
+  const revision = fullSha(build.revision);
+  const head = fullSha(headSha);
+  if (!revision || !head || revision.length !== head.length) return "unknown";
+  return revision === head ? "current" : "stale";
+}
+
+export function currentBuilds(cr: ChangeRequest | null, builds: Build[]): Build[] {
+  return cr?.state === "open" ? builds.filter((b) => classifyBuild(b, cr.headSha) === "current") : [];
+}
+
+export function buildHint(build: Build, cr: ChangeRequest | null): string | null {
+  const revision = classifyBuild(build, cr?.state === "open" ? cr.headSha : null);
+  return revision === "unknown" ? UNKNOWN_REVISION : revision === "stale" ? WAITING_BUILD : null;
+}
+
+function buildBlocker(open: ChangeRequest, state: BuildState | undefined): string | null {
+  if (open.ciUnconfirmed) return UNKNOWN_REVISION;
+  if (!state) return null;
+  if ("loading" in state) return WAITING_BUILD;
+  const { builds, error, expected } = state;
+  const revisions = builds.map((b) => classifyBuild(b, open.headSha));
+  if (error !== null || revisions.includes("unknown")) return UNKNOWN_REVISION;
+  if (revisions.includes("stale") || builds.some((b) => b.ci === "none")) return WAITING_BUILD;
+  if (expected) {
+    for (const provider of ["teamcity", "jenkins"] as const) {
+      const found = new Set(builds.filter((b) => b.provider === provider).map((b) => b.config));
+      if (expected[provider].some((job) => job.trim() && !found.has(job.trim()))) return WAITING_BUILD;
+    }
+  }
+  return null;
+}
 
 /** O pior entre vários resultados: falhou > rodando > passou > nada. */
 export function worstCi(...list: Ci[]): Ci {
@@ -77,11 +120,12 @@ export function worstCi(...list: Ci[]): Ci {
  * Chave do aviso de CI: PR + commit, mais os builds de fora que falharam
  * (um build novo no TeamCity/Jenkins gera aviso novo). `null` se nada falhou.
  */
-export function ciKey(cr: Pick<ChangeRequest, "number" | "headSha" | "ci"> | null, builds: Build[] = []): string | null {
-  const failed = builds.filter((b) => b.ci === "failed");
-  if (cr?.ci !== "failed" && failed.length === 0) return null;
-  const base = cr ? feedbackKey("ci", cr) : "ci:-:-";
-  return failed.length ? `${base}:b=${failed.map((b) => `${b.provider}#${b.id}`).join(",")}` : base;
+export function ciKey(cr: ChangeRequest | null, builds: Build[] = []): string | null {
+  if (cr?.state !== "open") return null;
+  const failed = currentBuilds(cr, builds).filter((b) => b.ci === "failed");
+  if (cr.ci !== "failed" && failed.length === 0) return null;
+  const base = feedbackKey("ci", cr);
+  return failed.length ? `${base}:b=${failed.map((b) => `${b.provider}#${b.id}`).sort().join(",")}` : base;
 }
 
 export type Lane = "idle" | "working" | "action" | "review" | "ready" | "merged";
@@ -119,7 +163,7 @@ export const feedbackKey = (kind: "ci" | "changes" | "conflict", cr: Pick<Change
 const FIXING: Record<"ci" | "changes" | "conflict", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito" };
 
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
-export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback" | "mepro">, cr: ChangeRequest | null, builds: Build[] = []): CardStatus {
+export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback" | "mepro">, cr: ChangeRequest | null, buildState?: BuildState | Build[]): CardStatus {
   const look = lookOf(session);
   // O card voltou do QA ou foi reaberto: vale mais que o MR, que já pode estar mergeado.
   const back = session.mepro?.back;
@@ -132,8 +176,8 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   if (look === "error") return { lane: "action", label: "Erro", tone: "danger" };
 
   const open = cr?.state === "open" ? cr : null;
-  // CI do PR somado aos builds do TeamCity/Jenkins da mesma branch.
-  const ci = worstCi(open?.ci ?? "none", ...builds.map((b) => b.ci));
+  const state = Array.isArray(buildState) ? { builds: buildState, error: null } : buildState;
+  const builds = buildsOf(state);
   const ciFailed = ciKey(open, builds);
   const ciLabel = open?.ci === "failed" ? "CI falhou" : "Build falhou";
   // O Claude recebeu o aviso e está corrigindo: a vez é dele, não sua.
@@ -155,6 +199,9 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   // "Pronta" ali parecia "terminada".
   if (!open) return { lane: "idle", label: look === "ready" ? "Parada" : LOOK_LABEL[look], tone: "neutral" };
   if (open.draft) return { lane: "review", label: "Rascunho", tone: "neutral" };
+  const blocker = buildBlocker(open, state);
+  if (blocker) return { lane: "review", label: blocker, tone: "neutral" };
+  const ci = worstCi(open.ci, ...currentBuilds(open, builds).map((b) => b.ci));
   if (ci === "running") return { lane: "review", label: "CI rodando", tone: "neutral" };
   if (open.review === "approved") return { lane: "ready", label: ci === "passed" ? "Pronto" : "Aprovado", tone: "success" };
   return { lane: "review", label: "Esperando review", tone: "neutral" };
@@ -162,7 +209,7 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
 
 /** Sessões de uma raia; em "Precisa de você", da mais antiga para a mais nova. */
 export function laneSessions<T extends Session>(sessions: T[], lane: Lane, states: Record<string, ChangeState>, builds: Record<string, BuildState> = {}): T[] {
-  const list = sessions.filter((s) => cardStatus(s, crOf(states[s.id]), buildsOf(builds[s.id])).lane === lane);
+  const list = sessions.filter((s) => cardStatus(s, crOf(states[s.id]), builds[s.id]).lane === lane);
   return lane === "action" ? list.sort((a, b) => (a.attentionAt ?? Infinity) - (b.attentionAt ?? Infinity)) : list;
 }
 

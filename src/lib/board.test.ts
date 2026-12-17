@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardStatus, crFooter, daysToExpire, expiryWarning, laneSessions, type ChangeRequest } from "./board";
+import { cardStatus, crFooter, daysToExpire, expiryWarning, laneSessions, type Build, type ChangeRequest } from "./board";
 import type { Session } from "../types";
 
 const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
@@ -71,6 +71,58 @@ describe("cardStatus", () => {
     const s = (id: string, attentionAt?: number) => ({ id, status: "input", attentionAt }) as Session;
     const list = [s("b", 20), s("a", 10), s("c")];
     expect(laneSessions(list, "action", {}).map((x) => x.id)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("prontidão do PR com builds externos", () => {
+  const headSha = "b".repeat(40);
+  const approved = cr({ headSha, review: "approved", ci: "passed" });
+  const build: Build = {
+    provider: "teamcity", config: "test", name: "Test", id: "1", number: "1",
+    ci: "passed", webUrl: "u", revision: headSha, statusText: null,
+  };
+  const expected = { teamcity: ["test"], jenkins: ["test"] };
+  const second: Build = { ...build, provider: "jenkins", id: "2" };
+  const waiting = { lane: "review", label: "Aguardando build atual" };
+  const unknown = { lane: "review", label: "Revisão não confirmada" };
+
+  it.each(["passed", "failed", "running"] as const)("aguarda o build de B quando o de A está %s", (ci) => {
+    expect(cardStatus(idle, approved, [{ ...build, ci, revision: "a".repeat(40) }])).toMatchObject(waiting);
+  });
+
+  it("não confirma a revisão ausente ou abreviada, mesmo com CI nativo verde", () => {
+    expect(cardStatus(idle, approved, [{ ...build, revision: null }])).toMatchObject(unknown);
+    expect(cardStatus(idle, { ...approved, headSha: "bbbbbbb" }, [build])).toMatchObject(unknown);
+  });
+
+  it("a aprovação com builds verdes também precisa de CI nativo confirmado", () => {
+    expect(cardStatus(idle, { ...approved, ci: "none", ciUnconfirmed: true }, [build])).toMatchObject(unknown);
+  });
+
+  it("exige o resultado atual dos dois jobs, mesmo se tiverem o mesmo nome", () => {
+    const partial = { expected, builds: [build], error: null };
+    expect(cardStatus(idle, approved, partial)).toMatchObject(waiting);
+    expect(cardStatus(idle, approved, { ...partial, builds: [build, { ...second, revision: "a".repeat(40) }] })).toMatchObject(waiting);
+    expect(cardStatus(idle, approved, { ...partial, builds: [build, { ...second, ci: "none" }] })).toMatchObject(waiting);
+    expect(cardStatus(idle, approved, { ...partial, builds: [build, second] }).lane).toBe("ready");
+  });
+
+  it("diferencia erro, consulta pendente e projeto sem jobs", () => {
+    expect(cardStatus(idle, approved, { expected, builds: [build], error: "Jenkins" })).toMatchObject(unknown);
+    expect(cardStatus(idle, approved, { loading: true })).toMatchObject(waiting);
+    expect(cardStatus(idle, approved, { expected: { teamcity: [], jenkins: [] }, builds: [], error: null }).lane).toBe("ready");
+  });
+
+  it("mantém a falha confirmada acionável mesmo com consulta parcial", () => {
+    const partial = { expected, builds: [build], error: "Jenkins" };
+    expect(cardStatus(idle, { ...approved, ci: "failed" }, partial)).toMatchObject({ lane: "action", label: "CI falhou" });
+    expect(cardStatus(idle, approved, { ...partial, builds: [{ ...build, ci: "failed" }] })).toMatchObject({ lane: "action", label: "Build falhou" });
+  });
+
+  it("a raia preserva o job configurado sem resultado", () => {
+    const tab = { ...idle, id: "tab", projectId: "p", cwd: "x", title: "A", branch: "fix" };
+    const state = { tab: { expected, builds: [build], error: null } };
+    expect(laneSessions([tab], "review", { tab: { cr: approved } }, state)).toEqual([tab]);
   });
 });
 

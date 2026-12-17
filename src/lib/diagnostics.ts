@@ -1,9 +1,10 @@
 /**
  * Suporte: grava no log do app (src-tauri/src/log.rs) os comandos que
- * falharam e os erros da interface, e monta o texto do "Copiar diagnóstico"
+ * falharam e os erros da interface, e monta o texto do diagnóstico
  * das Configurações.
  */
 
+import { EDITION } from "./edition";
 import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 
 export type Tool = {
@@ -28,7 +29,7 @@ export type EnvReport = {
 };
 
 /** Comandos que não vão para o log quando falham (o próprio log, para não entrar em laço). */
-const SKIP = new Set(["log_write", "log_tail", "log_path"]);
+const SKIP = new Set(["log_write", "log_path"]);
 /** O mesmo erro do mesmo comando só entra de novo depois deste tempo (o quadro consulta a cada minuto). */
 export const REPEAT_MS = 10 * 60 * 1000;
 
@@ -82,39 +83,77 @@ export function installLogging(): void {
   window.addEventListener("unhandledrejection", (ev) => logLine("error", "promise", errorText(ev.reason)));
 }
 
-const tool = (t: Tool | null, missing: string) =>
-  t ? [t.version ?? "versão desconhecida", t.path].filter(Boolean).join(" · ") : missing;
+export type IntegrationStatus = {
+  github: boolean;
+  gitlab: boolean;
+  jira: boolean;
+  teamcity: boolean;
+  jenkins: boolean;
+  mepro?: boolean;
+};
 
-/** Texto do "Copiar diagnóstico": cabe numa mensagem do Teams/Slack. */
+const integrationLabels = {
+  github: "GitHub", gitlab: "GitLab", jira: "Jira", teamcity: "TeamCity", jenkins: "Jenkins", mepro: "ME.PRO",
+} as const;
+
+// O CLI pode imprimir qualquer texto. Só o número da versão entra no relatório.
+function versionNumber(value: string | null): string {
+  return value?.match(/^(?:git version |gh version |glab (?:version )?)?v?(\d+\.\d+(?:\.\d+)?)(?:[.\s+-]|$)/i)?.[1] ?? "versão desconhecida";
+}
+
+function tool(value: Tool | null): string {
+  if (!value) return "não instalado";
+  return versionNumber(value.version) + (value.needsRestart ? " (reiniciar o app)" : "");
+}
+
+/** Lista fechada de dados compartilháveis. Nunca serializar o EnvReport ou anexar o log. */
 export function diagnosticsText(p: {
-  app: string;
   version: string;
   env: EnvReport | null;
-  logPath: string | null;
-  log: string[];
+  integrations: IntegrationStatus;
   now: Date;
 }): string {
   const e = p.env;
-  const lines = [
-    `${p.app} ${p.version}`,
-    `Gerado em ${p.now.toISOString()}`,
+  const system = e?.os.match(/^(windows|macos|linux) (x86_64|aarch64|x86|arm)\b/)?.[0];
+  const keys = Object.keys(integrationLabels) as (keyof IntegrationStatus)[];
+  return [
+    EDITION.name + " " + versionNumber(p.version),
+    "Gerado em " + p.now.toISOString(),
     "",
     "Ambiente",
-    e
-      ? [
-          `- Sistema: ${e.os}`,
-          `- Claude Code: ${tool(e.claude, "não encontrado")}`,
-          `- Login do Claude Code: ${e.login ? (e.login.loggedIn ? `sim${e.login.detail ? ` (${e.login.detail})` : ""}` : "não") : "não conferido"}`,
-          `- Git: ${tool(e.git, "não encontrado")}`,
-          ...(e.os.startsWith("windows") ? [`- Git Bash: ${e.gitBash ?? "não encontrado"}`] : []),
-          `- core.longpaths: ${e.longpaths === null ? "não definido" : e.longpaths ? "ligado" : "desligado"}`,
-          `- gh: ${tool(e.gh, "não instalado")}`,
-          `- glab: ${tool(e.glab, "não instalado")}`,
-        ].join("\n")
-      : "- não foi possível conferir",
+    ...(e ? [
+      "- Sistema: " + (system ?? "desconhecido"),
+      "- Claude Code: " + tool(e.claude),
+      "- Login do Claude Code: " + (e.login ? (e.login.loggedIn ? "sim" : "não") : "não conferido"),
+      "- Git: " + tool(e.git),
+      ...(system?.startsWith("windows") ? [
+        "- Git Bash: " + (e.gitBash ? "instalado" : "não instalado"),
+        "- core.longpaths: " + (e.longpaths === null ? "não definido" : e.longpaths ? "ligado" : "desligado"),
+      ] : []),
+      "- gh: " + tool(e.gh),
+      "- glab: " + tool(e.glab),
+    ] : ["- não foi possível conferir"]),
     "",
-    `Log (${p.log.length} linhas mais recentes${p.logPath ? ` em ${p.logPath}` : ""})`,
-    p.log.length ? p.log.join("\n") : "(vazio)",
-  ];
-  return lines.join("\n");
+    "Integrações (configuração local)",
+    ...keys.filter((key) => p.integrations[key] !== undefined)
+      .map((key) => "- " + integrationLabels[key] + (p.integrations[key] ? ": configurado" : ": não configurado")),
+  ].join("\n");
+}
+
+export type SupportKind = "diagnostic" | "problem" | "suggestion";
+
+export function supportText(kind: SupportKind, description: string, diagnostic: string): string {
+  if (kind === "diagnostic") return diagnostic;
+  const title = kind === "problem" ? "Problema" : "Sugestão";
+  return [title + "\n" + description.trim(), diagnostic].filter(Boolean).join("\n\n");
+}
+
+// Proteção adicional para o texto livre, inclusive depois de editar a prévia.
+export function hasSensitiveData(text: string): boolean {
+  return [
+    /@[^\s@]+\.[^\s@]+|https?:\/\/|www\./i,
+    /[a-z]:[\\/]|\\\\|(?:^|[\s"'(])(?:~?\/)[\w.-]+\//im,
+    /glpat-|gloas-|gh[pousr]_|github_pat_|mepro_pat_|sk-(?:ant-|proj-)|\b(?:bearer|basic)\s+\S|eyJ[\w-]+\.[\w-]+\./i,
+    /\b(?:authorization|(?:access[_-]?)?token|senha|password|api[_-]?key|secret)["']?\s*[:=]\s*\S/i,
+  ].some((pattern) => pattern.test(text));
 }

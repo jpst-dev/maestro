@@ -51,7 +51,7 @@ export type Settings = {
   onboarded: boolean;
 };
 
-export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "auto", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal", onboarded: false };
+export const DEFAULT_SETTINGS: Settings = { claudeArgs: "", model: "", effort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", defaultView: "terminal", onboarded: false };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
@@ -68,8 +68,18 @@ export async function loadSessions(projectIds: string[]): Promise<Session[]> {
   return restoreSessions(await (await store()).get("sessions"), projectIds);
 }
 
-export async function saveSessions(sessions: Session[]) {
-  await (await store()).set("sessions", toSaved(sessions));
+// O autosave da tela e as reservas do PTY compartilham a chave "sessions".
+// O erro chega ao chamador, mas não impede a gravação seguinte.
+let sessionWrites = Promise.resolve();
+export function saveSessions(sessions: Session[], durable = false) {
+  const snapshot = toSaved(sessions);
+  const write = sessionWrites.then(async () => {
+    const workspace = await store();
+    await workspace.set("sessions", snapshot);
+    if (durable) await workspace.save();
+  });
+  sessionWrites = write.catch(() => {});
+  return write;
 }
 
 export async function loadSettings(): Promise<Settings> {

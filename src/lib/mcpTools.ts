@@ -1,6 +1,6 @@
 import type { Project, Session, TaskTarget, Worktree } from "../types";
 import { samePath } from "./projects";
-import { cardStatus, crFooter, crOf, type ChangeState } from "./board";
+import { cardStatus, crFooter, crOf, type BuildState, type ChangeState } from "./board";
 import type { ChatItem } from "./chat";
 import { commitPrefix, roundedMinutes, workedMs } from "./worktime";
 import { lookOf, LOOK_LABEL } from "./attention";
@@ -27,6 +27,7 @@ export type McpContext = {
   worktrees: (repo: string) => Promise<Worktree[]>;
   /** PR/MR de cada sessão, como o quadro leu (opcional: sem GitHub/GitLab fica vazio). */
   changes?: Record<string, ChangeState>;
+  builds?: Record<string, BuildState>;
   /** Conversa de uma sessão, já em itens de chat. */
   transcript?: (id: string) => ChatItem[];
   /** Cola a mensagem de outro agente no Claude da sessão (sempre como colagem) e manda. */
@@ -178,7 +179,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
             parent: s.parent ?? null,
             work: s.work ?? null,
             kind: s.kind ?? null,
-            board: cardStatus(s, crOf(ctx.changes?.[s.id])).label,
+            board: cardStatus(s, crOf(ctx.changes?.[s.id]), ctx.builds?.[s.id]).label,
             pr: prOf(s, ctx),
             thisSession: s.id === ctx.sessionId || undefined,
           })),

@@ -3,8 +3,9 @@ import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";
-import { BUILD_NAME, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
-import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
+import { BUILD_NAME, buildHint, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
+import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
+import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { CheckIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
 import { footerShells, latestTodos } from "../lib/chat";
 import { terminalScreen } from "../lib/terminals";
@@ -19,6 +20,7 @@ type Props = {
   state: ChangeState | undefined;
   builds: BuildState | undefined;
   feedbackMode: FeedbackMode;
+  onFeedbackAction: FeedbackHandler;
   onFeedback: (fb: Feedback) => void;
   /** Sem GitHub/GitLab conectado: o PR não aparece, e o resumo diz onde conectar. */
   connected: boolean;
@@ -194,7 +196,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
  * seção recolhe pelo título.
  */
-export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
+export function SessionSummary({ session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
   const [closed, toggle] = useClosed();
   const items = useChatItems(session.id);
   const entries = useTranscript(session.id);
@@ -202,10 +204,8 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
   const activity = recentActivity(entries, session.cwd);
   const cr = crOf(state);
   const builds = buildsOf(buildState);
-  const status = cardStatus(session, cr, builds);
+  const status = cardStatus(session, cr, buildState);
   const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
-  const sent = fb && session.feedback?.key === fb.key ? session.feedback.at : null;
-  const busy = !canSendNow(session);
   const error = state && "error" in state ? state.error : null;
   const loading = state && "loading" in state;
   // Estado do Claude já aparece em "Atividade"; aqui só o que vem do PR.
@@ -325,6 +325,7 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
         </Fold>
       )}
 
+      <FeedbackControls session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />
       {grant}
 
       {!maestro && (
@@ -351,27 +352,6 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
                 {cr.ci !== "none" && <CiLine ci={cr.ci} text={CI_TEXT[cr.ci]} />}
               </>
             )}
-            {builds.map((b) => (
-              <button type="button" key={b.config} className="summary-link" onClick={() => openUrl(b.webUrl)}>
-                <CiLine ci={b.ci} text={`${b.name} · ${BUILD_NAME[b.provider]} #${b.number}`} />
-              </button>
-            ))}
-            {fb && (
-              <div className="summary-feedback">
-                <span className="muted small">
-                  {sent
-                    ? `Enviado ao Claude às ${new Date(sent).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
-                    : busy
-                      ? "O Claude está ocupado; mande quando ele parar."
-                      : feedbackMode === "auto"
-                        ? "Vai para o Claude na próxima leitura."
-                        : `${fb.label}: o Claude pode corrigir.`}
-                </span>
-                <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => onFeedback(fb)}>
-                  {sent ? "Mandar de novo" : "Mandar ao Claude"}
-                </button>
-              </div>
-            )}
           </div>
         ) : (
           <p className="summary-empty">
@@ -393,6 +373,15 @@ export function SessionSummary({ session, project, state, builds: buildState, fe
                     )}
           </p>
         )}
+        {builds.map((b) => {
+          const hint = buildHint(b, cr);
+          return (
+            <button type="button" key={`${b.provider}:${b.config}`} className="summary-link" onClick={() => openUrl(b.webUrl)}>
+              <CiLine ci={hint ? "none" : b.ci} text={`${b.name} · ${BUILD_NAME[b.provider]} #${b.number}${hint ? ` · ${hint}` : ""}`} />
+            </button>
+          );
+        })}
+        {buildState && "error" in buildState && buildState.error && <div className="summary-sub summary-warn">{buildState.error}</div>}
       </Fold>
       )}
 

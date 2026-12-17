@@ -1,9 +1,10 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
-import { BUILD_NAME, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
+import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
 import { Monogram } from "./Monogram";
-import { canSendNow, feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
+import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
+import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { BackIcon, ChevronIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon } from "./Icons";
 import { loadFlag, saveFlag } from "../lib/layout";
 import { ago } from "../lib/glance";
@@ -11,8 +12,8 @@ import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "
 import { groupByWork, storyState, workChips, type StoryGroup } from "../lib/work";
 import { displayTitle } from "../lib/projects";
 import { describeTool, toolDetail } from "../lib/chat";
-import { allowDecision, allowSessionDecision, approvalTitle, denyDecision, isArmed, respond, ruleText, useRequests, type OpenRequest } from "../lib/permissions";
-import { NoteField, questionsOf } from "./PermissionCard";
+import { questionsOf, allowDecision, allowSessionDecision, approvalTitle, denyDecision, isArmed, respond, ruleText, useRequests, type OpenRequest } from "../lib/permissions";
+import { NoteField } from "./PermissionCard";
 
 
 type Props = {
@@ -27,12 +28,13 @@ type Props = {
   trees: Record<string, MeproCard[]>;
   /** Serviços conectados (GitHub, GitLab, TeamCity, Jenkins). Vazio = nenhum. */
   connected: string[];
-  updatedAt: number | null;
+  checkedAt: Record<string, number>;
   refreshing: boolean;
   onRefresh: () => void;
   onOpen: (id: string) => void;
   onConnect: () => void;
   feedbackMode: FeedbackMode;
+  onFeedbackAction: FeedbackHandler;
   /** Manda ao Claude o que o PR pede (CI, review, conflito). */
   onFeedback: (id: string, fb: Feedback) => void;
   /** Move o card no ME.PRO para o status que o MR pede (revisão ou merge). */
@@ -84,16 +86,19 @@ export function Board(p: Props) {
         session={s}
         project={project}
         state={p.states[s.id]}
+        checkedAt={p.checkedAt[s.id]}
         builds={p.builds[s.id]}
         card={meproKey(s) ? p.cards[meproKey(s)!] : undefined}
         feedbackMode={p.feedbackMode}
+        onFeedbackAction={p.onFeedbackAction}
         onOpen={() => p.onOpen(s.id)}
         onFeedback={(fb) => p.onFeedback(s.id, fb)}
         onMoveCard={p.onMoveCard}
       />
     ) : null;
   };
-  const time = p.updatedAt ? new Date(p.updatedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
+  const latest = Math.max(0, ...Object.values(p.checkedAt));
+  const time = latest ? new Date(latest).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
   const providers = joinNames(p.connected);
 
   return (
@@ -110,7 +115,7 @@ export function Board(p: Props) {
         </div>
         <span className="spacer" />
         <span className="board-live" data-live={(p.connected.length > 0 && !!time) || undefined}>
-          {p.connected.length > 0 ? (time ? `${providers} ao vivo · ${time}` : `Buscando no ${providers}…`) : "Sem GitHub, GitLab ou servidor de build, só o estado do Claude"}
+          {p.connected.length > 0 ? (time ? `${providers} · última consulta às ${time}` : `Buscando no ${providers}…`) : "Sem GitHub, GitLab ou servidor de build, só o estado do Claude"}
         </span>
         {p.connected.length > 0 ? (
           <button type="button" className="btn btn-ghost btn-small board-refresh" onClick={p.onRefresh} disabled={p.refreshing} data-spin={p.refreshing || undefined}>
@@ -284,15 +289,15 @@ type CardProps = {
   session: Session;
   project: Project;
   state?: ChangeState;
+  checkedAt?: number;
   builds?: BuildState;
   card?: MeproCard;
   feedbackMode: FeedbackMode;
+  onFeedbackAction: FeedbackHandler;
   onOpen: () => void;
   onFeedback: (fb: Feedback) => void;
   onMoveCard: (key: string, event: MeproEvent) => void;
 };
-
-const hhmm = (at: number) => new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
 /**
  * Um card responde, de cima para baixo: de quem é (projeto e card do ME.PRO),
@@ -300,14 +305,12 @@ const hhmm = (at: number) => new Date(at).toLocaleTimeString("pt-BR", { hour: "2
  * o MR (estado e sinais) e, só quando há, a ação a tomar. Cada informação
  * aparece uma vez; branch, responsável e aprovadores ficam no tooltip.
  */
-function BoardCard({ session, project, state, builds: buildState, card, feedbackMode, onOpen, onFeedback, onMoveCard }: CardProps) {
+function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onFeedbackAction, onFeedback, onMoveCard }: CardProps) {
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
   const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
-  const sent = fb && session.feedback?.key === fb.key ? session.feedback.at : null;
-  const busy = !canSendNow(session);
-  const status = cardStatus(session, cr, builds);
+  const status = cardStatus(session, cr, buildState);
   const doing = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const todos = session.todos && session.todos.total > 0 ? `${session.todos.done}/${session.todos.total}` : null;
   const activity = [todos, doing].filter(Boolean).join(" · ");
@@ -321,6 +324,7 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
   const attention = status.tone === "attention" || status.tone === "danger";
   const context = [
     project.name,
+    checkedAt ? "Consulta de revisão e CI às " + new Date(checkedAt).toLocaleTimeString("pt-BR") : null,
     session.branch ? `branch ${session.branch}` : "sem git",
     session.parent ? `tarefa de ${session.parent}` : null,
     card?.responsavelNome ? `responsável: ${card.responsavelNome}` : null,
@@ -379,19 +383,22 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
               CI {cr.ci === "passed" ? "✓" : cr.ci === "failed" ? "✗" : "…"}
             </span>
           )}
-          {builds.map((b) => (
-            <button
-              key={`${b.provider}:${b.config}`}
-              type="button"
-              className="board-ci board-build"
-              data-ci={b.ci}
-              onClick={() => b.webUrl && openUrl(b.webUrl)}
-              data-tip={`${b.name} #${b.number} no ${BUILD_NAME[b.provider]}: ${BUILD_STATE[b.ci]}${b.statusText ? ` · ${b.statusText}` : ""}`}
-              data-tip-side="left"
-            >
-              {BUILD_NAME[b.provider]} {mark(b.ci)}
-            </button>
-          ))}
+          {builds.map((b) => {
+            const hint = buildHint(b, cr);
+            return (
+              <button
+                key={`${b.provider}:${b.config}`}
+                type="button"
+                className="board-ci board-build"
+                data-ci={hint ? "none" : b.ci}
+                onClick={() => b.webUrl && openUrl(b.webUrl)}
+                data-tip={`${b.name} #${b.number} no ${BUILD_NAME[b.provider]}: ${hint ?? BUILD_STATE[b.ci]}${b.statusText ? ` · ${b.statusText}` : ""}`}
+                data-tip-side="left"
+              >
+                {BUILD_NAME[b.provider]} {hint ? "?" : mark(b.ci)}
+              </button>
+            );
+          })}
           {cr && cr.approvedBy.length > 0 && (
             <span className="board-approved" title={`Aprovado por ${cr.approvedBy.join(", ")}`}>
               ✓ {cr.approvedBy.length}
@@ -405,29 +412,14 @@ function BoardCard({ session, project, state, builds: buildState, card, feedback
           )}
         </span>
       </footer>
-      {fb ? (
-        <button
-          type="button"
-          className="board-action"
-          data-tone="attention"
-          disabled={busy}
-          onClick={() => onFeedback(fb)}
-          title={busy ? "O Claude está ocupado; o botão volta quando ele parar." : "Escreve o pedido de correção no terminal do Claude e envia"}
-        >
-          <span className="board-action-text">
-            {busy ? "O Claude está ocupado" : sent ? `Enviado às ${hhmm(sent)} · mandar de novo` : feedbackMode === "auto" ? `${fb.label}: vai ao Claude na próxima leitura` : `Mandar ao Claude: ${fb.label.toLowerCase()}`}
-          </span>
-          {!busy && <ForwardIcon />}
-        </button>
-      ) : (
-        stale &&
+      <FeedbackControls compact session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />
+      {!fb && stale &&
         card && (
           <button type="button" className="board-action" onClick={() => onMoveCard(card.key, event!)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
             <span className="board-action-text">Mover no ME.PRO para {stale}</span>
             <ForwardIcon />
           </button>
-        )
-      )}
+        )}
     </article>
   );
 }

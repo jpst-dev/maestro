@@ -4,6 +4,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "./diagnostics";
 import { isWebLink } from "./shortcuts";
+import { noteTerminalData } from "./feedbackDelivery";
 
 /**
  * Um terminal por sessão, guardado fora do React para manter o histórico
@@ -55,6 +56,7 @@ export function getTerminal(id: string): Entry {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.onData((data) => {
+      noteTerminalData(id, data);
       invoke("pty_write", { id, data }).catch(() => {});
     });
     term.onResize(({ cols, rows }) => {

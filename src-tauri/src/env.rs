@@ -1,6 +1,6 @@
 //! O que o app precisa no computador da pessoa: Claude Code, Git, Git Bash
-//! (Windows), caminhos longos no Git e, opcionais, `gh` e `glab`. Vai no
-//! "Copiar diagnóstico" das Configurações e, depois, na tela de primeiro uso.
+//! (Windows), caminhos longos no Git e, opcionais, `gh` e `glab`. Usado no
+//! diagnóstico de Configurações › Suporte e na tela de primeiro uso.
 
 use std::process::Command;
 

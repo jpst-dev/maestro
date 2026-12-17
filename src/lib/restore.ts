@@ -1,4 +1,5 @@
 import type { Session } from "../types";
+import { automationFor } from "./feedback";
 
 /** O que fazer com as abas ao reabrir o app. */
 export type ResumeMode = "lazy" | "all" | "off";
@@ -35,7 +36,15 @@ export function restoreSessions(saved: unknown, projectIds: string[]): Session[]
   if (!Array.isArray(saved)) return [];
   return saved
     .filter((s): s is SavedSession => !!s && typeof s === "object" && typeof s.id === "string" && typeof s.cwd === "string" && projectIds.includes(s.projectId))
-    .map((s) => ({ ...s, status: "paused" as const, unseen: false }));
+    .map((s): Session => ({
+      ...s,
+      status: "paused",
+      unseen: false,
+      automation: automationFor(s),
+      // O terminal pode ter aceitado o texto antes de o app fechar.
+      deliveryIssue: s.pendingFeedback ? "uncertain" : s.deliveryIssue,
+      pendingFeedback: undefined,
+    }));
 }
 
 /** Pedido de retomada para o backend (`claude --resume`), ou null para abrir uma conversa nova. */

@@ -189,13 +189,19 @@ export function historyMarks(items: ChatItem[]): HistoryMark[] {
 
 /** Última lista de tarefas (TodoWrite) da conversa. */
 export type Todo = { content: string; status: "pending" | "in_progress" | "completed"; activeForm?: string };
+export function validTodos(value: unknown): value is Todo[] {
+  return Array.isArray(value) && value.every(t =>
+    t && typeof t.content === "string" && ["pending", "in_progress", "completed"].includes(t.status) &&
+    (t.activeForm === undefined || typeof t.activeForm === "string"));
+}
+
 export function latestTodos(items: ChatItem[]): Todo[] | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     if (it.kind !== "tools") continue;
     for (let j = it.tools.length - 1; j >= 0; j--) {
       const t = it.tools[j];
-      if (t.name === "TodoWrite" && Array.isArray(t.input.todos)) return t.input.todos as Todo[];
+      if (t.name === "TodoWrite") return validTodos(t.input.todos) ? t.input.todos : null;
     }
   }
   return null;
@@ -253,8 +259,8 @@ export function describeTool(t: ToolCall, root: string): ToolView {
       return { icon: "edit", verb: "Editou", target: shortPath(file, root), mono: true, added: lineCount(str(i.new_string)), removed: lineCount(str(i.old_string)), file: rel };
     case "MultiEdit": {
       const edits = Array.isArray(i.edits) ? (i.edits as Record<string, unknown>[]) : [];
-      const added = edits.reduce((n, e) => n + lineCount(str(e.new_string)), 0);
-      const removed = edits.reduce((n, e) => n + lineCount(str(e.old_string)), 0);
+      const added = edits.reduce((n, e) => n + lineCount(str(e?.new_string)), 0);
+      const removed = edits.reduce((n, e) => n + lineCount(str(e?.old_string)), 0);
       return { icon: "edit", verb: "Editou", target: shortPath(file, root), mono: true, added, removed, file: rel };
     }
     case "Write":
@@ -321,7 +327,7 @@ export function toolActivity(name: string | null | undefined): string | null {
 
 function firstQuestion(input: Record<string, unknown>): string | null {
   const qs = Array.isArray(input.questions) ? (input.questions as Record<string, unknown>[]) : [];
-  return qs.length ? str(qs[0].question) : null;
+  return qs.length ? str(qs[0]?.question) : null;
 }
 
 /** Texto de entrada de uma ferramenta para mostrar ao abrir a linha (ou no cartão de aprovação). */
@@ -333,7 +339,7 @@ export function toolDetail(t: ToolCall): string {
     case "Edit":
       return diffText(str(i.old_string), str(i.new_string));
     case "MultiEdit":
-      return (Array.isArray(i.edits) ? (i.edits as Record<string, unknown>[]) : []).map((e) => diffText(str(e.old_string), str(e.new_string))).join("\n⋯\n");
+      return (Array.isArray(i.edits) ? (i.edits as Record<string, unknown>[]) : []).map((e) => diffText(str(e?.old_string), str(e?.new_string))).join("\n⋯\n");
     case "Write":
       return str(i.content);
     case "ExitPlanMode":
@@ -359,7 +365,7 @@ function diffText(before: string, after: string): string {
 
 /** `send`: teclas para escolher a opção quando o menu não tem número (setas + Enter). */
 export type PromptOption = { key: string; label: string; original: string; selected: boolean; send?: string };
-export type TerminalPrompt = { question: string | null; options: PromptOption[] };
+export type TerminalPrompt = { screen: string; question: string | null; options: PromptOption[] };
 
 const BOX = /^[\s│┃|╭╮╰╯─━┌┐└┘]+|[\s│┃|╭╮╰╯─━┌┐└┘]+$/g;
 const OPTION = /^(?:([❯›>▶])\s*)?(\d)\.\s+(.*\S)$/;
@@ -368,14 +374,14 @@ const LABELS: [RegExp, string][] = [
   [/^Yes$/i, "Sim"],
   [/^No$/i, "Não"],
   [/^Yes, and don't ask again/i, "Sim, e não perguntar de novo"],
-  [/^Yes, allow all edits/i, "Sim, liberar as edições nesta sessão"],
-  [/^Yes, and auto-accept edits/i, "Sim, e aceitar as edições sozinho"],
-  [/^Yes, and manually approve edits/i, "Sim, aprovando cada edição"],
-  [/^Yes, and bypass permissions/i, "Sim, sem pedir mais aprovações"],
-  [/^Yes, I trust this folder/i, "Sim, confio nesta pasta"],
-  [/^No, and tell Claude what to do differently/i, "Não, e dizer ao Claude o que fazer"],
-  [/^No, keep planning/i, "Não, continuar planejando"],
-  [/^No, exit/i, "Não, sair"],
+  [/^Yes, allow all edits during this session$/i, "Sim, liberar as edições nesta sessão"],
+  [/^Yes, and auto-accept edits$/i, "Sim, e aceitar as edições sozinho"],
+  [/^Yes, and manually approve edits$/i, "Sim, aprovando cada edição"],
+  [/^Yes, and bypass permissions$/i, "Sim, sem pedir mais aprovações"],
+  [/^Yes, I trust this folder$/i, "Sim, confio nesta pasta"],
+  [/^No, and tell Claude what to do differently$/i, "Não, e dizer ao Claude o que fazer"],
+  [/^No, keep planning$/i, "Não, continuar planejando"],
+  [/^No, exit$/i, "Não, sair"],
 ];
 
 export function translateOption(label: string): string {
@@ -405,7 +411,7 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
       break;
     }
   }
-  if (last < 0) return trustMenu(lines);
+  if (last < 0) return trustMenu(lines, screen);
   const found: { idx: number; key: string; text: string; selected: boolean }[] = [];
   for (let i = last; i >= 0 && last - i < 30; i--) {
     const m = OPTION.exec(lines[i]);
@@ -417,19 +423,33 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
   if (found.length < 2 || found[0].key !== "1") return null;
   // As opções têm que ser 1, 2, 3... sem buracos.
   if (found.some((o, n) => o.key !== String(n + 1))) return null;
+  const selected = found.filter(o => o.selected).length;
+  if (selected > 1 || (!selected && !lines.slice(last + 1).some(l => /^esc to cancel\b/i.test(l)))) return null;
   const indent = (l: string) => l.length - l.trimStart().length;
   // Opção comprida quebra em linhas alinhadas com o texto dela.
+  const consumed = new Set(found.map(o => o.idx));
   const options = found.map((o, n) => {
     const textCol = raw[o.idx].indexOf(o.text);
     const end = n + 1 < found.length ? found[n + 1].idx : Math.min(lines.length, o.idx + 4);
     let text = o.text;
     for (let i = o.idx + 1; i < end; i++) {
       const extra = lines[i].trim();
-      if (!extra || OPTION.test(lines[i]) || indent(raw[i]) < textCol - 1) break;
+      if (!extra || promptFooter(extra) || OPTION.test(lines[i]) || indent(raw[i]) < textCol - 1) break;
+      consumed.add(i);
       text += " " + extra;
     }
     return { key: o.key, label: translateOption(text), original: text, selected: o.selected };
   });
+  // Listas de texto e diálogos novos não são necessariamente menus de autorização.
+  if (lines.some((line, i) => i >= found[0].idx && line && !consumed.has(i) && !(i > last && promptFooter(line)))) return null;
+  if (new Set(options.map(o => o.label)).size !== options.length) return null;
+  if (options.some((o, i) => {
+    const clean = o.original.replace(/\s*\((?:esc|shift\+tab|tab)\)\s*$/i, "");
+    const expected = i === options.length - 1 ? /^No\b/i : /^Yes\b/i;
+    return !expected.test(clean) || !LABELS.some(([re]) => re.test(clean));
+  })) return null;
+  if (options.some(o => /trust this folder|No, exit/i.test(o.original)) &&
+      (options.length !== 2 || !/^Yes, I trust this folder$/i.test(options[0].original) || !/^No, exit$/i.test(options[1].original))) return null;
   let question: string | null = null;
   for (let i = found[0].idx - 1; i >= 0 && found[0].idx - i < 8; i--) {
     const t = lines[i].trim();
@@ -438,7 +458,7 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
       break;
     }
   }
-  return { question, options };
+  return { screen: screen.join("\n"), question, options };
 }
 
 /**
@@ -446,8 +466,8 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
  * ("No, exit" / "❯ Yes, I trust this folder"). Só esse menu é lido sem número:
  * um "❯ texto" solto pode ser o próprio campo de mensagem.
  */
-function trustMenu(lines: string[]): TerminalPrompt | null {
-  const ITEM = /^(?:([❯›>▶])\s*)?(Yes, I trust this folder|No, exit)\b.*$/i;
+function trustMenu(lines: string[], screen: string[]): TerminalPrompt | null {
+  const ITEM = /^(?:([❯›>▶])\s*)?(Yes, I trust this folder|No, exit)$/i;
   const start = Math.max(0, lines.length - 40);
   const idx = lines.findIndex((l, i) => i >= start && /^(?:[❯›>▶]\s*)?Yes, I trust this folder/i.test(l.trim()));
   if (idx < 0) return null;
@@ -457,8 +477,9 @@ function trustMenu(lines: string[]): TerminalPrompt | null {
   let b = idx;
   while (b + 1 < lines.length && ITEM.test(lines[b + 1].trim())) b++;
   const items = lines.slice(a, b + 1).map((l) => ITEM.exec(l.trim())!);
-  if (items.length < 2) return null;
-  const cur = Math.max(0, items.findIndex((m) => m[1]));
+  if (items.length !== 2 || items[0][2].toLowerCase() === items[1][2].toLowerCase() ||
+      items.filter(m => m[1]).length !== 1 || lines.slice(b + 1).some(l => l && !promptFooter(l))) return null;
+  const cur = items.findIndex(m => m[1]);
   const options = items.map((m, i) => {
     const moves = (i > cur ? "\x1b[B" : "\x1b[A").repeat(Math.abs(i - cur));
     return { key: String(i + 1), label: translateOption(m[2]), original: m[2], selected: !!m[1], send: moves + "\r" };
@@ -473,7 +494,30 @@ function trustMenu(lines: string[]): TerminalPrompt | null {
       break;
     }
   }
-  return { question, options };
+  return { screen: screen.join("\n"), question, options };
+}
+
+function promptFooter(line: string) {
+  return /^(?:enter to confirm · )?esc to cancel(?: · ctrl\+g to edit plan)?$/i.test(line) || FOOTER_LINE.test(line);
+}
+
+/** O texto acima das opções pode ter mudado entre a leitura da tela e o clique. */
+export function promptReply(prompt: TerminalPrompt, key: string, current: string[]): string | null {
+  if (current.join("\n") !== prompt.screen) return null;
+  const option = prompt.options.find(o => o.key === key);
+  return option ? option.send ?? option.key : null;
+}
+
+// Uma linha de entrada nova separa a resposta anterior do menu atual.
+function currentDialog(lines: string[]): string[] {
+  const visible = lines.map(l => l.replace(BOX, "")).filter(Boolean);
+  let start = visible.length;
+  while (start > 0 && !/^[❯›>▶]$/.test(visible[start - 1])) start--;
+  return visible.slice(start);
+}
+
+export function hasTrustCue(lines: string[]): boolean {
+  return currentDialog(lines).slice(-6).some(l => /^(?:[❯›>▶]\s*)?(?:\d\.\s*)?Yes, I trust this folder\b/i.test(l));
 }
 
 /** Pergunta do Claude Code ao abrir numa pasta nova: confiar nos arquivos dela? */
@@ -665,7 +709,14 @@ export function footerShells(lines: string[]): number {
 }
 
 /** Modo na tela, ou null com uma caixa de permissão aberta (lá o Shift+Tab aprova coisas). */
-export const screenMode = (lines: string[]): string | null => (parseTerminalPrompt(lines) ? null : footerMode(lines));
+export function screenMode(lines: string[]): string | null {
+  const mode = footerMode(lines);
+  if (!mode) return null;
+  // Mesmo um menu desconhecido pode interpretar Shift+Tab como uma resposta.
+  const options = currentDialog(lines).map(l => OPTION.exec(l)).filter(m => m !== null);
+  if (options.length >= 2 || options.some(m => m[1]) || hasTrustCue(lines)) return null;
+  return mode;
+}
 
 /**
  * Aperta Shift+Tab até o rodapé mostrar `target`. Para ao voltar ao modo de

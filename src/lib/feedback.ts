@@ -6,13 +6,15 @@
  */
 import type { MeproTrack, Session } from "../types";
 import { backKey, BACK_LABEL } from "./mepro";
-import { BUILD_NAME, ciKey, crKind, crRef, feedbackKey, type Build, type ChangeRequest } from "./board";
+import { BUILD_NAME, ciKey, crKind, crRef, currentBuilds, feedbackKey, type Build, type ChangeRequest } from "./board";
 
 export type FeedbackMode = "auto" | "button" | "off";
 
+export const FEEDBACK_HINT = "No automático, o Claude pode corrigir e fazer push. São até duas correções por sessão, com intervalo mínimo de 60 segundos. Avisos de QA e PDD não consomem o limite.";
+
 export const FEEDBACK_MODES: [FeedbackMode, string][] = [
   ["auto", "Avisar o Claude sozinho quando ele estiver parado"],
-  ["button", "Só quando eu clicar no cartão do quadro"],
+  ["button", "Só quando eu clicar no quadro ou no resumo"],
   ["off", "Não avisar"],
 ];
 
@@ -25,7 +27,7 @@ export const buildLabel = (b: Build) => `${b.name} (${BUILD_NAME[b.provider]} #$
 
 /**
  * O que o PR (e os builds do TeamCity/Jenkins da branch) pedem do Claude
- * agora, se pedirem algo. Build falhando conta mesmo sem PR aberto.
+ * agora, se pedirem algo. Só entram os builds da revisão atual do PR aberto.
  */
 export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepro?: MeproTrack | null): Feedback | null {
   // A volta do card vem antes: o MR costuma já estar mergeado quando o QA reprova.
@@ -40,12 +42,13 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
         `Me diga o que foi apontado, se você concorda e o plano de correção antes de mexer no código. Não mude o status do card.`,
     };
   }
-  const open = cr?.state === "open" ? cr : null;
-  const failed = builds.filter((b) => b.ci === "failed");
+  if (cr?.state !== "open") return null;
+  const open = cr;
   const ci = ciKey(open, builds);
   if (ci) {
+    const failed = currentBuilds(open, builds).filter((b) => b.ci === "failed");
     const parts: string[] = [];
-    if (open?.ci === "failed") {
+    if (open.ci === "failed") {
       const gh = open.provider === "github";
       parts.push(
         `O CI do ${crKind(open.provider)} ${crRef(open)} falhou. Veja quais checks falharam e leia os logs ` +
@@ -60,11 +63,10 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
     return {
       kind: "ci",
       key: ci,
-      label: open?.ci === "failed" ? "CI falhou" : "Build falhou",
+      label: open.ci === "failed" ? "CI falhou" : "Build falhou",
       message: `${parts.join(" ")} Encontre a causa e corrija. ${TAIL}`,
     };
   }
-  if (!open) return null;
   const pr = `${crKind(open.provider)} ${crRef(open)}`;
   const gh = open.provider === "github";
   if (open.review === "changes")
@@ -95,7 +97,56 @@ export function canSendNow(s: Pick<Session, "status">): boolean {
   return s.status === "finished";
 }
 
-/** Manda sozinho? Só no modo automático, com o Claude parado e se este aviso ainda não foi. */
-export function shouldAutoSend(s: Pick<Session, "status" | "feedback">, fb: Feedback | null, mode: FeedbackMode): fb is Feedback {
-  return mode === "auto" && !!fb && canSendNow(s) && s.feedback?.key !== fb.key;
+export const AUTO_LIMIT = 2;
+export const COOLDOWN_MS = 60_000;
+
+export type FeedbackDecision =
+  | { action: "auto"; reason: "ready" }
+  | { action: "manual"; reason: "failed" | "button" | "paused" | "duplicate" | "limit" | "cooldown" }
+  | { action: "blocked"; reason: "off" | "missing" | "busy" | "pending" | "uncertain" };
+
+/** O registro antigo só guardava o último aviso, sem distinguir envio automático de clique. */
+export function automationFor(s: Pick<Session, "automation" | "feedback">): NonNullable<Session["automation"]> {
+  const state = s.automation ?? { count: 0, keys: [] };
+  if (!s.feedback || state.keys.includes(s.feedback.key)) return state;
+  return { ...state, keys: [...state.keys, s.feedback.key] };
+}
+
+const isCorrection = (key: string) => !key.startsWith("mepro:");
+
+export function decideFeedback(s: Session, fb: Pick<Feedback, "key"> | null, mode: FeedbackMode, now: number): FeedbackDecision {
+  if (mode === "off") return { action: "blocked", reason: "off" };
+  if (s.pendingFeedback) return { action: "blocked", reason: "pending" };
+  if (s.deliveryIssue === "uncertain") return { action: "blocked", reason: "uncertain" };
+  if (!fb) return { action: "blocked", reason: "missing" };
+  if (!canSendNow(s)) return { action: "blocked", reason: "busy" };
+  if (s.deliveryIssue === "failed") return { action: "manual", reason: "failed" };
+  const state = automationFor(s);
+  if (state.paused) return { action: "manual", reason: "paused" };
+  if (state.keys.includes(fb.key)) return { action: "manual", reason: "duplicate" };
+  if (mode !== "auto") return { action: "manual", reason: "button" };
+  if (isCorrection(fb.key)) {
+    if (state.count >= AUTO_LIMIT) return { action: "manual", reason: "limit" };
+    if (state.lastAt != null && now - state.lastAt < COOLDOWN_MS) return { action: "manual", reason: "cooldown" };
+  }
+  return { action: "auto", reason: "ready" };
+}
+
+/** Só depois de o terminal aceitar o texto e o Enter. */
+export function recordFeedback(s: Session, key: string, automatic: boolean, at: number): Session {
+  const state = automationFor(s);
+  const keys = state.keys.includes(key) ? state.keys : [...state.keys, key];
+  const automation = automatic && isCorrection(key)
+    ? { ...state, keys, count: state.count + 1, lastAt: at }
+    : { ...state, keys };
+  return { ...s, automation, feedback: { key, at }, pendingFeedback: undefined, deliveryIssue: undefined };
+}
+
+export type FeedbackAction = "pause" | "resume" | "reset" | "reviewed";
+
+export function applyFeedbackAction(s: Session, action: FeedbackAction): Session {
+  const state = automationFor(s);
+  if (action === "reset") return { ...s, automation: { ...state, count: 0 } };
+  if (action === "reviewed") return { ...s, deliveryIssue: undefined, automation: { ...state, paused: true } };
+  return { ...s, automation: { ...state, paused: action === "pause" } };
 }
