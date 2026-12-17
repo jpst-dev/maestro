@@ -10,7 +10,9 @@ const show = (edit: TemplateEdit, s = states, mepro = true) => renderToStaticMar
 
 it("lista as origens com o indicador de personalização e mostra o modelo salvo", () => {
   const html = show(openTemplate("jira", states.jira!));
-  expect(html).toContain("Card do ME.PRO<span class=\"tag\">Padrão</span>");
+  // Padrão é o caso comum e não leva etiqueta.
+  expect(html).toContain("Card do ME.PRO</button>");
+  expect(html).not.toContain(">Padrão</span>");
   expect(html).toContain("Issue do Jira<span class=\"tag\">Personalizado</span>");
   expect(html).toContain("Meu jira {chave}</textarea>");
   expect(html).toContain("Prévia com dados fictícios");
@@ -67,7 +69,7 @@ it("erro de leitura aparece na lista e na origem, diferente de padrão", () => {
 it("coordenador de PDD: grupo à parte, variáveis próprias, PDD.md na prévia e o aviso sobre permissões", () => {
   const html = show(openTemplate("maestro", absent));
   expect(html).toContain("Coordenador de PDD");
-  expect(html).toContain("Maestro de PDD<span class=\"tag\">Padrão</span>");
+  expect(html).toContain("Maestro de PDD</button>");
   expect(html).toContain("{pdd}</button>");
   expect(html).toContain("{foco}</button>");
   expect(html).not.toContain("{chave}</button>");

@@ -38,6 +38,11 @@ type Props = {
 };
 
 const absent: TemplateState = { text: null, version: ABSENT, error: null };
+/** Dica de mouse das variáveis que não se explicam pelo nome. */
+const VAR_TIPS: Record<string, string | undefined> = {
+  pdd: "Vira a chave do PDD.",
+  foco: "Vira a frase sobre a história colada na Nova tarefa ou escolhida no Quadro. Some quando não há história.",
+};
 /** A pergunta aparece no fim da seção: traz para a tela quando surge. */
 const reveal = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
 
@@ -178,16 +183,15 @@ export function PromptTemplates({ guard, mepro, initial }: Props) {
   const pick = (o: PromptKind) => (
     <button type="button" className="btn btn-ghost" aria-pressed={o === origin} key={o} onClick={() => select(o)}>
       {TEMPLATE_LABELS[o]}
-      <span className="tag">{states[o]?.error ? "Erro de leitura" : states[o]?.text != null ? "Personalizado" : "Padrão"}</span>
+      {/* Padrão é o caso comum e não leva etiqueta: só o que foge dele aparece. */}
+      {(states[o]?.error || states[o]?.text != null) && <span className="tag">{states[o]?.error ? "Erro de leitura" : "Personalizado"}</span>}
     </button>
   );
 
   return (
     <div className="dialog-section profiles-editor prompt-templates">
-      <p className="muted small">
-        O texto que abre as próximas tarefas de cada origem{kinds.includes("maestro") ? " e o maestro de cada PDD" : ""}. Na Nova tarefa você ainda ajusta o pedido só daquela abertura. Instruções, modelo e esforço por atividade continuam em Perfis de agentes.
-      </p>
-      <p className="muted small prompt-group-label">Tarefas comuns</p>
+      {/* Sem ME.PRO só há um grupo: o rótulo não separaria nada. */}
+      {kinds.includes("maestro") && <p className="muted small prompt-group-label">Tarefas comuns</p>}
       <div className="profiles-list" role="group" aria-label="Origem do modelo">
         {TEMPLATE_ORIGINS.filter((o) => kinds.includes(o)).map(pick)}
       </div>
@@ -220,7 +224,7 @@ export function PromptTemplates({ guard, mepro, initial }: Props) {
         <div className="profiles-list prompt-vars">
           <span className="muted small">Inserir no cursor:</span>
           {promptVars(origin).map((v) => (
-            <button key={v} type="button" className="btn btn-ghost btn-small mono" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(v)}>
+            <button key={v} type="button" className="btn btn-ghost btn-small mono" data-tip={VAR_TIPS[v]} data-tip-side="below-start" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(v)}>
               {`{${v}}`}
             </button>
           ))}
@@ -236,25 +240,25 @@ export function PromptTemplates({ guard, mepro, initial }: Props) {
           </p>
         )}
 
-        <p className="muted small prompt-preview-label">Prévia com dados fictícios</p>
-        <div className="profile-prompt" tabIndex={0} role="region" aria-label="Prévia com dados fictícios">
-          {templatePreview(origin, draft) || "Sem texto."}
-        </div>
-        {origin === "maestro" && (
-          <>
+        {/* Complementar: fica recolhida, com as notas que só importam para quem confere a prévia. */}
+        <details className="hint-more prompt-preview">
+          <summary>Prévia com dados fictícios</summary>
+          <div className="profile-prompt" tabIndex={0} role="region" aria-label="Prévia com dados fictícios">
+            {templatePreview(origin, draft) || "Sem texto."}
+          </div>
+          {origin === "maestro" && (
             <p className="muted small hint">
-              <span className="mono">{"{pdd}"}</span> vira a chave do PDD e <span className="mono">{"{foco}"}</span> a frase sobre a história colada na Nova tarefa ou escolhida no Quadro (some quando não há história). O maestro abre na pasta do PDD, onde o app grava o <span className="mono">PDD.md</span>.
+              O maestro abre na pasta do PDD, onde o app grava o <span className="mono">PDD.md</span>.
             </p>
+          )}
+          {(origin === "jira" || origin === "issue") && (
             <p className="muted small hint">
-              Este texto orienta como o maestro coordena e quando ele pede a sua aprovação. Mudá-lo não altera concessões, ferramentas, modo de permissão nem automações: isso continua nas configurações do app. Vale para os próximos maestros abertos; os que já estão abertos não mudam.
+              Sem a leitura da issue antes de abrir ({origin === "jira" ? "Jira desconectado ou issue não encontrada" : "issue não encontrada"}), o padrão do app usa outra redação, que pede ao Claude para buscar a issue. Um modelo salvo aqui vale nos dois casos.
             </p>
-          </>
-        )}
-        {(origin === "jira" || origin === "issue") && (
-          <p className="muted small hint">
-            Sem a leitura da issue antes de abrir ({origin === "jira" ? "Jira desconectado ou issue não encontrada" : "issue não encontrada"}), o padrão do app usa outra redação, que pede ao Claude para buscar a issue. Um modelo salvo aqui vale nos dois casos.
-          </p>
-        )}
+          )}
+        </details>
+        {/* O aviso de segurança continua à vista, em uma frase. */}
+        {origin === "maestro" && <p className="muted small hint">Mudar este texto não altera concessões, ferramentas, modo de permissão nem automações.</p>}
 
         {conflict && (
           <div className="prompt-choice" role="alert" data-blocking>

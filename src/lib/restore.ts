@@ -5,8 +5,8 @@ import { automationFor } from "./feedback";
 export type ResumeMode = "lazy" | "all" | "off";
 
 export const RESUME_MODES: [ResumeMode, string][] = [
-  ["lazy", "Reabrir as abas e retomar cada conversa quando eu abrir a aba"],
-  ["all", "Reabrir as abas e retomar todas as conversas na hora"],
+  ["lazy", "Retomar ao abrir cada aba"],
+  ["all", "Retomar todas na hora"],
   ["off", "Começar sem abas"],
 ];
 
