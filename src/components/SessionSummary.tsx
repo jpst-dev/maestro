@@ -261,11 +261,14 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
   const canCompact = session.status === "idle" || session.status === "finished";
   const review = cr?.review === "approved" ? `Aprovado${cr.approvedBy.length ? ` por ${cr.approvedBy.join(", ")}` : ""}` : cr?.review === "changes" ? "Mudanças pedidas" : "Esperando review";
 
+  // Só os números que existem: cartão com "—" não ajuda a decidir.
+  const hasTiles = ctx != null || !!todos?.length || (!branchSum && !!totals) || u?.apiDurationMs != null || u?.durationMs != null;
+
   return (
     <div className="summary" ref={root}>
       <Fold id="numbers" title="Visão geral" folds={folds} onToggle={toggle}>
-        <div className="summary-tiles">
-          <Tile
+        {hasTiles && <div className="summary-tiles">
+          {ctx != null && <Tile
             label="Contexto"
             level={level}
             tip="Quanto da conversa cabe antes de o Claude compactar sozinho"
@@ -281,26 +284,16 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
                 </>
               )
             }
-            sub={ctx == null ? "Aparece depois da primeira resposta" : u?.contextTokens ? `${formatTokens(u.contextTokens)}${u.contextSize ? ` de ${formatTokens(u.contextSize)}` : ""} tokens` : "até a compactação"}
-          />
-          <Tile
+            sub={u?.contextTokens ? `${formatTokens(u.contextTokens)}${u.contextSize ? ` de ${formatTokens(u.contextSize)}` : ""} tokens` : "até a compactação"}
+          />}
+          {!!todos?.length && <Tile
             label="Tarefas"
             value={todos?.length ? `${todoDone} de ${todos.length}` : "—"}
-            sub={!todos?.length ? "Sem lista do Claude" : doing ? (doing.activeForm ?? doing.content) : todoDone === todos.length ? "Tudo feito" : "Parado"}
-          />
-          <Tile
-            label="Alterações"
-            value={totals ? <Diff {...totals} /> : "—"}
-            sub={
-              branchSum
-                ? `${branchSum.files.length} arquivo${branchSum.files.length === 1 ? "" : "s"}${branchSum.base ? ` · ↑${branchSum.ahead} ↓${branchSum.behind}` : ""}`
-                : totals
-                  ? "nesta conversa"
-                  : "Nada alterado"
-            }
-            tip={branchSum?.base ? `${branchSum.ahead} commit(s) à frente e ${branchSum.behind} atrás de ${branchSum.base}` : undefined}
-          />
-          <Tile
+            sub={doing ? (doing.activeForm ?? doing.content) : todoDone === todos.length ? "Tudo feito" : "Parado"}
+          />}
+          {/* Com a branch lida, as alterações ficam só na seção Alterações, logo abaixo. */}
+          {!branchSum && totals && <Tile label="Alterações" value={<Diff {...totals} />} sub="nesta conversa" />}
+          {(u?.apiDurationMs != null || u?.durationMs != null) && <Tile
             label="Tempo do Claude"
             value={u?.apiDurationMs != null ? formatDuration(u.apiDurationMs) : "—"}
             sub={u?.costUsd != null ? `${formatCost(u.costUsd)} estimado` : u?.durationMs != null ? `aberta há ${formatDuration(u.durationMs)}` : "Aparece depois da primeira resposta"}
@@ -309,8 +302,9 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
                 ? `Tempo do Claude respondendo${u.durationMs != null ? `; sessão aberta há ${formatDuration(u.durationMs)}` : ""}${u.costUsd != null ? ". Custo estimado com preço de API; no plano, não é cobrado à parte" : ""}`
                 : undefined
             }
-          />
-        </div>
+          />}
+        </div>}
+        {!hasTiles && <p className="summary-empty">Contexto, tarefas e tempo aparecem depois da primeira resposta do Claude.</p>}
         {level && level !== "ok" && (
           <div className="summary-ctx-warn" data-level={level}>
             <span>Perto da compactação automática. Compacte agora para escolher o momento.</span>
