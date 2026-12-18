@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke, type EnvReport } from "../lib/diagnostics";
-import { canContinue, CLAUDE_INSTALL, envChecks, envSummary, listPt, type Check, type CheckAction } from "../lib/onboarding";
+import { canContinue, CLAUDE_INSTALL, envChecks, envDoneRow, envSummary, listPt, type Check, type CheckAction } from "../lib/onboarding";
 import type { Settings } from "../lib/storage";
 import type { Project } from "../types";
 import type { TokenInfo } from "../lib/board";
@@ -82,7 +82,7 @@ export function Onboarding(p: Props) {
 
   const integrationsDone = p.mepro || !!p.gitlab || !!p.github || !!p.jira;
   const stepState = (i: number): "ok" | "warn" | null => {
-    if (i === 0) return envSummary(env);
+    if (i === 0) return envError && !env ? "warn" : envSummary(env);
     if (i === step) return null;
     if (i === 1) return p.projects.length > 0 ? "ok" : null;
     if (i === 2) return integrationsDone ? "ok" : null;
@@ -133,7 +133,7 @@ export function Onboarding(p: Props) {
           )}
           {step === 2 && <IntegrationsStep {...p} />}
           {step === 3 && <PrefsStep settings={p.settings} onSettings={p.onSettings} />}
-          {step === 4 && <DoneStep {...p} env={env} />}
+          {step === 4 && <DoneStep {...p} env={env} envError={envError} checking={checking} onRecheck={check} />}
         </div>
         <div className="onb-actions">
           {step === 0 ? (
@@ -578,16 +578,13 @@ function PrefsStep(p: { settings: Settings; onSettings: (next: Settings) => void
   );
 }
 
-function DoneStep(p: Props & { env: EnvReport | null }) {
-  const checks = useMemo(() => (p.env ? envChecks(p.env) : []), [p.env]);
-  const pendingEnv = checks.filter((c) => !c.optional && (c.state === "warn" || c.state === "missing"));
+function DoneStep(p: Props & { env: EnvReport | null; envError: string | null; checking: boolean; onRecheck: () => void }) {
+  const envRow = envDoneRow(p.env, p.envError);
   const connected = [p.mepro && "ME.PRO", p.gitlab && "GitLab", p.github && "GitHub", p.jira && "Jira"].filter(Boolean) as string[];
   const model = MODELS.find((m) => m.alias === p.settings.model)?.label ?? "Modelo da conta";
   const effort = EFFORTS.find((e) => e.level === p.settings.effort)?.label.toLowerCase() ?? "esforço padrão";
   const rows: Check[] = [
-    pendingEnv.length === 0
-      ? { id: "claude", state: "ok", title: "Ambiente", detail: "Claude Code e Git prontos." }
-      : { id: "claude", state: "warn", title: "Ambiente", detail: `Pendente: ${pendingEnv.map((c) => c.title.toLowerCase()).join(", ")}.` },
+    envRow,
     p.projects.length > 0
       ? { id: "git", state: "ok", title: `${p.projects.length} ${p.projects.length === 1 ? "projeto" : "projetos"}`, detail: p.projects.map((x) => x.name).join(", ") }
       : { id: "git", state: "warn", title: "Nenhum projeto", detail: "Adicione pelo + da barra lateral para abrir uma tarefa." },
@@ -601,20 +598,27 @@ function DoneStep(p: Props & { env: EnvReport | null }) {
       detail: `${MODE_LABEL[p.settings.permissionMode] ?? MODE_LABEL.default} · ${p.settings.notify ? "notificações ligadas" : "notificações desligadas"}`,
     },
   ];
+  const envOk = envRow.state === "ok";
+  const ready = envOk && p.projects.length > 0;
+  const recheck = !envOk && (
+    <button type="button" className="btn btn-ghost btn-small" disabled={p.checking} onClick={p.onRecheck}>
+      {p.checking ? "Conferindo…" : "Verificar de novo"}
+    </button>
+  );
   return (
     <>
       <div className="onb-done">
-        <span className="onb-done-ico">
-          <CheckIcon />
+        <span className="onb-done-ico" data-warn={!ready || undefined}>
+          {ready ? <CheckIcon /> : <WarnIcon />}
         </span>
         <div>
-          <div className="onb-eyebrow">Tudo pronto</div>
-          <h1>{p.projects.length > 0 ? "Pode abrir a primeira tarefa" : "Falta só um projeto"}</h1>
+          <div className="onb-eyebrow">{ready ? "Tudo pronto" : "Quase lá"}</div>
+          <h1>{ready ? "Pode abrir a primeira tarefa" : !envOk ? "Falta conferir o ambiente" : "Falta só um projeto"}</h1>
         </div>
       </div>
       <div className="onb-group">
         {rows.map((c) => (
-          <CheckRow key={c.title} check={c} />
+          <CheckRow key={c.title} check={c} action={c === envRow ? recheck : undefined} />
         ))}
       </div>
       <p className="onb-callout muted small">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EnvReport } from "./diagnostics";
-import { canContinue, envChecks, envSummary, listPt, shouldOnboard } from "./onboarding";
+import { canContinue, envChecks, envDoneRow, envSummary, listPt, shouldOnboard } from "./onboarding";
 
 const ok: EnvReport = {
   os: "windows x86_64 · Microsoft Windows [versão 10.0.26100]",
@@ -63,5 +63,17 @@ describe("listPt", () => {
     expect(listPt(["A"])).toBe("A");
     expect(listPt(["A", "B"])).toBe("A e B");
     expect(listPt(["A", "B", "C"])).toBe("A, B e C");
+  });
+});
+
+describe("ambiente na etapa Pronto", () => {
+  it("sem resultado nunca diz pronto", () => {
+    expect(envDoneRow(null, "falhou")).toMatchObject({ state: "warn" });
+    expect(envDoneRow(null, "falhou").detail).toContain("Verifique de novo");
+    expect(envDoneRow(null, null)).toMatchObject({ state: "pending" });
+  });
+  it("com resultado, pronto só sem pendência", () => {
+    expect(envDoneRow(ok, null)).toMatchObject({ state: "ok" });
+    expect(envDoneRow({ ...ok, claude: null }, null)).toMatchObject({ state: "warn" });
   });
 });

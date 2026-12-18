@@ -463,6 +463,8 @@ mockIPC(
         };
       case "env_check": {
         const mode = params.get("ambiente");
+        // ?ambiente=erro: a conferência falha (a pessoa pode pular e seguir).
+        if (mode === "erro") throw "Não foi possível conferir o ambiente.";
         const noClaude = mode === "sem-claude";
         return {
           os: "windows x86_64 · Microsoft Windows [versão 10.0.26100.2605]",

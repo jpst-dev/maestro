@@ -91,6 +91,21 @@ export function envSummary(env: EnvReport | null): "ok" | "warn" | null {
   return envChecks(env).some((c) => !c.optional && (c.state === "warn" || c.state === "missing")) ? "warn" : "ok";
 }
 
+/**
+ * Linha do ambiente na etapa Pronto. Sem resultado (a conferência falhou ou
+ * ainda não voltou) nunca diz "pronto": quem pulou a etapa vê o estado real.
+ */
+export function envDoneRow(env: EnvReport | null, error: string | null): Check {
+  if (!env)
+    return error
+      ? { id: "claude", state: "warn", title: "Ambiente", detail: "Não deu para conferir o Claude Code e o Git. Verifique de novo." }
+      : { id: "claude", state: "pending", title: "Ambiente", detail: "Conferindo o Claude Code e o Git…" };
+  const pending = envChecks(env).filter((c) => !c.optional && (c.state === "warn" || c.state === "missing"));
+  return pending.length === 0
+    ? { id: "claude", state: "ok", title: "Ambiente", detail: "Claude Code e Git prontos." }
+    : { id: "claude", state: "warn", title: "Ambiente", detail: `Pendente: ${pending.map((c) => c.title.toLowerCase()).join(", ")}.` };
+}
+
 /** "A", "A e B", "A, B e C". */
 export function listPt(items: string[]): string {
   if (items.length < 2) return items.join("");
