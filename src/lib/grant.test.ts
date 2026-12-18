@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import { canRelaunch, grantFor, grantSessions, grantStamp } from "./grant";
+import { canRelaunch, grantDiffers, grantFor, grantSessions, grantStamp, staleGrant } from "./grant";
 
 const work = { key: "PI-5877", kind: "pdd" as const };
 const at = new Date(2026, 11, 8).getTime();
@@ -61,5 +61,24 @@ describe("concessão por PDD", () => {
     expect(canRelaunch(filha)).toBe(true);
     expect(canRelaunch({ ...filha, status: "working" })).toBe(false);
     expect(canRelaunch({ ...filha, status: "paused" })).toBe(false);
+  });
+});
+
+describe("concessão aplicada em cada abertura", () => {
+  const stamp = grantStamp(grantFor(filha, all));
+  const revoked = [painel, { ...maestro, grant: null }, fora];
+
+  it("diverge só para aba que abriu com outra concessão", () => {
+    expect(grantDiffers({ ...filha, grantApplied: stamp }, all)).toBe(false);
+    // Revogada depois de abrir: ainda segue a antiga, e aceitaria pedido colado.
+    const aberta = { ...filha, grantApplied: stamp };
+    expect(grantDiffers(aberta, [...revoked, aberta])).toBe(true);
+    expect(staleGrant(aberta, [...revoked, aberta])).toBe(true);
+    // Abriu sem concessão e depois ganhou uma: falta aplicar, mas não é antiga.
+    const semNada = { ...filha, grantApplied: "" };
+    expect(grantDiffers(semNada, all)).toBe(true);
+    expect(staleGrant(semNada, all)).toBe(false);
+    // Ainda não abriu (pausada ou abrindo): recebe a atual quando abrir.
+    expect(grantDiffers({ ...filha, grantApplied: undefined }, revoked)).toBe(false);
   });
 });

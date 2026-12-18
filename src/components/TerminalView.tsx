@@ -3,7 +3,7 @@ import { invoke } from "../lib/diagnostics";
 import { enableGpu, getTerminal } from "../lib/terminals";
 import { isMac, matchShortcut, terminalKey } from "../lib/shortcuts";
 import type { resumeRequest } from "../lib/restore";
-import type { GrantSpec } from "../lib/grant";
+import { grantStamp, type GrantSpec } from "../lib/grant";
 import { attachmentRef, pasteImages } from "../lib/chat";
 import { useFileDrop } from "../lib/drop";
 
@@ -30,7 +30,8 @@ type Props = {
   shell?: boolean;
   /** Concessão do PDD para o Claude desta aba (só vale ao abrir). */
   grant?: GrantSpec | null;
-  onStarted: (id: string) => void;
+  /** `grant` é a identidade da concessão que foi de fato nesta abertura. */
+  onStarted: (id: string, grant: string) => void;
   onSpawnError: (id: string, message: string) => void;
 };
 
@@ -57,6 +58,7 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       return;
     }
     entry.spawned = true;
+    const stamp = grantStamp(grant ?? null);
     invoke("pty_spawn", {
       id: sessionId,
       cwd,
@@ -71,7 +73,7 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       shell,
       grant: grant ?? null,
     })
-      .then(() => onStarted(sessionId))
+      .then(() => onStarted(sessionId, stamp))
       .catch((e) => {
         entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
         onSpawnError(sessionId, String(e));

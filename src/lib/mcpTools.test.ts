@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Project, Session } from "../types";
 import { findProject, runTool, type McpContext } from "./mcpTools";
+import { grantFor, grantStamp } from "./grant";
 import { MEWEB_DRAFT, type RepoConfig } from "./recipe";
 import { MAESTRO_PROJECT, MAESTRO_PROJECT_ID } from "./maestro";
 import type { MeproCard } from "./mepro";
@@ -243,6 +244,27 @@ describe("ferramentas", () => {
     }
     expect((await runTool("send_to_session", { session: "API", message: "x" }, c("idle"))).text).toContain("própria sessão");
     expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("send_to_session recusa aba que ainda segue uma concessão revogada", async () => {
+    const sendText = vi.fn(async () => {});
+    const work = { key: "PI-5877", kind: "pdd" as const };
+    const coord: Session = { id: "co", projectId: "p1", title: "Coordena", status: "idle", branch: null, cwd: "c", work };
+    const grant = { coordinator: "co", items: ["code" as const], at: 0 };
+    const maestro: Session = { id: "m", projectId: "p1", title: "Maestro", kind: "maestro", status: "idle", branch: null, cwd: "c", work, grant };
+    const tab: Session = { id: "t", projectId: "p1", title: "Aba", status: "finished", branch: null, cwd: "c", work };
+    const applied = grantStamp(grantFor(tab, [coord, maestro, tab]));
+    const old = { ...tab, grantApplied: applied };
+    const revoked = { ...maestro, grant: null };
+    const r = await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [coord, revoked, old], sendText }));
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("concessão do PDD que não vale mais");
+    expect(sendText).not.toHaveBeenCalled();
+    // Reaberta sem concessão: volta a aceitar mensagem comum.
+    const fresh = { ...tab, grantApplied: "" };
+    expect((await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [coord, revoked, fresh], sendText }))).ok).toBe(true);
+    // Com a concessão valendo, também.
+    expect((await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [coord, maestro, old], sendText }))).ok).toBe(true);
   });
 
   it("commit_info dá o começo do commit com a sigla e o tempo, e zera depois do commit", async () => {

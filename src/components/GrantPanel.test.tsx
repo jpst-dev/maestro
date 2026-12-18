@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Session } from "../types";
+import { grantFor, grantStamp } from "../lib/grant";
+import { GrantPanel, grantRows, stateOf } from "./GrantPanel";
+
+const work = { key: "PI-5877", kind: "pdd" as const };
+const base = { projectId: "p", status: "idle" as const, branch: null, cwd: "c", work };
+const grant = { coordinator: "m", items: ["code" as const], at: 0 };
+const maestro: Session = { ...base, id: "m", title: "Maestro", kind: "maestro", grant };
+const ocupada: Session = { ...base, id: "r6", title: "PI-6034", status: "working" };
+const parada: Session = { ...base, id: "r7", title: "PI-6037" };
+const pausada: Session = { ...base, id: "r8", title: "PI-6038", status: "paused" };
+const all = [maestro, ocupada, parada, pausada];
+// Todas abriram com a concessão (a pausada nunca abriu).
+const applied = all.map((s) => (s.status === "paused" ? s : { ...s, grantApplied: grantStamp(grantFor(s, all)) }));
+const revoked = applied.map((s) => (s.id === "m" ? { ...s, grant: null } : s));
+
+describe("painel da concessão", () => {
+  it("com a concessão valendo, lista as abas alcançadas", () => {
+    expect(grantRows(maestro, applied).map((s) => s.id)).toEqual(["m", "r6", "r7", "r8"]);
+    expect(stateOf(applied[1], applied)).toBe("valendo");
+    expect(stateOf(pausada, applied)).toBe("vale quando você abrir a aba");
+  });
+
+  it("depois de revogar, mostra a aba ocupada como pendente em vez de sumir", () => {
+    const m = revoked[0];
+    expect(grantRows(m, revoked).map((s) => s.id)).toEqual(["m", "r6", "r7"]);
+    expect(stateOf(revoked[1], revoked)).toBe("vale quando o Claude parar (o app reabre sozinho)");
+    const html = renderToStaticMarkup(<GrantPanel maestro={m} sessions={revoked} onApply={() => {}} />);
+    expect(html).toContain("Revogação pendente nestas abas");
+    const list = html.slice(html.indexOf("grant-tabs"));
+    expect(list).toContain("PI-6034");
+    expect(list).not.toContain("PI-6038");
+  });
+
+  it("aba reaberta sem a concessão sai da lista", () => {
+    const done = revoked.map((s) => ({ ...s, grantApplied: "" }));
+    expect(grantRows(done[0], done)).toEqual([]);
+    expect(renderToStaticMarkup(<GrantPanel maestro={done[0]} sessions={done} onApply={() => {}} />)).not.toContain("Revogação pendente");
+  });
+});

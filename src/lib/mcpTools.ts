@@ -7,7 +7,7 @@ import { lookOf, LOOK_LABEL } from "./attention";
 import { EMPTY_RECIPE, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "./recipe";
 import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./source";
 import { MAESTRO_PROJECT_ID } from "./maestro";
-import { originLabel } from "./grant";
+import { originLabel, staleGrant } from "./grant";
 import { meproKey } from "./mepro";
 import type { Classified } from "./work";
 
@@ -229,6 +229,9 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         exited: "está com o Claude encerrado",
       };
       if (why[s.status]) return { ok: false, text: `A sessão "${s.title}" ${why[s.status]}.` };
+      // Com a concessão antiga, a aba trataria o pedido colado como do usuário.
+      if (staleGrant(s, ctx.sessions))
+        return { ok: false, text: `A sessão "${s.title}" ainda está com uma concessão do PDD que não vale mais. O app reabre o Claude dela com a regra atual assim que ele parar; mande depois (ou peça ao usuário para aplicar de novo no Resumo da aba maestro).` };
       if (!ctx.sendText) return { ok: false, text: "Não disponível." };
       const from = ctx.sessions.find((x) => x.id === ctx.sessionId);
       const origin = from ? originLabel(from) : "outra aba";

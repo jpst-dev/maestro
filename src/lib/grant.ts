@@ -133,6 +133,20 @@ export function grantSessions(maestro: Session, sessions: Session[], coordinator
   return sessions.filter((s) => s.id === coordinator || (s.kind !== "maestro" && !!key && s.work?.key === key));
 }
 
+/**
+ * O Claude da aba abriu com uma concessão diferente da que vale hoje? Só conta
+ * aba que já abriu (`grantApplied` é o que foi de fato no `pty_spawn`); aba
+ * pausada ou ainda abrindo recebe a configuração atual quando abrir.
+ */
+export const grantDiffers = (s: Session, sessions: Session[]) =>
+  s.grantApplied !== undefined && s.grantApplied !== grantStamp(grantFor(s, sessions));
+
+/**
+ * A aba ainda segue uma concessão que não vale mais (revogada ou mudada) e
+ * aceitaria pedidos colados da coordenadora com base nela.
+ */
+export const staleGrant = (s: Session, sessions: Session[]) => !!s.grantApplied && grantDiffers(s, sessions);
+
 /** Pode reabrir agora para aplicar? Só com o Claude aberto e parado (não trabalhando, esperando você, pausado nem esperando o preparo). */
 export const canRelaunch = (s: Session) =>
   (s.status === "idle" || s.status === "finished" || s.status === "error" || s.status === "exited") && !(s.waitForSetup && s.prep && !s.prep.done);
