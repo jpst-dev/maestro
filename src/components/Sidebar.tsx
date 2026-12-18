@@ -151,8 +151,10 @@ export function Sidebar(p: Props) {
   const row = (s: Session, depth = 0, inWork = false, sub?: string) => {
     const proj = projectOf(s);
     const g = glanceOf(s, now);
-    const detail = sub ?? g.detail ?? statusLabel(s);
+    // "Pronta" não se escreve: o ícone já diz. Só o que foge disso vira texto.
+    const detail = sub ?? g.detail ?? (lookOf(s) === "ready" && !s.opening ? "" : statusLabel(s));
     const key = s.kind === "maestro" ? null : s.card?.key ?? null;
+    const subMono = inWork && s.kind !== "maestro" && !!proj;
     return s.id === renaming ? (
       <div key={s.id} className="session-row" data-depth={depth || undefined} aria-current="page">
         <StatusIcon look={lookOf(s)} size={12} label={statusLabel(s)} />
@@ -183,7 +185,7 @@ export function Sidebar(p: Props) {
           aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
           data-detail=""
           data-work-row={inWork || undefined}
-          title={[s.title, s.card && s.kind !== "maestro" ? s.card.key : null, s.summary, s.branch, proj?.name, "Duplo clique ou F2 para renomear"].filter(Boolean).join("\n")}
+          title={[s.title, s.card && s.kind !== "maestro" ? s.card.key : null, s.summary, s.branch, proj?.name].filter(Boolean).join("\n")}
           onClick={() => p.onSelect(s.id)}
           onDoubleClick={() => startRename(s.id)}
           onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
@@ -203,11 +205,13 @@ export function Sidebar(p: Props) {
               <span className="session-title">{s.kind === "maestro" ? "Maestro do PDD" : displayTitle(s.title, s.card?.key, proj?.name, s.card ? p.cards[s.card.key]?.titulo : null)}</span>
               {g.age && <span className="session-age" data-tone={g.tone}>{g.age}</span>}
             </span>
-            <span className="session-sub">
-              {inWork && s.kind !== "maestro" && proj && <Monogram project={proj} size={14} />}
-              {key && <span className="session-sub-key mono" data-tone={g.tone}>{key}</span>}
-              <span className="session-detail" data-tone={g.tone}>{detail}</span>
-            </span>
+            {(subMono || key || detail) && (
+              <span className="session-sub">
+                {subMono && <Monogram project={proj} size={14} />}
+                {key && <span className="session-sub-key mono" data-tone={g.tone}>{key}</span>}
+                {detail && <span className="session-detail" data-tone={g.tone}>{detail}</span>}
+              </span>
+            )}
           </span>
         </button>
         <span className="session-actions">

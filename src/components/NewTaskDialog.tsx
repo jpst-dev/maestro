@@ -250,13 +250,14 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     sending && files.length > 0 && "Na abertura, os anexos são copiados para a pasta do PDD e a referência a cada um entra uma vez no fim do pedido.",
     "O texto orienta a coordenação; permissões e ferramentas do maestro não mudam com ele.",
   ].filter((n): n is string => !!n);
-  const originLabels = { settings: "Padrão", manual: "Manual", profile: "Perfil", cli: "Argumentos extras" };
   const effective = [
     { value: MODE_LABEL[launch.mode] ?? launch.mode, from: origins.mode },
     { value: modelOpts.find(m => m.value === launch.model)?.label ?? launch.model ?? "Modelo da conta", from: origins.model },
     { value: effortOpts.find(e => e.value === launch.effort)?.label ?? launch.effort ?? "Esforço padrão", from: origins.effort },
   ];
   const launchSummary = effective.map(item => item.value).join(" · ");
+  // O que os Argumentos extras impõem: o campo do Avançado não mostra esse valor.
+  const forced = effective.filter(item => item.from === "cli").map(item => item.value);
   const maestroSummary = [pickLabel(model, settings.maestroModel || settings.model, modelOpts), pickLabel(effort, settings.maestroEffort || settings.effort, effortOpts, "esforço")].join(" · ");
   const pickFiles = async () => {
     const picked = await open({ multiple: true }).catch(() => null);
@@ -396,20 +397,19 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                 {(classified.kind === "repo-task" || classified.kind === "bug-task") && <>. A aba entra no grupo de {classified.work.key}.</>}
               </>
             ) : (
-              source.kind === "card" && !classifying && <>· o Claude abre lendo o card {source.key} e espera você confirmar o plano.</>
+              // O Primeiro pedido, logo abaixo, já mostra o que o Claude recebe: aqui fica só o que foi reconhecido.
+              null
             )}
             {classifying && <> · lendo o card no ME.PRO…</>}
-            {source.kind === "jira" && !issue && <>· o Claude abre lendo a issue {source.key}{jiraConnected ? "" : " (conecte o Jira nas Configurações para trazer o texto)"}.</>}
-            {source.kind === "issue" && !issue && <>· o Claude abre lendo a issue #{source.number}.</>}
+            {source.kind === "jira" && !issue && !jiraConnected && <>· conecte o Jira nas Configurações para trazer o texto.</>}
             {issue && (
               <>
                 · <span className="source-title">{issue.title}</span>
-                {(issue.kind || issue.status) && <span className="muted"> ({[issue.kind, issue.status].filter(Boolean).join(" · ")})</span>}. O Claude abre com o texto dela.
+                {(issue.kind || issue.status) && <span className="muted"> ({[issue.kind, issue.status].filter(Boolean).join(" · ")})</span>}
               </>
             )}
             {reading && <> · lendo…</>}
             {current && "error" in current && <span className="source-error"> · {current.error}</span>}
-            {source.kind === "link" && <>· o Claude abre lendo o link.</>}
           </p>
         )}
 
@@ -594,11 +594,13 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                 </div>
                 {/* Fechado, o resumo já fica amarelo; as frases aparecem aqui, ao lado do que dá para mudar. */}
                 {warnings.map(w => <p key={w} className="small hint warning-text">{w}</p>)}
-                <div className="profile-origins">
-                  {effective.map(({ value, from }, i) => (
-                    <span key={i} data-origin={from}>{value} · {originLabels[from]}</span>
-                  ))}
-                </div>
+                {forced.length > 0 && (
+                  <div className="profile-origins">
+                    {forced.map(value => (
+                      <span key={value} data-origin="cli">{value} · Argumentos extras</span>
+                    ))}
+                  </div>
+                )}
               </div>
             </details>
 

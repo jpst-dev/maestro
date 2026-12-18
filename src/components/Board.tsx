@@ -118,7 +118,6 @@ export function Board(p: Props) {
             <span>{p.backTo ? `Voltar para ${p.backTo}` : "Voltar às sessões"}</span>
           </button>
           <h1>Quadro</h1>
-          <span className="board-sub">Do trabalho à revisão e ao merge</span>
         </div>
         <span className="spacer" />
         {p.archivedCount > 0 && (
@@ -127,16 +126,19 @@ export function Board(p: Props) {
             Arquivadas <span className="board-count">{p.archivedCount}</span>
           </button>
         )}
-        <span className="board-live" data-live={(p.connected.length > 0 && !!time) || undefined}>
-          {p.connected.length > 0 ? (time ? `${providers} · última consulta às ${time}` : `Buscando no ${providers}…`) : "Sem GitHub, GitLab ou servidor de build, só o estado do Claude"}
-        </span>
+        {/* Só a hora fica à vista; de onde veio está na dica. Sem conexão, o botão ao lado já diz o que falta. */}
+        {p.connected.length > 0 && (
+          <span className="board-live" data-live={!!time || undefined} data-tip={time ? `${providers} · última consulta às ${time}` : undefined} data-tip-side="below-end">
+            {time ?? `Buscando no ${providers}…`}
+          </span>
+        )}
         {p.connected.length > 0 ? (
           <button type="button" className="btn btn-ghost btn-small board-refresh" onClick={p.onRefresh} disabled={p.refreshing} data-spin={p.refreshing || undefined}>
             <RefreshIcon />
             {p.refreshing ? "Atualizando…" : "Atualizar"}
           </button>
         ) : (
-          <button type="button" className="btn btn-primary btn-small" onClick={p.onConnect}>
+          <button type="button" className="btn btn-primary btn-small" onClick={p.onConnect} data-tip="Sem GitHub, GitLab ou servidor de build, o Quadro mostra só o estado do Claude" data-tip-side="below-end">
             Conectar GitHub ou GitLab
           </button>
         )}
@@ -278,9 +280,9 @@ function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: St
             {empty ? (
               <div className="board-story-open">
                 {onOpenMaestro && (
-                  <button type="button" className="btn btn-ghost btn-small" onClick={() => onOpenMaestro(pddKey, h.key)}>
+                  <button type="button" className="btn btn-ghost btn-small" onClick={() => onOpenMaestro(pddKey, h.key)} data-tip={`Abre o maestro de ${pddKey} para ele abrir as abas de ${h.key}`} data-tip-side="below-start">
                     <PlusIcon />
-                    Abrir as abas de {h.key} pelo maestro
+                    Abrir abas
                   </button>
                 )}
               </div>

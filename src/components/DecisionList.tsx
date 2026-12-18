@@ -41,8 +41,11 @@ export function DecisionList({ rows, selectedId, projectName, onOpen, lastFact }
                       {since != null && <time title={new Date(since).toLocaleString("pt-BR")}>{ago(since, now)}</time>}
                     </span>
                     <strong>{session.title}</strong>
-                    <span className="decision-label">{first.label}</span>
-                    <span className="decision-action">{first.action}<ForwardIcon /></span>
+                    {/* Motivo e ação na mesma linha; se a barra estiver estreita, a ação desce. */}
+                    <span className="decision-foot">
+                      <span className="decision-label">{first.label}</span>
+                      <span className="decision-action">{first.action}<ForwardIcon /></span>
+                    </span>
                   </button>
                   {!!others.length && (
                     <details>

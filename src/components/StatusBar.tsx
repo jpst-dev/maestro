@@ -54,7 +54,6 @@ export function StatusBar({ sessions, onSettings }: { sessions: Session[]; onSet
         <>
           <span className="statusbar-sep" aria-hidden="true" />
           <span className="statusbar-group" aria-label="Uso do plano">
-            <span>Uso do plano</span>
             {items.map((it) => (
               <span key={it.def.key} className="statusbar-usage" data-level={it.level} data-tip={it.tip} data-tip-side="above-start" tabIndex={0} role="img" aria-label={it.tip}>
                 <span>{it.def.label}</span>
@@ -62,7 +61,8 @@ export function StatusBar({ sessions, onSettings }: { sessions: Session[]; onSet
                   <span style={{ width: `${it.pct}%` }} />
                 </span>
                 <span className="usage-limit-value">{Math.round(it.pct)}%</span>
-                {it.reset && <span className="statusbar-reset">· {it.reset}</span>}
+                {/* O reinício só importa quando o uso aperta; fora disso fica na dica. */}
+                {it.reset && it.level !== "ok" && <span className="statusbar-reset">· {it.reset}</span>}
               </span>
             ))}
           </span>
