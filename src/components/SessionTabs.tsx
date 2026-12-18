@@ -3,7 +3,6 @@ import type { Project, Session } from "../types";
 import { Monogram } from "./Monogram";
 import { LOGO } from "../lib/logo";
 import { lookOf, statusLabel } from "../lib/attention";
-import { displayTitle } from "../lib/projects";
 import type { FileTab } from "./code/CodePanel";
 import { ClaudeIcon, CloseIcon, FileIcon, PlusIcon, TerminalIcon } from "./Icons";
 import { StatusIcon } from "./StatusBadge";
@@ -14,9 +13,7 @@ export type CenterTab = "claude" | `sh:${number}` | `file:${string}`;
 
 type Props = {
   session: Session;
-  /** Título do card no ME.PRO, para a sessão nomeada só com a chave. */
-  cardTitle?: string | null;
-  /** Projeto da sessão: dá a sigla da aba, a cor da linha e tira a etiqueta [projeto] do título. */
+  /** Projeto da sessão: dá a sigla da aba e a cor da linha. */
   project?: Project;
   shells: number[];
   files: FileTab[];
@@ -35,7 +32,7 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
  * Abas da sessão, como num navegador: o Claude primeiro, depois os terminais
  * abertos pelo "+" e os arquivos abertos pela coluna da direita.
  */
-export function SessionTabs({ session, cardTitle, project, shells, files, active, onSelect, onClose, onPin, onNewTerminal, menu }: Props) {
+export function SessionTabs({ session, project, shells, files, active, onSelect, onClose, onPin, onNewTerminal, menu }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
@@ -97,7 +94,8 @@ export function SessionTabs({ session, cardTitle, project, shells, files, active
             <span className="tab-claude"><ClaudeIcon /></span>
           )}
           <span className="tab-text">
-            <span className="tab-title">{session.kind === "maestro" ? session.title : displayTitle(session.title, session.card?.key, project?.name, cardTitle)}</span>
+            {/* O título da sessão já está no cabeçalho logo abaixo (e na dica desta aba): aqui a aba diz o que ela é. */}
+            <span className="tab-title">{session.kind === "maestro" ? "Maestro" : "Claude"}</span>
           </span>
         </button>
         {/* O status e o X dividem o lugar: com o mouse em cima, a bolinha vira o fechar. */}

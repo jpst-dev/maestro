@@ -1347,11 +1347,10 @@ export default function App() {
               className="attention-pill"
               disabled={!next}
               onClick={goToNext}
-              data-tip={next ? `Ir para ${nextProject?.name ?? ""} · ${next.session.title}` : "Nenhuma outra sessão precisa de você"}
+              data-tip={next ? `Ir para ${nextProject?.name ?? ""} · ${next.session.title} (${shortcutLabel("U")})` : "Nenhuma outra sessão precisa de você"}
             >
               <AttentionIcon />
               <b>{visibleDecisions.length === pending ? pending : visibleDecisions.length + "/" + pending}</b> {visibleDecisions.length === 1 ? "precisa" : "precisam"} de você
-              <span className="mono">{shortcutLabel("U")}</span>
             </button>
           )}
           {!isMac && <WindowControls />}
@@ -1461,7 +1460,6 @@ export default function App() {
           {current && (
             <SessionTabs
               session={current}
-              cardTitle={current.card ? meproCards[current.card.key]?.titulo : null}
               project={currentProject}
               shells={centerOf(current.id).shells}
               files={fileTabs[current.id] ?? []}
@@ -1490,8 +1488,9 @@ export default function App() {
                   <span title={current.cwd}>pasta do PDD</span>
                 ) : (
                   <>
-                    <span className="mono" title="Branch da sessão">{current.branch ?? "sem git"}</span>
-                    <span title={current.cwd}>{current.worktreePath ? "worktree própria" : "pasta principal"}</span>
+                    <span className="mono" title={`Branch da sessão\n${current.worktreePath ? "Worktree própria" : "Pasta principal"}: ${current.cwd}`}>{current.branch ?? "sem git"}</span>
+                    {/* Worktree própria é o caso comum e fica na dica da branch; só a pasta principal aparece. */}
+                    {!current.worktreePath && <span title={current.cwd}>pasta principal</span>}
                   </>
                 )}
                 {current.card && (

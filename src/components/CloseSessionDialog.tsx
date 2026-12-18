@@ -72,8 +72,8 @@ export function CloseSessionDialog({ session, mainPath, onConfirm, onCancel }: P
     <dialog ref={ref} className="dialog dialog-scroll" onClose={onCancel}>
       <h2>Fechar “{session.title}”</h2>
       <p className="muted">
-        Esta sessão roda na worktree <span className="mono">{session.branch ?? session.worktreePath}</span>. Quer remover a
-        pasta da worktree? A branch e os commits continuam no repositório.
+        Remover também a pasta da worktree <span className="mono">{session.branch ?? session.worktreePath}</span>? A branch e os
+        commits continuam no repositório.
       </p>
       {!safety && (
         <p className="muted" role="status">
