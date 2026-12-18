@@ -6,6 +6,12 @@ import type { Session } from "../types";
 const base: Session = { id: "a", projectId: "p", title: "PF-1", status: "working", branch: "feature/PF-1", cwd: "C:/wt/PF-1/meweb" };
 
 describe("toSaved", () => {
+  it("não grava a abertura nem a recuperação de permissões do processo local", () => {
+    const [saved] = toSaved([{ ...base, grantApplied: "old", grantOpening: "new", grantRetry: "stop" }]);
+    expect(saved).not.toHaveProperty("grantOpening");
+    expect(saved).not.toHaveProperty("grantRetry");
+    expect(saved).not.toHaveProperty("grantApplied");
+  });
   it("não guarda pedido inicial, estado nem limites", () => {
     const [s] = toSaved([
       {

@@ -59,6 +59,7 @@ type PanelState = {
   inspector: "summary" | "browser" | "files";
   showIgnored: boolean;
   changes: Change[];
+  changesUnavailable?: boolean;
   /** A área do editor está aberta (só depois de abrir um arquivo). */
   editor: boolean;
   /** Conta as aberturas de arquivo: o app mostra a aba do arquivo a cada uma. */
@@ -195,7 +196,9 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   const githubUrl = ship?.githubUrl ?? "";
   const gitlabUrl = ship?.gitlabUrl ?? "";
   const refreshChanges = useCallback(async () => {
-    panel.changes = await invoke<Change[]>("git_changes", { root }).catch(() => []);
+    const changes = await invoke<Change[]>("git_changes", { root }).catch(() => null);
+    panel.changesUnavailable = changes === null;
+    if (changes) panel.changes = changes;
     bump();
     if (shipOn) invoke<ShipInfo>("ship_info", { root, githubUrl, gitlabUrl }).then(setInfo, () => {});
   }, [root, panel, shipOn, githubUrl, gitlabUrl]);
@@ -1081,11 +1084,13 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       )}
       {ship && shipping && (
         <ShipDialog
+          key={root}
           mode={shipping}
           root={root}
           ship={ship}
           info={info}
           changes={panel.changes}
+          unavailable={panel.changesUnavailable}
           onClose={() => setShipping(null)}
           onDone={(msg) => {
             setShipping(null);

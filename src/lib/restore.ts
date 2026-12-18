@@ -11,7 +11,7 @@ export const RESUME_MODES: [ResumeMode, string][] = [
 ];
 
 /** Aba como fica guardada no disco: sem o que só vale com o app aberto. */
-export type SavedSession = Omit<Session, "status" | "unseen" | "attentionAt" | "tool" | "subagents" | "error" | "prep" | "prompt" | "context" | "workingSince" | "restarts" | "grantApplied">;
+export type SavedSession = Omit<Session, "status" | "unseen" | "attentionAt" | "tool" | "subagents" | "error" | "prep" | "prompt" | "context" | "workingSince" | "restarts" | "grantApplied" | "grantOpening" | "grantRetry">;
 
 /** Aba que estava trabalhando ou esperando você quando o app fechou. */
 const busy = (s: Session) => s.status === "working" || s.status === "input" || (s.status === "paused" && !!s.interrupted);
@@ -20,7 +20,7 @@ export function toSaved(sessions: Session[]): SavedSession[] {
   // Aba ainda abrindo não tem Claude nem pasta certa: some ao fechar o app.
   return sessions.filter((s) => !s.opening).map((s) => {
     // O primeiro pedido e o texto da issue nunca são repetidos: a conversa já os tem.
-    const { status: _st, unseen: _u, attentionAt: _a, tool: _t, subagents: _sa, error: _e, prep: _p, prompt: _pr, context: _c, restarts: _r, grantApplied: _g, workingSince, usage, ...rest } = s;
+    const { status: _st, unseen: _u, attentionAt: _a, tool: _t, subagents: _sa, error: _e, prep: _p, prompt: _pr, context: _c, restarts: _r, grantApplied: _g, grantOpening: _go, grantRetry: _gr, workingSince, usage, ...rest } = s;
     return {
       ...rest,
       // O trecho em andamento entra no total; o relógio não segue com o app fechado.

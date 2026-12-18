@@ -30,12 +30,14 @@ type Props = {
   shell?: boolean;
   /** Concessão do PDD para o Claude desta aba (só vale ao abrir). */
   grant?: GrantSpec | null;
+  generation?: number;
+  onStarting?: (id: string, generation: number, grant: string) => void;
   /** `grant` é a identidade da concessão que foi de fato nesta abertura. */
-  onStarted: (id: string, grant: string) => void;
-  onSpawnError: (id: string, message: string) => void;
+  onStarted: (id: string, generation: number, grant: string) => void;
+  onSpawnError: (id: string, generation: number, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, grant, onStarted, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, grant, generation = 0, onStarting, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   // Arquivo colado ou solto entra como @caminho no Claude; no terminal comum, entre aspas.
   const typePaths = (paths: string[]) => {
@@ -59,6 +61,7 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
     }
     entry.spawned = true;
     const stamp = grantStamp(grant ?? null);
+    onStarting?.(sessionId, generation, stamp);
     invoke("pty_spawn", {
       id: sessionId,
       cwd,
@@ -73,10 +76,10 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       shell,
       grant: grant ?? null,
     })
-      .then(() => onStarted(sessionId, stamp))
+      .then(() => onStarted(sessionId, generation, stamp))
       .catch((e) => {
         entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
-        onSpawnError(sessionId, String(e));
+        onSpawnError(sessionId, generation, String(e));
       });
   };
 

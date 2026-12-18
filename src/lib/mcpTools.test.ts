@@ -238,7 +238,7 @@ describe("ferramentas", () => {
     const mk = (status: Session["status"]): Session => ({ id: "alvo", projectId: "p1", title: "Alvo", status, branch: null, cwd: "c" });
     const c = (status: Session["status"]) => ctx({ sessions: [...sessions, mk(status)], sendText });
     expect((await runTool("send_to_session", { session: "Alvo", message: "contrato mudou" }, c("finished"))).ok).toBe(true);
-    expect(sendText).toHaveBeenCalledWith("alvo", "[Mensagem da aba API, pelo Maestro]\ncontrato mudou");
+    expect(sendText).toHaveBeenCalledWith("alvo", "[Mensagem da aba API, pelo Maestro]\ncontrato mudou", "s1");
     for (const st of ["working", "input", "paused", "exited"] as const) {
       expect((await runTool("send_to_session", { session: "Alvo", message: "x" }, c(st))).ok).toBe(false);
     }
@@ -262,6 +262,12 @@ describe("ferramentas", () => {
     expect(sendText).not.toHaveBeenCalled();
     // Reaberta sem concessão: volta a aceitar mensagem comum.
     const fresh = { ...tab, grantApplied: "" };
+    const staleSource = { ...coord, grantApplied: grantStamp(grantFor(coord, [coord, maestro, tab])) };
+    for (const pair of [[staleSource, fresh], [coord, { ...fresh, grantOpening: applied }]]) {
+      const result = await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [revoked, ...pair], sendText }));
+      expect(result.ok).toBe(false);
+    }
+    expect(sendText).not.toHaveBeenCalled();
     expect((await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [coord, revoked, fresh], sendText }))).ok).toBe(true);
     // Com a concessão valendo, também.
     expect((await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [coord, maestro, old], sendText }))).ok).toBe(true);

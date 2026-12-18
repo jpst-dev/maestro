@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { defaultTarget, prTitle, reviewMessage, requestKind, sendBlock } from "./ship";
+import { defaultTarget, prTitle, reviewMessage, requestKind, sendBlock, sameChanges } from "./ship";
+
+describe("conferência antes do commit e do PR", () => {
+  const a = { path: "src/a.ts", status: "M" } as const;
+  const b = { path: "novo.txt", status: "?" } as const;
+  it("a atualização em segundo plano não confirma inclusões, remoções ou trocas", () => {
+    expect(sameChanges([a], [a, b])).toBe(false);
+    expect(sameChanges([a, b], [b])).toBe(false);
+    expect(sameChanges([a], [b])).toBe(false);
+    expect(sameChanges([], [b])).toBe(false);
+    expect(sameChanges([a], [{ ...a, status: "D" }])).toBe(false);
+  });
+  it("mantém a conferência se a lista foi só relida em outra ordem", () => {
+    expect(sameChanges([a, b], [{ ...b }, { ...a }])).toBe(true);
+    expect(sameChanges([], [])).toBe(true);
+  });
+});
 
 describe("reviewMessage", () => {
   it("ordena por arquivo e linha e mostra a linha comentada", () => {

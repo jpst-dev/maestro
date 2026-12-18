@@ -32,7 +32,7 @@ export type McpContext = {
   /** Conversa de uma sessão, já em itens de chat. */
   transcript?: (id: string) => ChatItem[];
   /** Cola a mensagem de outro agente no Claude da sessão (sempre como colagem) e manda. */
-  sendText?: (id: string, text: string) => Promise<void>;
+  sendText?: (id: string, text: string, fromId: string) => Promise<void>;
   /** Pede ao usuário, na janela do app, para fechar a sessão; diz o que aconteceu. */
   requestClose?: (id: string) => Promise<string>;
   /** Sigla do time nos commits de card (Configurações › ME.PRO). */
@@ -229,16 +229,16 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         exited: "está com o Claude encerrado",
       };
       if (why[s.status]) return { ok: false, text: `A sessão "${s.title}" ${why[s.status]}.` };
-      // Com a concessão antiga, a aba trataria o pedido colado como do usuário.
-      if (staleGrant(s, ctx.sessions))
-        return { ok: false, text: `A sessão "${s.title}" ainda está com uma concessão do PDD que não vale mais. O app reabre o Claude dela com a regra atual assim que ele parar; mande depois (ou peça ao usuário para aplicar de novo no Resumo da aba maestro).` };
-      if (!ctx.sendText) return { ok: false, text: "Não disponível." };
       const from = ctx.sessions.find((x) => x.id === ctx.sessionId);
-      const origin = from ? originLabel(from) : "outra aba";
+      if (!from || !ctx.sendText) return { ok: false, text: "Sessão de origem indisponível." };
+      const stale = [from, s].find((tab) => staleGrant(tab, ctx.sessions));
+      if (stale)
+        return { ok: false, text: `A sessão "${stale.title}" ainda está com uma concessão do PDD que não vale mais. Confira a aplicação no Resumo da aba maestro.` };
+      const origin = originLabel(from);
       try {
         // A marca em linha própria deixa o texto sempre com várias linhas: o
         // Claude Code o mostra como colagem, nunca como digitado pelo usuário.
-        await ctx.sendText(s.id, `[Mensagem da aba ${origin}, pelo Maestro]\n${message}`);
+        await ctx.sendText(s.id, `[Mensagem da aba ${origin}, pelo Maestro]\n${message}`, from.id);
       } catch (e) {
         return { ok: false, text: `Não foi possível mandar: ${String(e)}` };
       }

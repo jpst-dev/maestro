@@ -1,4 +1,6 @@
 import { agentPaste } from "./chat";
+import type { Session } from "../types";
+import { transferGuard } from "./grant";
 
 export type DeliveryRequest = {
   id: string;
@@ -53,7 +55,18 @@ async function attempt(deps: DeliveryDeps, valid: () => boolean): Promise<Delive
   }
 }
 
-export async function deliverFeedback({ id }: DeliveryRequest, deps: DeliveryDeps): Promise<DeliveryResult> {
+/** A mensagem MCP disputa o mesmo terminal com os avisos. Não consome o limite de correções. */
+export function deliverDelegation(fromId: string, id: string, text: string, current: () => Session[], blocked: () => boolean, write: DeliveryDeps["write"]) {
+  const valid = transferGuard(fromId, id, current());
+  return deliverFeedback({ id, origin: "mcp" }, {
+    prepare: async () => text,
+    valid: () => !blocked() && valid(current()),
+    write,
+    enter: () => write("\r"),
+  });
+}
+
+export async function deliverFeedback({ id }: DeliveryRequest | { id: string; origin: "mcp" }, deps: DeliveryDeps): Promise<DeliveryResult> {
   if (active.has(id)) return "busy";
   const delivery = { interrupted: false };
   active.set(id, delivery);

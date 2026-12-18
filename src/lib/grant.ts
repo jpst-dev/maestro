@@ -133,20 +133,42 @@ export function grantSessions(maestro: Session, sessions: Session[], coordinator
   return sessions.filter((s) => s.id === coordinator || (s.kind !== "maestro" && !!key && s.work?.key === key));
 }
 
-/**
- * O Claude da aba abriu com uma concessão diferente da que vale hoje? Só conta
- * aba que já abriu (`grantApplied` é o que foi de fato no `pty_spawn`); aba
- * pausada ou ainda abrindo recebe a configuração atual quando abrir.
- */
-export const grantDiffers = (s: Session, sessions: Session[]) =>
-  s.grantApplied !== undefined && s.grantApplied !== grantStamp(grantFor(s, sessions));
+/** Uma resposta atrasada não atualiza o terminal que substituiu o original. */
+export function grantStarted(s: Session, generation: number, stamp: string): Session {
+  if ((s.restarts ?? 0) !== generation) return s;
+  return { ...s, status: s.status === "paused" ? "idle" : s.status, grantApplied: stamp, grantOpening: undefined, grantRetry: undefined };
+}
+
+/** Uma abertura em curso já recebeu argumentos, mesmo sem a resposta do PTY. */
+export function grantDiffers(s: Session, sessions: Session[]): boolean {
+  const desired = grantStamp(grantFor(s, sessions));
+  return (s.grantApplied !== undefined && s.grantApplied !== desired) ||
+    (s.grantOpening !== undefined && s.grantOpening !== desired);
+}
 
 /**
  * A aba ainda segue uma concessão que não vale mais (revogada ou mudada) e
  * aceitaria pedidos colados da coordenadora com base nela.
  */
-export const staleGrant = (s: Session, sessions: Session[]) => !!s.grantApplied && grantDiffers(s, sessions);
+export const staleGrant = (s: Session, sessions: Session[]) =>
+  !!(s.grantApplied || s.grantOpening) && grantDiffers(s, sessions);
+
+/** A autorização e os dois processos precisam continuar os mesmos até o Enter. */
+export function transferGuard(fromId: string, toId: string, initial: Session[]) {
+  const endpoints = [fromId, toId].map((id) => {
+    const start = initial.find((s) => s.id === id);
+    return { id, start, stamp: start && grantStamp(grantFor(start, initial)) };
+  });
+  return (sessions: Session[]) => endpoints.every(({ id, start, stamp }) => {
+    const now = sessions.find((s) => s.id === id);
+    if (!start || !now || now.restarts !== start.restarts || now.claudeSession !== start.claudeSession ||
+        now.grantOpening !== undefined || now.grantRetry || now.status === "paused" || now.status === "exited") return false;
+    if (id === toId && (now.status === "working" || now.status === "input" || now.pendingFeedback || now.deliveryIssue === "uncertain")) return false;
+    return !staleGrant(now, sessions) && grantStamp(grantFor(now, sessions)) === stamp;
+  });
+}
 
 /** Pode reabrir agora para aplicar? Só com o Claude aberto e parado (não trabalhando, esperando você, pausado nem esperando o preparo). */
 export const canRelaunch = (s: Session) =>
+  s.grantOpening === undefined && !s.pendingFeedback && s.deliveryIssue !== "uncertain" &&
   (s.status === "idle" || s.status === "finished" || s.status === "error" || s.status === "exited") && !(s.waitForSetup && s.prep && !s.prep.done);

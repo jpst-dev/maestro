@@ -3,6 +3,15 @@
  * na linha que vão para o Claude da sessão, commit e PR/MR.
  */
 
+import type { Change } from "./code";
+
+/** Uma releitura do Git só preserva a conferência se os mesmos caminhos têm os mesmos estados. */
+export function sameChanges(reviewed: Change[], current: Change[]): boolean {
+  if (reviewed.length !== current.length) return false;
+  const status = new Map(reviewed.map((c) => [c.path, c.status]));
+  return current.every((c) => status.get(c.path) === c.status);
+}
+
 /** Comentário numa linha de um arquivo (linha do arquivo como está agora). */
 export type ReviewComment = {
   id: string;
