@@ -1,50 +1,48 @@
 # Site do Maestro
 
-Página de apresentação do Maestro, feita com [Astro](https://astro.build) e publicada no GitHub Pages
-em <https://jpst-dev.github.io/maestro/> pelo workflow `.github/workflows/site.yml`.
+[Página pública](https://jpst-dev.github.io/maestro/) · [Projeto](../README.md) · [Workflow do GitHub Pages](../.github/workflows/site.yml)
 
-```bash
-cd site
-npm install
-npm run dev      # http://localhost:4321/maestro/
-npm run build    # gera dist/
-npm run preview  # serve o dist/ como no Pages
+A página apresenta o Maestro com capturas reais da interface usando dados fictícios. A demonstração de aprovação roda no navegador, sem chamar o Claude ou o Git. A orientação para o time da ME fica no [guia de avaliação no GitHub](../docs/AVALIACAO.md).
+
+## Rodar localmente
+
+Com Node.js 22 ou superior e npm, partindo da raiz do projeto, execute
+
+```powershell
+npm --prefix site ci
+npm --prefix site run dev
 ```
 
-## Onde mexer
+Abra [localhost:4321/maestro/](http://localhost:4321/maestro/). Para testar a seleção de instaladores e conferir a versão estática, use
 
-| O quê | Onde |
+```powershell
+npm --prefix site test
+npm --prefix site run build
+npm --prefix site run preview
+```
+
+O build consulta a última release publicada e só oferece links para instaladores do Maestro encontrados nessa versão. Sem resposta da API, o visitante pode abrir a página da release. Os testes usam uma lista fictícia de arquivos de ambas as edições.
+
+## Manutenção
+
+| O que atualizar | Arquivo |
 | --- | --- |
-| Textos da página | `src/pages/index.astro` |
-| Imagens (prints) e o texto alternativo de cada uma | `src/data/prints.ts` + arquivos em `src/assets/prints/` |
-| Sessões da lista ao vivo ("Você só olha para o que ficou laranja") | `src/data/sessoes.ts` |
-| Visual (cores, tamanhos, animações) | `src/styles/site.css` |
-| Comportamento (linhas animadas, lista ao vivo, rolagem) | `src/scripts/site.ts` |
+| Texto, navegação, metadados e chamada à API | [index.astro](src/pages/index.astro) |
+| Capturas, ícones, legendas e textos alternativos | [prints.ts](src/data/prints.ts) |
+| Formatos de instalador reconhecidos | [downloads.mjs](src/data/downloads.mjs) e [testes](test/downloads.mjs) |
+| Galeria, ampliação e simulação | [site.ts](src/scripts/site.ts) |
+| Estilos | [site.css](src/styles/site.css) |
 
-## Trocar as imagens
+Os arquivos WOFF2 locais vêm do conjunto latino de `@fontsource/geist-sans` usado pelo aplicativo. Mantenha a [licença da Geist](public/fonts/Geist-LICENSE.txt) ao atualizá-los.
 
-Todas as imagens passam por `src/data/prints.ts`: o print da abertura (`hero`) e um por passo da
-seção "Da issue ao merge" (`passos`).
+## Renovar as capturas do site e do README
 
-1. Ponha a imagem nova em `src/assets/prints/`. PNG, JPG ou WebP; de preferência em 2x
-   (2880 × 1800 para a janela inteira do app). Proporções diferentes funcionam, mas na seção
-   de rolagem a imagem é recortada a partir do canto de cima à esquerda.
-2. Sobrescreva o arquivo com o mesmo nome, ou aponte o `import` para o arquivo novo.
-3. Se o que a imagem mostra mudou, atualize o `alt`.
+Os dois usam a mesma [pasta de imagens](src/assets/prints/). Na raiz do projeto, rode `npm run dev` para servir a vitrine. Em outro terminal, com Playwright ou Playwright Core e Chromium disponíveis, execute
 
-Não precisa otimizar nada: no build o Astro gera versões WebP em 800, 1400 e 2000 px de largura
-e o navegador baixa só a que cabe na tela.
-
-Para gerar prints novos do app com dados fictícios (modo `?vitrine` da prévia), na raiz do repo:
-
-```bash
-npm run dev    # em outro terminal
-OUT_DIR=site/src/assets/prints node scripts/screenshots.mjs
+```powershell
+node scripts/screenshots.mjs
 ```
 
-Nunca use prints com projetos, nomes ou URLs reais da empresa: o site é público.
+Para renovar apenas o Quadro, use `node scripts/screenshots.mjs 03-quadro`. Se o Chromium estiver fora do local padrão do Playwright, indique o executável em `$env:CHROMIUM_PATH`. Use `$env:OUT_DIR` para testar em outro diretório. O script usa `?vitrine&central` e gera PNGs em escala 2×. Confira se os nomes, caminhos e comandos são fictícios antes de publicar.
 
-## Domínio próprio
-
-Troque `site` em `astro.config.mjs` pelo domínio, apague a linha `base` e configure o domínio em
-Settings › Pages do repositório.
+O Astro gera as variantes WebP e a miniatura de compartilhamento durante o build. Verifique as cinco capturas, a ampliação por teclado e o acesso aos downloads em celular e desktop. O workflow valida o build no PR e publica após alterações em `site/` na branch `main` ou uma nova release.

@@ -1,5 +1,17 @@
 # Desenvolvimento, edições e releases
 
+## Por onde começar
+
+Para avaliar o aplicativo, siga o [primeiro teste do ME.Maestro](AVALIACAO.md). Para estudar o código, use a [vitrine com dados fictícios](../README.md#executar-a-vitrine-local) e acompanhe o caminho de uma tarefa.
+
+| Etapa | Interface e regras | Integração nativa |
+| --- | --- | --- |
+| Abrir uma sessão | [Nova tarefa](../src/components/NewTaskDialog.tsx) e [aplicativo](../src/App.tsx) | [Git e worktrees](../src-tauri/src/git.rs) e [terminal](../src-tauri/src/pty.rs) |
+| Interpretar uma solicitação | [Chat](../src/components/ChatView.tsx) e [permissões](../src/lib/permissions.ts) | [Hooks de atividade](../src-tauri/src/activity.rs) e [pedidos de permissão](../src-tauri/src/permission.rs) |
+| Acompanhar uma entrega | [Quadro](../src/components/Board.tsx) e [conferência de arquivos](../src/components/code/ShipDialog.tsx) | [Revisão](../src-tauri/src/review.rs) e [commit, push e PR/MR](../src-tauri/src/ship.rs) |
+
+Na vitrine, [dev/mock.ts](../dev/mock.ts) simula as chamadas ao backend. Para verificar o terminal, os hooks e a integração com Git, rode o aplicativo com Tauri em um repositório de teste. O [CI](../.github/workflows/ci.yml) descreve as verificações de frontend e backend.
+
 ## Edições: Maestro e ME.Maestro
 
 O mesmo código gera duas edições, escolhidas na hora do build:
@@ -25,7 +37,7 @@ O que muda por edição fica em `src/lib/edition.ts` (valores do app) e `src-tau
 
 ## Instaladores para o time
 
-Acompanhe a preparação da 0.2 no [checklist de publicação](plans/2026-12-17-v0.2-release.md) e no [roteiro do time](plans/2026-12-17-v0.2-team-tests.md).
+Quem vai instalar uma versão publicada pode consultar o [guia de avaliação](AVALIACAO.md). Para preparar uma nova versão, siga os passos abaixo.
 
 1. Sincronize a versão em `src-tauri/tauri.conf.json`, `package.json` e `src-tauri/Cargo.toml`, incluindo os arquivos de lock correspondentes.
 2. Execute o [workflow Release](../.github/workflows/release.yml) no commit aprovado ou envie a tag correspondente. O workflow usa a versão de `tauri.conf.json` e reúne as duas edições no mesmo rascunho.
@@ -33,7 +45,7 @@ Acompanhe a preparação da 0.2 no [checklist de publicação](plans/2026-12-17-
 
 ### Atualização automática
 
-O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X"; o app só baixa depois que você confirma, confere a assinatura, instala e reinicia (as abas voltam e o Claude continua cada conversa). Em **Configurações › Sobre**, confira a versão e clique em **Procurar atualização**.
+O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X". O app só baixa depois que você confirma, confere a assinatura, instala e reinicia. Por padrão, as abas voltam pausadas e a sessão é retomada ao abrir a aba. Em **Configurações › Sobre**, confira a versão e clique em **Procurar atualização**.
 
 Para ligar, uma vez só:
 

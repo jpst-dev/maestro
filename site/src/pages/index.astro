@@ -1,140 +1,204 @@
 ---
-// Página única do site. Textos aqui; imagens em src/data/prints.ts; sessões da
-// lista ao vivo em src/data/sessoes.ts.
-import { Image } from "astro:assets";
-import { hero, passos, aprovacao, recortes } from "../data/prints";
+import { Image, getImage } from "astro:assets";
+import { views } from "../data/prints";
+import { installers, repository } from "../data/downloads.mjs";
 import "../styles/site.css";
 
-const REPO = "https://github.com/jpst-dev/maestro";
-const RELEASES = `${REPO}/releases/latest`;
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const canonical = new URL(base, Astro.site);
+const releases = `${repository}/releases/latest`;
+const title = "Maestro — Claude Code em paralelo";
+const description = "Organize sessões do Claude Code por projeto, acompanhe aprovações e revise mudanças em um só aplicativo para Windows, macOS e Linux.";
+const poster = await getImage({ src: views[0].src, width: 1440, format: "png" });
 
-// Versão mostrada na abertura: lida da última release no build. Sem rede, some.
-let versao: string | null = null;
-try {
-  const r = await fetch("https://api.github.com/repos/jpst-dev/maestro/releases/latest", {
-    headers: {
-      Accept: "application/vnd.github+json",
-      ...(import.meta.env.GITHUB_TOKEN ? { Authorization: `Bearer ${import.meta.env.GITHUB_TOKEN}` } : {}),
-    },
-    signal: AbortSignal.timeout(5000),
-  });
-  if (r.ok) versao = (await r.json()).tag_name ?? null;
-} catch {
-  versao = null;
+// Um build sem acesso à API mantém o link para a página oficial de releases.
+async function latestRelease() {
+  try {
+    const result = await fetch("https://api.github.com/repos/jpst-dev/maestro/releases/latest", {
+      headers: {
+        Accept: "application/vnd.github+json",
+        ...(import.meta.env.GITHUB_TOKEN ? { Authorization: `Bearer ${import.meta.env.GITHUB_TOKEN}` } : {}),
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (result.ok) return await result.json();
+  } catch {
+    // A página também pode ser gerada offline.
+  }
+  return null;
 }
-
-const titulo = "Maestro: várias sessões do Claude Code, num lugar só";
-const descricao =
-  "App desktop leve para rodar várias sessões do Claude Code em paralelo, em vários repositórios, cada uma na sua worktree. Mostra quem está trabalhando e quem precisa de você.";
-const larguras = [800, 1400, 2000];
+const { version, platforms } = installers(await latestRelease());
 ---
-<!DOCTYPE html>
+<!doctype html>
 <html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{titulo}</title>
-<meta name="description" content={descricao}>
-<meta property="og:title" content={titulo}>
-<meta property="og:description" content={descricao}>
-<meta property="og:type" content="website">
-<meta name="theme-color" content="#131317">
-<link rel="icon" type="image/svg+xml" href={`${base}favicon.svg`}>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
-</head>
-<body>
-<nav id="nav"><div class="wrap">
-<svg viewBox="0 0 512 512" width="30" height="30" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1c1f2b"/><path d="M116 366L218 150L278 288L366 150L372 258" fill="none" stroke="#9db4ff" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/><circle cx="404" cy="362" r="32" fill="#f5b14c"/></svg>
-<b>Maestro</b><span class="sp"></span>
-<a class="lk" href="#orquestra">Como funciona</a><a class="lk" href="#recursos">Recursos</a><a class="lk" href="#instalar">Instalar</a>
-<a class="btn sec" href={REPO}>GitHub</a>
-</div></nav>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content={new URL(poster.src, canonical)} />
+    <meta property="og:image:alt" content={views[0].alt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0d101a" />
+    <link rel="icon" type="image/svg+xml" href={`${base}favicon.svg`} />
+  </head>
+  <body id="inicio">
+    <a class="skip" href="#conteudo">Pular para o conteúdo</a>
+    <header class="wrap mast">
+      <a class="brand" href="#inicio" aria-label="Maestro, início">
+        <svg viewBox="0 0 360 300" width="35" height="30" aria-hidden="true">
+          <path d="M30 255L132 39L192 177L280 39L286 147" fill="none" stroke="#a4bbff" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="318" cy="251" r="31" fill="#ffb854"/>
+        </svg>
+        Maestro
+      </a>
+      {version && <a class="version" href={releases} aria-label={`Versão ${version} no GitHub`}>{version}</a>}
+      <nav aria-label="Principal">
+        <a href="#recursos">Recursos</a>
+        <a href="#demonstracao">Demonstração</a>
+        <a href="#instalar">Instalar</a>
+        <a class="github" href={repository}>
+          <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="currentColor">
+            <path d="M12 .5a12 12 0 0 0-3.8 23.39c.6.11.82-.26.82-.58v-2.23c-3.34.73-4.04-1.41-4.04-1.41-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.21.09 1.85 1.24 1.85 1.24 1.07 1.84 2.81 1.31 3.49 1 .11-.78.42-1.31.76-1.61-2.66-.31-5.46-1.34-5.46-5.94 0-1.31.47-2.38 1.24-3.22-.13-.31-.54-1.53.11-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.65.24 2.87.11 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.63-5.48 5.93.43.37.81 1.1.81 2.22v3.3c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/>
+          </svg>GitHub
+        </a>
+      </nav>
+    </header>
+    <main id="conteudo">
+      <section class="intro" aria-labelledby="headline">
+        <svg class="staff" viewBox="0 0 1440 430" preserveAspectRatio="none" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="score">
+              <stop stop-color="#8dafff" stop-opacity=".65"/>
+              <stop offset=".33" stop-color="#8098ff" stop-opacity=".03"/>
+              <stop offset=".67" stop-color="#8098ff" stop-opacity=".03"/>
+              <stop offset="1" stop-color="#89acff" stop-opacity=".72"/>
+            </linearGradient>
+          </defs>
+          {[0, 1, 2, 3, 4].map(i =>
+            <path d={`M-20 ${84 + i * 38} C224 ${30 + i * 65}, 175 ${424 - i * 38}, 700 330 S1180 ${92 + i * 82}, 1460 ${66 + i * 33}`} stroke="url(#score)" stroke-width={i === 2 ? 2 : 1} />
+          )}
+        </svg>
+        <div class="wrap">
+          <h1 id="headline">Claude Code em paralelo<span>.</span></h1>
+          <p>Abra uma sessão por tarefa. O Maestro reúne seus projetos em um só quadro e mostra onde o Claude espera uma decisão sua.</p>
+          <div class="actions">
+            <a class="button primary" href="#instalar">
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+              Baixar Maestro
+            </a>
+            <a class="button" href="#demonstracao">
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 4 12 8-12 8z"/></svg>
+              Ver demonstração
+            </a>
+          </div>
+          <p class="support">App para Windows, macOS e Linux</p>
+        </div>
+      </section>
 
-<main>
-<section class="hero">
-<svg id="waves" aria-hidden="true"></svg>
-<div class="wrap">
-<div>
-<h1><span>Você rege.</span><span>O Claude toca<i>.</i></span></h1>
-<p class="lead">Dez sessões do Claude Code em paralelo, em vários repositórios, cada uma na sua worktree. O Maestro mostra quem está trabalhando e quem está esperando por você.</p>
-<div class="cta"><a class="btn pri dl" href="#instalar">Baixar o Maestro</a><a class="btn sec" href={REPO}>Código no GitHub</a></div>
-<p class="note">Gratuito. Windows, macOS e Linux.{versao && ` Versão atual ${versao.replace(/^v/, "")}.`}</p>
-</div>
-<div class="stage"><Image id="shot" class="shot" src={hero.src} alt={hero.alt} widths={larguras} sizes="(max-width: 900px) 100vw, 60vw" loading="eager" fetchpriority="high" /></div>
-</div>
-</section>
+      <section class="wrap showcase" id="recursos" aria-label="Telas do Maestro">
+        <div class="view-picker" role="group" aria-label="Escolha uma tela" hidden>
+          {views.map(({ label, icon }, index) =>
+            <button data-view type="button" aria-pressed={index === 0} aria-controls={`view-${index}`}>
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d={icon}/></svg>
+              {label}
+            </button>
+          )}
+        </div>
+        {views.map(({ label, src, caption, alt }, index) => (
+          <figure data-picture id={`view-${index}`}>
+            <a class="picture" href={src.src} aria-label={`Ampliar captura de ${label}`}>
+              <Image src={src} alt={alt} widths={[640, 1056, 1536, 2240]} sizes="(max-width: 1180px) 94vw, 1120px" loading={index === 0 ? "eager" : "lazy"} fetchpriority={index === 0 ? "high" : "auto"} />
+              <span class="zoom"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7"/></svg></span>
+            </a>
+            <figcaption><strong>{label}</strong> {caption}</figcaption>
+          </figure>
+        ))}
+        <dialog aria-label="Captura ampliada" id="viewer">
+          <form method="dialog">
+            <button type="button" data-scale>Ajustar à tela</button>
+            <button autofocus>Fechar <kbd>Esc</kbd></button>
+          </form>
+          <div class="image-scroll" tabindex="0" role="region" aria-label="Detalhes da captura">
+            <img alt="" width="2880" height="1800" />
+          </div>
+        </dialog>
+      </section>
 
-<section class="band" id="orquestra"><div class="wrap orq">
-<div class="rv">
-<h2>Você só olha para o que ficou laranja.</h2>
-<p class="sub">O estado de cada sessão vem dos hooks do próprio Claude Code, não de adivinhação pela saída do terminal. Quando uma para e pede algo, ganha o ponto laranja do logo, uma notificação e um lugar na fila.</p>
-<div class="legend"><span><span class="spin"></span>Trabalhando</span><span><span class="q">?</span>Precisa de você</span><span><span class="ok">✓</span>Terminou</span></div>
-<Image class="crop ask" src={aprovacao.src} alt={aprovacao.alt} widths={[600, 1000, 1544]} sizes="(max-width: 900px) 100vw, 40vw" />
-</div>
-<div class="panel rv" aria-live="polite">
-<div class="ph"><span>Sessões</span><span class="sp"></span><span class="cnt" id="cnt"></span></div>
-<div id="rows"></div>
-<div class="hint">Clique numa sessão laranja para responder.</div>
-</div>
-</div></section>
+      <section id="demonstracao" class="wrap example" aria-labelledby="example-heading">
+        <div>
+          <h2 id="example-heading">O commit pode esperar.</h2>
+          <p>Enquanto o Claude trabalha em outras tarefas, a sessão da loja pede permissão para criar um commit. Você pode responder pelo Quadro ou abrir o Chat para revisar o contexto.</p>
+          <p class="note">Experimente as duas respostas. Esta simulação usa dados fictícios e não executa comandos.</p>
+        </div>
+        <div class="decision">
+          <div class="project"><span>LW</span> loja-web <span class="branch">LOJA-142</span></div>
+          <h3>Desconto do cliente no total</h3>
+          <p class="status" data-status>Aguardando aprovação</p>
+          <code>git commit -am "LOJA-142 aplica desconto do cliente no total"</code>
+          <div data-options hidden>
+            <button class="button accept" type="button">Permitir uma vez</button>
+            <button class="button decline" type="button">Recusar</button>
+          </div>
+          <p data-result role="status"></p>
+          <button data-reset type="button" hidden>Repetir simulação</button>
+          <noscript>Ao permitir uma vez, você autoriza apenas este pedido. Recusar impede a execução. Ative o JavaScript para simular a decisão.</noscript>
+        </div>
+      </section>
 
-<section class="band" id="recursos" style="padding-top:0"><div class="wrap">
-<div class="mov">
-<div class="mv rv"><div class="tx"><div class="n">i.</div><h3>Cada projeto, uma cor</h3><p>Sigla e cor do projeto na barra lateral, nas abas e no cabeçalho. Dá para saber de relance de onde é cada sessão.</p></div><div class="pic" style="--w:300px"><Image src={recortes[0].src} alt={recortes[0].alt} widths={[300, 600, 840]} sizes="300px" /></div></div>
-<div class="mv rv"><div class="tx"><div class="n">ii.</div><h3>Uma worktree por tarefa</h3><p>Cole o link de uma issue e o Maestro cria a branch e a worktree. O Claude já abre lendo a issue e trazendo um plano.</p></div><div class="pic" style="--w:500px"><Image src={recortes[1].src} alt={recortes[1].alt} widths={[500, 1000, 1440]} sizes="(max-width: 900px) 90vw, 500px" /></div></div>
-<div class="mv rv"><div class="tx"><div class="n">iii.</div><h3>Até o merge</h3><p>PR, CI e reviews no quadro. Falhou o CI ou chegou um pedido de mudança? O log vai direto para o Claude da sessão.</p></div><div class="pic" style="--w:480px"><Image src={recortes[2].src} alt={recortes[2].alt} widths={[480, 960, 1440]} sizes="(max-width: 900px) 90vw, 480px" /></div></div>
-</div>
-</div></section>
+      <section id="instalar" class="wrap install" aria-labelledby="install-heading">
+        <div>
+          <h2 id="install-heading">Baixar Maestro</h2>
+          <p>Para iniciar uma sessão real, instale o Git e entre na sua conta do <a href="https://docs.anthropic.com/en/docs/claude-code">Claude Code</a>. No Windows, confira também o Git Bash.</p>
+          <p class="note">Na primeira abertura, o Maestro verifica o ambiente. Você pode deixar as integrações para depois.</p>
+          <a class="releases" href={releases}>{version ? `Release ${version} no GitHub` : "Última release no GitHub"}</a>
+        </div>
+        <div class="downloads">
+          {platforms.map(({ name, files }) => (
+            <div class="platform">
+              <div>
+                <h3>{name}</h3>
+                <span>{name === "macOS" ? "Imagem DMG" : "64 bits (x64)"}</span>
+              </div>
+              <div class="formats">
+                {files.map(({ label, url }) => (
+                  <a class="button" href={url} aria-label={`Baixar Maestro para ${name} — ${label}`}>
+                    {label}
+                    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+                  </a>
+                ))}
+              </div>
+            </div>
+          ))}
+          {platforms.length < 3 && (
+            <p>Para os sistemas sem link direto, <a href={releases}>consulte os instaladores no GitHub</a>. Procure o nome Maestro seguido de um sublinhado ou hífen.</p>
+          )}
+          <p class="note">Em equipamento corporativo, siga as orientações da sua equipe de TI.</p>
+        </div>
+      </section>
 
-<section class="band historia"><div class="wrap">
-<h2 class="rv">Da issue ao merge, sem trocar de janela.</h2>
-<div class="story">
-<div class="steps" id="steps">
-{passos.map((p, i) => (
-  <div class="step" data-i={i}><div class="k">{p.rotulo}</div><h3>{p.titulo}</h3><p>{p.texto}</p><Image src={p.src} alt={p.alt} widths={larguras} sizes="100vw" /></div>
-))}
-</div>
-<div class="frame" id="frame">
-{passos.map((p, i) => (
-  <Image src={p.src} alt="" class={i === 0 ? "on" : ""} widths={larguras} sizes="60vw" />
-))}
-</div>
-</div>
-<div class="more">
-<div class="rv"><h4>Retoma ao reabrir</h4><p>As abas voltam como estavam e cada conversa continua no mesmo modelo e esforço.</p></div>
-<div class="rv"><h4>Tokens no cofre</h4><p>Integrações guardadas no cofre do sistema, nunca em arquivo.</p></div>
-<div class="rv"><h4>Limites do plano</h4><p>Uso de 5 horas e da semana sempre à vista na faixa de baixo.</p></div>
-<div class="rv"><h4>Teclado primeiro</h4><p><kbd>Ctrl+Shift+U</kbd> leva à sessão que espera há mais tempo.</p></div>
-</div>
-</div></section>
-
-<section class="band" id="instalar"><div class="wrap">
-<h2 class="rv">Instale em um minuto.</h2>
-<p class="sub rv">Você precisa do Claude Code instalado e logado. Na primeira abertura, o Maestro confere o computador e ajuda a adicionar os seus repositórios.</p>
-<div class="inst">
-<a class="os rv" data-os="win" href={RELEASES}><h3>Windows</h3><p>.msi ou .exe, Windows 10 e 11</p><span class="go">Baixar →</span></a>
-<a class="os rv" data-os="mac" href={RELEASES}><h3>macOS</h3><p>.dmg, Apple Silicon e Intel</p><span class="go">Baixar →</span></a>
-<a class="os rv" data-os="lin" href={RELEASES}><h3>Linux</h3><p>.AppImage, .deb ou .rpm</p><span class="go">Baixar →</span></a>
-</div>
-<p class="warn">Na página da release, use os arquivos que começam com <code>Maestro_</code>. Os instaladores ainda não são assinados: no Windows, o SmartScreen pede "Mais informações › Executar assim mesmo"; no macOS, a primeira abertura pede clique direito › Abrir.</p>
-</div></section>
-
-<section class="band fin" id="fin"><div class="wrap">
-<svg class="big" viewBox="0 0 512 512" aria-hidden="true"><path pathLength="1" d="M116 366L218 150L278 288L366 150L372 258" fill="none" stroke="#9db4ff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/><circle cx="404" cy="362" r="30" fill="#f5b14c"/></svg>
-<h2>Suba ao pódio.</h2>
-<p class="sub" style="margin:0 auto">Leve, feito com Tauri e Rust.</p>
-<div class="cta" style="margin-top:32px"><a class="btn pri dl" href="#instalar">Baixar o Maestro</a><a class="btn sec" href={REPO}>Ver no GitHub</a></div>
-</div></section>
-</main>
-
-<p class="sample">Os projetos e sessões mostrados são fictícios.</p>
-<footer><div class="wrap"><a href={REPO}>Maestro no GitHub</a><span class="sp"></span><span>Não é um produto oficial da Anthropic. Claude Code é marca da Anthropic.</span><span>Visual inspirado no agent-orchestrator (Apache 2.0)</span></div></footer>
-
-<script>
-import "../scripts/site.ts";
-</script>
-</body>
+      <section class="wrap start" aria-labelledby="start-heading">
+        <h2 id="start-heading">Sua primeira sessão</h2>
+        <p>Adicione um repositório de teste. Em <strong>Nova tarefa</strong>, escolha o projeto, confira a branch e use o modo <strong>Planejar</strong>. Comece com um pedido simples.</p>
+        <blockquote>Leia o README e explique como este projeto está organizado. Não altere arquivos.</blockquote>
+        <p>Abra o <strong>Quadro</strong> para acompanhar a sessão. Para voltar à conversa, selecione a tarefa e alterne entre <strong>Chat</strong> e <strong>Terminal</strong>.</p>
+        <a href={`${repository}/blob/main/docs/RECURSOS.md`}>Consultar recursos e atalhos</a>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a href="#inicio">Maestro</a>
+      <span>Projeto independente. Claude Code é uma marca da Anthropic.</span>
+      <a href={`${repository}/blob/main/THIRD_PARTY_NOTICES.md`}>Créditos</a>
+      <a href={repository}>GitHub</a>
+    </footer>
+    <script>
+      import "../scripts/site.ts";
+    </script>
+  </body>
 </html>
