@@ -334,10 +334,17 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     }
   };
 
+  const chosenWt = existing.find((w) => w.path === target);
+  const whereLabel = target === "new-worktree" && isGit ? "Nova worktree" : chosenWt ? "Worktree existente" : "Pasta principal";
+  const whereDetail =
+    target === "new-worktree" && isGit ? (action === "bug" ? `feature/${bugTask?.key ?? "<tarefa criada>"}` : plan.branch)
+    : chosenWt ? (chosenWt.branch ?? "(sem branch)")
+    : null;
+
   return (
     <dialog
       ref={ref}
-      className="dialog"
+      className="dialog new-task-dialog"
       onClose={onCancel}
       onCancel={(e) => {
         // Esc com o pedido editado: pergunta antes de descartar.
@@ -606,8 +613,13 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
 
             {/* Investigar primeiro: a aba abre sempre na pasta principal. */}
             {!investigate && (
+              // Uma linha com o destino; abre para trocar. Abrir e Cancelar ficam sempre à vista.
+              <details className="advanced where">
+                <summary>
+                  Onde trabalhar <span className="advanced-sum where-sum">{whereLabel}{whereDetail && <span className="mono"> · {whereDetail}</span>}</span>
+                </summary>
               <fieldset className="choices">
-                <legend>Onde trabalhar</legend>
+                <legend className="sr-only">Onde trabalhar</legend>
                 {isGit && (
                   <label className="choice">
                     <input type="radio" name="target" checked={target === "new-worktree"} onChange={() => setTarget("new-worktree")} />
@@ -646,6 +658,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                 {worktrees === "loading" && <p className="muted small">Procurando worktrees…</p>}
                 {Array.isArray(worktrees) && existing.length === 0 && <p className="muted small">Nenhuma outra worktree neste repositório.</p>}
               </fieldset>
+              </details>
             )}
           </>
         )}
