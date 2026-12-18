@@ -1,24 +1,35 @@
-// Prints do README a partir da prévia no navegador (dev/mock.ts, modo ?vitrine,
+// Prints do README e do site a partir da prévia no navegador (dev/mock.ts, modo ?vitrine&central,
 // com dados de exemplo neutros). Uso:
 //   npm run dev                      # em outro terminal
-//   node scripts/screenshots.mjs     # grava em docs/screenshots/
-// Usa o Playwright instalado na máquina (npm i -g playwright, ou npx playwright).
+//   node scripts/screenshots.mjs     # grava em site/src/assets/prints/
+// Requer o Playwright e um Chromium compatível disponíveis na máquina.
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
+function loadChromium() {
+  try {
+    return require("playwright").chromium;
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    return require("playwright-core").chromium;
+  }
+}
+const chromium = loadChromium();
 
 const BASE = process.env.PREVIEW_URL ?? "http://localhost:1420/dev/preview.html";
-const OUT = process.env.OUT_DIR ?? "docs/screenshots";
+const OUT = process.env.OUT_DIR ?? "site/src/assets/prints";
 const SCALE = Number(process.env.SCALE ?? 2);
 const only = process.argv.slice(2);
 mkdirSync(OUT, { recursive: true });
 
 // Sem WebGL: no Chromium sem tela o xterm desenha as letras em dobro com a GPU emulada.
-const browser = await chromium.launch({ args: ["--disable-webgl", "--disable-webgl2"] });
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM_PATH,
+  args: ["--disable-webgl", "--disable-webgl2"],
+});
 
-async function open(query = "vitrine") {
+async function open(query = "vitrine&central") {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SCALE, colorScheme: "dark" });
   page.on("pageerror", (e) => console.warn("erro na página:", e.message));
   await page.goto(`${BASE}?${query}`);
@@ -37,11 +48,9 @@ async function populate(page) {
     for (const id of ["v5"]) await P.activity(id, "working", null);
     await P.activity("v5", "finished", "Trocar cores fixas por tokens do tema");
     await P.activity("v2", "working", "Juntar endereço, frete e pagamento numa tela");
-    await P.activity("v7", "working", "Subir o React Native e corrigir as quebras");
     await use("v2", "Sonnet 5.5", "high", 31, { costUsd: 0.92, durationMs: 21 * 60000, apiDurationMs: 9 * 60000 });
     await use("v7", "Fable 5.2", "high", 18);
     await use("v1", "Opus 5.5", "medium", 43, { costUsd: 1.84, durationMs: 52 * 60000, apiDurationMs: 38 * 60000, linesAdded: 128, linesRemoved: 37 });
-    await P.chat("v1", true);
     // Terminal da sessão do checkout, como o Claude Code desenha.
     const dim = (t) => `\x1b[2m${t}\x1b[0m`;
     const dot = (c, t) => `\x1b[38;5;${c}m⏺\x1b[0m ${t}`;
@@ -98,13 +107,6 @@ async function alignChat(page) {
   await page.waitForTimeout(200);
 }
 
-/** Recorte de um pedaço da tela, com folga em volta (px da página). */
-async function around(locator, pad = 24, extra = {}) {
-  const b = await locator.boundingBox();
-  const x = Math.max(0, b.x - pad), y = Math.max(0, b.y - pad);
-  return { x, y, width: (extra.width ?? b.width) + pad * 2, height: (extra.height ?? b.height) + pad * 2 };
-}
-
 const shots = {
   // Chat com pedido de aprovação, resumo da sessão e faixa de uso.
   async "01-chat"() {
@@ -131,12 +133,8 @@ const shots = {
   async "03-quadro"() {
     const page = await open();
     await populate(page);
-    await page.evaluate(() => window.preview.permission("v1", "bash"));
-    await page.keyboard.press("Control+Shift+L"); // barra lateral em trilho
     await page.getByRole("button", { name: /Quadro/ }).first().click();
     await page.waitForTimeout(1500);
-    await page.getByRole("button", { name: "Recolher a raia Parada" }).click();
-    await page.waitForTimeout(400);
     await page.mouse.move(1430, 890);
     await page.waitForTimeout(300);
     return page;
@@ -169,40 +167,6 @@ const shots = {
     await page.mouse.move(700, 450);
     return page;
   },
-  // Recortes para o site: lateral com a cor de cada projeto.
-  async "07-lateral"() {
-    const page = await open();
-    await populate(page);
-    await page.getByRole("button", { name: "Chat" }).first().click();
-    await page.mouse.move(1430, 890);
-    await page.waitForTimeout(400);
-    const box = await around(page.locator(".project-list"), 0);
-    const last = await page.locator(".project-list").evaluate((l) => Math.max(...[...l.querySelectorAll("*")].map((k) => k.getBoundingClientRect().bottom)));
-    return { page, clip: { ...box, height: last - box.y + 16 } };
-  },
-  // Cartão de aprovação no chat.
-  async "08-aprovacao"() {
-    const page = await open();
-    await populate(page);
-    await page.getByRole("button", { name: "Chat" }).first().click();
-    await page.mouse.move(1430, 890);
-    await page.waitForTimeout(600);
-    return { page, clip: await around(page.locator(".chat-card").last(), 14) };
-  },
-  // Quadro: as duas primeiras raias, com a aprovação no cartão.
-  async "09-quadro-raias"() {
-    const page = await (shots["03-quadro"])();
-    const cols = page.locator(".board-column");
-    const a = await cols.nth(1).boundingBox();
-    const b = await cols.nth(2).boundingBox();
-    const cards = await cols.nth(2).evaluate((c) => Math.max(...[...c.children].map((k) => k.getBoundingClientRect().bottom)));
-    return { page, clip: { x: a.x, y: a.y, width: b.x + b.width - a.x, height: cards - a.y + 16 } };
-  },
-  // Nova tarefa: só o diálogo.
-  async "10-nova-tarefa-dialogo"() {
-    const page = await (shots["04-nova-tarefa"])();
-    return { page, clip: await around(page.locator("dialog[open], .dialog").first(), 0) };
-  },
   // Configuração inicial, para quem acabou de instalar.
   async "06-primeiro-uso"() {
     const page = await open("vitrine&primeiro-uso");
@@ -212,9 +176,8 @@ const shots = {
 
 for (const [name, run] of Object.entries(shots)) {
   if (only.length && !only.includes(name)) continue;
-  const got = await run();
-  const page = got.page ?? got;
-  await page.screenshot({ path: `${OUT}/${name}.png`, clip: got.clip });
+  const page = await run();
+  await page.screenshot({ path: `${OUT}/${name}.png` });
   console.log(`${OUT}/${name}.png`);
   await page.close();
 }
