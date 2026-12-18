@@ -12,6 +12,7 @@ import {
   allowSessionDecision,
   answerDecision,
   answersFor,
+  approvalToolId,
   approvalTitle,
   closeRequest,
   denyDecision,
@@ -83,6 +84,39 @@ describe("textos", () => {
 });
 
 describe("casamento com a conversa", () => {
+  test("só associa a ocorrência atual após uma chamada anterior resolvida", () => {
+    const s = "approval-resume";
+    const request = req(501, s);
+    const input = request.toolInput;
+    appendTranscript(s, [use("old", input), result("old"), use("new", input)], true);
+    const items = transcriptItems(s);
+    expect(approvalToolId(items, [{ ...request, baseline: 0 }])).toBeNull();
+    expect(approvalToolId(items, [{ ...request, baseline: 1 }])).toBe("new");
+    appendTranscript(s, [result("new")], false);
+    expect(approvalToolId(transcriptItems(s), [{ ...request, baseline: 1 }])).toBeNull();
+  });
+
+  test("não adivinha entre pedidos iguais, chamadas em aberto ou entradas incompletas", () => {
+    const s = "approval-ambiguous";
+    const request = { ...req(502, s), baseline: 0 };
+    const input = request.toolInput;
+    appendTranscript(s, [use("one", input)], true);
+    expect(approvalToolId(transcriptItems(s), [request, { ...request, id: 503 }])).toBeNull();
+    appendTranscript(s, [use("two", input)], false);
+    expect(approvalToolId(transcriptItems(s), [request])).toBeNull();
+    appendTranscript(s, [use("empty", {})], true);
+    expect(approvalToolId(transcriptItems(s), [request])).toBeNull();
+    appendTranscript(s, [use("other", { command: "pwd" })], true);
+    expect(approvalToolId(transcriptItems(s), [request])).toBeNull();
+  });
+
+  test("o cartão identifica a chamada mesmo com outra ferramenta no mesmo lote", () => {
+    const s = "approval-parallel";
+    const request = { ...req(504, s), baseline: 0 };
+    appendTranscript(s, [use("cmd", request.toolInput), use("file", { file_path: "README.md" }, "Read")], true);
+    expect(approvalToolId(transcriptItems(s), [request])).toBe("cmd");
+  });
+
   test("sameCall aceita campos a mais no hook", () => {
     expect(sameCall({ toolName: "Edit", toolInput: { file_path: "a", old_string: "x", new_string: "y", replace_all: false } }, { id: "t", name: "Edit", input: { file_path: "a", old_string: "x", new_string: "y" } })).toBe(true);
     expect(sameCall({ toolName: "Bash", toolInput: { command: "ls" } }, { id: "t", name: "Bash", input: { command: "pwd" } })).toBe(false);

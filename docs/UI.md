@@ -167,11 +167,13 @@ A lista de elementos que recebem o hover padrão fica no começo de
   acento), linhas Nova tarefa / Quadro / Precisa de você e as seções PDDs,
   Bugs e Projetos. Regra: se a aba é de um PDD ou Bug, está lá (maestro, abas
   diretas e histórias); senão, no projeto dela, com as subtarefas recuadas sob
-  a aba mãe. Projeto = sigla de 18 px + nome, ações (+ e …) só no hover. Linha
-  da sessão: 30 px com o glifo de estado, a sigla, o título e a chave à
-  direita; o título não repete a chave nem a etiqueta `[projeto]` do próprio
-  projeto (`displayTitle`). Sem rodapé: Configurações e uso do plano ficam na faixa de status. Nada de cartão, botão cheio ou caixa
-  alta na barra lateral.
+  a aba mãe. Cada projeto combina sigla de 18 px e nome. As ações aparecem
+  ao passar o mouse ou navegar com Tab. A sessão selecionada tem fundo
+  `--selected` e um traço azul à esquerda. A primeira linha traz o título
+  sem repetir a chave ou o projeto (`displayTitle`). A segunda mostra a
+  chave e a atividade. Quando várias sessões exibiriam todas “agora”, esse
+  tempo fica reservado ao leitor de tela. Com tempos diferentes, todos
+  aparecem. Configurações e uso do plano ficam na faixa de status.
 - **Faixa de status (embaixo, de ponta a ponta, 28 px):** engrenagem das
   Configurações, "Uso do plano" com 5 h e Semana (barra de 48 px, % e "· reinicia
   às…"; cor por faixa: neutra até 70%, `--attention` até 90%, `--danger` acima;
@@ -192,6 +194,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   Resumo: no topo, "Visão geral" com quatro números em cartões (Contexto com
   anel, % e tokens; Tarefas do Claude "2 de 4" e o passo atual; Alterações
   +/− da branch com ↑↓ em relação à base; Tempo do Claude e custo estimado).
+  O detalhe de cada número ocupa até duas linhas. Divisórias separam as
+  seções e os controles de feedback permanecem junto à tarefa ou ao PR.
   Contexto a partir de 65% mostra o aviso com "Compactar" (roda /compact).
   Embaixo: Tarefa (título, chave com o status do card, "História: … · PDD …"
   ou "Bug …" e a lista de tarefas do Claude), PR/MR (só o estado que vem do PR;
@@ -213,13 +217,15 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Configurações:** página no lugar do conteúdo central (as sessões seguem
   rodando), seções à esquerda com "Voltar" (ou Esc). Cada mudança salva na
   hora; não há Salvar/Cancelar.
-- **Quadro:** raias no estilo do agent-orchestrator (Trabalhando, Precisa de
-  você, Em revisão, Pronto para merge, Mergeado só quando tiver cartão). As
-  raias são uma grade contínua separada por linhas de 1 px; a cor da raia
-  aparece só no ponto do cabeçalho (nome em caixa normal); o cartão é neutro e
-  leva a sigla do projeto. O rótulo de estado do
-  cartão é ponto + texto (nunca só o ponto). Raias vazias ficam estreitas; as
-  com cartões dividem o resto. Lógica em `src/lib/board.ts` (`cardStatus`).
+- O **Quadro** reserva mais largura para “Precisa de você” quando há
+  pendências. O fundo âmbar identifica quem aguarda resposta. Resultados
+  e falhas mantêm rótulos e sinais de revisão. As raias Parada e Mergeado
+  aparecem quando têm sessões. Começam recolhidas com contagem se houver
+  trabalho nas demais raias. Cada escolha de expansão fica salva. Um
+  pedido de resposta mantém a raia aberta até sair desse estado.
+  Ao filtrar, as raias vazias saem do quadro comum. A visão por histórias
+  do PDD preserva as colunas alinhadas entre histórias. A classificação
+  continua em `src/lib/board.ts` (`cardStatus`).
 
 ## Estados de tela
 

@@ -73,10 +73,24 @@ export type Glance = {
 
 const progress = (s: Pick<Session, "todos">) => (s.todos && s.todos.total > 0 ? `${s.todos.done}/${s.todos.total}` : null);
 
+function stateSince(s: Session, look = lookOf(s)): number | undefined {
+  if (look === "working") return s.workingSince ?? s.statusAt;
+  if (look === "input" || look === "finished" || look === "error") return s.attentionAt ?? s.statusAt;
+  return s.statusAt;
+}
+
+/** Quando o tempo distingue as sessões, a lateral mostra todos os horários. */
+export function hideRepeatedNow(sessions: Session[], now: number): boolean {
+  return sessions.length > 1 && sessions.every((s) => {
+    const since = stateSince(s);
+    return since != null && ago(since, now) === "agora";
+  });
+}
+
 /** Resumo de uma sessão para a linha da barra lateral e o cartão do quadro. */
 export function glanceOf(s: Session, now = Date.now()): Glance {
   const look = lookOf(s);
-  const since = look === "working" ? (s.workingSince ?? s.statusAt) : look === "input" || look === "finished" || look === "error" ? (s.attentionAt ?? s.statusAt) : s.statusAt;
+  const since = stateSince(s, look);
   const age = since != null ? ago(since, now) : null;
   const join = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join(" · ") || null;
   switch (look) {

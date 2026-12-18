@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, endsInterrupted, glanceOf, railLabel, todoProgress } from "./glance";
+import { ago, endsInterrupted, glanceOf, hideRepeatedNow, railLabel, todoProgress } from "./glance";
 import { applyActivity } from "./attention";
 import type { TranscriptEntry } from "./chat";
 import type { Session } from "../types";
@@ -45,6 +45,20 @@ describe("ago", () => {
 });
 
 describe("glanceOf", () => {
+  it("omite o tempo na lateral apenas quando todas as sessões repetem agora", () => {
+    const first = { ...base, statusAt: 0 };
+    const next = { ...base, id: "next", statusAt: 5000 };
+    expect(hideRepeatedNow([first, next], MIN - 1)).toBe(true);
+    expect(hideRepeatedNow([first, next], MIN)).toBe(false);
+    expect(hideRepeatedNow([first], 1000)).toBe(false);
+    expect(hideRepeatedNow([first, base], 1000)).toBe(false);
+  });
+  it("não esconde o tempo de espera nem o de trabalho quando só o status mudou há pouco", () => {
+    const fresh = { ...base, statusAt: MIN };
+    expect(hideRepeatedNow([fresh, { ...fresh, id: "a", status: "input", attentionAt: 0 }], MIN)).toBe(false);
+    expect(hideRepeatedNow([fresh, { ...fresh, id: "b", status: "working", workingSince: 0 }], MIN)).toBe(false);
+  });
+
   it("precisa de você: o que pede e há quanto tempo espera", () => {
     const g = glanceOf({ ...base, status: "input", tool: "Bash", attentionAt: 0 }, 6 * MIN);
     expect(g).toEqual({ detail: "Quer usar Bash", age: "6 min", tone: "attention" });

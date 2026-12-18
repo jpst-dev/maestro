@@ -6,7 +6,7 @@ import { Monogram } from "./Monogram";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { ArchiveIcon, BackIcon, ChevronIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon } from "./Icons";
-import { loadFlag, saveFlag } from "../lib/layout";
+import { saveFlag, storedFlag } from "../lib/layout";
 import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { groupByWork, storyState, workChips, type StoryGroup } from "../lib/work";
@@ -66,10 +66,13 @@ const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${n
  */
 export function Board(p: Props) {
   const [projectId, setProjectId] = useState<string | null>(null);
-  const [idleFolded, setIdleFolded] = useState(() => loadFlag("boardIdleFolded"));
-  const setIdle = (folded: boolean) => {
-    setIdleFolded(folded);
-    saveFlag("boardIdleFolded", folded);
+  const [folds, setFolds] = useState(() => ({
+    idle: storedFlag("boardIdleFolded"),
+    merged: storedFlag("boardMergedFolded"),
+  }));
+  const setFold = (id: keyof typeof folds, folded: boolean) => {
+    setFolds((current) => ({ ...current, [id]: folded }));
+    saveFlag(id === "idle" ? "boardIdleFolded" : "boardMergedFolded", folded);
   };
   const withSessions = p.projects.filter((x) => p.sessions.some((s) => s.projectId === x.id));
   // PDDs e Bugs com abas abertas: o filtro mostra as abas do trabalho, de qualquer projeto.
@@ -84,6 +87,8 @@ export function Board(p: Props) {
   // Filtro num PDD: as histórias viram raias que atravessam as colunas.
   const pdd = filter?.startsWith("w:") ? groupByWork(p.sessions, p.cards, p.trees, false).pdds.find((g) => g.work.key === filter.slice(2)) : undefined;
   const storyMode = !!pdd && pdd.stories.length > 0;
+  const columns = storyMode ? [] : LANES.map((lane) => ({ lane, items: laneSessions(sessions, lane.id, p.states, p.builds) }));
+  const hasActiveLanes = columns.some(({ lane, items }) => lane.id !== "idle" && lane.id !== "merged" && items.length > 0);
   const card = (s: Session) => {
     const project = p.projects.find((x) => x.id === s.projectId);
     return project ? (
@@ -188,32 +193,38 @@ export function Board(p: Props) {
         />
       ) : (
         <div className="board-columns">
-          {LANES.map((lane) => {
-            const items = laneSessions(sessions, lane.id, p.states, p.builds);
-            if ((lane.id === "merged" || lane.id === "idle") && items.length === 0) return null;
-            if (lane.id === "idle" && idleFolded)
-              return (
-                <section key={lane.id} className="board-column" aria-label={lane.label} data-lane={lane.id} data-folded>
-                  <button type="button" className="board-fold" onClick={() => setIdle(false)} aria-expanded={false} data-tip={`Mostrar as sessões paradas. ${lane.hint}`} data-tip-side="below-start">
-                    <ChevronIcon open={false} />
-                    <span className="board-lane-name">{lane.label}</span>
-                    <span className="board-count">{items.length}</span>
-                  </button>
-                </section>
-              );
+          {columns.map(({ lane, items }) => {
+            const edge = lane.id === "idle" || lane.id === "merged" ? lane.id : null;
+            if (!items.length && (edge || filter || !hasActiveLanes)) return null;
+            // Um PR já mergeado ainda pode ter uma sessão pedindo autorização.
+            const foldable = edge !== null && !items.some((s) => s.status === "input");
+            const folded = foldable && (folds[edge] ?? hasActiveLanes);
+            const count = `${items.length} ${items.length === 1 ? "sessão" : "sessões"}`;
+            const label = (
+              <>
+                <span className="board-lane-name">{lane.label}</span>
+                <span className="board-count">{items.length}</span>
+              </>
+            );
             return (
-              <section key={lane.id} className="board-column" aria-label={lane.label} data-lane={lane.id}>
+              <section key={lane.id} className="board-column" aria-label={lane.label} data-lane={lane.id} data-folded={folded || undefined}>
                 <header data-tip={lane.hint} data-tip-side="below-start">
-                  <span className="board-dot" />
-                  <span className="board-lane-name">{lane.label}</span>
-                  <span className="board-count">{items.length}</span>
-                  {lane.id === "idle" && (
-                    <button type="button" className="icon-btn board-fold-btn" aria-label="Recolher a raia Parada" data-tip="Recolher" aria-expanded onClick={() => setIdle(true)}>
-                      <ChevronIcon open />
+                  {!folded && <><span className="board-dot" />{label}</>}
+                  {foldable && (
+                    <button
+                      type="button"
+                      className={folded ? "board-fold" : "icon-btn board-fold-btn"}
+                      aria-label={folded ? `Mostrar a raia ${lane.label}, ${count}` : `Recolher a raia ${lane.label}`}
+                      data-tip={folded ? "Mostrar sessões" : "Recolher"}
+                      aria-expanded={!folded}
+                      onClick={() => setFold(edge, !folded)}
+                    >
+                      <ChevronIcon open={!folded} />
+                      {folded && label}
                     </button>
                   )}
                 </header>
-                {items.map(card)}
+                {!folded && items.map(card)}
                 {items.length === 0 && <p className="muted small board-empty">Nada aqui</p>}
               </section>
             );
@@ -337,8 +348,17 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
   const stale = event ? nextStatus(card, event) : null;
   // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
   const title = displayTitle(card?.titulo && session.title === session.branch ? card.titulo : session.title, card?.key, project.name);
-  const attention = status.tone === "attention" || status.tone === "danger";
+  const awaitingInput = session.status === "input";
   const sameAsLane = LANES.some((l) => l.id === status.lane && l.label.startsWith(status.label));
+  // Com card do ME.PRO, o topo já tem a chave e o status do card.
+  const showTimeAtTop = awaitingInput && status.lane === "action" && sameAsLane && !card;
+  const statusLine = (
+    <span className="board-status" data-tone={status.tone}>
+      {!showTimeAtTop && (status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />)}
+      <span className={sameAsLane ? "sr-only" : "board-status-text"}>{status.label}</span>
+      {since != null && <span className="board-status-age">{ago(since)}</span>}
+    </span>
+  );
   const context = [
     project.name,
     checkedAt ? "Consulta de revisão e CI às " + new Date(checkedAt).toLocaleTimeString("pt-BR") : null,
@@ -349,12 +369,13 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
     .filter(Boolean)
     .join("\n");
   return (
-    <article className="board-card" data-attention={attention || undefined} data-working={session.status === "working" || undefined} style={{ "--pc": project.color } as CSSProperties}>
+    <article className="board-card" data-attention={awaitingInput || undefined} data-working={session.status === "working" || undefined} style={{ "--pc": project.color } as CSSProperties}>
       <button type="button" className="board-card-main" onClick={onOpen} title={context}>
         <span className="board-card-ctx">
           <Monogram project={project} size={16} />
           {/* Com card, o ícone basta para o projeto (o nome fica no tooltip) e o espaço vai ao card. */}
           {!card && <span className="board-ctx-project">{project.name}</span>}
+          {showTimeAtTop && statusLine}
           {card && (
             <>
               <span className="board-ctx-key mono">{card.key}</span>
@@ -376,14 +397,9 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
         <span className="board-card-title">{title}</span>
         {activity && <span className="board-card-activity">{activity}</span>}
       </button>
-      {session.status === "input" && <BoardAsk session={session} onOpen={onOpen} />}
+      {awaitingInput && <BoardAsk session={session} onOpen={onOpen} />}
       <footer className="board-card-foot small">
-        <span className="board-status" data-tone={status.tone}>
-          {status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />}
-          {/* Igual ao nome da raia ("Parada", "Pronto" em "Pronto para merge"): a raia já diz, fica só para leitor de tela. */}
-          <span className={sameAsLane ? "sr-only" : "board-status-text"}>{status.label}</span>
-          {since != null && <span className="board-status-age">{ago(since)}</span>}
-        </span>
+        {!showTimeAtTop && statusLine}
         <span className="board-signals mono">
           {cr ? (
             <button type="button" className="board-pr" data-state={cr.state} onClick={() => openUrl(cr.webUrl)} data-tip={`${crFooter(cr)}: ${cr.title}`} data-tip-side="left">
@@ -519,7 +535,7 @@ function BoardApproval({ req, more, root }: { req: OpenRequest; more: number; ro
           {lines.length > ASK_LINES ? `${lines.slice(0, ASK_LINES).join("\n")}\n…` : detail}
         </pre>
       )}
-      <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ou diga ao Claude o que fazer em vez disso…" />
+      <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ao recusar, diga o que fazer (opcional)" />
       <div className="board-ask-actions">
         {note.trim() ? (
           <button type="button" className="btn btn-small btn-accent board-ask-wide" onClick={deny}>
@@ -528,7 +544,7 @@ function BoardApproval({ req, more, root }: { req: OpenRequest; more: number; ro
         ) : (
           <>
             <button type="button" className="btn btn-small btn-accent" onClick={allow}>
-              Permitir
+              Permitir uma vez
             </button>
             <button type="button" className="btn btn-small btn-primary" onClick={() => answer(denyDecision(""))} data-tip="O Claude para e espera você">
               Recusar

@@ -1279,6 +1279,7 @@ export default function App() {
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
+  const currentMrStatus = current && currentMr ? cardStatus(current, currentMr, builds[current.id]).label : "";
   // MCPs de serviço dados ao Claude das sessões novas (o backend filtra GitHub/GitLab pelo remoto).
   const externalMcp = [
     settings.mcp.github && github ? { kind: "github", baseUrl: settings.githubUrl } : null,
@@ -1548,7 +1549,7 @@ export default function App() {
               ) : (
                 <Monogram project={currentProject} size={18} />
               )}
-              <span className="session-strip-project">{currentProject.name}</span>
+              <span className="session-strip-project" title={currentProject.name}>{currentProject.name}</span>
               <span className="session-strip-meta">
                 {current.opening ? null : current.kind === "maestro" ? (
                   <span title={current.cwd}>pasta do PDD</span>
@@ -1565,12 +1566,12 @@ export default function App() {
                   </button>
                 )}
                 {currentMr && (
-                  <span>
-                    <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={currentMr.title}>
+                  <>
+                    <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={`${currentMr.title} · ${currentMrStatus}`}>
                       {crKind(currentMr.provider)} {crRef(currentMr)}
-                    </button>{" "}
-                    {cardStatus(current, currentMr, builds[current.id]).label.toLowerCase()}
-                  </span>
+                    </button>
+                    <span className="session-strip-mr-status" title={currentMrStatus}>{currentMrStatus.toLowerCase()}</span>
+                  </>
                 )}
               </span>
               </div>
@@ -1578,9 +1579,10 @@ export default function App() {
                 {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name, current.card ? meproCards[current.card.key]?.titulo : null)}
               </h1>
               </div>
-              <span className="spacer" />
-              <PrepInfo prep={current.prep} />
-              <SessionMeta session={current} chat={current.view === "chat"} onCommand={(command) => sendLine(current.id, command)} />
+              <div className="session-strip-status">
+                <PrepInfo prep={current.prep} />
+                <SessionMeta session={current} chat={current.view === "chat"} onCommand={(command) => sendLine(current.id, command)} />
+              </div>
               <span className="header-actions">
                 <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
                   <button

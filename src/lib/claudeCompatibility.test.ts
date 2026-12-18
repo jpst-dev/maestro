@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import samples from "../../dev/fixtures/claude-code.json";
-import { buildChat, latestTodos, hasTrustCue, parseTerminalPrompt, promptReply, screenMode, type TranscriptEntry } from "./chat";
+import { buildChat, describeChatTool, latestTodos, hasTrustCue, parseTerminalPrompt, pendingTool, promptReply, screenMode, type TranscriptEntry } from "./chat";
 import { endsInterrupted, todoProgress } from "./glance";
-import { addRequest, beginPermissionWait, isPermissionPending, closeRequest, endPermissionWait, hasHookPrompt, openRequests, handledByCard, questionsOf, type PermissionRequest } from "./permissions";
+import { addRequest, approvalToolId, beginPermissionWait, isPermissionPending, closeRequest, endPermissionWait, hasHookPrompt, openRequests, handledByCard, questionsOf, type PermissionRequest } from "./permissions";
 import { restoreSessions, resumeRequest, toSaved } from "./restore";
 
 const approval: PermissionRequest = {
@@ -11,8 +11,32 @@ const approval: PermissionRequest = {
 };
 const question = { question: "Qual pasta?", options: [{ label: "Uma" }, { label: "Outra" }] };
 const ask = (...questions: unknown[]) => ({ ...approval, toolName: "AskUserQuestion", toolInput: { questions }, suggestions: null });
+// O Rust descarta os blocos inválidos da amostra antes de enviar o histórico.
+const bashEntry = { ...samples.history, message: { content: [samples.history.message.content[0]] } } as TranscriptEntry;
 
 describe("Claude Code · pedidos estruturados", () => {
+  it("não atribui um novo pedido à chamada interrompida da conversa anterior", () => {
+    const items = buildChat([bashEntry, samples.interruptedLine as TranscriptEntry]);
+    expect(approvalToolId(items, [{ ...approval, baseline: 0 }])).toBeNull();
+  });
+
+  it("distingue o pedido de Bash da execução e da mesma chamada em outra sessão", () => {
+    const items = buildChat([bashEntry]);
+    const tool = pendingTool(items)!;
+    expect(tool.id).toBe("tool-2");
+    addRequest(approval);
+    try {
+      const label = (session: string) => describeChatTool(tool, "/r", approvalToolId(items, openRequests(session)) === tool.id).verb;
+      expect(label("sample")).toBe("Aguardando aprovação");
+      expect(label("other")).toBe("Comando");
+      closeRequest(approval.id);
+      expect(label("sample")).toBe("Comando");
+    } finally {
+      closeRequest(approval.id);
+      endPermissionWait(approval.session);
+    }
+  });
+
   it("preserva aprovações e perguntas completas", () => {
     expect(handledByCard(approval)).toBe(true);
     expect(handledByCard(ask(question))).toBe(true);
