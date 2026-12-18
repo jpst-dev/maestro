@@ -16,7 +16,7 @@ import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedbac
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdate, useUpdate } from "../lib/update";
-import { AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
+import { AgentIcon, AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
 import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
@@ -72,12 +72,21 @@ const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["sessions", "Sessões", ClaudeIcon],
   ["tasks", "Tarefas", NewTaskIcon],
   ["prompts", "Prompts", FileIcon],
-  ["profiles", "Perfis de agentes", ClaudeIcon],
+  ["profiles", "Perfis de agentes", AgentIcon],
   ["integrations", "Integrações", IntegrationsIcon],
   ["shortcuts", "Atalhos", KeyboardIcon],
   ["support", "Suporte", AttentionIcon],
   ["about", "Sobre", InfoIcon],
 ];
+
+/** Uma linha sob o título de cada seção: para que serve e quando a mudança vale. É o único lugar que diz isso. */
+const SECTION_NOTE: Partial<Record<Section, string>> = {
+  sessions: "Salvas na hora. Valem para as próximas sessões; as abertas não mudam.",
+  tasks: "Salvas na hora. Valem para as próximas tarefas.",
+  prompts: "O texto que abre cada tarefa, por origem. Só muda ao clicar em Salvar e vale para as próximas aberturas.",
+  profiles: "Escolha um perfil na Nova tarefa para orientar o primeiro pedido. As mudanças são salvas na hora.",
+  integrations: "Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo.",
+};
 
 export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef }: Props) {
   const ref = useRef<HTMLDivElement>(null);
@@ -212,13 +221,14 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
       </nav>
       <form className="settings-content" onSubmit={(e) => e.preventDefault()}>
         <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
+        {SECTION_NOTE[section] && <p className="muted small settings-note">{SECTION_NOTE[section]}</p>}
 
         {section === "profiles" && <AgentProfiles profiles={agentProfiles} onChange={setAgentProfiles} />}
         {section === "prompts" && <PromptTemplates guard={promptGuard} mepro={EDITION.mepro || !!settings.meproUrl} />}
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "sessions"}>
           <Group title="Claude">
-            <Row label="Modelo" htmlFor="default-model" hint="Das sessões novas. Numa aberta, troque pelo cabeçalho.">
+            <Row label="Modelo" htmlFor="default-model" tip="Numa sessão aberta, troque pelo cabeçalho.">
               <select id="default-model" value={model} onChange={(e) => setModel(e.target.value)}>
                 <option value="">O da sua conta</option>
                 {MODELS.map((m) => (
@@ -228,7 +238,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ))}
               </select>
             </Row>
-            <Row label="Esforço" htmlFor="default-effort" hint="Quanto o Claude pensa antes de responder.">
+            <Row label="Esforço" htmlFor="default-effort" tip="Quanto o Claude pensa antes de responder.">
               <select id="default-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
                 <option value="">Padrão do modelo</option>
                 {EFFORTS.map((e) => (
@@ -238,7 +248,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ))}
               </select>
             </Row>
-            <Row label="Modo" htmlFor="default-mode" hint="Das sessões novas. A Nova tarefa troca por tarefa; numa aba aberta, troque pelo cabeçalho.">
+            <Row label="Modo" htmlFor="default-mode" tip="A Nova tarefa troca por tarefa; numa aba aberta, troque pelo cabeçalho.">
               <select id="default-mode" value={permissionMode} onChange={(e) => setPermissionMode(e.target.value)}>
                 {LAUNCH_MODES.map((m) => (
                   <option key={m} value={m}>
@@ -248,27 +258,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               </select>
             </Row>
             {permissionMode === "bypassPermissions" && <p className="small hint warning-text">{BYPASS_WARNING}</p>}
-            <Row label="Modelo do maestro" htmlFor="maestro-model" hint="Da aba maestro de um PDD, que lê e divide o PDD inteiro. Dá para trocar ao abrir o PDD na Nova tarefa.">
-              <select id="maestro-model" value={maestroModel} onChange={(e) => setMaestroModel(e.target.value)}>
-                <option value="">O das sessões</option>
-                {MODELS.map((m) => (
-                  <option key={m.alias} value={m.alias}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </Row>
-            <Row label="Esforço do maestro" htmlFor="maestro-effort">
-              <select id="maestro-effort" value={maestroEffort} onChange={(e) => setMaestroEffort(e.target.value)}>
-                <option value="">O das sessões</option>
-                {EFFORTS.map((e) => (
-                  <option key={e.level} value={e.level}>
-                    {e.label}
-                  </option>
-                ))}
-              </select>
-            </Row>
-            <Row label="Abrir em" labelId="default-view-label" hint={`O mesmo Claude nos dois. Troque em cada aba com ${shortcutLabel("M")}.`}>
+            <Row label="Abrir em" labelId="default-view-label" tip={`O mesmo Claude nos dois. Troque em cada aba com ${shortcutLabel("M")}.`}>
               <div className="segmented" role="group" aria-labelledby="default-view-label">
                 {(
                   [
@@ -284,8 +274,32 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             </Row>
           </Group>
 
+          {/* O grupo diz de quem são estes dois: dispensa a frase em cada linha. */}
+          <Group title="Maestro de PDD">
+            <Row label="Modelo" htmlFor="maestro-model" tip="Da aba maestro, que lê e divide o PDD inteiro. Dá para trocar ao abrir o PDD na Nova tarefa.">
+              <select id="maestro-model" value={maestroModel} onChange={(e) => setMaestroModel(e.target.value)}>
+                <option value="">O das sessões</option>
+                {MODELS.map((m) => (
+                  <option key={m.alias} value={m.alias}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Esforço" htmlFor="maestro-effort">
+              <select id="maestro-effort" value={maestroEffort} onChange={(e) => setMaestroEffort(e.target.value)}>
+                <option value="">O das sessões</option>
+                {EFFORTS.map((e) => (
+                  <option key={e.level} value={e.level}>
+                    {e.label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+          </Group>
+
           <Group title="Ao abrir o app">
-            <Row label="Abas" htmlFor="resume-mode" hint="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve." stack>
+            <Row label="Abas" htmlFor="resume-mode" tip="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve.">
               <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
                 {RESUME_MODES.map(([id, label]) => (
                   <option key={id} value={id}>
@@ -294,7 +308,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ))}
               </select>
             </Row>
-            <Row label="Notificações" htmlFor="notify" hint="Quando uma sessão fora da tela terminar ou precisar de você. Clicar abre a sessão.">
+            <Row label="Notificações" htmlFor="notify" hint="Quando uma sessão fora da tela terminar ou precisar de você.">
               <input id="notify" type="checkbox" className="switch" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
             </Row>
           </Group>
@@ -315,23 +329,15 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               htmlFor="wt-template"
               hint={
                 <>
-                  <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome) e <span className="mono">{"{repo}"}</span> o repositório. Cada projeto
-                  pode ter a sua em "…" › Configurações do projeto.
+                  <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome) e <span className="mono">{"{repo}"}</span> o repositório.
                 </>
               }
+              tip={'Cada projeto pode ter a sua em "…" › Configurações do projeto.'}
               stack
             >
               <input id="wt-template" className="mono" placeholder={DEFAULT_WORKTREE_TEMPLATE} value={worktreeTemplate} onChange={(e) => setWorktreeTemplate(e.target.value)} />
             </Row>
-            <Row
-              label="Primeiro pedido"
-              hint="O texto que abre a tarefa conforme a origem (card, issue, link) agora é editado em Prompts."
-            >
-              <button type="button" className="btn-small" onClick={() => setSection("prompts")}>
-                Abrir Prompts
-              </button>
-            </Row>
-            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint={FEEDBACK_HINT} stack>
+            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint="No automático, o Claude corrige e faz push, até duas vezes por sessão." tip={FEEDBACK_HINT}>
               <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
                 {FEEDBACK_MODES.map(([id, label]) => (
                   <option key={id} value={id}>
@@ -357,7 +363,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                         ? `Baixando a versão ${update.info.version}. O app reinicia quando terminar.`
                         : update.kind === "error"
                           ? update.message
-                          : "O app procura sozinho ao abrir e a cada 6 horas, e só instala quando você confirma."}
+                          : "Procura sozinho a cada 6 horas e só instala quando você confirma."}
                 </span>
               }
             >
@@ -365,13 +371,10 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 {update.kind === "checking" ? "Procurando…" : "Procurar atualização"}
               </button>
             </Row>
-            <Row label="Configuração inicial" hint="Confere o Claude Code e o Git, adiciona projetos e conecta as integrações, passo a passo.">
+            <Row label="Configuração inicial" hint="Refaz o passo a passo do primeiro uso." tip="Confere o Claude Code e o Git, adiciona projetos e conecta as integrações.">
               <button type="button" className="btn-small" onClick={onOnboarding}>
                 Abrir
               </button>
-            </Row>
-            <Row label="Suporte" hint="Prepare um diagnóstico, relate um problema ou sugira uma melhoria.">
-              <button type="button" className="btn-small" onClick={() => setSection("support")}>Abrir suporte</button>
             </Row>
           </Group>
         </div>
@@ -387,7 +390,6 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>
-          <p className="muted small hint integrations-intro">Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo.</p>
           <div className="integrations">
             <ForgeConnect
               kind="github"
@@ -462,9 +464,17 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                       </option>
                     ))}
                   </select>
-                  <p className="muted small hint">
-                    Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando a aba Desenvolvimento mostra o deploy no trunk, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card que já passou não volta, e card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
-                  </p>
+                  {meproFlow !== "off" && (
+                    <>
+                      <p className="muted small hint">O status do card acompanha a aba e o MR. Card que já passou não volta.</p>
+                      <details className="hint-more">
+                        <summary>Ver os status de cada passo</summary>
+                        <p className="muted small hint">
+                          Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando a aba Desenvolvimento mostra o deploy no trunk, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
+                        </p>
+                      </details>
+                    </>
+                  )}
                 </>
               )}
               <label htmlFor="mepro-url">Endereço</label>
@@ -497,11 +507,6 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
           ))}
         </dl>
         </div>
-        {section !== "support" && (
-          <p className="muted small settings-saved">
-            {section === "prompts" ? "Os modelos só mudam ao clicar em Salvar. Sessões já abertas não mudam." : "As mudanças são salvas na hora. Sessões já abertas não mudam."}
-          </p>
-        )}
       </form>
     </div>
   );
@@ -562,17 +567,21 @@ function Group(p: { title?: string; children: React.ReactNode }) {
   );
 }
 
-/** Uma configuração: nome e uma frase à esquerda, o controle à direita (ou embaixo, com `stack`). */
-function Row(p: { label: string; hint?: React.ReactNode; htmlFor?: string; labelId?: string; stack?: boolean; children: React.ReactNode }) {
+/**
+ * Uma configuração: nome à esquerda, o controle à direita (ou embaixo, com `stack`).
+ * `hint` fica à vista e é só para o que muda a escolha; o resto vai em `tip`, a dica de mouse do nome.
+ */
+function Row(p: { label: string; hint?: React.ReactNode; tip?: string; htmlFor?: string; labelId?: string; stack?: boolean; children: React.ReactNode }) {
+  const tip = p.tip ? { "data-tip": p.tip, "data-tip-side": "below-start" } : {};
   return (
     <div className={`set-row${p.stack ? " stack" : ""}`}>
       <div className="set-text">
         {p.htmlFor ? (
-          <label className="set-label" htmlFor={p.htmlFor}>
+          <label className="set-label" htmlFor={p.htmlFor} {...tip}>
             {p.label}
           </label>
         ) : (
-          <span className="set-label" id={p.labelId}>
+          <span className="set-label" id={p.labelId} {...tip}>
             {p.label}
           </span>
         )}
@@ -780,7 +789,6 @@ export function MeproToken(p: { connected: boolean; onChange: (connected: boolea
         <button type="button" className="link-btn" onClick={() => openUrl("https://me.pro.mercadoe.rocks/tokens-de-api")}>
           Criar um token
         </button>
-        . Com ele o quadro mostra o status e o responsável de cada card, e a Nova tarefa sugere os seus cards.
       </p>
       {error && <p className="error hint">{error}</p>}
     </>

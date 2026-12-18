@@ -68,6 +68,7 @@ const STROKE = 1.75;
 const make = (Icon: LucideIcon, size = 16) => () => <Icon size={size} strokeWidth={STROKE} aria-hidden="true" />;
 
 export const PlusIcon = make(Plus);
+export const AgentIcon = make(Bot);
 export const CloseIcon = make(X, 12);
 export const FolderIcon = make(Folder);
 export const EditIcon = make(Pencil, 14);

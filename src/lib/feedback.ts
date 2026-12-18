@@ -13,8 +13,8 @@ export type FeedbackMode = "auto" | "button" | "off";
 export const FEEDBACK_HINT = "No automático, o Claude pode corrigir e fazer push. São até duas correções por sessão, com intervalo mínimo de 60 segundos. Avisos de QA e PDD não consomem o limite.";
 
 export const FEEDBACK_MODES: [FeedbackMode, string][] = [
-  ["auto", "Avisar o Claude sozinho quando ele estiver parado"],
-  ["button", "Só quando eu clicar no quadro ou no resumo"],
+  ["auto", "Avisar o Claude sozinho"],
+  ["button", "Só quando eu clicar"],
   ["off", "Não avisar"],
 ];
 

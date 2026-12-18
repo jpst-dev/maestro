@@ -31,7 +31,6 @@ export function AgentProfiles({ profiles, onChange }: Props) {
 
   return (
     <div className="dialog-section profiles-editor">
-      <p className="muted small">Escolha um perfil em Nova tarefa para orientar o primeiro pedido. As permissões e automações continuam nas configurações da sessão.</p>
       <div className="profiles-list">
         {profiles.map(p => (
           <button type="button" className="btn btn-ghost" aria-pressed={p === current} key={p.id} onClick={() => select(p.id)}>
@@ -62,7 +61,7 @@ export function AgentProfiles({ profiles, onChange }: Props) {
           <label htmlFor="profile-instructions">Instruções do primeiro pedido</label>
           <textarea id="profile-instructions" className="task-request" rows={5} value={current.instructions}
             onChange={e => update({ instructions: e.target.value })} />
-          <p className="small muted hint">Salvas neste dispositivo e enviadas ao Claude com o pedido. Evite credenciais e dados sensíveis.</p>
+          <p className="small muted hint">Vão ao Claude junto com o pedido: não ponha credenciais.</p>
           <div className="profiles-list">
             <button type="button" className="btn btn-ghost" onClick={() => create(current)}>Duplicar</button>
             <button type="button" className="btn btn-ghost" onClick={() => setConfirm("delete")}>Excluir</button>

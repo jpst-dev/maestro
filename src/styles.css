@@ -1233,15 +1233,18 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 
 /* Configurações: seções e atalhos */
 /* Configurações como página (no lugar do conteúdo central), com seções à esquerda. */
-.settings-page { flex: 1; min-height: 0; width: auto; display: flex; padding: 0; border: none; border-radius: 0; box-shadow: none; background: transparent; }
+.settings-page { flex: 1; min-height: 0; width: auto; display: flex; padding: 0; border: none; border-radius: 0; box-shadow: none; background: transparent; container: settings / inline-size; }
 .settings-nav { width: 220px; flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-0); padding: var(--space-3) var(--space-2); border-right: 1px solid var(--border); }
 .settings-nav-item { display: flex; align-items: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-3); border: none; border-radius: var(--radius); background-color: transparent; color: var(--muted); font-size: var(--text-md); text-align: left; cursor: pointer; }
 .settings-nav-item:hover { color: var(--text); background-image: linear-gradient(var(--hover), var(--hover)); }
 .settings-nav-item[aria-current] { background-color: var(--selected); color: var(--text); }
 .settings-back { margin-bottom: var(--space-2); }
-.settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--space-6) var(--space-8) var(--space-8); }
+.settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--space-6) var(--space-8) var(--space-8); container: settings-content / inline-size; }
 .settings-content > * { max-width: 680px; }
 .settings-content h1 { margin: 0 0 var(--space-5); font-size: var(--text-xl); font-weight: 600; }
+/* Uma linha sob o título: para que serve a seção e quando a mudança vale. */
+.settings-content h1:has(+ .settings-note) { margin-bottom: var(--space-1); }
+.settings-note { margin: 0 0 var(--space-5); line-height: 1.45; }
 .settings-page .dialog-section { min-height: 0; }
 .settings-page .dialog-section:has(.shortcuts) { padding: var(--space-5); border-radius: var(--radius-lg); background: var(--raised); }
 /* O form é coluna flex: sem isto as seções encolhem e o texto de baixo cobre o fim. */
@@ -1258,12 +1261,36 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .dialog .set-label { margin: 0; font-size: var(--text-md); font-weight: 600; color: var(--text); }
 .set-hint { margin: 0; font-size: var(--text-sm); line-height: 1.45; color: var(--muted); }
 .set-hint .error { color: var(--danger-text); }
-.set-control { flex-shrink: 0; display: flex; align-items: center; }
+.set-control { flex-shrink: 0; display: flex; align-items: center; min-width: 0; max-width: 100%; }
+.set-control select, .set-control input:not(.switch) { min-width: 0; max-width: 100%; }
 .set-row:not(.stack) .set-control select { width: 220px; }
+.dialog .set-label[data-tip] { align-self: flex-start; cursor: help; text-decoration: underline dotted var(--faint); text-underline-offset: 3px; }
 .set-row.stack .set-control > * { flex: 1; }
 .set-buttons { display: flex; gap: var(--space-2); }
 .dialog input.switch { width: 18px; height: 18px; padding: 0; accent-color: var(--accent); cursor: pointer; }
-.settings-saved { margin: var(--space-4) 0 0; }
+/* Detalhe complementar: recolhido, abre no lugar. */
+.dialog details.hint-more { margin-top: var(--space-2); }
+.dialog details.hint-more > summary { display: inline-flex; align-items: center; gap: var(--space-1); list-style: none; font-size: var(--text-sm); color: var(--muted); cursor: pointer; }
+.dialog details.hint-more > summary:hover { color: var(--text); }
+.dialog details.hint-more > summary::-webkit-details-marker { display: none; }
+.dialog details.hint-more > summary::before { content: "▸"; transition: transform var(--fast); }
+.dialog details.hint-more[open] > summary::before { transform: rotate(90deg); }
+
+/* Janela estreita (o mínimo é 900 px, com a barra lateral aberta): o menu das
+   seções encolhe, e cada linha empilha o controle sob o nome em vez de espremer o texto. */
+@container settings (max-width: 760px) {
+  .settings-nav { width: 184px; }
+  .settings-content { padding: var(--space-5) var(--space-5) var(--space-6); }
+}
+@container settings-content (max-width: 520px) {
+  .set-row:not(:has(.switch)) { flex-direction: column; align-items: stretch; gap: var(--space-2); }
+  .set-row:not(.stack) .set-control select { width: 100%; }
+  .set-row .set-control > select, .set-row .set-control > input:not(.switch) { flex: 1; }
+  .integration-head { flex-wrap: wrap; }
+  .integration-text { flex-basis: 100%; }
+  .integration-status { max-width: none; flex: 1; min-width: 0; }
+  .shortcuts div { flex-direction: column; gap: 0; }
+}
 .dialog-section { min-height: 300px; display: flex; flex-direction: column; }
 .dialog-section[hidden] { display: none; }
 .shortcuts { margin: 0; display: grid; gap: var(--space-3); }
@@ -1272,7 +1299,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .shortcuts dd { margin: 0; }
 
 /* Configurações › Integrações: uma linha por serviço, detalhes abrem embaixo */
-.integrations-intro { margin: 0 0 var(--space-3); }
 .integrations { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .integration + .integration { border-top: 1px solid var(--border); }
 .integration.open { background: var(--bg); }
@@ -1380,7 +1406,8 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .prompt-templates .prompt-vars { margin-top: var(--space-2); }
 .prompt-templates .prompt-group-label { margin: var(--space-4) 0 0; }
 .prompt-templates .prompt-group-label + .profiles-list { margin-top: var(--space-1); }
-.prompt-templates .prompt-preview-label { margin: var(--space-4) 0 0; }
+.prompt-templates .prompt-preview { margin-top: var(--space-4); }
+.prompt-templates .profiles-list:first-child, .profiles-editor > .profiles-list:first-child { margin-top: 0; }
 .prompt-templates .profile-prompt { margin-top: var(--space-1); font-size: var(--text-sm); }
 .prompt-templates .prompt-editor-head label { margin-top: 0; }
 
