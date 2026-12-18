@@ -1089,6 +1089,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
             setNotice(msg);
             refreshChanges();
           }}
+          onStale={refreshChanges}
         />
       )}
     </div>

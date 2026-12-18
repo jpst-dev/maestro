@@ -1564,6 +1564,15 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .ship-dialog { width: 560px; }
 .ship-dialog textarea#ship-body { min-height: 72px; font-family: var(--font-ui); }
 .ship-hint { margin: var(--space-3) 0 0; line-height: 1.5; }
+/* Lista do que entra no commit: os novos primeiro e em destaque (um arquivo de teste local salta aos olhos). */
+.ship-files { margin-bottom: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); font-size: var(--text-sm); }
+.ship-files summary { padding: var(--space-2) var(--space-3); cursor: pointer; }
+.ship-new-count { color: var(--attention-text); font-weight: 600; }
+.ship-files ul { list-style: none; margin: 0; padding: 0 var(--space-3) var(--space-2); max-height: 180px; overflow: auto; }
+.ship-files li { display: flex; gap: var(--space-2); align-items: baseline; padding: 2px 0; }
+.ship-files li .mono { overflow-wrap: anywhere; }
+.ship-file-status { flex: 0 0 72px; color: var(--muted); font-size: var(--text-xs); }
+.ship-files li[data-new] .ship-file-status { color: var(--attention-text); font-weight: 600; }
 .dialog-actions [role="status"] { margin-right: auto; align-self: center; }
 .ship-tip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ship-send { align-self: stretch; }

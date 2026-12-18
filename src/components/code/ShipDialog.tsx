@@ -38,13 +38,40 @@ type Props = {
   changes: Change[];
   onClose: () => void;
   onDone: (message: string) => void;
+  /** Os arquivos mudaram desde a conferência: relê a lista. */
+  onStale: () => void;
 };
+
+const STATUS: Record<Change["status"], string> = { M: "alterado", A: "novo", "?": "novo", D: "apagado", R: "renomeado", U: "em conflito" };
+const isNew = (c: Change) => c.status === "?" || c.status === "A";
+
+/** Os arquivos que entram no commit, com os novos primeiro e em destaque. */
+export function ShipFiles({ changes }: { changes: Change[] }) {
+  const novos = changes.filter(isNew).length;
+  const sorted = [...changes.filter(isNew), ...changes.filter((c) => !isNew(c))];
+  return (
+    <details className="ship-files" open={changes.length <= 12}>
+      <summary>
+        {changes.length} {changes.length === 1 ? "arquivo entra" : "arquivos entram"} no commit
+        {novos > 0 && <strong className="ship-new-count"> · {novos} {novos === 1 ? "novo" : "novos"}</strong>}
+      </summary>
+      <ul>
+        {sorted.map((c) => (
+          <li key={c.path} data-new={isNew(c) || undefined}>
+            <span className="ship-file-status">{STATUS[c.status]}</span>
+            <span className="mono">{c.path}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 /**
  * Commit e PR/MR sem sair do app. No modo "pr", commita o que estiver
  * pendente, envia a branch e abre o PR/MR para o destino escolhido.
  */
-export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone }: Props) {
+export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone, onStale }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [message, setMessage] = useState(() => ship.commitMessage());
   const [push, setPush] = useState(ship.cr?.state === "open");
@@ -70,8 +97,16 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone }:
 
   const commit = async () => {
     setBusy("Commitando…");
-    await invoke<string>("git_commit_all", { root, message });
+    // Só commita o conjunto que a pessoa viu na lista.
+    await invoke<string>("git_commit_all", { root, message, expected: changes.map((c) => c.path) });
     ship.onCommitted();
+  };
+
+  const failed = (e: unknown) => {
+    const text = String(e);
+    setError(text);
+    setBusy(null);
+    if (text.startsWith("Os arquivos mudaram")) onStale();
   };
 
   const runCommit = async () => {
@@ -84,8 +119,7 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone }:
       }
       onDone(push ? "Commit feito e enviado." : "Commit feito.");
     } catch (e) {
-      setError(String(e));
-      setBusy(null);
+      failed(e);
     }
   };
 
@@ -114,8 +148,7 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone }:
       setOpened(result);
       setBusy(null);
     } catch (e) {
-      setError(String(e));
-      setBusy(null);
+      failed(e);
     }
   };
 
@@ -148,20 +181,22 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone }:
         >
           {(mode === "commit" || pending) && (
             <>
-              <label htmlFor="ship-message">
-                Mensagem do commit{" "}
-                <span className="muted small">
-                  · {changes.length} {changes.length === 1 ? "arquivo" : "arquivos"}, inclusive os novos
-                </span>
-              </label>
+              <ShipFiles changes={changes} />
+              <label htmlFor="ship-message">Mensagem do commit</label>
               <textarea id="ship-message" className="mono" rows={3} value={message} onChange={(e) => setMessage(e.target.value)} autoFocus={mode === "commit"} spellCheck={false} />
             </>
           )}
           {mode === "commit" ? (
-            <label className="check">
-              <input type="checkbox" checked={push} disabled={!ship.branch} onChange={(e) => setPush(e.target.checked)} />
-              Enviar (push) depois do commit{ship.cr?.state === "open" ? `, para atualizar o ${kind}` : ""}
-            </label>
+            <>
+              <label className="check">
+                <input type="checkbox" checked={push} disabled={!ship.branch} onChange={(e) => setPush(e.target.checked)} />
+                Enviar (push) depois do commit{ship.cr?.state === "open" ? `, para atualizar o ${kind}` : ""}
+              </label>
+              <p className="muted small ship-hint" role="note">
+                {[info?.repo, ship.branch ?? "HEAD solto"].filter(Boolean).join(" · ")} ·{" "}
+                {push && ship.branch ? `commit e push para origin/${ship.branch}` : "commit só no seu computador"}
+              </p>
+            </>
           ) : (
             <>
               <label htmlFor="ship-title">Título</label>

@@ -106,10 +106,18 @@ pub async fn ship_info(root: String, github_url: String, gitlab_url: String) -> 
 
 /// Commita tudo o que mudou (inclusive arquivos novos). Devolve o hash curto.
 #[tauri::command]
-pub async fn git_commit_all(root: String, message: String) -> Result<String, String> {
+pub async fn git_commit_all(root: String, message: String, expected: Option<Vec<String>>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if message.trim().is_empty() {
             return Err("Escreva a mensagem do commit.".into());
+        }
+        // A pessoa conferiu uma lista de arquivos: se o conjunto mudou desde
+        // então (o Claude criou ou apagou algo), não commita às cegas.
+        if let Some(expected) = expected {
+            let status = run(&root, &["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+            if !same_files(&crate::files::parse_status(&status), &expected) {
+                return Err(FILES_CHANGED.into());
+            }
         }
         run(&root, &["add", "-A"])?;
         run(&root, &["commit", "-q", "-m", message.trim()])?;
@@ -117,6 +125,17 @@ pub async fn git_commit_all(root: String, message: String) -> Result<String, Str
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Começo do erro quando os arquivos mudaram depois da conferência (a tela relê a lista).
+pub const FILES_CHANGED: &str = "Os arquivos mudaram desde que você conferiu. Confira a lista de novo antes de commitar.";
+
+fn same_files(now: &[crate::files::Change], expected: &[String]) -> bool {
+    let mut a: Vec<&str> = now.iter().map(|c| c.path.as_str()).collect();
+    let mut b: Vec<&str> = expected.iter().map(String::as_str).collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
 }
 
 /// Envia a branch atual ao `origin` (cria a branch remota se precisar).
@@ -336,8 +355,15 @@ mod tests {
         run(&w, &["config", "user.name", "t"]).unwrap();
         run(&w, &["config", "user.email", "t@t"]).unwrap();
         std::fs::write(work.join("a.txt"), "1\n").unwrap();
-        assert!(tauri::async_runtime::block_on(git_commit_all(w.clone(), " ".into())).is_err());
-        let sha = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into())).unwrap();
+        assert!(tauri::async_runtime::block_on(git_commit_all(w.clone(), " ".into(), None)).is_err());
+        // Conferiu só a.txt, mas apareceu b.txt depois: não commita nada.
+        std::fs::write(work.join("b.txt"), "x\n").unwrap();
+        let err = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]))).unwrap_err();
+        assert_eq!(err, FILES_CHANGED);
+        assert!(run(&w, &["rev-parse", "--verify", "HEAD"]).is_err());
+        assert!(run(&w, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
+        std::fs::remove_file(work.join("b.txt")).unwrap();
+        let sha = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]))).unwrap();
         assert!(!sha.is_empty());
         tauri::async_runtime::block_on(git_push(w.clone(), "feature/PI-1".into())).unwrap();
         assert!(run(&o, &["rev-parse", "--verify", "refs/heads/feature/PI-1"]).is_ok());

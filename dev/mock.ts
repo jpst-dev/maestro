@@ -525,6 +525,8 @@ mockIPC(
       case "git_push":
       case "change_request_open":
         ((window as any).__ship ??= []).push({ cmd, ...a });
+        // window.__shipStale = true simula um arquivo novo depois da conferência.
+        if (cmd === "git_commit_all" && (window as any).__shipStale) throw "Os arquivos mudaram desde que você conferiu. Confira a lista de novo antes de commitar.";
         if (cmd === "git_commit_all") return "abc1234";
         if (cmd === "change_request_open")
           return { url: a.githubUrl && vitrine ? `https://github.com/exemplo/loja-web/pull/57` : "https://gitlab.com/g/r/-/merge_requests/12", created: true, note: null };
