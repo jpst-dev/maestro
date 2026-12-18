@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Session } from "../types";
-import { canRelaunch, grantFor, grantSessions, grantStamp, GRANT_ITEMS, NEVER, type Grant, type GrantItem } from "../lib/grant";
+import { canRelaunch, grantDiffers, grantSessions, GRANT_ITEMS, NEVER, type Grant, type GrantItem } from "../lib/grant";
 
 type Props = {
   maestro: Session;
@@ -12,11 +12,20 @@ type Props = {
 const ITEMS = Object.keys(GRANT_ITEMS) as GrantItem[];
 
 /** Onde a concessão está em cada aba. */
-function stateOf(s: Session, sessions: Session[]): string {
-  if ((s.grantApplied ?? "") === grantStamp(grantFor(s, sessions))) return "valendo";
+export function stateOf(s: Session, sessions: Session[]): string {
   if (s.status === "paused") return "vale quando você abrir a aba";
-  if (!canRelaunch(s)) return "vale quando o Claude parar e você aplicar de novo";
+  if (s.grantApplied !== undefined && !grantDiffers(s, sessions)) return "valendo";
+  if (s.grantApplied === undefined) return "abrindo";
+  if (!canRelaunch(s)) return "vale quando o Claude parar (o app reabre sozinho)";
   return "falta aplicar";
+}
+
+/** Abas que o painel mostra: as que a concessão alcança e as que ainda seguem uma anterior (revogada ou mudada). */
+export function grantRows(maestro: Session, sessions: Session[]): Session[] {
+  const key = maestro.work?.key ?? "";
+  const grant = maestro.grant ?? null;
+  const reached = grant ? grantSessions(maestro, sessions, grant.coordinator) : [];
+  return sessions.filter((s) => reached.includes(s) || (s.work?.key === key && !!s.grantApplied && grantDiffers(s, sessions)));
 }
 
 /**
@@ -30,7 +39,7 @@ export function GrantPanel({ maestro, sessions, onApply }: Props) {
   const candidates = sessions.filter((s) => s.work?.key === key);
   const [coordinator, setCoordinator] = useState(grant?.coordinator ?? maestro.id);
   const [items, setItems] = useState<GrantItem[]>(grant?.items ?? ["code", "run", "commit"]);
-  const reached = grant ? grantSessions(maestro, sessions, grant.coordinator) : [];
+  const rows = grantRows(maestro, sessions);
   const toggle = (i: GrantItem) => setItems((xs) => (xs.includes(i) ? xs.filter((x) => x !== i) : ITEMS.filter((x) => x === i || xs.includes(x))));
 
   return (
@@ -70,10 +79,11 @@ export function GrantPanel({ maestro, sessions, onApply }: Props) {
             </button>
           )}
         </div>
-        <p className="summary-empty">Aplicar reabre o Claude das abas paradas; a conversa continua.</p>
-        {reached.length > 0 && (
+        <p className="summary-empty">Aplicar reabre o Claude das abas paradas; as que estão trabalhando reabrem quando pararem. A conversa continua.</p>
+        {!grant && rows.length > 0 && <p className="summary-empty">Revogação pendente nestas abas:</p>}
+        {rows.length > 0 && (
           <ul className="grant-tabs">
-            {reached.map((s) => (
+            {rows.map((s) => (
               <li key={s.id}>
                 <span className="grant-tab">{s.title}</span> <span className="muted">· {stateOf(s, sessions)}</span>
               </li>

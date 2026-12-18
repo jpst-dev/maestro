@@ -27,7 +27,7 @@ import { matchesSearch } from "./lib/search";
 import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
 import { GrantPanel } from "./components/GrantPanel";
-import { canRelaunch, grantFor, grantStamp, type Grant } from "./lib/grant";
+import { canRelaunch, grantDiffers, grantFor, grantStamp, type Grant } from "./lib/grant";
 import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
 import { findLocalUrls } from "./lib/browser";
 import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
@@ -958,9 +958,11 @@ export default function App() {
       return next;
     });
 
-  const onStarted = useCallback((id: string) => {
+  // Registra a concessão que foi nesta abertura, não a decidida agora: uma
+  // resposta atrasada não pode marcar como "valendo" uma concessão mais nova.
+  const onStarted = useCallback((id: string, grant: string) => {
     setSessions((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, status: s.status === "paused" ? "idle" : s.status, grantApplied: grantStamp(grantFor(s, prev)) } : s)),
+      prev.map((s) => (s.id === id ? { ...s, status: s.status === "paused" ? "idle" : s.status, grantApplied: grant } : s)),
     );
   }, []);
 
@@ -971,13 +973,32 @@ export default function App() {
     invoke("pty_kill", { id }).catch(() => relaunching.current.delete(id));
   };
 
-  /** Concessão do PDD (null = revoga): guarda no maestro e reabre as abas paradas em que ela mudou. */
-  const applyGrant = (maestroId: string, grant: Grant | null) => {
-    const next = sessionsRef.current.map((s) => (s.id === maestroId ? { ...s, grant } : s));
-    setSessions((prev) => prev.map((s) => (s.id === maestroId ? { ...s, grant } : s)));
-    for (const s of next) {
-      if ((s.grantApplied ?? "") !== grantStamp(grantFor(s, next)) && canRelaunch(s)) relaunch(s.id);
+  /** Abas que uma mudança de concessão alcançou e ainda não reabriram com ela. */
+  const grantPending = useRef(new Set<string>());
+  /** Reabre as pendentes que já podem; as ocupadas esperam o Claude parar. */
+  const reconcileGrant = (list: Session[]) => {
+    for (const id of [...grantPending.current]) {
+      const s = list.find((x) => x.id === id);
+      if (!s) grantPending.current.delete(id);
+      else if (s.grantApplied === undefined) continue; // ainda não abriu: abre com a atual
+      else if (!grantDiffers(s, list)) grantPending.current.delete(id);
+      else if (canRelaunch(s) && !relaunching.current.has(id)) {
+        grantPending.current.delete(id);
+        relaunch(id);
+      }
     }
+  };
+  useEffect(() => reconcileGrant(sessions), [sessions]);
+
+  /** Concessão do PDD (null = revoga): guarda no maestro e reabre as abas em que ela mudou (as ocupadas, quando pararem). */
+  const applyGrant = (maestroId: string, grant: Grant | null) => {
+    const prev = sessionsRef.current;
+    const next = prev.map((s) => (s.id === maestroId ? { ...s, grant } : s));
+    setSessions((list) => list.map((s) => (s.id === maestroId ? { ...s, grant } : s)));
+    for (const s of next) {
+      if (grantStamp(grantFor(s, prev)) !== grantStamp(grantFor(s, next)) || grantDiffers(s, next)) grantPending.current.add(s.id);
+    }
+    reconcileGrant(next);
   };
   const onSpawnError = useCallback((id: string, message: string) => {
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "error", error: message } : s)));
