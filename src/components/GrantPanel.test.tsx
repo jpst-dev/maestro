@@ -27,7 +27,7 @@ describe("painel da concessão", () => {
     const m = revoked[0];
     expect(grantRows(m, revoked).map((s) => s.id)).toEqual(["m", "r6", "r7"]);
     expect(stateOf(revoked[1], revoked)).toBe("vale quando o Claude parar (o app reabre sozinho)");
-    const html = renderToStaticMarkup(<GrantPanel maestro={m} sessions={revoked} onApply={() => {}} />);
+    const html = renderToStaticMarkup(<GrantPanel maestro={m} sessions={revoked} onApply={() => {}} onRetry={() => {}} />);
     expect(html).toContain("Revogação pendente nestas abas");
     const list = html.slice(html.indexOf("grant-tabs"));
     expect(list).toContain("PI-6034");
@@ -37,6 +37,20 @@ describe("painel da concessão", () => {
   it("aba reaberta sem a concessão sai da lista", () => {
     const done = revoked.map((s) => ({ ...s, grantApplied: "" }));
     expect(grantRows(done[0], done)).toEqual([]);
-    expect(renderToStaticMarkup(<GrantPanel maestro={done[0]} sessions={done} onApply={() => {}} />)).not.toContain("Revogação pendente");
+    expect(renderToStaticMarkup(<GrantPanel maestro={done[0]} sessions={done} onApply={() => {}} onRetry={() => {}} />)).not.toContain("Revogação pendente");
+  });
+
+  it("revogar durante a abertura mantém a aba na lista até receber o resultado", () => {
+    const opening = { ...revoked[2], grantApplied: "", grantOpening: applied[2].grantApplied };
+    const list = [{ ...revoked[0], grantApplied: "" }, opening];
+    expect(grantRows(list[0], list).map((s) => s.id)).toEqual(["r7"]);
+    expect(stateOf(opening, list)).not.toBe("valendo");
+  });
+
+  it("falha ao reabrir oferece aplicar a revogação sem uma nova concessão", () => {
+    const list = [{ ...revoked[0], grantApplied: "" }, { ...revoked[2], grantRetry: "stop" as const }];
+    const html = renderToStaticMarkup(<GrantPanel maestro={list[0]} sessions={list} onApply={() => {}} onRetry={() => {}} />);
+    expect(html).toContain("Aplicar revogação");
+    expect(html).not.toContain("Conceder e aplicar");
   });
 });

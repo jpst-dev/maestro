@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke, type EnvReport } from "../lib/diagnostics";
@@ -57,16 +57,24 @@ export function Onboarding(p: Props) {
   const [env, setEnv] = useState<EnvReport | null>(null);
   const [checking, setChecking] = useState(false);
   const [envError, setEnvError] = useState<string | null>(null);
+  const checkId = useRef(0);
 
   const check = useCallback(() => {
+    // O foco pode disparar uma nova leitura antes de a anterior terminar.
+    const id = ++checkId.current;
+    setEnv(null);
+    setEnvError(null);
     setChecking(true);
     invoke<EnvReport>("env_check")
       .then((r) => {
-        setEnv(r);
-        setEnvError(null);
+        if (checkId.current === id) setEnv(r);
       })
-      .catch((e) => setEnvError(String(e)))
-      .finally(() => setChecking(false));
+      .catch((e) => {
+        if (checkId.current === id) setEnvError(String(e) || "Não foi possível conferir o ambiente.");
+      })
+      .finally(() => {
+        if (checkId.current === id) setChecking(false);
+      });
   }, []);
   useEffect(check, [check]);
   // Quem volta do terminal (instalou ou fez login) não precisa clicar em "Verificar de novo".

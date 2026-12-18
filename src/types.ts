@@ -148,6 +148,10 @@ export type Session = {
   grant?: Grant | null;
   /** Concessão com que o Claude desta aba foi aberto (`grantStamp`). */
   grantApplied?: string;
+  /** Configuração enviada ao PTY enquanto a abertura ainda não respondeu. */
+  grantOpening?: string;
+  /** Reaplicar após falha exige ação da pessoa. Só vale nesta execução. */
+  grantRetry?: "stop" | "start";
   /** Vezes que o app reabriu o Claude da aba nesta execução (remonta o terminal). */
   restarts?: number;
   /** Aba pedida na Nova tarefa que ainda está abrindo (sem terminal; não vai para o disco). */

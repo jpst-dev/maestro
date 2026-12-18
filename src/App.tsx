@@ -27,7 +27,7 @@ import { matchesSearch } from "./lib/search";
 import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
 import { GrantPanel } from "./components/GrantPanel";
-import { canRelaunch, grantDiffers, grantFor, grantStamp, type Grant } from "./lib/grant";
+import { canRelaunch, grantDiffers, grantFor, grantStamp, grantStarted, type Grant } from "./lib/grant";
 import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
 import { findLocalUrls } from "./lib/browser";
 import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
@@ -66,7 +66,7 @@ import { useFeedback } from "./lib/useFeedback";
 import type { FeedbackHandler } from "./components/FeedbackControls";
 import { applyFeedbackAction } from "./lib/feedback";
 import { flushSync } from "react-dom";
-import { noteUserInput } from "./lib/feedbackDelivery";
+import { deliverDelegation, noteUserInput } from "./lib/feedbackDelivery";
 import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, lastFact } from "./lib/sessionHistory";
@@ -98,6 +98,13 @@ function sendChatText(id: string, text: string) {
 
 function sendLine(id: string, text: string) {
   sendTerminalLine(id, text).catch(() => {});
+}
+
+function restartSession(s: Session): Session {
+  return {
+    ...s, status: "paused", interrupted: false, prompt: null, context: null, tool: null, subagents: 0,
+    error: null, grantRetry: undefined, grantOpening: undefined, restarts: (s.restarts ?? 0) + 1,
+  };
 }
 
 export default function App() {
@@ -235,6 +242,8 @@ export default function App() {
   // Abas reabertas para aplicar a concessão do PDD: o fim do Claude velho
   // reabre a aba (com --resume) em vez de marcá-la como encerrada.
   const relaunching = useRef(new Set<string>());
+  const grantPending = useRef(new Set<string>());
+  const [delegations, setDelegations] = useState<{ from: string; to: string }[]>([]);
 
   // Abrir a sessão (ou voltar para a janela com ela na tela) conta como ver.
   useEffect(() => {
@@ -338,7 +347,7 @@ export default function App() {
           // Terminal novo (a chave do TerminalView muda); o primeiro pedido não se repete.
           disposeTerminal(payload.id);
           lastStatus.set(payload.id, "paused");
-          update(payload.id, (s) => ({ ...s, status: "paused", interrupted: false, prompt: null, context: null, tool: null, subagents: 0, restarts: (s.restarts ?? 0) + 1 }));
+          update(payload.id, restartSession);
           return;
         }
         lastStatus.set(payload.id, "exited");
@@ -686,7 +695,24 @@ export default function App() {
     teamTag: settings.teamTag,
     markCommitted: (id) => setSessions((prev) => prev.map((s) => (s.id === id ? markCommitted(s, Date.now()) : s))),
     transcript: transcriptItems,
-    sendText: (id, text) => sendTerminalLine(id, agentPaste(text)),
+    sendText: async (id, text, from) => {
+      const transfer = { from, to: id };
+      setDelegations((list) => [...list, transfer]);
+      try {
+        const result = await deliverDelegation(from, id, text, () => sessionsRef.current,
+          () => relaunching.current.has(id) || relaunching.current.has(from) ||
+            isPermissionPending(id) || !!openRequests(id).length || hasTrustCue(terminalScreen(id)),
+          (data) => invoke("pty_write", { id, data }));
+        if (result === "sent") return;
+        if (result === "uncertain") {
+          setSessions((prev) => prev.map((s) => s.id === id ? { ...s, deliveryIssue: "uncertain" } : s));
+          throw new Error("O texto pode ter chegado ao terminal. Confira a aba antes de repetir.");
+        }
+        throw new Error("Envio interrompido. Confira a sessão e a concessão antes de tentar novamente.");
+      } finally {
+        setDelegations((list) => list.filter((d) => d !== transfer));
+      }
+    },
     // Comentário no card: sempre passa pelo usuário, com o texto à vista.
     postComment: mepro
       ? async (key, body) => {
@@ -958,51 +984,71 @@ export default function App() {
       return next;
     });
 
-  // Registra a concessão que foi nesta abertura, não a decidida agora: uma
-  // resposta atrasada não pode marcar como "valendo" uma concessão mais nova.
-  const onStarted = useCallback((id: string, grant: string) => {
-    setSessions((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, status: s.status === "paused" ? "idle" : s.status, grantApplied: grant } : s)),
-    );
+  const onStarting = useCallback((id: string, generation: number, stamp: string) => {
+    setSessions((prev) => prev.map((s) => s.id === id && (s.restarts ?? 0) === generation
+      ? { ...s, grantOpening: stamp } : s));
+  }, []);
+  const onStarted = useCallback((id: string, generation: number, stamp: string) => {
+    setSessions((prev) => prev.map((s) => s.id === id ? grantStarted(s, generation, stamp) : s));
+  }, []);
+  const onSpawnError = useCallback((id: string, generation: number, message: string) => {
+    const retry = grantPending.current.has(id);
+    setSessions((prev) => prev.map((s) => s.id === id && (s.restarts ?? 0) === generation
+      ? { ...s, status: "error", error: message, grantOpening: undefined, grantRetry: retry ? "start" : undefined } : s));
   }, []);
 
-  /** Reabre o Claude da aba (a conversa continua), para valer a concessão nova. */
-  const relaunch = (id: string) => {
+  // Não interromper uma mensagem entre o texto e o Enter, nem uma aprovação.
+  const requests = useDecisionRequests();
+  const relaunch = (s: Session) => {
+    const { id } = s;
+    if (!canRelaunch(s) || relaunching.current.has(id) || isPermissionPending(id) || openRequests(id).length ||
+        delegations.some((d) => d.from === id || d.to === id)) return;
+    if (s.status === "exited" || s.grantRetry === "start") {
+      // Sem processo, pty_kill não produziria outro evento de saída.
+      disposeTerminal(id);
+      setSessions((prev) => prev.map((tab) => tab.id === id ? restartSession(tab) : tab));
+      return;
+    }
     noteUserInput(id);
     relaunching.current.add(id);
-    invoke("pty_kill", { id }).catch(() => relaunching.current.delete(id));
+    invoke("pty_kill", { id }).catch(() => {
+      if (!relaunching.current.delete(id)) return;
+      setSessions((prev) => prev.map((tab) => tab.id === id && tab.restarts === s.restarts
+        ? { ...tab, grantRetry: "stop" } : tab));
+    });
   };
 
-  /** Abas que uma mudança de concessão alcançou e ainda não reabriram com ela. */
-  const grantPending = useRef(new Set<string>());
-  /** Reabre as pendentes que já podem; as ocupadas esperam o Claude parar. */
-  const reconcileGrant = (list: Session[]) => {
-    for (const id of [...grantPending.current]) {
-      const s = list.find((x) => x.id === id);
+  // A pendência só termina com a configuração confirmada pelo PTY.
+  useEffect(() => {
+    for (const id of grantPending.current) {
+      const s = sessions.find((x) => x.id === id);
       if (!s) grantPending.current.delete(id);
-      else if (s.grantApplied === undefined) continue; // ainda não abriu: abre com a atual
-      else if (!grantDiffers(s, list)) grantPending.current.delete(id);
-      else if (canRelaunch(s) && !relaunching.current.has(id)) {
-        grantPending.current.delete(id);
-        relaunch(id);
-      }
+      else if (s.grantOpening !== undefined || s.grantRetry || s.status === "paused" || s.status === "exited") continue;
+      else if (!grantDiffers(s, sessions)) grantPending.current.delete(id);
+      else relaunch(s);
     }
+  }, [sessions, requests, delegations]);
+
+  const retryGrant = (maestro: Session, id: string) => {
+    const list = sessionsRef.current;
+    const s = list.find((tab) => tab.id === id);
+    if (!s || !maestro.work || s.work?.key !== maestro.work.key || (!s.grantRetry && !grantDiffers(s, list))) return;
+    grantPending.current.add(id);
+    relaunch(s);
   };
-  useEffect(() => reconcileGrant(sessions), [sessions]);
 
   /** Concessão do PDD (null = revoga): guarda no maestro e reabre as abas em que ela mudou (as ocupadas, quando pararem). */
   const applyGrant = (maestroId: string, grant: Grant | null) => {
     const prev = sessionsRef.current;
     const next = prev.map((s) => (s.id === maestroId ? { ...s, grant } : s));
-    setSessions((list) => list.map((s) => (s.id === maestroId ? { ...s, grant } : s)));
     for (const s of next) {
-      if (grantStamp(grantFor(s, prev)) !== grantStamp(grantFor(s, next)) || grantDiffers(s, next)) grantPending.current.add(s.id);
+      if (grantStamp(grantFor(s, prev)) !== grantStamp(grantFor(s, next))) {
+        grantPending.current.add(s.id);
+        noteUserInput(s.id);
+      }
     }
-    reconcileGrant(next);
+    setSessions((list) => list.map((s) => (s.id === maestroId ? { ...s, grant } : s)));
   };
-  const onSpawnError = useCallback((id: string, message: string) => {
-    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "error", error: message } : s)));
-  }, []);
 
   const overlap = useOverlap(sessions, mrs);
   const { history, unsaved: historyUnsaved, clear: clearHistory, mark: markHistoryRead } = useSessionHistory({ ready: loaded, sessions, mrs, builds, cards: meproCards, heads: overlap.comparison?.heads, visible: visibleClaude });
@@ -1021,7 +1067,6 @@ export default function App() {
     }).catch(() => false);
     if (ok) clearHistory();
   };
-  const requests = useDecisionRequests();
   const previousRows = useRef<DecisionRow[]>([]);
   const decisions = useMemo(() =>
     decisionQueue({ sessions, mrs, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
@@ -1639,6 +1684,8 @@ export default function App() {
                 resume={s.status === "paused" ? resumeRequest(s) : null}
                 deferred={s.status === "paused" && settings.resumeMode === "lazy" && !s.restarts}
                 grant={grantFor(s, sessions)}
+                generation={s.restarts ?? 0}
+                onStarting={onStarting}
                 visible={s.id === visibleClaude}
                 focus={s.view !== "chat"}
                 onStarted={onStarted}
@@ -1753,7 +1800,7 @@ export default function App() {
                             return g ? <Partitura group={g} projects={projects} onSelect={(id) => setSelectedId(id)} /> : null;
                           })()
                         }
-                        grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} />}
+                        grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} onRetry={(id) => retryGrant(current, id)} />}
                       />
                     )
                   }

@@ -3,7 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "../../lib/diagnostics";
 import type { Change } from "../../lib/code";
 import type { ChangeRequest } from "../../lib/board";
-import { defaultTarget, requestKind, targetKey, type Opened, type ShipInfo } from "../../lib/ship";
+import { defaultTarget, requestKind, sameChanges, targetKey, type Opened, type ShipInfo } from "../../lib/ship";
 
 /** O que o app passa ao painel para revisar e entregar a sessão. */
 export type ShipProps = {
@@ -36,21 +36,22 @@ type Props = {
   ship: ShipProps;
   info: ShipInfo | null;
   changes: Change[];
+  unavailable?: boolean;
   onClose: () => void;
   onDone: (message: string) => void;
   /** Os arquivos mudaram desde a conferência: relê a lista. */
-  onStale: () => void;
+  onStale: () => Promise<void>;
 };
 
 const STATUS: Record<Change["status"], string> = { M: "alterado", A: "novo", "?": "novo", D: "apagado", R: "renomeado", U: "em conflito" };
 const isNew = (c: Change) => c.status === "?" || c.status === "A";
 
 /** Os arquivos que entram no commit, com os novos primeiro e em destaque. */
-export function ShipFiles({ changes }: { changes: Change[] }) {
+export function ShipFiles({ changes, expanded }: { changes: Change[]; expanded?: boolean }) {
   const novos = changes.filter(isNew).length;
   const sorted = [...changes.filter(isNew), ...changes.filter((c) => !isNew(c))];
   return (
-    <details className="ship-files" open={changes.length <= 12}>
+    <details className="ship-files" open={expanded || changes.length <= 12}>
       <summary>
         {changes.length} {changes.length === 1 ? "arquivo entra" : "arquivos entram"} no commit
         {novos > 0 && <strong className="ship-new-count"> · {novos} {novos === 1 ? "novo" : "novos"}</strong>}
@@ -71,7 +72,7 @@ export function ShipFiles({ changes }: { changes: Change[] }) {
  * Commit e PR/MR sem sair do app. No modo "pr", commita o que estiver
  * pendente, envia a branch e abre o PR/MR para o destino escolhido.
  */
-export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone, onStale }: Props) {
+export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClose, onDone, onStale }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [message, setMessage] = useState(() => ship.commitMessage());
   const [push, setPush] = useState(ship.cr?.state === "open");
@@ -82,6 +83,9 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone, o
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
+  // O painel relê o Git enquanto o diálogo está aberto. Só a pessoa confirma a nova lista.
+  const [reviewed, setReviewed] = useState<Change[] | null>(changes);
+  const stale = !reviewed || !sameChanges(reviewed, changes);
 
   const kind = requestKind(info?.provider ?? null);
   const pending = changes.length > 0;
@@ -98,15 +102,24 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone, o
   const commit = async () => {
     setBusy("Commitando…");
     // Só commita o conjunto que a pessoa viu na lista.
-    await invoke<string>("git_commit_all", { root, message, expected: changes.map((c) => c.path) });
+    if (!reviewed || stale || unavailable) throw new Error("Confira a lista de arquivos.");
+    await invoke<string>("git_commit_all", { root, message, expected: reviewed.map((c) => c.path) });
     ship.onCommitted();
+  };
+
+  const refresh = async () => {
+    setReviewed(null);
+    setError(null);
+    setBusy("Conferindo arquivos…");
+    await onStale();
+    setBusy(null);
   };
 
   const failed = (e: unknown) => {
     const text = String(e);
+    if (text.startsWith("Os arquivos mudaram")) return void refresh();
     setError(text);
     setBusy(null);
-    if (text.startsWith("Os arquivos mudaram")) onStale();
   };
 
   const runCommit = async () => {
@@ -152,7 +165,7 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone, o
     }
   };
 
-  const canCommit = !!message.trim();
+  const canCommit = pending && !!message.trim();
   const canPr = !!title.trim() && !!target && (!pending || canCommit) && !!ship.branch;
 
   return (
@@ -176,12 +189,13 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone, o
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (mode === "commit" ? canCommit : canPr) void (mode === "commit" ? runCommit() : runPr());
+            if (busy || unavailable || stale) return;
+            if (mode === "commit" ? canCommit : canPr && info?.provider) void (mode === "commit" ? runCommit() : runPr());
           }}
         >
           {(mode === "commit" || pending) && (
             <>
-              <ShipFiles changes={changes} />
+              {pending && <ShipFiles key={stale ? "changed" : "reviewed"} changes={changes} expanded={stale} />}
               <label htmlFor="ship-message">Mensagem do commit</label>
               <textarea id="ship-message" className="mono" rows={3} value={message} onChange={(e) => setMessage(e.target.value)} autoFocus={mode === "commit"} spellCheck={false} />
             </>
@@ -236,7 +250,11 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone, o
               </p>
             </>
           )}
-          {error && (
+          {!busy && unavailable ? (
+            <p className="error" role="alert">Não foi possível conferir os arquivos no Git.</p>
+          ) : !busy && stale ? (
+            <p className="error" role="alert">{pending ? "Os arquivos mudaram. Confira a nova lista antes de continuar." : "Não há mais alterações para commitar."}</p>
+          ) : error && (
             <p className="error" role="alert">
               {error}
             </p>
@@ -250,9 +268,17 @@ export function ShipDialog({ mode, root, ship, info, changes, onClose, onDone, o
             <button type="button" className="btn btn-ghost" onClick={onClose} disabled={!!busy}>
               Cancelar
             </button>
-            <button type="submit" className="btn btn-accent" disabled={!!busy || (mode === "commit" ? !canCommit : !canPr || !info?.provider)}>
-              {mode === "commit" ? (push ? "Commitar e enviar" : "Commitar") : pending ? `Commitar e abrir ${kind}` : `Abrir ${kind}`}
-            </button>
+            {unavailable ? (
+              <button type="button" className="btn btn-accent" disabled={!!busy} onClick={refresh}>Tentar novamente</button>
+            ) : stale && (pending || mode === "pr") ? (
+              <button key="review" type="button" className="btn btn-accent" disabled={!!busy} onClick={() => setReviewed(changes)}>
+                {pending ? "Conferi a nova lista" : "Continuar sem commit"}
+              </button>
+            ) : (
+              <button key="submit" type="submit" className="btn btn-accent" disabled={!!busy || (mode === "commit" ? !canCommit : !canPr || !info?.provider)}>
+                {mode === "commit" ? (push ? "Commitar e enviar" : "Commitar") : pending ? `Commitar e abrir ${kind}` : `Abrir ${kind}`}
+              </button>
+            )}
           </div>
         </form>
       )}

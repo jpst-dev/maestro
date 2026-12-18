@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import { canRelaunch, grantDiffers, grantFor, grantSessions, grantStamp, staleGrant } from "./grant";
+import { canRelaunch, grantDiffers, grantFor, grantSessions, grantStamp, staleGrant, transferGuard, grantStarted } from "./grant";
 
 const work = { key: "PI-5877", kind: "pdd" as const };
 const at = new Date(2026, 11, 8).getTime();
@@ -67,6 +67,33 @@ describe("concessão por PDD", () => {
 describe("concessão aplicada em cada abertura", () => {
   const stamp = grantStamp(grantFor(filha, all));
   const revoked = [painel, { ...maestro, grant: null }, fora];
+
+  it("a resposta da abertura antiga não confirma a concessão do novo terminal", () => {
+    const current = { ...filha, restarts: 2, grantApplied: stamp, grantOpening: "" };
+    expect(grantStarted(current, 1, stamp)).toBe(current);
+    const done = grantStarted(current, 2, "");
+    expect(done.grantApplied).toBe("");
+    expect(done.grantOpening).toBeUndefined();
+    expect(staleGrant(done, revoked)).toBe(false);
+  });
+
+  it("não reabre enquanto há abertura ou envio de feedback pendente", () => {
+    expect(canRelaunch({ ...filha, grantOpening: "" })).toBe(false);
+    expect(canRelaunch({ ...filha, pendingFeedback: "ci:1" })).toBe(false);
+  });
+
+  it("o Enter depende da mesma origem, destino e autorização", () => {
+    const sender = { ...painel, grantApplied: grantStamp(grantFor(painel, all)) };
+    const target = { ...filha, grantApplied: stamp };
+    const valid = transferGuard(sender.id, target.id, [sender, target, maestro]);
+    expect(valid([sender, target, maestro, fora])).toBe(true);
+    expect(valid([sender, target, { ...maestro, grant: null }])).toBe(false);
+    expect(valid([{ ...sender, restarts: 1 }, target, maestro])).toBe(false);
+    expect(valid([sender, { ...target, restarts: 1 }, maestro])).toBe(false);
+    expect(valid([sender, { ...target, status: "input" }, maestro])).toBe(false);
+    expect(valid([sender, maestro])).toBe(false);
+    expect(valid([target, maestro])).toBe(false);
+  });
 
   it("diverge só para aba que abriu com outra concessão", () => {
     expect(grantDiffers({ ...filha, grantApplied: stamp }, all)).toBe(false);

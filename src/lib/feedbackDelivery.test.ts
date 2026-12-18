@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
 import type { FeedbackMode } from "./feedback";
-import { deliverFeedback, noteTerminalData, noteUserInput, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
+import { deliverDelegation, deliverFeedback, noteTerminalData, noteUserInput, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
+import { hasTrustCue } from "./chat";
+import samples from "../../dev/fixtures/claude-code.json";
 import { canDispatch, deliveryUpdate, feedbackTransaction } from "./feedbackDispatch";
 
 import { restoreSessions, toSaved } from "./restore";
@@ -32,6 +34,23 @@ function terminal() {
 describe("deliverFeedback", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it.each(["revogar", "reabrir", "aprovação", "normal"])("mensagem delegada entre texto e Enter · %s", async (change) => {
+    const { bytes, deps } = terminal();
+    const sender: Session = { ...start, id: "m", kind: "maestro", work: { kind: "pdd", key: "T-1" },
+      grant: { coordinator: "m", items: ["code"], at: 1 } };
+    let sessions = [sender, { ...start, work: sender.work }];
+    let screen: string[] = [];
+    const result = deliverDelegation("m", "a", "texto", () => sessions, () => hasTrustCue(screen), deps.write);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(bytes).toEqual([pasted]);
+    if (change === "revogar") sessions = [{ ...sender, grant: null }, sessions[1]];
+    if (change === "reabrir") sessions = [sender, { ...sessions[1], restarts: 1 }];
+    if (change === "aprovação") screen = samples.trust;
+    await vi.runAllTimersAsync();
+    expect(await result).toBe(change === "normal" ? "sent" : "uncertain");
+    expect(bytes).toEqual(change === "normal" ? [pasted, "\r"] : [pasted]);
+  });
 
   it("deduplica A, limita B/C após reinício e aceita clique em C", async () => {
     let session = start;

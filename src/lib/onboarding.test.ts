@@ -67,6 +67,9 @@ describe("listPt", () => {
 });
 
 describe("ambiente na etapa Pronto", () => {
+  it("um erro na nova conferência invalida o sucesso anterior", () => {
+    expect(envDoneRow(ok, "falhou").state).toBe("warn");
+  });
   it("sem resultado nunca diz pronto", () => {
     expect(envDoneRow(null, "falhou")).toMatchObject({ state: "warn" });
     expect(envDoneRow(null, "falhou").detail).toContain("Verifique de novo");
