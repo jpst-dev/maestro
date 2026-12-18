@@ -113,13 +113,16 @@ const ROW = 24;
 /** Largura da coluna de arquivos: mínima, e máxima pela janela (igual ao max-width do CSS),
  *  para nunca espremer o terminal nem sobrar espaço vazio ao lado da coluna. */
 const SIDE_MIN = 264;
+/** Abaixo desta largura de janela, a coluna começa recolhida. */
+const NARROW = 1200;
 const sideMax = () => Math.max(SIDE_MIN, Math.min(480, window.innerWidth * 0.4));
 
 /** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
 const layout = {
   width: Math.max(SIDE_MIN, Number(localStorage.getItem("codeSideWidth")) || 360),
-  // Começa recolhida (só o trilho de ícones); a pessoa abre quando quer.
-  collapsed: localStorage.getItem("codeSideCollapsed") === "1",
+  // Sem escolha salva, começa recolhida (só o trilho de ícones) em janela
+  // estreita, para o terminal não ficar espremido; depois vale a escolha.
+  collapsed: (localStorage.getItem("codeSideCollapsed") ?? (window.innerWidth < NARROW ? "1" : "0")) === "1",
 };
 let lastSearchSignal = 0;
 
