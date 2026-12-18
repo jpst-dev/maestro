@@ -157,7 +157,7 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, onAnswer: answerNow,
           )}
         </div>
       )}
-      <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ou diga ao Claude o que fazer em vez disso…" />
+      <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ao recusar, diga ao Claude o que fazer (opcional)" />
       <CardFoot onShowTerminal={onShowTerminal}>
         {note.trim() ? (
           <button type="button" className="btn btn-small btn-accent" onClick={deny}>
@@ -166,16 +166,16 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, onAnswer: answerNow,
         ) : (
           <>
             <button type="button" className="btn btn-small btn-accent" onClick={allow}>
-              Permitir <kbd>Enter</kbd>
+              Permitir uma vez <kbd>Enter</kbd>
+            </button>
+            <button type="button" className="btn btn-small btn-primary" onClick={() => onAnswer(denyDecision(""))} data-tip="O Claude para e espera você">
+              Recusar <kbd>Esc</kbd>
             </button>
             {rules && (
               <button type="button" className="btn btn-small btn-primary" onClick={() => onAnswer(allowSessionDecision(rules))} data-tip={`Não perguntar de novo nesta sessão: ${ruleText(rules)}`}>
                 Permitir nesta sessão
               </button>
             )}
-            <button type="button" className="btn btn-small btn-primary" onClick={() => onAnswer(denyDecision(""))} data-tip="O Claude para e espera você">
-              Recusar <kbd>Esc</kbd>
-            </button>
           </>
         )}
       </CardFoot>

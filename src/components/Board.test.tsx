@@ -1,10 +1,18 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { ChangeRequest, ChangeState } from "../lib/board";
 import type { Project, Session } from "../types";
 import { Board } from "./Board";
 
-vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+// A renderização estática lê a mesma fila, sem assinar eventos do navegador.
+vi.mock("../lib/permissions", async (importOriginal) => {
+  const permissions = await importOriginal<typeof import("../lib/permissions")>();
+  return { ...permissions, useRequests: permissions.openRequests };
+});
+
+const preferences = new Map<string, string>();
+beforeEach(() => preferences.clear());
+vi.stubGlobal("localStorage", { getItem: (key: string) => preferences.get(key) ?? null });
 
 const project: Project = { id: "p", name: "loja-web", path: "C:/loja", color: "#88f", mono: "LW" };
 const session = (id: string, extra: Partial<Session> = {}): Session => ({ id, projectId: "p", title: `Tarefa ${id}`, status: "idle", branch: `feature/${id}`, cwd: "C:/loja", ...extra });
@@ -23,7 +31,63 @@ function render(sessions: Session[], states: Record<string, ChangeState> = {}) {
 /** Texto que a pessoa vê no rodapé: sem o que ficou só para leitor de tela. */
 const footers = (html: string) => [...html.matchAll(/<footer[^>]*>(.*?)<\/footer>/g)].map((m) => m[1].replace(/<span class="sr-only">[^<]*<\/span>/g, "").replace(/<[^>]+>/g, ""));
 
+const mixed = [session("idle"), session("waiting", { status: "input" }), session("merged")];
+const merged = { merged: { cr: cr({ state: "merged" }) } };
+
+it("recolhe as extremidades e informa os totais sem ocultar a decisão", () => {
+  const html = render(mixed, merged);
+  expect(html).toContain('aria-label="Mostrar a raia Parada, 1 sessão"');
+  expect(html).toContain('aria-label="Mostrar a raia Mergeado, 1 sessão"');
+  expect(html).not.toContain("Tarefa idle");
+  expect(html).not.toContain("Tarefa merged");
+  expect(html).toContain("Tarefa waiting");
+});
+
+it("preserva a preferência anterior de Parada e trata Mergeado separadamente", () => {
+  preferences.set("boardIdleFolded", "0");
+  expect(render(mixed, merged)).toContain("Tarefa idle");
+  expect(render(mixed, merged)).not.toContain("Tarefa merged");
+  preferences.set("boardIdleFolded", "1");
+  preferences.set("boardMergedFolded", "0");
+  const html = render(mixed, merged);
+  expect(html).not.toContain("Tarefa idle");
+  expect(html).toContain("Tarefa merged");
+  expect(html).toContain('aria-label="Recolher a raia Mergeado"');
+});
+
+it("mantém visíveis as sessões quando só há trabalho nas extremidades e não há preferência", () => {
+  const html = render([session("idle"), session("merged")], merged);
+  expect(html).toContain("Tarefa idle");
+  expect(html).toContain("Tarefa merged");
+  expect(html).not.toContain("Nada aqui");
+});
+
+it("um pedido em uma sessão mergeada fica à vista mesmo com a raia recolhida", () => {
+  preferences.set("boardMergedFolded", "1");
+  const html = render([session("work", { status: "working" }), session("merged", { status: "input" })], merged);
+  expect(html).toContain("Tarefa merged");
+  expect(html).not.toContain('aria-label="Recolher a raia Mergeado"');
+  expect(preferences.get("boardMergedFolded")).toBe("1");
+});
+
+it("reserva o destaque para quem espera uma resposta e mantém os sinais de CI e de conclusão", () => {
+  const html = render([session("ask", { status: "input" }), session("ci"), session("done", { status: "finished", unseen: true })],
+    { ci: { cr: cr({ ci: "failed" }) } });
+  expect(html.match(/data-attention="true"/g)).toHaveLength(1);
+  expect(html).toContain("CI falhou");
+  expect(html).toContain("Terminou");
+});
+
+it("mostra o tempo no topo do pedido sem esconder o link do PR nem repetir a idade", () => {
+  const html = render([session("ask", { status: "input", attentionAt: Date.now() - 125000 })], { ask: { cr: cr({}) } });
+  expect(html.split('class="board-card-title"')[0]).toContain("2 min");
+  expect(html.match(/2 min/g)).toHaveLength(1);
+  expect(footers(html)[0]).toContain("#7");
+});
+
 it("não repete no rodapé do cartão o nome da raia nem escreve 'sem MR'", () => {
+  preferences.set("boardIdleFolded", "0");
+  preferences.set("boardMergedFolded", "0");
   const html = render(
     [session("parada"), session("trabalhando", { status: "working" }), session("mergeada"), session("pronta")],
     { mergeada: { cr: cr({ state: "merged" }) }, pronta: { cr: cr({ review: "approved", approvedBy: ["ana"] }) } },

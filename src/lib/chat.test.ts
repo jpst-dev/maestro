@@ -3,6 +3,7 @@ import {
   isTrustPrompt,
   promptSuggestion,
   buildChat,
+  describeChatTool,
   describeTool,
   groupTools,
   historyMarks,
@@ -28,6 +29,23 @@ import {
   type ChatItem,
   type TranscriptEntry,
 } from "./chat";
+
+describe("estado do comando no Chat", () => {
+  const call = { id: "x", name: "Bash", input: { command: "git status" } };
+
+  it("não confunde permissão, recusa ou ausência de resultado com execução", () => {
+    expect(describeChatTool(call, "/r", true)).toMatchObject({ verb: "Aguardando aprovação", target: "git status" });
+    expect(describeChatTool(call, "/r", false).verb).toBe("Comando");
+    expect(describeChatTool(call, "/r", false, "permitido por você").verb).toBe("Comando");
+    expect(describeChatTool(call, "/r", true, "recusado: aguarde").verb).toBe("Comando");
+  });
+
+  it("reserva o passado para um resultado confirmado sem erro", () => {
+    const done = { ...call, result: { text: "ok", error: false } };
+    expect(describeChatTool(done, "/r", true).verb).toBe("Rodou");
+    expect(describeChatTool({ ...call, result: { text: "cancelado", error: true } }, "/r", false).verb).toBe("Comando");
+  });
+});
 
 const entries: TranscriptEntry[] = [
   { type: "user", uuid: "u1", message: { content: "O total ignora o desconto. Corrige." } },

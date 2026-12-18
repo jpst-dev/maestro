@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Session } from "../types";
 import {
+  describeChatTool,
   describeTool,
   groupTools,
   filterSlash,
@@ -30,7 +31,7 @@ import {
   type ToolGroup,
 } from "../lib/chat";
 import { useChatItems } from "../lib/chatStore";
-import { closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
+import { approvalToolId, closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
 import { ChatFind } from "./ChatFind";
@@ -151,6 +152,9 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   const trust = idle && trustHint;
   const asking = waiting || trust;
   const pending = useMemo(() => pendingTool(items), [items]);
+  const approvalId = useMemo(() => approvalToolId(items, requests), [items, requests]);
+  const runningId = session.status === "working" && !requests.length && !hookPrompt ? pending?.id : undefined;
+  const activity = useMemo(() => ({ approvalId, runningId }), [approvalId, runningId]);
   const todos = useMemo(() => latestTodos(items), [items]);
 
   const receipts = useReceipts(session.id);
@@ -251,7 +255,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             </div>
           )}
           {items.map((it) => (
-            <Item key={it.key} item={it} root={session.cwd} pendingId={pending?.id ?? null} receipts={receiptsById} onOpenFile={onOpenFile} />
+            <Item key={it.key} item={it} root={session.cwd} activity={activity} receipts={receiptsById} onOpenFile={onOpenFile} />
           ))}
           {asking && !req && <PromptCard sessionId={session.id} prompt={hookPrompt ? null : prompt} tool={trust ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
@@ -321,8 +325,9 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
 });
 
 type Receipts = Map<string, string>;
+type ToolActivity = { approvalId: string | null; runningId: string | undefined };
 
-const Item = memo(function Item({ item, root, pendingId, receipts, onOpenFile }: { item: ChatItem; root: string; pendingId: string | null; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
+const Item = memo(function Item({ item, root, activity, receipts, onOpenFile }: { item: ChatItem; root: string; activity: ToolActivity; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
   switch (item.kind) {
     case "user":
       return (
@@ -345,9 +350,9 @@ const Item = memo(function Item({ item, root, pendingId, receipts, onOpenFile }:
         <div className="chat-tools">
           {groupTools(item.tools).map((g) =>
             g.kind === "explore" ? (
-              <ExploreRow key={g.key} group={g} root={root} pendingId={pendingId} receipts={receipts} onOpenFile={onOpenFile} />
+              <ExploreRow key={g.key} group={g} root={root} activity={activity} receipts={receipts} onOpenFile={onOpenFile} />
             ) : (
-              <ToolRow key={g.key} tool={g.tool} root={root} running={g.tool.id === pendingId} receipt={receipts.get(g.tool.id)} onOpenFile={onOpenFile} />
+              <ToolRow key={g.key} tool={g.tool} root={root} activity={activity} receipt={receipts.get(g.tool.id)} onOpenFile={onOpenFile} />
             ),
           )}
         </div>
@@ -370,9 +375,9 @@ const Item = memo(function Item({ item, root, pendingId, receipts, onOpenFile }:
 });
 
 /** Leituras e buscas seguidas numa linha recolhida ("Explorou 3 arquivos, 1 busca"). */
-function ExploreRow({ group, root, pendingId, receipts, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; pendingId: string | null; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
+function ExploreRow({ group, root, activity, receipts, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; activity: ToolActivity; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
   const [open, setOpen] = useState(false);
-  const running = group.tools.some((t) => t.id === pendingId && !t.result);
+  const running = group.tools.some((t) => t.id === activity.runningId && !t.result);
   return (
     <div className="chat-explore">
       <button type="button" className="chat-explore-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
@@ -383,7 +388,7 @@ function ExploreRow({ group, root, pendingId, receipts, onOpenFile }: { group: E
       {open && (
         <div className="chat-explore-list">
           {group.tools.map((t) => (
-            <ToolRow key={t.id} tool={t} root={root} running={t.id === pendingId} receipt={receipts.get(t.id)} onOpenFile={onOpenFile} />
+            <ToolRow key={t.id} tool={t} root={root} activity={activity} receipt={receipts.get(t.id)} onOpenFile={onOpenFile} />
           ))}
         </div>
       )}
@@ -391,9 +396,11 @@ function ExploreRow({ group, root, pendingId, receipts, onOpenFile }: { group: E
   );
 }
 
-function ToolRow({ tool, root, running, receipt, onOpenFile }: { tool: ToolCall; root: string; running: boolean; receipt?: string; onOpenFile: Props["onOpenFile"] }) {
+function ToolRow({ tool, root, activity, receipt, onOpenFile }: { tool: ToolCall; root: string; activity: ToolActivity; receipt?: string; onOpenFile: Props["onOpenFile"] }) {
   const [open, setOpen] = useState(false);
-  const v = describeTool(tool, root);
+  const awaiting = tool.id === activity.approvalId && !receipt;
+  const running = tool.id === activity.runningId && !receipt?.startsWith("recusado");
+  const v = describeChatTool(tool, root, awaiting, receipt);
   const detail = open ? toolDetail(tool) : "";
   const result = tool.result;
   const isEdit = v.icon === "edit";
@@ -404,7 +411,7 @@ function ToolRow({ tool, root, running, receipt, onOpenFile }: { tool: ToolCall;
           <span className="chat-tool-icon">
             <ToolIcon kind={v.icon} />
           </span>
-          <span className="chat-tool-verb">{v.verb}</span>
+          <span className="chat-tool-verb" data-awaiting={awaiting || undefined}>{v.verb}</span>
           {v.target && <span className={`chat-tool-target${v.mono ? " mono" : ""}`}>{v.target}</span>}
           {v.added !== undefined && <span className="chat-add">+{v.added}</span>}
           {v.removed !== undefined && <span className="chat-del">−{v.removed}</span>}

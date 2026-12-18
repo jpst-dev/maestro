@@ -10,9 +10,9 @@ export function SessionMeta({ session, onCommand, chat }: { session: Session; on
   if (busy && session.tool) bits.push(session.status === "input" ? `aprovar ${session.tool}` : `usando ${session.tool}`);
   return (
     <div className="session-meta">
-      {session.status === "error" && session.error && <span className="session-error">{session.error}</span>}
+      {session.status === "error" && session.error && <span className="session-error" title={session.error}>{session.error}</span>}
       <span className="session-meta-line">
-        {bits.length > 0 && <span className="muted small">{bits.join(" · ")}</span>}
+        {bits.length > 0 && <span className="muted small" data-waiting={session.status === "input" || undefined} title={bits.join(" · ")}>{bits.join(" · ")}</span>}
         {!chat && session.status !== "exited" && <ModelMenu session={session} onCommand={onCommand} />}
       </span>
     </div>

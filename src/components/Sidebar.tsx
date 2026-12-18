@@ -4,7 +4,7 @@ import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib
 import { DecisionList } from "./DecisionList";
 import type { DecisionRow } from "../lib/decisionQueue";
 import { matchesSearch } from "../lib/search";
-import { glanceOf, railLabel } from "../lib/glance";
+import { glanceOf, hideRepeatedNow, railLabel } from "../lib/glance";
 import { useNow } from "../lib/useNow";
 import { groupByWork, looseByProject, storyState, type WorkGroup } from "../lib/work";
 import { MAESTRO_PROJECT } from "../lib/maestro";
@@ -131,6 +131,7 @@ export function Sidebar(p: Props) {
   const projectOf = (s: Session) => (s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId));
   const queue = p.filter === "attention";
   const visible = queue ? p.decisions.map(row => row.session) : p.sessions.filter(s => matchesSearch(s, projectOf(s), query));
+  const compactTimes = !queue && hideRepeatedNow(visible, now);
   const narrowed = p.filter === "attention" || searching;
   const groups = groupByWork(visible, p.cards, p.trees, narrowed);
   // Filtro ou busca sempre mostram as sessões achadas, mesmo em grupo recolhido.
@@ -203,7 +204,7 @@ export function Sidebar(p: Props) {
           <span className="session-main">
             <span className="session-line">
               <span className="session-title">{s.kind === "maestro" ? "Maestro do PDD" : displayTitle(s.title, s.card?.key, proj?.name, s.card ? p.cards[s.card.key]?.titulo : null)}</span>
-              {g.age && <span className="session-age" data-tone={g.tone}>{g.age}</span>}
+              {g.age && <span className={compactTimes ? "sr-only" : "session-age"} data-tone={g.tone}>{g.age}</span>}
             </span>
             {(subMono || key || detail) && (
               <span className="session-sub">

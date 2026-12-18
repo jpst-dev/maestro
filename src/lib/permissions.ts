@@ -181,6 +181,19 @@ const countResolved = (items: ChatItem[], req: PermissionRequest) => matchingCal
 export type OpenRequest = PermissionRequest & { baseline: number };
 export type Receipt = { toolName: string; toolInput: Record<string, unknown>; nth: number; text: string };
 
+/** Só realça a chamada atual se o cartão visível e o histórico coincidirem sem ambiguidade. */
+export function approvalToolId(items: ChatItem[], requests: OpenRequest[]): string | null {
+  const req = requests[0];
+  const latest = items[items.length - 1];
+  if (!req || req.toolName === "AskUserQuestion" || latest?.kind !== "tools") return null;
+  const calls = matchingCalls(items, req);
+  const tool = calls[req.baseline];
+  if (!tool || tool.result || !latest.tools.includes(tool)) return null;
+  if (calls.length !== req.baseline + 1 || calls.some((t) => t !== tool && !t.result)) return null;
+  if (!handledByCard({ ...req, toolInput: tool.input }) || requests.slice(1).some((r) => sameCall(r, tool))) return null;
+  return tool.id;
+}
+
 let open: OpenRequest[] = [];
 const receipts = new Map<string, Receipt[]>();
 let version = 0;

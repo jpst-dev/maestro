@@ -363,31 +363,34 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
       >
         <h2>Nova tarefa</h2>
 
-        {action !== "maestro" && (
-          <>
-            <label htmlFor="task-project">{investigate ? "Projeto por onde começar a procurar" : "Projeto"}</label>
-            <select id="task-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </>
-        )}
-
-        <label htmlFor="task-from">
-          Criar a partir de <span className="optional">[Opcional]</span>
-        </label>
-        <SourceField
-          id="task-from"
-          inputRef={sourceRef}
-          placeholder={sourcePlaceholder(meproUrl, settings.jiraUrl)}
-          value={from}
-          onChange={setFrom}
-          cards={myCards}
-          branches={branches}
-        />
+        <div className="field-row">
+          {action !== "maestro" && (
+            <div className="field task-select">
+              <label htmlFor="task-project">{investigate ? "Projeto por onde começar a procurar" : "Projeto"}</label>
+              <select id="task-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="field">
+            <label htmlFor="task-from">
+              Criar a partir de <span className="optional">· opcional</span>
+            </label>
+            <SourceField
+              id="task-from"
+              inputRef={sourceRef}
+              placeholder={sourcePlaceholder(meproUrl, settings.jiraUrl)}
+              value={from}
+              onChange={setFrom}
+              cards={myCards}
+              branches={branches}
+            />
+          </div>
+        </div>
         {source && source.kind !== "name" && (
           <p className="muted small hint source-hint">
             <span className="source-kind">{SOURCE_HINT[source.kind]}</span>{" "}
@@ -533,24 +536,27 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
 
         {action !== "maestro" && !tabKey && (
           <>
-            {/* A aba de investigação tem nome fixo; a tarefa ganha o dela quando for criada. */}
-            {!investigate && (
-              <>
-                <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" ? " [Opcional]" : ""}</label>
-                <input
-                  id="task-title"
-                  placeholder={source?.kind === "name" ? source.text : issue?.title || cardTitle || "Ex.: Corrigir login SSO"}
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                />
-              </>
-            )}
-
-            <label htmlFor="task-profile">Perfil de agente <span className="optional">[Opcional]</span></label>
-            <select id="task-profile" value={profileId} onChange={e => setProfileId(e.target.value)}>
-              <option value="">Sem perfil</option>
-              {settings.agentProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
+            <div className="field-row">
+              {/* A aba de investigação tem nome fixo; a tarefa ganha o dela quando for criada. */}
+              {!investigate && (
+                <div className="field">
+                  <label htmlFor="task-title">Nome da tarefa{source && source.kind !== "name" && <span className="optional"> · opcional</span>}</label>
+                  <input
+                    id="task-title"
+                    placeholder={source?.kind === "name" ? source.text : issue?.title || cardTitle || "Ex.: Corrigir login SSO"}
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </div>
+              )}
+              <div className="field task-select">
+                <label htmlFor="task-profile">Perfil de agente <span className="optional">· opcional</span></label>
+                <select id="task-profile" value={profileId} onChange={e => setProfileId(e.target.value)}>
+                  <option value="">Sem perfil</option>
+                  {settings.agentProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </div>
+            </div>
             <PromptEditor
               id="task-request"
               draft={draft}

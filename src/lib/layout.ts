@@ -16,8 +16,14 @@ export function loadNumber(key: string, fallback: number): number {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+/** Sem preferência, a tela pode escolher o padrão conforme o conteúdo. */
+export function storedFlag(key: string): boolean | undefined {
+  const value = localStorage.getItem(key);
+  return value === "1" ? true : value === "0" ? false : undefined;
+}
+
 export function loadFlag(key: string): boolean {
-  return localStorage.getItem(key) === "1";
+  return storedFlag(key) ?? false;
 }
 
 export function saveFlag(key: string, value: boolean) {

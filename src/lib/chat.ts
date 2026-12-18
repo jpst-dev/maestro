@@ -296,6 +296,16 @@ export function describeTool(t: ToolCall, root: string): ToolView {
   return { icon: "tool", verb: t.name, target: "", mono: false };
 }
 
+/** O recibo confirma uma decisão. Só o resultado confirma a execução do comando. */
+export function describeChatTool(tool: ToolCall, root: string, awaiting: boolean, receipt?: string): ToolView {
+  const view = describeTool(tool, root);
+  if (awaiting && !tool.result && !receipt) return { ...view, verb: "Aguardando aprovação" };
+  if ((tool.name === "Bash" || tool.name === "SlashCommand") && (!tool.result || tool.result.error || receipt?.startsWith("recusado"))) {
+    return { ...view, verb: "Comando" };
+  }
+  return view;
+}
+
 /** O que o Claude está fazendo, para a linha "Trabalhando · …" (só pelo nome da ferramenta). */
 export function toolActivity(name: string | null | undefined): string | null {
   if (!name) return null;
