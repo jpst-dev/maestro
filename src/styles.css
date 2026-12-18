@@ -458,8 +458,12 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-detail { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-sm); color: var(--muted); }
 .session-age[data-tone="attention"], .session-detail[data-tone="attention"] { color: var(--attention-text); }
 .session-age[data-tone="danger"], .session-detail[data-tone="danger"] { color: var(--danger-text); }
-.session-row[data-detail] { height: auto; min-height: 30px; align-items: flex-start; padding-top: var(--space-1); padding-bottom: var(--space-1); }
+/* Toda linha de sessão tem a altura de duas linhas (40 px), com ou sem o detalhe
+   embaixo: sem "Pronta" a sessão parada ficava fina e destoava das vizinhas. */
+.session-row[data-detail] { height: auto; min-height: var(--control-lg); align-items: flex-start; padding-top: var(--space-1); padding-bottom: var(--space-1); }
 .session-row[data-detail] > .status-icon, .session-row[data-detail] > .monogram { margin-top: var(--space-1); }
+.session-row[data-detail]:not(:has(.session-sub)) { align-items: center; }
+.session-row[data-detail]:not(:has(.session-sub)) > .status-icon, .session-row[data-detail]:not(:has(.session-sub)) > .monogram { margin-top: 0; }
 .session-row[data-attention="true"] .session-detail { font-weight: 400; }
 
 /* Faixa de status de ponta a ponta, embaixo do app (como no Orca e no VS Code):
