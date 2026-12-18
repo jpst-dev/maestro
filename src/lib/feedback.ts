@@ -18,7 +18,11 @@ export const FEEDBACK_MODES: [FeedbackMode, string][] = [
   ["off", "Não avisar"],
 ];
 
-export type Feedback = { kind: "ci" | "changes" | "conflict" | "mepro"; key: string; label: string; message: string };
+/**
+ * `label` descreve o fato (vai nas notas e no quadro); `action` diz o que o
+ * botão pede ao Claude, com push quando o pedido inclui push.
+ */
+export type Feedback = { kind: "ci" | "changes" | "conflict" | "mepro"; key: string; label: string; action: string; message: string };
 
 const TAIL = "Rode os testes do que mudou e faça push. Não use rebase nem force-push.";
 
@@ -37,6 +41,7 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
       kind: "mepro",
       key: backKey(mepro),
       label: BACK_LABEL[mepro.back],
+      action: mepro.back === "qa" ? "Analisar retorno do QA" : "Analisar card reaberto",
       message:
         `O card ${mepro.key} ${why}. Leia o retorno (comentários e anexos) e, se precisar de mais, o card pelo MCP do ME.PRO. ` +
         `Me diga o que foi apontado, se você concorda e o plano de correção antes de mexer no código. Não mude o status do card.`,
@@ -64,6 +69,7 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
       kind: "ci",
       key: ci,
       label: open.ci === "failed" ? "CI falhou" : "Build falhou",
+      action: open.ci === "failed" ? "Pedir correção do CI e push" : "Pedir correção do build e push",
       message: `${parts.join(" ")} Encontre a causa e corrija. ${TAIL}`,
     };
   }
@@ -74,6 +80,7 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
       kind: "changes",
       key: feedbackKey("changes", open),
       label: "Mudanças pedidas",
+      action: "Pedir ajustes da revisão e push",
       message:
         `Pediram mudanças no ${pr}. Leia os comentários de review ainda abertos ` +
         `(${gh ? "gh pr view --comments e gh api .../pulls/N/comments" : "glab mr view --comments"}, ou o MCP, se houver), ` +
@@ -84,6 +91,7 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
       kind: "conflict",
       key: feedbackKey("conflict", open),
       label: "Conflito",
+      action: "Pedir resolução do conflito e push",
       message: `O ${pr} tem conflito com ${open.targetBranch || "a branch de destino"}. Faça git fetch e merge de origin/${open.targetBranch || "main"} nesta branch, resolva os conflitos com cuidado e me mostre o que decidiu. ${TAIL}`,
     };
   return null;

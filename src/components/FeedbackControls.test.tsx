@@ -6,13 +6,13 @@ import { FeedbackControls } from "./FeedbackControls";
 const session: Session = { id: "1", title: "A", projectId: "p", cwd: "x", branch: "main", status: "finished" };
 function show(over: Partial<Session>, mode: "auto" | "button" | "off" = "auto") {
   return renderToStaticMarkup(<FeedbackControls session={{ ...session, ...over }} mode={mode}
-    feedback={{ key: "ci:1:a", kind: "ci", label: "CI falhou", message: "corrija" }} onSend={() => {}} onAction={() => {}} />);
+    feedback={{ key: "ci:1:a", kind: "ci", label: "CI falhou", action: "Pedir correção do CI e push", message: "corrija" }} onSend={() => {}} onAction={() => {}} />);
 }
 
 it("mantém o clique disponível no limite e na pausa", () => {
   const limit = show({ automation: { count: 2, keys: [] } });
   expect(limit).toContain("Reiniciar limite");
-  expect(limit).toContain("Avisar o Claude");
+  expect(limit).toContain("Pedir correção do CI e push");
   expect(show({ automation: { count: 1, keys: [], paused: true } })).toContain("Retomar");
 });
 it("diz o que é automático e quanto do limite já foi usado", () => {
@@ -24,11 +24,11 @@ it("diz o que é automático e quanto do limite já foi usado", () => {
 it("exige conferência no terminal sem oferecer reenvio", () => {
   const html = show({ deliveryIssue: "uncertain" }, "button");
   expect(html).toContain("Abrir terminal");
-  expect(html).not.toContain("Avisar o Claude");
+  expect(html).not.toContain("Pedir correção do CI e push");
 });
 it("não oferece envio no modo desligado ou com reserva pendente", () => {
   expect(show({}, "off")).toBe("");
-  expect(show({ pendingFeedback: "ci:1:a" })).not.toContain("Avisar o Claude");
+  expect(show({ pendingFeedback: "ci:1:a" })).not.toContain("Pedir correção do CI e push");
 });
 
 it("não aparece enquanto não há o que clicar nem o que relatar", () => {
@@ -38,17 +38,17 @@ it("não aparece enquanto não há o que clicar nem o que relatar", () => {
   expect(auto).toContain("Correção automática do PR");
   expect(auto).not.toContain("Dá para avisar");
   const cooldown = show({ automation: { count: 1, keys: [], lastAt: Date.now() } });
-  expect(cooldown).toContain("Avisar o Claude");
+  expect(cooldown).toContain("Pedir correção do CI e push");
   expect(cooldown).not.toContain("próximo aviso");
 });
 it("diz que é um aviso ao Claude depois de enviar e enquanto envia", () => {
   const sent = show({ automation: { count: 0, keys: ["ci:1:a"] }, feedback: { key: "ci:1:a", at: new Date(2026, 11, 17, 14, 2).getTime() } }, "button");
-  expect(sent).toContain("Aviso enviado ao terminal às 14:02");
-  expect(sent).toContain("Avisar de novo");
+  expect(sent).toContain("Pedido enviado ao terminal às 14:02");
+  expect(sent).toContain("Repetir pedido");
   expect(show({ pendingFeedback: "ci:1:a" }, "button")).toContain("Enviando o aviso ao terminal…");
 });
 it("com o Claude parado, oferece só o botão: o motivo já está logo acima", () => {
   const html = show({}, "button");
-  expect(html).toContain("Avisar o Claude");
+  expect(html).toContain("Pedir correção do CI e push");
   expect(html).not.toContain("CI falhou");
 });

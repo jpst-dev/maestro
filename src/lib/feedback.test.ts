@@ -84,6 +84,22 @@ describe("correções de CI por revisão", () => {
     expect(native.message).not.toContain("Falha antiga");
   });
 
+  it("o botão diz o pedido que sai, com push só quando a mensagem pede push", () => {
+    const pushes = (m: string) => m.includes("faça push");
+    const cases: [ReturnType<typeof feedbackFor>, string][] = [
+      [feedbackFor(cr({ headSha, ci: "failed", review: "changes", conflict: true }), [current]), "Pedir correção do CI e push"],
+      [feedbackFor(open, [current]), "Pedir correção do build e push"],
+      [feedbackFor(cr({ review: "changes" })), "Pedir ajustes da revisão e push"],
+      [feedbackFor(cr({ conflict: true })), "Pedir resolução do conflito e push"],
+      [feedbackFor(cr({ ci: "failed" }), [], { key: "PF-1", status: "Return QA", category: "in_progress", returns: 1, back: "qa" }), "Analisar retorno do QA"],
+      [feedbackFor(null, [], { key: "PF-1", status: "To Do", category: "todo", returns: 1, back: "reopened" }), "Analisar card reaberto"],
+    ];
+    for (const [fb, action] of cases) {
+      expect(fb!.action).toBe(action);
+      expect(pushes(fb!.message)).toBe(action.endsWith("e push"));
+    }
+  });
+
   it("a ordem dos resultados não muda a chave", () => {
     const teamcity = { ...old, revision: headSha };
     expect(ciKey(open, [teamcity, current])).toBe(`ci:52:${headSha}:b=jenkins#2,teamcity#1`);

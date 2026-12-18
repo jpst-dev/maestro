@@ -7,7 +7,7 @@ import type { Feedback } from "./feedback";
 import { restoreSessions, toSaved } from "./restore";
 
 const task: Session = { id: "a", projectId: "p", cwd: "x", title: "A", status: "finished", branch: "fix" };
-const ci: Feedback = { key: "ci:1:a", kind: "ci", label: "CI", message: "corrigir" };
+const ci: Feedback = { key: "ci:1:a", kind: "ci", label: "CI", action: "Pedir correção do CI e push", message: "corrigir" };
 
 function setup() {
   let session = task;

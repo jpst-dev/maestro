@@ -29,7 +29,7 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
   const status = pendingFeedback ? "Enviando o aviso ao terminal…"
     : issue ? "Envio incerto. Confira o terminal antes de repetir."
     : deliveryIssue ? "Envio interrompido. Verifique antes de tentar de novo."
-    : sent ? `Aviso enviado ao terminal${at ? " às " + new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : ""}`
+    : sent ? `Pedido enviado ao terminal${at ? " às " + new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : ""}`
     : null;
   const canSend = !!feedback && decision.action !== "blocked";
   if (!status && !canSend && !showPolicy) return null;
@@ -38,8 +38,9 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
       {status && <span role="status">{status}</span>}
       {issue && <button className="btn btn-ghost btn-xs" type="button" onClick={() => onAction(id, "open")}>Abrir terminal</button>}
       {canSend && (
-        <button className="btn btn-ghost btn-xs" type="button" onClick={() => onSend(feedback)}>
-          {sent ? "Avisar de novo" : "Avisar o Claude"}
+        // O nome diz o pedido que sai (com push, quando tem); a dica mostra o texto inteiro.
+        <button className="btn btn-ghost btn-xs" type="button" title={sent ? `${feedback.action}: ${feedback.message}` : feedback.message} onClick={() => onSend(feedback)}>
+          {sent ? "Repetir pedido" : feedback.action}
         </button>
       )}
       {deliveryIssue === "failed" && (
