@@ -56,6 +56,10 @@ Abra [a vitrine com oito sessões](http://localhost:1420/dev/preview.html?vitrin
 
 O aplicativo usa Tauri 2, Rust, React e TypeScript. Para rodá-lo, instale Rust estável e os [pré-requisitos do Tauri](https://tauri.app/start/prerequisites/) e execute `npm run tauri dev`. Para validar, rode `npm test`, `npm run build` e `cargo test --manifest-path src-tauri/Cargo.toml`.
 
+## Licença
+
+Código aberto sob a [licença MIT](LICENSE).
+
 ## Documentação
 
 - [Recursos, atalhos e permissões](docs/RECURSOS.md)
