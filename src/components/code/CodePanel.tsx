@@ -25,6 +25,7 @@ import { requestKind, reviewMessage, type ReviewComment, type ShipInfo } from ".
 import { clamp, startDrag } from "../../lib/layout";
 import { useFileDrop } from "../../lib/drop";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
+import { canReplace, fileWriter } from "../../lib/editorSync";
 
 type OpenFile = {
   path: string;
@@ -68,6 +69,8 @@ type PanelState = {
   comments: (ReviewComment & { draft?: boolean })[];
   /** Chamados pelo editor; trocados a cada montagem do painel. */
   handlers: { save: () => void; change: (doc: Text) => void; comments: CommentHandlers };
+  /** Estado atual do editor de um arquivo (o mostrado vive na view, não na aba). */
+  live: (tab: OpenFile) => EditorState | null;
 };
 
 const panels = new Map<string, PanelState>();
@@ -92,6 +95,7 @@ function panelOf(id: string): PanelState {
         change: () => {},
         comments: { add: () => {}, keep: () => {}, send: () => {}, cancel: () => {}, remove: () => {}, edit: () => {}, type: () => {}, blocked: () => null },
       },
+      live: (tab) => tab.state,
     };
     panels.set(id, p);
   }
@@ -107,6 +111,32 @@ export type FileRequest = { action: "activate" | "close" | "pin"; path: string; 
 /** Esquece o painel de uma sessão fechada. */
 export function disposeCodePanel(id: string) {
   panels.delete(id);
+}
+
+/** Grava em fila por arquivo, sem perder o que foi digitado durante a gravação. */
+const writeTab = fileWriter(invoke);
+
+/** Arquivos com alteração não salva no painel da sessão. */
+export function unsavedFiles(id: string): string[] {
+  return (panels.get(id)?.tabs ?? []).filter((t) => t.dirty && t.kind === "text").map((t) => t.path);
+}
+
+/**
+ * Grava tudo o que está pendente no painel da sessão (antes de fechá-la).
+ * Rejeita na primeira falha, com o nome do arquivo: a sessão deve continuar aberta.
+ */
+export async function saveUnsaved(id: string, root: string) {
+  const panel = panels.get(id);
+  if (!panel) return;
+  for (const tab of panel.tabs.filter((t) => t.dirty && t.kind === "text")) {
+    try {
+      await writeTab(root, tab, panel.live, false);
+    } catch (e) {
+      const why = String(e) === "conflito" ? "o arquivo mudou no disco desde que foi aberto" : String(e);
+      throw new Error(`Não deu para salvar ${baseName(tab.path)}: ${why}.`);
+    }
+    if (tab.dirty) throw new Error(`${baseName(tab.path)} mudou enquanto era salvo. Confira e tente de novo.`);
+  }
 }
 
 const ROW = 24;
@@ -164,6 +194,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   /** Arquivo mostrado no editor agora (o estado dele vive na view). */
   const shownRef = useRef<OpenFile | null>(null);
   const stateOf = (tab: OpenFile) => (shownRef.current === tab && viewRef.current ? viewRef.current.state : tab.state);
+  panel.live = stateOf;
 
   const activeTab = panel.tabs.find((t) => t.path === panel.active) ?? null;
 
@@ -277,24 +308,12 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
 
   const save = useCallback(
     async (tab: OpenFile | null, force = false) => {
-      const state = tab && stateOf(tab);
-      if (!tab || !state || tab.kind !== "text") return;
-      const text = state.doc.toJSON().join(tab.eol);
+      if (!tab || !stateOf(tab) || tab.kind !== "text") return;
       try {
-        tab.mtime = await invoke<number>("fs_write_file", {
-          root,
-          path: tab.path,
-          text,
-          encoding: tab.encoding,
-          expectedMtime: force ? null : tab.mtime,
-        });
-        tab.saved = state.doc;
-        tab.dirty = false;
-        tab.external = false;
+        await writeTab(root, tab, panel.live, force);
         refreshChanges();
       } catch (e) {
-        if (String(e) === "conflito") tab.external = true;
-        else setProblem(String(e));
+        if (String(e) !== "conflito") setProblem(String(e));
       }
       bump();
     },
@@ -559,8 +578,17 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
         }
         return;
       }
+      const before = stateOf(tab)!.doc;
       const file = await invoke<FileContent>("fs_read_file", { root, path: tab.path }).catch(() => null);
-      if (!file || file.text === null) return;
+      if (!file || file.text === null || !panel.tabs.includes(tab) || !stateOf(tab)) return;
+      // Digitou enquanto o disco respondia: não troca o texto, avisa do conflito.
+      if (!canReplace(before, stateOf(tab)!.doc, tab.dirty && !force)) {
+        if (!tab.external) {
+          tab.external = true;
+          bump();
+        }
+        return;
+      }
       const change = minimalChange(stateOf(tab)!.doc.toString(), file.text.replace(/\r\n?/g, "\n"));
       updateTab(tab, { changes: change ?? [], annotations: Transaction.addToHistory.of(false) });
       Object.assign(tab, { mtime: file.mtime, size: file.size, encoding: file.encoding, saved: stateOf(tab)!.doc, dirty: false, external: false });
