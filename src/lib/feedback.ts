@@ -1,5 +1,5 @@
 /**
- * Retorno do PR para o Claude, no estilo do agent-orchestrator: quando o CI
+ * Retorno do PR para o Claude: quando o CI
  * (do PR, do TeamCity ou do Jenkins) falha, pedem mudanças ou aparece conflito, o app avisa a sessão dona da
  * branch com um pedido pronto. Cada aviso tem uma chave (tipo + commit) para
  * não repetir o mesmo pedido; um push novo gera chave nova.

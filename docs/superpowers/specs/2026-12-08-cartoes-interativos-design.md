@@ -46,7 +46,7 @@ Conferido na implementação (mesmo dia e versão):
 
 ### Tela (React)
 
-6. **Onde fica:** o cartão aberto ocupa o lugar do campo de mensagem, na base do chat (como no Orca e no agent-orchestrator), não no meio da conversa. Ganha o foco quando aparece na aba ativa. Um link "Responder no terminal" troca para o Terminal.
+6. **Onde fica:** o cartão aberto ocupa o lugar do campo de mensagem, na base do chat, não no meio da conversa. Ganha o foco quando aparece na aba ativa. Um link "Responder no terminal" troca para o Terminal.
 7. **Aprovação de ferramenta** (qualquer `tool_name` exceto os dois abaixo):
    - título pelo tipo: "Rodar este comando?", "Editar este arquivo?", "Criar este arquivo?", "Usar <ferramenta>?" (reaproveitar `describeTool`);
    - o comando ou o caminho em fonte mono, até 3 linhas, com "Ver tudo";
@@ -80,7 +80,7 @@ Conferido na implementação (mesmo dia e versão):
 
 - **Segurar o hook `PermissionRequest` (escolhida).** Testada; resposta estruturada, sem depender do formato da tela; o terminal continua funcionando.
 - **Teclas na caixa do terminal** (o que temos hoje e o que o Orca faz no modo terminal). Frágil com mudanças de tela; recusa com bilhete e múltipla escolha exigem sequências de teclas cronometradas. Fica só como reserva.
-- **SDK de agentes / protocolo estruturado** (Orca, agent-orchestrator). Mais completo, mas troca a base do app e esbarra na regra de uso do login do plano. Adiado.
+- **SDK de agentes / protocolo estruturado** (como o do Orca). Mais completo, mas troca a base do app e esbarra na regra de uso do login do plano. Adiado.
 
 ## Decisões minhas (pode corrigir)
 
