@@ -65,3 +65,13 @@ Em **Configurações › Suporte**, a prévia usa uma lista explícita de dados 
 A prévia omite o arquivo de log, caminhos, endereços de servidores, nomes de conta e detalhes do login. O texto livre passa por uma verificação de padrões comuns antes da prévia e após cada edição. A verificação pode deixar passar informações confidenciais. Revise o conteúdo antes de compartilhar. **Abrir logs** localiza o arquivo no Explorer ou Finder sem anexá-lo ao relatório.
 
 No código, importe `invoke` de `src/lib/diagnostics.ts` (não de `@tauri-apps/api/core`): é o que registra as falhas no log.
+
+## Proteção do trabalho
+
+Regras que impedem perder ou enviar algo errado. Ficam em um lugar só, com testes, e todo caminho novo (atalho, menu, Quadro, MCP) deve passar por elas:
+
+- **Editor** (`src/lib/editorSync.ts`): gravar marca como salvo só o texto enviado e grava em fila por arquivo; a releitura do disco não troca texto editado durante a espera; fechar sessão, arquivar e sair do app perguntam antes de descartar arquivo não salvo (`confirmUnsaved` no `App.tsx`).
+- **Dados do app** (`src-tauri/src/workspace.rs`, `src/lib/persistence.ts`): ao abrir, arquivo íntegro vira `.bak` e arquivo ilegível volta da última cópia boa; leitura que falha não vira lista vazia gravada por cima; as abas são gravadas no máximo a cada 2 s e uma falha aparece.
+- **Git** (`src-tauri/src/ship.rs`, `src/lib/safety.ts`): o push confere a branch real e envia o commit conferido; o commit usa a árvore vista na conferência (`ship_snapshot`) num índice à parte; remover a worktree confere de novo antes de encerrar o Claude e logo antes de remover.
+
+Para reproduzir corridas na prévia (`dev/preview.html?vitrine`), segure ou falhe comandos trocando `window.__TAURI_INTERNALS__.invoke` no console.
