@@ -19,6 +19,8 @@ import { addArchived, canArchive, toArchived, type ArchivedSession, type Archive
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
 import { ArchivedDialog } from "./components/ArchivedDialog";
 import { resumeRequest } from "./lib/restore";
+import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
@@ -79,6 +81,7 @@ import { ActionMenu, type MenuItem } from "./components/ActionMenu";
 // O editor só é baixado quando o painel de código abre pela primeira vez.
 const CodePanel = lazy(() => import("./components/code/CodePanel"));
 const disposeCodePanel = (id: string) => import("./components/code/CodePanel").then((m) => m.disposeCodePanel(id));
+const saveUnsaved = (id: string, root: string) => import("./components/code/CodePanel").then((m) => m.saveUnsaved(id, root));
 
 /** O Enter vai separado para a TUI não tratá-lo como parte da colagem.
  * Um pedido que chega nesse intervalo não pode receber esse Enter. */
@@ -164,6 +167,8 @@ export default function App() {
   // Abas do centro de cada sessão: Claude, terminais do "+" e arquivos abertos.
   const [centers, setCenters] = useState<Record<string, Center>>({});
   const [fileTabs, setFileTabs] = useState<Record<string, FileTab[]>>({});
+  const fileTabsRef = useRef(fileTabs);
+  fileTabsRef.current = fileTabs;
   const [fileRequest, setFileRequest] = useState<(FileRequest & { sessionId: string }) | null>(null);
   const openedRef = useRef<Record<string, number>>({});
   const [localUrls, setLocalUrls] = useState<Record<string, string[]>>({});
@@ -732,6 +737,7 @@ export default function App() {
     requestClose: async (id) => {
       const s = sessionsRef.current.find((x) => x.id === id);
       if (!s) return "Sessão não encontrada.";
+      if (!(await confirmUnsaved([id], "Fechar a sessão"))) return `O usuário preferiu manter a sessão "${s.title}" aberta.`;
       if (s.worktreePath) {
         setClosing(s);
         return `Pedi ao usuário, na janela do Maestro, para confirmar o fechamento de "${s.title}" e decidir se remove a worktree (o app mostra antes o que se perderia).`;
@@ -857,6 +863,44 @@ export default function App() {
 
   const sendFeedback = useFeedback({ sessions, settings, mrs, builds }, setSessions);
 
+  /**
+   * Antes de fechar sessões (pelo atalho, menu, quadro, arquivar ou ao sair do
+   * app): arquivo com alteração só no editor pede salvar, descartar ou cancelar.
+   * Falha ao salvar mantém a sessão aberta.
+   */
+  const confirmUnsaved = async (ids: string[], action: string): Promise<boolean> => {
+    const pending = unsavedBySession(fileTabsRef.current, ids);
+    if (!pending.length) return true;
+    const choice = await message(unsavedMessage(pending.flatMap((p) => p.paths), action), {
+      title: "Arquivos não salvos",
+      kind: "warning",
+      buttons: { yes: "Salvar", no: "Descartar", cancel: "Cancelar" },
+    }).catch(() => "Cancel");
+    if (choice === "Descartar" || choice === "No") return true;
+    if (choice !== "Salvar" && choice !== "Yes") return false;
+    try {
+      for (const { id } of pending) {
+        const s = sessionsRef.current.find((x) => x.id === id);
+        if (s) await saveUnsaved(id, s.cwd);
+      }
+      return true;
+    } catch (e) {
+      await message(String(e).replace(/^Error: /, ""), { title: "Arquivos não salvos", kind: "error" }).catch(() => {});
+      return false;
+    }
+  };
+
+  // Sair do app (botão da janela, Alt+F4) passa pelo mesmo aviso.
+  const confirmUnsavedRef = useRef(confirmUnsaved);
+  confirmUnsavedRef.current = confirmUnsaved;
+  useEffect(() => {
+    const off = getCurrentWindow().onCloseRequested(async (event) => {
+      const ok = await confirmUnsavedRef.current(sessionsRef.current.map((s) => s.id), "Sair do Maestro");
+      if (!ok) event.preventDefault();
+    });
+    return () => void off.then((f) => f());
+  }, []);
+
   const removeSession = (id: string) => {
     noteUserInput(id);
     invoke("pty_kill", { id }).catch(() => {});
@@ -880,6 +924,7 @@ export default function App() {
   // Sessão em worktree pergunta se a worktree deve ser removida.
   const closeSession = async (id: string) => {
     const session = sessions.find((s) => s.id === id);
+    if (!(await confirmUnsaved([id], "Fechar a sessão"))) return;
     if (session?.worktreePath) return setClosing(session);
     // Sem worktree o fechar é direto: com o Claude no meio de algo, pergunta antes.
     if (session && (session.status === "working" || session.status === "input")) {
@@ -1323,7 +1368,7 @@ export default function App() {
       ...(s.card ? [{ icon: <LinkIcon />, label: s.card.tracker === "jira" ? `Abrir a issue ${s.card.key} no Jira` : `Abrir o card ${s.card.key} no ME.PRO`, onClick: () => openUrl(s.card!.url) }] : []),
       "separator",
       ...(canArchive(s, mr)
-        ? [{ icon: <ArchiveIcon />, label: "Arquivar e limpar", note: `O ${crKind(mr!.provider)} entrou: fecha a sessão, remove a worktree e a branch local`, onClick: () => setArchiving(s) }]
+        ? [{ icon: <ArchiveIcon />, label: "Arquivar e limpar", note: `O ${crKind(mr!.provider)} entrou: fecha a sessão, remove a worktree e a branch local`, onClick: async () => { if (await confirmUnsaved([s.id], "Arquivar a sessão")) setArchiving(s); } }]
         : []),
       { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(s.id) },
     ];
@@ -1514,9 +1559,9 @@ export default function App() {
               feedbackMode={settings.feedbackMode}
               onFeedback={sendFeedback}
               onFeedbackAction={onFeedbackAction}
-              onArchive={(id) => {
+              onArchive={async (id) => {
                 const s = sessions.find((x) => x.id === id);
-                if (s) setArchiving(s);
+                if (s && (await confirmUnsaved([id], "Arquivar a sessão"))) setArchiving(s);
               }}
               archivedCount={archived.length}
               onShowArchived={() => setArchivedOpen(true)}
