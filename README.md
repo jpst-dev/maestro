@@ -64,4 +64,4 @@ O aplicativo usa Tauri 2, Rust, React e TypeScript. Para rodá-lo, instale Rust 
 
 Para relatar um problema, abra **Configurações › Suporte** e revise a prévia antes de compartilhar. Remova código privado, credenciais e dados internos. Use o canal da equipe para ocorrências corporativas.
 
-O Maestro é um projeto independente. Claude Code é uma marca da Anthropic. O visual tem referências do [agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator). Consulte os [créditos de terceiros](THIRD_PARTY_NOTICES.md).
+O Maestro é um projeto independente. Claude Code é uma marca da Anthropic.

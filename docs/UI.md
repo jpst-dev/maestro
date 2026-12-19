@@ -10,11 +10,6 @@ pauta na barra lateral, e o estado de cada sessão é uma nota nela. Linhas de
 regência aparecem ao fundo da marca e do cabeçalho da sessão (`StaffLines`).
 Protótipo: `https://claude.ai/artifact/VwRdnom9fn4T3fQ3HY9zLr`.
 
-Estrutura vinda do [agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)
-(Apache-2.0; ver `THIRD_PARTY_NOTICES.md`). Dele vêm o painel
-central flutuante, as linhas de 1 px no lugar de cartões e a barra lateral
-compacta. Do Maestro fica a sigla colorida do projeto em todo lugar.
-
 ## Princípios
 
 1. **Projeto à primeira vista.** Cor + sigla do projeto aparecem em todo lugar
