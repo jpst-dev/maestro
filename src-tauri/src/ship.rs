@@ -104,31 +104,93 @@ pub async fn ship_info(root: String, github_url: String, gitlab_url: String) -> 
     .map_err(|e| e.to_string())?
 }
 
-/// Commita tudo o que mudou (inclusive arquivos novos). Devolve o hash curto.
+/// Índice temporário com tudo o que mudou (`add -A`), sem tocar no índice da
+/// pessoa. Devolve o caminho dele e a árvore que o commit teria.
+struct Staged {
+    index: std::path::PathBuf,
+    tree: String,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.index);
+    }
+}
+
+fn git_with_index(root: &str, index: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    let out = git(root).env("GIT_INDEX_FILE", index).args(args).output().map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(if text.trim().is_empty() { format!("git {} falhou", args.first().unwrap_or(&"")) } else { text.trim().to_string() })
+    }
+}
+
+/// Caminho de um arquivo dentro do `.git` (certo também numa worktree).
+fn git_path(root: &str, name: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(run(root, &["rev-parse", "--git-path", name])?.trim());
+    Ok(if path.is_absolute() { path } else { std::path::Path::new(root).join(path) })
+}
+
+fn stage_all(root: &str) -> Result<Staged, String> {
+    let real = git_path(root, "index")?;
+    let index = git_path(root, &format!("maestro-index-{}", std::process::id()))?;
+    // Parte do índice atual (mais rápido e respeita o que já está preparado).
+    if real.exists() {
+        std::fs::copy(&real, &index).map_err(|e| format!("Não deu para preparar o commit: {e}"))?;
+    }
+    let mut staged = Staged { index, tree: String::new() };
+    git_with_index(root, &staged.index, &["add", "-A"])?;
+    staged.tree = git_with_index(root, &staged.index, &["write-tree"])?.trim().to_string();
+    Ok(staged)
+}
+
+/// O conteúdo exato que "commitar tudo" usaria agora (hash da árvore do Git).
+/// A tela guarda isso na conferência e o commit recusa se mudar.
 #[tauri::command]
-pub async fn git_commit_all(root: String, message: String, expected: Option<Vec<String>>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        if message.trim().is_empty() {
-            return Err("Escreva a mensagem do commit.".into());
+pub async fn ship_snapshot(root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || stage_all(&root).map(|s| s.tree.clone()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Commita tudo o que mudou (inclusive arquivos novos). Devolve o hash curto.
+/// `tree`: o conteúdo conferido (de `ship_snapshot`); se mudou, não commita.
+#[tauri::command]
+pub async fn git_commit_all(root: String, message: String, expected: Option<Vec<String>>, tree: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || commit_all(&root, &message, expected.as_deref(), tree.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn commit_all(root: &str, message: &str, expected: Option<&[String]>, tree: Option<&str>) -> Result<String, String> {
+    if message.trim().is_empty() {
+        return Err("Escreva a mensagem do commit.".into());
+    }
+    // A pessoa conferiu uma lista de arquivos: se o conjunto mudou desde
+    // então (o Claude criou ou apagou algo), não commita às cegas.
+    if let Some(expected) = expected {
+        let status = run(root, &["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+        if !same_files(&crate::files::parse_status(&status), expected) {
+            return Err(FILES_CHANGED.into());
         }
-        // A pessoa conferiu uma lista de arquivos: se o conjunto mudou desde
-        // então (o Claude criou ou apagou algo), não commita às cegas.
-        if let Some(expected) = expected {
-            let status = run(&root, &["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
-            if !same_files(&crate::files::parse_status(&status), &expected) {
-                return Err(FILES_CHANGED.into());
-            }
-        }
-        run(&root, &["add", "-A"])?;
-        run(&root, &["commit", "-q", "-m", message.trim()])?;
-        Ok(run(&root, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }
+    // Prepara num índice à parte: se o conteúdo mudou desde a conferência,
+    // nada é commitado e o índice da pessoa fica como estava.
+    let staged = stage_all(root)?;
+    if tree.map(str::trim).is_some_and(|t| !t.is_empty() && t != staged.tree) {
+        return Err(FILES_CHANGED.into());
+    }
+    // Commita exatamente o que foi conferido, mesmo se algo mudar agora.
+    git_with_index(root, &staged.index, &["commit", "-q", "-m", message.trim()])?;
+    // Deu certo: o índice da pessoa passa a ser o do commit (igual a `add -A` + commit).
+    let _ = std::fs::copy(&staged.index, git_path(root, "index")?);
+    Ok(run(root, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
 }
 
 /// Começo do erro quando os arquivos mudaram depois da conferência (a tela relê a lista).
-pub const FILES_CHANGED: &str = "Os arquivos mudaram desde que você conferiu. Confira a lista de novo antes de commitar.";
+pub const FILES_CHANGED: &str = "Os arquivos mudaram desde que você conferiu. Confira de novo antes de commitar.";
 
 fn same_files(now: &[crate::files::Change], expected: &[String]) -> bool {
     let mut a: Vec<&str> = now.iter().map(|c| c.path.as_str()).collect();
@@ -381,15 +443,15 @@ mod tests {
         // A pasta fica na branch da sessão: o push confere isso antes de enviar.
         run(&w, &["checkout", "-q", "-b", "feature/PI-1"]).unwrap();
         std::fs::write(work.join("a.txt"), "1\n").unwrap();
-        assert!(tauri::async_runtime::block_on(git_commit_all(w.clone(), " ".into(), None)).is_err());
+        assert!(tauri::async_runtime::block_on(git_commit_all(w.clone(), " ".into(), None, None)).is_err());
         // Conferiu só a.txt, mas apareceu b.txt depois: não commita nada.
         std::fs::write(work.join("b.txt"), "x\n").unwrap();
-        let err = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]))).unwrap_err();
+        let err = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]), None)).unwrap_err();
         assert_eq!(err, FILES_CHANGED);
         assert!(run(&w, &["rev-parse", "--verify", "HEAD"]).is_err());
         assert!(run(&w, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
         std::fs::remove_file(work.join("b.txt")).unwrap();
-        let sha = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]))).unwrap();
+        let sha = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]), None)).unwrap();
         assert!(!sha.is_empty());
         tauri::async_runtime::block_on(git_push(w.clone(), "feature/PI-1".into(), Some(sha.clone()))).unwrap();
         assert!(run(&o, &["rev-parse", "--verify", "refs/heads/feature/PI-1"]).is_ok());
@@ -463,5 +525,33 @@ mod tests {
         let err = push(&work, "topic", &[], Some(&first)).unwrap_err();
         assert!(err.contains("andou depois do commit"), "{err}");
         assert!(run(&remote, &["rev-parse", "--verify", "-q", "refs/heads/topic"]).is_err(), "nada foi enviado");
+    }
+
+    #[test]
+    fn commit_recusa_se_o_conteudo_mudou_e_preserva_o_indice() {
+        let (work, _) = sandbox("conteudo");
+        let file = std::path::Path::new(&work).join("sample.txt");
+        // Parte preparada no índice e outra só na pasta (o "AM" da auditoria).
+        std::fs::write(&file, "STAGED").unwrap();
+        run(&work, &["add", "sample.txt"]).unwrap();
+        std::fs::write(&file, "REVIEW A").unwrap();
+        let seen = stage_all(&work).unwrap().tree.clone();
+        // O Claude troca o conteúdo: mesmo caminho, mesmo estado, mesmo tamanho.
+        std::fs::write(&file, "REVIEW B").unwrap();
+        let err = commit_all(&work, "x", Some(&["sample.txt".to_string()]), Some(&seen)).unwrap_err();
+        assert_eq!(err, FILES_CHANGED);
+        assert_eq!(run(&work, &["show", ":sample.txt"]).unwrap(), "STAGED", "o índice da pessoa não muda");
+        assert_eq!(run(&work, &["rev-list", "--count", "HEAD"]).unwrap().trim(), "1", "nada foi commitado");
+        // Conferido de novo: commita exatamente o que foi visto.
+        let seen = stage_all(&work).unwrap().tree.clone();
+        commit_all(&work, "x", Some(&["sample.txt".to_string()]), Some(&seen)).unwrap();
+        assert_eq!(run(&work, &["show", "HEAD:sample.txt"]).unwrap(), "REVIEW B");
+        assert!(run(&work, &["status", "--porcelain"]).unwrap().trim().is_empty(), "índice e pasta iguais ao commit");
+        let leftovers: Vec<_> = std::fs::read_dir(std::path::Path::new(&work).join(".git"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("maestro-index"))
+            .collect();
+        assert!(leftovers.is_empty(), "o índice temporário é apagado");
     }
 }
