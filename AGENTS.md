@@ -14,13 +14,13 @@
 - Reserve subagentes para uma revisão independente crítica, uma investigação isolada ou frentes independentes com ganho concreto. Respeite os limites de delegação da sessão e as preferências do usuário.
 - Quando houver delegação, forneça apenas o objetivo, os arquivos relevantes, as restrições e os critérios de aceite. Peça um retorno curto com achados, evidências e riscos.
 - Evite repetir leituras extensas, enviar o histórico inteiro ou rodar a mesma suíte por agente. Faça as validações completas na sessão principal antes da entrega.
-- Registre o progresso em `docs/plans/` para facilitar a retomada. Se uma cota interromper a delegação, continue localmente quando possível e informe quais revisões ficaram pendentes.
+- Registre o progresso em `docs/plans/` para facilitar a retomada. A pasta fica só na sua máquina (está no `.gitignore`). Se uma cota interromper a delegação, continue localmente quando possível e informe quais revisões ficaram pendentes.
 
 Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação e autorizações definido nas preferências gerais do usuário.
 
 ## Compatibilidade com o Claude Code
 
-- Ao alterar hooks, permissões, leitura de tela, histórico, retomada ou escrita no terminal, consulte o [plano de compatibilidade](docs/plans/2026-12-17-v0.2-claude-compatibility.md). Registre a versão observada com `claude --version` e diferencie testes simulados de uma conversa real.
+- Ao alterar hooks, permissões, leitura de tela, histórico, retomada ou escrita no terminal, consulte o [guia de compatibilidade](docs/COMPATIBILIDADE.md). Registre a versão observada com `claude --version` e diferencie testes simulados de uma conversa real.
 - Reproduza o caso primeiro com dados fictícios em `dev/fixtures/claude-code.json`. Não versione histórico real, caminhos pessoais, credenciais ou capturas corporativas. Cubra a interpretação no Rust e o comportamento observado no TypeScript conforme o caso.
 - Preserve o terminal acessível. Diante de formato desconhecido, devolva o pedido ao CLI sem decidir. Bloqueie também mensagens automáticas e o Enter pendente. Teste troca de tela, interrupção, retomada com histórico antigo e isolamento entre sessões.
-- Para regressão rápida, rode `npm test -- src/lib/claudeCompatibility.test.ts src/lib/permissions.test.ts src/lib/feedbackTransaction.test.ts src/lib/chat.test.ts src/lib/glance.test.ts`, `cargo test --manifest-path src-tauri/Cargo.toml compatibility` e `cargo test --manifest-path src-tauri/Cargo.toml eventos_que_soltam`. Antes da entrega, rode a suíte completa, os dois builds e o Clippy conforme o [checklist de publicação](docs/plans/2026-12-17-v0.2-release.md).
+- Para regressão rápida, rode `npm test -- src/lib/claudeCompatibility.test.ts src/lib/permissions.test.ts src/lib/feedbackTransaction.test.ts src/lib/chat.test.ts src/lib/glance.test.ts`, `cargo test --manifest-path src-tauri/Cargo.toml compatibility` e `cargo test --manifest-path src-tauri/Cargo.toml eventos_que_soltam`. Antes da entrega, rode a suíte completa, os dois builds e o Clippy.
