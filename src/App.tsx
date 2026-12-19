@@ -50,6 +50,7 @@ import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermis
 import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
+import { newRisks, RISK_CHANGED, type Safety } from "./lib/safety";
 import { OpeningView } from "./components/OpeningView";
 import { EditProjectDialog } from "./components/EditProjectDialog";
 import { ImportReposDialog } from "./components/ImportReposDialog";
@@ -979,8 +980,18 @@ export default function App() {
    * Remove a worktree da sessão: roda o scripts.archive do orca.yaml (se
    * houver), encerra o Claude, desfaz os links e remove a pasta.
    */
-  const removeWorktreeOf = async (closing: Session, project: Project, { force, skipArchive, archive }: CloseOptions) => {
+  const removeWorktreeOf = async (closing: Session, project: Project, { force, skipArchive, archive, confirmed }: CloseOptions) => {
+    // O que apareceu desde a conferência que a pessoa viu interrompe a remoção.
+    const recheck = async () => {
+      const now = await invoke<Safety>("worktree_safety", { main: project.path, path: closing.worktreePath }).catch((e) => {
+        throw new Error(`${RISK_CHANGED}: não deu para conferir de novo (${String(e)}). Nada foi removido.`);
+      });
+      const risks = newRisks(confirmed, now);
+      if (risks.length) throw new Error(`${RISK_CHANGED}: ${risks.join("; ")}. Nada foi removido; confira de novo.`);
+    };
     if (closing.worktreePath) {
+      // Antes de rodar o script e encerrar o Claude: o caso comum para aqui, com a sessão intacta.
+      await recheck();
       // scripts.archive do orca.yaml (como no Orca): se falhar, a remoção para
       // e o diálogo oferece remover sem ele. Comando do repositório pede aprovação.
       if (archive && !skipArchive) {
@@ -1003,6 +1014,8 @@ export default function App() {
       // antes, para nada do checkout principal ser apagado.
       const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);
       const links = [...new Set([...(closing.links ?? []), ...orca.sharedDirectories])];
+      // Confere de novo logo antes de remover, depois do script e com os processos encerrados.
+      await recheck();
       await invoke("worktree_remove", {
         repo: project.path,
         path: closing.worktreePath,
@@ -1037,7 +1050,7 @@ export default function App() {
     if (project && plan.removeWorktree) {
       const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);
       // Erro aqui (archive do orca.yaml ou git) para tudo e aparece no diálogo.
-      await removeWorktreeOf(s, project, { force: false, skipArchive: false, archive: orca.archive });
+      await removeWorktreeOf(s, project, { force: false, skipArchive: false, archive: orca.archive, confirmed: null });
       worktree = "removed";
     }
     if (project && plan.deleteBranch && s.branch && cr) {

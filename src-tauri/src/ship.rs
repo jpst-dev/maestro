@@ -139,24 +139,47 @@ fn same_files(now: &[crate::files::Change], expected: &[String]) -> bool {
 }
 
 /// Envia a branch atual ao `origin` (cria a branch remota se precisar).
+/// `commit`: o commit que acabou de ser feito; se o HEAD não for mais ele, não envia.
 #[tauri::command]
-pub async fn git_push(root: String, branch: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || push(&root, &branch, &[]).map(|_| ()))
+pub async fn git_push(root: String, branch: String, commit: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || push(&root, &branch, &[], commit.as_deref()).map(|_| ()))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn push(root: &str, branch: &str, options: &[String]) -> Result<String, String> {
+/// Confere, logo antes de enviar, que a pasta está mesmo na branch que a tela
+/// mostrou (e no commit esperado). Devolve o hash completo a enviar.
+fn checked_head(root: &str, branch: &str, commit: Option<&str>) -> Result<String, String> {
+    let current = run(root, &["symbolic-ref", "-q", "--short", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
+    if current.is_empty() {
+        return Err(format!("A pasta está sem branch (HEAD destacado), então nada foi enviado para {branch}. Volte para a branch no terminal e tente de novo."));
+    }
+    if current != branch {
+        return Err(format!("A pasta está na branch {current}, não em {branch}. Nada foi enviado. Feche e abra a entrega de novo para usar a branch certa."));
+    }
+    let head = run(root, &["rev-parse", "--verify", "HEAD^{commit}"])?.trim().to_string();
+    if let Some(expected) = commit.map(str::trim).filter(|c| !c.is_empty()) {
+        let expected = run(root, &["rev-parse", "--verify", &format!("{expected}^{{commit}}")]).map(|s| s.trim().to_string()).unwrap_or_default();
+        if expected != head {
+            return Err("A branch andou depois do commit (outro commit entrou). Nada foi enviado: confira antes de enviar.".into());
+        }
+    }
+    Ok(head)
+}
+
+fn push(root: &str, branch: &str, options: &[String], commit: Option<&str>) -> Result<String, String> {
     if branch.trim().is_empty() || branch.starts_with('-') {
         return Err("Branch inválida.".into());
     }
+    let head = checked_head(root, branch, commit)?;
     let mut args: Vec<String> = vec!["push".into(), "-u".into()];
     for o in options {
         args.push("-o".into());
         args.push(o.clone());
     }
     args.push("origin".into());
-    args.push(format!("HEAD:refs/heads/{branch}"));
+    // Envia o commit conferido, não o HEAD do momento do push.
+    args.push(format!("{head}:refs/heads/{branch}"));
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run(root, &refs).map_err(|e| format!("O push falhou: {e}"))
 }
@@ -236,6 +259,7 @@ pub async fn change_request_open(
     title: String,
     body: String,
     draft: bool,
+    commit: Option<String>,
 ) -> Result<Opened, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if target.trim().is_empty() {
@@ -247,7 +271,7 @@ pub async fn change_request_open(
         let remote = review::origin(&root).ok_or("O repositório não tem remoto origin.")?;
         match review::provider_for(remote.trim(), &github_url, &gitlab_url) {
             Some(("gitlab", project)) => {
-                let out = push(&root, &branch, &gitlab_push_options(&target, &title, &body, draft))?;
+                let out = push(&root, &branch, &gitlab_push_options(&target, &title, &body, draft), commit.as_deref())?;
                 Ok(match find_mr_url(&out) {
                     Some(url) => Opened { url: Some(url), created: true, note: None },
                     None => Opened {
@@ -258,7 +282,7 @@ pub async fn change_request_open(
                 })
             }
             Some((_, repo)) => {
-                push(&root, &branch, &[])?;
+                push(&root, &branch, &[], commit.as_deref())?;
                 let fallback = |note: String| Opened {
                     url: Some(github_compare_url(&github_url, &repo, &branch, &target, &title, &body)),
                     created: false,
@@ -354,6 +378,8 @@ mod tests {
         run(base.to_str().unwrap(), &["clone", "-q", &o, &w]).unwrap();
         run(&w, &["config", "user.name", "t"]).unwrap();
         run(&w, &["config", "user.email", "t@t"]).unwrap();
+        // A pasta fica na branch da sessão: o push confere isso antes de enviar.
+        run(&w, &["checkout", "-q", "-b", "feature/PI-1"]).unwrap();
         std::fs::write(work.join("a.txt"), "1\n").unwrap();
         assert!(tauri::async_runtime::block_on(git_commit_all(w.clone(), " ".into(), None)).is_err());
         // Conferiu só a.txt, mas apareceu b.txt depois: não commita nada.
@@ -365,7 +391,7 @@ mod tests {
         std::fs::remove_file(work.join("b.txt")).unwrap();
         let sha = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]))).unwrap();
         assert!(!sha.is_empty());
-        tauri::async_runtime::block_on(git_push(w.clone(), "feature/PI-1".into())).unwrap();
+        tauri::async_runtime::block_on(git_push(w.clone(), "feature/PI-1".into(), Some(sha.clone()))).unwrap();
         assert!(run(&o, &["rev-parse", "--verify", "refs/heads/feature/PI-1"]).is_ok());
         std::fs::write(work.join("a.txt"), "1\n2\n3\n").unwrap();
         let info = tauri::async_runtime::block_on(ship_info(w.clone(), "https://github.com".into(), "https://gitlab.com".into())).unwrap();
@@ -382,9 +408,60 @@ mod tests {
             "t".into(),
             "".into(),
             false,
+            None,
         ))
         .unwrap_err();
         assert!(err.contains("nem do GitLab"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Repositório descartável com um remoto local e um commit na branch `topic`.
+    fn sandbox(name: &str) -> (String, String) {
+        let base = std::env::temp_dir().join(format!("maestro-ship-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let remote = base.join("remote.git");
+        let work = base.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let sh = |dir: &std::path::Path, args: &[&str]| {
+            let ok = Command::new("git").current_dir(dir).args(args).output().unwrap();
+            assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+        };
+        sh(&base, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        sh(&work, &["init", "-q", "-b", "topic"]);
+        sh(&work, &["config", "user.email", "t@t"]);
+        sh(&work, &["config", "user.name", "t"]);
+        sh(&work, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        std::fs::write(work.join("a.txt"), "1").unwrap();
+        sh(&work, &["add", "-A"]);
+        sh(&work, &["commit", "-q", "-m", "um"]);
+        (work.to_string_lossy().to_string(), remote.to_string_lossy().to_string())
+    }
+
+    #[test]
+    fn push_confere_a_branch_real() {
+        let (work, remote) = sandbox("branch");
+        let head = run(&work, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        // Branch certa: envia o commit conferido.
+        push(&work, "topic", &[], Some(&head[..7])).unwrap();
+        assert_eq!(run(&remote, &["rev-parse", "refs/heads/topic"]).unwrap().trim(), head);
+        // Outra branch na pasta: a tela ainda acha que é "topic".
+        run(&work, &["checkout", "-q", "-b", "outra"]).unwrap();
+        let err = push(&work, "topic", &[], None).unwrap_err();
+        assert!(err.contains("está na branch outra"), "{err}");
+        // HEAD destacado.
+        run(&work, &["checkout", "-q", "--detach"]).unwrap();
+        let err = push(&work, "topic", &[], None).unwrap_err();
+        assert!(err.contains("HEAD destacado"), "{err}");
+    }
+
+    #[test]
+    fn push_recusa_se_a_branch_andou_depois_do_commit() {
+        let (work, remote) = sandbox("andou");
+        let first = run(&work, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        std::fs::write(std::path::Path::new(&work).join("a.txt"), "2").unwrap();
+        run(&work, &["commit", "-q", "-am", "dois"]).unwrap();
+        let err = push(&work, "topic", &[], Some(&first)).unwrap_err();
+        assert!(err.contains("andou depois do commit"), "{err}");
+        assert!(run(&remote, &["rev-parse", "--verify", "-q", "refs/heads/topic"]).is_err(), "nada foi enviado");
     }
 }
