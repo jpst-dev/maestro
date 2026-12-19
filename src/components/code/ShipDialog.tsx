@@ -85,7 +85,11 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
   const [opened, setOpened] = useState<Opened | null>(null);
   // O painel relê o Git enquanto o diálogo está aberto. Só a pessoa confirma a nova lista.
   const [reviewed, setReviewed] = useState<Change[] | null>(changes);
-  const stale = !reviewed || !sameChanges(reviewed, changes);
+  // Conteúdo exato que entraria no commit no momento da conferência (árvore do Git).
+  const [tree, setTree] = useState<string | null>(null);
+  // Commit já feito nesta janela cujo envio falhou: a próxima tentativa só envia.
+  const [committed, setCommitted] = useState<string | null>(null);
+  const stale = !committed && (!reviewed || !sameChanges(reviewed, changes));
 
   const kind = requestKind(info?.provider ?? null);
   const pending = changes.length > 0;
@@ -94,6 +98,18 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
   useEffect(() => {
     ref.current?.showModal();
   }, []);
+  // A cada conferência (ao abrir e em "Conferi a nova lista"), guarda o conteúdo visto.
+  useEffect(() => {
+    if (!reviewed?.length) return setTree(null);
+    let live = true;
+    setTree(null);
+    invoke<string>("ship_snapshot", { root })
+      .then((t) => live && setTree(t))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [reviewed, root]);
   useEffect(() => {
     if (!info || target) return;
     setTarget(defaultTarget({ ...info, me: ship.me, saved: localStorage.getItem(targetKey(ship.projectId)), current: ship.branch }));
@@ -103,7 +119,7 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
     setBusy("Commitando…");
     // Só commita o conjunto que a pessoa viu na lista.
     if (!reviewed || stale || unavailable) throw new Error("Confira a lista de arquivos.");
-    const sha = await invoke<string>("git_commit_all", { root, message, expected: reviewed.map((c) => c.path) });
+    const sha = await invoke<string>("git_commit_all", { root, message, expected: reviewed.map((c) => c.path), tree });
     ship.onCommitted();
     return sha;
   };
@@ -123,10 +139,18 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
     setBusy(null);
   };
 
+  /** O commit entrou mas a etapa seguinte falhou: diz o que já foi feito e o que falta. */
+  const partial = (sha: string, what: string, e: unknown) => {
+    setCommitted(sha);
+    setError(`O commit ${sha} já está no seu computador, mas ${what} falhou: ${String(e).replace(/^Error: /, "")}`);
+    setBusy(null);
+  };
+
   const runCommit = async () => {
     setError(null);
+    let sha = committed;
     try {
-      const sha = await commit();
+      sha ??= await commit();
       if (push && ship.branch) {
         setBusy("Enviando…");
         // O backend confere a branch real e envia exatamente este commit.
@@ -134,14 +158,16 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
       }
       onDone(push ? "Commit feito e enviado." : "Commit feito.");
     } catch (e) {
-      failed(e);
+      if (sha) partial(sha, "o envio", e);
+      else failed(e);
     }
   };
 
   const runPr = async () => {
     setError(null);
+    let sha = committed;
     try {
-      const sha = pending ? await commit() : null;
+      sha ??= pending ? await commit() : null;
       setBusy(`Enviando a branch e abrindo o ${kind}…`);
       const result = await invoke<Opened>("change_request_open", {
         root,
@@ -164,12 +190,13 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
       setOpened(result);
       setBusy(null);
     } catch (e) {
-      failed(e);
+      if (sha) partial(sha, `abrir o ${kind}`, e);
+      else failed(e);
     }
   };
 
-  const canCommit = pending && !!message.trim();
-  const canPr = !!title.trim() && !!target && (!pending || canCommit) && !!ship.branch;
+  const canCommit = committed ? push && !!ship.branch : pending && !!message.trim();
+  const canPr = !!title.trim() && !!target && (!!committed || !pending || canCommit) && !!ship.branch;
 
   return (
     <dialog ref={ref} className="dialog dialog-scroll ship-dialog" onClose={onClose}>
@@ -196,7 +223,12 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
             if (mode === "commit" ? canCommit : canPr && info?.provider) void (mode === "commit" ? runCommit() : runPr());
           }}
         >
-          {(mode === "commit" || pending) && (
+          {committed && (
+            <p className="muted small ship-hint" role="note">
+              Commit <span className="mono">{committed}</span> feito. Falta {mode === "commit" ? `enviar para origin/${ship.branch ?? "?"}` : `enviar a branch e abrir o ${kind}`}.
+            </p>
+          )}
+          {!committed && (mode === "commit" || pending) && (
             <>
               {pending && <ShipFiles key={stale ? "changed" : "reviewed"} changes={changes} expanded={stale} />}
               <label htmlFor="ship-message">Mensagem do commit</label>
@@ -256,7 +288,7 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
           {!busy && unavailable ? (
             <p className="error" role="alert">Não foi possível conferir os arquivos no Git.</p>
           ) : !busy && stale ? (
-            <p className="error" role="alert">{pending ? "Os arquivos mudaram. Confira a nova lista antes de continuar." : "Não há mais alterações para commitar."}</p>
+            <p className="error" role="alert">{pending ? "Os arquivos ou o conteúdo deles mudaram. Confira antes de continuar." : "Não há mais alterações para commitar."}</p>
           ) : error && (
             <p className="error" role="alert">
               {error}
@@ -279,7 +311,17 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
               </button>
             ) : (
               <button key="submit" type="submit" className="btn btn-accent" disabled={!!busy || (mode === "commit" ? !canCommit : !canPr || !info?.provider)}>
-                {mode === "commit" ? (push ? "Commitar e enviar" : "Commitar") : pending ? `Commitar e abrir ${kind}` : `Abrir ${kind}`}
+                {committed
+                  ? mode === "commit"
+                    ? "Tentar enviar de novo"
+                    : `Tentar abrir o ${kind} de novo`
+                  : mode === "commit"
+                    ? push
+                      ? "Commitar e enviar"
+                      : "Commitar"
+                    : pending
+                      ? `Commitar e abrir ${kind}`
+                      : `Abrir ${kind}`}
               </button>
             )}
           </div>

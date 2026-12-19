@@ -92,6 +92,7 @@ pub fn run() {
             files::git_head_file,
             ship::ship_info,
             ship::git_commit_all,
+            ship::ship_snapshot,
             ship::git_push,
             ship::change_request_open,
             git::git_branch,

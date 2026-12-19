@@ -533,6 +533,8 @@ mockIPC(
         if (cmd === "change_request_open")
           return { url: a.githubUrl && vitrine ? `https://github.com/exemplo/loja-web/pull/57` : "https://gitlab.com/g/r/-/merge_requests/12", created: true, note: null };
         return null;
+      case "ship_snapshot":
+        return "arvore-conferida";
       case "fs_read_file":
         if (vitrine && String(a.path).endsWith("PedidoController.cs")) return { text: PEDIDO_NOVO, encoding: "utf-8", mtime: 1, size: PEDIDO_NOVO.length, binary: false, tooLarge: false };
         return { text: `// ${a.path}\nexport function exemplo() {\n  return "olá";\n}\n`, encoding: "utf-8", mtime: 1, size: 60, binary: false, tooLarge: false };
