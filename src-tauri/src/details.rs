@@ -1,5 +1,5 @@
 //! Detalhes do que o PR pede, para o aviso ao Claude levar o conteúdo e não
-//! só o endereço (como o agent-orchestrator): nome dos checks que falharam
+//! só o endereço: nome dos checks que falharam
 //! com o fim do log, ou os comentários de review com autor e arquivo.
 //! Tudo é melhor esforço: o que não der para ler fica de fora.
 

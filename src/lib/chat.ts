@@ -767,7 +767,7 @@ export async function cycleTo(
   return { mode: cur, reached: cur === target };
 }
 
-/** Ferramentas só de leitura, juntadas numa linha "Explorou…" como no agent-orchestrator. */
+/** Ferramentas só de leitura, juntadas numa linha "Explorou…". */
 const EXPLORE = new Set(["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch"]);
 
 export type ToolGroup = { kind: "explore"; key: string; tools: ToolCall[]; label: string } | { kind: "tool"; key: string; tool: ToolCall };

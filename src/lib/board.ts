@@ -1,6 +1,6 @@
 /**
  * Quadro: em que raia está cada sessão, juntando o estado do Claude (hooks)
- * com o do PR/MR da branch (GitHub ou GitLab) e os builds do TeamCity/Jenkins, no estilo do agent-orchestrator:
+ * com o do PR/MR da branch (GitHub ou GitLab) e os builds do TeamCity/Jenkins:
  * Parada → Trabalhando → Precisa de você → Em revisão → Pronto para merge.
  */
 import { needsYou, lookOf, LOOK_LABEL } from "./attention";
