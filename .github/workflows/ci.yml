@@ -28,6 +28,9 @@ jobs:
       - run: npm ci
       - name: Testes do frontend
         run: npm test
+      # A edição ME troca padrões e textos (src/lib/edition.ts): os testes rodam nas duas.
+      - name: Testes do frontend (ME.Maestro)
+        run: npm test -- --mode me
       - name: Build do frontend
         run: npm run build
       - name: Build do frontend (ME.Maestro)
