@@ -829,7 +829,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .code-side { flex-shrink: 0; display: flex; flex-direction: column; min-width: 264px; max-width: min(480px, 40vw); border-left: 1px solid var(--border); background: var(--panel); }
 .code-side-head { display: flex; align-items: center; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-2) 0; }
 .code-modes { flex: 0 0 auto; }
-/* Painel da direita: abas Resumo / Arquivos (como o inspetor do agent-orchestrator). */
+/* Painel da direita: abas Resumo / Arquivos. */
 
 /* Painel estreito: as abas ficam só com o ícone (o nome vira dica). */
 @container insp (max-width: 320px) { .insp-tab-label { display: none; } }
