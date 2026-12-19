@@ -66,3 +66,27 @@ export function safetyLines(s: Safety): SafetyLine[] {
   }
   return lines;
 }
+
+/** Começo do erro quando a worktree mudou depois da conferência (o diálogo confere de novo). */
+export const RISK_CHANGED = "A worktree mudou desde a conferência";
+
+/**
+ * O que apareceu de arriscado entre a conferência que a pessoa viu
+ * (`confirmed`; `null` = nada foi aceito) e a conferência feita logo antes
+ * de remover (`now`). Lista vazia = pode remover.
+ */
+export function newRisks(confirmed: Safety | null, now: Safety): string[] {
+  const risks: string[] = [];
+  for (const e of now.errors) risks.push(`não deu para conferir de novo: ${e}`);
+  const seen = new Set(confirmed?.changes.map((c) => c.path) ?? []);
+  const added = now.changes.filter((c) => !seen.has(c.path)).map((c) => c.path);
+  const accepted = confirmed?.changeCount ?? 0;
+  if (added.length) risks.push(`${plural(added.length, "alteração nova", "alterações novas")}: ${added.slice(0, 5).join(", ")}${added.length > 5 ? "…" : ""}`);
+  else if (now.changeCount > accepted) risks.push(`${plural(now.changeCount - accepted, "alteração nova", "alterações novas")} sem commit`);
+  const known = new Set(confirmed?.localFiles ?? []);
+  const local = now.localFiles.filter((f) => !known.has(f));
+  if (local.length) risks.push(`${plural(local.length, "arquivo local novo", "arquivos locais novos")}: ${local.slice(0, 5).join(", ")}${local.length > 5 ? "…" : ""}`);
+  if (now.orphanCommits > (confirmed?.orphanCommits ?? 0)) risks.push("commits novos fora de qualquer branch");
+  if (!now.localFilesComplete && (confirmed?.localFilesComplete ?? true)) risks.push("os arquivos locais não puderam ser conferidos por inteiro");
+  return risks;
+}

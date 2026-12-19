@@ -103,8 +103,9 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
     setBusy("Commitando…");
     // Só commita o conjunto que a pessoa viu na lista.
     if (!reviewed || stale || unavailable) throw new Error("Confira a lista de arquivos.");
-    await invoke<string>("git_commit_all", { root, message, expected: reviewed.map((c) => c.path) });
+    const sha = await invoke<string>("git_commit_all", { root, message, expected: reviewed.map((c) => c.path) });
     ship.onCommitted();
+    return sha;
   };
 
   const refresh = async () => {
@@ -125,10 +126,11 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
   const runCommit = async () => {
     setError(null);
     try {
-      await commit();
+      const sha = await commit();
       if (push && ship.branch) {
         setBusy("Enviando…");
-        await invoke("git_push", { root, branch: ship.branch });
+        // O backend confere a branch real e envia exatamente este commit.
+        await invoke("git_push", { root, branch: ship.branch, commit: sha });
       }
       onDone(push ? "Commit feito e enviado." : "Commit feito.");
     } catch (e) {
@@ -139,7 +141,7 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
   const runPr = async () => {
     setError(null);
     try {
-      if (pending) await commit();
+      const sha = pending ? await commit() : null;
       setBusy(`Enviando a branch e abrindo o ${kind}…`);
       const result = await invoke<Opened>("change_request_open", {
         root,
@@ -150,6 +152,7 @@ export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClo
         title,
         body,
         draft,
+        commit: sha,
       });
       localStorage.setItem(targetKey(ship.projectId), target);
       ship.onOpened();

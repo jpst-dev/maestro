@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "../lib/diagnostics";
 import type { Session } from "../types";
 import { EMPTY_ORCA, type OrcaConfig } from "../lib/orca";
-import { isLossy, safetyLines, type Safety } from "../lib/safety";
+import { isLossy, RISK_CHANGED, safetyLines, type Safety } from "../lib/safety";
 
-export type CloseOptions = { force: boolean; skipArchive: boolean; archive: string | null };
+/** `confirmed`: a conferência que a pessoa viu; antes de remover, o app confere de novo. */
+export type CloseOptions = { force: boolean; skipArchive: boolean; archive: string | null; confirmed: Safety | null };
 
 type Props = {
   session: Session;
@@ -27,8 +28,12 @@ export function CloseSessionDialog({ session, mainPath, onConfirm, onCancel }: P
   const [archiveFailed, setArchiveFailed] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const [check, setCheck] = useState(0);
   useEffect(() => {
     ref.current?.showModal();
+  }, []);
+  useEffect(() => {
+    setSafety(null);
     invoke<Safety>("worktree_safety", { main: mainPath, path: session.worktreePath })
       .then(setSafety)
       .catch((e) =>
@@ -45,7 +50,7 @@ export function CloseSessionDialog({ session, mainPath, onConfirm, onCancel }: P
     invoke<OrcaConfig>("orca_config_read", { repo: mainPath })
       .then(setOrca)
       .catch(() => {});
-  }, [session.worktreePath, mainPath]);
+  }, [session.worktreePath, mainPath, check]);
 
   const run = async (remove: boolean) => {
     setBusy(true);
@@ -55,10 +60,13 @@ export function CloseSessionDialog({ session, mainPath, onConfirm, onCancel }: P
         force: remove && (safety?.changeCount ?? 0) > 0,
         skipArchive: archiveFailed,
         archive: orca.archive,
+        confirmed: safety,
       });
     } catch (e) {
-      const msg = String(e);
+      const msg = String(e).replace(/^Error: /, "");
       if (msg.includes("scripts.archive")) setArchiveFailed(true);
+      // Algo novo apareceu: mostra a conferência de agora antes de outra tentativa.
+      if (msg.startsWith(RISK_CHANGED)) setCheck((n) => n + 1);
       setError(msg);
       setBusy(false);
     }
