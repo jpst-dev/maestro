@@ -1,4 +1,4 @@
-# Tarefa 9 | Compatibilidade com o Claude Code
+ Compatibilidade com o Claude Code| Compatibilidade com o Claude Code
 
 ## Plano
 
@@ -16,7 +16,7 @@ A [documentação de hooks do Claude Code](https://code.claude.com/docs/en/hooks
 
 ## Resultado de 17/12/2026
 
-O teste local usa [amostras sintéticas](../../dev/fixtures/claude-code.json) compartilhadas pelo Rust e pelo TypeScript. O executável instalado informou Claude Code 2.1.351 em `claude --version`. O ensaio usou o Chromium e a vitrine ME.Maestro com eventos simulados. Não iniciou uma conversa autenticada, não acessou o ME.PRO nem executou o comando mostrado no cartão.
+O teste local usa [amostras sintéticas](../dev/fixtures/claude-code.json) compartilhadas pelo Rust e pelo TypeScript. O executável instalado informou Claude Code 2.1.351 em `claude --version`. O ensaio usou o Chromium e a vitrine ME.Maestro com eventos simulados. Não iniciou uma conversa autenticada, não acessou o ME.PRO nem executou o comando mostrado no cartão.
 
 | Cenário | Comportamento verificado |
 |---|---|
@@ -41,7 +41,7 @@ O modo de plano continua usando o menu do terminal quando reconhecido. O teste c
 | `git diff --check` | Aprovado |
 | Vitrine local do ME.Maestro | 10 verificações aprovadas. Nenhuma tecla enviada no clique desatualizado |
 
-O [conjunto de regressão](../../src/lib/claudeCompatibility.test.ts) é executado pelo Vitest. Para repetir os testes direcionados na raiz do projeto, use PowerShell.
+O [conjunto de regressão](../src/lib/claudeCompatibility.test.ts) é executado pelo Vitest. Para repetir os testes direcionados na raiz do projeto, use PowerShell.
 
 ```powershell
 npm test -- src/lib/claudeCompatibility.test.ts src/lib/chat.test.ts src/lib/permissions.test.ts src/lib/glance.test.ts
