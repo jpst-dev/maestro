@@ -20,6 +20,7 @@ import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
 import { ArchivedDialog } from "./components/ArchivedDialog";
 import { resumeRequest } from "./lib/restore";
 import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
+import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
@@ -169,6 +170,19 @@ export default function App() {
   const [fileTabs, setFileTabs] = useState<Record<string, FileTab[]>>({});
   const fileTabsRef = useRef(fileTabs);
   fileTabsRef.current = fileTabs;
+  // Falha ao gravar aparece uma vez (até uma gravação dar certo de novo).
+  const persistWarned = useRef(false);
+  const persisted = () => {
+    persistWarned.current = false;
+  };
+  const persistFailed = (what: string, e: unknown) => {
+    if (persistWarned.current) return;
+    persistWarned.current = true;
+    void message(`Não deu para gravar ${what}: ${String(e).replace(/^Error: /, "")}. O Maestro tenta de novo na próxima mudança. Se continuar, confira o espaço e a permissão da pasta de dados.`, {
+      title: "Dados do Maestro",
+      kind: "error",
+    }).catch(() => {});
+  };
   const [fileRequest, setFileRequest] = useState<(FileRequest & { sessionId: string }) | null>(null);
   const openedRef = useRef<Record<string, number>>({});
   const [localUrls, setLocalUrls] = useState<Record<string, string[]>>({});
@@ -176,9 +190,22 @@ export default function App() {
   const [searchSignal, setSearchSignal] = useState(0);
 
   useEffect(() => {
-    Promise.all([loadProjects(), loadSettings()]).then(async ([p, st]) => {
+    // Uma parte que não abre segue vazia, mas com aviso e com o arquivo anterior guardado.
+    const problems: { part: LoadPart; error: string }[] = [];
+    const part = <T,>(name: LoadPart, read: Promise<T>, fallback: T) =>
+      read.catch((e) => {
+        problems.push({ part: name, error: String(e) });
+        return fallback;
+      });
+    Promise.all([part("projetos", loadProjects(), []), part("configurações", loadSettings(), DEFAULT_SETTINGS)]).then(async ([p, st]) => {
       // Abas da última vez voltam pausadas; o Claude retoma cada conversa com --resume.
-      const restored = st.resumeMode === "off" ? [] : await loadSessions([...p.map((x) => x.id), MAESTRO_PROJECT_ID]).catch(() => []);
+      const restored = st.resumeMode === "off" ? [] : await part("abas", loadSessions([...p.map((x) => x.id), MAESTRO_PROJECT_ID]), []);
+      const notes = [...((await invoke<string[] | null>("workspace_recovery").catch(() => null)) ?? [])];
+      if (problems.length) {
+        const kept = await invoke<string>("workspace_preserve", { file: "workspace.json" }).catch(() => null);
+        notes.push(loadProblemMessage(problems, kept));
+      }
+      if (notes.length) void message(notes.join("\n\n"), { title: "Dados do Maestro", kind: "warning" }).catch(() => {});
       const lastSelected = localStorage.getItem("selectedSession");
       setProjects(p);
       if (shouldOnboard(st.onboarded, p.length)) setOnboardingOpen(true);
@@ -222,10 +249,18 @@ export default function App() {
   }, [projects, loaded]);
 
   // Abas abertas e a conversa de cada uma, para retomar ao reabrir o app.
-  // Os hooks mudam as sessões a toda hora: grava no máximo a cada meio segundo.
+  // Os hooks mudam as sessões a toda hora: espera meio segundo de calma, mas
+  // nunca mais de 2 s desde a primeira mudança. Grava no disco de verdade, para
+  // uma falha aparecer em vez de sumir no autosave do plugin.
+  const pendingSince = useRef<number | null>(null);
   useEffect(() => {
     if (!loaded) return;
-    const timer = window.setTimeout(() => saveSessions(sessionsRef.current).catch(() => {}), 500);
+    const now = Date.now();
+    pendingSince.current ??= now;
+    const timer = window.setTimeout(() => {
+      pendingSince.current = null;
+      saveSessions(sessionsRef.current, true).then(persisted, (e) => persistFailed("as abas abertas", e));
+    }, saveDelay(now, pendingSince.current));
     return () => window.clearTimeout(timer);
   }, [sessions, loaded]);
   useEffect(() => {
@@ -1016,7 +1051,7 @@ export default function App() {
     const entry = toArchived(s, project?.name ?? "", cr, { worktree, branch, note: notes.join("; ") || null });
     setArchived((prev) => {
       const next = addArchived(prev, entry);
-      saveArchived(next).catch(() => {});
+      saveArchived(next).then(persisted, (e) => persistFailed("o arquivo de sessões", e));
       return next;
     });
     removeSession(s.id);

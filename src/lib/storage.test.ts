@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
 import { emptyHistory } from "./sessionHistory";
-import { loadHistory, loadSettings, saveHistory, saveSessions } from "./storage";
+import { loadHistory, loadProjects, loadSessions, loadSettings, saveHistory, saveSessions } from "./storage";
 
 const disk = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), save: vi.fn() }));
 const historyDisk = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), save: vi.fn() }));
@@ -95,5 +95,26 @@ describe("histórico observado", () => {
     await expect(saveHistory(at(2))).resolves.toBeUndefined();
     await expect(saveSessions([tab], true)).resolves.toBeUndefined();
     expect(disk.set).toHaveBeenCalledWith("sessions", expect.anything());
+  });
+});
+
+describe("leitura ao abrir", () => {
+  it("primeiro uso (nada gravado) abre vazio", async () => {
+    disk.get.mockResolvedValue(undefined);
+    await expect(loadSessions(["p"])).resolves.toEqual([]);
+    await expect(loadProjects()).resolves.toEqual([]);
+  });
+
+  it("formato inesperado é erro, não lista vazia (gravar por cima apagaria o original)", async () => {
+    disk.get.mockResolvedValue({ s: tab });
+    await expect(loadSessions(["p"])).rejects.toThrow('"sessions" está num formato inesperado');
+    await expect(loadProjects()).rejects.toThrow('"projects" está num formato inesperado');
+    disk.get.mockResolvedValue([1]);
+    await expect(loadSettings()).rejects.toThrow('"settings" está num formato inesperado');
+  });
+
+  it("falha de leitura chega ao chamador", async () => {
+    disk.get.mockRejectedValue(new Error("negado"));
+    await expect(loadSessions(["p"])).rejects.toThrow("negado");
   });
 });

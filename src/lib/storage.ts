@@ -65,8 +65,15 @@ export const DEFAULT_SETTINGS: Settings = { agentProfiles: readProfiles(undefine
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
+/** Valor gravado num formato que esta versão não entende: ler como vazio apagaria o original. */
+function unexpected(key: string): never {
+  throw new Error(`"${key}" está num formato inesperado`);
+}
+
 export async function loadProjects(): Promise<Project[]> {
-  return (await (await store()).get<Project[]>("projects")) ?? [];
+  const saved = await (await store()).get<unknown>("projects");
+  if (saved == null) return [];
+  return Array.isArray(saved) ? (saved as Project[]) : unexpected("projects");
 }
 
 export async function saveProjects(projects: Project[]) {
@@ -75,7 +82,9 @@ export async function saveProjects(projects: Project[]) {
 
 /** Abas da última vez, pausadas (o Claude volta com --resume). */
 export async function loadSessions(projectIds: string[]): Promise<Session[]> {
-  return restoreSessions(await (await store()).get("sessions"), projectIds);
+  const saved = await (await store()).get<unknown>("sessions");
+  if (saved != null && !Array.isArray(saved)) unexpected("sessions");
+  return restoreSessions(saved, projectIds);
 }
 
 // O autosave da tela e as reservas do PTY compartilham a chave "sessions".
@@ -93,7 +102,9 @@ export function saveSessions(sessions: Session[], durable = false) {
 }
 
 export async function loadSettings(): Promise<Settings> {
-  const saved = (await (await store()).get<Partial<Settings>>("settings")) ?? {};
+  const raw = await (await store()).get<unknown>("settings");
+  if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) unexpected("settings");
+  const saved = (raw ?? {}) as Partial<Settings>;
   return { ...DEFAULT_SETTINGS, ...saved, agentProfiles: readProfiles(saved.agentProfiles), mcp: { ...DEFAULT_SETTINGS.mcp, ...saved.mcp } };
 }
 

@@ -23,6 +23,7 @@ mod ship;
 mod templates;
 mod transcript;
 mod update;
+mod workspace;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -36,10 +37,19 @@ pub fn run() {
         .manage(pty::PtyManager::default())
         .manage(mcp::McpState::new())
         .manage(files::FileIndex::default())
+        .manage(workspace::Recovery::default())
         .setup(|app| {
             use tauri::Manager;
             if let Ok(dir) = app.path().app_log_dir() {
                 log::init(&dir);
+            }
+            // Antes de a tela abrir o store: arquivo ilegível volta da última cópia boa.
+            if let Ok(dir) = app.path().app_data_dir() {
+                let notes = workspace::prepare_all(&dir);
+                for note in &notes {
+                    log::info("workspace", note);
+                }
+                *app.state::<workspace::Recovery>().0.lock().unwrap() = notes;
             }
             let info = app.package_info();
             log::info("app", &format!("{} {} ({}) iniciado", info.name, info.version, app.config().identifier));
@@ -58,6 +68,8 @@ pub fn run() {
             update::update_check,
             update::update_install,
             log::log_write,
+            workspace::workspace_recovery,
+            workspace::workspace_preserve,
             log::log_path,
             env::env_check,
             env::env_enable_longpaths,
