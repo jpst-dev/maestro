@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
-import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
+import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
 import { Monogram } from "./Monogram";
+import { ThreadList } from "./ThreadList";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { SearchIcon, AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
+import { SearchIcon, AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, ThreadIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
 import { saveFlag, storedFlag } from "../lib/layout";
 import { matchesSearch } from "../lib/search";
 import { ago } from "../lib/glance";
@@ -705,7 +706,9 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
   const sameAsLane = LANES.some((l) => l.id === status.lane && l.label.startsWith(status.label));
   // Em "Precisa de você" o motivo vai numa faixa no topo, com o tempo.
   const reason = status.lane === "action" ? (awaitingInput && sameAsLane ? waitingReason(requests) : status.label) : null;
-  const ReasonIcon = status.tone === "danger" ? FailIcon : status.label === "Terminou" ? FlagIcon : AlertIcon;
+  // Fios abertos esperando quem abriu o MR: aparecem no cartão, o primeiro ou dois.
+  const threads = status.lane === "action" && cr?.state === "open" && cr.threads?.length && status.label === threadsLabel(cr.threads.length) ? cr.threads : null;
+  const ReasonIcon = status.tone === "danger" ? FailIcon : status.label === "Terminou" ? FlagIcon : threads ? ThreadIcon : AlertIcon;
   // PR esperando review há mais de um dia: o tempo fica âmbar e o rodapé diz "Sem review".
   const stuck = status.lane === "review" && status.label === "Esperando review" && since != null && Date.now() - since > DAY;
   const footLabel = reason || sameAsLane ? null : stuck ? "Sem review" : status.label;
@@ -767,6 +770,7 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
         {sameAsLane && <span className="sr-only">{status.label}</span>}
       </button>
       {awaitingInput && <BoardAsk session={session} onOpen={onOpen} />}
+      {threads && <ThreadList threads={threads} max={2} />}
       <footer className="board-card-foot small">
         {footLabel && (
           <span className="board-status" data-tone={stuck ? "attention" : status.tone}>
@@ -824,7 +828,7 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
             </span>
           )}
           {cr && cr.comments > 0 && (
-            <span className="board-sig" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}`}>
+            <span className="board-sig" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}${cr.threads?.length ? ` · ${cr.threads.length} ${cr.threads.length === 1 ? "fio esperando" : "fios esperando"} você` : ""}`}>
               <CommentIcon />
               {cr.comments}
             </span>

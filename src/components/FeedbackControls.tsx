@@ -1,5 +1,5 @@
 import type { Session } from "../types";
-import { AUTO_LIMIT, FEEDBACK_HINT, automationFor, decideFeedback, type Feedback, type FeedbackAction, type FeedbackMode } from "../lib/feedback";
+import { AUTO_LIMIT, FEEDBACK_HINT, automationFor, canResumeWith, decideFeedback, type Feedback, type FeedbackAction, type FeedbackMode } from "../lib/feedback";
 
 export type FeedbackHandler = (id: string, action: FeedbackAction | "open") => void;
 
@@ -17,7 +17,7 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
   const { count, paused, keys } = automationFor(session);
   const automatic = mode === "auto";
   const showPolicy = automatic && (!compact || feedback || count || paused);
-  if (!deliveryIssue && !pendingFeedback && !showPolicy && (!feedback || mode === "off")) return null;
+  if (!deliveryIssue && !pendingFeedback && !session.followup && !showPolicy && (!feedback || mode === "off")) return null;
 
   const decision = decideFeedback(session, feedback, mode, Date.now());
   const sent = feedback && keys.includes(feedback.key);
@@ -26,12 +26,15 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
   const issue = deliveryIssue === "uncertain";
   // Só aparece com algo para clicar ou relatar. Enquanto o aviso não pode sair (Claude no meio da
   // rodada ou sem ter respondido), não há nada a dizer: o botão surge quando der.
-  const status = pendingFeedback ? "Enviando o aviso ao terminal…"
+  const status = session.followup ? "Retomando a conversa com o pedido…"
+    : pendingFeedback ? "Enviando o aviso ao terminal…"
     : issue ? "Envio incerto. Confira o terminal antes de repetir."
     : deliveryIssue ? "Envio interrompido. Verifique antes de tentar de novo."
     : sent ? `Pedido enviado ao terminal${at ? " às " + new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : ""}`
     : null;
-  const canSend = !!feedback && decision.action !== "blocked";
+  // Aba pausada: o pedido vai junto com a retomada da conversa.
+  const resumable = !!feedback && mode !== "off" && canResumeWith(session);
+  const canSend = !!feedback && (decision.action !== "blocked" || resumable);
   if (!status && !canSend && !showPolicy) return null;
   return (
     <div className="feedback-controls" data-alert={!!deliveryIssue || undefined}>
@@ -40,7 +43,7 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
       {canSend && (
         // O nome diz o pedido que sai (com push, quando tem); a dica mostra o texto inteiro.
         <button className="btn btn-ghost btn-xs" type="button" title={sent ? `${feedback.action}: ${feedback.message}` : feedback.message} onClick={() => onSend(feedback)}>
-          {sent ? "Repetir pedido" : feedback.action}
+          {resumable ? resumeLabel(feedback.action) : sent ? "Repetir pedido" : feedback.action}
         </button>
       )}
       {deliveryIssue === "failed" && (
@@ -60,4 +63,10 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
       )}
     </div>
   );
+}
+
+/** "Pedir ajustes e push" vira "Retomar e pedir ajustes"; "Analisar retorno do QA", "Retomar e analisar retorno do QA". */
+export function resumeLabel(action: string): string {
+  const what = action.replace(/ e push$/, "");
+  return `Retomar e ${what.charAt(0).toLowerCase()}${what.slice(1)}`;
 }

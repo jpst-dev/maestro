@@ -95,6 +95,8 @@ export const CopyIcon = make(Copy, 14);
 export const LinkIcon = make(ExternalLink, 14);
 export const RefreshIcon = make(RotateCw);
 export const CommentIcon = make(MessageSquare, 12);
+/** Faixa "N comentários a resolver" do cartão. */
+export const ThreadIcon = make(MessageSquare, 14);
 export const CheckIcon = make(Check, 14);
 export const DropdownIcon = make(ChevronDown, 14);
 export const TerminalIcon = make(SquareTerminal);

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import { applyFeedbackAction, decideFeedback, feedbackFor, recordFeedback } from "./feedback";
-import { cardStatus, ciKey, crOf, type Build, type ChangeRequest } from "./board";
+import { applyFeedbackAction, canResumeWith, decideFeedback, feedbackFor, recordFeedback } from "./feedback";
+import { cardStatus, ciKey, crOf, threadNotice, type Build, type ChangeRequest, type ReviewThread } from "./board";
+import { resumeLabel } from "../components/FeedbackControls";
 
 const tab: Session = { id: "a", projectId: "p", cwd: "x", title: "A", status: "finished", branch: "fix" };
 
@@ -206,5 +207,69 @@ describe("volta do card do ME.PRO", () => {
     expect(cardStatus({ status: "finished", mepro: back }, cr({ state: "merged" }))).toEqual({ lane: "action", label: "Voltou do QA", tone: "attention" });
     expect(cardStatus({ status: "working", mepro: back, feedback: { key: "mepro:PF-1:2", at: 1 } }, null)).toEqual({ lane: "working", label: "Tratando o retorno", tone: "working" });
     expect(cardStatus({ status: "finished", mepro: { ...back, back: null } }, cr({ state: "merged" })).lane).toBe("merged");
+  });
+});
+
+const thread = (over: Partial<ReviewThread> = {}): ReviewThread => ({
+  id: "d1", author: "Marina", path: "src/Frs/FrsService.cs", line: 142, body: "Trate o nulo", replies: 0, lastNote: 7, webUrl: "u#note_7", ...over,
+});
+
+describe("comentários abertos do MR", () => {
+  const mr = (over: Partial<ChangeRequest> = {}) => cr({ provider: "gitlab", number: 418, blocker: "discussions", ...over });
+
+  it("viram pedido com quem, onde e sem quebra de linha", () => {
+    const fb = feedbackFor(mr({ threads: [thread(), thread({ id: "d2", author: "Rafael", path: null, line: null, lastNote: 9 })] }))!;
+    expect(fb.kind).toBe("comments");
+    expect(fb.key).toBe("comments:418:9");
+    expect(fb.label).toBe("2 comentários a resolver");
+    expect(fb.action).toBe("Pedir ajustes e push");
+    expect(fb.message).toContain("MR !418");
+    expect(fb.message).toContain("Marina em FrsService.cs:142; Rafael");
+    expect(fb.message).toContain("Não responda nem resolva os fios no GitLab");
+    expect(fb.message).not.toContain("\n");
+  });
+
+  it("comentário novo muda a chave; push não", () => {
+    const one = feedbackFor(mr({ threads: [thread()] }))!.key;
+    expect(feedbackFor(mr({ headSha: "outro", threads: [thread()] }))!.key).toBe(one);
+    expect(feedbackFor(mr({ threads: [thread({ lastNote: 12, replies: 1 })] }))!.key).not.toBe(one);
+  });
+
+  it("CI falhando ainda vem antes; os comentários vêm antes das mudanças pedidas", () => {
+    expect(feedbackFor(mr({ ci: "failed", threads: [thread()] }))!.kind).toBe("ci");
+    expect(feedbackFor(mr({ review: "changes", threads: [thread()] }))!.kind).toBe("comments");
+    expect(feedbackFor(mr({ review: "changes", threads: [] }))!.kind).toBe("changes");
+  });
+
+  it("no quadro: Precisa de você com o número; todos respondidos esperam o revisor", () => {
+    expect(cardStatus(tab, mr({ threads: [thread()] }))).toEqual({ lane: "action", label: "1 comentário a resolver", tone: "attention" });
+    expect(cardStatus(tab, mr({ threads: [] })).lane).toBe("review");
+    expect(cardStatus({ ...tab, status: "idle" }, mr({ threads: [] })).label).toBe("Revisor precisa resolver");
+    // Sem leitura dos fios (versão antiga ou falha): como antes.
+    expect(cardStatus(tab, mr()).label).toBe("Discussões abertas");
+    const fixing = { ...tab, status: "working" as const, feedback: { key: "comments:418:7", at: 1 } };
+    expect(cardStatus(fixing, mr({ threads: [thread()] }))).toEqual({ lane: "working", label: "Ajustando comentários", tone: "working" });
+  });
+
+  it("aba pausada com conversa retoma já com o pedido", () => {
+    const paused: Session = { ...tab, status: "paused", claudeSession: "c1" };
+    expect(canResumeWith(paused)).toBe(true);
+    expect(canResumeWith({ ...paused, claudeSession: null })).toBe(false);
+    expect(canResumeWith({ ...paused, followup: { key: "k", text: "t" } })).toBe(false);
+    expect(canResumeWith(tab)).toBe(false);
+    expect(decideFeedback(paused, { key: "comments:418:7" }, "auto", 0).action).toBe("blocked");
+    expect(resumeLabel("Pedir ajustes e push")).toBe("Retomar e pedir ajustes");
+    expect(resumeLabel("Analisar retorno do QA")).toBe("Retomar e analisar retorno do QA");
+  });
+
+  it("notificação só para comentário novo, uma vez, e não na primeira leitura", () => {
+    const seen = new Map<string, string | null>();
+    const s = { id: "a", title: "PI-6034" };
+    expect(threadNotice(seen, s, mr({ threads: [thread()] }), false, "meweb")).toBeNull();
+    expect(threadNotice(seen, s, mr({ threads: [thread()] }), false, "meweb")).toBeNull();
+    const note = threadNotice(seen, s, mr({ threads: [thread(), thread({ id: "d2", author: "Rafael", path: null, lastNote: 20 })] }), false, "meweb");
+    expect(note).toEqual({ title: "meweb · PI-6034", body: "2 comentários a resolver no MR !418: Rafael" });
+    expect(threadNotice(seen, s, mr({ threads: [thread({ lastNote: 30 })] }), true)).toBeNull();
+    expect(threadNotice(seen, s, mr({ threads: [] }), false)).toBeNull();
   });
 });

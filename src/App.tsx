@@ -18,7 +18,7 @@ import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSetting
 import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
 import { ArchivedDialog } from "./components/ArchivedDialog";
-import { resumeRequest } from "./lib/restore";
+import { followupStarted, resumeRequest } from "./lib/restore";
 import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
 import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -75,7 +75,7 @@ import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
-import { cardStatus, crKind, crOf, crRef, expiryWarning, type TokenInfo } from "./lib/board";
+import { cardStatus, crKind, crOf, crRef, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu, type MenuItem } from "./components/ActionMenu";
@@ -899,6 +899,29 @@ export default function App() {
 
   const sendFeedback = useFeedback({ sessions, settings, mrs, builds }, setSessions);
 
+  // Segunda linha da lateral: os comentários do MR esperando você.
+  const mrNotes = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const s of sessions) {
+      const cr = crOf(mrs[s.id]);
+      if (cr?.state === "open" && threadsKey(cr)) out[s.id] = `${cr.threads!.length} ${cr.threads!.length === 1 ? "comentário" : "comentários"} no ${crKind(cr.provider)} ${crRef(cr)}`;
+    }
+    return out;
+  }, [sessions, mrs]);
+
+  // Comentário novo de revisão: aviso do sistema, como quando o Claude termina.
+  const threadSeen = useRef(new Map<string, string | null>());
+  useEffect(() => {
+    for (const s of sessions) {
+      const state = mrs[s.id];
+      if (!state || !("cr" in state)) continue;
+      const watching = s.id === visibleClaudeRef.current && document.hasFocus();
+      const project = projects.find((p) => p.id === s.projectId);
+      const note = threadNotice(threadSeen.current, s, state.cr, watching, project?.name);
+      if (note && settings.notify) invoke("notify_session", { sessionId: s.id, ...note }).catch(() => {});
+    }
+  }, [mrs, sessions, projects, settings.notify]);
+
   /**
    * Antes de fechar sessões (pelo atalho, menu, quadro, arquivar ou ao sair do
    * app): arquivo com alteração só no editor pede salvar, descartar ou cancelar.
@@ -1082,12 +1105,14 @@ export default function App() {
       ? { ...s, grantOpening: stamp } : s));
   }, []);
   const onStarted = useCallback((id: string, generation: number, stamp: string) => {
-    setSessions((prev) => prev.map((s) => s.id === id ? grantStarted(s, generation, stamp) : s));
+    const at = Date.now();
+    setSessions((prev) => prev.map((s) => s.id === id ? followupStarted(grantStarted(s, generation, stamp), generation, at) : s));
   }, []);
   const onSpawnError = useCallback((id: string, generation: number, message: string) => {
     const retry = grantPending.current.has(id);
     setSessions((prev) => prev.map((s) => s.id === id && (s.restarts ?? 0) === generation
-      ? { ...s, status: "error", error: message, grantOpening: undefined, grantRetry: retry ? "start" : undefined } : s));
+      ? { ...s, status: "error", error: message, grantOpening: undefined, grantRetry: retry ? "start" : undefined,
+          followup: undefined, deliveryIssue: s.followup ? "failed" : s.deliveryIssue } : s));
   }, []);
 
   // Não interromper uma mensagem entre o texto e o Enter, nem uma aprovação.
@@ -1432,6 +1457,7 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar
+        mrNotes={mrNotes}
         railOnly={sidebarCollapsed}
         width={sidebarWidth}
         projects={projects}

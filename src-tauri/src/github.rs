@@ -207,6 +207,7 @@ pub fn pull_request(base_url: &str, token: &str, repo: &str, branch: &str) -> Re
         review,
         approved_by,
         comments: count("comments") + count("review_comments"),
+        threads: None,
         ci,
         ci_unconfirmed: ci_unconfirmed || !one.is_object(),
     }))

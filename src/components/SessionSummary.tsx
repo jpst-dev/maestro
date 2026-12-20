@@ -7,6 +7,7 @@ import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";
 import { BUILD_NAME, buildHint, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
+import { ThreadList } from "./ThreadList";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
 import { CheckIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
 import { footerShells, latestTodos } from "../lib/chat";
@@ -383,6 +384,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
               <>
                 {!REVIEW_LABELS.has(prStatus ?? "") && <div className="summary-sub">{cr.draft ? "Rascunho" : review}</div>}
                 {cr.conflict && <div className="summary-sub summary-warn">Conflito com {cr.targetBranch}</div>}
+                {!!cr.threads?.length && <ThreadList threads={cr.threads} max={5} />}
                 {cr.ci !== "none" && prStatus !== CI_TEXT[cr.ci] && <CiLine ci={cr.ci} text={CI_TEXT[cr.ci]} />}
               </>
             )}

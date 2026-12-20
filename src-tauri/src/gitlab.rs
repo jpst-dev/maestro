@@ -3,12 +3,15 @@
 //! guardado no cofre do sistema (Gerenciador de Credenciais no Windows,
 //! Keychain no macOS), nunca em arquivo.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::review::{ChangeRequest, Ci, Review};
+use crate::review::{ChangeRequest, Ci, Review, ReviewThread};
 
 const KEYRING_SERVICE: &str = "claude-workspace-gitlab";
 
@@ -122,6 +125,75 @@ fn pipeline_ci(mr: &Value) -> (Ci, bool) {
     (ci, ci == Ci::None)
 }
 
+/// Usuário dono do token, lembrado por host e token (trocar o token pergunta de novo).
+fn token_user(base_url: &str, token: &str) -> Option<String> {
+    static USERS: OnceLock<Mutex<HashMap<(String, u64), String>>> = OnceLock::new();
+    let mut h = DefaultHasher::new();
+    token.hash(&mut h);
+    let key = (host_of(base_url), h.finish());
+    let users = USERS.get_or_init(Default::default);
+    if let Some(name) = users.lock().ok()?.get(&key) {
+        return Some(name.clone());
+    }
+    let name = get(base_url, token, "/user").ok()?.get("username")?.as_str()?.to_string();
+    users.lock().ok()?.insert(key, name.clone());
+    Some(name)
+}
+
+const THREAD_BODY_MAX: usize = 600;
+
+/// Fios abertos que esperam quem abriu o MR: resolvíveis, ainda não
+/// resolvidos e com o último comentário de outra pessoa (se for do dono do
+/// token, ele já respondeu e a vez é do revisor).
+pub(crate) fn open_threads(discussions: &[Value], me: Option<&str>, mr_url: &str) -> Vec<ReviewThread> {
+    let mut out = Vec::new();
+    for d in discussions {
+        let notes: Vec<&Value> = d["notes"]
+            .as_array()
+            .map(|a| a.iter().filter(|n| !n["system"].as_bool().unwrap_or(false)).collect())
+            .unwrap_or_default();
+        let (Some(first), Some(last)) = (notes.first(), notes.last()) else { continue };
+        let open = notes.iter().any(|n| n["resolvable"].as_bool().unwrap_or(false) && !n["resolved"].as_bool().unwrap_or(false));
+        if !open || (me.is_some() && last["author"]["username"].as_str() == me) {
+            continue;
+        }
+        let pos = &first["position"];
+        let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(String::from);
+        let body = first["body"].as_str().unwrap_or("").trim();
+        let body = if body.chars().count() > THREAD_BODY_MAX {
+            format!("{}…", body.chars().take(THREAD_BODY_MAX).collect::<String>().trim_end())
+        } else {
+            body.to_string()
+        };
+        out.push(ReviewThread {
+            id: d["id"].as_str().unwrap_or("").to_string(),
+            author: text(&first["author"]["name"]).or_else(|| text(&first["author"]["username"])).unwrap_or_default(),
+            path: text(&pos["new_path"]).or_else(|| text(&pos["old_path"])),
+            line: pos["new_line"].as_u64().or_else(|| pos["old_line"].as_u64()),
+            body,
+            replies: notes.len() as u64 - 1,
+            last_note: last["id"].as_u64().unwrap_or(0),
+            web_url: first["id"].as_u64().map(|id| format!("{mr_url}#note_{id}")).unwrap_or_else(|| mr_url.to_string()),
+        });
+    }
+    out
+}
+
+/// Discussões do MR, até 500 (5 páginas de 100).
+fn discussions(base_url: &str, token: &str, project: &str, iid: u64) -> Result<Vec<Value>, String> {
+    let mut all = Vec::new();
+    for page in 1..=5 {
+        let v = get(base_url, token, &format!("/projects/{}/merge_requests/{iid}/discussions?per_page=100&page={page}", encode(project)))?;
+        let items = v.as_array().cloned().unwrap_or_default();
+        let full = items.len() == 100;
+        all.extend(items);
+        if !full {
+            break;
+        }
+    }
+    Ok(all)
+}
+
 /// MR mais recente da branch no projeto (`grupo/repo`), com aprovações e pipeline.
 pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -> Result<Option<ChangeRequest>, String> {
     let list = get(
@@ -152,6 +224,13 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -
         _ => "closed",
     };
     let (ci, ci_unconfirmed) = pipeline_ci(mr);
+    // Só o MR aberto pede algo; uma falha aqui não derruba o resto do cartão.
+    let threads = (state == "open")
+        .then(|| {
+            let me = token_user(base_url, token);
+            discussions(base_url, token, project, iid).ok().map(|d| open_threads(&d, me.as_deref(), &s("web_url")))
+        })
+        .flatten();
     Ok(Some(ChangeRequest {
         provider: "gitlab",
         number: iid,
@@ -176,6 +255,7 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str) -
         },
         approved_by,
         comments: mr.get("user_notes_count").and_then(Value::as_u64).unwrap_or(0),
+        threads,
         ci,
         ci_unconfirmed: ci_unconfirmed || !one.is_object(),
     }))
@@ -259,6 +339,8 @@ mod tests {
                     (200, r#"{"iid":42,"title":"PF-1 login","state":"opened","draft":false,"web_url":"https://g/mr/42","has_conflicts":true,"detailed_merge_status":"conflict","user_notes_count":3,"target_branch":"master","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_pipeline":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"failed"}}"#.into())
                 } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42/approvals" {
                     (200, r#"{"approved_by":[{"user":{"name":"Maria"}}]}"#.into())
+                } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42/discussions?per_page=100&page=1" {
+                    (200, r#"[{"id":"d1","notes":[{"id":7,"body":"Trate o nulo","author":{"name":"Marina","username":"marina"},"resolvable":true,"resolved":false,"position":{"new_path":"a.cs","new_line":12}}]}]"#.into())
                 } else if url.contains("/merge_requests?") {
                     (200, "[]".into())
                 } else {
@@ -305,6 +387,41 @@ mod tests {
         assert_eq!(mr.review, Review::Approved);
         assert_eq!(mr.comments, 3);
         assert_eq!(mr.approved_by, ["Maria"]);
+        let threads = mr.threads.as_deref().unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].author, "Marina");
+        assert_eq!(threads[0].path.as_deref(), Some("a.cs"));
+        assert_eq!(threads[0].line, Some(12));
+        assert_eq!(threads[0].web_url, "https://g/mr/42#note_7");
         assert_eq!(merge_request(&base, "tok", "meweb/meweb", "sem-mr").unwrap(), None);
+    }
+
+    #[test]
+    fn fios_abertos_esperando_o_autor() {
+        let note = |id: u64, who: &str, resolvable: bool, resolved: bool| {
+            serde_json::json!({"id": id, "body": format!("nota {id}"), "author": {"name": who.to_uppercase(), "username": who}, "resolvable": resolvable, "resolved": resolved})
+        };
+        let system = serde_json::json!({"id": 99, "system": true, "body": "mudou a linha", "author": {"username": "rafa"}, "resolvable": false});
+        let ds = vec![
+            // aberto, último de outra pessoa: entra
+            serde_json::json!({"id": "a", "notes": [note(1, "rafa", true, false), system.clone()]}),
+            // resolvido: sai
+            serde_json::json!({"id": "b", "notes": [note(2, "rafa", true, true)]}),
+            // eu respondi por último: a vez é do revisor
+            serde_json::json!({"id": "c", "notes": [note(3, "rafa", true, false), note(4, "joao", true, false)]}),
+            // revisor voltou a comentar depois de mim: entra, com o último id
+            serde_json::json!({"id": "d", "notes": [note(5, "rafa", true, false), note(6, "joao", true, false), note(8, "rafa", true, false)]}),
+            // comentário comum, não resolvível: sai
+            serde_json::json!({"id": "e", "notes": [note(9, "rafa", false, false)]}),
+        ];
+        let t = open_threads(&ds, Some("joao"), "https://g/mr/1");
+        assert_eq!(t.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", "d"]);
+        assert_eq!((t[0].replies, t[0].last_note, t[0].author.as_str()), (0, 1, "RAFA"));
+        assert_eq!((t[1].replies, t[1].last_note), (2, 8));
+        assert_eq!(t[0].path, None);
+        // Sem saber quem é o dono do token, todo fio aberto conta.
+        assert_eq!(open_threads(&ds, None, "u").len(), 3);
+        let long = serde_json::json!({"id": "f", "notes": [{"id": 1, "body": "x".repeat(700), "author": {"name": "R"}, "resolvable": true, "resolved": false}]});
+        assert_eq!(open_threads(&[long], None, "u")[0].body.chars().count(), THREAD_BODY_MAX + 1);
     }
 }

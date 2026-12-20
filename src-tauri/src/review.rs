@@ -50,9 +50,33 @@ pub struct ChangeRequest {
     pub review: Review,
     pub approved_by: Vec<String>,
     pub comments: u64,
+    /// Fios de revisão abertos que esperam resposta de quem abriu o MR
+    /// (o último comentário é de outra pessoa). `None` quando não foram lidos
+    /// (GitHub, MR fechado ou falha na consulta).
+    pub threads: Option<Vec<ReviewThread>>,
     pub ci: Ci,
     /// Falta uma consulta de CI ou a revisão do pipeline não confere.
     pub ci_unconfirmed: bool,
+}
+
+/// Fio de revisão aberto, como a API do GitLab devolve em `discussions`.
+#[derive(Serialize, Debug, PartialEq, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewThread {
+    /// Id da discussão no GitLab (para responder e resolver depois).
+    pub id: String,
+    /// Quem abriu o fio.
+    pub author: String,
+    /// Arquivo e linha, quando o comentário é no diff.
+    pub path: Option<String>,
+    pub line: Option<u64>,
+    /// Texto do primeiro comentário, cortado.
+    pub body: String,
+    /// Respostas depois do primeiro comentário.
+    pub replies: u64,
+    /// Id do último comentário: um comentário novo muda o pedido ao Claude.
+    pub last_note: u64,
+    pub web_url: String,
 }
 
 pub(crate) fn origin(path: &str) -> Option<String> {

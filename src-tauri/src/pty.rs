@@ -264,6 +264,10 @@ pub struct ResumeRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub permission_mode: Option<String>,
+    /// Pedido que sai junto com a retomada (retorno do MR para uma aba
+    /// pausada). Sem ele, retomar não repete o primeiro pedido da aba.
+    #[serde(default)]
+    pub followup: Option<String>,
 }
 
 /// Argumentos que retomam a conversa com o mesmo modelo, esforço e modo de
@@ -501,7 +505,7 @@ pub fn pty_spawn(
                     OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into() },
                 );
             }
-            let prompt = if resume.is_some() { None } else { prompt };
+            let prompt = match &resume { Some(r) => r.followup.clone(), None => prompt };
             let mut claude = claude_argv(
                 extra_args.as_deref().unwrap_or(""),
                 &settings.to_string_lossy(),

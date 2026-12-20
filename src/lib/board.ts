@@ -15,6 +15,20 @@ export type Provider = "github" | "gitlab";
 export type Ci = "none" | "running" | "passed" | "failed";
 export type Review = "pending" | "approved" | "changes";
 
+/** Fio de revisão aberto esperando quem abriu o MR (só o GitLab preenche). */
+export type ReviewThread = {
+  id: string;
+  author: string;
+  path: string | null;
+  line: number | null;
+  /** Primeiro comentário, cortado em 600 caracteres. */
+  body: string;
+  replies: number;
+  /** Id do último comentário: um comentário novo muda o pedido ao Claude. */
+  lastNote: number;
+  webUrl: string;
+};
+
 /** PR do GitHub ou MR do GitLab, como o backend devolve (`review_status`). */
 export type ChangeRequest = {
   provider: Provider;
@@ -33,6 +47,11 @@ export type ChangeRequest = {
   review: Review;
   approvedBy: string[];
   comments: number;
+  /**
+   * Fios abertos com o último comentário de outra pessoa. `null`/ausente:
+   * não lido (GitHub, falha na consulta ou leitura de uma versão antiga).
+   */
+  threads?: ReviewThread[] | null;
   ci: Ci;
   ciUnconfirmed?: boolean;
 };
@@ -160,7 +179,24 @@ export function crFooter(cr: ChangeRequest | null): string {
 /** Chave de um aviso ao Claude: tipo + PR + commit (um push novo gera outra). */
 export const feedbackKey = (kind: "ci" | "changes" | "conflict", cr: Pick<ChangeRequest, "number" | "headSha">) => `${kind}:${cr.number}:${cr.headSha}`;
 
-const FIXING: Record<"ci" | "changes" | "conflict", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito" };
+/**
+ * Chave do pedido pelos comentários abertos: MR + último comentário. Um
+ * comentário novo gera outra, mesmo sem push; um push não muda nada.
+ */
+export function threadsKey(cr: Pick<ChangeRequest, "number" | "threads">): string | null {
+  const t = cr.threads;
+  if (!t?.length) return null;
+  return `comments:${cr.number}:${Math.max(...t.map((x) => x.lastNote))}`;
+}
+
+/** "1 comentário a resolver", "3 comentários a resolver" */
+export const threadsLabel = (n: number) => `${n} ${n === 1 ? "comentário" : "comentários"} a resolver`;
+
+/** "Marina em FrsService.cs:142" */
+export const threadWhere = (t: Pick<ReviewThread, "author" | "path" | "line">) =>
+  `${t.author || "alguém"}${t.path ? ` em ${t.path.split("/").pop()}${t.line ? `:${t.line}` : ""}` : ""}`;
+
+const FIXING: Record<"ci" | "changes" | "conflict" | "comments", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito", comments: "Ajustando comentários" };
 
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
 export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback" | "mepro">, cr: ChangeRequest | null, buildState?: BuildState | Build[]): CardStatus {
@@ -186,11 +222,15 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
     return { lane: "action", label: ciLabel, tone: "danger" };
   }
   if (open) {
-    const kind = open.review === "changes" ? "changes" : open.conflict ? "conflict" : null;
-    if (kind && look === "working" && session.feedback?.key === feedbackKey(kind, open)) return { lane: "working", label: FIXING[kind], tone: "working" };
+    const threads = threadsKey(open);
+    const kind = threads ? "comments" : open.review === "changes" ? "changes" : open.conflict ? "conflict" : null;
+    const key = kind === "comments" ? threads : kind ? feedbackKey(kind, open) : null;
+    if (kind && look === "working" && session.feedback?.key === key) return { lane: "working", label: FIXING[kind], tone: "working" };
     if (open.conflict) return { lane: "action", label: "Conflito", tone: "attention" };
+    if (threads) return { lane: "action", label: threadsLabel(open.threads!.length), tone: "attention" };
     if (open.review === "changes") return { lane: "action", label: "Mudanças pedidas", tone: "attention" };
-    if (open.blocker === "discussions") return { lane: "action", label: "Discussões abertas", tone: "attention" };
+    // Lidos e todos respondidos: a vez é de quem revisa, não sua.
+    if (open.blocker === "discussions" && !open.threads) return { lane: "action", label: "Discussões abertas", tone: "attention" };
     if (open.blocker === "rebase") return { lane: "action", label: "Precisa de rebase", tone: "attention" };
   }
   if (look === "working") return { lane: "working", label: "Trabalhando", tone: "working" };
@@ -199,6 +239,7 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   // "Pronta" ali parecia "terminada".
   if (!open) return { lane: "idle", label: look === "ready" ? "Parada" : LOOK_LABEL[look], tone: "neutral" };
   if (open.draft) return { lane: "review", label: "Rascunho", tone: "neutral" };
+  if (open.blocker === "discussions") return { lane: "review", label: "Revisor precisa resolver", tone: "neutral" };
   const blocker = buildBlocker(open, state);
   if (blocker) return { lane: "review", label: blocker, tone: "neutral" };
   const ci = worstCi(open.ci, ...currentBuilds(open, builds).map((b) => b.ci));
@@ -230,4 +271,29 @@ export function expiryWarning(expiresAt: string | null, now = Date.now(), name =
   if (days < 0) return `O token do ${name} venceu`;
   if (days === 0) return `O token do ${name} vence hoje`;
   return `O token do ${name} vence em ${days} ${days === 1 ? "dia" : "dias"}`;
+}
+
+/**
+ * Aviso do sistema para comentários novos de revisão no MR da sessão. Na
+ * primeira leitura de cada sessão só guarda a chave (abrir o app não avisa
+ * de novo o que já estava lá); depois, cada chave nova avisa uma vez.
+ */
+export function threadNotice(
+  seen: Map<string, string | null>,
+  s: Pick<Session, "id" | "title">,
+  cr: ChangeRequest | null,
+  watching: boolean,
+  projectName?: string,
+): { title: string; body: string } | null {
+  const key = cr?.state === "open" ? threadsKey(cr) : null;
+  const first = !seen.has(s.id);
+  const before = seen.get(s.id);
+  seen.set(s.id, key);
+  if (first || !key || key === before || watching || !cr?.threads?.length) return null;
+  const n = cr.threads.length;
+  const last = cr.threads.reduce((a, b) => (b.lastNote > a.lastNote ? b : a));
+  return {
+    title: projectName ? `${projectName} · ${s.title}` : s.title,
+    body: `${n === 1 ? "1 comentário a resolver" : `${n} comentários a resolver`} no ${crKind(cr.provider)} ${crRef(cr)}: ${threadWhere(last)}`,
+  };
 }

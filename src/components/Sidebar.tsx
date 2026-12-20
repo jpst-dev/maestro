@@ -60,6 +60,8 @@ type Props = {
   /** Filhos e netos de cada PDD no ME.PRO (histórias "a abrir" e progresso). */
   trees: Record<string, MeproCard[]>;
   onOpenMaestro: (key: string) => void;
+  /** Motivo do MR que pede você ("2 comentários a resolver no MR !418"), por sessão. */
+  mrNotes?: Record<string, string>;
 };
 
 /** Segunda linha do maestro: quantas abas ele coordena (ou o que está fazendo, se trabalha). */
@@ -151,7 +153,10 @@ export function Sidebar(p: Props) {
 
   const row = (s: Session, depth = 0, inWork = false, sub?: string) => {
     const proj = projectOf(s);
-    const g = glanceOf(s, now);
+    const glance = glanceOf(s, now);
+    // Com o Claude parado, o que o MR pede vale mais que o último "Terminou".
+    const mrNote = !sub && !["input", "error", "working"].includes(lookOf(s)) ? p.mrNotes?.[s.id] : undefined;
+    const g = mrNote ? { ...glance, detail: mrNote, tone: "attention" as const } : glance;
     // "Pronta" não se escreve: o ícone já diz. Só o que foge disso vira texto.
     const detail = sub ?? g.detail ?? (lookOf(s) === "ready" && !s.opening ? "" : statusLabel(s));
     const key = s.kind === "maestro" ? null : s.card?.key ?? null;

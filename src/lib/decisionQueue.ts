@@ -1,6 +1,6 @@
 import type { Overlap } from "./overlap";
 import type { Session } from "../types";
-import { buildsOf, ciKey, crOf, feedbackKey, type BuildState, type ChangeState } from "./board";
+import { buildsOf, ciKey, crOf, feedbackKey, threadsKey, threadsLabel, type BuildState, type ChangeState } from "./board";
 import { BACK_LABEL, backKey } from "./mepro";
 
 export const decisionGroups = ["Decidir agora", "Revisar", "Resultados novos"] as const;
@@ -77,9 +77,12 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comp
       const review = feedbackKey("changes", cr);
       const conflict = feedbackKey("conflict", cr);
       const ci = ciKey(cr, buildsOf(builds?.[id]));
-      if (cr.review === "changes" && !handling(review))
+      const comments = threadsKey(cr);
+      if (comments) {
+        if (!handling(comments)) add("review", threadsLabel(cr.threads!.length), "Ver comentários", "pr", comments, checked);
+      } else if (cr.review === "changes" && !handling(review))
         add("review", "Mudanças pedidas", "Ver revisão", "pr", review, checked);
-      else if (cr.blocker === "discussions")
+      else if (cr.blocker === "discussions" && !cr.threads)
         add("review", "Discussões abertas", "Ver revisão", "pr", review + ":discussions", checked);
       if (cr.conflict && !handling(conflict))
         add("conflict", "Conflito de merge", "Ver conflito", "pr", conflict, checked);
