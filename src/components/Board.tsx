@@ -9,7 +9,7 @@ import { AlertIcon, ArchiveIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, F
 import { saveFlag, storedFlag } from "../lib/layout";
 import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
-import { groupByWork, storyState, workChips, type StoryGroup } from "../lib/work";
+import { groupByWork, storyState, workChips, type StoryGroup, type WorkChip } from "../lib/work";
 import { displayTitle } from "../lib/projects";
 import { canArchive } from "../lib/archive";
 import { describeTool, toolDetail } from "../lib/chat";
@@ -90,7 +90,7 @@ export function Board(p: Props) {
   const storyMode = !!pdd && pdd.stories.length > 0;
   const columns = storyMode ? [] : LANES.map((lane) => ({ lane, items: laneSessions(sessions, lane.id, p.states, p.builds) }));
   const hasActiveLanes = columns.some(({ lane, items }) => lane.id !== "idle" && lane.id !== "merged" && items.length > 0);
-  const card = (s: Session) => {
+  const card = (s: Session, opts?: { hideProject?: boolean }) => {
     const project = p.projects.find((x) => x.id === s.projectId);
     return project ? (
       <BoardCard
@@ -108,6 +108,7 @@ export function Board(p: Props) {
         onFeedback={(fb) => p.onFeedback(s.id, fb)}
         onMoveCard={p.onMoveCard}
         onArchive={() => p.onArchive(s.id)}
+        hideProject={opts?.hideProject}
       />
     ) : null;
   };
@@ -126,6 +127,9 @@ export function Board(p: Props) {
     const count = laneSessions(sessions, x.lane, p.states, p.builds).length;
     return { lane: x.lane, count, label: count === 1 ? x.one : x.many };
   }).filter((x) => x.count > 0);
+  // Nada andando: o resumo diz quantas estão paradas, em vez de ficar vazio.
+  const idleCount = summary.length ? 0 : laneSessions(sessions, "idle", p.states, p.builds).length;
+  if (idleCount) summary.push({ lane: "idle", count: idleCount, label: `${idleCount === 1 ? "parada" : "paradas"} · nada rodando` });
 
   return (
     <div className="board">
@@ -229,6 +233,15 @@ export function Board(p: Props) {
           card={card}
           onOpenMaestro={p.onOpenMaestro}
         />
+      ) : !hasActiveLanes ? (
+        <ParkedBoard
+          idle={columns.find((c) => c.lane.id === "idle")!.items}
+          merged={columns.find((c) => c.lane.id === "merged")!.items}
+          projects={p.projects}
+          works={chips}
+          grouped={!filter}
+          card={card}
+        />
       ) : (
         <div className="board-columns">
           {columns.map(({ lane, items }) => {
@@ -274,12 +287,76 @@ export function Board(p: Props) {
                     </button>
                   )}
                 </header>
-                {!folded && items.map(card)}
+                {!folded && items.map((s) => card(s))}
               </section>
             );
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+type ParkedBoardProps = {
+  idle: Session[];
+  merged: Session[];
+  projects: Project[];
+  /** PDDs e Bugs com abas: no ME são o jeito de pensar o trabalho, então vêm antes dos projetos. */
+  works: WorkChip[];
+  /** Sem filtro: um grupo por PDD/Bug e um por projeto para as abas soltas. */
+  grouped: boolean;
+  card: (s: Session, opts?: { hideProject?: boolean }) => ReactNode;
+};
+
+/**
+ * Nada andando: raias vazias não dizem nada, então as paradas ocupam a largura
+ * toda numa grade, agrupadas por projeto, e o que já entrou vem embaixo.
+ */
+function ParkedBoard({ idle, merged, projects, works, grouped, card }: ParkedBoardProps) {
+  type Group = { id: string; project?: Project; work?: WorkChip; items: Session[] };
+  const groups = (items: Session[]): Group[] => {
+    if (!grouped) return [{ id: "todas", items }];
+    // Mesma ordem da barra lateral: PDDs, depois Bugs, depois os projetos.
+    const byWork = [...works].sort((a, b) => Number(a.kind !== "pdd") - Number(b.kind !== "pdd")).map((work) => ({ id: `w:${work.key}`, work, items: items.filter((s) => s.work?.key === work.key) }));
+    const loose = items.filter((s) => !works.some((w) => w.key === s.work?.key));
+    const byProject = projects.map((project) => ({ id: project.id, project, items: loose.filter((s) => s.projectId === project.id) }));
+    return [...byWork, ...byProject].filter((g) => g.items.length > 0);
+  };
+  const section = (id: string, title: string, hint: string, items: Session[]) =>
+    items.length > 0 && (
+      <section className="board-parked-section" aria-label={title} data-lane={id}>
+        <header className="board-parked-head">
+          <span className="board-dot" aria-hidden="true" />
+          <h2>{title}</h2>
+          <span className="board-count">{items.length}</span>
+          <p>{hint}</p>
+        </header>
+        {groups(items).map((g) => (
+          <div key={g.id} className="board-parked-group">
+            {g.project && (
+              <div className="board-parked-project">
+                <Monogram project={g.project} size={18} />
+                <span>{g.project.name}</span>
+                <span className="board-count">{g.items.length}</span>
+              </div>
+            )}
+            {g.work && (
+              <div className="board-parked-project" data-kind={g.work.kind} data-tip={g.work.tip} data-tip-side="below-start">
+                <span className="board-chip-key mono">{g.work.key}</span>
+                <span className="board-parked-work-title">{g.work.title ?? (g.work.kind === "bug" ? "Bug" : "PDD")}</span>
+                <span className="board-count">{g.items.length}</span>
+              </div>
+            )}
+            {/* Num PDD/Bug as abas são de repositórios diferentes: aí o cartão mantém o projeto. */}
+            <div className="board-parked-grid">{g.items.map((s) => card(s, { hideProject: !!g.project }))}</div>
+          </div>
+        ))}
+      </section>
+    );
+  return (
+    <div className="board-parked">
+      {section("idle", "Paradas", "Nada rodando agora. Escolha uma sessão para continuar de onde parou.", idle)}
+      {section("merged", "Mergeado", "O PR já entrou. Arquive pelo menu do cartão quando não precisar mais.", merged)}
     </div>
   );
 }
@@ -364,7 +441,7 @@ function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: St
             ) : (
               lanes.map((l) => (
                 <div key={l.id} className="board-story-cell" data-lane={l.id} data-empty={l.items.length === 0 || undefined}>
-                  {laneSessions(h.sessions, l.id, states, builds).map(card)}
+                  {laneSessions(h.sessions, l.id, states, builds).map((s) => card(s))}
                 </div>
               ))
             )}
@@ -389,6 +466,8 @@ type CardProps = {
   onFeedback: (fb: Feedback) => void;
   onMoveCard: (key: string, event: MeproEvent) => void;
   onArchive: () => void;
+  /** O projeto já está no título do grupo (grade de paradas): o cartão não o repete. */
+  hideProject?: boolean;
 };
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -407,7 +486,7 @@ function waitingReason(requests: OpenRequest[]): string {
  * Em "Precisa de você" uma faixa no topo diz o motivo. Cada informação
  * aparece uma vez; branch, responsável e aprovadores ficam na dica.
  */
-function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive }: CardProps) {
+function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
   const requests = useRequests(session.id);
   const cr = crOf(state);
   const builds = buildsOf(buildState);
@@ -462,11 +541,13 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
         </div>
       )}
       <button type="button" className="board-card-main" onClick={onOpen} title={context}>
-        <span className="board-card-ctx">
-          <span className="board-proj">
-            <Monogram project={project} size={16} />
-            <span className="board-proj-name">{project.name}</span>
-          </span>
+        <span className="board-card-ctx" data-bare={hideProject || undefined}>
+          {!hideProject && (
+            <span className="board-proj">
+              <Monogram project={project} size={16} />
+              <span className="board-proj-name">{project.name}</span>
+            </span>
+          )}
           {working && (
             <span className="meter board-card-meter" aria-hidden="true">
               <i />
