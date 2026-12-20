@@ -190,3 +190,32 @@ it("na grade de paradas, as abas de um PDD ficam juntas e mantêm o projeto no c
   expect(html.match(/board-proj-name/g)?.length).toBe(1);
   expect(loose).toBeGreaterThan(work);
 });
+
+const project2: Project = { id: "q", name: "api-pagamentos", path: "C:/api", color: "#f96", mono: "AP" };
+function renderTwo(sessions: Session[]) {
+  const noop = () => {};
+  return renderToStaticMarkup(
+    <Board projects={[project, project2]} sessions={sessions} states={{}} builds={{}} cards={{}} trees={{}} connected={["GitHub"]} checkedAt={{}} refreshing={false}
+      onRefresh={noop} onOpen={noop} onConnect={noop} feedbackMode="off" onFeedbackAction={noop} onFeedback={noop} onMoveCard={noop} onBack={noop} onArchive={noop} archivedCount={0} onShowArchived={noop} />,
+  );
+}
+
+it("Agrupar: oferece Raias e Por projeto, com Raias por padrão", () => {
+  const html = renderTwo([session("a", { status: "working" }), session("b", { projectId: "q", status: "input" })]);
+  expect(html).toContain('aria-label="Agrupar"');
+  expect(html).toMatch(/<button type="button" aria-pressed="true"[^>]*>.*?Raias<\/button>/);
+  expect(html).toContain('class="board-columns"');
+});
+
+it("Por projeto: uma linha por projeto, quem pede você primeiro, sem repetir o projeto no cartão", () => {
+  preferences.set("boardByProject", "1");
+  const html = renderTwo([session("a", { status: "working" }), session("idle"), session("b", { projectId: "q", status: "input" })]);
+  expect(html).toContain("board-groups");
+  expect(html.indexOf('aria-label="api-pagamentos"')).toBeLessThan(html.indexOf('aria-label="loja-web"'));
+  expect(html).toContain("2 sessões · 1 parada");
+  expect(html).toContain("1 precisa de você");
+  // Parada vira só contagem na linha: nenhuma coluna Parada no cabeçalho.
+  expect(html).not.toMatch(/data-lane="idle"[^>]*><span class="board-dot"/);
+  expect(html).not.toContain("Tarefa idle");
+  expect(html).not.toContain("board-proj-name");
+});
