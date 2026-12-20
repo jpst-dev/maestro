@@ -620,8 +620,8 @@ const FORGE = {
     server: "GitLab da empresa",
     fallback: DEFAULT_GITLAB_URL,
     placeholder: "glpat-…",
-    tokenUrl: (base: string) => `${base}/-/user_settings/personal_access_tokens?name=maestro&scopes=read_api`,
-    help: "O link já abre com read_api marcado, que é o que basta.",
+    tokenUrl: (base: string) => `${base}/-/user_settings/personal_access_tokens?name=maestro&scopes=api`,
+    help: "O link já abre com api marcado: além de ler os MRs, deixa o Claude responder e resolver os comentários, sempre com a sua confirmação. Só read_api também funciona, sem responder.",
   },
 } as const;
 
@@ -675,7 +675,9 @@ export function ForgeConnect(p: {
   };
 
   const warning = p.info ? expiryWarning(p.info.expiresAt, Date.now(), f.name) : null;
-  const extraScopes = p.kind === "gitlab" && p.info ? p.info.scopes.filter((s) => s !== "read_api") : [];
+  // api é o que deixa responder os fios do MR; além disso, o token pode mais do que o app usa.
+  const extraScopes = p.kind === "gitlab" && p.info ? p.info.scopes.filter((s) => s !== "read_api" && s !== "api") : [];
+  const readOnly = p.kind === "gitlab" && !!p.info && p.info.scopes.length > 0 && !p.info.scopes.includes("api");
   const who = p.info?.username ? `@${p.info.username}` : "Conectado";
   const status = p.info
     ? { ok: true, text: custom ? `${who} · ${host(baseUrl)}` : who }
@@ -697,7 +699,16 @@ export function ForgeConnect(p: {
           </div>
           {warning && <p className="warning hint">{warning}. Crie outro e conecte de novo.</p>}
           {extraScopes.length > 0 && (
-            <p className="warning hint">Este token pode mais do que precisa ({extraScopes.join(", ")}). O quadro só precisa de read_api.</p>
+            <p className="warning hint">Este token pode mais do que precisa ({extraScopes.join(", ")}). O app usa só api (ou read_api).</p>
+          )}
+          {readOnly && (
+            <p className="muted small hint">
+              Só leitura: o Claude não responde os comentários do MR.{" "}
+              <button type="button" className="link-btn" onClick={() => openUrl(f.tokenUrl(baseUrl))}>
+                Criar um token com api
+              </button>{" "}
+              e conectar de novo deixa ele responder, sempre com a sua confirmação.
+            </p>
           )}
         </>
       ) : (

@@ -63,6 +63,62 @@ pub(crate) fn get(base_url: &str, token: &str, path: &str) -> Result<Value, Stri
     }
 }
 
+/// Escrita na API (responder e resolver fios). Precisa de token com `api`.
+fn write(base_url: &str, token: &str, method: reqwest::Method, path: &str, form: &[(&str, &str)]) -> Result<Value, String> {
+    let resp = client()?
+        .request(method, format!("{}{path}", api(base_url)))
+        .header("PRIVATE-TOKEN", token)
+        .form(form)
+        .send()
+        .map_err(|e| format!("Não foi possível falar com o GitLab: {e}"))?;
+    match resp.status().as_u16() {
+        200 | 201 => resp.json().map_err(|e| e.to_string()),
+        401 => Err("Token do GitLab inválido ou vencido".into()),
+        403 => Err("O token do GitLab só lê. Para o Claude responder os comentários, conecte um token com o escopo api (Configurações › Integrações).".into()),
+        404 => Err("Fio ou MR não encontrado no GitLab".into()),
+        code => Err(format!("GitLab respondeu {code}")),
+    }
+}
+
+/// Resposta a um fio de revisão do MR.
+#[derive(serde::Deserialize, Debug, Clone)]
+pub struct ThreadReply {
+    /// Id da discussão no GitLab.
+    pub thread: String,
+    pub body: String,
+    /// Marcar o fio como resolvido depois de responder.
+    #[serde(default)]
+    pub resolve: bool,
+}
+
+/// Responde (e, se pedido, resolve) os fios no MR aberto da branch. Para no
+/// primeiro erro e diz até onde foi: o que já saiu não volta.
+pub fn reply_threads(base_url: &str, token: &str, project: &str, branch: &str, replies: &[ThreadReply]) -> Result<String, String> {
+    let list = get(
+        base_url,
+        token,
+        &format!("/projects/{}/merge_requests?source_branch={}&state=opened&per_page=1", encode(project), encode(branch)),
+    )?;
+    let iid = list.as_array().and_then(|a| a.first()).and_then(|m| m["iid"].as_u64()).ok_or("Nenhum MR aberto para esta branch")?;
+    let mut done = Vec::new();
+    for r in replies {
+        let base = format!("/projects/{}/merge_requests/{iid}/discussions/{}", encode(project), encode(&r.thread));
+        let step = write(base_url, token, reqwest::Method::POST, &format!("{base}/notes"), &[("body", r.body.as_str())]).and_then(|_| {
+            if r.resolve {
+                write(base_url, token, reqwest::Method::PUT, &base, &[("resolved", "true")]).map(|_| ())
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = step {
+            let sent = if done.is_empty() { "Nenhuma resposta saiu".to_string() } else { format!("Já saíram: {}", done.join(", ")) };
+            return Err(format!("{e}. {sent}."));
+        }
+        done.push(if r.resolve { format!("{} (resolvido)", r.thread) } else { r.thread.clone() });
+    }
+    Ok(format!("Respostas enviadas no MR !{iid}: {}.", done.join(", ")))
+}
+
 /// Codifica o caminho do projeto para a URL (`grupo/repo` -> `grupo%2Frepo`).
 pub(crate) fn encode(s: &str) -> String {
     s.bytes()
@@ -300,6 +356,21 @@ pub async fn gitlab_status(base_url: String) -> Result<Option<TokenInfo>, String
     .map_err(|e| e.to_string())?
 }
 
+/// Responde os fios do MR da branch da pasta `path` (só GitLab).
+#[tauri::command]
+pub async fn gitlab_reply(gitlab_url: String, path: String, branch: String, replies: Vec<ThreadReply>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let remote = crate::review::origin(&path).ok_or("Esta pasta não tem remoto origin")?;
+        let (host, project) = parse_remote(&remote).ok_or("Remoto origin não reconhecido")?;
+        if host != host_of(&gitlab_url) {
+            return Err("O MR desta sessão não está no GitLab configurado".into());
+        }
+        reply_threads(&gitlab_url, &stored_token(&gitlab_url)?, &project, &branch, &replies)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,7 +395,10 @@ mod tests {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         std::thread::spawn(move || {
-            for req in server.incoming_requests() {
+            for mut req in server.incoming_requests() {
+                let method = req.method().as_str().to_string();
+                let mut body = String::new();
+                let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
                 let ok = req.headers().iter().any(|h| h.field.as_str().as_str().eq_ignore_ascii_case("PRIVATE-TOKEN") && h.value.as_str() == "tok");
                 let url = req.url().to_string();
                 let (code, body) = if !ok {
@@ -341,6 +415,14 @@ mod tests {
                     (200, r#"{"approved_by":[{"user":{"name":"Maria"}}]}"#.into())
                 } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42/discussions?per_page=100&page=1" {
                     (200, r#"[{"id":"d1","notes":[{"id":7,"body":"Trate o nulo","author":{"name":"Marina","username":"marina"},"resolvable":true,"resolved":false,"position":{"new_path":"a.cs","new_line":12}}]}]"#.into())
+                } else if url.starts_with("/api/v4/projects/meweb%2Fmeweb/merge_requests?source_branch=feature%2FPF-2&state=opened") {
+                    (200, r#"[{"iid":43}]"#.into())
+                } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/43/discussions/d1/notes" && method == "POST" {
+                    (if body == "body=Feito%2C+tratei+o+nulo" { 201 } else { 400 }, "{}".into())
+                } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/43/discussions/d1" && method == "PUT" {
+                    (if body == "resolved=true" { 200 } else { 400 }, "{}".into())
+                } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/43/discussions/d2/notes" {
+                    (403, "{}".into())
                 } else if url.contains("/merge_requests?") {
                     (200, "[]".into())
                 } else {
@@ -423,5 +505,16 @@ mod tests {
         assert_eq!(open_threads(&ds, None, "u").len(), 3);
         let long = serde_json::json!({"id": "f", "notes": [{"id": 1, "body": "x".repeat(700), "author": {"name": "R"}, "resolvable": true, "resolved": false}]});
         assert_eq!(open_threads(&[long], None, "u")[0].body.chars().count(), THREAD_BODY_MAX + 1);
+    }
+
+    #[test]
+    fn responde_e_resolve_fios_no_gitlab_simulado() {
+        let base = fake_gitlab();
+        let ok = |thread: &str, resolve: bool| ThreadReply { thread: thread.into(), body: "Feito, tratei o nulo".into(), resolve };
+        assert_eq!(reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &[ok("d1", true)]).unwrap(), "Respostas enviadas no MR !43: d1 (resolvido).");
+        let err = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &[ok("d1", false), ok("d2", false)]).unwrap_err();
+        assert!(err.starts_with("O token do GitLab só lê"), "{err}");
+        assert!(err.ends_with("Já saíram: d1."), "{err}");
+        assert_eq!(reply_threads(&base, "tok", "meweb/meweb", "sem-mr", &[ok("d1", false)]).unwrap_err(), "Nenhum MR aberto para esta branch");
     }
 }

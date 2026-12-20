@@ -139,6 +139,7 @@ pub fn run() {
             gitlab::gitlab_connect,
             gitlab::gitlab_disconnect,
             gitlab::gitlab_status,
+            gitlab::gitlab_reply,
             github::github_connect,
             github::github_disconnect,
             github::github_status,
