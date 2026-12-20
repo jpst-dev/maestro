@@ -301,15 +301,30 @@ function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: St
   const all = stories.flatMap((h) => h.sessions);
   // Parada e Mergeado só aparecem quando têm abas; as do meio ficam sempre.
   const lanes = LANES.map((l) => ({ ...l, items: laneSessions(all, l.id, states, builds) })).filter((l) => (l.id !== "idle" && l.id !== "merged") || l.items.length > 0);
-  const cols = { "--lanes": lanes.length } as CSSProperties;
+  // Raia sem aba vira trilho estreito (ponto + 0, nome na dica): as histórias cabem em 1180 px sem rolar de lado.
+  // "Precisa de você" ganha mais largura, como no quadro comum, para o motivo e os botões caberem.
+  const track = (l: (typeof lanes)[number]) => (!l.items.length ? 36 : l.id === "action" ? 240 : 160);
+  const cols = {
+    "--lanes": lanes.length,
+    "--story-cols": `minmax(140px, var(--story-w)) ${lanes.map((l) => (l.items.length ? `minmax(${track(l)}px, ${l.id === "action" ? 440 : 400}px)` : "36px")).join(" ")}`,
+    "--story-min": `${140 + lanes.reduce((n, l) => n + track(l) + 8, 0)}px`,
+  } as CSSProperties;
   return (
     <div className="board-stories" style={cols}>
       <div className="board-story-head">
         <span className="board-story-label">Histórias de {pddKey}</span>
         {lanes.map((l) => (
-          <span key={l.id} className="board-lane-h" data-lane={l.id} data-tip={l.hint} data-tip-side="below-start">
+          <span
+            key={l.id}
+            className="board-lane-h"
+            data-lane={l.id}
+            data-empty={l.items.length === 0 || undefined}
+            aria-label={l.items.length ? undefined : `${l.label}, nenhuma aba`}
+            data-tip={l.items.length ? l.hint : `${l.label}: nenhuma aba`}
+            data-tip-side="below-start"
+          >
             <span className="board-dot" />
-            <span className="board-lane-name">{l.label}</span>
+            {l.items.length > 0 && <span className="board-lane-name">{l.label}</span>}
             <span className="board-count">{l.items.length}</span>
           </span>
         ))}
@@ -348,7 +363,7 @@ function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: St
               </div>
             ) : (
               lanes.map((l) => (
-                <div key={l.id} className="board-story-cell" data-lane={l.id}>
+                <div key={l.id} className="board-story-cell" data-lane={l.id} data-empty={l.items.length === 0 || undefined}>
                   {laneSessions(h.sessions, l.id, states, builds).map(card)}
                 </div>
               ))
