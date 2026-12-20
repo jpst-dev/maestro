@@ -21,11 +21,11 @@ const cr = (extra: Partial<ChangeRequest>): ChangeRequest => ({
   conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...extra,
 });
 
-function render(sessions: Session[], states: Record<string, ChangeState> = {}) {
+function render(sessions: Session[], states: Record<string, ChangeState> = {}, extra: { onReview?: (id: string) => void } = {}) {
   const noop = () => {};
   return renderToStaticMarkup(
     <Board projects={[project]} sessions={sessions} states={states} builds={{}} cards={{}} trees={{}} connected={["GitHub"]} checkedAt={{}} refreshing={false}
-      onRefresh={noop} onOpen={noop} onConnect={noop} feedbackMode="off" onFeedbackAction={noop} onFeedback={noop} onMoveCard={noop} onBack={noop} onArchive={noop} archivedCount={0} onShowArchived={noop} />,
+      onRefresh={noop} onOpen={noop} onConnect={noop} feedbackMode="off" onFeedbackAction={noop} onFeedback={noop} onMoveCard={noop} onBack={noop} onArchive={noop} archivedCount={0} onShowArchived={noop} {...extra} />,
   );
 }
 /** Texto que a pessoa vê no rodapé: sem o que ficou só para leitor de tela. */
@@ -102,4 +102,40 @@ it("mantém no rodapé o estado que a raia não diz", () => {
   const text = footers(render([session("rascunho"), session("revisao")], { rascunho: { cr: cr({ draft: true }) }, revisao: { cr: cr({}) } })).join("|");
   expect(text).toContain("Rascunho");
   expect(text).toContain("Esperando review");
+});
+
+it("mostra o projeto numa etiqueta no topo de todo cartão, sem faixa lateral", () => {
+  const html = render([session("a", { status: "working" }), session("b", { status: "input" })]);
+  expect(html.match(/class="board-proj"/g)).toHaveLength(2);
+  expect(html.match(/class="board-proj-name">loja-web</g)).toHaveLength(2);
+});
+
+it("em Precisa de você, a faixa do topo diz o motivo e o tempo, sem repetir o nome da raia", () => {
+  const html = render([
+    session("ask", { status: "input", attentionAt: Date.now() - 180000 }),
+    session("ci", { statusAt: Date.now() - 60000 }),
+  ], { ci: { cr: cr({ ci: "failed" }) } });
+  const reasons = [...html.matchAll(/class="board-reason-text">([^<]*)</g)].map((m) => m[1]);
+  expect(reasons).toEqual(["Esperando você", "CI falhou"]);
+  expect(html).toContain('data-reason="danger"');
+  expect(html.match(/3 min/g)).toHaveLength(1);
+});
+
+it("oferece Revisar alterações no cartão Terminou quando há para onde levar", () => {
+  const done = [session("done", { status: "finished", unseen: true })];
+  expect(render(done)).not.toContain("Revisar alterações");
+  expect(render(done, {}, { onReview: () => {} })).toContain("Revisar alterações");
+});
+
+it("PR sem review há mais de um dia fica âmbar e o rodapé diz Sem review", () => {
+  const text = footers(render([session("velha", { statusAt: Date.now() - 2 * 86400000 })], { velha: { cr: cr({}) } })).join("|");
+  expect(text).toContain("Sem review");
+  expect(text).not.toContain("Esperando review");
+});
+
+it("mostra a chave do card junto da atividade, embaixo do título", () => {
+  const html = render([session("k", { status: "working", summary: "Editando", card: { key: "LOJA-9", url: "https://example.test/9" } })]);
+  const after = html.split('class="board-card-title"')[1];
+  expect(after).toContain("LOJA-9");
+  expect(after.indexOf("LOJA-9")).toBeLessThan(after.indexOf("Editando"));
 });
