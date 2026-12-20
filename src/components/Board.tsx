@@ -5,7 +5,7 @@ import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LAN
 import { Monogram } from "./Monogram";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { AlertIcon, ArchiveIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
+import { AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
 import { saveFlag, storedFlag } from "../lib/layout";
 import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
@@ -71,6 +71,12 @@ export function Board(p: Props) {
     idle: storedFlag("boardIdleFolded"),
     merged: storedFlag("boardMergedFolded"),
   }));
+  // "Agrupar: Raias | Por projeto", lembrado entre aberturas.
+  const [byProject, setByProject] = useState(() => storedFlag("boardByProject") ?? false);
+  const chooseGrouping = (value: boolean) => {
+    setByProject(value);
+    saveFlag("boardByProject", value);
+  };
   const setFold = (id: keyof typeof folds, folded: boolean) => {
     setFolds((current) => ({ ...current, [id]: folded }));
     saveFlag(id === "idle" ? "boardIdleFolded" : "boardMergedFolded", folded);
@@ -191,6 +197,7 @@ export function Board(p: Props) {
         )}
       </div>
       {(withSessions.length > 1 || chips.length > 0) && (
+        <div className="board-tools">
         <div className="board-filter" role="group" aria-label="Projeto">
           <button type="button" aria-pressed={!filter} onClick={() => setProjectId(null)}>
             Todos <span className="board-count">{p.sessions.length}</span>
@@ -218,6 +225,21 @@ export function Board(p: Props) {
             </button>
           ))}
         </div>
+          {/* Agrupar só faz sentido sem filtro e com algo andando (parado já vira grade agrupada). */}
+          {!filter && hasActiveLanes && (
+            <div className="segmented segmented-sm board-group" role="group" aria-label="Agrupar">
+              <span className="board-group-label" aria-hidden="true">Agrupar</span>
+              <button type="button" aria-pressed={!byProject} onClick={() => chooseGrouping(false)} data-tip="Uma coluna por estágio" data-tip-side="below-end">
+                <GroupLanesIcon />
+                Raias
+              </button>
+              <button type="button" aria-pressed={byProject} onClick={() => chooseGrouping(true)} data-tip={chips.length ? "Uma linha por PDD, Bug e projeto" : "Uma linha por projeto"} data-tip-side="below-end">
+                <GroupRowsIcon />
+                Por projeto
+              </button>
+            </div>
+          )}
+        </div>
       )}
       {sessions.length === 0 ? (
         <div className="empty">
@@ -242,6 +264,8 @@ export function Board(p: Props) {
           grouped={!filter}
           card={card}
         />
+      ) : byProject && !filter ? (
+        <GroupBoard sessions={sessions} projects={p.projects} works={chips} states={p.states} builds={p.builds} card={card} />
       ) : (
         <div className="board-columns">
           {columns.map(({ lane, items }) => {
@@ -293,6 +317,107 @@ export function Board(p: Props) {
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Colunas das visões em linhas (histórias do PDD, Por projeto): Parada e Mergeado
+ * só com sessões; raia do meio vazia vira trilho de 36 px (ponto + 0, nome na dica)
+ * e "Precisa de você" ganha mais largura para o motivo e os botões caberem.
+ */
+function rowLanes(all: Session[], states: Record<string, ChangeState>, builds: Record<string, BuildState>, { info: infoWidth = 140, lane = 160, action = 240, edges = true } = {}) {
+  const lanes = LANES.map((l) => ({ ...l, items: laneSessions(all, l.id, states, builds) })).filter((l) => (l.id !== "idle" && l.id !== "merged") || (edges && l.items.length > 0));
+  const track = (l: (typeof lanes)[number]) => (!l.items.length ? 36 : l.id === "action" ? action : lane);
+  const style = {
+    "--lanes": lanes.length,
+    "--story-cols": `minmax(${infoWidth}px, var(--story-w)) ${lanes.map((l) => (l.items.length ? `minmax(${track(l)}px, ${l.id === "action" ? 440 : 400}px)` : "36px")).join(" ")}`,
+    "--story-min": `${infoWidth + lanes.reduce((n, l) => n + track(l) + 8, 0)}px`,
+  } as CSSProperties;
+  return { lanes, style };
+}
+
+/** Cabeçalho das visões em linhas: rótulo da 1ª coluna e uma etiqueta por raia. */
+function RowHead({ label, lanes, noun = "sessão" }: { label: string; lanes: ReturnType<typeof rowLanes>["lanes"]; noun?: string }) {
+  return (
+    <div className="board-story-head">
+      <span className="board-story-label">{label}</span>
+      {lanes.map((l) => (
+        <span
+          key={l.id}
+          className="board-lane-h"
+          data-lane={l.id}
+          data-empty={l.items.length === 0 || undefined}
+          aria-label={l.items.length ? undefined : `${l.label}, nenhuma ${noun}`}
+          data-tip={l.items.length ? l.hint : `${l.label}: nenhuma ${noun}`}
+          data-tip-side="below-start"
+        >
+          <span className="board-dot" />
+          {l.items.length > 0 && <span className="board-lane-name">{l.label}</span>}
+          <span className="board-count">{l.items.length}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+type GroupBoardProps = {
+  sessions: Session[];
+  projects: Project[];
+  works: WorkChip[];
+  states: Record<string, ChangeState>;
+  builds: Record<string, BuildState>;
+  card: (s: Session, opts?: { hideProject?: boolean }) => ReactNode;
+};
+
+/**
+ * "Agrupar: Por projeto": uma linha por projeto atravessando as raias. Com PDDs e
+ * Bugs abertos (ME.Maestro), eles vêm antes, como na barra lateral. Linha com
+ * pedido sobe para o topo do seu bloco, para o que precisa de você ficar à vista.
+ * Paradas e mergeadas aparecem só na contagem da linha; para vê-las, Raias.
+ */
+function GroupBoard({ sessions, projects, works, states, builds, card }: GroupBoardProps) {
+  // Parada e Mergeado ficam só na contagem da linha (como no mockup aprovado): as raias do meio cabem em 1180 px.
+  const { lanes, style } = rowLanes(sessions, states, builds, { info: 140, lane: 148, action: 228, edges: false });
+  const orderedWorks = [...works].sort((a, b) => Number(a.kind !== "pdd") - Number(b.kind !== "pdd"));
+  const loose = sessions.filter((s) => !works.some((w) => w.key === s.work?.key));
+  const asks = (items: Session[]) => laneSessions(items, "action", states, builds).length;
+  const byAsks = <T extends { items: Session[] }>(rows: T[]) => rows.map((r, i) => ({ r, i, n: asks(r.items) })).sort((a, b) => Number(b.n > 0) - Number(a.n > 0) || a.i - b.i).map((x) => x.r);
+  const rows = [
+    ...byAsks(orderedWorks.map((work) => ({ id: `w:${work.key}`, work, project: undefined as Project | undefined, items: sessions.filter((s) => s.work?.key === work.key) }))),
+    ...byAsks(projects.map((project) => ({ id: project.id, work: undefined as WorkChip | undefined, project, items: loose.filter((s) => s.projectId === project.id) }))),
+  ].filter((r) => r.items.length > 0);
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  return (
+    <div className="board-stories board-groups" style={style}>
+      <RowHead label={works.length ? "PDD, Bug ou projeto" : "Projeto"} lanes={lanes} />
+      {rows.map((row) => {
+        const n = asks(row.items);
+        const idle = laneSessions(row.items, "idle", states, builds).length;
+        const merged = laneSessions(row.items, "merged", states, builds).length;
+        const meta = [plural(row.items.length, "sessão", "sessões"), idle > 0 && plural(idle, "parada", "paradas"), merged > 0 && plural(merged, "mergeada", "mergeadas")].filter(Boolean).join(" · ");
+        const label = row.project ? row.project.name : [row.work!.key, row.work!.title].filter(Boolean).join(" · ");
+        return (
+          <section key={row.id} className="board-story board-group-row" aria-label={label} data-kind={row.work?.kind}>
+            <div className="board-story-info">
+              {row.project ? <Monogram project={row.project} size={18} /> : <span className="board-story-dot" aria-hidden="true" />}
+              {row.work && <span className="board-story-key mono">{row.work.key}</span>}
+              <span className="board-story-title">{row.project ? row.project.name : row.work!.title ?? (row.work!.kind === "bug" ? "Bug" : "PDD")}</span>
+              <span className="board-story-meta">{meta}</span>
+              {n > 0 && <span className="board-group-ask">{n === 1 ? "1 precisa de você" : `${n} precisam de você`}</span>}
+            </div>
+            {lanes.map((l) => {
+              const items = laneSessions(row.items, l.id, states, builds);
+              return (
+                <div key={l.id} className="board-story-cell" data-lane={l.id} data-empty={l.items.length === 0 || undefined}>
+                  {/* Na linha do projeto o cartão não repete o projeto; num PDD/Bug as abas são de repositórios diferentes. */}
+                  {items.map((s) => card(s, { hideProject: !!row.project }))}
+                </div>
+              );
+            })}
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -376,36 +501,10 @@ type StoryBoardProps = {
  */
 function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: StoryBoardProps) {
   const all = stories.flatMap((h) => h.sessions);
-  // Parada e Mergeado só aparecem quando têm abas; as do meio ficam sempre.
-  const lanes = LANES.map((l) => ({ ...l, items: laneSessions(all, l.id, states, builds) })).filter((l) => (l.id !== "idle" && l.id !== "merged") || l.items.length > 0);
-  // Raia sem aba vira trilho estreito (ponto + 0, nome na dica): as histórias cabem em 1180 px sem rolar de lado.
-  // "Precisa de você" ganha mais largura, como no quadro comum, para o motivo e os botões caberem.
-  const track = (l: (typeof lanes)[number]) => (!l.items.length ? 36 : l.id === "action" ? 240 : 160);
-  const cols = {
-    "--lanes": lanes.length,
-    "--story-cols": `minmax(140px, var(--story-w)) ${lanes.map((l) => (l.items.length ? `minmax(${track(l)}px, ${l.id === "action" ? 440 : 400}px)` : "36px")).join(" ")}`,
-    "--story-min": `${140 + lanes.reduce((n, l) => n + track(l) + 8, 0)}px`,
-  } as CSSProperties;
+  const { lanes, style: cols } = rowLanes(all, states, builds);
   return (
     <div className="board-stories" style={cols}>
-      <div className="board-story-head">
-        <span className="board-story-label">Histórias de {pddKey}</span>
-        {lanes.map((l) => (
-          <span
-            key={l.id}
-            className="board-lane-h"
-            data-lane={l.id}
-            data-empty={l.items.length === 0 || undefined}
-            aria-label={l.items.length ? undefined : `${l.label}, nenhuma aba`}
-            data-tip={l.items.length ? l.hint : `${l.label}: nenhuma aba`}
-            data-tip-side="below-start"
-          >
-            <span className="board-dot" />
-            {l.items.length > 0 && <span className="board-lane-name">{l.label}</span>}
-            <span className="board-count">{l.items.length}</span>
-          </span>
-        ))}
-      </div>
+      <RowHead label={`Histórias de ${pddKey}`} lanes={lanes} noun="aba" />
       {stories.map((h) => {
         const empty = h.sessions.length === 0;
         const state = h.key ? storyState(h) : "active";

@@ -3,6 +3,8 @@
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
   ArrowUp,
+  Columns3,
+  Rows3,
   Archive,
   ArrowLeft,
   ArrowRight,
@@ -71,6 +73,8 @@ const STROKE = 1.75;
 const make = (Icon: LucideIcon, size = 16) => () => <Icon size={size} strokeWidth={STROKE} aria-hidden="true" />;
 
 export const PlusIcon = make(Plus);
+export const GroupLanesIcon = make(Columns3, 14);
+export const GroupRowsIcon = make(Rows3, 14);
 export const AgentIcon = make(Bot);
 export const CloseIcon = make(X, 12);
 export const FolderIcon = make(Folder);
