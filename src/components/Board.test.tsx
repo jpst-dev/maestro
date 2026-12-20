@@ -157,3 +157,36 @@ it("cabeçalho em uma linha resume as raias que têm sessão", () => {
   expect(summary).not.toContain("em revisão");
   expect(html).toContain('aria-label="Atualizar"');
 });
+
+it("com nada andando, as paradas viram uma grade por projeto e ocupam a largura", () => {
+  preferences.set("boardIdleFolded", "1");
+  const html = render([session("a"), session("b"), session("merged")], merged);
+  expect(html).toContain('class="board-parked"');
+  expect(html).not.toContain('class="board-columns"');
+  expect(html).toContain('aria-label="Paradas"');
+  expect(html).toContain('aria-label="Mergeado"');
+  expect(html).toContain("Tarefa a");
+  expect(html).toContain("Tarefa b");
+  expect(html).toContain('<div class="board-parked-project">');
+  // O projeto está no título do grupo: o cartão não repete a etiqueta.
+  expect(html).not.toContain("board-proj-name");
+  expect(html).toMatch(/<b>2<\/b><span class="board-summary-label">paradas · nada rodando<\/span>/);
+});
+
+it("basta uma sessão andando para voltar às raias", () => {
+  const html = render([session("a"), session("w", { status: "working" })]);
+  expect(html).not.toContain('class="board-parked"');
+  expect(html).toContain('class="board-columns"');
+});
+
+it("na grade de paradas, as abas de um PDD ficam juntas e mantêm o projeto no cartão", () => {
+  const pdd = { key: "PI-1", kind: "pdd" as const };
+  const html = render([session("a", { work: pdd, parent: "PI-2" }), session("b")]);
+  const work = html.indexOf("PI-1");
+  const loose = html.indexOf('<div class="board-parked-project"><span');
+  expect(work).toBeGreaterThan(-1);
+  expect(html).toContain('data-kind="pdd"');
+  // Cartão do PDD mostra o projeto; o solto, agrupado no projeto, não.
+  expect(html.match(/board-proj-name/g)?.length).toBe(1);
+  expect(loose).toBeGreaterThan(work);
+});

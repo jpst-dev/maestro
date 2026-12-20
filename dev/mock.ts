@@ -102,7 +102,9 @@ if (vitrine) {
     "feature/APP-64-modo-escuro": cr(64, "APP-64 Modo escuro nas telas de conta", { ci: "failed", comments: 1 }),
     "feature/DS-31-espacamento": cr(31, "DS-31 Tokens de espaçamento", { state: "merged", review: "approved", approvedBy: ["rafa"] }),
   };
-  (window as any).__review = (branch: string) => reviews[branch] ?? null;
+  // ?vitrine&parado: só o PR do DS-31 (mergeado) existe, então nada anda e o Quadro mostra a grade de paradas.
+  const parked = params.has("parado");
+  (window as any).__review = (branch: string) => (parked && !branch.includes("DS-31") ? null : reviews[branch] ?? null);
 
   // Histórico observado (etapa 4 da 0.3): fatos de exemplo. APP-64 e DS-31 guardam
   // uma leitura mais velha que o estado de agora, para aparecer "visto ao reabrir".
