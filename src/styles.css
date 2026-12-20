@@ -1101,7 +1101,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--lane); flex-shrink: 0; box-shadow: 0 0 0 3px color-mix(in srgb, var(--lane) 22%, transparent); }
 .board-count { margin-left: auto; color: var(--muted); font-weight: 500; font-size: var(--text-xs); letter-spacing: 0; }
 .board-empty { margin: var(--space-1) var(--space-0); }
-.board-card-meter { margin-left: auto; }
+.board-card-meter { flex-shrink: 0; }
 
 /* PDD no quadro: uma raia por história atravessando as colunas, como uma pauta. */
 .board-stories { --story-w: 180px; flex-grow: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); padding: 0 var(--space-5) var(--space-5); }
@@ -1133,8 +1133,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
    afunda de leve ao clicar e pulsa devagar quando precisa de você. */
 .board-card { position: relative; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; border-radius: var(--radius-lg); border: 1px solid var(--border); background-color: var(--raised); overflow: hidden; transition: transform 0.2s var(--ease), border-color var(--fast), box-shadow var(--fast); animation: board-card-in 220ms ease-out; transition: background-color var(--fast), border-color var(--fast), transform var(--fast), box-shadow var(--fast); }
 .board-card:hover { border-color: var(--border-strong); box-shadow: 0 4px 14px rgb(0 0 0 / 0.2); }
-/* Faixa na cor do projeto à esquerda; trabalhando, uma luz corre na base. */
-.board-card[style]::after { content: ""; position: absolute; left: 0; top: var(--space-3); bottom: var(--space-3); width: 3px; border-radius: 0 3px 3px 0; background: var(--pc); pointer-events: none; }
+/* O projeto vem na etiqueta do topo (sem faixa lateral); trabalhando, uma luz corre na base. */
 .board-card[data-working] { background-image: linear-gradient(90deg, transparent, var(--working), transparent); background-size: 50% 2px; background-repeat: no-repeat; background-position: -100% 100%; animation: board-card-in 0.25s ease-out, scan 2.4s linear infinite; }
 .board-card:has(.board-card-main:active) { transform: scale(0.99); }
 @keyframes board-card-in { from { opacity: 0; transform: translateY(4px); } }
@@ -1143,11 +1142,28 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-column[data-lane="action"] .board-card-activity { font-size: var(--text-sm); }
 .board-column[data-lane="action"] .board-card-foot { padding-block: var(--space-1); }
 .board-card-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: var(--space-3) var(--space-3) var(--space-2); border: none; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
-.board-card-ctx { display: flex; align-items: center; gap: 6px; min-width: 0; height: 18px; font-size: var(--text-xs); color: var(--muted); }
+.board-card-ctx { display: flex; align-items: center; gap: 6px; min-width: 0; height: 20px; font-size: var(--text-xs); color: var(--muted); }
 .board-card-ctx > * { flex-shrink: 0; }
-/* Sem espaço, o nome do projeto some primeiro (o ícone já diz qual é); o status do card, por último. */
-.board-ctx-project { flex-shrink: 100; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board-ctx-key { color: var(--accent); font-size: 11px; }
+/* Etiqueta do projeto: sigla + nome na cor dele. A linha de cima é só dela e do tempo,
+   para o nome caber inteiro mesmo em raia estreita (a chave do card desce para a atividade). */
+.board-proj { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 1 !important; min-width: 0; max-width: 100%; height: 20px; padding: 0 var(--space-2) 0 3px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--pc) 16%, transparent); color: color-mix(in srgb, var(--pc) 78%, var(--text)); font-weight: 600; }
+.board-proj-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-age { margin-left: auto; padding-left: var(--space-2); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
+.board-age[data-old] { color: var(--attention-text); }
+.board-card-key { color: var(--accent); }
+/* "Precisa de você": faixa no topo com o motivo e há quanto tempo. */
+.board-reason { --tone: var(--attention-text); display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px var(--space-3); border-bottom: 1px solid color-mix(in srgb, var(--tone) 25%, var(--border)); background: color-mix(in srgb, var(--tone) 10%, transparent); color: var(--tone); font-size: var(--text-xs); font-weight: 600; }
+.board-reason[data-tone="danger"] { --tone: var(--danger-text); }
+.board-reason svg { flex-shrink: 0; }
+.board-reason-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-reason .board-age { color: inherit; font-weight: 400; }
+.board-card[data-reason] { border-color: color-mix(in srgb, var(--attention) 50%, var(--border)); }
+.board-card[data-reason="danger"] { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+/* Uma ação por cartão, com o verbo: botão largo embaixo. */
+.board-cta { padding: 0 var(--space-3) var(--space-3); }
+.board-cta .btn { width: 100%; }
+.board-card .feedback-controls { background: none; border-top: none; padding: 0 var(--space-3) var(--space-3); }
+.board-card .feedback-controls .btn { color: var(--text); flex: 1 1 100%; justify-content: center; min-height: var(--control-sm); text-align: center; font-size: var(--text-sm); }
 .board-pill { flex-shrink: 1; min-width: 0; padding: 0 7px; border-radius: var(--radius-pill); line-height: 18px; font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--neutral-soft); color: var(--text-secondary); }
 .board-pill[data-cat="in_progress"] { background: var(--accent-soft); color: var(--accent-soft-text); }
 .board-pill[data-cat="done"] { background: var(--success-soft); color: var(--success-text); }
@@ -1156,7 +1172,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-card-activity { font-size: var(--text-xs); color: var(--text-secondary); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .board-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); color: var(--muted); }
 .board-card-foot:has(> .board-signals:only-child:empty) { display: none; }
-.board-card-ctx .board-status { flex: none; margin-left: auto; }
 .board-status { --tone: var(--muted); flex: 1 1 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-weight: 500; color: var(--tone); white-space: nowrap; }
 .board-status-text { overflow: hidden; text-overflow: ellipsis; }
 /* Pedido do Claude respondido no cartão: mesmos botões do cartão do chat. */
@@ -1169,9 +1184,6 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-ask-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .board-ask-actions .btn { flex: 1 0 auto; max-width: 100%; padding-inline: var(--space-0); }
 .board-ask-actions .board-ask-wide { flex-basis: 100%; height: auto; min-height: var(--control-sm); white-space: normal; }
-.board-status-age { flex-shrink: 0; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
-.board-status-age::before { content: "· "; }
-.board-status .sr-only + .board-status-age::before { content: none; }
 .board-status[data-tone="attention"] { --tone: var(--attention-text); }
 .board-status[data-tone="danger"] { --tone: var(--danger-text); }
 .board-status[data-tone="working"] { --tone: var(--working); }
@@ -1179,17 +1191,19 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-status[data-tone="merged"] { --tone: var(--merged); }
 .board-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tone); flex-shrink: 0; }
 .board-status .prep-spinner { width: 9px; height: 9px; flex-shrink: 0; }
-.board-signals { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px var(--space-2); margin-left: auto; min-width: 0; font-size: 11px; color: var(--text-secondary); }
+.board-signals { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-1); margin-left: auto; min-width: 0; font-size: 11px; color: var(--text-secondary); }
 .board-signals > * { white-space: nowrap; }
-.board-pr, .board-build { border: none; background: none; padding: 0; font: inherit; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
-.board-pr[data-state="open"] { color: var(--text); }
+/* Sinais em pílulas com ícone: cor só no que passou (verde), falhou (vermelho) ou roda (azul). */
+.board-sig { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border: none; border-radius: var(--radius-pill); background: var(--neutral-soft); color: var(--text-secondary); font: inherit; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.board-sig svg { flex-shrink: 0; }
+.board-sig[data-ci="passed"] { background: var(--success-soft); color: var(--success-text); }
+.board-sig[data-ci="failed"] { background: var(--danger-soft); color: var(--danger-text); }
+.board-sig[data-ci="running"] { background: var(--working-soft); color: var(--working); }
+.board-sig[data-ci="running"] svg { animation: spin 1.4s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .board-sig[data-ci="running"] svg { animation: none; } }
+.board-pr, .board-build { cursor: pointer; }
 .board-pr[data-state="merged"] { color: var(--merged); }
-.board-pr:hover, .board-build:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-.board-comments { display: inline-flex; align-items: center; gap: 3px; }
-.board-approved { color: var(--success-text); }
-.board-ci[data-ci="passed"] { color: var(--success-text); }
-.board-ci[data-ci="failed"] { color: var(--danger-text); }
-.board-card-error { color: var(--danger-text); }
+.board-pr:hover, .board-build:hover { box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--text); }
 .board-action { position: relative; display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: 7px var(--space-3); border: none; border-top: 1px solid var(--border); background: var(--neutral-soft); color: var(--text); font: inherit; font-size: var(--text-xs); font-weight: 500; text-align: left; cursor: pointer; transition: filter var(--fast); }
 .board-action[data-tone="attention"] { background: var(--attention-soft); color: var(--attention-text); border-top-color: color-mix(in srgb, var(--attention) 35%, var(--border)); }
 .board-action:hover:not(:disabled) { filter: brightness(1.12); }

@@ -5,7 +5,7 @@ import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LAN
 import { Monogram } from "./Monogram";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { ArchiveIcon, BackIcon, ChevronIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon } from "./Icons";
+import { AlertIcon, ArchiveIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
 import { saveFlag, storedFlag } from "../lib/layout";
 import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
@@ -33,6 +33,8 @@ type Props = {
   refreshing: boolean;
   onRefresh: () => void;
   onOpen: (id: string) => void;
+  /** Abre a sessão já na aba Alterações (cartão "Terminou"). */
+  onReview?: (id: string) => void;
   onConnect: () => void;
   feedbackMode: FeedbackMode;
   onFeedbackAction: FeedbackHandler;
@@ -55,7 +57,6 @@ type Props = {
 
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
 const BUILD_STATE = { none: "sem resultado", running: "rodando", passed: "passou", failed: "falhou" } as const;
-const mark = (ci: Build["ci"]) => (ci === "passed" ? "✓" : ci === "failed" ? "✗" : ci === "running" ? "…" : "–");
 
 /** "GitHub, TeamCity e Jenkins" */
 const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} e ${names[names.length - 1]}`);
@@ -103,6 +104,7 @@ export function Board(p: Props) {
         feedbackMode={p.feedbackMode}
         onFeedbackAction={p.onFeedbackAction}
         onOpen={() => p.onOpen(s.id)}
+        onReview={p.onReview ? () => p.onReview!(s.id) : undefined}
         onFeedback={(fb) => p.onFeedback(s.id, fb)}
         onMoveCard={p.onMoveCard}
         onArchive={() => p.onArchive(s.id)}
@@ -321,18 +323,30 @@ type CardProps = {
   feedbackMode: FeedbackMode;
   onFeedbackAction: FeedbackHandler;
   onOpen: () => void;
+  onReview?: () => void;
   onFeedback: (fb: Feedback) => void;
   onMoveCard: (key: string, event: MeproEvent) => void;
   onArchive: () => void;
 };
 
+const DAY = 24 * 60 * 60 * 1000;
+
+/** O que a faixa do topo diz quando o Claude espera você: o tipo do pedido, não o nome da raia. */
+function waitingReason(requests: OpenRequest[]): string {
+  const req = requests[0];
+  if (!req) return "Esperando você";
+  return questionsOf(req) ? "Fez uma pergunta" : "Pediu permissão";
+}
+
 /**
- * Um card responde, de cima para baixo: de quem é (projeto e card do ME.PRO),
- * o que é (título), o que está acontecendo (último passo do Claude), como está
- * o MR (estado e sinais) e, só quando há, a ação a tomar. Cada informação
- * aparece uma vez; branch, responsável e aprovadores ficam no tooltip.
+ * Um card responde, de cima para baixo: de quem é (etiqueta do projeto) e há
+ * quanto tempo, o que é (título), o que está acontecendo (chave do card e
+ * último passo), como está o PR (pílulas com ícone) e, só quando há, a ação.
+ * Em "Precisa de você" uma faixa no topo diz o motivo. Cada informação
+ * aparece uma vez; branch, responsável e aprovadores ficam na dica.
  */
-function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onFeedbackAction, onFeedback, onMoveCard, onArchive }: CardProps) {
+function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive }: CardProps) {
+  const requests = useRequests(session.id);
   const cr = crOf(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
@@ -347,18 +361,19 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
   const event = mrEvent(cr);
   const stale = event ? nextStatus(card, event) : null;
   // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
-  const title = displayTitle(card?.titulo && session.title === session.branch ? card.titulo : session.title, card?.key, project.name);
+  // A chave desce para a linha da atividade; o título não a repete.
+  const key = card?.key ?? session.card?.key ?? meproKey(session);
+  const title = displayTitle(card?.titulo && session.title === session.branch ? card.titulo : session.title, key, project.name);
   const awaitingInput = session.status === "input";
+  const working = session.status === "working";
   const sameAsLane = LANES.some((l) => l.id === status.lane && l.label.startsWith(status.label));
-  // Com card do ME.PRO, o topo já tem a chave e o status do card.
-  const showTimeAtTop = awaitingInput && status.lane === "action" && sameAsLane && !card;
-  const statusLine = (
-    <span className="board-status" data-tone={status.tone}>
-      {!showTimeAtTop && (status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />)}
-      <span className={sameAsLane ? "sr-only" : "board-status-text"}>{status.label}</span>
-      {since != null && <span className="board-status-age">{ago(since)}</span>}
-    </span>
-  );
+  // Em "Precisa de você" o motivo vai numa faixa no topo, com o tempo.
+  const reason = status.lane === "action" ? (awaitingInput && sameAsLane ? waitingReason(requests) : status.label) : null;
+  const ReasonIcon = status.tone === "danger" ? FailIcon : status.label === "Terminou" ? FlagIcon : AlertIcon;
+  // PR esperando review há mais de um dia: o tempo fica âmbar e o rodapé diz "Sem review".
+  const stuck = status.lane === "review" && status.label === "Esperando review" && since != null && Date.now() - since > DAY;
+  const footLabel = reason || sameAsLane ? null : stuck ? "Sem review" : status.label;
+  const age = since != null ? ago(since) : null;
   const context = [
     project.name,
     checkedAt ? "Consulta de revisão e CI às " + new Date(checkedAt).toLocaleTimeString("pt-BR") : null,
@@ -368,45 +383,72 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
   ]
     .filter(Boolean)
     .join("\n");
+  const ciPill = (ci: Build["ci"]) => (ci === "passed" ? <SignalPassIcon /> : ci === "failed" ? <SignalFailIcon /> : <SignalRunIcon />);
   return (
-    <article className="board-card" data-attention={awaitingInput || undefined} data-working={session.status === "working" || undefined} style={{ "--pc": project.color } as CSSProperties}>
+    <article
+      className="board-card"
+      data-attention={awaitingInput || undefined}
+      data-working={working || undefined}
+      data-reason={reason ? status.tone : undefined}
+      style={{ "--pc": project.color } as CSSProperties}
+    >
+      {reason && (
+        <div className="board-reason" data-tone={status.tone}>
+          <ReasonIcon />
+          <span className="board-reason-text">{reason}</span>
+          {age && <span className="board-age">{age}</span>}
+        </div>
+      )}
       <button type="button" className="board-card-main" onClick={onOpen} title={context}>
         <span className="board-card-ctx">
-          <Monogram project={project} size={16} />
-          {/* Com card, o ícone basta para o projeto (o nome fica no tooltip) e o espaço vai ao card. */}
-          {!card && <span className="board-ctx-project">{project.name}</span>}
-          {showTimeAtTop && statusLine}
-          {card && (
-            <>
-              <span className="board-ctx-key mono">{card.key}</span>
-              {card.status && (
-                <span className="board-pill" data-cat={stale ? "stale" : (card.statusCategoria ?? "")}>
-                  {card.status}
-                </span>
-              )}
-            </>
-          )}
-          {session.status === "working" && (
+          <span className="board-proj">
+            <Monogram project={project} size={14} />
+            <span className="board-proj-name">{project.name}</span>
+          </span>
+          {working && (
             <span className="meter board-card-meter" aria-hidden="true">
               <i />
               <i />
               <i />
             </span>
           )}
+          {!reason && age && (
+            <span className="board-age" data-old={stuck || undefined}>
+              {age}
+            </span>
+          )}
         </span>
         <span className="board-card-title">{title}</span>
-        {activity && <span className="board-card-activity">{activity}</span>}
+        {(key || activity) && (
+          <span className="board-card-activity">
+            {key && <span className="board-card-key mono">{key}</span>}
+            {key && activity && " · "}
+            {activity}
+          </span>
+        )}
+        {sameAsLane && <span className="sr-only">{status.label}</span>}
       </button>
       {awaitingInput && <BoardAsk session={session} onOpen={onOpen} />}
       <footer className="board-card-foot small">
-        {!showTimeAtTop && statusLine}
-        <span className="board-signals mono">
+        {footLabel && (
+          <span className="board-status" data-tone={stuck ? "attention" : status.tone}>
+            {status.tone === "working" ? <span className="prep-spinner" aria-hidden="true" /> : <span className="board-status-dot" aria-hidden="true" />}
+            <span className="board-status-text">{footLabel}</span>
+          </span>
+        )}
+        {card?.status && (
+          <span className="board-pill" data-cat={stale ? "stale" : (card.statusCategoria ?? "")} title={`${card.key} no ME.PRO`}>
+            {card.status}
+          </span>
+        )}
+        <span className="board-signals">
           {cr ? (
-            <button type="button" className="board-pr" data-state={cr.state} onClick={() => openUrl(cr.webUrl)} data-tip={`${crFooter(cr)}: ${cr.title}`} data-tip-side="left">
-              {crRef(cr)}
+            <button type="button" className="board-sig board-pr" data-state={cr.state} onClick={() => openUrl(cr.webUrl)} data-tip={`${crFooter(cr)}: ${cr.title}`} data-tip-side="left">
+              <SignalPrIcon />
+              <span className="mono">{crRef(cr)}</span>
             </button>
           ) : error ? (
-            <span className="board-card-error" title={error}>
+            <span className="board-sig board-card-error" data-ci="failed" title={error}>
               erro
             </span>
           ) : (
@@ -414,8 +456,9 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
             state && "loading" in state && <span className="muted">…</span>
           )}
           {cr?.state === "open" && cr.ci !== "none" && (
-            <span className="board-ci" data-ci={cr.ci} title={CI_LABEL[cr.ci]}>
-              CI {cr.ci === "passed" ? "✓" : cr.ci === "failed" ? "✗" : "…"}
+            <span className="board-sig" data-ci={cr.ci} title={CI_LABEL[cr.ci]}>
+              {ciPill(cr.ci)}
+              CI
             </span>
           )}
           {builds.map((b) => {
@@ -424,23 +467,26 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
               <button
                 key={`${b.provider}:${b.config}`}
                 type="button"
-                className="board-ci board-build"
+                className="board-sig board-build"
                 data-ci={hint ? "none" : b.ci}
                 onClick={() => b.webUrl && openUrl(b.webUrl)}
                 data-tip={`${b.name} #${b.number} no ${BUILD_NAME[b.provider]}: ${hint ?? BUILD_STATE[b.ci]}${b.statusText ? ` · ${b.statusText}` : ""}`}
                 data-tip-side="left"
               >
-                {BUILD_NAME[b.provider]} {hint ? "?" : mark(b.ci)}
+                {hint || b.ci === "none" ? null : ciPill(b.ci)}
+                {BUILD_NAME[b.provider]}
+                {hint ? " ?" : null}
               </button>
             );
           })}
           {cr && cr.approvedBy.length > 0 && (
-            <span className="board-approved" title={`Aprovado por ${cr.approvedBy.join(", ")}`}>
-              ✓ {cr.approvedBy.length}
+            <span className="board-sig" data-ci="passed" title={`Aprovado por ${cr.approvedBy.join(", ")}`}>
+              <SignalApprovedIcon />
+              {cr.approvedBy.length}
             </span>
           )}
           {cr && cr.comments > 0 && (
-            <span className="board-comments" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}`}>
+            <span className="board-sig" title={`${cr.comments} ${cr.comments === 1 ? "comentário" : "comentários"}`}>
               <CommentIcon />
               {cr.comments}
             </span>
@@ -448,6 +494,14 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
         </span>
       </footer>
       <FeedbackControls compact session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />
+      {status.label === "Terminou" && onReview && session.branch && (
+        <div className="board-cta">
+          <button type="button" className="btn btn-ghost btn-small" onClick={onReview} data-tip="Abre a sessão na aba Alterações" data-tip-side="below-start">
+            <ChangesIcon />
+            Revisar alterações
+          </button>
+        </div>
+      )}
       {!fb && stale &&
         card && (
           <button type="button" className="board-action" onClick={() => onMoveCard(card.key, event!)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>

@@ -13,6 +13,9 @@ import {
   FilePen,
   FilePenLine,
   Hand,
+  Flag,
+  ThumbsUp,
+  LoaderCircle,
   ShieldAlert,
   ShieldCheck,
   FileText,
@@ -170,3 +173,11 @@ export const ModeIcon = ({ mode }: { mode: string | null }) => {
   return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
 };
 export const ArchiveIcon = make(Archive, 14);
+// Sinais do cartão do Quadro (pílulas de 20 px) e motivo de "Precisa de você".
+export const FlagIcon = make(Flag, 14);
+export const AlertIcon = make(CircleAlert, 14);
+export const SignalPrIcon = make(GitPullRequest, 12);
+export const SignalPassIcon = make(CircleCheck, 12);
+export const SignalFailIcon = make(CircleX, 12);
+export const SignalRunIcon = make(LoaderCircle, 12);
+export const SignalApprovedIcon = make(ThumbsUp, 12);

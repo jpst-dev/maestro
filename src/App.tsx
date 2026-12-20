@@ -1208,6 +1208,12 @@ export default function App() {
   };
   /** Pedido do chat para abrir um arquivo (ou a diferença dele) no editor. */
   const [codeRequest, setCodeRequest] = useState<{ sessionId: string; path: string; diff: boolean; n: number } | null>(null);
+  /** "Revisar alterações" no Quadro: abre a sessão com a aba Alterações do painel. */
+  const [changesRequest, setChangesRequest] = useState<{ sessionId: string; n: number } | null>(null);
+  // O painel nasce de novo a cada troca de sessão: o pedido vale só até sair dela.
+  useEffect(() => {
+    if (changesRequest && changesRequest.sessionId !== selectedId) setChangesRequest(null);
+  }, [selectedId, changesRequest]);
   const openFromChat = (sessionId: string, path: string, diff: boolean) => {
     setCodeRequest((r) => ({ sessionId, path, diff, n: (r?.n ?? 0) + 1 }));
   };
@@ -1596,6 +1602,11 @@ export default function App() {
                 setSelectedId(id);
                 setView("sessions");
               }}
+              onReview={(id) => {
+                setSelectedId(id);
+                setView("sessions");
+                setChangesRequest((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
+              }}
               onBack={() => setView("sessions")}
               backTo={current?.title}
               onConnect={() => setSettingsOpen(true)}
@@ -1829,6 +1840,7 @@ export default function App() {
                   root={current.cwd}
                   searchSignal={findSignal}
                   openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
+                  changesRequest={changesRequest?.sessionId === current.id ? changesRequest.n : 0}
                   sideSignal={sideSignal}
                   showSummary={summaryRequest?.id === current.id}
                   onLayout={setCodeLayout}

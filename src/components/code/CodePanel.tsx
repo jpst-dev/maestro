@@ -166,6 +166,8 @@ type Props = {
   openRequest?: { path: string; diff: boolean; n: number } | null;
   /** Muda a cada pedido de abrir/recolher o painel da sessão (botão da faixa e atalho). */
   sideSignal?: number;
+  /** Pedido para abrir a aba Alterações (o "Revisar alterações" do Quadro); muda a cada pedido. */
+  changesRequest?: number;
   showSummary?: boolean;
   /** Avisa o app se o editor está aberto e se a coluna está aberta, para ajustar a largura. */
   onLayout?: (layout: { editor: boolean; expanded: boolean }) => void;
@@ -183,7 +185,7 @@ type Props = {
   ship?: ShipProps;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, showSummary, onLayout, showEditor, fileRequest, onFiles, summary, browser, ship }: Props) {
+export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, changesRequest = 0, showSummary, onLayout, showEditor, fileRequest, onFiles, summary, browser, ship }: Props) {
   const panel = panelOf(sessionId);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -677,6 +679,17 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     setCollapsed(!layout.collapsed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sideSignal]);
+
+  const lastChangesRequest = useRef(0);
+  useEffect(() => {
+    if (!changesRequest || changesRequest === lastChangesRequest.current) return;
+    lastChangesRequest.current = changesRequest;
+    panel.inspector = "files";
+    panel.mode = "changes";
+    setCollapsed(false);
+    refreshChanges();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [changesRequest]);
 
   const lastOpenRequest = useRef(0);
   useEffect(() => {
