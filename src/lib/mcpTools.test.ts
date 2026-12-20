@@ -350,3 +350,24 @@ describe("mepro_comment", () => {
     expect((await runTool("mepro_comment", { body: "x" }, ctx({ sessionId: "c", sessions: [card] }))).text).toContain("não está conectado");
   });
 });
+
+describe("mr_reply", () => {
+  const tab: Session = { id: "c", projectId: "p2", title: "PI-6034", status: "finished", branch: "feature/PI-6034", cwd: "C:/wt/PI-6034/meweb" };
+
+  it("manda as respostas da sessão para a janela de confirmação", async () => {
+    const replyThreads = vi.fn(async () => "Respostas enviadas no MR !418: d1 (resolvido).");
+    const c = ctx({ sessionId: "c", sessions: [...sessions, tab], replyThreads });
+    const r = await runTool("mr_reply", { replies: [{ thread: " d1 ", body: " Feito ", resolve: true }, { thread: "d2", body: "Mantive porque…" }] }, c);
+    expect(r).toEqual({ ok: true, text: "Respostas enviadas no MR !418: d1 (resolvido)." });
+    expect(replyThreads).toHaveBeenCalledWith("c", [{ thread: "d1", body: "Feito", resolve: true }, { thread: "d2", body: "Mantive porque…", resolve: false }]);
+  });
+
+  it("recusa sem branch, sem respostas completas ou sem GitLab", async () => {
+    const replyThreads = vi.fn();
+    expect((await runTool("mr_reply", { replies: [{ thread: "d1", body: "x" }] }, ctx({ sessionId: "c", sessions: [{ ...tab, branch: null }], replyThreads }))).ok).toBe(false);
+    expect((await runTool("mr_reply", { replies: [] }, ctx({ sessionId: "c", sessions: [tab], replyThreads }))).ok).toBe(false);
+    expect((await runTool("mr_reply", { replies: [{ thread: "d1", body: "x" }, { thread: "", body: "y" }] }, ctx({ sessionId: "c", sessions: [tab], replyThreads }))).text).toContain("precisa de thread");
+    expect((await runTool("mr_reply", { replies: [{ thread: "d1", body: "x" }] }, ctx({ sessionId: "c", sessions: [tab] }))).text).toContain("não está conectado");
+    expect(replyThreads).not.toHaveBeenCalled();
+  });
+});

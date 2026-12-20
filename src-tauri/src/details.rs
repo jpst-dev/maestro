@@ -186,7 +186,13 @@ pub fn gitlab_review(base: &str, token: &str, project: &str, branch: &str) -> St
             .iter()
             .map(|n| format!("@{}: {}", n.pointer("/author/username").and_then(Value::as_str).unwrap_or("?"), n.get("body").and_then(Value::as_str).unwrap_or("").trim()))
             .collect();
-        out.push(format!("## Discussão{}\n{}", if path.is_empty() { String::new() } else { format!(" em {path}{line}") }, thread.join("\n")));
+        // O id do fio vai junto: é por ele que o Claude responde (ferramenta mr_reply).
+        let id = d.get("id").and_then(Value::as_str).unwrap_or("");
+        out.push(format!(
+            "## Discussão{} (fio {id})\n{}",
+            if path.is_empty() { String::new() } else { format!(" em {path}{line}") },
+            thread.join("\n")
+        ));
     }
     out.join("\n\n")
 }

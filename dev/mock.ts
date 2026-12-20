@@ -260,7 +260,9 @@ mockIPC(
         store[a.key] = a.value;
         return null;
       case "gitlab_status":
-        return vitrine ? null : { username: "joao", name: "João", scopes: ["read_api"], expiresAt: null };
+        return vitrine ? null : { username: "joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
+      case "gitlab_reply":
+        return `Respostas enviadas no MR: ${(a.replies as { thread: string; resolve: boolean }[]).map((r) => r.thread + (r.resolve ? " (resolvido)" : "")).join(", ")}.`;
       case "mepro_status":
         return true;
       case "mepro_cards":
@@ -573,6 +575,8 @@ declare global {
       /** Chama create_task como um Claude chamaria; `extra` leva outros argumentos (ex.: { bug: "PF-94400" }) e `sessionId` diz de qual aba veio. */
       task: (project: string, name: string, from?: string, extra?: Record<string, unknown>, sessionId?: string) => Promise<void>;
       activity: (id: string, status: string, summary?: string, error?: string) => Promise<void>;
+      /** Qualquer ferramenta do MCP do app, como o Claude da aba `sessionId` chamaria (ex.: mr_reply). */
+      tool: (sessionId: string, tool: string, args: Record<string, unknown>) => Promise<void>;
       usage: (id: string, usage: Record<string, unknown>) => Promise<void>;
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
       chat: (id: string, ask?: boolean) => Promise<void>;
@@ -602,6 +606,7 @@ const footerLine = (mode: string) => `\r\n${FOOTER[mode]}`;
 window.preview = {
   task: (project, name, from = "", extra = {}, sessionId = "") =>
     emit("mcp://call", { requestId: ++mcpRequest, sessionId, tool: "create_task", args: { project, name, from, ...extra } }),
+  tool: (sessionId, tool, args) => emit("mcp://call", { requestId: ++mcpRequest, sessionId, tool, args }),
   activity: (id, status, summary, error) =>
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),

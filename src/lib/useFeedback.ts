@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import type { Session } from "../types";
 import { buildsOf, crOf, currentBuilds, type BuildState, type ChangeRequest, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
-import { canResumeWith, decideFeedback, feedbackFor, type Feedback } from "./feedback";
+import { canResumeWith, commentsTail, decideFeedback, feedbackFor, type Feedback } from "./feedback";
 import { feedbackTransaction, initialNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
 import { openRequests } from "./permissions";
 import { resumeWithFollowup } from "./restore";
@@ -14,6 +14,8 @@ type Snapshot = {
   settings: Settings;
   mrs: Record<string, ChangeState>;
   builds: Record<string, BuildState>;
+  /** O token do GitLab escreve (escopo `api`): o Claude pode responder os fios pelo app. */
+  gitlabReply?: boolean;
 };
 
 function feedbackOf(s: Session, { mrs, builds }: Snapshot) {
@@ -21,7 +23,12 @@ function feedbackOf(s: Session, { mrs, builds }: Snapshot) {
 }
 
 /** O terminal recebe só o pedido e o caminho da nota, nunca os logs. */
-async function prepareFeedback(s: Session, fb: Feedback, { settings, mrs, builds }: Snapshot) {
+async function prepareFeedback(s: Session, fb: Feedback, snapshot: Snapshot) {
+  const message = fb.kind === "comments" ? `${fb.message} ${commentsTail(!!snapshot.gitlabReply)}` : fb.message;
+  return withDetails(s, { ...fb, message }, snapshot);
+}
+
+async function withDetails(s: Session, fb: Feedback, { settings, mrs, builds }: Snapshot) {
   const { githubUrl, gitlabUrl, teamcityUrl, jenkinsUrl } = settings;
   const pr = crOf(mrs[s.id]);
   const failed = fb.kind === "ci" ? currentBuilds(pr, buildsOf(builds[s.id])).filter((b) => b.ci === "failed") : [];

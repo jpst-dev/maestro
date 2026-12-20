@@ -190,6 +190,17 @@ pub fn tools() -> Value {
             }, "required": ["body"] }
         },
         {
+            "name": "mr_reply",
+            "description": "Responde fios de revisão do MR desta sessão no GitLab e, se pedido, marca como resolvidos. Use depois do push, com as respostas que você já mostrou no chat. O app mostra tudo ao usuário numa janela e só envia se ele aprovar. Resolva só os fios que você ajustou; quando discordar ou precisar de decisão, responda sem resolver. O id de cada fio está na nota dos comentários (\"fio <id>\").",
+            "inputSchema": { "type": "object", "properties": {
+                "replies": { "type": "array", "description": "Uma resposta por fio.", "items": { "type": "object", "properties": {
+                    "thread": { "type": "string", "description": "Id do fio (da nota dos comentários)." },
+                    "body": { "type": "string", "description": "A resposta, em Markdown do GitLab, curta: o que mudou ou por que não mudou." },
+                    "resolve": { "type": "boolean", "description": "true para marcar o fio como resolvido depois de responder." }
+                }, "required": ["thread", "body"] } }
+            }, "required": ["replies"] }
+        },
+        {
             "name": "close_task",
             "description": "Pede para fechar outra sessão do Maestro (ex.: subtarefa com MR mergeado). O usuário sempre confirma na janela do app; numa worktree, ele também decide se remove a pasta, depois de o app mostrar o que se perderia. A branch e os commits ficam.",
             "inputSchema": { "type": "object", "properties": {
@@ -458,7 +469,7 @@ mod tests {
 
         let list = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), |_, _| unreachable!()).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "commit_info", "mepro_comment", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
+        assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "commit_info", "mepro_comment", "mr_reply", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
         let tools = list["result"]["tools"].as_array().unwrap();
         let create = &tools.iter().find(|t| t["name"] == "create_task").unwrap()["inputSchema"]["properties"];
         assert!(create["base"]["description"].as_str().unwrap().contains("branch padrão do remoto"));

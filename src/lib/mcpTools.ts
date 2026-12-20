@@ -49,7 +49,11 @@ export type McpContext = {
   renameSession: (id: string, title: string) => void;
   /** Mostra o comentário ao usuário e, se ele aprovar, posta no card do ME.PRO; diz o que aconteceu. */
   postComment?: (key: string, body: string) => Promise<string>;
+  /** Mostra as respostas aos fios do MR e, se o usuário aprovar, envia ao GitLab; diz o que aconteceu. */
+  replyThreads?: (sessionId: string, replies: ThreadReplyInput[]) => Promise<string>;
 };
+
+export type ThreadReplyInput = { thread: string; body: string; resolve: boolean };
 
 export type ToolResult = { ok: boolean; text: string };
 
@@ -274,6 +278,19 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (!body) return { ok: false, text: "Comentário vazio." };
       if (!ctx.postComment) return { ok: false, text: "O ME.PRO não está conectado no Maestro (Configurações › Integrações)." };
       return { ok: true, text: await ctx.postComment(key, body) };
+    }
+
+    case "mr_reply": {
+      const s = ctx.sessions.find((x) => x.id === ctx.sessionId);
+      if (!s?.branch) return { ok: false, text: "Esta sessão não está numa branch com MR." };
+      const list = Array.isArray(args.replies) ? args.replies : [];
+      const replies = list
+        .map((r: Record<string, unknown>) => ({ thread: str(r?.thread), body: str(r?.body), resolve: r?.resolve === true }))
+        .filter((r) => r.thread && r.body);
+      if (!replies.length) return { ok: false, text: "Nenhuma resposta: informe replies com thread e body." };
+      if (replies.length !== list.length) return { ok: false, text: "Toda resposta precisa de thread (id do fio) e body." };
+      if (!ctx.replyThreads) return { ok: false, text: "O GitLab não está conectado no Maestro (Configurações › Integrações)." };
+      return { ok: true, text: await ctx.replyThreads(s.id, replies) };
     }
 
     case "close_task": {

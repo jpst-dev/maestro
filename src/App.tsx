@@ -7,7 +7,8 @@ import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage,
 import { cardUrl, firstMessage, reuseTarget, type TaskPlan } from "./lib/source";
 import { bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
-import { runTool, type McpContext } from "./lib/mcpTools";
+import { runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
+import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
@@ -697,6 +698,7 @@ export default function App() {
 
   // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
   // é registrado uma vez; o estado atual vem por esta ref.
+  const [replying, setReplying] = useState<{ sessionId: string; replies: ThreadReplyInput[]; resolve: (text: string) => void } | null>(null);
   const mcpRef = useRef<Omit<McpContext, "sessionId">>(null!);
   mcpRef.current = {
     projects: allProjects,
@@ -767,6 +769,11 @@ export default function App() {
           await invoke("mepro_comment", { key, body });
           return `Comentário enviado ao card ${key}.`;
         }
+      : undefined,
+    // Resposta aos fios do MR: sempre passa pela janela, com o texto editável.
+    replyThreads: gitlab
+      ? (sessionId, replies) =>
+          new Promise<string>((resolve) => setReplying({ sessionId, replies, resolve }))
       : undefined,
     // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
     // (confere o que se perderia); sem, uma pergunta simples.
@@ -897,7 +904,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mepro, missingWork]);
 
-  const sendFeedback = useFeedback({ sessions, settings, mrs, builds }, setSessions);
+  const sendFeedback = useFeedback({ sessions, settings, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
 
   // Segunda linha da lateral: os comentários do MR esperando você.
   const mrNotes = useMemo(() => {
@@ -1988,6 +1995,41 @@ export default function App() {
         />
       )}
 
+      {replying && (() => {
+        const s = sessions.find((x) => x.id === replying.sessionId);
+        const cr = crOf(mrs[replying.sessionId]);
+        const finish = (text: string) => {
+          replying.resolve(text);
+          setReplying(null);
+        };
+        return (
+          <ThreadReplyDialog
+            title={cr ? `${crKind(cr.provider)} ${crRef(cr)}${s ? ` · ${s.title}` : ""}` : (s?.title ?? "MR")}
+            replies={replying.replies}
+            threads={cr?.threads ?? []}
+            onCancel={() => finish("O usuário não enviou as respostas. Pergunte o que ajustar.")}
+            onSend={async (replies) => {
+              if (!s?.branch) return "A sessão não está mais numa branch.";
+              try {
+                const text = await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, replies });
+                const edited = replies.some((r, i) => r.body !== replying.replies[i]?.body.trim() || r.resolve !== replying.replies[i]?.resolve);
+                finish(edited ? `${text} O usuário ajustou o texto ou o "resolvido" antes de enviar.` : text);
+                refreshMrs();
+                return null;
+              } catch (e) {
+                const msg = String(e).replace(/^Error: /, "");
+                // Parte já saiu: repetir duplicaria. Fecha e conta ao Claude o que aconteceu.
+                if (msg.includes("Já saíram")) {
+                  finish(`Envio parcial: ${msg}`);
+                  refreshMrs();
+                  return null;
+                }
+                return msg;
+              }
+            }}
+          />
+        );
+      })()}
       {closing && (
         <CloseSessionDialog
           session={closing}

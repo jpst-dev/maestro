@@ -89,7 +89,7 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
       message:
         `O ${pr} tem ${threads.length === 1 ? "1 comentário de revisão aberto" : `${threads.length} comentários de revisão abertos`} esperando você (${shown}${more}). ` +
         `Leia cada fio, faça os ajustes que concordar e, se discordar de algum, me explique antes de mudar. ` +
-        `No fim, me dê para cada fio uma resposta curta (quem comentou, onde e o que mudou). Não responda nem resolva os fios no GitLab. ${TAIL}`,
+        `No fim, me dê para cada fio uma resposta curta (quem comentou, onde e o que mudou). ${TAIL}`,
     };
   }
   if (open.review === "changes")
@@ -112,6 +112,17 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
       message: `O ${pr} tem conflito com ${open.targetBranch || "a branch de destino"}. Faça git fetch e merge de origin/${open.targetBranch || "main"} nesta branch, resolva os conflitos com cuidado e me mostre o que decidiu. ${TAIL}`,
     };
   return null;
+}
+
+/**
+ * Fecho do pedido de comentários: com token que escreve (escopo `api`), o
+ * Claude manda as respostas pela ferramenta do app, que mostra tudo antes de
+ * enviar; sem ele, não mexe nos fios.
+ */
+export function commentsTail(canReply: boolean): string {
+  return canReply
+    ? "Depois do push, mande as respostas pela ferramenta mr_reply do claude-workspace, com o id de cada fio (está na nota). Resolva só os fios que você ajustou; quando discordar, responda sem resolver. O app me mostra tudo antes de enviar."
+    : "Não responda nem resolva os fios no GitLab.";
 }
 
 /**

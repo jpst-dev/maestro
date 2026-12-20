@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import { applyFeedbackAction, canResumeWith, decideFeedback, feedbackFor, recordFeedback } from "./feedback";
+import { applyFeedbackAction, canResumeWith, commentsTail, decideFeedback, feedbackFor, recordFeedback } from "./feedback";
 import { cardStatus, ciKey, crOf, threadNotice, type Build, type ChangeRequest, type ReviewThread } from "./board";
 import { resumeLabel } from "../components/FeedbackControls";
 
@@ -225,7 +225,8 @@ describe("comentários abertos do MR", () => {
     expect(fb.action).toBe("Pedir ajustes e push");
     expect(fb.message).toContain("MR !418");
     expect(fb.message).toContain("Marina em FrsService.cs:142; Rafael");
-    expect(fb.message).toContain("Não responda nem resolva os fios no GitLab");
+    expect(commentsTail(false)).toBe("Não responda nem resolva os fios no GitLab.");
+    expect(commentsTail(true)).toContain("mr_reply");
     expect(fb.message).not.toContain("\n");
   });
 
