@@ -1,12 +1,13 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
+import { SearchIcon, AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
 import { saveFlag, storedFlag } from "../lib/layout";
+import { matchesSearch } from "../lib/search";
 import { ago } from "../lib/glance";
 import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { groupByWork, storyState, workChips, type StoryGroup, type WorkChip } from "../lib/work";
@@ -58,6 +59,40 @@ type Props = {
 const CI_LABEL = { running: "CI rodando", passed: "CI passou", failed: "CI falhou" } as const;
 const BUILD_STATE = { none: "sem resultado", running: "rodando", passed: "passou", failed: "falhou" } as const;
 
+/**
+ * Setas entre os cartões: vai para o cartão mais próximo na direção, pela posição
+ * na tela, então vale igual para raias, linhas por projeto, PDD e grade de paradas.
+ */
+function moveFocus(e: ReactKeyboardEvent<HTMLElement>) {
+  const dir = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key];
+  const from = e.target as HTMLElement;
+  if (!dir || !from.classList.contains("board-card-main") || e.altKey || e.ctrlKey || e.metaKey) return;
+  const a = from.getBoundingClientRect();
+  const ax = a.left + a.width / 2;
+  const ay = a.top + a.height / 2;
+  let best: HTMLElement | null = null;
+  let bestScore = Infinity;
+  for (const el of e.currentTarget.querySelectorAll<HTMLElement>(".board-card-main")) {
+    if (el === from) continue;
+    const b = el.getBoundingClientRect();
+    const dx = b.left + b.width / 2 - ax;
+    const dy = b.top + b.height / 2 - ay;
+    // Só o que está à frente na direção; o desvio lateral pesa mais que a distância.
+    const along = dx * dir[0] + dy * dir[1];
+    if (along <= 1) continue;
+    const across = Math.abs(dir[0] ? dy : dx);
+    const score = along + across * 3;
+    if (score < bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  if (!best) return;
+  e.preventDefault();
+  best.focus();
+  best.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 /** "GitHub, TeamCity e Jenkins" */
 const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} e ${names[names.length - 1]}`);
 
@@ -86,11 +121,32 @@ export function Board(p: Props) {
   const chips = workChips(p.sessions, p.trees, p.cards);
   const filter =
     projectId && (withSessions.some((x) => x.id === projectId) || chips.some((c) => `w:${c.key}` === projectId)) ? projectId : null;
-  const sessions = !filter
+  // "Filtrar" (atalho /): mesmas regras da busca da barra lateral (título, chave, branch, projeto…), sem acento.
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  // O título do card (ME.PRO/Jira) também conta: no Quadro é ele que aparece quando a aba tem só a branch.
+  const found = (s: Session) => {
+    const key = meproKey(s) ?? s.card?.key;
+    const cardTitle = key ? p.cards[key]?.titulo : undefined;
+    return matchesSearch(cardTitle ? { ...s, title: `${s.title} ${cardTitle}` } : s, p.projects.find((x) => x.id === s.projectId), query);
+  };
+  const sessions = (!filter
     ? p.sessions
     : filter.startsWith("w:")
       ? p.sessions.filter((s) => s.work?.key === filter.slice(2))
-      : p.sessions.filter((s) => s.projectId === filter);
+      : p.sessions.filter((s) => s.projectId === filter)
+  ).filter(found);
   // Filtro num PDD: as histórias viram raias que atravessam as colunas.
   const pdd = filter?.startsWith("w:") ? groupByWork(p.sessions, p.cards, p.trees, false).pdds.find((g) => g.work.key === filter.slice(2)) : undefined;
   const storyMode = !!pdd && pdd.stories.length > 0;
@@ -138,7 +194,7 @@ export function Board(p: Props) {
   if (idleCount) summary.push({ lane: "idle", count: idleCount, label: `${idleCount === 1 ? "parada" : "paradas"} · nada rodando` });
 
   return (
-    <div className="board">
+    <div className="board" onKeyDown={moveFocus}>
       <div className="board-bar">
         {/* Volta para a sessão aberta antes do Quadro (Esc); o destino fica na dica. */}
         <button type="button" className="icon-btn board-back" aria-label={backLabel} data-tip={`${backLabel} (Esc)`} data-tip-side="below-start" onClick={p.onBack}>
@@ -196,8 +252,9 @@ export function Board(p: Props) {
           </button>
         )}
       </div>
-      {(withSessions.length > 1 || chips.length > 0) && (
+      {p.sessions.length > 0 && (
         <div className="board-tools">
+        {(withSessions.length > 1 || chips.length > 0) ? (
         <div className="board-filter" role="group" aria-label="Projeto">
           <button type="button" aria-pressed={!filter} onClick={() => setProjectId(null)}>
             Todos <span className="board-count">{p.sessions.length}</span>
@@ -225,10 +282,12 @@ export function Board(p: Props) {
             </button>
           ))}
         </div>
+        ) : (
+          <span className="spacer" />
+        )}
           {/* Agrupar só faz sentido sem filtro e com algo andando (parado já vira grade agrupada). */}
           {!filter && hasActiveLanes && (
             <div className="segmented segmented-sm board-group" role="group" aria-label="Agrupar">
-              <span className="board-group-label" aria-hidden="true">Agrupar</span>
               <button type="button" aria-pressed={!byProject} onClick={() => chooseGrouping(false)} data-tip="Uma coluna por estágio" data-tip-side="below-end">
                 <GroupLanesIcon />
                 Raias
@@ -239,9 +298,44 @@ export function Board(p: Props) {
               </button>
             </div>
           )}
+          <label className="board-search" data-filled={query ? true : undefined}>
+            <SearchIcon />
+            <input
+              ref={searchRef}
+              type="search"
+              value={query}
+              placeholder="Filtrar"
+              aria-label="Filtrar sessões por título, chave, branch ou projeto"
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                // Esc limpa; com o campo vazio, só sai dele. Seta para baixo vai para o primeiro cartão.
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  if (query) setQuery("");
+                  else e.currentTarget.blur();
+                }
+                if (e.key === "ArrowDown" || e.key === "Enter") {
+                  const first = e.currentTarget.closest(".board")?.querySelector<HTMLElement>(".board-card-main");
+                  if (first) {
+                    e.preventDefault();
+                    first.focus();
+                  }
+                }
+              }}
+            />
+            {!query && <kbd aria-hidden="true">/</kbd>}
+          </label>
         </div>
       )}
-      {sessions.length === 0 ? (
+      {sessions.length === 0 && query ? (
+        <div className="empty">
+          <h1>Nenhuma sessão com “{query}”</h1>
+          <p className="muted">A busca olha o título, a chave e o título do card, a branch e o projeto.</p>
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setQuery("")}>
+            Limpar a busca
+          </button>
+        </div>
+      ) : sessions.length === 0 ? (
         <div className="empty">
           <h1>Nenhuma sessão aberta</h1>
           <p className="muted">Abra uma tarefa e ela aparece aqui, andando de Trabalhando até Pronto para merge.</p>
@@ -249,7 +343,9 @@ export function Board(p: Props) {
       ) : storyMode ? (
         <StoryBoard
           pddKey={pdd!.work.key}
-          stories={pdd!.direct.length > 0 ? [...pdd!.stories, { key: "", title: "Fora das histórias", sessions: pdd!.direct, done: 0, total: 0 }] : pdd!.stories}
+          stories={(pdd!.direct.length > 0 ? [...pdd!.stories, { key: "", title: "Fora das histórias", sessions: pdd!.direct, done: 0, total: 0 }] : pdd!.stories)
+            .map((h) => (query ? { ...h, sessions: h.sessions.filter(found) } : h))
+            .filter((h) => !query || h.sessions.length > 0)}
           states={p.states}
           builds={p.builds}
           card={card}
