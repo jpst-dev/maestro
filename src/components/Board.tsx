@@ -339,7 +339,7 @@ function waitingReason(requests: OpenRequest[]): string {
 }
 
 /**
- * Um card responde, de cima para baixo: de quem é (etiqueta do projeto) e há
+ * Um card responde, de cima para baixo: de quem é (sigla e nome do projeto) e há
  * quanto tempo, o que é (título), o que está acontecendo (chave do card e
  * último passo), como está o PR (pílulas com ícone) e, só quando há, a ação.
  * Em "Precisa de você" uma faixa no topo diz o motivo. Cada informação
@@ -402,7 +402,7 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
       <button type="button" className="board-card-main" onClick={onOpen} title={context}>
         <span className="board-card-ctx">
           <span className="board-proj">
-            <Monogram project={project} size={14} />
+            <Monogram project={project} size={16} />
             <span className="board-proj-name">{project.name}</span>
           </span>
           {working && (

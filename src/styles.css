@@ -1144,9 +1144,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .board-card-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: var(--space-3) var(--space-3) var(--space-2); border: none; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
 .board-card-ctx { display: flex; align-items: center; gap: 6px; min-width: 0; height: 20px; font-size: var(--text-xs); color: var(--muted); }
 .board-card-ctx > * { flex-shrink: 0; }
-/* Etiqueta do projeto: sigla + nome na cor dele. A linha de cima é só dela e do tempo,
+/* Projeto: sigla colorida + nome em texto comum. A linha de cima é só dele e do tempo,
    para o nome caber inteiro mesmo em raia estreita (a chave do card desce para a atividade). */
-.board-proj { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 1 !important; min-width: 0; max-width: 100%; height: 20px; padding: 0 var(--space-2) 0 3px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--pc) 16%, transparent); color: color-mix(in srgb, var(--pc) 78%, var(--text)); font-weight: 600; }
+.board-proj { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 1 !important; min-width: 0; max-width: 100%; color: var(--muted); }
 .board-proj-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-age { margin-left: auto; padding-left: var(--space-2); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
 .board-age[data-old] { color: var(--attention-text); }
