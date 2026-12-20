@@ -219,3 +219,10 @@ it("Por projeto: uma linha por projeto, quem pede você primeiro, sem repetir o 
   expect(html).not.toContain("Tarefa idle");
   expect(html).not.toContain("board-proj-name");
 });
+
+it("mostra o campo Filtrar com o atalho /", () => {
+  const html = render([session("a", { status: "working" })]);
+  expect(html).toContain('aria-label="Filtrar sessões por título, chave, branch ou projeto"');
+  expect(html).toContain('placeholder="Filtrar"');
+  expect(html).toContain('<kbd aria-hidden="true">/</kbd>');
+});
