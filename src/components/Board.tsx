@@ -1,7 +1,7 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
-import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState } from "../lib/board";
+import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
@@ -114,18 +114,39 @@ export function Board(p: Props) {
   const latest = Math.max(0, ...Object.values(p.checkedAt));
   const time = latest ? new Date(latest).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
   const providers = joinNames(p.connected);
+  const backLabel = p.backTo ? `Voltar para ${p.backTo}` : "Voltar às sessões";
+  // Contagem das raias do meio, de todas as sessões filtradas (também no modo PDD).
+  const SUMMARY: { lane: Lane; one: string; many: string }[] = [
+    { lane: "action", one: "precisa de você", many: "precisam de você" },
+    { lane: "working", one: "trabalhando", many: "trabalhando" },
+    { lane: "review", one: "em revisão", many: "em revisão" },
+    { lane: "ready", one: "pronta", many: "prontas" },
+  ];
+  const summary = SUMMARY.map((x) => {
+    const count = laneSessions(sessions, x.lane, p.states, p.builds).length;
+    return { lane: x.lane, count, label: count === 1 ? x.one : x.many };
+  }).filter((x) => x.count > 0);
 
   return (
     <div className="board">
       <div className="board-bar">
-        <div className="board-head">
-          {/* Trilha de volta: diz para onde volta, sem disputar com o título. */}
-          <button type="button" className="board-back" data-tip="Esc" data-tip-side="below-start" onClick={p.onBack}>
-            <BackIcon />
-            <span>{p.backTo ? `Voltar para ${p.backTo}` : "Voltar às sessões"}</span>
-          </button>
-          <h1>Quadro</h1>
-        </div>
+        {/* Volta para a sessão aberta antes do Quadro (Esc); o destino fica na dica. */}
+        <button type="button" className="icon-btn board-back" aria-label={backLabel} data-tip={`${backLabel} (Esc)`} data-tip-side="below-start" onClick={p.onBack}>
+          <BackIcon />
+        </button>
+        <h1>Quadro</h1>
+        {/* Resumo das raias do meio: o que pede você primeiro. */}
+        {summary.length > 0 && (
+          <div className="board-summary" aria-label="Resumo do quadro">
+            {summary.map((x) => (
+              <span key={x.lane} data-lane={x.lane} data-tip={`${x.count} ${x.label}`} data-tip-side="below">
+                <span className="board-dot" aria-hidden="true" />
+                <b>{x.count}</b>
+                <span className="board-summary-label">{x.label}</span>
+              </span>
+            ))}
+          </div>
+        )}
         <span className="spacer" />
         {p.archivedCount > 0 && (
           <button type="button" className="btn btn-ghost btn-small" onClick={p.onShowArchived} data-tip="Sessões arquivadas depois do merge">
@@ -135,14 +156,29 @@ export function Board(p: Props) {
         )}
         {/* Só a hora fica à vista; de onde veio está na dica. Sem conexão, o botão ao lado já diz o que falta. */}
         {p.connected.length > 0 && (
-          <span className="board-live" data-live={!!time || undefined} data-tip={time ? `${providers} · última consulta às ${time}` : undefined} data-tip-side="below-end">
-            {time ?? `Buscando no ${providers}…`}
+          <span className="board-live" data-tip={time ? `${providers} · última consulta às ${time}` : undefined} data-tip-side="below-end">
+            {time ? (
+              <>
+                <span className="board-live-label">Atualizado às </span>
+                {time}
+              </>
+            ) : (
+              `Buscando no ${providers}…`
+            )}
           </span>
         )}
         {p.connected.length > 0 ? (
-          <button type="button" className="btn btn-ghost btn-small board-refresh" onClick={p.onRefresh} disabled={p.refreshing} data-spin={p.refreshing || undefined}>
+          <button
+            type="button"
+            className="icon-btn board-refresh"
+            aria-label={p.refreshing ? "Atualizando" : "Atualizar"}
+            data-tip={p.refreshing ? "Atualizando…" : "Atualizar agora"}
+            data-tip-side="below-end"
+            onClick={p.onRefresh}
+            disabled={p.refreshing}
+            data-spin={p.refreshing || undefined}
+          >
             <RefreshIcon />
-            {p.refreshing ? "Atualizando…" : "Atualizar"}
           </button>
         ) : (
           <button type="button" className="btn btn-primary btn-small" onClick={p.onConnect} data-tip="Sem GitHub, GitLab ou servidor de build, o Quadro mostra só o estado do Claude" data-tip-side="below-end">
@@ -197,7 +233,19 @@ export function Board(p: Props) {
         <div className="board-columns">
           {columns.map(({ lane, items }) => {
             const edge = lane.id === "idle" || lane.id === "merged" ? lane.id : null;
-            if (!items.length && (edge || filter || !hasActiveLanes)) return null;
+            if (!items.length && (edge || !hasActiveLanes)) return null;
+            // Raia do meio vazia vira trilho fino: o nome continua à vista e o espaço vai para quem tem cartão.
+            if (!items.length)
+              return (
+                <section key={lane.id} className="board-column" aria-label={`${lane.label}, nenhuma sessão`} data-lane={lane.id} data-folded data-empty>
+                  <header data-tip={lane.hint} data-tip-side="below-start">
+                    <span className="board-fold">
+                      <span className="board-lane-name">{lane.label}</span>
+                      <span className="board-count">0</span>
+                    </span>
+                  </header>
+                </section>
+              );
             // Um PR já mergeado ainda pode ter uma sessão pedindo autorização.
             const foldable = edge !== null && !items.some((s) => s.status === "input");
             const folded = foldable && (folds[edge] ?? hasActiveLanes);
@@ -227,7 +275,6 @@ export function Board(p: Props) {
                   )}
                 </header>
                 {!folded && items.map(card)}
-                {items.length === 0 && <p className="muted small board-empty">Nada aqui</p>}
               </section>
             );
           })}
@@ -254,15 +301,30 @@ function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: St
   const all = stories.flatMap((h) => h.sessions);
   // Parada e Mergeado só aparecem quando têm abas; as do meio ficam sempre.
   const lanes = LANES.map((l) => ({ ...l, items: laneSessions(all, l.id, states, builds) })).filter((l) => (l.id !== "idle" && l.id !== "merged") || l.items.length > 0);
-  const cols = { "--lanes": lanes.length } as CSSProperties;
+  // Raia sem aba vira trilho estreito (ponto + 0, nome na dica): as histórias cabem em 1180 px sem rolar de lado.
+  // "Precisa de você" ganha mais largura, como no quadro comum, para o motivo e os botões caberem.
+  const track = (l: (typeof lanes)[number]) => (!l.items.length ? 36 : l.id === "action" ? 240 : 160);
+  const cols = {
+    "--lanes": lanes.length,
+    "--story-cols": `minmax(140px, var(--story-w)) ${lanes.map((l) => (l.items.length ? `minmax(${track(l)}px, ${l.id === "action" ? 440 : 400}px)` : "36px")).join(" ")}`,
+    "--story-min": `${140 + lanes.reduce((n, l) => n + track(l) + 8, 0)}px`,
+  } as CSSProperties;
   return (
     <div className="board-stories" style={cols}>
       <div className="board-story-head">
         <span className="board-story-label">Histórias de {pddKey}</span>
         {lanes.map((l) => (
-          <span key={l.id} className="board-lane-h" data-lane={l.id} data-tip={l.hint} data-tip-side="below-start">
+          <span
+            key={l.id}
+            className="board-lane-h"
+            data-lane={l.id}
+            data-empty={l.items.length === 0 || undefined}
+            aria-label={l.items.length ? undefined : `${l.label}, nenhuma aba`}
+            data-tip={l.items.length ? l.hint : `${l.label}: nenhuma aba`}
+            data-tip-side="below-start"
+          >
             <span className="board-dot" />
-            <span className="board-lane-name">{l.label}</span>
+            {l.items.length > 0 && <span className="board-lane-name">{l.label}</span>}
             <span className="board-count">{l.items.length}</span>
           </span>
         ))}
@@ -301,7 +363,7 @@ function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: St
               </div>
             ) : (
               lanes.map((l) => (
-                <div key={l.id} className="board-story-cell" data-lane={l.id}>
+                <div key={l.id} className="board-story-cell" data-lane={l.id} data-empty={l.items.length === 0 || undefined}>
                   {laneSessions(h.sessions, l.id, states, builds).map(card)}
                 </div>
               ))
