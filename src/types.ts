@@ -112,6 +112,11 @@ export type Session = {
   feedback?: { key: string; at: number };
   /** Todos os avisos enviados nesta sessão, mas só as correções automáticas contam para o limite. */
   automation?: { count: number; keys: string[]; lastAt?: number; paused?: boolean };
+  /**
+   * Aba pausada que vai retomar já com um pedido do MR (`claude --resume`
+   * com o texto). Some quando o terminal abre; só vale com o app aberto.
+   */
+  followup?: { key: string; text: string };
   /** Chave reservada antes de escrever no terminal, até a confirmação do Enter. */
   pendingFeedback?: string;
   /** Não repetir automaticamente se o preparo ou a entrega ao terminal falhou. */

@@ -3,9 +3,10 @@ import { flushSync } from "react-dom";
 import type { Session } from "../types";
 import { buildsOf, crOf, currentBuilds, type BuildState, type ChangeRequest, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
-import { decideFeedback, feedbackFor, type Feedback } from "./feedback";
+import { canResumeWith, decideFeedback, feedbackFor, type Feedback } from "./feedback";
 import { feedbackTransaction, initialNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
 import { openRequests } from "./permissions";
+import { resumeWithFollowup } from "./restore";
 import { saveSessions, type Settings } from "./storage";
 
 type Snapshot = {
@@ -27,15 +28,15 @@ async function prepareFeedback(s: Session, fb: Feedback, { settings, mrs, builds
   const parts = await Promise.all([
     fb.kind === "mepro" && s.mepro
       ? invoke<string>("mepro_return_details", { key: s.mepro.key })
-      : s.branch && pr && (fb.kind === "changes" || (fb.kind === "ci" && pr.ci === "failed"))
-        ? invoke<string>("review_details", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind })
+      : s.branch && pr && (fb.kind === "changes" || fb.kind === "comments" || (fb.kind === "ci" && pr.ci === "failed"))
+        ? invoke<string>("review_details", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind === "ci" ? "ci" : "changes" })
         : "",
     failed.length ? invoke<string>("build_details", { teamcityUrl, jenkinsUrl, builds: failed }) : "",
   ]);
   const text = parts.filter((part) => part.trim()).join("\n\n");
   if (!text) return fb.message;
   const path = await invoke<string>("session_note", { id: s.id, name: `retorno-${fb.kind}`, text: `# ${fb.label}\n\n${text}\n` });
-  const label = { ci: "O que falhou e o fim dos logs", changes: "Os comentários de review", conflict: "Os detalhes", mepro: "Os comentários e anexos do card" };
+  const label = { ci: "O que falhou e o fim dos logs", changes: "Os comentários de review", comments: "Os fios completos", conflict: "Os detalhes", mepro: "Os comentários e anexos do card" };
   return `${fb.message} ${label[fb.kind]} estão em ${path}.`;
 }
 
@@ -99,5 +100,22 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     }
   }, [sessions, mrs, builds, settings.feedbackMode, send, setSessions]);
 
-  return (id: string, fb: Feedback) => send(id, { origin: "manual", fb });
+  // Aba pausada não tem Claude para receber o texto: retoma a conversa já com o pedido.
+  const resume = useCallback(async (id: string, fb: Feedback) => {
+    const start = latest.current.sessions.find((s) => s.id === id);
+    if (!start || !canResumeWith(start)) return;
+    let text: string;
+    try {
+      text = await prepareFeedback(start, fb, latest.current);
+    } catch {
+      text = fb.message;
+    }
+    setSessions((prev) => prev.map((s) => s.id === id && canResumeWith(s) ? resumeWithFollowup(s, fb.key, text) : s));
+  }, [setSessions]);
+
+  return (id: string, fb: Feedback) => {
+    const s = latest.current.sessions.find((x) => x.id === id);
+    if (s && canResumeWith(s)) void resume(id, fb);
+    else send(id, { origin: "manual", fb });
+  };
 }

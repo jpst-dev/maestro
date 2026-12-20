@@ -28,6 +28,17 @@ describe("avisos ao maestro", () => {
     expect(childNews([tab("a", "PI-2")], () => cr({ draft: true }))).toEqual([]);
   });
 
+  it("comentários abertos no MR de uma aba viram novidade, e um comentário novo, outra", () => {
+    const t = (id: string, author: string, lastNote: number, path: string | null = null) => ({ id, author, path, line: path ? 10 : null, body: "b", replies: 0, lastNote, webUrl: "u" });
+    const one = childNews([tab("a", "PI-2")], () => cr({ threads: [t("d1", "Marina", 7, "src/A.cs")] }));
+    expect(one.map((n) => n.text)).toEqual(["PI-2: MR !41 aberto para revisão", "PI-2: 1 comentário aberto no MR !41 (Marina em A.cs:10)"]);
+    const two = childNews([tab("a", "PI-2")], () => cr({ threads: [t("d1", "Marina", 7), t("d2", "Rafael", 9), t("d3", "Ana", 11)] }));
+    expect(two[1].text).toBe("PI-2: 3 comentários abertos no MR !41 (Marina; Rafael…)");
+    expect(two[1].key).not.toBe(one[1].key);
+    // Todos respondidos: nada novo.
+    expect(childNews([tab("a", "PI-2")], () => cr({ threads: [] })).length).toBe(1);
+  });
+
   it("filhas são as do mesmo PDD, sem o maestro", () => {
     const m = tab("m", "PI-1", { kind: "maestro" });
     const other = tab("x", "PI-9", { work: { key: "PI-8", kind: "pdd" } });

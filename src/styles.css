@@ -1711,3 +1711,17 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 }
 .new-task-dialog .where .choices { margin-top: var(--space-2); }
 .new-task-dialog .dialog-actions { position: sticky; bottom: calc(-1 * var(--space-5)); z-index: 1; margin-top: var(--space-4); padding: var(--space-3) 0 var(--space-5); margin-bottom: calc(-1 * var(--space-5)); background: var(--panel); border-top: 1px solid var(--border); }
+
+/* Fios abertos do MR no cartão do Quadro: quem, onde e o começo do comentário. */
+.board-threads { list-style: none; margin: 0 var(--space-3) var(--space-2); padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.board-threads li + li { border-top: 1px solid var(--border); }
+.board-threads button { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 6px var(--space-2); border: none; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.board-threads button:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.board-threads button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.board-thread-who { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: var(--text-xs); color: var(--muted); }
+.board-thread-who b { color: var(--text); font-weight: 600; white-space: nowrap; }
+.board-thread-who .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-soft-text); }
+.board-thread-replies { margin-left: auto; white-space: nowrap; }
+.board-thread-body { font-size: var(--text-xs); color: var(--text-secondary); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.board-thread-more { padding: 4px var(--space-2); color: var(--muted); }
+.summary-box .board-threads { margin: var(--space-1) 0 0; }

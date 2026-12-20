@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pausedLabel, restoreSessions, resumeRequest, toSaved } from "./restore";
+import { followupStarted, pausedLabel, restoreSessions, resumeRequest, resumeWithFollowup, toSaved } from "./restore";
 import { decideFeedback, recordFeedback } from "./feedback";
 import type { Session } from "../types";
 
@@ -86,7 +86,22 @@ describe("resumeRequest", () => {
   it("leva modelo, esforço e modo", () => {
     expect(resumeRequest(base)).toBeNull();
     const s: Session = { ...base, claudeSession: "c1", transcript: "/t.jsonl", permissionMode: "plan", usage: { model: "Opus", modelId: "claude-opus-5-5", effort: "high", contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 } };
-    expect(resumeRequest(s)).toEqual({ sessionId: "c1", transcript: "/t.jsonl", model: "claude-opus-5-5", effort: "high", permissionMode: "plan" });
+    expect(resumeRequest(s)).toEqual({ sessionId: "c1", transcript: "/t.jsonl", model: "claude-opus-5-5", effort: "high", permissionMode: "plan", followup: null });
+  });
+
+  it("retoma já com o pedido do MR e conta o envio quando o terminal abre", () => {
+    const s: Session = { ...base, status: "paused", claudeSession: "c1", restarts: 1 };
+    const next = resumeWithFollowup(s, "comments:4:9", "Ajuste os comentários");
+    expect(next.restarts).toBe(2);
+    expect(resumeRequest(next)?.followup).toBe("Ajuste os comentários");
+    // Um terminal antigo que responde depois não conta.
+    expect(followupStarted(next, 1, 5)).toBe(next);
+    const started = followupStarted(next, 2, 5);
+    expect(started.followup).toBeUndefined();
+    expect(started.feedback).toEqual({ key: "comments:4:9", at: 5 });
+    expect(started.automation).toEqual({ count: 0, keys: ["comments:4:9"] });
+    // O pedido não vai para o disco: reabrir o app não manda de novo.
+    expect(toSaved([next])[0]).not.toHaveProperty("followup");
   });
 
   it("explica a pausa", () => {

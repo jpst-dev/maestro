@@ -49,6 +49,26 @@ if (new URLSearchParams(location.search).has("retomar")) {
     { id: "b2", projectId: "p2", work: { key: "PF-94400", kind: "bug" }, parent: "PF-94400", card: { key: "PF-94533", url: "https://me.pro.mercadoe.rocks/pf-94533" }, title: "PF-94533 · [service-sheet-api] Flag Emissor", branch: "feature/PF-94533", cwd: "C:/wt/PF-94533/service-sheet-api", worktreePath: "C:/wt/PF-94533/service-sheet-api", claudeSession: "c-b2" },
   ];
 }
+// ?retomar&comentarios: MRs do GitLab com fios de revisão abertos (retorno dos comentários do MR).
+if (new URLSearchParams(location.search).has("comentarios")) {
+  const T = (id: string, author: string, path: string | null, line: number | null, body: string, lastNote: number, replies = 0) =>
+    ({ id, author, path, line, body, replies, lastNote, webUrl: `https://gitlab.com/g/r/-/merge_requests/1#note_${lastNote}` });
+  const mr = (number: number, title: string, more: Record<string, unknown>) => ({
+    provider: "gitlab", number, title, state: "open", draft: false, webUrl: `https://gitlab.com/g/r/-/merge_requests/${number}`, targetBranch: "master",
+    conflict: false, blocker: "discussions", review: "pending", approvedBy: [], comments: 3, ci: "none", ...more,
+  });
+  const reviews: Record<string, unknown> = {
+    "feature/PI-6034": mr(418, "ME.PRO PI-6034 - FRS por nível", { threads: [
+      T("d1", "Marina Lopes", "src/Frs/FrsService.cs", 142, "O nível pode vir nulo quando a filial herda a regra. Trate antes do ToList(), senão estoura na tela de aprovação.", 7),
+      T("d2", "Rafael Costa", null, null, "Falta um teste para o nível 3 obrigatório.", 9),
+    ] }),
+    "feature/PF-1234-frete": mr(421, "ME.PRO PF-1234 - Arredondamento do frete", { comments: 2, threads: [
+      T("d3", "Marina Lopes", "src/Frete/FreteCalculator.cs", 88, "Use Math.Round com MidpointRounding.AwayFromZero, igual ao resto do módulo.", 14, 1),
+    ] }),
+    "feature/PI-6037": mr(422, "ME.PRO PI-6037 - Tela de níveis", { blocker: null, comments: 0, threads: [] }),
+  };
+  (window as any).__review = (branch: string) => reviews[branch] ?? null;
+}
 /** SHA de exemplo do PR (o histórico só aceita SHA de verdade). */
 const MOCK_SHA = "abc123".padEnd(40, "0");
 // ?vitrine na URL: dados de exemplo neutros (sem nomes da empresa) para os

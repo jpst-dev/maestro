@@ -6,7 +6,7 @@
  */
 import type { MeproTrack, Session } from "../types";
 import { backKey, BACK_LABEL } from "./mepro";
-import { BUILD_NAME, ciKey, crKind, crRef, currentBuilds, feedbackKey, type Build, type ChangeRequest } from "./board";
+import { BUILD_NAME, ciKey, crKind, crRef, currentBuilds, feedbackKey, threadsKey, threadsLabel, threadWhere, type Build, type ChangeRequest } from "./board";
 
 export type FeedbackMode = "auto" | "button" | "off";
 
@@ -22,7 +22,7 @@ export const FEEDBACK_MODES: [FeedbackMode, string][] = [
  * `label` descreve o fato (vai nas notas e no quadro); `action` diz o que o
  * botão pede ao Claude, com push quando o pedido inclui push.
  */
-export type Feedback = { kind: "ci" | "changes" | "conflict" | "mepro"; key: string; label: string; action: string; message: string };
+export type Feedback = { kind: "ci" | "changes" | "conflict" | "comments" | "mepro"; key: string; label: string; action: string; message: string };
 
 const TAIL = "Rode os testes do que mudou e faça push. Não use rebase nem force-push.";
 
@@ -75,6 +75,23 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
   }
   const pr = `${crKind(open.provider)} ${crRef(open)}`;
   const gh = open.provider === "github";
+  const threads = open.threads ?? [];
+  const tk = threadsKey(open);
+  if (tk) {
+    const shown = threads.slice(0, 3).map(threadWhere).join("; ");
+    const more = threads.length > 3 ? ` e mais ${threads.length - 3}` : "";
+    return {
+      kind: "comments",
+      key: tk,
+      label: threadsLabel(threads.length),
+      action: "Pedir ajustes e push",
+      // Uma linha só: o terminal recebe o texto e o Enter. Os fios inteiros vão na nota.
+      message:
+        `O ${pr} tem ${threads.length === 1 ? "1 comentário de revisão aberto" : `${threads.length} comentários de revisão abertos`} esperando você (${shown}${more}). ` +
+        `Leia cada fio, faça os ajustes que concordar e, se discordar de algum, me explique antes de mudar. ` +
+        `No fim, me dê para cada fio uma resposta curta (quem comentou, onde e o que mudou). Não responda nem resolva os fios no GitLab. ${TAIL}`,
+    };
+  }
   if (open.review === "changes")
     return {
       kind: "changes",
@@ -103,6 +120,14 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
  */
 export function canSendNow(s: Pick<Session, "status">): boolean {
   return s.status === "finished";
+}
+
+/**
+ * Aba pausada (o app reabriu e a conversa ainda não voltou) com conversa para
+ * retomar: o pedido sai junto com o `--resume`, sem digitar no terminal.
+ */
+export function canResumeWith(s: Pick<Session, "status" | "claudeSession" | "followup" | "pendingFeedback" | "opening">): boolean {
+  return s.status === "paused" && !!s.claudeSession && !s.followup && !s.pendingFeedback && !s.opening;
 }
 
 export const AUTO_LIMIT = 2;

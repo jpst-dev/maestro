@@ -1,10 +1,10 @@
 /**
  * Avisos das abas de um PDD para o maestro dele (fase 2 do desenho do chat
- * maestro): MR aberto para revisão, MR mergeado, CI/build falhando e card que
- * voltou do QA. Cada evento tem uma chave para ir uma vez só.
+ * maestro): MR aberto para revisão, MR mergeado, CI/build falhando, comentário
+ * de revisão aberto e card que voltou do QA. Cada evento tem uma chave para ir uma vez só.
  */
 import type { Session } from "../types";
-import { ciKey, crKind, crRef, type Build, type ChangeRequest } from "./board";
+import { ciKey, crKind, crRef, threadsKey, threadWhere, type Build, type ChangeRequest } from "./board";
 import { backKey, BACK_LABEL, meproKey } from "./mepro";
 
 export type MaestroNews = { key: string; text: string };
@@ -19,6 +19,12 @@ export function childNews(children: Session[], crOf: (s: Session) => ChangeReque
     if (cr?.state === "merged") out.push({ key: `${s.id}:merged:${cr.number}`, text: `${who}: ${crKind(cr.provider)} ${crRef(cr)} mergeado` });
     const ci = ciKey(cr?.state === "open" ? cr : null, buildsOf(s));
     if (ci) out.push({ key: `${s.id}:${ci}`, text: `${who}: CI ou build falhando` });
+    const comments = cr?.state === "open" ? threadsKey(cr) : null;
+    if (comments && cr?.threads) {
+      const n = cr.threads.length;
+      const where = cr.threads.slice(0, 2).map(threadWhere).join("; ");
+      out.push({ key: `${s.id}:${comments}`, text: `${who}: ${n} ${n === 1 ? "comentário aberto" : "comentários abertos"} no ${crKind(cr.provider)} ${crRef(cr)} (${where}${n > 2 ? "…" : ""})` });
+    }
     if (s.mepro?.back) out.push({ key: `${s.id}:${backKey(s.mepro)}`, text: `${who}: ${BACK_LABEL[s.mepro.back]} (${s.mepro.status})` });
   }
   return out;

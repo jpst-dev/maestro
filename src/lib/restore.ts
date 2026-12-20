@@ -1,5 +1,5 @@
 import type { Session } from "../types";
-import { automationFor } from "./feedback";
+import { automationFor, recordFeedback } from "./feedback";
 
 /** O que fazer com as abas ao reabrir o app. */
 export type ResumeMode = "lazy" | "all" | "off";
@@ -11,7 +11,7 @@ export const RESUME_MODES: [ResumeMode, string][] = [
 ];
 
 /** Aba como fica guardada no disco: sem o que só vale com o app aberto. */
-export type SavedSession = Omit<Session, "status" | "unseen" | "attentionAt" | "tool" | "subagents" | "error" | "prep" | "prompt" | "context" | "workingSince" | "restarts" | "grantApplied" | "grantOpening" | "grantRetry">;
+export type SavedSession = Omit<Session, "status" | "unseen" | "attentionAt" | "tool" | "subagents" | "error" | "prep" | "prompt" | "context" | "workingSince" | "restarts" | "grantApplied" | "grantOpening" | "grantRetry" | "followup">;
 
 /** Aba que estava trabalhando ou esperando você quando o app fechou. */
 const busy = (s: Session) => s.status === "working" || s.status === "input" || (s.status === "paused" && !!s.interrupted);
@@ -20,7 +20,7 @@ export function toSaved(sessions: Session[]): SavedSession[] {
   // Aba ainda abrindo não tem Claude nem pasta certa: some ao fechar o app.
   return sessions.filter((s) => !s.opening).map((s) => {
     // O primeiro pedido e o texto da issue nunca são repetidos: a conversa já os tem.
-    const { status: _st, unseen: _u, attentionAt: _a, tool: _t, subagents: _sa, error: _e, prep: _p, prompt: _pr, context: _c, restarts: _r, grantApplied: _g, grantOpening: _go, grantRetry: _gr, workingSince, usage, ...rest } = s;
+    const { status: _st, unseen: _u, attentionAt: _a, tool: _t, subagents: _sa, error: _e, prep: _p, prompt: _pr, context: _c, restarts: _r, grantApplied: _g, grantOpening: _go, grantRetry: _gr, followup: _f, workingSince, usage, ...rest } = s;
     return {
       ...rest,
       // O trecho em andamento entra no total; o relógio não segue com o app fechado.
@@ -57,7 +57,20 @@ export function resumeRequest(s: Session) {
     model: s.usage?.modelId ?? null,
     effort: s.usage?.effort ?? null,
     permissionMode: s.permissionMode ?? null,
+    followup: s.followup?.text ?? null,
   };
+}
+
+/** O terminal abriu com o pedido: conta como enviado (pelo botão, não automático). */
+export function followupStarted(s: Session, generation: number, at: number): Session {
+  if (!s.followup || (s.restarts ?? 0) !== generation) return s;
+  const { followup, ...rest } = s;
+  return recordFeedback(rest, followup.key, false, at);
+}
+
+/** Retomar uma aba pausada já com o pedido do MR: o terminal abre de novo, sem esperar a aba aparecer. */
+export function resumeWithFollowup(s: Session, key: string, text: string): Session {
+  return { ...s, followup: { key, text }, restarts: (s.restarts ?? 0) + 1, deliveryIssue: undefined };
 }
 
 /** Texto da dica de uma aba pausada. */

@@ -9,7 +9,7 @@ import { buildsOf, crKind, crRef, currentBuilds, worstCi, type BuildProvider, ty
 import { BACK_LABEL } from "./mepro";
 
 type PrSeen = { provider: Provider; number: number; state: "open" | "merged" | "closed"; review: Review; conflict: boolean; sha: string; ci?: Ci };
-type DeliveryKind = "ci" | "changes" | "conflict" | "mepro";
+type DeliveryKind = "ci" | "changes" | "conflict" | "comments" | "mepro";
 
 /**
  * O que foi visto de uma sessão numa leitura. O estado do Claude e o envio são
@@ -57,7 +57,7 @@ export type HistoryFact = Fact & { at: number; gap?: true };
 const SHA = /^[a-f0-9]{7,64}$/i;
 const short = (sha: string | null | undefined) => (sha && SHA.test(sha.trim()) ? sha.trim().toLowerCase().slice(0, 12) : undefined);
 const known = (ci: Ci | undefined) => (ci && ci !== "none" ? ci : undefined);
-const KINDS: readonly string[] = ["ci", "changes", "conflict", "mepro"];
+const KINDS: readonly string[] = ["ci", "changes", "conflict", "comments", "mepro"];
 const CLAUDE: readonly string[] = ["input", "finished", "error", "exited"];
 
 export type ObserveInput = {
@@ -242,7 +242,7 @@ const SOURCE: Record<HistoryFact["origin"], string> = {
 const CI_DID: Record<Ci, string> = { none: "sem resultado", running: "rodando", passed: "passou", failed: "falhou" };
 const CLAUDE_DID: Record<ClaudeState, string> = { input: "Claude pediu sua resposta", finished: "Claude terminou", error: "Claude parou com erro", exited: "Claude saiu" };
 const PR_STATE = { open: "aberto", reopened: "reaberto", merged: "mergeado", closed: "fechado" };
-const NOTICE: Record<DeliveryKind, string> = { ci: " de CI", changes: " de revisão", conflict: " de conflito", mepro: " do retorno do card" };
+const NOTICE: Record<DeliveryKind, string> = { ci: " de CI", changes: " de revisão", conflict: " de conflito", comments: " dos comentários", mepro: " do retorno do card" };
 
 function factText(e: HistoryFact): string {
   const pr = "number" in e ? `${crKind(e.origin)} ${crRef({ provider: e.origin, number: e.number })}` : "";
