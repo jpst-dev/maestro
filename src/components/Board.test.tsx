@@ -139,3 +139,21 @@ it("mostra a chave do card junto da atividade, embaixo do título", () => {
   expect(after).toContain("LOJA-9");
   expect(after.indexOf("LOJA-9")).toBeLessThan(after.indexOf("Editando"));
 });
+
+it("raia do meio vazia vira trilho estreito, sem 'Nada aqui'", () => {
+  const html = render([session("waiting", { status: "input" })]);
+  expect(html).toContain('aria-label="Trabalhando, nenhuma sessão"');
+  expect(html).toContain('aria-label="Em revisão, nenhuma sessão"');
+  expect(html).not.toContain("Nada aqui");
+  // A raia com cartão continua aberta.
+  expect(html).not.toContain('aria-label="Precisa de você, nenhuma sessão"');
+});
+
+it("cabeçalho em uma linha resume as raias que têm sessão", () => {
+  const html = render([session("a", { status: "input" }), session("b", { status: "input" }), session("c", { status: "working" })]);
+  const summary = html.match(/<div class="board-summary"[^>]*>(.*?)<\/div>/)?.[1].replace(/(<[^>]+>)+/g, "|") ?? "";
+  expect(summary).toContain("2|precisam de você");
+  expect(summary).toContain("1|trabalhando");
+  expect(summary).not.toContain("em revisão");
+  expect(html).toContain('aria-label="Atualizar"');
+});
