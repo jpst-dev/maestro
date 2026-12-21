@@ -373,8 +373,8 @@ pub async fn compose_report(app: tauri::AppHandle, run_id: String, consent: Cons
     {
         return Err("invalid".into());
     }
-    let reservation = review_runner::Reservation::take(&run_id)?;
     mepro::run(false, move || {
+        let reservation = review_runner::Reservation::take(&run_id)?;
         let stop = &reservation.0;
         let grant = consent.confirm(&app)?;
         let token = mepro::token_for(grant.connection).map_err(report_code)?;

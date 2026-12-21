@@ -67,7 +67,7 @@ export function taskPolicy(book:RuleBook | undefined,s:Session,mr:Identity | und
 }
 
 export function reviewPollIds(book:RuleBook | undefined,selected:string[]) {
-  const active=book?.rules.filter(r=>r.trigger==="reviewRequested" && r.mode==="ask" &&
+  const active=book?.rules.filter(r=>((r.trigger==="reviewRequested" && r.mode==="ask") || (r.action==="privateReview" && r.mode==="auto")) &&
     r.projectIds.every(id=>selected.includes(id))) ?? [];
   return [...new Set(active.flatMap(r=>r.projectIds))];
 }
@@ -78,10 +78,13 @@ export function mergePoll(previous: ReviewBatch[], next: ReviewBatch[], book: Ru
   const bound = new Set(targets.values());
   const rest = previous.filter(b => !b.localProjectIds.some(id => targets.has(id)) && !(b.scope && bound.has(b.scope.projectId)));
   const returned = next.flatMap(batch => batch.localProjectIds);
-  if (returned.length !== targets.size || new Set(returned).size !== targets.size || next.some(({scope, localProjectIds, rows}) =>
-      !scope || !localProjectIds.length || scope.edition !== EDITION.id || scope.instance !== book.base.replace(/\/+$/, "") ||
-      scope.userId !== book.userId || localProjectIds.some(id => targets.get(id) !== scope.projectId) ||
-      rows.some(row => !sameScope(scope, row.scope)))) {
+  if (returned.length !== targets.size || new Set(returned).size !== targets.size || next.some(({scope, localProjectIds, rows,state}) => {
+      if (!localProjectIds.length || localProjectIds.some(id=>!targets.has(id))) return true;
+      if (!scope) return rows.length>0 || (state!=="denied" && state!=="error");
+      return scope.edition !== EDITION.id || scope.instance !== book.base.replace(/\/+$/, "") ||
+        scope.userId !== book.userId || localProjectIds.some(id => targets.get(id) !== scope.projectId) ||
+        rows.some(row => !sameScope(scope, row.scope));
+    })) {
     return [...rest, { scope:null, localProjectIds:[...targets.keys()], state:"denied" as const,
       checkedAt:null, rows:[], message:"Confira o acesso e os projetos em Automações. Consulte os pedidos de novo." }];
   }

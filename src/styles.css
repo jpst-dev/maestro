@@ -1082,6 +1082,12 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .auto-event { grid-template-columns: 44px minmax(0, 1fr) auto 14px; padding-block: var(--space-3); }
 .auto-event small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .auto-event time { font-variant-numeric: tabular-nums; }
+.dialog.review-consent { width: min(548px, 94vw); max-height: 92vh; overflow-y: auto; }
+.review-consent summary { cursor: pointer; font-size: var(--text-md); color: var(--accent); }
+.review-consent details p { white-space: pre-wrap; }
+.review-consent .dialog-actions { position: sticky; bottom: calc(-1 * var(--space-5)); background: var(--panel); padding: var(--space-3) 0 var(--space-5); margin-block: var(--space-3) calc(-1 * var(--space-5)); }
+.review-limit, .review-schedule { background: var(--hover); padding: var(--space-3) var(--space-4); border-radius: var(--radius); font-size: var(--text-md); }
+.review-limit small { display: block; color: var(--muted); font-size: var(--text-sm); margin-top: var(--space-1); }
 .auto-dialog .segmented { margin: var(--space-4) 0 var(--space-3); }
 .auto-dialog p { font-size: var(--text-md); overflow-wrap: anywhere; }
 .auto-dialog textarea.input { display: block; width: 100%; min-height: 6em; resize: vertical; margin: var(--space-3) 0; }

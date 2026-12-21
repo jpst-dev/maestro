@@ -8,6 +8,7 @@ export type IncomingReview = {
   revision: string | null; version: DiffVersion | null; checkedAt: number;
   myApproval: "present" | "absent" | "unknown"; done: boolean;
   attention?: string | null;
+  automatic?: { partial:boolean; findings?:number };
   /** O histórico foi lido mas não pôde ser salvo. Ausente se a própria leitura falhou. */
   completionUnconfirmed?: boolean;
 };
@@ -17,6 +18,14 @@ export type ReviewBatch = {
   rows: IncomingReview[]; checkedAt: number | null;
   state: "complete" | "stale" | "denied" | "error"; message?: string | null; historyUnavailable?: boolean; historyWarning?: string;
 };
+
+export function clearReviewStatus(batches: ReviewBatch[], id: string, revision: string) {
+  return batches.map(batch => {
+    const row = batch.rows.find(mr => mr.id === id && mr.revision === revision);
+    if (!row?.automatic) return batch;
+    return { ...batch, rows: batch.rows.map(mr => mr === row ? { ...mr, automatic: undefined } : mr) };
+  });
+}
 
 export function sameScope(a: ReviewSourceId | null, b: ReviewSourceId | null) {
   return !!a && !!b && a.edition === b.edition && a.instance === b.instance && a.userId === b.userId && a.projectId === b.projectId;

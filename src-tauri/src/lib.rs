@@ -27,6 +27,7 @@ mod pty;
 mod repos;
 mod review;
 mod review_store;
+mod review_scheduler;
 mod review_runner;
 mod review_context;
 mod safety;
@@ -161,10 +162,13 @@ pub fn run() {
             github::github_cli_token,
             review::review_status,
             incoming::list_incoming_reviews,
+            review_scheduler::reset_review_schedule,
+            review_scheduler::poll_review_rules,
             automation_store::automation_rules,
             automation_store::automation_rules_inactive,
             review_runner::read_review_diff,
             review_runner::analyze_review,
+            review_context::clear_review_link,
             review_context::review_requirement,
             review_context::revoke_review_context,
             review_context::clear_review_history,

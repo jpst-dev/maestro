@@ -31,3 +31,13 @@ it("does not add an unconfirmed completion to the action queue", () => {
   expect(reviewLabel(uncertain)).toBe("Conclusão não confirmada");
   expect(composeInbox([], [{ ...uncertain, completionUnconfirmed: false }])).toHaveLength(1);
 });
+
+it("shows private review coverage without hiding urgent states",()=>{
+  const ready={...mr,revision:"v1",automatic:{partial:false,findings:1}};
+  expect(reviewLabel(ready)).toBe("Análise pronta · 1 achado");
+  expect(reviewLabel({...ready,automatic:{partial:false}})).toBe("Análise pronta");
+  expect(reviewLabel({...ready,automatic:{partial:true,findings:0}})).toBe("Análise parcial · 0 achados");
+  expect(reviewLabel({...ready,stale:true})).toBe("Desatualizado");
+  expect(reviewLabel({...ready,attention:"Aprovação retirada"})).toBe("Aprovação retirada");
+  expect(reviewLabel({...ready,done:true})).toBe("Concluído aqui");
+});

@@ -1,3 +1,4 @@
+import { EDITION } from "../lib/edition";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Project } from "../types";
 import type { ReviewInbox } from "../lib/useIncomingReviews";
@@ -46,6 +47,7 @@ export function ReviewFindings({ run, jump }: { run: ReviewRun; jump: (target:Po
   const historical = run.state === "stale";
   return <section className="review-findings">
     <div className="review-meta">{labels[run.state]} {run.card && "· " + run.card.key} · {new Date(run.createdAt).toLocaleString("pt-BR")}</div>
+    {run.origin==="auto" && <p className="review-meta">Análise automática privada · {run.card ? "Com descrição do card" : "Só o diff"}{!run.card && EDITION.mepro && " · Sem card confirmado, autorizado e disponível"}</p>}
     {run.findings.map((f,i) => <article key={i}>
       <h3>{i+1}. {f.impact}</h3>
       <button type="button" className="report-link mono" disabled={historical} onClick={() => jump(f.position)}>
@@ -167,6 +169,7 @@ export function ReviewSession({ mr, inbox, project, fromBoard, destination }: Pr
     setClearing(true);
     try {
       await clearHistory(mr,previous);
+      inbox.historyCleared(mr,previous);
       clearDrafts(inbox.drafts,confirmed,mr,previous);
       setDraft(inbox.drafts.get(draftId) ?? "");
       // O backend já validou a versão e concluiu a exclusão. Manter o painel e

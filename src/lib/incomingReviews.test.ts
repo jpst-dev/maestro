@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { removeRequest, revokeScope, mergeIncoming, mergeBatches, type ReviewBatch, type IncomingReview } from "./incomingReviews";
+import { clearReviewStatus, removeRequest, revokeScope, mergeIncoming, mergeBatches, type ReviewBatch, type IncomingReview } from "./incomingReviews";
 
 function batch(projectId = 1, userId = 7): ReviewBatch {
   const scope = { userId, instance: "https://git.example", projectId, edition: "me" as const };
@@ -12,6 +12,17 @@ function batch(projectId = 1, userId = 7): ReviewBatch {
 }
 
 describe("incoming reviews", () => {
+  it("clears only the exact revision badge after deleting history", () => {
+    const a=batch(), b=batch(2);
+    const row={...a.rows[0],revision:"v1",done:true,automatic:{partial:false,findings:2}};
+    a.rows=[row];
+    expect(clearReviewStatus([a],row.id,"v2")[0]).toBe(a);
+    const [updated,other]=clearReviewStatus([a,b],row.id,"v1");
+    expect(updated.rows[0].automatic).toBeUndefined();
+    expect(updated.rows[0].done).toBe(true);
+    expect(row.automatic.findings).toBe(2);
+    expect(other).toBe(b);
+  });
   it("removes the refused scope from the board and attention until a new query", () => {
     const a = batch(), b = batch(2);
     const [revoked, kept] = revokeScope([a,b],a.rows[0].id);

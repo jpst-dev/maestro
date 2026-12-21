@@ -161,7 +161,8 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
             <small>{filters.length ? filters.map(k=>fields[k]+" "+(sample[i][k==="prefix"?"branch":k] ?? "desconhecido")).join(" · ") : sample[i].branch}</small>
           </div>)}
         </div>}
-        <p aria-live="polite">{failure || invalid || issue || (rule.trigger==="reviewRequested" ? "Em Perguntar, consulta a cada 5 min. A análise depende do seu clique."
+        <p aria-live="polite">{failure || invalid || issue || (rule.action==="privateReview" ? "Automático após ativação. Até 3 análises privadas por dia, somadas todas as regras. Nenhuma publicação."
+          : rule.trigger==="reviewRequested" ? "Em Perguntar, consulta a cada 5 min. A análise depende do seu clique."
           : rule.trigger==="merged" ? "Mostra o aviso no cartão. A limpeza exige seu clique e confirmação."
           : "Em Perguntar, a regra substitui a preferência global para estes itens. Nenhum envio automático.")}</p>
         {!caps.gitlab && <p>Conecte o GitLab para salvar na sua conta.</p>}

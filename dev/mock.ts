@@ -61,8 +61,13 @@ const projects = [
 // ?primeiro-uso: app recém-instalado (sem projetos), abre a configuração inicial.
 // ?ambiente=sem-claude | sem-login: como a etapa Ambiente aparece nesses casos.
 const params = new URLSearchParams(location.search);
+if (params.has("review-auto")) {
+  demoRules={userId:7,version:1,rules:[{id:"demo",version:1,mode:"off",name:"Revisão privada do meweb",
+    trigger:"reviewRequested",action:"privateReview",projectIds:["p1"],remoteIds:[],where:{},profileId:"review",
+    instructions:"Priorize riscos de regressão e indique testes para os casos de borda.",comparePrevious:false,localTime:""}]};
+}
 const firstRun = params.has("primeiro-uso");
-const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true } };
+const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true, ...(params.has("review-auto")?{reviewProjects:["p1"]}:{}) } };
 // Modelos do primeiro pedido "editados" (Configurações › Prompts): o "arquivo" de cada origem e a versão dele.
 const templates: Record<string, string> = {};
 const templateVersions: Record<string, number> = {};
@@ -340,18 +345,20 @@ mockIPC(
         }
         const row = draft ?? old;
         if (!row) throw "Regra ausente";
-        const updated = { ...row, id:row.id || crypto.randomUUID(), version, mode:op==="activate"?"ask":"off",
-          remoteIds:op==="activate"?row.projectIds.map(remote):[] };
+        const updated = { ...row, id:row.id || crypto.randomUUID(), version, mode:op==="activateAuto"?"auto":op==="activate"?"ask":"off",
+          remoteIds:op==="activate" || op==="activateAuto"?row.projectIds.map(remote):[] };
         const rules=demoRules.rules.filter(r=>r.id!==updated.id);
         if (op!=="delete") rules.push(updated);
         demoRules={userId:7,version,rules};
         return snapshot();
       }
-      case "list_incoming_reviews":
-        return a.projectIds.map((id: string) => {
+      case "poll_review_rules":
+      case "list_incoming_reviews": {
+        const ids=a.projectIds ?? [...new Set(demoRules.rules.filter(r=>r.mode==="auto").flatMap(r=>r.projectIds))];
+        const batches=ids.map((id: string) => {
           const ex = examples.find(e => e.project === id);
           const localProjectIds = [id];
-          const scope = { edition: EDITION.id, instance: a.gitlabUrl, userId: 7, projectId: projects.findIndex(p => p.id === id) + 101 };
+          const scope = { edition: EDITION.id, instance: a.gitlabUrl ?? a.base, userId: 7, projectId: projects.findIndex(p => p.id === id) + 101 };
           const checkedAt = Date.now();
           const version = { source: ex?.branch, target: "develop", baseSha: "b".repeat(40), startSha: "c".repeat(40), headSha: "a".repeat(40) };
           const key = id + "/" + ex?.iid;
@@ -366,6 +373,8 @@ mockIPC(
           }
           return { state: "complete", localProjectIds, scope, checkedAt, rows };
         });
+        return cmd==="poll_review_rules" ? {batches,summary:{baseline:true,used:0,finished:0,manual:0,failed:0}} : batches;
+      }
       case "read_review_diff": {
         const problem = params.get("diff");
         if (problem === "removed" && a.id === "p1/4821") return Promise.reject("not_requested");
@@ -407,6 +416,8 @@ mockIPC(
         }
         return null;
       }
+      case "reset_review_schedule":
+      case "clear_review_link": return;
       case "revoke_review_context":
         for (const [key,id] of grants) if (a.grantId==="all" || a.grantId===id) grants.delete(key);
         return null;

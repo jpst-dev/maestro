@@ -36,15 +36,17 @@ pub struct Incoming {
     pub id: String,
     pub scope: Scope,
     local_project_ids: Vec<String>,
-    iid: u64,
-    title: String,
-    author: String,
+    pub(crate) iid: u64,
+    pub(crate) title: String,
+    pub(crate) author: String,
     url: String,
-    source_branch: String,
+    pub(crate) source_branch: String,
     target_branch: String,
     pub revision: Option<String>,
     version: Option<Version>,
     checked_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) automatic: Option<crate::review_runner::AutomaticStatus>,
     pub my_approval: &'static str,
     pub done: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,7 +58,7 @@ pub struct Incoming {
 #[serde(rename_all = "camelCase")]
 pub struct Batch {
     pub scope: Option<Scope>,
-    local_project_ids: Vec<String>,
+    pub(crate) local_project_ids: Vec<String>,
     pub rows: Vec<Incoming>,
     #[serde(skip)]
     pub drafts: HashSet<String>,
@@ -313,6 +315,7 @@ impl Api<'_> {
                     version,
                     revision,
                     checked_at: 0,
+                    automatic: None,
                     my_approval: self.approval(&path, scope.user_id)?,
                     done: false,
                     completion_unconfirmed: None,
@@ -589,6 +592,9 @@ pub async fn list_incoming_reviews(
         use tauri::Manager;
         let dir = app.path().app_data_dir().ok();
         crate::review_store::apply(dir.as_deref(), &mut out);
+        if let Some(dir) = dir {
+            crate::review_store::mark_ready(&app, &dir, &mut out);
+        }
         Ok(out)
     })
     .await

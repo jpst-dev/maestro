@@ -7,7 +7,7 @@ export type Patch = {
 };
 export type Position = { oldPath: string; newPath: string; side: "new" | "old"; line: number };
 export type ReviewRun = {
-  id: string; reviewId: string; revision: string; origin: "manual"; createdAt: number;
+  id: string; reviewId: string; revision: string; origin: "manual" | "auto"; createdAt: number;
   state: "running" | "complete" | "partial" | "failed" | "interrupted" | "not_requested" | "stale";
   turn?: {question:string; answer:string} | null;
   card?: {key:string; grant:string} | null;

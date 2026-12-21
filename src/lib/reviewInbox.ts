@@ -42,5 +42,12 @@ export function reviewLabel(mr: ReviewItem): string {
   if (mr.completionUnconfirmed) return "Conclusão não confirmada";
   if (mr.done) return mr.myApproval === "present" ? "Aprovado por você" : "Concluído aqui";
   if (!mr.revision) return "Aguardando versão";
-  return mr.attention || (mr.myApproval === "unknown" ? "Aprovação incerta" : "Revisar");
+  if (mr.attention && mr.attention!=="Nova versão") return mr.attention;
+  if (mr.myApproval==="unknown") return "Aprovação incerta";
+  if (mr.automatic) {
+    const { partial, findings }=mr.automatic;
+    const label=partial?"Análise parcial":"Análise pronta";
+    return findings==null ? label : label+" · "+findings+(findings===1?" achado":" achados");
+  }
+  return mr.attention || "Revisar";
 }

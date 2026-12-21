@@ -77,7 +77,20 @@ struct Turn {
     question: String,
     answer: String,
 }
+#[derive(Serialize, Clone, Copy)]
+pub(crate) struct AutomaticStatus {
+    partial: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    findings: Option<usize>,
+}
 impl Run {
+    pub(crate) fn automatic_status(&self) -> Option<AutomaticStatus> {
+        (self.origin == "auto" && self.is_analysis() && matches!(self.state.as_str(), "complete" | "partial"))
+            .then_some(AutomaticStatus {
+                partial: self.state == "partial",
+                findings: self.card.is_none().then_some(self.findings.len()),
+            })
+    }
     // Entrada em ordem do mais recente para o mais antigo. Nunca retomar o CLI.
     fn context(&self, history: &[Run]) -> Value {
         let allowed = || {
@@ -111,6 +124,9 @@ impl Run {
             input_tokens: None,
             output_tokens: None,
         }
+    }
+    pub(crate) fn is_analysis(&self) -> bool {
+        self.turn.is_none()
     }
     fn finish(&mut self, outcome: &Result<(), String>) {
         self.state = match outcome.as_ref().err().map(String::as_str) {
@@ -774,6 +790,24 @@ fn configured_profile(app: &tauri::AppHandle) -> Option<Profile> {
     Some(profile)
 }
 
+fn extended(mut profile: Profile, extra: &str) -> Result<Profile, String> {
+    if !extra.trim().is_empty() {
+        profile.instructions.push_str("\n\n");
+        profile.instructions.push_str(extra);
+    }
+    arguments(&profile, Task::Analysis)?;
+    Ok(profile)
+}
+
+pub(crate) fn automatic_profile(app: &tauri::AppHandle, extra: &str) -> Result<Value, String> {
+    let profile = configured_profile(app).ok_or("Confira o perfil Revisar.")?;
+    extended(profile.clone(), extra).map_err(|_| "Confira o tamanho das instruções do perfil e da regra.")?;
+    if !builds::installed().is_some_and(|v| builds::VERIFIED.iter().any(|b| b.version == v)) {
+        return Err("Confira a versão do Claude Code antes de ativar a análise automática.".into());
+    }
+    Ok(json!(profile))
+}
+
 // Vincula a confirmação à projeção exibida, inclusive omissões e instruções.
 // O backend sempre relê o GitLab. O cliente nunca fornece trechos ou comandos.
 fn receipt(id: &str, revision: &str, diff: &Diff, profile: &Option<Profile>) -> String {
@@ -794,7 +828,7 @@ pub async fn read_review_diff(app: tauri::AppHandle, id: String, revision: Strin
             .path()
             .app_data_dir()
             .map_err(|_| "storage".to_owned())
-            .and_then(|dir| RunStore::open(&dir))
+            .and_then(|dir| RunStore::snapshot(&dir))
             .map(|store| (store.history(&id, &revision).into_iter().filter(|r| r.card.is_none()).collect::<Vec<_>>(), store.recovered));
         Ok(
             json!({"id":id,"revision":revision,"receipt":stamp,"diff":diff,"profile":profile,
@@ -807,7 +841,35 @@ pub async fn read_review_diff(app: tauri::AppHandle, id: String, revision: Strin
     .map_err(|_| "incomplete")?
 }
 
-static ACTIVE: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
+struct Active {
+    id: String,
+    rule: Option<String>,
+    sent: bool,
+    flag: Arc<AtomicBool>,
+}
+static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) struct Waiting;
+impl Waiting {
+    fn new() -> Self {
+        WAITING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+static RELEASED: std::sync::Condvar = std::sync::Condvar::new();
+pub(crate) fn stop_automatic(rule: &str) {
+    if let Ok(active) = ACTIVE.lock()
+        && let Some(run) = active.as_ref()
+        && run.rule.as_deref() == Some(rule)
+    {
+        run.flag.store(true, Ordering::Relaxed);
+    }
+}
 pub(crate) fn write_brief(
     model: String,
     effort: String,
@@ -832,15 +894,53 @@ pub(crate) fn write_brief(
 pub(crate) struct Reservation(pub(crate) Arc<AtomicBool>);
 impl Reservation {
     pub(crate) fn take(id: &str) -> Result<Self, String> {
+        Self::claim(id, None)
+    }
+    // Keep automatic claims out until the grant is revoked. Manual work
+    // (e.g. report drafting) only conflicts if it holds the history lock.
+    pub(crate) fn for_revocation() -> Result<Waiting, String> {
+        let active = ACTIVE.lock().map_err(|_| "busy")?;
+        let waiting = Waiting::new();
+        if let Some(other) = active.as_ref().filter(|r| r.rule.is_some()) {
+            other.flag.store(true, Ordering::Relaxed);
+            drop(
+                RELEASED
+                    .wait_while(active, |v| v.as_ref().is_some_and(|r| r.rule.is_some()))
+                    .map_err(|_| "busy")?,
+            );
+        }
+        Ok(waiting)
+    }
+    fn claim(id: &str, rule: Option<String>) -> Result<Self, String> {
         if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(INVALID.into());
         }
         let mut active = ACTIVE.lock().map_err(|_| "busy")?;
+        if rule.is_some() && WAITING.load(Ordering::SeqCst) > 0 {
+            return Err("busy".into());
+        }
+        if rule.is_none()
+            && let Some(other) = active.as_ref()
+            && other.rule.is_some()
+            && !other.sent
+        {
+            let _waiting = Waiting::new();
+            other.flag.store(true, Ordering::Relaxed);
+            active = RELEASED
+                .wait_timeout_while(active, Duration::from_secs(10), |v| v.is_some())
+                .map_err(|_| "busy")?
+                .0;
+        }
         if active.is_some() {
             return Err("busy".into());
         }
         let flag = Arc::new(AtomicBool::new(false));
-        *active = Some((id.into(), flag.clone()));
+        *active = Some(Active {
+            id: id.into(),
+            rule,
+            sent: false,
+            flag: flag.clone(),
+        });
         Ok(Self(flag))
     }
 }
@@ -848,17 +948,117 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         if let Ok(mut active) = ACTIVE.lock() {
             *active = None;
+            RELEASED.notify_all();
         }
     }
 }
 #[tauri::command]
 pub fn cancel_review_run(run_id: String) {
     if let Ok(active) = ACTIVE.lock()
-        && let Some((id, flag)) = active.as_ref()
+        && let Some(Active { id, flag, .. }) = active.as_ref()
         && *id == run_id
     {
         flag.store(true, Ordering::Relaxed);
     }
+}
+
+pub(crate) fn run_automatic(
+    app: &tauri::AppHandle,
+    rule: &crate::automation_policy::Rule,
+    id: &str,
+    revision: &str,
+    linked: Option<&str>,
+    allowed: impl Fn() -> bool,
+    reserve: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let run_id = format!("auto-{}", crate::automation_store::new_id()?);
+    let reservation = Reservation::claim(&run_id, Some(rule.id.clone()))?;
+    let stop = &reservation.0;
+    let dir = app.path().app_data_dir().map_err(|_| "storage")?;
+    let mut store = RunStore::open(&dir)?;
+    if !store.can_schedule(id, revision, rule.trigger == "newRevision") {
+        return Err("manual".into());
+    }
+    let base = configured_profile(app).ok_or("profile")?;
+    let profile = extended(base.clone(), &rule.instructions)?;
+    let verify = || -> Result<(), String> {
+        check(stop)?;
+        if !allowed() || configured_profile(app).as_ref() != Some(&base) {
+            return Err(CANCEL.into());
+        }
+        check(stop)
+    };
+    let pending = || -> Result<(), String> {
+        verify()?;
+        if !crate::review_store::still_pending(&dir, id, revision) {
+            return Err("manual".into());
+        }
+        Ok(())
+    };
+    pending()?;
+    let (_env, worker) = Environment::verify(&profile, stop, Task::Analysis)?;
+    let read = || review_diff::load_for(app, id, revision, Some(rule));
+    let diff = read()?;
+    if !diff.files.iter().any(|p| !p.lines.is_empty()) {
+        return Err("incomplete".into());
+    }
+    let requirement = linked.and_then(|key| review_context::automatic(app, &store, id, revision, &diff.title, key));
+    let input = prompt(
+        &diff,
+        &profile,
+        None,
+        Value::Null,
+        requirement.as_ref().map(|r| r.text.as_str()),
+    )?;
+    worker.check_preparation(stop)?;
+    pending()?;
+    let mut run = Run::start(&run_id, id, revision, &diff);
+    run.origin = "auto".into();
+    run.card = requirement.as_ref().map(|r| r.usage.clone());
+    let card = run.card.clone();
+    store.save(&run)?;
+    let outcome = (|| {
+        let value = worker.execute_checked(input, stop, || {
+            pending()?;
+            if let Some(usage) = &card
+                && !review_context::still_linked(app, &store, id, revision, &diff.title, usage)
+            {
+                return Err("context_changed".into());
+            }
+            let mut guard = ACTIVE.lock().map_err(|_| "busy")?;
+            let active = guard.as_mut().filter(|a| a.id == run_id).ok_or(CANCEL)?;
+            check(stop)?;
+            reserve()?;
+            active.sent = true;
+            Ok(())
+        })?;
+        keep_result(&mut run, &diff, &value, || {
+            verify()?;
+            let latest = read();
+            verify()?;
+            if matches!(&latest,Err(e) if e=="denied" || e==review_diff::NOT_REQUESTED || e==review_diff::APPROVAL_UNKNOWN)
+            {
+                return latest.map(|_| ());
+            }
+            if let Some(expected) = &card
+                && (latest.as_ref().ok() != Some(&diff)
+                    || review_context::automatic(app, &store, id, revision, &diff.title, &expected.key)
+                        .as_ref()
+                        .map(|r| &r.usage)
+                        != Some(expected))
+            {
+                return Err("context_changed".into());
+            }
+            verify()?;
+            if latest? != diff {
+                return Err("changed".into());
+            }
+            Ok(())
+        })
+    })();
+    run.finish(&outcome);
+    store.save(&run)?;
+    outcome
 }
 
 #[derive(Deserialize, Default)]
@@ -886,8 +1086,8 @@ pub async fn analyze_review(
         validate_question(text)?
     }
     let with_card = card.is_some();
-    let reservation = Reservation::take(&run_id)?;
     let execute = move || {
+        let reservation = Reservation::take(&run_id)?;
         let stop = &reservation.0;
         let dir = app.path().app_data_dir().map_err(|_| "storage")?;
         let mut store = RunStore::open(&dir)?;
@@ -984,6 +1184,123 @@ pub async fn analyze_review(
 mod tests {
     use super::*;
     use crate::incoming::review_diff::project;
+    #[test]
+    fn disable_while_running_and_manual_review_won_race() {
+        let report = Reservation::take("report").unwrap();
+        let revoke = Reservation::for_revocation().unwrap();
+        assert!(check(&report.0).is_ok());
+        drop(revoke);
+        assert!(Reservation::take("other").is_err());
+        drop(report);
+        let active = Reservation::claim("auto-a", Some("rule".into())).unwrap();
+        stop_automatic("other");
+        assert!(check(&active.0).is_ok());
+        stop_automatic("rule");
+        assert_eq!(check(&active.0).unwrap_err(), CANCEL);
+        drop(active);
+        let sent = Reservation::claim("auto-sent", Some("rule".into())).unwrap();
+        ACTIVE.lock().unwrap().as_mut().unwrap().sent = true;
+        let revoke = std::thread::spawn(Reservation::for_revocation);
+        for _ in 0..200 {
+            if check(&sent.0).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(check(&sent.0).unwrap_err(), CANCEL);
+        drop(sent);
+        let revoking = revoke.join().unwrap().unwrap();
+        assert!(Reservation::claim("blocked", Some("rule".into())).is_err());
+        drop(revoking);
+        let preparing = Reservation::claim("auto-b", Some("rule".into())).unwrap();
+        let manual = std::thread::spawn(|| Reservation::take("manual"));
+        for _ in 0..200 {
+            if check(&preparing.0).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(check(&preparing.0).is_err());
+        drop(preparing);
+        let _manual = manual.join().unwrap().unwrap();
+        assert!(Reservation::claim("auto-c", Some("rule".into())).is_err());
+        let dir = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = RunStore::open(&dir).unwrap();
+        assert!(store.can_schedule("id", "v1", false));
+        assert!(!store.can_schedule("id", "v2", true));
+        let mut run = Run::start("manual", "id", "v1", &diff());
+        run.finish(&Ok(()));
+        store.save(&run).unwrap();
+        assert!(!store.can_schedule("id", "v1", false));
+        assert!(store.can_schedule("id", "v2", true));
+        run.turn = Some(Turn {
+            question: "Question".into(),
+            answer: "Answer".into(),
+        });
+        store.save(&run).unwrap();
+        assert!(!store.can_schedule("id", "v2", true), "a question is not an analysis");
+        drop(store);
+        for name in ["review-runs.lock", "review-runs.json"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn concurrent_snapshots_read_complete_history_during_atomic_replacement() {
+        let dir = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let mut writer = RunStore::open(&dir).unwrap();
+        let run = Run::start("auto", "mr", "v", &diff());
+        writer.save(&run).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..100 {
+                    let reader = RunStore::snapshot(&dir).unwrap();
+                    assert_eq!(reader.history("mr", "v").len(), 1);
+                }
+            });
+            barrier.wait();
+            for _ in 0..100 {
+                writer.save(&run).unwrap();
+            }
+        });
+        drop(writer);
+        for name in ["review-runs.lock", "review-runs.json"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn manual_history_available_during_automatic_run() {
+        let dir = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let mut writer = RunStore::open(&dir).unwrap();
+        let mut run = Run::start("auto", "mr", "v", &diff());
+        run.origin = "auto".into();
+        writer.save(&run).unwrap();
+        let snapshot = RunStore::snapshot(&dir);
+        drop(writer);
+        for name in ["review-runs.lock", "review-runs.json"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+        let snapshot = snapshot.unwrap();
+        assert_eq!(snapshot.history("mr", "v")[0].state, "running");
+        assert!(run.automatic_status().is_none());
+        run.finish(&Ok(()));
+        assert!(run.automatic_status().unwrap().partial);
+        run.card = Some(CardUse {
+            grant: "g".into(),
+            key: "PI-1".into(),
+            content: "x".into(),
+        });
+        let private = serde_json::to_value(run.automatic_status().unwrap()).unwrap();
+        assert!(private.get("findings").is_none());
+        assert!(private.get("card").is_none());
+    }
     fn diff() -> Diff {
         project(&json!({"id":91,"state":"collected","real_size":"2","diffs":[
             {"old_path":"before","new_path":"after","diff":"@@ -42,2 +42,2 @@\n price\n-limit\n+changed\n"},

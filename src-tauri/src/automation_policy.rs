@@ -14,7 +14,7 @@ pub struct Rule {
     pub remote_ids: Vec<u64>,
     #[serde(rename = "where")]
     pub filters: BTreeMap<String, String>,
-    instructions: String,
+    pub instructions: String,
     profile_id: String,
     compare_previous: bool,
     local_time: String,
@@ -77,6 +77,18 @@ impl Rule {
                     && !self.instructions.contains(['\u{2028}', '\u{2029}'])))
             && match self.mode.as_str() {
                 "off" => self.remote_ids.is_empty(),
+                "auto" => {
+                    review
+                        && self.profile_id == "review"
+                        && !self.compare_previous
+                        && !self.instructions.contains('\0')
+                        && self
+                            .filters
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "prefix" | "author"))
+                        && self.remote_ids.len() == self.project_ids.len()
+                        && self.remote_ids.iter().all(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+                }
                 "ask" => {
                     self.remote_ids.len() == self.project_ids.len()
                         && self.remote_ids.iter().all(|id| *id > 0 && *id <= 9_007_199_254_740_991)
@@ -93,7 +105,8 @@ impl Rule {
     }
 
     pub fn overlaps(&self, other: &Rule) -> bool {
-        if self.trigger != other.trigger
+        let reviews = |r: &Rule| matches!(r.trigger.as_str(), "reviewRequested" | "newRevision");
+        if (self.trigger != other.trigger && !(reviews(self) && reviews(other) && self.action != other.action))
             || !(self.project_ids.iter().any(|id| other.project_ids.contains(id))
                 || self.remote_ids.iter().any(|id| other.remote_ids.contains(id)))
         {
@@ -137,6 +150,27 @@ mod tests {
         rule.trigger = "taskFlow".into();
         rule.instructions.clear();
         assert!(!rule.valid(false));
+    }
+    #[test]
+    fn review_auto_requires_private_action_checked_profile_and_supported_filters() {
+        let mut rule = draft();
+        rule.mode = "auto".into();
+        rule.remote_ids = vec![17];
+        rule.trigger = "reviewRequested".into();
+        rule.action = "privateReview".into();
+        assert!(!rule.valid(true));
+        rule.profile_id = "review".into();
+        assert!(rule.valid(false));
+        rule.filters.insert("prefix".into(), "feature/".into());
+        assert!(rule.valid(true));
+        rule.filters.insert("status".into(), "QA".into());
+        assert!(!rule.valid(true));
+        rule.filters.clear();
+        rule.compare_previous = true;
+        assert!(!rule.valid(true));
+        rule.compare_previous = false;
+        rule.action = "notify".into();
+        assert!(!rule.valid(true));
     }
     #[test]
     fn automation_two_folders_same_remote_and_prefix_overlap() {

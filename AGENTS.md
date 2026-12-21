@@ -47,12 +47,19 @@ Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação
 
 ## Revisão privada de MRs
 
-- Abrir a revisão consulta o GitLab e o histórico local. No ME.Maestro, um card vinculado com autorização vigente também pode exigir nova leitura da descrição. Preserve a sessão em segundo plano. Não crie worktree, PTY ou tarefa, nem execute receitas. Só envie dados ao Claude por ação explícita, com conteúdo, destino e possível consumo de tokens visíveis. A prévia usa dados fictícios e nunca chama o modelo.
+- Abrir a revisão consulta o GitLab e o histórico local. No ME.Maestro, um card vinculado com autorização vigente também pode exigir nova leitura da descrição. Preserve a sessão em segundo plano. Não crie worktree, PTY ou tarefa, nem execute receitas. Só envie dados ao Claude por ação explícita ou por regra de análise privada autorizada, com conteúdo, destino e possível consumo de tokens visíveis. A prévia usa dados fictícios e nunca chama o modelo.
 - Separe conversa, achados e rascunhos por edição, instância, conta, projeto, IID, branches e três SHAs do diff. Mantenha rascunhos em memória. Cada pergunta inicia um processo isolado com seu próprio schema. Só reutilize contexto compatível da mesma versão. Uma pergunta sem card nunca inclui resultados derivados de um card.
 - No ME.PRO, mostre a descrição antes de autorizar seu uso por versão ou projeto. Confira vínculo, credencial, destino e conteúdo antes do envio e depois da resposta. Se a conferência falhar, descarte o resultado, indique que o card ficou de fora e aguarde nova ação. Revogar impede reutilizar resultados antigos, inclusive após nova autorização.
 - Ao limpar o histórico, respeite o recorte escolhido e preserve a conclusão do Quadro. Revalide a autorização que puder continuar vigente e mantenha a confirmação e eventuais falhas visíveis por teclado. Preserve a chave local danificada e permita continuar só com o diff. Consulte a [recuperação no Windows](docs/RECURSOS.md#recuperar-a-chave-de-revisão-no-memaestro-para-windows). Não compartilhe a chave ou o histórico.
 - Confira conta, projeto, atribuição e versão antes e depois de cada execução. Se o pedido sair da fila, retire apenas aquele MR e descarte o resultado. Se perder o acesso, oculte o escopo. Só guarde achados de uma versão anterior com acesso confirmado. Preserve o histórico ilegível antes de recuperar registros e deixe versões futuras intactas.
 - Use o executor isolado e valide a compilação e os controles no mesmo processo antes de enviar conteúdo. Sem isolamento comprovado, mantenha o diff disponível e bloqueie o envio. Nunca repita automaticamente uma execução interrompida. Teste cancelamento, troca de revisão, foco e decisões urgentes em 900 × 600 com `scripts/review-preview.mjs`. O pré-teste local não comprova a compatibilidade com a política e a rede da empresa.
+
+## Análise automática de MRs
+
+- Ative somente com consentimento para a regra, o perfil e os projetos confirmados. Use uma primeira leitura completa como referência, inclusive após retomada, suspensão longa ou alteração de alcance. Nunca processe o estoque. Se a consulta atingir 15 minutos, suspenda novos envios e refaça a referência.
+- Confira a atribuição, a aprovação, o vínculo e as permissões antes do envio e após a resposta. Aprovação incerta mantém o pedido para revisão manual. Falha ou disputa da agenda local preserva a fila. Revogar o card interrompe a execução automática e impede novas até concluir a revogação.
+- Grave a reserva antes do envio, uma vez por versão e no máximo três usos automáticos de modelo por edição e dia local, somando contas e projetos. Nunca reenvie por falha ou incerteza. Priorize ações manuais. Mantenha o resultado na revisão privada, sem publicar, escrever no terminal ou exibir contagem de achados derivados de card no Quadro.
+- Valide com GitLab simulado, falhas de disco, duas janelas e cancelamento. O pré-teste do CLI não substitui o piloto manual com cinco MRs da empresa.
 
 ## Compatibilidade com o Claude Code
 

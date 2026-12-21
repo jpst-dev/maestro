@@ -75,6 +75,22 @@ struct History {
 static WRITER: Mutex<()> = Mutex::new(());
 const STORAGE_ERROR: &str = "Não foi possível ler ou salvar as conclusões locais. Tente novamente.";
 
+pub(crate) fn still_pending(dir: &Path, id: &str, revision: &str) -> bool {
+    let Ok(_guard) = WRITER.lock() else { return false };
+    fs::read(dir.join("review-history.json"))
+        .ok()
+        .and_then(|data| serde_json::from_slice::<History>(&data).ok())
+        .filter(|h| h.version == 1)
+        .is_some_and(|h| {
+            h.records.get(id).is_some_and(|r| {
+                r.accepts(revision)
+                    && !r.done
+                    && r.approved == Some(false)
+                    && !matches!(r.attention.as_deref(), Some("Reatribuído" | "Aprovação retirada"))
+            })
+        })
+}
+
 fn preserve_unreadable(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let prefix = format!("{name}.ilegivel-");
@@ -228,8 +244,34 @@ impl Runs {
     }
 }
 
+// Only the current diff's coverage and count go to the board. Card-derived
+// results still require fresh consent and content checks in the private review.
+pub(crate) fn mark_ready(app: &tauri::AppHandle, dir: &Path, batches: &mut [Batch]) {
+    let Ok(store) = RunStore::read_only(dir) else { return };
+    let mut statuses = std::collections::HashMap::new();
+    for run in &store.data.rows {
+        if let Some(status) = run.automatic_status() {
+            statuses.insert((&run.review_id, &run.revision), (status, run.card.as_ref()));
+        }
+    }
+    for mr in batches
+        .iter_mut()
+        .filter(|b| b.state == "complete")
+        .flat_map(|b| &mut b.rows)
+    {
+        mr.automatic = mr.revision.as_ref().and_then(|v| {
+            let (status, card) = statuses.get(&(&mr.id, v))?;
+            if let Some(usage) = card
+                && !crate::review_context::still_linked(app, &store, &mr.id, v, &mr.title, usage)
+            {
+                return None;
+            }
+            Some(*status)
+        });
+    }
+}
 pub(crate) struct RunStore {
-    _lock: fs::File,
+    lock: Option<fs::File>,
     dir: std::path::PathBuf,
     data: Runs,
     pub recovered: bool,
@@ -252,6 +294,37 @@ fn private_file(path: &Path, create: bool) -> std::io::Result<fs::File> {
 }
 
 impl RunStore {
+    // Readers may inspect the last atomically replaced file while a runner owns the writer.
+    // Never perform repair, migration, key creation or crash recovery on that snapshot.
+    pub(crate) fn snapshot(dir: &Path) -> Result<Self, String> {
+        match Self::open(dir) {
+            Err(e) if e == "busy" => Self::read_only(dir),
+            result => result,
+        }
+    }
+    fn read_only(dir: &Path) -> Result<Self, String> {
+        let data = match fs::read(dir.join("review-runs.json")) {
+            Ok(bytes) => serde_json::from_slice::<Runs>(&bytes).map_err(|_| "storage")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Runs {
+                version: 2,
+                rows: vec![],
+                grants: vec![],
+            },
+            _ => return Err("storage".into()),
+        };
+        if !matches!(data.version, 1 | 2) {
+            return Err("newer_history".into());
+        }
+        Ok(Self {
+            data,
+            dir: dir.into(),
+            lock: None,
+            recovered: false,
+        })
+    }
+    pub(crate) fn release_writer(&mut self) {
+        self.lock = None;
+    }
     pub fn open(dir: &Path) -> Result<Self, String> {
         let lock = private_file(&dir.join("review-runs.lock"), false).map_err(|_| "storage")?;
         lock.try_lock().map_err(|_| "busy")?;
@@ -300,7 +373,7 @@ impl RunStore {
         // sem remover os campos de autorização e a origem dos achados.
         data.version = 2;
         let mut store = Self {
-            _lock: lock,
+            lock: Some(lock),
             dir: dir.into(),
             data,
             recovered,
@@ -333,7 +406,7 @@ impl RunStore {
                 }
                 file.read_exact(&mut bytes).map_err(|_| ERROR)?;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.lock.is_some() => {
                 SystemRandom::new().fill(&mut bytes).map_err(|_| ERROR)?;
                 let mut file = private_file(&path, true).map_err(|_| ERROR)?;
                 file.write_all(&bytes)
@@ -347,6 +420,9 @@ impl RunStore {
 
     fn write(&self) -> Result<(), String> {
         use std::io::Write;
+        if self.lock.is_none() {
+            return Err("busy".into());
+        }
         let temp = self.dir.join(format!("review-runs-{}.tmp", std::process::id()));
         if temp.exists() {
             fs::remove_file(&temp).map_err(|_| "storage")?;
@@ -357,6 +433,18 @@ impl RunStore {
         file.sync_all().map_err(|_| "storage")?;
         drop(file);
         fs::rename(temp, self.dir.join("review-runs.json")).map_err(|_| "storage".into())
+    }
+    pub(crate) fn can_schedule(&self, id: &str, revision: &str, previous_required: bool) -> bool {
+        !self.recovered
+            && !self
+                .data
+                .rows
+                .iter()
+                .any(|r| r.review_id == id && r.revision == revision)
+            && (!previous_required
+                || self.data.rows.iter().any(|r| {
+                    r.review_id == id && r.is_analysis() && matches!(r.state.as_str(), "complete" | "partial")
+                }))
     }
     pub fn history(&self, id: &str, revision: &str) -> Vec<Run> {
         self.data

@@ -126,6 +126,83 @@ fn read(
     Ok((text, stamp))
 }
 
+// An association is confirmed in an open review, never restored on startup.
+// The live UI may veto the association, but cannot authorize one by itself.
+static LINKS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[tauri::command]
+pub fn clear_review_link(id: String) {
+    if let Ok(mut links) = LINKS.lock() {
+        links.remove(&id);
+    }
+}
+fn confirmed(secret: &hmac::Key, id: &str, revision: &str, title: &str, key: &str, grant: &str) -> bool {
+    let Some(stamp) = binding(secret, id, revision, title, key) else {
+        return false;
+    };
+    LINKS
+        .lock()
+        .is_ok_and(|links| links.get(id) == Some(&format!("{grant}:{stamp}")))
+}
+
+pub(crate) fn still_linked(
+    app: &tauri::AppHandle,
+    store: &RunStore,
+    id: &str,
+    revision: &str,
+    title: &str,
+    usage: &CardUse,
+) -> bool {
+    source(app, store, id).is_ok_and(|(target, _, secret)| {
+        store.grant(&target, id, revision, "").is_some_and(|g| {
+            g.only.is_none() && g.id == usage.grant && confirmed(&secret, id, revision, title, &usage.key, &g.id)
+        })
+    })
+}
+
+// An existing project grant alone never authorizes guessing a card from a title.
+fn binding(secret: &hmac::Key, id: &str, revision: &str, title: &str, key: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(revision).ok()?;
+    Some(tag(
+        secret,
+        &[
+            "mr-binding",
+            id,
+            v["source"].as_str()?,
+            v["target"].as_str()?,
+            title,
+            key,
+        ],
+    ))
+}
+pub(crate) fn automatic(
+    app: &tauri::AppHandle,
+    store: &RunStore,
+    id: &str,
+    revision: &str,
+    title: &str,
+    key: &str,
+) -> Option<Requirement> {
+    let (target, token, secret) = source(app, store, id).ok()?;
+    let grant = store.grant(&target, id, revision, "")?;
+    if grant.only.is_some() || !confirmed(&secret, id, revision, title, key, &grant.id) {
+        return None;
+    }
+    let (text, _) = read(&target, &token, key, id, revision, title).ok()?;
+    if source(app, store, id).ok()?.0 != target {
+        return None;
+    }
+    Some(Requirement {
+        usage: CardUse {
+            grant: grant.id.clone(),
+            key: key.to_owned(),
+            content: tag(&secret, &["description", key, &text]),
+        },
+        text,
+    })
+}
+
 pub fn verify(
     app: &tauri::AppHandle,
     store: &RunStore,
@@ -174,8 +251,16 @@ pub async fn review_requirement(
     stamp: Option<String>,
 ) -> Result<Value, String> {
     mepro::run(false, move || {
-        let mut store = RunStore::open(&app.path().app_data_dir().map_err(|_| "storage")?)?;
+        let dir = app.path().app_data_dir().map_err(|_| "storage")?;
+        let mut store = if matches!(action, Action::Check | Action::Preview) {
+            RunStore::snapshot(&dir)?
+        } else {
+            RunStore::open(&dir)?
+        };
         let (target, token, secret) = source(&app, &store, &id)?;
+        if matches!(action, Action::Check | Action::Preview) {
+            store.release_writer();
+        }
         if matches!(action, Action::Check) && store.grant(&target, &id, &revision, &key).is_none() {
             return Ok(Value::Null);
         }
@@ -194,7 +279,22 @@ pub async fn review_requirement(
             let only = matches!(action, Action::Review).then(|| [id.clone(), revision.clone(), key.clone()]);
             store.authorize(Grant::new(target.clone(), only))?;
         }
+        // Consent can be revoked while reading the remote description.
+        if matches!(action, Action::Check | Action::Preview) {
+            drop(store);
+            store = RunStore::snapshot(&dir)?;
+        }
         let grant = store.grant(&target, &id, &revision, &key);
+        if matches!(action, Action::Check) && grant.is_none() {
+            return Ok(Value::Null);
+        }
+        if let Some(g) = grant.filter(|g| g.only.is_none())
+            && matches!(action, Action::Project | Action::Check)
+            && let Some(hash) = binding(&secret, &id, &revision, &title, &key)
+            && let Ok(mut links) = LINKS.lock()
+        {
+            links.insert(id.clone(), format!("{}:{hash}", g.id));
+        }
         let usage = grant.map(|g| CardUse {
             grant: g.id.clone(),
             key: key.clone(),
@@ -214,12 +314,17 @@ pub async fn review_requirement(
 }
 
 #[tauri::command]
-pub fn revoke_review_context(app: tauri::AppHandle, grant_id: String) -> Result<(), String> {
+pub async fn revoke_review_context(app: tauri::AppHandle, grant_id: String) -> Result<(), String> {
     if grant_id.is_empty() {
         return Err(RESET.into());
     }
-    RunStore::open(&app.path().app_data_dir().map_err(|_| "storage")?)?
-        .revoke((grant_id != "all").then_some(grant_id.as_str()))
+    tauri::async_runtime::spawn_blocking(move || {
+        let _reservation = crate::review_runner::Reservation::for_revocation()?;
+        RunStore::open(&app.path().app_data_dir().map_err(|_| "storage")?)?
+            .revoke((grant_id != "all").then_some(grant_id.as_str()))
+    })
+    .await
+    .map_err(|_| "storage")?
 }
 #[tauri::command]
 pub async fn clear_review_history(
@@ -288,6 +393,35 @@ mod tests {
         assert_eq!(first, again);
         assert_ne!(first.0, other.0);
         assert_ne!(first.1, other.1);
+    }
+    #[test]
+    fn automatic_binding_survives_only_the_same_confirmed_mr() {
+        let secret = hmac::Key::new(hmac::HMAC_SHA256, b"fixture");
+        let bound = |id, branch, title, key| {
+            binding(
+                &secret,
+                id,
+                &json!({"source":branch,"target":"main"}).to_string(),
+                title,
+                key,
+            )
+        };
+        let a = bound("id", "feat", "Title", "PI-1").unwrap();
+        for b in [
+            bound("other", "feat", "Title", "PI-1"),
+            bound("id", "fix", "Title", "PI-1"),
+            bound("id", "feat", "Changed", "PI-1"),
+            bound("id", "feat", "Title", "PI-2"),
+        ] {
+            assert_ne!(b.unwrap(), a);
+        }
+        assert_eq!(binding(&secret, "id", "{}", "Title", "PI-1"), None);
+        let v = r#"{"source":"feat","target":"main"}"#;
+        LINKS.lock().unwrap().insert("id".into(), format!("grant:{a}"));
+        assert!(confirmed(&secret, "id", v, "Title", "PI-1", "grant"));
+        assert!(!confirmed(&secret, "id", v, "Title", "PI-2", "grant"));
+        clear_review_link("id".into());
+        assert!(!confirmed(&secret, "id", v, "Title", "PI-1", "grant"));
     }
     #[test]
     fn requirement_is_description_only_and_exact() {

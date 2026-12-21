@@ -1,7 +1,7 @@
 import type { FeedbackMode } from "./feedback";
 
 export const actions = {
-  notify: "Avisar no Quadro", privateReview: "Propor revisão privada", sessionRequest: "Propor pedido à sessão",
+  notify: "Avisar no Quadro", privateReview: "Analisar automaticamente em privado", sessionRequest: "Propor pedido à sessão",
   transition: "Propor mudança de status", suggestArchive: "Sugerir arquivamento",
 };
 export const fields = {
@@ -77,10 +77,16 @@ export function activationIssue(rule: Rule, caps: RuleCaps) {
   const invalid = invalidDraft(rule, caps.me);
   if (invalid) return invalid;
   if (!caps.gitlab) return "Conecte o GitLab para ativar.";
-  if (rule.mode === "auto") return "Esta ação exige confirmação. A regra não pode executar sozinha.";
+  if (rule.mode === "auto" && rule.action !== "privateReview") return "Esta ação exige confirmação. A regra não pode executar sozinha.";
   if (isCard(rule.trigger) && !caps.mepro) return "Conecte o ME.PRO para usar os cards.";
-  if (rule.trigger === "reviewRequested") {
+  if (rule.trigger === "reviewRequested" || rule.trigger === "newRevision") {
     if (rule.projectIds.some(id => !caps.reviewProjects.includes(id))) return "Consulte esses projetos em Para revisar antes de ativar.";
+    if (rule.action === "privateReview") {
+      if (rule.profileId !== "review" || rule.comparePrevious) return "Use o perfil Revisar sem comparação com a versão anterior.";
+      if (Object.keys(rule.where).some(k=>k!=="prefix" && k!=="author")) return "A análise automática aceita autor e prefixo da branch.";
+      return;
+    }
+    if (rule.trigger === "newRevision") return "Para novas versões, escolha a análise privada.";
     if (rule.action !== "notify" || Object.keys(rule.where).length) return "Nesta etapa, a consulta de revisão aceita avisos por projeto, sem condições extras.";
     return;
   }
@@ -112,7 +118,8 @@ export function previewRule(rule: Rule, events: RuleEvent[], caps: RuleCaps) {
 }
 
 export function overlaps(a: Rule, b: Rule) {
-  if (a.trigger !== b.trigger || !(a.projectIds.some(id=>b.projectIds.includes(id)) || a.remoteIds.some(id=>b.remoteIds.includes(id)))) return false;
+  const reviewTrigger = (r:Rule) => r.trigger==="reviewRequested" || r.trigger==="newRevision";
+  if ((a.trigger !== b.trigger && !(reviewTrigger(a) && reviewTrigger(b) && a.action!==b.action)) || !(a.projectIds.some(id=>b.projectIds.includes(id)) || a.remoteIds.some(id=>b.remoteIds.includes(id)))) return false;
   for (const field of ["prefix","author","pdd","status","target"] as const) {
     const x = a.where[field], y = b.where[field];
     if (x && y && (field === "prefix" ? !(x.startsWith(y) || y.startsWith(x)) : x !== y)) return false;

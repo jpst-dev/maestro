@@ -5,6 +5,7 @@ use serde_json::json;
 const INVALID: &str = "incomplete";
 const CHANGED: &str = "changed";
 const DENIED: &str = "denied";
+pub(crate) const APPROVAL_UNKNOWN: &str = "approval_unknown";
 pub(crate) const NOT_REQUESTED: &str = "not_requested";
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -152,7 +153,14 @@ fn message(error: Failure) -> String {
     .into()
 }
 
-fn fetch(api: &Api<'_>, scope: &Scope, repo: &str, iid: u64, revision: &Value) -> Result<Diff, String> {
+fn fetch(
+    api: &Api<'_>,
+    scope: &Scope,
+    repo: &str,
+    iid: u64,
+    revision: &Value,
+    automatic: Option<&crate::automation_policy::Rule>,
+) -> Result<Diff, String> {
     let get = |path: &str| api.get(path).map_err(message);
     let user = || -> Result<(), String> {
         if get("/user")?["id"] != scope.user_id {
@@ -189,6 +197,24 @@ fn fetch(api: &Api<'_>, scope: &Scope, repo: &str, iid: u64, revision: &Value) -
         .ok_or(CHANGED)?;
         if json!(version) != *revision {
             return Err(CHANGED.into());
+        }
+        if let Some(rule) = automatic {
+            if rule
+                .filters
+                .get("author")
+                .is_some_and(|a| mr["author"]["username"] != *a)
+                || rule
+                    .filters
+                    .get("prefix")
+                    .is_some_and(|prefix| !mr["source_branch"].as_str().is_some_and(|s| s.starts_with(prefix)))
+            {
+                return Err(NOT_REQUESTED.into());
+            }
+            match api.approval(&root, scope.user_id).map_err(message)? {
+                "absent" => {}
+                "present" => return Err(NOT_REQUESTED.into()),
+                _ => return Err(APPROVAL_UNKNOWN.into()),
+            }
         }
         Ok((
             number(&mr["id"]).map_err(message)?,
@@ -286,6 +312,15 @@ fn connection(app: &tauri::AppHandle, scope: &Scope) -> Result<(String, String),
 }
 
 pub fn load(app: &tauri::AppHandle, id: &str, revision: &str) -> Result<Diff, String> {
+    load_for(app, id, revision, None)
+}
+
+pub(crate) fn load_for(
+    app: &tauri::AppHandle,
+    id: &str,
+    revision: &str,
+    automatic: Option<&crate::automation_policy::Rule>,
+) -> Result<Diff, String> {
     let (scope, iid): (Scope, u64) = serde_json::from_str(id).map_err(|_| DENIED)?;
     if iid == 0 || serde_json::to_string(&(&scope, iid)).map_err(|_| DENIED)? != id {
         return Err(DENIED.into());
@@ -307,6 +342,7 @@ pub fn load(app: &tauri::AppHandle, id: &str, revision: &str) -> Result<Diff, St
         &repo,
         iid,
         &serde_json::from_str(revision).map_err(|_| CHANGED)?,
+        automatic,
     );
     if matches!(&diff, Err(reason) if reason == CHANGED) && api.get("/user").map_err(message)?["id"] != scope.user_id {
         return Err(DENIED.into());
@@ -377,6 +413,11 @@ mod tests {
                         }
                         mr
                     }
+                    "/projects/9/merge_requests/42/approvals" => match case {
+                        "auto-unknown" => json!({}),
+                        "auto-approved" if seen > 1 => json!({"approved_by":[{"user":{"id":7}}]}),
+                        _ => json!({"approved_by":[]}),
+                    },
                     "/projects/9/merge_requests/42/versions" => json!([v]),
                     "/projects/9/merge_requests/42/versions/91" => {
                         if case == "base" {
@@ -397,7 +438,13 @@ mod tests {
                     }
                     _ => panic!("unexpected {url}"),
                 };
-                req.respond(Response::from_string(body.to_string())).unwrap();
+                let code = if url.ends_with("/approvals") && case == "auto-server-error" && seen > 1 {
+                    500
+                } else {
+                    200
+                };
+                req.respond(Response::from_string(body.to_string()).with_status_code(code))
+                    .unwrap();
             }
         });
         let api = Api {
@@ -405,10 +452,27 @@ mod tests {
             token: "test",
             client: Client::new(),
         };
-        let diff = fetch(&api, &scope, "g/repo", 42, &revision)?;
+        let automatic = case.starts_with("auto").then(|| {
+            serde_json::from_value(json!({
+            "id":"rule","name":"Review","version":1,"mode":"auto","trigger":"reviewRequested","action":"privateReview",
+            "projectIds":["p"],"remoteIds":[9],"where":{"prefix":if case=="auto-prefix"{"fix"}else{"feat"}},
+            "profileId":"review","comparePrevious":false,"instructions":"","localTime":""
+        })).unwrap()
+        });
+        let diff = fetch(&api, &scope, "g/repo", 42, &revision, automatic.as_ref())?;
         Ok(json!(diff))
     }
 
+    #[test]
+    fn rechecks_auto_approval_and_filters_before_sending() {
+        assert!(read_case("auto").is_ok());
+        for case in ["auto-unknown", "auto-server-error"] {
+            assert_eq!(read_case(case).unwrap_err(), "approval_unknown");
+        }
+        for case in ["auto-approved", "auto-prefix"] {
+            assert_eq!(read_case(case).unwrap_err(), NOT_REQUESTED);
+        }
+    }
     #[test]
     fn open_has_no_side_effects() {
         let d = read_case("ok").unwrap();

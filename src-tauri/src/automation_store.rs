@@ -41,7 +41,7 @@ fn owner(base: &str) -> Result<(String, u64), String> {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn new_id() -> Result<String, String> {
+pub(crate) fn new_id() -> Result<String, String> {
     let mut bytes = [0; 16];
     SystemRandom::new().fill(&mut bytes).map_err(|_| STORAGE)?;
     Ok(hex(&bytes))
@@ -49,9 +49,16 @@ fn new_id() -> Result<String, String> {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Data {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    consents: HashMap<String, String>,
     schema: u8,
     version: u64,
     rules: Vec<Rule>,
+}
+pub(crate) enum PollCheck<'a> {
+    Start(u64),
+    Running(&'a Rule),
+    Finish,
 }
 impl Data {
     fn check_version(&self, expected: u64) -> Result<(), String> {
@@ -59,6 +66,20 @@ impl Data {
             return Err(STALE.into());
         }
         Ok(())
+    }
+    fn check_poll(&self, check: &PollCheck<'_>) -> Result<(), String> {
+        match check {
+            PollCheck::Start(expected) => self.check_version(*expected),
+            PollCheck::Running(active)
+                if !self
+                    .rules
+                    .iter()
+                    .any(|r| r.id == active.id && r.mode == "auto" && r.version == active.version) =>
+            {
+                Err(STALE.into())
+            }
+            _ => Ok(()),
+        }
     }
     fn valid(&self, me: bool) -> bool {
         self.schema == 1
@@ -70,7 +91,7 @@ impl Data {
                     && r.version <= self.version
                     && !self.rules[..i]
                         .iter()
-                        .any(|p| p.id == r.id || (p.mode == "ask" && r.mode == "ask" && r.overlaps(p)))
+                        .any(|p| p.id == r.id || (p.mode != "off" && r.mode != "off" && r.overlaps(p)))
             })
     }
 }
@@ -81,6 +102,7 @@ fn read(file: &Path, me: bool) -> Result<Data, String> {
             .filter(|data| data.valid(me))
             .ok_or_else(|| STORAGE.into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Data {
+            consents: HashMap::new(),
             schema: 1,
             version: 0,
             rules: vec![],
@@ -88,7 +110,7 @@ fn read(file: &Path, me: bool) -> Result<Data, String> {
         Err(_) => Err(STORAGE.into()),
     }
 }
-fn write(file: &Path, data: &Data) -> Result<(), String> {
+pub(crate) fn write(file: &Path, data: &impl Serialize) -> Result<(), String> {
     let temp = file.with_extension(new_id()?);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -118,6 +140,7 @@ pub struct Request {
     draft: Option<Rule>,
     id: Option<String>,
     target_project_id: Option<String>,
+    profile: Option<Value>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,6 +207,65 @@ fn card_remotes(
             (id.to_owned(), scope)
         })
         .collect()
+}
+
+fn approval(rule: &Rule, profile: &Value, projects: &Value) -> Result<String, String> {
+    let folders = rule
+        .project_ids
+        .iter()
+        .map(|id| projects.as_array()?.iter().find(|p| p["id"] == *id)?["path"].as_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or(SCOPE)?;
+    Ok(crate::review_scheduler::fingerprint(
+        &serde_json::json!([rule, profile, folders]).to_string(),
+    ))
+}
+
+// No projects, rules, permissions or version candidates are accepted from the timer.
+pub(crate) fn automatic_rules(
+    app: &tauri::AppHandle,
+    base: &str,
+    user: u64,
+    check: PollCheck<'_>,
+) -> Result<Vec<Rule>, String> {
+    let store = app.store("workspace.json").map_err(|_| STORAGE)?;
+    let settings = store.get("settings").ok_or(SCOPE)?;
+    let projects = store.get("projects").ok_or(SCOPE)?;
+    let me = app.config().identifier == "com.maestro.me";
+    let base = base.trim_end_matches('/');
+    if settings["gitlabUrl"].as_str().map(|s| s.trim_end_matches('/')) != Some(base) || owner(base)?.1 != user {
+        return Err(SCOPE.into());
+    }
+    let key = hex(digest::digest(&digest::SHA256, format!("{me}\0{base}\0{user}").as_bytes()).as_ref());
+    let file = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| STORAGE)?
+        .join(format!("automation-{key}.json"));
+    let data = read(&file, me)?;
+    data.check_poll(&check)?;
+    let mut rules = vec![];
+    for rule in data.rules.into_iter().filter(|r| r.mode == "auto") {
+        if let PollCheck::Running(active) = check
+            && active.id != rule.id
+        {
+            continue;
+        }
+        let profile =
+            crate::review_runner::automatic_profile(app, &rule.instructions).map_err(|_| "profile_changed")?;
+        if data.consents.get(&rule.id) != Some(&approval(&rule, &profile, &projects)?) {
+            return Err("consent_changed".into());
+        }
+        if !rule.project_ids.iter().all(|id| {
+            settings["reviewProjects"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|v| v == id))
+        }) {
+            return Err(SCOPE.into());
+        }
+        rules.push(rule);
+    }
+    Ok(rules)
 }
 
 fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> {
@@ -267,20 +349,22 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
             "delete" if rule.mode == "off" => {
                 data.rules.remove(index);
             }
-            "pause" if rule.mode == "ask" => {
+            "pause" if rule.mode != "off" => {
+                data.consents.remove(&rule.id);
                 rule.mode = "off".into();
                 rule.remote_ids.clear();
                 rule.version = next;
             }
-            "activate" | "check" => {
+            "activate" | "activateAuto" | "check" => {
+                let automatic = request.op == "activateAuto";
                 let verify = request.op == "check";
-                if verify != (rule.mode == "ask") {
+                if (verify && rule.mode != "ask") || (!verify && rule.mode != "off") {
                     return Err(INVALID.into());
                 }
                 if matches!(rule.trigger.as_str(), "qa" | "taskFlow") && (!me || !crate::mepro::mepro_status()) {
                     return Err(SCOPE.into());
                 }
-                let review = rule.trigger == "reviewRequested";
+                let review = matches!(rule.trigger.as_str(), "reviewRequested" | "newRevision");
                 if review
                     && !rule.project_ids.iter().all(|id| {
                         settings["reviewProjects"]
@@ -303,7 +387,7 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
                     return Err(SCOPE.into());
                 }
                 rule.remote_ids = ids;
-                rule.mode = "ask".into();
+                rule.mode = if automatic { "auto" } else { "ask" }.into();
                 if !rule.valid(me) {
                     return Err(INVALID.into());
                 }
@@ -318,6 +402,14 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
                     return Ok(snapshot(data));
                 }
                 rule.version = next;
+                if automatic {
+                    let profile = crate::review_runner::automatic_profile(&app, &rule.instructions)?;
+                    if request.profile.as_ref() != Some(&profile) {
+                        return Err("O perfil Revisar mudou. Confira as configurações.".into());
+                    }
+                    data.consents
+                        .insert(rule.id.clone(), approval(rule, &profile, &projects)?);
+                }
             }
             _ => return Err(INVALID.into()),
         }
@@ -343,6 +435,11 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
     }
     read(&file, me)?.check_version(expected)?;
     write(&file, &data)?;
+    if request.op == "pause"
+        && let Some(id) = request.id
+    {
+        crate::review_runner::stop_automatic(&id);
+    }
     Ok(snapshot(data))
 }
 
@@ -390,6 +487,47 @@ pub async fn automation_rules(app: tauri::AppHandle, request: Request) -> Result
 mod tests {
     use super::*;
     #[test]
+    fn in_flight_checks_only_its_own_rule_version() {
+        let rule:Rule=serde_json::from_value(serde_json::json!({
+            "id":"a","name":"Review","version":1,"mode":"auto","trigger":"reviewRequested","action":"privateReview",
+            "projectIds":["a"],"remoteIds":[17],"where":{},"instructions":"","profileId":"review","comparePrevious":false,"localTime":""
+        })).unwrap();
+        let mut data = Data {
+            version: 2,
+            schema: 1,
+            rules: vec![rule.clone()],
+            consents: HashMap::new(),
+        };
+        assert!(data.check_poll(&PollCheck::Start(1)).is_err());
+        assert!(data.check_poll(&PollCheck::Running(&rule)).is_ok());
+        data.rules[0].mode = "off".into();
+        assert!(data.check_poll(&PollCheck::Running(&rule)).is_err());
+        data.rules[0].mode = "auto".into();
+        data.rules[0].version = 2;
+        assert!(data.check_poll(&PollCheck::Running(&rule)).is_err());
+    }
+    #[test]
+    fn automatic_consent_requires_the_same_rule_profile_and_folders() {
+        let projects = serde_json::json!([{"id":"a","path":"repo"}]);
+        let mut rule:Rule=serde_json::from_value(serde_json::json!({
+            "id":"r","name":"Review","version":1,"mode":"auto","trigger":"reviewRequested","action":"privateReview",
+            "projectIds":["a"],"remoteIds":[17],"where":{},"instructions":"","profileId":"review","comparePrevious":false,"localTime":""
+        })).unwrap();
+        let profile = serde_json::json!({"id":"review","model":"sonnet"});
+        let stamp = approval(&rule, &profile, &projects).unwrap();
+        assert!(approval(&rule, &profile, &serde_json::json!([])).is_err());
+        assert_ne!(
+            stamp,
+            approval(&rule, &profile, &serde_json::json!([{"id":"a","path":"other"}])).unwrap()
+        );
+        assert_ne!(
+            stamp,
+            approval(&rule, &serde_json::json!({"id":"review","model":"opus"}), &projects).unwrap()
+        );
+        rule.instructions = "extra".into();
+        assert_ne!(stamp, approval(&rule, &profile, &projects).unwrap());
+    }
+    #[test]
     fn automation_card_aliases_are_local_and_instance_bound() {
         let projects = serde_json::json!([
             {"id":"a","path":"main"}, {"id":"b","path":"clone"}, {"id":"c","path":"elsewhere"},
@@ -428,6 +566,7 @@ mod tests {
             "projectIds":["p"], "remoteIds":[], "where":{}, "instructions":"", "profileId":"", "comparePrevious":false, "localTime":""
         })).unwrap();
         let mut data = Data {
+            consents: HashMap::new(),
             schema: 1,
             version: 1,
             rules: vec![rule.clone()],

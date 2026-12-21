@@ -4,13 +4,14 @@ import type { ChangeState, TokenInfo } from "./board";
 import type { Settings } from "./storage";
 import type { MeproCard } from "./mepro";
 import { invoke } from "./diagnostics";
-import { mergeBatches, removeRequest, revokeScope, type ReviewBatch } from "./incomingReviews";
+import { clearReviewStatus, mergeBatches, removeRequest, revokeScope, type ReviewBatch } from "./incomingReviews";
 import { listIncomingReviews, setReviewDone } from "./reviewApi";
 import { keysToRead, matchesReviewTask, resolveReviewCard, reviewMatchesWork, type CardMatch } from "./reviewCard";
 import type { Activity } from "./automations";
 import type { ReviewItem } from "./reviewInbox";
 
 import { confirmScope, type RuleBook } from "./automationApi";
+import { liveReviewCards, pollReviewRules, preservesReviewQueue, reviewGeneration, scheduleError, scheduleSummary } from "./reviewSchedule";
 import { mergePoll, reviewPollIds } from "./ruleRuntime";
 
 type Context = {
@@ -74,13 +75,27 @@ export function useIncomingReviews(ctx: Context) {
   // Manual queries and revocations always win over a pending timer.
   const { book } = ctx;
   const selection = JSON.stringify(selected);
-  const generation = useMemo(() => ({}), [source, book, selection]);
+
+  const autoKey=reviewGeneration(book);
+  const generation = useMemo(() => ({}), [source, autoKey, selection]);
+  const currentBook=useRef(book);
+  currentBook.current=book;
   const pollGeneration = useRef(generation);
   pollGeneration.current = generation;
   const completed = useRef(0);
   const reading = useRef(false);
-  const poll = useRef(async () => {});
-  poll.current = async () => {
+  const [status,setStatus]=useState<{source:object; text:string}>();
+  const auto=book?.rules.filter(r=>r.mode==="auto" && r.action==="privateReview") ?? [];
+  const ready=auto.length>0 && auto.every(r=>r.projectIds.every(id=>selected.includes(id)));
+  const schedule=!auto.length ? undefined : !ready ? "Análise suspensa. Confira os projetos em Para revisar." :
+    status?.source===generation ? status.text : "Aguardando a consulta de revisão…";
+  const hadAuto=useRef(false);
+  useEffect(()=>{
+    if (hadAuto.current) void invoke("reset_review_schedule").catch(()=>{});
+  },[source,selection]);
+  useEffect(()=>{hadAuto.current=auto.length>0;},[book]);
+  const poll = useRef(async (_initial=false) => {});
+  poll.current = async (initial=false) => {
     if (!gitlab || !book || loading || reading.current) return;
     const ids = reviewPollIds(book, selected);
     if (!ids.length) return;
@@ -92,22 +107,47 @@ export function useIncomingReviews(ctx: Context) {
       done === completed.current && generation === pollGeneration.current;
     reading.current = true;
     try {
-      for (const rule of rules) {
+      for (const rule of initial ? [] : rules) {
         const allowed = await confirmScope(book, rule);
         if (!valid()) return;
+        if (currentBook.current!==book) break;
         const next = allowed ? await listIncomingReviews(rule.projectIds, gitlabUrl).catch(() => []) : [];
         if (!valid()) return;
+        if (currentBook.current!==book) break;
         setSnapshot(prev => ({ source, batches: mergePoll(prev.batches, next, book, [rule]) }));
+      }
+      if (ready) {
+        try {
+          const result=await pollReviewRules(currentBook.current ?? book,liveReviewCards(items,online),({projectId,iid})=>{
+            if (!valid()) return;
+            const rule=auto.find(r=>r.remoteIds.includes(projectId));
+            const localId=rule?.projectIds[rule.remoteIds.indexOf(projectId)];
+            const name=projects.find(p=>p.id===localId)?.name;
+            setStatus({source:generation,text:"Analisando "+(name?name+" ":"")+"!"+iid+" em privado…"});
+          });
+          if (pollGeneration.current!==generation) return;
+          if (result) {
+            setStatus({source:generation,text:scheduleSummary(result.summary)});
+            if (valid()) setSnapshot(prev=>({source,batches:mergePoll(prev.batches,result.batches,book,auto)}));
+          }
+        } catch (e) {
+          if (pollGeneration.current!==generation) return;
+          setStatus({source:generation,text:scheduleError(e)});
+          if (valid() && !preservesReviewQueue(e))
+            setSnapshot(prev=>({source,batches:mergePoll(prev.batches,[],book,auto)}));
+        }
       }
     } finally {
       reading.current = false;
+      if (pollGeneration.current!==generation) void poll.current(true);
     }
   };
   useEffect(() => {
     if (!reviewPollIds(book, selected).length) return;
+    if (ready) void poll.current(true);
     const timer = window.setInterval(() => void poll.current(), 300_000);
     return () => window.clearInterval(timer);
-  }, [source, book, selection]);
+  }, [generation, JSON.stringify(reviewPollIds(book, selected))]);
 
   const evidence = (id: string) => {
     const mr = batches.flatMap(b => b.rows).find(m => m.id === id);
@@ -197,7 +237,18 @@ export function useIncomingReviews(ctx: Context) {
   useEffect(() => {
     if (opened && !current) open(null);
   }, [opened, current, open]);
-  const link = (id: string, key: string | null) => setLinks(prev => ({ ...prev, [id]: { key, evidence: evidence(id) } }));
+  const link = (id: string, key: string | null) => {
+    void invoke("clear_review_link",{id}).catch(()=>{});
+    setLinks(prev => ({ ...prev, [id]: { key, evidence: evidence(id) } }));
+  };
+  const historyCleared = (mr: ReviewItem, previous: boolean) => {
+    const revision = mr.revision;
+    if (previous || !revision || active.current !== source) return;
+    completed.current++;
+    setSnapshot(prev => prev.source === source
+      ? { ...prev, batches: clearReviewStatus(prev.batches, mr.id, revision) }
+      : prev);
+  };
   const complete = async (mr: ReviewItem) => {
     if (!mr.revision || mr.stale || mr.historyUnavailable || loading) return;
     await setReviewDone(mr.id, mr.revision, !mr.done);
@@ -207,7 +258,7 @@ export function useIncomingReviews(ctx: Context) {
       r.id === mr.id && r.revision === mr.revision ? { ...r, done: !mr.done, attention: null } : r) })) }));
     if (currentId.current === mr.id) open(null);
   };
-  return { items, activity, drafts, selected, batches, loading, consult, remove, open, current, link, complete, options, online, metadata, errors: details.errors };
+  return { schedule, items, activity, drafts, selected, batches, loading, consult, remove, open, current, link, complete, historyCleared, options, online, metadata, errors: details.errors };
 }
 
 export type ReviewInbox = ReturnType<typeof useIncomingReviews>;

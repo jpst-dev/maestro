@@ -38,6 +38,10 @@ it("only replaces the requested scopes and rejects a new identity", () => {
   expect(mergePoll([a,b], [{...a,checkedAt:20}], book, [rule])).toEqual([b,{...a,checkedAt:20}]);
   expect(mergePoll([a,b], [other], book, [rule]).map(batch=>batch.state)).toEqual(["complete","denied"]);
   expect(mergePoll([a,b], [], book, [rule])[1].state).toBe("denied");
+  const denied={ ...a,scope:null,state:"denied" as const,rows:[],checkedAt:null };
+  const both=[{...rule,projectIds:["a","b"],remoteIds:[17,18]}];
+  expect(mergePoll([a,b],[denied,b],book,both)).toEqual([denied,b]);
+  expect(mergePoll([a,b],[{...denied,localProjectIds:["c"]},b],book,both)).toHaveLength(1);
 });
 
 it("only suggests cleanup for a merged MR with verified ownership", () => {
@@ -78,4 +82,12 @@ it("inherits QA and status rules from the same origin before the MR is available
   expect(taskPolicy(active,{...alias,projectId:"other"},undefined,"To Do").kind).toBe("legacy");
   expect(taskPolicy(active,{...alias,projectId:"unknown"},undefined,"To Do").kind).toBe("check");
   expect(taskPolicy(active,alias,{...cr,projectId:19},"To Do").kind).toBe("check");
+});
+
+it("keeps QA with the session while an automatic review is running",()=>{
+  const review={...templateRule("reviewRequested"),action:"privateReview" as const,profileId:"review",
+    id:"2",mode:"auto" as const,version:1,projectIds:["a"],remoteIds:[17]};
+  const active={...book,rules:[review]};
+  expect(feedbackPolicy(active,s,cr,{kind:"mepro",key:"qa:x"},"auto")).toEqual({kind:"legacy",mode:"auto"});
+  expect(reviewPollIds(active,["a"])).toEqual(["a"]);
 });

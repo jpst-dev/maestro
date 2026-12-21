@@ -34,7 +34,7 @@ function ProjectPicker({ projects, inbox, close }: { projects: Project[]; inbox:
   const [ids, setIds] = useState(inbox.selected);
   return (
     <Modal title="Projetos para revisar" close={close}>
-      <p className="muted">Escolha onde buscar pedidos de revisão do GitLab. O Maestro só consulta quando você pedir.</p>
+      <p className="muted">Escolha onde buscar pedidos de revisão do GitLab. Regras ativas podem consultar os projetos selecionados a cada 5 minutos.</p>
       <div className="incoming-picks">
         {projects.map(p => (
           <label key={p.id}>

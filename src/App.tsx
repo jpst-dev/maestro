@@ -1795,7 +1795,7 @@ export default function App() {
               reports.runs.length = Math.min(reports.runs.length, 50);
             }} />}
           {automationsOpen && !pageOpen && <Automations
-            custom={{ projects, settings, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
+            custom={{ projects, settings, schedule:incoming.schedule, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
             rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github) })}
             reportsAvailable={mepro} onReports={() => openReports()} onRoutine={() => openReports(true)} onBack={closeAutomations}
             activity={automationActivity}
