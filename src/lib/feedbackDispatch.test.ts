@@ -14,8 +14,16 @@ describe("destino de um retorno", () => {
       title: "", targetBranch: "main", draft: false, approvedBy: [], conflict: false, comments: 0, webUrl: "", blocker: null,
     };
     const fb = feedbackFor(a)!;
+    const mr = { ...a, provider: "gitlab" as const };
+    expect(await verifyFeedback(tab, fb, [], async () => "fix", async () => mr, a)).toBe(false);
+    const own = { ...mr, gitlab: { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null } };
+    const check = (fresh: ChangeRequest) => verifyFeedback(tab, feedbackFor(own)!, [], async () => "fix", async () => fresh, own);
+    expect(await check(own)).toBe(true);
+    expect(await check({ ...own, gitlab: { ...own.gitlab, accountId: 8 } })).toBe(false);
+    expect(await check({ ...own, gitlab: { ...own.gitlab, role: "other" } })).toBe(false);
+    expect(await check({ ...own, gitlab: { ...own.gitlab, projectId: 18 } })).toBe(false);
     const verify = (branch: string | null, cr: ChangeRequest | null) =>
-      verifyFeedback(tab, fb, [], async () => branch, async () => cr);
+      verifyFeedback(tab, fb, [], async () => branch, async () => cr, a);
     expect(await verify("fix", a)).toBe(true);
     expect(await verify("other", a)).toBe(false);
     expect(await verify(null, a)).toBe(false);

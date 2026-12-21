@@ -118,9 +118,29 @@ pub fn issue(base: &str, token: &str, key: &str) -> Result<Card, String> {
     serde_json::from_value(v).map_err(|e| format!("Resposta inesperada do ME.PRO: {e}"))
 }
 
-fn search(base: &str, token: &str, filtro: String) -> Result<Vec<Card>, String> {
+fn search_page(base: &str, token: &str, filtro: String) -> Result<Value, String> {
     let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
-    call(base, token, reqwest::Method::POST, "/search", Some(body)).map(items)
+    call(base, token, reqwest::Method::POST, "/search", Some(body))
+}
+
+fn search(base: &str, token: &str, filtro: String) -> Result<Vec<Card>, String> {
+    search_page(base, token, filtro).map(items)
+}
+
+// Uma página serve para exibir a árvore. Só um conjunto completo pode autorizar o pai.
+fn children_for_transition(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
+    let mut page = search_page(base, token, format!("parent = {}", valid_key(key)?))?;
+    let rows = page.get_mut("items").ok_or("Lista de tarefas ausente")?.take();
+    let children: Vec<Card> = serde_json::from_value(rows).map_err(|_| "Lista de tarefas inválida")?;
+    let mut keys = std::collections::HashSet::new();
+    if !page["next_cursor"].is_null() || page["mais"] == true || page["has_more"] == true
+        || (!page["total"].is_null() && page["total"].as_u64() != Some(children.len() as u64))
+        || (children.len() >= 100 && page.get("next_cursor").is_none() && page["total"].is_null())
+        || children.iter().any(|c| c.pai_key.as_deref() != Some(key) || !keys.insert(&c.key) || c.status.as_deref().is_none_or(str::is_empty))
+    {
+        return Err("Lista de tarefas incompleta. O status do pai foi mantido.".into());
+    }
+    Ok(children)
 }
 
 /// Filhos diretos do card.
@@ -201,14 +221,17 @@ fn team_of(base: &str, token: &str, key: &str) -> Result<Option<String>, String>
 fn move_card(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
     let body = json!({ "new_status": status, "idempotency_key": uuid_v4() });
     let v = call(base, token, reqwest::Method::POST, &format!("/issues/{key}/transition"), Some(body))?;
-    Ok(v.get("status").and_then(Value::as_str).unwrap_or(status).to_string())
+    if v["key"] != key || v["status"] != status {
+        return Err("O ME.PRO não confirmou a mudança. Atualize o quadro antes de tentar de novo.".into());
+    }
+    Ok(status.to_string())
 }
 
 /// Move o card; devolve o status novo. Card sem Time (o ME.PRO recusa mudar o
 /// status) recebe o Time do pai e o app tenta de novo.
 pub fn transition(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
     match move_card(base, token, key, status) {
-        Err(e) if e.contains("campo Time") => {
+        Err(e) if status != "Ready for Testing" && e.contains("campo Time") => {
             let Some(team) = team_of(base, token, key)? else { return Err(e) };
             let body = json!({ "fields": { "team": team }, "idempotency_key": uuid_v4() });
             call(base, token, reqwest::Method::PATCH, &format!("/issues/{}", valid_key(key)?), Some(body))
@@ -221,8 +244,13 @@ pub fn transition(base: &str, token: &str, key: &str, status: &str) -> Result<St
 
 /// Status para onde o card pode ir (`destinos`). Sem par no Jira, é o
 /// conjunto inteiro de status do projeto do card.
-pub fn transitions(base: &str, token: &str, key: &str) -> Result<Vec<String>, String> {
+pub fn transitions(base: &str, token: &str, key: &str, expected_status: Option<&str>) -> Result<Vec<String>, String> {
     let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/transitions", valid_key(key)?), None)?;
+    if let Some(status) = expected_status
+        && (v["key"] != key || v["status_atual"] != status || !v["destinos"].as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+    {
+        return Err("O status ou os destinos do card não foram confirmados".into());
+    }
     Ok(v.get("destinos").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default())
 }
 
@@ -263,41 +291,50 @@ pub fn comment(base: &str, token: &str, key: &str, body: &str) -> Result<(), Str
     call(base, token, reqwest::Method::POST, &format!("/issues/{}/comments", valid_key(key)?), Some(req)).map(|_| ())
 }
 
-/// Primeira lista de objetos da resposta (a aba Desenvolvimento vem em
-/// `itens`, `items` ou dentro de um objeto, conforme a rota).
-fn first_list(v: &Value) -> Vec<Value> {
-    match v {
-        Value::Array(a) => a.clone(),
-        Value::Object(o) => ["itens", "items"]
-            .iter()
-            .find_map(|k| o.get(*k).and_then(Value::as_array).cloned())
-            .or_else(|| o.values().map(first_list).find(|l| !l.is_empty()))
-            .unwrap_or_default(),
-        _ => vec![],
-    }
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Deployment {
+    Confirmed,
+    Unconfirmed,
+    Unknown,
 }
 
-/// O código do card chegou ao trunk depois do último merge? Lê a aba
-/// Desenvolvimento: um deploy com sucesso no ambiente trunk mais novo que o
-/// último MR mergeado. Sem MR mergeado, não conta (o deploy pode ser antigo).
-pub fn deployed(base: &str, token: &str, key: &str) -> Result<bool, String> {
+/// Um horário posterior não prova inclusão. A aba observada pode não trazer
+/// o SHA implantado ou o caminho canônico. Nesse caso não há autorização.
+fn check_deployment(v: &Value, key: &str, expected: &crate::gitlab::MrIdentity) -> Deployment {
+    let tab = &v["desenvolvimento"];
+    let Some(items) = tab["itens"].as_array() else { return Deployment::Unknown };
+    let Some(sha) = expected.merge_commit_sha.as_deref().filter(|s| crate::gitlab::full_sha(s)) else {
+        return Deployment::Unknown;
+    };
+    if expected.role != crate::gitlab::MrRole::Own || expected.account_id == 0 || expected.project_id == 0 || expected.iid == 0
+        || v["key"] != key || tab["mais"] != false || !v["next_cursor"].is_null() || !tab["next_cursor"].is_null()
+        || v["mais"] == true || items.iter().any(|i| !i.is_object()) {
+        return Deployment::Unknown;
+    }
+    let repo = format!("{}/{}/-", expected.instance, expected.project);
+    let url = format!("{repo}/merge_requests/{}", expected.iid);
+    let linked = items.iter().any(|i| {
+        let d = &i["detalhe"];
+        i["tipo"] == "mr" && i["estado"] == "merged" && i["projeto"] == expected.project && i["url"] == url
+            && d["iid"] == expected.iid && d["so_citado_na_descricao"] == false
+            && d["origem"] == expected.branch && d["destino"] == expected.target_branch
+    });
+    if !linked {
+        return Deployment::Unconfirmed;
+    }
+    let prefix = format!("{repo}/deployments/");
+    let deployed = items.iter().any(|i| {
+        let id = i["url"].as_str().and_then(|s| s.strip_prefix(&prefix)).and_then(|s| s.parse::<u64>().ok());
+        i["tipo"] == "deploy" && i["estado"] == "successful" && i["projeto"] == expected.project
+            && id.is_some_and(|id| id > 0) && i["detalhe"]["ambiente"] == "trunk" && i["detalhe"]["sha"] == sha
+    });
+    if deployed { Deployment::Confirmed } else { Deployment::Unconfirmed }
+}
+
+fn deployed(base: &str, token: &str, key: &str, expected: &crate::gitlab::MrIdentity) -> Result<Deployment, String> {
     let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/development", valid_key(key)?), None)?;
-    let items = first_list(&v);
-    let text = |i: &Value, f: &str| i.get(f).and_then(Value::as_str).unwrap_or("").to_lowercase();
-    let detail = |i: &Value, f: &str| i.pointer(&format!("/detalhe/{f}")).and_then(Value::as_str).unwrap_or("").to_string();
-    // Datas ISO em UTC ("2026-12-14T13:07:29Z") comparam como texto.
-    let merged = items
-        .iter()
-        .filter(|i| text(i, "tipo") == "mr" && text(i, "estado") == "merged")
-        .map(|i| Some(detail(i, "mergeado_em")).filter(|d| !d.is_empty()).unwrap_or_else(|| i.get("quando").and_then(Value::as_str).unwrap_or("").to_string()))
-        .max();
-    let Some(merged) = merged else { return Ok(false) };
-    Ok(items.iter().any(|i| {
-        text(i, "tipo") == "deploy"
-            && text(i, "estado") == "successful"
-            && detail(i, "ambiente").eq_ignore_ascii_case("trunk")
-            && i.get("quando").and_then(Value::as_str).unwrap_or("") > merged.as_str()
-    }))
+    Ok(check_deployment(&v, key, expected))
 }
 
 /// UUID v4 (a API exige um na `idempotency_key`). Os bits aleatórios vêm do
@@ -318,6 +355,28 @@ fn stored() -> Result<String, String> {
     entry()?.get_password().map_err(|_| "Conecte o ME.PRO nas Configurações".to_string())
 }
 
+// A leitura dos cards e cada ação derivada precisam usar a mesma conexão.
+// O identificador só vale nesta execução e não contém dados da credencial.
+static CONNECTION: std::sync::Mutex<u64> = std::sync::Mutex::new(1);
+
+fn connection() -> Result<std::sync::MutexGuard<'static, u64>, String> {
+    CONNECTION.lock().map_err(|_| "Conexão com o ME.PRO indisponível".into())
+}
+
+fn token_for(expected: u64) -> Result<String, String> {
+    let current = connection()?;
+    if *current != expected {
+        return Err("A conexão com o ME.PRO mudou. Atualize o quadro.".into());
+    }
+    stored()
+}
+
+#[derive(Serialize)]
+pub struct CardBatch {
+    connection: u64,
+    cards: Vec<Card>,
+}
+
 /// Roda fora da thread da interface (as chamadas são bloqueantes).
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
@@ -327,13 +386,18 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 pub async fn mepro_connect(token: String) -> Result<(), String> {
     blocking(move || {
         check(API, token.trim())?;
-        entry()?.set_password(token.trim()).map_err(|e| e.to_string())
+        let mut current = connection()?;
+        entry()?.set_password(token.trim()).map_err(|e| e.to_string())?;
+        *current += 1;
+        Ok(())
     })
     .await
 }
 
 #[tauri::command]
 pub fn mepro_disconnect() -> Result<(), String> {
+    let mut current = connection()?;
+    *current += 1;
     match entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -347,8 +411,12 @@ pub fn mepro_status() -> bool {
 }
 
 #[tauri::command]
-pub async fn mepro_cards(keys: Vec<String>) -> Result<Vec<Card>, String> {
-    blocking(move || cards(API, &stored()?, &keys)).await
+pub async fn mepro_cards(keys: Vec<String>) -> Result<CardBatch, String> {
+    blocking(move || {
+        let connection = *connection()?;
+        let cards = cards(API, &token_for(connection)?, &keys)?;
+        Ok(CardBatch { connection, cards })
+    }).await
 }
 
 #[tauri::command]
@@ -357,13 +425,16 @@ pub async fn mepro_my_cards() -> Result<Vec<Card>, String> {
 }
 
 #[tauri::command]
-pub async fn mepro_issue(key: String) -> Result<Card, String> {
-    blocking(move || issue(API, &stored()?, &key)).await
+pub async fn mepro_issue(key: String, connection: Option<u64>) -> Result<Card, String> {
+    blocking(move || issue(API, &connection.map_or_else(stored, token_for)?, &key)).await
 }
 
 #[tauri::command]
-pub async fn mepro_children(key: String) -> Result<Vec<Card>, String> {
-    blocking(move || children(API, &stored()?, &key)).await
+pub async fn mepro_children(key: String, connection: Option<u64>) -> Result<Vec<Card>, String> {
+    blocking(move || match connection {
+        Some(id) => children_for_transition(API, &token_for(id)?, &key),
+        None => children(API, &stored()?, &key),
+    }).await
 }
 
 #[tauri::command]
@@ -382,13 +453,13 @@ pub async fn mepro_bug_task(bug: String, project: String, title: String) -> Resu
 }
 
 #[tauri::command]
-pub async fn mepro_transition(key: String, status: String) -> Result<String, String> {
-    blocking(move || transition(API, &stored()?, &key, &status)).await
+pub async fn mepro_transition(key: String, status: String, connection: u64) -> Result<String, String> {
+    blocking(move || transition(API, &token_for(connection)?, valid_key(&key)?, &status)).await
 }
 
 #[tauri::command]
-pub async fn mepro_transitions(key: String) -> Result<Vec<String>, String> {
-    blocking(move || transitions(API, &stored()?, &key)).await
+pub async fn mepro_transitions(key: String, expected_status: String, connection: u64) -> Result<Vec<String>, String> {
+    blocking(move || transitions(API, &token_for(connection)?, &key, Some(&expected_status))).await
 }
 
 #[tauri::command]
@@ -397,8 +468,8 @@ pub async fn mepro_return_details(key: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn mepro_deployed(key: String) -> Result<bool, String> {
-    blocking(move || deployed(API, &stored()?, &key)).await
+pub async fn mepro_deployed(key: String, expected: crate::gitlab::MrIdentity, connection: u64) -> Result<Deployment, String> {
+    blocking(move || deployed(API, &token_for(connection)?, &key, &expected)).await
 }
 
 #[tauri::command]
@@ -449,7 +520,13 @@ mod tests {
                 } else if url == "/issues" && req.method().as_str() == "POST" {
                     (201, r#"{"key":"PF-10","name":"[meweb] Correção"}"#.into())
                 } else if url == "/search" && body.contains("parent = PF-1\"") {
-                    (200, r#"{"items":[{"key":"PF-2","titulo":"[Meweb] Correção","pai_key":"PF-1"}]}"#.into())
+                    (200, r#"{"items":[{"key":"PF-2","titulo":"[Meweb] Correção","status":"In Development","pai_key":"PF-1"}]}"#.into())
+                } else if url == "/search" && body.contains("parent = PF-68") {
+                    (200, "[]".into())
+                } else if url == "/search" && body.contains("parent = PF-66") {
+                    (200, r#"{"items":[{"key":"PF-2","status":"In Development","pai_key":"PF-66"}],"next_cursor":"page2"}"#.into())
+                } else if url == "/search" && body.contains("parent = PF-67") {
+                    (200, r#"{"items":[{"key":"PF-2","status":"In Development","pai_key":"PF-67"}],"total":2}"#.into())
                 } else if url == "/search" && body.contains("parent in (PF-2)") {
                     (200, r#"{"items":[{"key":"PF-3","titulo":"neto","pai_key":"PF-2"}]}"#.into())
                 } else if url == "/search" && body.contains("parent = PF-9") {
@@ -472,9 +549,11 @@ mod tests {
                         "/issues/PF-6/development" => format!("{mr},{},{}", deploy("2026-12-13T10:00:00Z", "trunk"), deploy("2026-12-14T15:00:00Z", "qa")),
                         _ => deploy("2026-12-14T15:00:00Z", "trunk"),
                     };
-                    (200, format!(r#"{{"key":"x","desenvolvimento":{{"itens":[{items}]}}}}"#))
+                    (200, format!(r#"{{"key":"{}","desenvolvimento":{{"mais":false,"itens":[{items}]}}}}"#, url.split('/').nth(2).unwrap()))
                 } else if url == "/issues/PF-2/transitions" {
                     (200, r#"{"key":"PF-2","status_atual":"In Development","destinos":["In Development","Code Review","Return QA"],"fonte":"me_pro"}"#.into())
+                } else if url == "/issues/PI-3/transition" {
+                    (200, r#"{"key":"PI-3"}"#.into())
                 } else if url == "/issues/PI-2/transition" {
                     (200, r#"{"key":"PI-2","status":"In Development","version":4}"#.into())
                 } else {
@@ -497,6 +576,68 @@ mod tests {
         assert!(a.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
     }
 
+    fn expected_mr() -> crate::gitlab::MrIdentity {
+        crate::gitlab::MrIdentity {
+            role: crate::gitlab::MrRole::Own, account_id: 7, project_id: 17, project: "group/app".into(),
+            instance: "https://gitlab.test".into(), iid: 42, branch: "feature/PF-5".into(),
+            target_branch: "develop".into(), head_sha: "a".repeat(40), merge_commit_sha: Some("b".repeat(40)),
+        }
+    }
+
+    #[test]
+    fn parent_move_needs_every_child_from_the_same_read() {
+        let (base, _) = fake();
+        assert!(children_for_transition(&base, "tok", "PF-66").is_err());
+        assert!(children_for_transition(&base, "tok", "PF-67").is_err());
+        assert!(children_for_transition(&base, "tok", "PF-68").is_err());
+        assert_eq!(children_for_transition(&base, "tok", "PF-1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stale_connection_cannot_read_a_replacement_credential() {
+        assert!(token_for(0).unwrap_err().contains("mudou"));
+    }
+
+    #[test]
+    fn deployment_requires_direct_link_and_exact_integrated_version() {
+        let expected = expected_mr();
+        // Evidência sintética. O contrato observado não garante um SHA no deploy.
+        let proof = json!({"key":"PF-5","desenvolvimento":{"mais":false,"itens":[
+            {"tipo":"mr","estado":"merged","projeto":"group/app","url":"https://gitlab.test/group/app/-/merge_requests/42",
+                "detalhe":{"iid":42,"so_citado_na_descricao":false,"origem":"feature/PF-5","destino":"develop"}},
+            {"tipo":"deploy","estado":"successful","projeto":"group/app","url":"https://gitlab.test/group/app/-/deployments/9",
+                "detalhe":{"ambiente":"trunk","sha":"b".repeat(40)}}
+        ]}});
+        let check = |v: &Value| check_deployment(v, "PF-5", &expected);
+        assert_eq!(check(&proof), Deployment::Confirmed);
+        assert_eq!(check_deployment(&proof, "PF-6", &expected), Deployment::Unknown);
+        for (field, change) in [
+            ("/0/detalhe/so_citado_na_descricao", json!(true)), ("/0/detalhe/so_citado_na_descricao", Value::Null),
+            ("/0/projeto", json!("other/app")), ("/0/detalhe/iid", json!(43)),
+            ("/0/url", json!("https://other/group/app/-/merge_requests/42")),
+            ("/1/url", json!("https://gitlab.test/other/app/-/deployments/9")), ("/1/projeto", json!("other/app")),
+            ("/1/detalhe/sha", json!("a".repeat(40))), ("/1/detalhe/sha", Value::Null),
+            ("/1/detalhe/ambiente", json!("qa")), ("/1/estado", json!("failed")),
+        ] {
+            let mut v = proof.clone();
+            *v["desenvolvimento"]["itens"].pointer_mut(field).unwrap() = change;
+            assert_ne!(check(&v), Deployment::Confirmed, "{field}");
+        }
+        for (field, value) in [("mais", json!(true)), ("next_cursor", json!("2")), ("itens", Value::Null)] {
+            let mut v = proof.clone();
+            v["desenvolvimento"][field] = value;
+            assert_eq!(check(&v), Deployment::Unknown);
+        }
+        let mut nul = expected.clone();
+        nul.merge_commit_sha = Some("0".repeat(40));
+        let mut empty = proof.clone();
+        empty["desenvolvimento"]["itens"][1]["detalhe"]["sha"] = json!("0".repeat(40));
+        assert_ne!(check_deployment(&empty, "PF-5", &nul), Deployment::Confirmed);
+        let mut stale = expected.clone();
+        stale.role = crate::gitlab::MrRole::Other;
+        assert_eq!(check_deployment(&proof, "PF-5", &stale), Deployment::Unknown);
+    }
+
     #[test]
     fn le_e_move_cards_no_mepro_simulado() {
         let (base, seen) = fake();
@@ -512,15 +653,17 @@ mod tests {
         let mine = my_cards(&base, "tok").unwrap();
         assert_eq!(mine.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["PI-3"]);
 
+        assert!(transition(&base, "tok", "PI-3", "In Development").is_err());
         assert_eq!(transition(&base, "tok", "PI-2", "In Development").unwrap(), "In Development");
         let last = seen.lock().unwrap().last().unwrap().clone();
         assert!(last.contains(r#""new_status":"In Development""#));
         assert!(!last.contains("maestro-"), "a chave precisa ser UUID: {last}");
-        assert_eq!(transitions(&base, "tok", "PF-2").unwrap(), ["In Development", "Code Review", "Return QA"]);
-        assert!(transitions(&base, "tok", "../x").is_err());
-        assert!(deployed(&base, "tok", "PF-5").unwrap(), "deploy no trunk depois do merge");
-        assert!(!deployed(&base, "tok", "PF-6").unwrap(), "trunk antes do merge e QA depois não contam");
-        assert!(!deployed(&base, "tok", "PF-7").unwrap(), "sem MR mergeado não conta");
+        assert_eq!(transitions(&base, "tok", "PF-2", Some("In Development")).unwrap(), ["In Development", "Code Review", "Return QA"]);
+        assert!(transitions(&base, "tok", "../x", None).is_err());
+        for key in ["PF-5", "PF-6", "PF-7"] {
+            assert_ne!(deployed(&base, "tok", key, &expected_mr()).unwrap(), Deployment::Confirmed);
+        }
+        assert!(transitions(&base, "tok", "PF-2", Some("Waiting for Build")).is_err());
         comment(&base, "tok", "PF-2", "*Evidência de teste – PF-2*").unwrap();
         let last = seen.lock().unwrap().last().unwrap().clone();
         assert!(last.starts_with("POST /issues/PF-2/comments ") && last.contains(r#""body":"*Evidência de teste – PF-2*""#) && last.contains("idempotency_key"), "{last}");

@@ -21,7 +21,7 @@ const cr = (extra: Partial<ChangeRequest>): ChangeRequest => ({
   conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...extra,
 });
 
-function render(sessions: Session[], states: Record<string, ChangeState> = {}, extra: { onReview?: (id: string) => void } = {}) {
+function render(sessions: Session[], states: Record<string, ChangeState> = {}, extra: Partial<React.ComponentProps<typeof Board>> = {}) {
   const noop = () => {};
   return renderToStaticMarkup(
     <Board projects={[project]} sessions={sessions} states={states} builds={{}} cards={{}} trees={{}} connected={["GitHub"]} checkedAt={{}} refreshing={false}
@@ -225,4 +225,24 @@ it("mostra o campo Filtrar com o atalho /", () => {
   expect(html).toContain('aria-label="Filtrar sessões por título, chave, branch ou projeto"');
   expect(html).toContain('placeholder="Filtrar"');
   expect(html).toContain('<kbd aria-hidden="true">/</kbd>');
+});
+
+it("shows an inconclusive deploy only after checking this exact task and owned merge", () => {
+  const gitlab = { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl",
+    iid: 7, branch: "feature/PF-1", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: "c".repeat(40) };
+  const card = { key: "PF-1", macro: "PF", profundidade: "tarefa", status: "Waiting for Build", statusCategoria: "in_progress",
+    paiKey: null, raizKey: null, titulo: null, responsavelNome: null, tipo: "Tarefa" };
+  const show = (role: "self" | "unknown" | "other", checked?: string) => {
+    const mr = cr({ provider: "gitlab", state: "merged", gitlab: { ...gitlab, role } });
+    return render([session(card.key)], { [card.key]: { cr: mr } }, {
+      cards: { [card.key]: card }, unconfirmedDeployments: checked ? { [card.key]: checked } : {},
+    }).includes("Deploy não confirmado");
+  };
+  const current = JSON.stringify([card.key, gitlab]);
+  expect(show("self")).toBe(false);
+  expect(show("self", current)).toBe(true);
+  expect(show("self", "previous")).toBe(false);
+  for (const role of ["other", "unknown"] as const) {
+    expect(show(role, JSON.stringify([card.key, { ...gitlab, role }]))).toBe(false);
+  }
 });

@@ -65,7 +65,8 @@ import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
-import { acceptedStatus, evidencePrompt, meproKey, mrEvent, nextStatus, parentStatus, trackCard, WAITING_BUILD, type MeproCard, type MeproEvent } from "./lib/mepro";
+import { useTaskMoves } from "./lib/useTaskMoves";
+import { evidencePrompt, meproKey, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { useFeedback } from "./lib/useFeedback";
 import type { FeedbackHandler } from "./components/FeedbackControls";
@@ -76,7 +77,7 @@ import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
-import { cardStatus, crKind, crOf, crRef, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
+import { cardStatus, crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu, type MenuItem } from "./components/ActionMenu";
@@ -152,16 +153,18 @@ export default function App() {
   const [jenkins, setJenkins] = useState<TokenInfo | null | undefined>(undefined);
   // ME.PRO: token guardado e os cards das sessões (status e responsável).
   const [mepro, setMepro] = useState(false);
-  const meproRef = useRef(mepro);
-  meproRef.current = mepro;
+  const [meproAccount, setMeproAccount] = useState(0);
+  const [cardConnection, setCardConnection] = useState(0);
+  const cardRead = useRef(0);
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
-  const meproCardsRef = useRef(meproCards);
-  meproCardsRef.current = meproCards;
   const reviewSource = useMemo(() => ({
     connected: !!(github || gitlab), githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl,
     teamcity: !!teamcity, jenkins: !!jenkins, teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl,
   }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
   const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
+  const taskMoves = useTaskMoves({
+    connected: mepro, account: meproAccount, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: meproCards,
+  }, setMeproCards);
   // Painel de código ao lado do terminal.
   // Coluna de arquivos sempre na direita (recolhida em trilho); o editor só
   // abre ao abrir um arquivo. O painel informa o que está aberto.
@@ -422,7 +425,9 @@ export default function App() {
   };
   const onMepro = (connected: boolean) => {
     setMepro(connected);
-    if (!connected) setMeproCards({});
+    cardRead.current++;
+    setMeproAccount(n => n + 1);
+    setMeproCards({});
   };
 
   // Pasta escolhida em "Adicionar projeto": um repositório vira projeto na hora;
@@ -533,8 +538,7 @@ export default function App() {
       if (!sessionsRef.current.some((s) => s.id === id)) return session;
       setSessions((prev) => prev.map((s) => (s.id === id ? session : s)));
     } else setSessions((prev) => [...prev, session]);
-    const key = meproKey(session);
-    if (key && meproRef.current) moveCard(key, "open");
+    taskMoves.opened(session, plan.investigation ? "investigation" : target.kind === "new-worktree" && !target.existing ? "new" : "reused");
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backend });
     if (select) {
       setSelectedId(id);
@@ -643,62 +647,9 @@ export default function App() {
     setDialogOpen(false);
   });
 
-  // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
-  // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
-  const movedRef = useRef(new Set<string>());
-  // Movimentos que falharam (o erro já foi mostrado).
-  const failedRef = useRef(new Set<string>());
-  // `manual`: o clique no quadro já é a confirmação, e vale mesmo com o automático desligado.
-  const moveCard = useCallback(async (key: string, event: MeproEvent, known?: MeproCard, manual = false) => {
-    const flow = manual ? "auto" : settingsRef.current.meproFlow;
-    const id = `${key}:${event}`;
-    if (manual) movedRef.current.delete(id);
-    // Depois de uma falha, só o mover manual tenta de novo (senão a pergunta e o erro voltariam a cada minuto).
-    if (flow === "off" || movedRef.current.has(id) || (!manual && failedRef.current.has(id))) return;
-    movedRef.current.add(id);
-    const card = known ?? (await invoke<MeproCard[]>("mepro_cards", { keys: [key] }).catch(() => []))[0];
-    const next = nextStatus(card, event);
-    if (!card || !next) return;
-    // O nome muda por projeto (Code Review no PD/PF): confere com o que o card aceita.
-    const destinos = await invoke<string[]>("mepro_transitions", { key }).catch(() => null);
-    const to = acceptedStatus(next, destinos);
-    if (!to) return;
-    if (flow === "ask") {
-      const why = { open: `Você abriu uma aba para o card ${key}.`, review: `O MR do card ${key} está aberto para revisão.`, merged: `O MR do card ${key} foi mergeado.`, deployed: `O código do card ${key} chegou ao trunk.` }[event];
-      const ok = await ask(`${why} Mover de "${card.status}" para "${to}" no ME.PRO?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
-      if (!ok) return;
-    }
-    try {
-      const status = await invoke<string>("mepro_transition", { key, status: to });
-      setMeproCards((prev) => ({ ...prev, [key]: { ...card, status, statusCategoria: "in_progress" } }));
-      failedRef.current.delete(id);
-      if (card.paiKey) moveParent(card.paiKey, key, status).catch(() => {});
-    } catch (e) {
-      movedRef.current.delete(id);
-      failedRef.current.add(id);
-      message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
-    }
-  }, []);
-
-  // O pai (Bug, tarefa do PD, história) acompanha quando todas as filhas chegaram
-  // ao mesmo status. Sempre pergunta, mesmo no "mover sozinho": é outro card.
-  const moveParent = async (parentKey: string, childKey: string, to: string) => {
-    if (settingsRef.current.meproFlow === "off") return;
-    const [parent, children] = await Promise.all([invoke<MeproCard>("mepro_issue", { key: parentKey }), invoke<MeproCard[]>("mepro_children", { key: parentKey })]);
-    const list = children.map((c) => (c.key === childKey ? { ...c, status: to, statusCategoria: "in_progress" } : c));
-    const next = parentStatus(parent, list, to);
-    if (!next) return;
-    const dest = acceptedStatus(next, await invoke<string[]>("mepro_transitions", { key: parentKey }).catch(() => null));
-    if (!dest) return;
-    const others = list.length > 1 ? `As ${list.length} tarefas de ${parentKey} estão` : `A tarefa ${childKey} está`;
-    const ok = await ask(`${others} em "${to}" ou adiante. Mover ${parentKey} de "${parent.status}" para "${dest}" também?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
-    if (!ok) return;
-    await invoke<string>("mepro_transition", { key: parentKey, status: dest }).catch((e) => message(`Não deu para mover o card ${parentKey}: ${e}`, { title: "ME.PRO", kind: "error" }));
-  };
-
   // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
   // é registrado uma vez; o estado atual vem por esta ref.
-  const [replying, setReplying] = useState<{ sessionId: string; replies: ThreadReplyInput[]; resolve: (text: string) => void } | null>(null);
+  const [replying, setReplying] = useState<{ sessionId: string; cr: ChangeRequest; source: typeof reviewSource; replies: ThreadReplyInput[]; resolve: (text: string) => void } | null>(null);
   const mcpRef = useRef<Omit<McpContext, "sessionId">>(null!);
   mcpRef.current = {
     projects: allProjects,
@@ -773,7 +724,7 @@ export default function App() {
     // Resposta aos fios do MR: sempre passa pela janela, com o texto editável.
     replyThreads: gitlab
       ? (sessionId, replies) =>
-          new Promise<string>((resolve) => setReplying({ sessionId, replies, resolve }))
+          new Promise<string>((resolve) => setReplying({ sessionId, cr: crOf(mrs[sessionId])!, source: reviewSource, replies, resolve }))
       : undefined,
     // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
     // (confere o que se perderia); sem, uma pergunta simples.
@@ -820,9 +771,11 @@ export default function App() {
   const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent, s.work?.key]).filter((k): k is string => !!k))].sort().join(",");
   const refreshCards = useCallback(async () => {
     if (!mepro || !meproKeys) return;
-    const list = await invoke<MeproCard[]>("mepro_cards", { keys: meproKeys.split(",") }).catch(() => null);
-    if (!list) return;
-    const byKey = Object.fromEntries(list.map((c) => [c.key, c]));
+    const read = ++cardRead.current;
+    const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys: meproKeys.split(",") }).catch(() => null);
+    if (!batch || read !== cardRead.current) return;
+    setCardConnection(batch.connection);
+    const byKey = Object.fromEntries(batch.cards.map((c) => [c.key, c]));
     setMeproCards(byKey);
     // Volta do QA ou card reaberto: marca a sessão, que vai para "Precisa de você".
     setSessions((prev) => {
@@ -837,37 +790,12 @@ export default function App() {
       });
       return changed ? next : prev;
     });
-  }, [mepro, meproKeys]);
+  }, [mepro, meproKeys, meproAccount]);
   useEffect(() => {
     refreshCards();
     const timer = window.setInterval(refreshCards, 120_000);
     return () => window.clearInterval(timer);
   }, [refreshCards]);
-  useEffect(() => {
-    if (!mepro) return;
-    for (const s of sessionsRef.current) {
-      const key = meproKey(s);
-      const event = mrEvent(crOf(mrs[s.id]));
-      if (key && event && meproCards[key]) moveCard(key, event, meproCards[key]);
-    }
-  }, [mepro, mrs, meproCards, moveCard]);
-  // Card esperando o build: quando a aba Desenvolvimento do ME.PRO mostra o
-  // deploy no trunk depois do merge, o card vai para Ready for Testing.
-  const waitingKey = Object.values(meproCards).filter((c) => c.status === WAITING_BUILD && sessionsRef.current.some((s) => meproKey(s) === c.key)).map((c) => c.key).sort().join(",");
-  useEffect(() => {
-    if (!mepro || !waitingKey || settingsRef.current.meproFlow === "off") return;
-    const check = async () => {
-      for (const key of waitingKey.split(",")) {
-        if (movedRef.current.has(`${key}:deployed`)) continue;
-        const card = meproCardsRef.current[key];
-        if (card && (await invoke<boolean>("mepro_deployed", { key }).catch(() => false))) moveCard(key, "deployed", card);
-      }
-    };
-    check();
-    const timer = window.setInterval(check, 120_000);
-    return () => window.clearInterval(timer);
-  }, [mepro, waitingKey, moveCard]);
-
   // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral), a cada 2 minutos.
   const [trees, setTrees] = useState<Record<string, MeproCard[]>>({});
   const pddKeys = [...new Set(sessions.flatMap((s) => (s.work?.kind === "pdd" ? [s.work.key] : [])))].sort().join(",");
@@ -904,7 +832,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mepro, missingWork]);
 
-  const sendFeedback = useFeedback({ sessions, settings, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
+  const sendFeedback = useFeedback({ sessions, settings, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
 
   // Segunda linha da lateral: os comentários do MR esperando você.
   const mrNotes = useMemo(() => {
@@ -924,7 +852,7 @@ export default function App() {
       if (!state || !("cr" in state)) continue;
       const watching = s.id === visibleClaudeRef.current && document.hasFocus();
       const project = projects.find((p) => p.id === s.projectId);
-      const note = threadNotice(threadSeen.current, s, state.cr, watching, project?.name);
+      const note = threadNotice(threadSeen.current, s, crOf(state), watching, project?.name);
       if (note && settings.notify) invoke("notify_session", { sessionId: s.id, ...note }).catch(() => {});
     }
   }, [mrs, sessions, projects, settings.notify]);
@@ -1626,7 +1554,8 @@ export default function App() {
               checkedAt={checkedAt}
               refreshing={refreshing}
               cards={meproCards}
-              onMoveCard={(key, event) => moveCard(key, event, meproCards[key], true)}
+              unconfirmedDeployments={settings.meproFlow === "off" ? undefined : taskMoves.unconfirmed}
+              onMoveCard={taskMoves.manualMove}
               onRefresh={() => {
                 refreshMrs();
                 refreshCards();
@@ -1891,7 +1820,8 @@ export default function App() {
                           return {
                             projectId: current.projectId,
                             branch: current.branch,
-                            cr: currentMr,
+                            cr: observedCr(mrs[current.id]),
+                            ownsReview: !!currentMr,
                             sendBlocked: sendBlock(current.status),
                             sendToClaude: (text: string) => sendTerminalLine(current.id, agentPaste(text)),
                             commitMessage: () =>
@@ -2004,14 +1934,19 @@ export default function App() {
         };
         return (
           <ThreadReplyDialog
-            title={cr ? `${crKind(cr.provider)} ${crRef(cr)}${s ? ` · ${s.title}` : ""}` : (s?.title ?? "MR")}
+            title={`MR ${crRef(replying.cr)}${s ? ` · ${s.title}` : ""}`}
             replies={replying.replies}
-            threads={cr?.threads ?? []}
-            onCancel={() => finish("O usuário não enviou as respostas. Pergunte o que ajustar.")}
+            threads={replying.cr.threads ?? []}
+            onCancel={() => finish("Respostas não enviadas. Confira o estado dos fios antes de tentar de novo.")}
             onSend={async (replies) => {
-              if (!s?.branch) return "A sessão não está mais numa branch.";
+              if (!s?.branch || !cr?.gitlab || replying.source !== reviewSource || !sameReplyTarget(replying.cr, cr) ||
+                  cr.gitlab.branch !== s.branch || !gitlab?.scopes.includes("api")) {
+                return "A conta, a permissão ou o MR mudou. Cancele e atualize o quadro.";
+              }
               try {
-                const text = await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, replies });
+                const approved = replies.map(r => ({ ...r, lastNote: replying.cr.threads?.find(t => t.id === r.thread)?.lastNote }));
+                if (approved.some(r => !r.lastNote)) return "Fio não disponível. Ele pode estar resolvido ou aguardando o revisor. Atualize o quadro antes de responder.";
+                const text = await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, expected: replying.cr.gitlab, replies: approved });
                 const edited = replies.some((r, i) => r.body !== replying.replies[i]?.body.trim() || r.resolve !== replying.replies[i]?.resolve);
                 finish(edited ? `${text} O usuário ajustou o texto ou o "resolvido" antes de enviar.` : text);
                 refreshMrs();

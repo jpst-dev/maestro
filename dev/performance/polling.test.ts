@@ -8,7 +8,8 @@ import { shouldRead, simulate, type Observation } from "./polling";
 const session: Session = { id: "child", title: "T", projectId: "p", cwd: "work", status: "idle", branch: "fix" };
 const quiet: Observation = { session, change: { cr: null }, build: { builds: [], error: null } };
 const failed: ChangeRequest = {
-  provider: "gitlab", number: 23, state: "open", draft: false, targetBranch: "main",
+  provider: "gitlab", gitlab: { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 23, branch: "fix", targetBranch: "main", headSha: "abc", mergeCommitSha: null },
+  number: 23, state: "open", draft: false, targetBranch: "main",
   title: "T", webUrl: "u", headSha: "abc", conflict: false, blocker: null, review: "pending",
   approvedBy: [], comments: 0, ci: "failed",
 };
@@ -31,6 +32,8 @@ describe("offline polling experiment", () => {
     const child = { ...session, work };
     const parent = { ...session, id: "parent", work, kind: "maestro", status: "finished" } as const;
     expect(pendingNews(parent, [parent, child], { child: { cr: failed } }, {})).not.toBeNull();
+    const other = { ...failed, gitlab: { ...failed.gitlab!, role: "other" as const } };
+    expect(pendingNews(parent, [parent, child], { child: { cr: other } }, {})).toBeNull();
     expect(shouldRead({ ...quiet, session: child }, 1, 0)).toBe(true);
   });
 

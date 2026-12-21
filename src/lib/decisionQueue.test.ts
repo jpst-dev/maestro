@@ -6,12 +6,20 @@ import { decisionQueue, nextDecision, type DecisionInput } from "./decisionQueue
 const tab = (id: string, patch: Partial<Session> = {}): Session =>
   ({ id, projectId: "p", cwd: "work", title: id, status: "idle", branch: "fix", ...patch });
 const change: ChangeRequest = {
-  provider: "gitlab", number: 1, title: "", targetBranch: "main", state: "open", headSha: "a".repeat(40),
+  provider: "gitlab", gitlab: { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null }, number: 1, title: "", targetBranch: "main", state: "open", headSha: "a".repeat(40),
   ci: "failed", draft: false, review: "pending", approvedBy: [], comments: 0, webUrl: "", conflict: false, blocker: null,
 };
 const queue = (sessions: Session[], input: Partial<DecisionInput> = {}) => decisionQueue({ sessions, ...input });
 
 describe("fila de decisões", () => {
+  it("keeps terminal permissions but excludes another author's MR and unverified MRs", () => {
+    for (const role of ["other", "unknown", undefined] as const) {
+      const cr = { ...change, gitlab: role ? { ...change.gitlab!, role } : undefined, conflict: true };
+      const rows = queue([tab("A", { status: "input" })], { mrs: { A: { cr } } });
+      expect(rows[0].reasons.map(r => r.kind)).toEqual(["input"]);
+    }
+  });
+
   it("leva ao comparativo sem confundir sobreposição com conflito do MR", () => {
     const rows = queue([tab("a"), tab("b"), tab("c")], {
       comparison: { at: 42, pairs: [{ left: "a", right: "b", shared: false, paths: ["file"] }] },

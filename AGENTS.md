@@ -18,6 +18,11 @@
 
 Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação e autorizações definido nas preferências gerais do usuário.
 
+## GitLab e ME.PRO
+
+- A autoria do MR, por si só, não comprova o vínculo com a tarefa. Antes de mover um card automaticamente, confirme a conta, o projeto, o MR e a tarefa. Se a sessão encontrar o MR já mergeado em uma branch reutilizada, peça confirmação mesmo no modo automático.
+- Mantenha pedidos de revisão de colegas em modo de leitura. Só avance um card por deploy quando houver prova de que a versão integrada do MR chegou ao trunk do mesmo repositório.
+
 ## Compatibilidade com o Claude Code
 
 - Ao alterar hooks, permissões, leitura de tela, histórico, retomada ou escrita no terminal, consulte o [guia de compatibilidade](docs/COMPATIBILIDADE.md). Registre a versão observada com `claude --version` e diferencie testes simulados de uma conversa real.

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
+import { describe, expect, it, vi } from "vitest";
+import { runDeployment, acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
 const card = (status: string, statusCategoria: string, macro = "PI", profundidade: string | null = "subtarefa"): MeproCard => ({ key: `${macro}-1`, titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro, profundidade, raizKey: null });
@@ -117,7 +117,8 @@ describe("volta do card", () => {
 describe("deploy no trunk e pai junto", () => {
   it("deploy no trunk leva a Ready for Testing, sem voltar quem já passou", () => {
     expect(nextStatus(card(WAITING_BUILD, "in_progress", "PF", "tarefa"), "deployed")).toBe(READY_TESTING);
-    expect(nextStatus(card(IN_DEV, "in_progress", "PD", "subtarefa"), "deployed")).toBe(READY_TESTING);
+    expect(nextStatus(card(IN_DEV, "in_progress", "PD", "subtarefa"), "deployed")).toBeNull();
+    expect(nextStatus(card(WAITING_BUILD, "in_progress", "PF", "historia"), "deployed")).toBeNull();
     expect(nextStatus(card(READY_TESTING, "in_progress", "PF", "tarefa"), "deployed")).toBeNull();
     expect(nextStatus(card("Return QA", "in_progress", "PF", "tarefa"), "deployed")).toBeNull();
     // Merge continua levando a Waiting for Build, e não passa dele.
@@ -147,5 +148,35 @@ describe("evidência para o QA", () => {
     expect(p).toContain("*Evidência de teste – PF-9 (meweb)*");
     expect(p).toContain("mepro_comment");
     expect(p).toContain("Não invente dado de teste");
+  });
+});
+
+describe("deployment gate", () => {
+  const waiting = card(WAITING_BUILD, "in_progress");
+  it("requires confirmation, a valid target and the original account even after approval", async () => {
+    for (const flow of ["ask", "auto", "off"] as const) {
+      for (const proof of ["unconfirmed", "unknown", "confirmed"] as const) {
+        const approve = vi.fn(async () => true);
+        const move = vi.fn(async () => {});
+        const deps = { valid: () => true, approve, allowed: async () => [READY_TESTING], move };
+        await runDeployment(waiting, flow, proof, deps);
+        const eligible = proof === "confirmed" && flow !== "off";
+        expect(move).toHaveBeenCalledTimes(eligible ? 1 : 0);
+        expect(approve).toHaveBeenCalledTimes(eligible && flow === "ask" ? 1 : 0);
+      }
+    }
+    for (const targets of [null, [], [IN_DEV]]) {
+      const move = vi.fn(async () => {});
+      await runDeployment(waiting, "auto", "confirmed", {
+        valid: () => true, allowed: async () => targets, approve: async () => true, move,
+      });
+      expect(move).not.toHaveBeenCalled();
+    }
+    let current = true;
+    const move = vi.fn(async () => {});
+    await runDeployment(waiting, "ask", "confirmed", {
+      valid: () => current, allowed: async () => [READY_TESTING], approve: async () => { current = false; return true; }, move,
+    });
+    expect(move).not.toHaveBeenCalled();
   });
 });

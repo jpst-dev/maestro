@@ -266,14 +266,20 @@ mockIPC(
       case "mepro_status":
         return true;
       case "mepro_cards":
-      case "mepro_my_cards":
-        return [
+      case "mepro_my_cards": {
+        const cards = [
           { key: "PF-1234", titulo: "Corrigir cálculo de frete", tipo: "Tarefa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "Ana Souza", paiKey: "PI-6024" },
           { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
           ...(a.keys ? hierarchy : [byKey["PI-6024"]]),
         ]
           .map((c) => ({ ...c, status: moved[c.key] ?? c.status }))
           .filter((c) => !a.keys || a.keys.includes(c.key));
+        return cmd === "mepro_cards" ? { connection: 1, cards } : cards;
+      }
+      case "mepro_deployed":
+        return "unknown";
+      case "mepro_transitions":
+        return ["In Development", "Code Review", "Revisão de Código", "Waiting for Build", "Ready for Testing"];
       case "mepro_transition":
         return (moved[a.key] = a.status);
       case "mepro_issue":
@@ -311,7 +317,13 @@ mockIPC(
       case "repo_issue":
         return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
-        return ((r: any) => r && { headSha: MOCK_SHA, ...r })((window as any).__review?.(a.branch) ?? null);
+        return ((r: any) => r && {
+          headSha: MOCK_SHA,
+          gitlab: r.provider === "gitlab" ? {
+            role: "self", accountId: 7, projectId: 17, project: "g/r", instance: "https://gitlab.com",
+            iid: r.number, branch: a.branch, targetBranch: r.targetBranch, headSha: MOCK_SHA, mergeCommitSha: null,
+          } : undefined, ...r,
+        })((window as any).__review?.(a.branch) ?? null);
       case "review_details":
       case "mepro_return_details":
         return "";

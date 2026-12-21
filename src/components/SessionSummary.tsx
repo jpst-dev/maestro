@@ -5,7 +5,7 @@ import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";
-import { BUILD_NAME, buildHint, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
+import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, observedCr, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { ThreadList } from "./ThreadList";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
@@ -213,9 +213,10 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * seção recolhe pelo título.
  */
 export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
-  const cr = crOf(state);
+  const cr = observedCr(state);
+  const own = crOf(state);
   const builds = buildsOf(buildState);
-  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
+  const fb = feedbackMode === "off" ? null : feedbackFor(own, builds, session.mepro);
   // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
   const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
   const feedbackControls = <FeedbackControls session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />;
@@ -239,7 +240,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
   const { comparison, busy, stale, count, compare } = overlap;
   const matches = comparison?.pairs.filter(p => p.left === session.id || p.right === session.id) ?? [];
   const base = comparison?.bases.get(session.id);
-  const status = cardStatus(session, cr, buildState);
+  const status = reviewCardStatus(session, state, buildState);
   const error = state && "error" in state ? state.error : null;
   const loading = state && "loading" in state;
   // Estado do Claude já aparece em "Atividade"; aqui só o que vem do PR.
@@ -375,6 +376,9 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
               {cr.comments > 0 && ` · ${cr.comments} comentário${cr.comments > 1 ? "s" : ""}`}
             </div>
             <div className="summary-sep" />
+            {cr.provider === "gitlab" && !own && prStatus !== "Autoria não confirmada" && (
+              <div className="summary-sub">{cr.gitlab?.role === "other" ? "MR de outra pessoa" : "Autoria não confirmada"} · só leitura</div>
+            )}
             {prStatus && (
               <div className="summary-status" data-tone={status.tone}>
                 {status.label}
@@ -397,7 +401,9 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
                 ? "Procurando o PR da branch…"
                 : error
                   ? error
-                  : connected
+                  : state && "unsupported" in state
+                    ? "Sem integração de revisão para este repositório."
+                    : connected
                     ? "Nenhum PR aberto para esta branch ainda."
                     : (
                       <>

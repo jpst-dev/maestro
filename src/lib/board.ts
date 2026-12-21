@@ -29,8 +29,22 @@ export type ReviewThread = {
   webUrl: string;
 };
 
+export type GitlabIdentity = {
+  role: "self" | "other" | "unknown";
+  accountId: number;
+  instance: string;
+  project: string;
+  projectId: number;
+  iid: number;
+  branch: string;
+  targetBranch: string;
+  headSha: string;
+  mergeCommitSha: string | null;
+};
+
 /** PR do GitHub ou MR do GitLab, como o backend devolve (`review_status`). */
 export type ChangeRequest = {
+  gitlab?: GitlabIdentity;
   provider: Provider;
   /** Número do PR (#12) ou iid do MR (!12). */
   number: number;
@@ -58,10 +72,36 @@ export type ChangeRequest = {
 
 export type TokenInfo = { username: string | null; name: string | null; scopes: string[]; expiresAt: string | null };
 
-/** Situação do PR de uma sessão: carregando, sem PR, com PR ou erro. */
-export type ChangeState = { loading: true } | { cr: ChangeRequest | null } | { error: string };
+/** Uma origem sem integração não equivale a uma consulta que não encontrou MR. */
+export type ReviewLookup = ChangeRequest | null | { unsupported: true };
+export type ChangeState = { unsupported: true } | { loading: true } | { cr: ChangeRequest | null; readOnly?: boolean } | { error: string };
 
-export const crOf = (state: ChangeState | undefined): ChangeRequest | null => (state && "cr" in state ? state.cr : null);
+/** O MR de outra pessoa continua visível como referência, sem efeitos de autoria. */
+export const observedCr = (state: ChangeState | undefined) => state && "cr" in state ? state.cr : null;
+export function crOf(state: ChangeState | undefined): ChangeRequest | null {
+  if (!state || !("cr" in state) || state.readOnly) return null;
+  const cr = state.cr;
+  return cr?.provider === "gitlab" && cr.gitlab?.role !== "self" ? null : cr;
+}
+
+export function sameReplyTarget(a: ChangeRequest, b: ChangeRequest | null): boolean {
+  return a.provider === "gitlab" && b?.provider === "gitlab" && a.state === "open" && b.state === "open" &&
+    a.number === b.number && a.targetBranch === b.targetBranch && sameGitlabMr(a, b);
+}
+
+function sameGitlabMr(a: ChangeRequest, b: ChangeRequest) {
+  const x = a.gitlab, y = b.gitlab;
+  return x?.role === "self" && y?.role === "self" && x.accountId === y.accountId &&
+    x.instance === y.instance && x.projectId === y.projectId && x.project === y.project &&
+    x.branch === y.branch && x.iid === y.iid && x.targetBranch === y.targetBranch;
+}
+
+export function sameReview(a: ChangeRequest | null, b: ChangeRequest | null): boolean {
+  if (!a || !b) return a === b;
+  if (a.provider !== b.provider || a.number !== b.number || a.headSha !== b.headSha ||
+      a.state !== b.state || a.draft !== b.draft || a.targetBranch !== b.targetBranch) return false;
+  return a.provider === "github" || (sameGitlabMr(a, b) && a.gitlab?.mergeCommitSha === b.gitlab?.mergeCommitSha);
+}
 
 export type BuildProvider = "teamcity" | "jenkins";
 
@@ -248,9 +288,19 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   return { lane: "review", label: "Esperando review", tone: "neutral" };
 }
 
+/** MR visível com autoria pendente não vira uma decisão de CI, conflito ou revisão. */
+export function reviewCardStatus(session: Session, state: ChangeState | undefined, builds?: BuildState): CardStatus {
+  const status = cardStatus(session, crOf(state), builds);
+  const cr = observedCr(state);
+  if (status.lane === "idle" && cr?.state === "open" && cr.provider === "gitlab" && (cr.gitlab?.role ?? "unknown") === "unknown") {
+    return { lane: "review", label: "Autoria não confirmada", tone: "neutral" };
+  }
+  return status;
+}
+
 /** Sessões de uma raia; em "Precisa de você", da mais antiga para a mais nova. */
 export function laneSessions<T extends Session>(sessions: T[], lane: Lane, states: Record<string, ChangeState>, builds: Record<string, BuildState> = {}): T[] {
-  const list = sessions.filter((s) => cardStatus(s, crOf(states[s.id]), builds[s.id]).lane === lane);
+  const list = sessions.filter((s) => reviewCardStatus(s, states[s.id], builds[s.id]).lane === lane);
   return lane === "action" ? list.sort((a, b) => (a.attentionAt ?? Infinity) - (b.attentionAt ?? Infinity)) : list;
 }
 

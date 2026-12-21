@@ -93,7 +93,23 @@ export function nextStatus(card: MeproCard | undefined, event: MeproEvent): stri
   if (event === "review") return todo || DEV.includes(status) ? reviewStatus(card) : null;
   const built = todo || DEV.includes(status) || REVIEWS.includes(status);
   if (event === "merged") return built ? WAITING_BUILD : null;
-  return built || status === WAITING_BUILD ? READY_TESTING : null;
+  return status === WAITING_BUILD && (card.profundidade === "tarefa" || card.profundidade === "subtarefa") ? READY_TESTING : null;
+}
+
+export type Deployment = "confirmed" | "unconfirmed" | "unknown";
+
+/** A consulta de destinos já existente confere o status no servidor após o aceite. */
+export async function runDeployment(card: MeproCard, flow: MeproFlow, proof: Deployment, deps: {
+  valid: () => boolean;
+  approve: () => Promise<boolean>;
+  allowed: () => Promise<string[] | null>;
+  move: () => Promise<void>;
+}) {
+  if (flow === "off" || proof !== "confirmed" || !nextStatus(card, "deployed") || !deps.valid()) return;
+  if (flow === "ask" && !await deps.approve()) return;
+  if (!deps.valid()) return;
+  const targets = await deps.allowed();
+  if (targets?.includes(READY_TESTING) && deps.valid()) await deps.move();
 }
 
 /** Etapa de um card, para nunca levar o pai para trás. */
@@ -117,7 +133,7 @@ export function parentStatus(parent: MeproCard | undefined, children: Pick<Mepro
   if (!parent || !hasDevFlow(parent) || HANDS_OFF.includes(parent.status ?? "")) return null;
   const target = stage({ status: to, statusCategoria: "in_progress" });
   const live = children.filter((c) => c.status !== "Cancelado");
-  if (!live.length || live.some((c) => stage(c) < target)) return null;
+  if (!live.length || live.some((c) => c.status === RETURN_QA || stage(c) < target)) return null;
   return stage(parent) < target ? to : null;
 }
 

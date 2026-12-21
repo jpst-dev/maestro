@@ -33,6 +33,8 @@ pub enum Review {
 #[serde(rename_all = "camelCase")]
 pub struct ChangeRequest {
     /// "github" ou "gitlab"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gitlab: Option<gitlab::MrIdentity>,
     pub provider: &'static str,
     /// Número do PR (#12) ou iid do MR (!12).
     pub number: u64,
@@ -96,23 +98,33 @@ pub fn provider_for(remote: &str, github_url: &str, gitlab_url: &str) -> Option<
     let (host, project) = gitlab::parse_remote(remote)?;
     if host == gitlab::host_of(github_url) {
         Some(("github", project))
-    } else if host == gitlab::host_of(gitlab_url) {
+    } else if gitlab::matches_instance(remote, gitlab_url) {
         Some(("gitlab", project))
     } else {
         None
     }
 }
 
-/// PR/MR mais recente da branch da pasta `path`.
+/// Uma origem sem integração não comprova a ausência de MR.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ReviewStatus {
+    Checked(Option<Box<ChangeRequest>>),
+    Unsupported { unsupported: bool },
+}
+
 #[tauri::command]
-pub async fn review_status(github_url: String, gitlab_url: String, path: String, branch: String) -> Result<Option<ChangeRequest>, String> {
+pub async fn review_status(
+    github_url: String, gitlab_url: String, path: String, branch: String, polling: Option<bool>,
+) -> Result<ReviewStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(remote) = origin(&path) else { return Ok(None) };
-        match provider_for(&remote, &github_url, &gitlab_url) {
-            Some(("github", repo)) => github::pull_request(&github_url, &github::stored_token(&github_url)?, &repo, &branch),
-            Some((_, project)) => gitlab::merge_request(&gitlab_url, &gitlab::stored_token(&gitlab_url)?, &project, &branch),
-            None => Ok(None),
-        }
+        let provider = origin(&path).and_then(|remote| provider_for(&remote, &github_url, &gitlab_url));
+        let change = match provider {
+            Some(("github", repo)) => github::pull_request(&github_url, &github::stored_token(&github_url)?, &repo, &branch)?,
+            Some((_, project)) => gitlab::merge_request(&gitlab_url, &gitlab::stored_token(&gitlab_url)?, &project, &branch, polling.unwrap_or(false))?,
+            None => return Ok(ReviewStatus::Unsupported { unsupported: true }),
+        };
+        Ok(ReviewStatus::Checked(change.map(Box::new)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -123,12 +135,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unsupported_is_distinct_from_no_mr() {
+        let unsupported = ReviewStatus::Unsupported { unsupported: true };
+        assert_eq!(serde_json::to_value(unsupported).unwrap(), serde_json::json!({"unsupported":true}));
+        assert!(serde_json::to_value(ReviewStatus::Checked(None)).unwrap().is_null());
+    }
+
+    #[test]
     fn escolhe_o_provedor_pelo_remoto() {
         let gh = "https://github.com";
         let gl = "https://gitlab.miisy.me";
         assert_eq!(provider_for("git@github.com:jpst-dev/claude-workspace.git", gh, gl), Some(("github", "jpst-dev/claude-workspace".into())));
         assert_eq!(provider_for("https://gitlab.miisy.me/meweb/meweb.git", gh, gl), Some(("gitlab", "meweb/meweb".into())));
         assert_eq!(provider_for("https://ghe.empresa.com/a/b.git", "https://ghe.empresa.com", gl), Some(("github", "a/b".into())));
+        assert_eq!(provider_for("https://gl:8443/g/r.git", gh, "https://gl:9443"), None);
+        assert_eq!(provider_for("https://gl:8443/g/r.git", gh, "https://gl:8443"), Some(("gitlab", "g/r".into())));
         assert_eq!(provider_for("https://bitbucket.org/a/b.git", gh, gl), None);
     }
 }

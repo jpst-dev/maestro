@@ -1,5 +1,5 @@
 import type { Session } from "../types";
-import { buildsOf, crOf, type Build, type BuildState, type ChangeRequest, type ChangeState } from "./board";
+import { buildsOf, crOf, sameReview, type Build, type BuildState, type ChangeRequest, type ChangeState } from "./board";
 import { canSendNow, decideFeedback, feedbackFor, recordFeedback, type Feedback, type FeedbackMode } from "./feedback";
 import { deliverFeedback, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
 import { isPermissionPending } from "./permissions";
@@ -8,11 +8,12 @@ import { childNews, childrenOf, newsMessage } from "./maestroNews";
 /** O Claude pode ter feito push entre a leitura do quadro e o fim da rodada. */
 export async function verifyFeedback(
   s: Session, fb: Feedback, builds: Build[],
-  readBranch: () => Promise<string | null>, readReview: () => Promise<ChangeRequest | null>,
+  readBranch: () => Promise<string | null>, readReview: () => Promise<ChangeRequest | null>, expected: ChangeRequest | null,
 ) {
   if (fb.kind === "mepro") return true;
   if (!s.branch || await readBranch() !== s.branch) return false;
-  return feedbackFor(await readReview(), builds)?.key === fb.key;
+  const fresh = await readReview();
+  return sameReview(expected, fresh) && feedbackFor(fresh, builds)?.key === fb.key;
 }
 
 export function pendingNews(m: Session, sessions: Session[], mrs: Record<string, ChangeState>, builds: Record<string, BuildState>) {
@@ -23,7 +24,8 @@ export function pendingNews(m: Session, sessions: Session[], mrs: Record<string,
   const text = newsMessage(m.work.key, fresh);
   if (!text) return null;
   const ids = fresh.map((n) => n.key);
-  return { text, key: JSON.stringify(ids), keys: [...seen, ...ids].slice(-200) };
+  const sources = childrenOf(m, sessions).filter(s => ids.some(id => id.startsWith(`${s.id}:`) && !id.startsWith(`${s.id}:mepro:`)));
+  return { text, sources, key: JSON.stringify(ids), keys: [...seen, ...ids].slice(-200) };
 }
 
 /** Uma primeira leitura vazia também encerra a inicialização. */

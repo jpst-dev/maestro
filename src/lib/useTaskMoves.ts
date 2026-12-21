@@ -1,0 +1,225 @@
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { ask, message } from "@tauri-apps/plugin-dialog";
+import type { Session } from "../types";
+import { crOf, sameReview, type ReviewLookup, type ChangeState } from "./board";
+import { invoke } from "./diagnostics";
+import {
+  acceptedStatus, meproKey, mrEvent, nextStatus, parentStatus, runDeployment,
+  type Deployment, type MeproCard, type MeproEvent, type MeproFlow,
+} from "./mepro";
+import { canApplyTaskEffect, requiresMoveApproval, taskMrKey, type ReviewSource, type TaskOrigin } from "./reviewPoll";
+
+type Context = {
+  connected: boolean;
+  account: number;
+  connection: number;
+  source: ReviewSource;
+  flow: MeproFlow;
+  sessions: Session[];
+  mrs: Record<string, ChangeState>;
+  cards: Record<string, MeproCard>;
+};
+type Opening = { branch: string | null; origin: TaskOrigin; key: string };
+type Check = () => Promise<boolean>;
+
+function destinations(card: MeproCard, connection: number) {
+  return invoke<string[]>("mepro_transitions", { key: card.key, connection, expectedStatus: card.status }).catch(() => null);
+}
+
+// O pai é outro card. Mesmo no automático, exige confirmação própria.
+export async function moveParent(
+  key: string, child: string, to: string, connection: number, valid: Check, current: () => boolean,
+  cards: Context["cards"] = {},
+) {
+  // O orçamento continua em até três leituras. Se faltar o pai no lote do quadro,
+  // a pergunta é condicional e a consulta completa de filhas fica para depois do aceite.
+  const cached = cards[key];
+  const parent = cached ?? await invoke<MeproCard>("mepro_issue", { key, connection });
+  if (parent.key !== key || !parent.status) return;
+  const readChildren = () => invoke<MeproCard[]>("mepro_children", { key, connection });
+  const eligible = (list: MeproCard[]) => list.some(c => c.key === child && c.status === to) && parentStatus(parent, list, to) === to;
+  const before = cached ? await readChildren() : null;
+  if (before) {
+    if (!eligible(before)) return;
+  } else {
+    const siblings = Object.values(cards).filter(c => c.paiKey === key && c.key !== child);
+    if (!parentStatus(parent, [...siblings, { status: to, statusCategoria: "in_progress" }], to)) return;
+  }
+  if (!await valid()) return;
+  const ok = await ask(`${child} passou para "${to}". Mover também o pai ${key} de "${parent.status}" para "${to}" se todas as tarefas já chegaram a essa etapa?`,
+    { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" });
+  if (!ok || !await valid() || !(await destinations(parent, connection))?.includes(to) || !current()) return;
+  const after = await readChildren().catch(() => null);
+  if (!current()) return;
+  if (!after || !eligible(after)) {
+    await message(`O pai ${key} não foi movido. Não foi possível confirmar que todas as tarefas chegaram a "${to}".`, { title: "ME.PRO" });
+    return;
+  }
+  await invoke<string>("mepro_transition", { key, status: to, connection })
+    .catch(e => message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }));
+}
+
+export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction<Context["cards"]>>) {
+  const latest = useRef(context);
+  latest.current = context;
+  const opening = useRef(new Map<string, Opening>());
+  const pending = useRef(new Set<string>());
+  const moved = useRef(new Set<string>());
+  const failed = useRef(new Set<string>());
+  const checked = useRef(new Map<string, number>());
+  // Só dispensa o aceite se esta sessão acompanhou o mesmo MR aberto para este card.
+  const observedOpen = useRef(new Map<string, string>());
+  const [unconfirmed, setUnconfirmed] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    moved.current.clear();
+    failed.current.clear();
+    checked.current.clear();
+    opening.current.clear();
+    observedOpen.current.clear();
+    setUnconfirmed({});
+  }, [context.account, context.source]);
+
+  // A abertura é um evento único. Restaurar uma sessão não abre um card de novo.
+  const opened = (s: Session, origin: TaskOrigin) => {
+    const key = meproKey(s);
+    const { connected, flow } = latest.current;
+    if (connected && flow !== "off" && key && s.branch && origin !== "investigation") {
+      opening.current.set(s.id, { key, origin, branch: s.branch });
+    }
+  };
+
+  const move = useCallback(async (id: string, event: MeproEvent, origin: TaskOrigin, manual = false) => {
+    const start = latest.current;
+    const s = start.sessions.find(x => x.id === id);
+    const key = s && meproKey(s);
+    const card = key && start.cards[key];
+    if (!s?.branch || s.opening || !key || !card || !start.connection || !start.connected || s.kind || (!manual && start.flow === "off")) return;
+    const next = nextStatus(card, event);
+    const state = start.mrs[id];
+    if (!next || !canApplyTaskEffect(origin, state, event, start.source.connected)) return;
+    const cr = crOf(state);
+    const mrKey = taskMrKey(s, state);
+    const sawOpen = !!mrKey && observedOpen.current.get(id) === mrKey;
+    const inherited = cr?.provider === "gitlab" && cr.state === "merged" && !sawOpen;
+    const askFirst = !manual && requiresMoveApproval(start.flow, origin, state, event, sawOpen);
+    const op = JSON.stringify([key, event, mrKey]);
+    if (pending.current.has(key) || (!manual && (moved.current.has(op) || failed.current.has(op)))) return;
+    const valid = (status = card.status) => {
+      const now = latest.current;
+      const session = now.sessions.find(x => x.id === id);
+      const current = now.cards[key];
+      return now.connected && now.account === start.account && now.connection === start.connection && now.source === start.source && now.flow === start.flow &&
+        session?.branch === s.branch && session.cwd === s.cwd && session.projectId === s.projectId && !session.kind && !session.opening &&
+        session.restarts === s.restarts && meproKey(session) === key && current?.key === key &&
+        current.status === status && current.paiKey === card.paiKey && current.profundidade === card.profundidade &&
+        canApplyTaskEffect(origin, now.mrs[id], event, now.source.connected) && sameReview(cr, crOf(now.mrs[id]));
+    };
+    const verify = async (status = card.status) => {
+      if (!valid(status)) return false;
+      try {
+        if (await invoke("git_branch", { path: s.cwd }) !== s.branch) return false;
+        if (start.source.connected) {
+          const { githubUrl, gitlabUrl } = start.source;
+          const fresh = await invoke<ReviewLookup>("review_status", { path: s.cwd, branch: s.branch, githubUrl, gitlabUrl });
+          if (fresh && "unsupported" in fresh) return !!state && "unsupported" in state && valid(status);
+          if (!sameReview(cr, fresh) || (state && "unsupported" in state)) return false;
+        }
+        return valid(status);
+      } catch {
+        return false;
+      }
+    };
+    const approve = async (to: string) => {
+      if (!await verify()) return false;
+      const why = inherited
+        ? `O Maestro encontrou o MR !${cr.number} já mergeado na branch ${s.branch}. Confirme que ele corresponde ao card ${key}.${event === "deployed" ? " A versão integrada chegou ao trunk." : ""}`
+        : {
+        open: origin === "reused" && !cr
+          ? `Você reutilizou a branch ${s.branch} sem MR. A autoria não foi confirmada. Card ${key}${card.responsavelNome ? " de " + card.responsavelNome : ""}.`
+          : `Você abriu uma aba para o card ${key}.`,
+        review: `O MR do card ${key} está aberto para revisão.`,
+        merged: `O MR do card ${key} foi mergeado.`, deployed: `O código do card ${key} chegou ao trunk.`,
+      }[event];
+      const ok = await ask(`${why} Mover de "${card.status}" para "${to}" no ME.PRO?`,
+        { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
+      if (!ok && valid()) moved.current.add(op);
+      return ok && valid();
+    };
+    const allowed = async () => await verify() ? destinations(card, start.connection) : null;
+    const submit = async (to: string) => {
+      if (!valid()) return;
+      try {
+        const status = await invoke<string>("mepro_transition", { key, status: to, connection: start.connection });
+        if (!valid() || status !== to) return;
+        moved.current.add(op);
+        failed.current.delete(op);
+        setCards(prev => ({ ...prev, [key]: { ...card, status, statusCategoria: "in_progress" } }));
+        if (card.paiKey && start.flow !== "off") {
+          void moveParent(card.paiKey, key, status, start.connection, () => verify(status), () => valid(status), start.cards).catch(() => {});
+        }
+      } catch (error) {
+        if (!valid()) return;
+        failed.current.add(op);
+        void message(`Não deu para mover o card ${key}: ${error}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
+      }
+    };
+
+    pending.current.add(key);
+    try {
+      if (event === "deployed") {
+        const expected = cr?.gitlab;
+        if (!expected?.mergeCommitSha || Date.now() - (checked.current.get(key) ?? 0) < 120_000) return;
+        checked.current.set(key, Date.now());
+        const proof = await invoke<Deployment>("mepro_deployed", { key, expected, connection: start.connection }).catch(() => "unknown" as const);
+        if (!valid()) return;
+        setUnconfirmed(prev => ({ ...prev, [id]: proof === "confirmed" ? "" : JSON.stringify([key, expected]) }));
+        await runDeployment(card, askFirst ? "ask" : start.flow, proof, {
+          valid, approve: () => approve(next), allowed, move: () => submit(next),
+        });
+      } else {
+        if (askFirst && !await approve(next)) return;
+        const targets = await allowed();
+        const to = targets?.length ? acceptedStatus(next, targets) : null;
+        if (!to || !valid()) return;
+        if (askFirst && to !== next && !await approve(to)) return;
+        await submit(to);
+      }
+    } finally {
+      pending.current.delete(key);
+    }
+  }, [setCards]);
+
+  const { connected, account, flow, mrs, cards, sessions } = context;
+  const taskKey = JSON.stringify(sessions.map(s => [s.id, s.branch, meproKey(s), !!s.opening]));
+  useEffect(() => {
+    for (const id of observedOpen.current.keys()) {
+      if (!sessions.some(s => s.id === id)) observedOpen.current.delete(id);
+    }
+    if (!connected || flow === "off") return;
+    for (const s of sessions) {
+      const key = meproKey(s);
+      const first = opening.current.get(s.id);
+      if (first && (first.key !== key || first.branch !== s.branch)) opening.current.delete(s.id);
+      const state = mrs[s.id];
+      const cr = crOf(state);
+      const mrKey = taskMrKey(s, state);
+      if (!s.kind && !s.opening && key && mrKey && cr?.state === "open") observedOpen.current.set(s.id, mrKey);
+      else if (observedOpen.current.get(s.id) !== mrKey || cr?.state !== "merged") observedOpen.current.delete(s.id);
+      if (!key || !cards[key] || s.kind || s.opening) continue;
+      const event = mrEvent(cr);
+      if (opening.current.has(s.id) && first && ((first.origin === "new" && (!context.source.connected || (state && "unsupported" in state))) || (state && "cr" in state))) {
+        opening.current.delete(s.id);
+        if (!event) void move(s.id, "open", first.origin);
+      }
+      if (event) void move(s.id, event, "reused");
+      if (event === "merged" && nextStatus(cards[key], "deployed")) void move(s.id, "deployed", "reused");
+    }
+  }, [connected, account, flow, mrs, cards, taskKey, move]);
+
+  return {
+    opened,
+    unconfirmed,
+    manualMove: (id: string, event: MeproEvent) => void move(id, event, "reused", true),
+  };
+}

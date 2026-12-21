@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
-import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
+import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, crFooter, crOf, crRef, observedCr, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
 import { Monogram } from "./Monogram";
 import { ThreadList } from "./ThreadList";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
@@ -10,7 +10,7 @@ import { SearchIcon, AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, Back
 import { saveFlag, storedFlag } from "../lib/layout";
 import { matchesSearch } from "../lib/search";
 import { ago } from "../lib/glance";
-import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
+import { meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { groupByWork, storyState, workChips, type StoryGroup, type WorkChip } from "../lib/work";
 import { displayTitle } from "../lib/projects";
 import { canArchive } from "../lib/archive";
@@ -42,8 +42,9 @@ type Props = {
   onFeedbackAction: FeedbackHandler;
   /** Manda ao Claude o que o PR pede (CI, review, conflito). */
   onFeedback: (id: string, fb: Feedback) => void;
+  unconfirmedDeployments?: Record<string, string>;
   /** Move o card no ME.PRO para o status que o MR pede (revisão ou merge). */
-  onMoveCard: (key: string, event: MeproEvent) => void;
+  onMoveCard: (sessionId: string, event: MeproEvent) => void;
   /** Abre o maestro do PDD, já focado na história (para abrir as abas dela). */
   onOpenMaestro?: (pdd: string, story: string | null) => void;
   /** Volta para a sessão aberta antes do Quadro. */
@@ -169,6 +170,7 @@ export function Board(p: Props) {
         onOpen={() => p.onOpen(s.id)}
         onReview={p.onReview ? () => p.onReview!(s.id) : undefined}
         onFeedback={(fb) => p.onFeedback(s.id, fb)}
+        unconfirmedDeployments={p.unconfirmedDeployments}
         onMoveCard={p.onMoveCard}
         onArchive={() => p.onArchive(s.id)}
         hideProject={opts?.hideProject}
@@ -660,7 +662,8 @@ type CardProps = {
   onOpen: () => void;
   onReview?: () => void;
   onFeedback: (fb: Feedback) => void;
-  onMoveCard: (key: string, event: MeproEvent) => void;
+  unconfirmedDeployments?: Record<string, string>;
+  onMoveCard: (sessionId: string, event: MeproEvent) => void;
   onArchive: () => void;
   /** O projeto já está no título do grupo (grade de paradas): o cartão não o repete. */
   hideProject?: boolean;
@@ -682,13 +685,14 @@ function waitingReason(requests: OpenRequest[]): string {
  * Em "Precisa de você" uma faixa no topo diz o motivo. Cada informação
  * aparece uma vez; branch, responsável e aprovadores ficam na dica.
  */
-function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
+function BoardCard({ session, unconfirmedDeployments, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
   const requests = useRequests(session.id);
   const cr = crOf(state);
+  const observed = observedCr(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
   const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
-  const status = cardStatus(session, cr, buildState);
+  const status = reviewCardStatus(session, state, buildState);
   const doing = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const todos = session.todos && session.todos.total > 0 ? `${session.todos.done}/${session.todos.total}` : null;
   const activity = [todos, doing].filter(Boolean).join(" · ");
@@ -767,6 +771,10 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
             {activity}
           </span>
         )}
+        {unconfirmedDeployments && !session.kind && card?.status === WAITING_BUILD && cr?.provider === "gitlab" && cr.state === "merged" &&
+          unconfirmedDeployments[session.id] === JSON.stringify([card.key, cr.gitlab]) && (
+            <span className="muted small" title="O ME.PRO ainda não confirmou a versão integrada deste MR no trunk.">Deploy não confirmado</span>
+          )}
         {sameAsLane && <span className="sr-only">{status.label}</span>}
       </button>
       {awaitingInput && <BoardAsk session={session} onOpen={onOpen} />}
@@ -788,6 +796,12 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
             <button type="button" className="board-sig board-pr" data-state={cr.state} onClick={() => openUrl(cr.webUrl)} data-tip={`${crFooter(cr)}: ${cr.title}`} data-tip-side="left">
               <SignalPrIcon />
               <span className="mono">{crRef(cr)}</span>
+            </button>
+          ) : observed ? (
+            <button type="button" className="board-sig board-pr" onClick={() => openUrl(observed.webUrl)}
+              data-tip={observed.gitlab?.role === "other" ? "MR de outra pessoa · só leitura" : "Autoria não confirmada · só leitura"}>
+              <SignalPrIcon />
+              <span className="mono">{crRef(observed)}</span>
             </button>
           ) : error ? (
             <span className="board-sig board-card-error" data-ci="failed" title={error}>
@@ -846,7 +860,7 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
       )}
       {!fb && stale &&
         card && (
-          <button type="button" className="board-action" onClick={() => onMoveCard(card.key, event!)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
+          <button type="button" className="board-action" onClick={() => onMoveCard(session.id, event!)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
             <span className="board-action-text">Mover no ME.PRO para {stale}</span>
             <ForwardIcon />
           </button>

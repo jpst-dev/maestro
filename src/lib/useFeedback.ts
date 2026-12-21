@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { flushSync } from "react-dom";
 import type { Session } from "../types";
-import { buildsOf, crOf, currentBuilds, type BuildState, type ChangeRequest, type ChangeState } from "./board";
+import { buildsOf, crOf, currentBuilds, sameReview, type BuildState, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
 import { canResumeWith, commentsTail, decideFeedback, feedbackFor, type Feedback } from "./feedback";
 import { feedbackTransaction, initialNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
@@ -12,6 +12,7 @@ import { saveSessions, type Settings } from "./storage";
 type Snapshot = {
   sessions: Session[];
   settings: Settings;
+  reviewSource: object;
   mrs: Record<string, ChangeState>;
   builds: Record<string, BuildState>;
   /** O token do GitLab escreve (escopo `api`): o Claude pode responder os fios pelo app. */
@@ -36,7 +37,7 @@ async function withDetails(s: Session, fb: Feedback, { settings, mrs, builds }: 
     fb.kind === "mepro" && s.mepro
       ? invoke<string>("mepro_return_details", { key: s.mepro.key })
       : s.branch && pr && (fb.kind === "changes" || fb.kind === "comments" || (fb.kind === "ci" && pr.ci === "failed"))
-        ? invoke<string>("review_details", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind === "ci" ? "ci" : "changes" })
+        ? invoke<string>("review_details", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch, expected: pr.gitlab, kind: fb.kind === "ci" ? "ci" : "changes" })
         : "",
     failed.length ? invoke<string>("build_details", { teamcityUrl, jenkinsUrl, builds: failed }) : "",
   ]);
@@ -49,6 +50,35 @@ async function withDetails(s: Session, fb: Feedback, { settings, mrs, builds }: 
 
 type News = NonNullable<ReturnType<typeof pendingNews>>;
 type Notice = { origin: "auto" | "manual"; fb: Feedback } | { origin: "pdd"; news: News };
+
+function stillCurrent(initial: Snapshot, now: Snapshot, s: Session) {
+  const current = now.sessions.find(x => x.id === s.id);
+  return initial.reviewSource === now.reviewSource && current?.cwd === s.cwd && current.branch === s.branch &&
+    current.restarts === s.restarts && sameReview(crOf(initial.mrs[s.id]), crOf(now.mrs[s.id]));
+}
+
+async function readReview(s: Session, { settings: { githubUrl, gitlabUrl } }: Snapshot) {
+  const result = await invoke<ReviewLookup>("review_status", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch });
+  if (result && "unsupported" in result) throw new Error("A origem da revisão mudou.");
+  return result;
+}
+
+function verify(s: Session, fb: Feedback, initial: Snapshot) {
+  return verifyFeedback(s, fb, buildsOf(initial.builds[s.id]),
+    () => invoke<string | null>("git_branch", { path: s.cwd }),
+    () => readReview(s, initial), crOf(initial.mrs[s.id])).catch(() => false);
+}
+
+async function verifyNews(m: Session, news: News, initial: Snapshot) {
+  const mrs = { ...initial.mrs };
+  for (const child of news.sources) {
+    if (!child.branch || await invoke("git_branch", { path: child.cwd }) !== child.branch) return false;
+    const cr = await readReview(child, initial);
+    if (!sameReview(crOf(mrs[child.id]), cr)) return false;
+    mrs[child.id] = { cr };
+  }
+  return pendingNews(m, initial.sessions, mrs, initial.builds)?.key === news.key;
+}
 
 export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAction<Session[]>>) {
   const latest = useRef(snapshot);
@@ -70,12 +100,12 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
       update: (change) => flushSync(() => setSessions((prev) => prev.map((s) => s.id === id ? change(s) : s))),
       save: () => saveSessions(latest.current.sessions, true),
       prepare: async () => {
-        if (notice.origin === "pdd") return notice.news.text;
-        const text = await prepareFeedback(start, notice.fb, initial);
-        const { githubUrl, gitlabUrl } = initial.settings;
-        verified = await verifyFeedback(start, notice.fb, buildsOf(initial.builds[id]),
-          () => invoke<string | null>("git_branch", { path: start.cwd }),
-          () => invoke<ChangeRequest | null>("review_status", { githubUrl, gitlabUrl, path: start.cwd, branch: start.branch }));
+        if (notice.origin === "pdd") {
+          verified = await verifyNews(start, notice.news, initial).catch(() => false);
+          return notice.news.text;
+        }
+        const text = await prepareFeedback(start, notice.fb, initial).catch(() => notice.fb.message);
+        verified = await verify(start, notice.fb, initial);
         if (!verified && initial.mrs[id]) stale.current.add(initial.mrs[id]);
         return text;
       },
@@ -83,6 +113,8 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
         const now = latest.current;
         const s = now.sessions.find((x) => x.id === id);
         if (!verified || !s || openRequests(id).length || now.settings.feedbackMode !== initial.settings.feedbackMode) return false;
+        if (notice.origin === "pdd" ? !notice.news.sources.every(child => stillCurrent(initial, now, child)) :
+            notice.fb.kind !== "mepro" && !stillCurrent(initial, now, start)) return false;
         const current = notice.origin === "pdd" ? pendingNews(s, now.sessions, now.mrs, now.builds) : feedbackOf(s, now);
         return current?.key === key;
       },
@@ -109,15 +141,20 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
 
   // Aba pausada não tem Claude para receber o texto: retoma a conversa já com o pedido.
   const resume = useCallback(async (id: string, fb: Feedback) => {
-    const start = latest.current.sessions.find((s) => s.id === id);
-    if (!start || !canResumeWith(start)) return;
+    const initial = latest.current;
+    const start = initial.sessions.find((s) => s.id === id);
+    if (!start || !canResumeWith(start) || feedbackOf(start, initial)?.key !== fb.key) return;
     let text: string;
     try {
-      text = await prepareFeedback(start, fb, latest.current);
+      text = await prepareFeedback(start, fb, initial);
     } catch {
       text = fb.message;
     }
-    setSessions((prev) => prev.map((s) => s.id === id && canResumeWith(s) ? resumeWithFollowup(s, fb.key, text) : s));
+    if (!await verify(start, fb, initial)) return;
+    const now = latest.current;
+    if (!stillCurrent(initial, now, start) || now.settings.feedbackMode === "off" || openRequests(id).length) return;
+    setSessions((prev) => prev.map((s) => s.id === id && canResumeWith(s) &&
+      s.claudeSession === start.claudeSession && s.branch === start.branch && feedbackOf(s, now)?.key === fb.key ? resumeWithFollowup(s, fb.key, text) : s));
   }, [setSessions]);
 
   return (id: string, fb: Feedback) => {

@@ -1,6 +1,6 @@
 import type { Project, Session, TaskTarget, Worktree } from "../types";
 import { samePath } from "./projects";
-import { cardStatus, crFooter, crOf, type BuildState, type ChangeState } from "./board";
+import { reviewCardStatus, crFooter, crOf, observedCr, type BuildState, type ChangeState } from "./board";
 import type { ChatItem } from "./chat";
 import { commitPrefix, roundedMinutes, workedMs } from "./worktime";
 import { lookOf, LOOK_LABEL } from "./attention";
@@ -131,7 +131,8 @@ const sessionNotFound = (arg: unknown, ctx: McpContext): ToolResult => ({
 /** PR/MR da sessão em poucas palavras, para o Claude acompanhar sem abrir o quadro. */
 function prOf(s: Session, ctx: McpContext) {
   const state = ctx.changes?.[s.id];
-  const cr = crOf(state);
+  const cr = observedCr(state);
+  if (cr && !crOf(state)) return { ref: crFooter(cr), title: cr.title, url: cr.webUrl, readOnly: true, role: cr.gitlab?.role ?? "unknown" };
   if (!cr) return state && "error" in state ? { error: state.error } : null;
   return { ref: crFooter(cr), title: cr.title, url: cr.webUrl, ci: cr.ci, review: cr.review, conflict: cr.conflict || undefined, comments: cr.comments, blocker: cr.blocker ?? undefined };
 }
@@ -186,7 +187,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
             parent: s.parent ?? null,
             work: s.work ?? null,
             kind: s.kind ?? null,
-            board: cardStatus(s, crOf(ctx.changes?.[s.id]), ctx.builds?.[s.id]).label,
+            board: reviewCardStatus(s, ctx.changes?.[s.id], ctx.builds?.[s.id]).label,
             pr: prOf(s, ctx),
             thisSession: s.id === ctx.sessionId || undefined,
           })),
@@ -290,6 +291,10 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (!replies.length) return { ok: false, text: "Nenhuma resposta: informe replies com thread e body." };
       if (replies.length !== list.length) return { ok: false, text: "Toda resposta precisa de thread (id do fio) e body." };
       if (!ctx.replyThreads) return { ok: false, text: "O GitLab não está conectado no Maestro (Configurações › Integrações)." };
+      const cr = crOf(ctx.changes?.[s.id]);
+      if (cr?.provider !== "gitlab" || cr.state !== "open" || cr.gitlab?.branch !== s.branch || s.kind === "investigation") {
+        return { ok: false, text: "Esta sessão não tem um MR aberto com autoria confirmada. Atualize o quadro." };
+      }
       return { ok: true, text: await ctx.replyThreads(s.id, replies) };
     }
 
