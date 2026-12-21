@@ -206,11 +206,26 @@ pub fn set_review_done(app: tauri::AppHandle, id: String, revision: String, done
 }
 // Os achados têm arquivo e versão próprios. Uma falha aqui não afeta o histórico
 // de conclusões do PR 1. O lock do sistema cobre a execução inteira entre instâncias.
+use crate::review_context::{Grant, Target};
 use crate::review_runner::Run;
 #[derive(Serialize, Deserialize)]
 struct Runs {
     version: u32,
     rows: Vec<Run>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    grants: Vec<Grant>,
+}
+
+impl Runs {
+    fn grant(&self, target: &Target, id: &str, revision: &str, key: &str) -> Option<&Grant> {
+        self.grants.iter().find(|grant| {
+            grant.target == *target
+                && grant
+                    .only
+                    .as_ref()
+                    .is_none_or(|only| only[0] == id && only[1] == revision && only[2] == key)
+        })
+    }
 }
 
 pub(crate) struct RunStore {
@@ -241,22 +256,31 @@ impl RunStore {
         let lock = private_file(&dir.join("review-runs.lock"), false).map_err(|_| "storage")?;
         lock.try_lock().map_err(|_| "busy")?;
         let mut data = Runs {
-            version: 1,
+            version: 2,
             rows: vec![],
+            grants: vec![],
         };
         let mut recovered = false;
         match fs::read(dir.join("review-runs.json")) {
             Ok(bytes) => {
                 let raw = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
                 if let Some(value) = &raw {
-                    if value.get("version").is_some_and(|v| v != 1) {
+                    if value.get("version").is_some_and(|v| v != 1 && v != 2) {
                         return Err("newer_history".into());
                     }
                     // Aproveitar as linhas compatíveis individualmente. O leitor do histórico
                     // aceita campos adicionais, sem flexibilizar o schema de saída do Claude.
-                    if value["version"] == 1
+                    if (value["version"] == 1 || value["version"] == 2)
                         && let Some(rows) = value["rows"].as_array()
                     {
+                        if value["version"] == 1 {
+                            data.version = 1;
+                        } else if let Some(grants) = value["grants"].as_array() {
+                            data.grants = grants
+                                .iter()
+                                .filter_map(|grant| serde_json::from_value(grant.clone()).ok())
+                                .collect();
+                        }
                         data.rows = rows
                             .iter()
                             .filter_map(|row| serde_json::from_value(row.clone()).ok())
@@ -272,6 +296,9 @@ impl RunStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err("storage".into()),
         }
+        // Só migrar na próxima gravação. O 2A preserva arquivos de versão 2
+        // sem remover os campos de autorização e a origem dos achados.
+        data.version = 2;
         let mut store = Self {
             _lock: lock,
             dir: dir.into(),
@@ -290,6 +317,34 @@ impl RunStore {
         }
         Ok(store)
     }
+    // A chave só é necessária para o contexto do ME.PRO. O lock de RunStore
+    // serializa a criação. Uma chave ilegível nunca é substituída.
+    pub fn context_key(&self) -> Result<ring::hmac::Key, String> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        use std::io::{Read, Write};
+
+        const ERROR: &str = "context_key";
+        let path = self.dir.join("review-context.key");
+        let mut bytes = [0; 32];
+        match fs::File::open(&path) {
+            Ok(mut file) => {
+                if file.metadata().map_err(|_| ERROR)?.len() != bytes.len() as u64 {
+                    return Err(ERROR.into());
+                }
+                file.read_exact(&mut bytes).map_err(|_| ERROR)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                SystemRandom::new().fill(&mut bytes).map_err(|_| ERROR)?;
+                let mut file = private_file(&path, true).map_err(|_| ERROR)?;
+                file.write_all(&bytes)
+                    .and_then(|_| file.sync_all())
+                    .map_err(|_| ERROR)?;
+            }
+            Err(_) => return Err(ERROR.into()),
+        }
+        Ok(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &bytes))
+    }
+
     fn write(&self) -> Result<(), String> {
         use std::io::Write;
         let temp = self.dir.join(format!("review-runs-{}.tmp", std::process::id()));
@@ -318,6 +373,41 @@ impl RunStore {
             })
             .collect()
     }
+    pub fn grant(&self, target: &Target, id: &str, revision: &str, key: &str) -> Option<&Grant> {
+        self.data.grant(target, id, revision, key)
+    }
+    pub fn authorize(&mut self, grant: Grant) -> Result<(), String> {
+        // Ao ampliar para o projeto, migrar só a origem de resultados com
+        // autorização ainda vigente. Uma revogação nunca é desfeita.
+        if grant.only.is_none() {
+            for g in self.data.grants.iter().filter(|g| g.target == grant.target) {
+                for row in &mut self.data.rows {
+                    if let Some(card) = &mut row.card
+                        && card.grant == g.id
+                    {
+                        card.grant.clone_from(&grant.id);
+                    }
+                }
+            }
+        }
+        self.data
+            .grants
+            .retain(|g| g.target != grant.target || (grant.only.is_some() && g.only != grant.only));
+        self.data.grants.push(grant);
+        self.write()
+    }
+    pub fn revoke(&mut self, grant_id: Option<&str>) -> Result<(), String> {
+        self.data.grants.retain(|g| grant_id.is_some_and(|id| id != g.id));
+        self.write()
+    }
+    pub fn forget(&mut self, id: &str, revision: &str, previous: bool) -> Result<(), String> {
+        let remove = |mr: &str, version: &str| mr == id && (version != revision) == previous;
+        self.data.rows.retain(|r| !remove(&r.review_id, &r.revision));
+        self.data
+            .grants
+            .retain(|g| g.only.as_ref().is_none_or(|only| !remove(&only[0], &only[1])));
+        self.write()
+    }
     pub fn save(&mut self, run: &Run) -> Result<(), String> {
         self.data
             .rows
@@ -330,6 +420,142 @@ impl RunStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn revoking_all_with_a_damaged_key_allows_manual_recovery() {
+        let dir = std::env::temp_dir().join(format!(
+            "maestro-recovery-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let key = dir.join("review-context.key");
+        let backup = dir.join("review-context.key.damaged");
+        let mut store = RunStore::open(&dir).unwrap();
+        store.context_key().unwrap();
+        let mut target = sample_target();
+        store.authorize(Grant::new(target.clone(), None)).unwrap();
+        target.scope.project_id += 1;
+        let version = ["mr".into(), "v".into(), "PI-1".into()];
+        store.authorize(Grant::new(target, Some(version))).unwrap();
+        drop(store);
+
+        fs::write(&key, b"truncated").unwrap();
+        let mut store = RunStore::open(&dir).unwrap();
+        assert_eq!(store.data.grants.len(), 2);
+        assert_eq!(store.context_key().err().as_deref(), Some("context_key"));
+        store.revoke(None).unwrap();
+        drop(store);
+
+        // Só a intervenção explícita tira a chave danificada do caminho.
+        fs::rename(&key, &backup).unwrap();
+        let store = RunStore::open(&dir).unwrap();
+        assert!(store.data.grants.is_empty());
+        assert!(!key.exists());
+        store.context_key().unwrap();
+        assert_eq!(fs::metadata(&key).unwrap().len(), 32);
+        assert_eq!(fs::read(&backup).unwrap(), b"truncated");
+        drop(store);
+        for path in [key, backup, dir.join("review-runs.json"), dir.join("review-runs.lock")] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_grant_does_not_erase_or_widen_a_valid_permission() {
+        let dir = std::env::temp_dir().join(format!(
+            "maestro-grants-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("review-runs.json");
+        let target = sample_target();
+        let valid = Grant::new(target.clone(), Some(["mr".into(), "v".into(), "PI-1".into()]));
+        // Ausência de "only" não pode virar uma autorização para todo o projeto.
+        let original = serde_json::json!({"version":2,"rows":[],"grants":[
+            {"id":"broken","target":target}, valid, {"only":false}
+        ]})
+        .to_string();
+        fs::write(&path, &original).unwrap();
+        let store = RunStore::open(&dir).unwrap();
+        assert!(store.recovered);
+        let backup = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("review-runs.json.ilegivel-")
+            })
+            .unwrap()
+            .path();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        assert_eq!(store.data.grants.len(), 1);
+        assert_eq!(store.grant(&target, "mr", "v", "PI-1").unwrap().id, valid.id);
+        assert!(store.grant(&target, "other", "v", "PI-1").is_none());
+        drop(store);
+        let store = RunStore::open(&dir).unwrap();
+        assert!(!store.recovered);
+        assert_eq!(store.grant(&target, "mr", "v", "PI-1").unwrap().id, valid.id);
+        drop(store);
+        for file in [path, backup, dir.join("review-runs.lock")] {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    fn sample_target() -> Target {
+        let scope = crate::incoming::Scope {
+            edition: "me".into(),
+            instance: "https://git.example".into(),
+            user_id: 7,
+            project_id: 34,
+        };
+        Target {
+            scope,
+            source: "me".into(),
+            provider: "firstParty".into(),
+            fields: "descricao".into(),
+        }
+    }
+
+    #[test]
+    fn project_consent_revoked() {
+        let mut target = sample_target();
+        let mut runs = Runs {
+            version: 1,
+            rows: vec![],
+            grants: vec![Grant::new(target.clone(), None)],
+        };
+        let first = runs.grant(&target, "mr", "v", "PI-1").unwrap().id.clone();
+        for changed in ["provider", "fields", "user", "project", "source", "instance", "edition"] {
+            let mut other = target.clone();
+            match changed {
+                "provider" => other.provider = "other".into(),
+                "fields" => other.fields = "all".into(),
+                "user" => other.scope.user_id += 1,
+                "project" => other.scope.project_id += 1,
+                "instance" => other.scope.instance.push('x'),
+                "edition" => other.scope.edition = "personal".into(),
+                _ => other.source = "new".into(),
+            }
+            assert!(runs.grant(&other, "mr", "v", "PI-1").is_none());
+        }
+        runs.grants.clear();
+        assert!(runs.grant(&target, "mr", "v", "PI-1").is_none());
+        runs.grants.push(Grant::new(
+            target.clone(),
+            Some(["mr".into(), "v".into(), "PI-1".into()]),
+        ));
+        assert_ne!(runs.grant(&target, "mr", "v", "PI-1").unwrap().id, first);
+        for (id, v, k) in [("other", "v", "PI-1"), ("mr", "v2", "PI-1"), ("mr", "v", "PI-2")] {
+            assert!(runs.grant(&target, id, v, k).is_none());
+        }
+        target.scope.user_id = 9;
+        assert!(runs.grant(&target, "mr", "v", "PI-1").is_none());
+    }
+
     #[test]
     fn already_approved() {
         let mut r = Record::default();

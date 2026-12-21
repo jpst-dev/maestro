@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { ReviewAnswer } from "./ReviewConversation";
 import { DiffFile, ReviewFindings } from "./ReviewSession";
 import type { ReviewRun } from "../lib/reviewSession";
 
@@ -27,4 +28,16 @@ it("explains a request leaving the queue without suggesting a failed or clean re
   expect(html).toContain("resultado foi descartado");
   expect(html).not.toContain("Análise incompleta");
   expect(html).not.toContain("Nenhum achado");
+});
+it("renders the private answer safely and labels partial coverage and card origin", () => {
+  const run:ReviewRun={id:"t",reviewId:"p/1",revision:"v",origin:"manual",createdAt:1,state:"partial",
+    omitted:["icon.png"],findings:[],card:{key:"PI-1",grant:"a"},
+    turn:{question:"<script>oops</script>",answer:"**yes** <img src=x> [bad](javascript:alert(1))"}};
+  const html=renderToStaticMarkup(<ReviewAnswer run={run}/>);
+  expect(html).toContain("<strong>yes</strong>");
+  expect(html).not.toMatch(/<script>|<img |javascript:/);
+  expect(html).toContain("PI-1");
+  expect(html).toContain("Cobertura parcial");
+  const old = {...run,state:"stale" as const,revision:JSON.stringify({headSha:"1234567890"})};
+  expect(renderToStaticMarkup(<ReviewAnswer run={old}/>)).toContain("12345678");
 });

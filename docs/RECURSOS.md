@@ -44,6 +44,18 @@ Visão completa do que o Maestro faz. Para um resumo com prints, veja o [README]
 - **Terminal ou chat em cada aba** (botões no cabeçalho, ⌘/Ctrl+Shift+M): a mesma conversa em formato de chat, por cima do terminal, com o mesmo Claude rodando por baixo, então nada se perde ao trocar. O chat lê o histórico que o Claude Code grava e digita suas mensagens no terminal. Mostra as mensagens com markdown, as ferramentas resumidas (abrir para ver comando, diff e resultado; "ver diferença" abre no editor do app), a lista de tarefas do Claude e um cartão quando ele pede aprovação ou faz uma pergunta, com as opções lidas da própria tela do terminal. A caixa de mensagem tem "/" com os comandos do Claude Code e as skills e comandos do projeto, "@" para citar arquivos, Shift+Tab para trocar o modo e Esc para parar. Comandos com tela própria (como `/mcp`) abrem o terminal. Em Configurações dá para escolher se as sessões novas abrem no terminal ou no chat.
 - **Personalizável**: edite nome, sigla e cor de cada projeto (menu "…" do projeto, que aparece ao passar o mouse junto com o "+" que abre a nova tarefa já naquele projeto; clicar no nome recolhe as sessões dele), escolha o modelo e o esforço das sessões novas e defina argumentos extras para o `claude` e use atalhos de teclado: ⌘/Ctrl+Shift + T (nova tarefa), W (fechar), 1…9 (abas), U (próxima que precisa de você), E (só o que precisa de você), B (quadro), O (código), M (terminal/chat), P (buscar arquivo). No macOS os atalhos usam ⌘; no Windows/Linux, Ctrl+Shift, para não brigar com o terminal.
 
+## Recuperar a chave de revisão no ME.Maestro para Windows
+
+Se aparecer **“Não foi possível usar a chave local do contexto”**, você pode continuar a revisão só com o diff. O aviso também pode indicar falta de acesso à pasta. No Explorador de Arquivos, abra `%APPDATA%\com.maestro.me` e confira o tamanho de `review-context.key` nas propriedades, sem abrir o arquivo. Se não conseguir verificar ou se o tamanho for de 32 bytes ou mais, procure o suporte.
+
+Use o procedimento abaixo apenas se a chave tiver menos de 32 bytes. Ele revoga as autorizações de todas as contas do ME.Maestro nesse perfil do Windows. As conversas e os achados permanecem no disco. Os resultados vinculados a autorizações revogadas ficam fora da revisão, mesmo após autorizar o card novamente.
+
+1. Termine as revisões em andamento. Acesse **Configurações › Integrações › ME.PRO › Editar › Privacidade das revisões** e selecione **Revogar todas as autorizações de revisão**. Aguarde a confirmação. Se a revogação falhar, pare aqui.
+2. Feche o ME.Maestro. Na mesma pasta, renomeie apenas `review-context.key` para `review-context.key.danificada`, sem substituir uma cópia existente. Preserve `review-runs.json`.
+3. Abra o ME.Maestro e volte ao card vinculado em **Contexto**. O aplicativo cria outra chave quando precisa conferir o card. Em **Comparar com o card**, confira a descrição e escolha o alcance da nova autorização. Se o erro persistir, continue só com o diff e procure o suporte.
+
+Mantenha a chave, a cópia e o histórico privados. Não os anexe a diagnósticos.
+
 ## Diagnóstico e feedback
 
 Em **Configurações › Suporte**, escolha **Gerar diagnóstico**, **Relatar problema** ou **Sugerir melhoria**. Nos dois últimos casos, você decide se quer incluir os dados do ambiente. A central funciona mesmo sem ME.PRO.

@@ -1205,6 +1205,27 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .review-confirm p { color: var(--text-secondary); }
 .review-confirm details p { white-space: pre-wrap; }
 .review-main details:not(.review-note) { margin-block: var(--space-3); }
+.review-controls, .review-requirement { min-width: 0; border: 0; padding: 0; margin: 0; }
+.review-requirement { display: grid; gap: var(--space-2); margin-block: var(--space-3); color: var(--text-secondary); }
+.review-requirement p { margin: 0; }
+.review-requirement .btn { justify-self: start; }
+.review-requirement .report-link, .review-included .report-link { color: var(--accent); }
+.review-requirement .review-description { white-space: pre-wrap; padding: var(--space-3); background: var(--raised); border-radius: var(--radius); max-height: 14em; overflow: auto; }
+.review-delete { margin-bottom: var(--space-4); }
+.review-conversation { display: flex; flex-direction: column; gap: var(--space-3); height: 100%; max-width: 860px; }
+.review-thread { flex: 1 0 84px; overflow: auto; scrollbar-gutter: stable; }
+.review-intro { padding-block: var(--space-3); }
+.review-intro p { color: var(--text-secondary); margin: var(--space-2) 0; }
+.review-question { margin: var(--space-3) 0 var(--space-3) auto; width: fit-content; max-width: 92%; background: var(--raised); padding: var(--space-2) var(--space-3); border-radius: var(--radius); white-space: pre-wrap; }
+.review-answer .review-meta, .review-shortcuts, .review-send { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.review-answer .review-meta { margin-block: var(--space-2); }
+.review-answer .review-meta svg { color: var(--accent); width: 16px; height: 16px; }
+.review-send { justify-content: space-between; }
+.review-send details { flex: 1; }
+.review-main .review-send details:not(.review-note) { margin: 0; }
+.review-compose { display: grid; gap: var(--space-2); }
+.review-compose textarea { box-sizing: border-box; width: 100%; resize: vertical; max-height: 10em; min-height: 3.5em; border: 1px solid var(--border-strong); background: var(--bg-deep); color: var(--text); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font: inherit; }
+.review-compose textarea:focus-visible { outline: 1px solid var(--accent); }
 .review-session footer { justify-content: space-between; border-top: 1px solid var(--border); padding-block: var(--space-2); }
 @container session-panel (max-width: 820px) {
   .review-context-toggle { display: inline-flex; align-items: center; }

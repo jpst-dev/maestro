@@ -17,6 +17,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdate, useUpdate } from "../lib/update";
 import { AgentIcon, AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
+import { ReviewPrivacySettings } from "./ReviewContext";
 import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
@@ -454,6 +455,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               onToggle={() => toggle("mepro")}
             >
               <MeproToken connected={mepro} onChange={onMepro} />
+              {EDITION.mepro && <ReviewPrivacySettings />}
               {mepro && (
                 <>
                   <label htmlFor="mepro-flow">Quando a aba abre e o MR anda</label>

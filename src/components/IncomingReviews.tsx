@@ -126,7 +126,7 @@ export function IncomingReviews({ inbox, projects, query, filter }: {
   );
 }
 
-export function ReviewDetails({ inbox, mr, disabled }: { inbox: ReviewInbox; mr: ReviewItem; disabled: boolean }) {
+export function ReviewDetails({ inbox, mr, disabled, children }: { inbox: ReviewInbox; mr: ReviewItem; disabled: boolean; children?:ReactNode }) {
   const [input, setInput] = useState("");
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
@@ -180,6 +180,7 @@ export function ReviewDetails({ inbox, mr, disabled }: { inbox: ReviewInbox; mr:
           )}
         </section>
       )}
+      {children}
       <p className="muted">{mr.historyUnavailable
         ? "Não foi possível salvar o histórico local. Tente consultar os pedidos de novo antes de concluir."
         : "Concluir ou reabrir muda apenas sua fila no Maestro."}</p>

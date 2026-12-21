@@ -1,3 +1,4 @@
+import { questionError, type Target, type Requirement } from "./reviewConversation";
 import { ReviewError, type ReviewRun, type ReviewSnapshot } from "./reviewSession";
 import { invoke } from "./diagnostics";
 import type { ReviewBatch } from "./incomingReviews";
@@ -19,9 +20,29 @@ export async function readReviewDiff(id:string, revision:string) {
   if (snapshot.id !== id || snapshot.revision !== revision) throw new ReviewError("changed");
   return snapshot;
 }
-export async function analyzeReview(data:ReviewSnapshot, runId:string) {
+export function previewRequirement(mr:Target & {title:string}, key:string, action:"check"|"preview"|"review"|"project", stamp?:string) {
+  const { id,revision,title } = mr;
+  return review<Requirement | null>("review_requirement",{id,revision,title,key,action,stamp}).then(card=>{
+    if (card===null && action==="check") return null;
+    if (!card || card.id!==id || card.revision!==revision || card.key!==key) throw new ReviewError("context_changed");
+    return card;
+  });
+}
+export const revokeContext = (grantId:string) => review<void>("revoke_review_context",{grantId});
+export const clearHistory = ({id,revision}:Target,previous:boolean) => review<void>("clear_review_history",{id,revision,previous});
+
+export function askReview(data:ReviewSnapshot,runId:string,question:string,card:Requirement | null) {
+  if (questionError(question)) return Promise.reject(new ReviewError("question"));
+  return analyzeReview(data,runId,card,question);
+}
+export async function analyzeReview(data:ReviewSnapshot, runId:string, card:Requirement | null=null, question?:string) {
   const { id, revision, receipt:stamp } = data;
-  const run = await review<ReviewRun>("analyze_review", { id, revision, stamp, profileId:"review", runId });
+  if (card && (!card.grant || card.id!==id || card.revision!==revision)) throw new ReviewError("context_changed");
+  const ref = card ? { key:card.key, stamp:card.stamp, grant:card.grant } : null;
+  const request = question || ref ? {request:{question,card:ref}} : {};
+  const run = await review<ReviewRun>("analyze_review", { id, revision, stamp, profileId:"review", runId, ...request });
+  if (run.card?.key!==card?.key || run.card?.grant!==card?.grant || run.turn?.question!==question ||
+    (question && !run.turn?.answer)) throw new ReviewError("changed");
   if (run.id !== runId || run.reviewId !== id || run.revision !== revision) throw new ReviewError("changed");
   return run;
 }

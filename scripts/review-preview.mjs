@@ -122,8 +122,171 @@ try {
   await page.locator(".session-area").waitFor();
   assert.equal(await cancellations(), 1);
   assert.equal(await page.evaluate(() => window.__calls.permission_respond ?? 0), 0);
+  // Histórico e rascunho não cruzam MRs, mesmo no mesmo projeto.
+  await open();
+  const conversation = () => page.getByRole("button",{ name: /^Conversa( |$)/ });
+  const input = page.getByLabel("Pergunta sobre a revisão");
+  const send = () => button("Simular pergunta").press("Enter");
+  const calls = name => page.evaluate(k=>window.__calls[k] ?? 0,name);
+  await conversation().click();
+  await input.fill("Só no !4821");
+  await page.keyboard.press("Control+Shift+u");
+  await page.getByLabel("Revisão !4822",{exact:true}).waitFor();
+  await conversation().click();
+  assert.equal(await input.inputValue(),"");
+  await input.fill("Só no !4822");
+  await send();
+  await page.keyboard.press("Escape");
+  await page.getByText(/Pergunta interrompida/).waitFor();
+  assert.equal(await input.inputValue(),"Só no !4822");
+  await page.locator(".review-main:focus").waitFor();
+  await page.keyboard.press("Escape");
+  await row(4821).press("Enter");
+  await conversation().click();
+  assert.equal(await input.inputValue(),"Só no !4821");
+  await input.fill("");
+  await button("Que teste falta?").click();
+  await send();
+  await page.locator(".review-answer").waitFor();
+  assert.equal(await input.inputValue(),"");
+  await button("Como reproduzir?").click();
+  await input.press("Control+Enter");
+  await page.locator(".review-answer").nth(1).waitFor();
+  assert.equal(await calls("review_requirement"),0);
+  await button("Contexto").click();
+  await button("Vincular PI-6034").click();
+  await button("Comparar com o card").click();
+  await button("Usar no projeto").waitFor();
+  assert.equal(await page.locator(".review-requirement summary:focus").count(),1);
+  const description = await page.locator(".review-description").boundingBox();
+  const panel = await page.locator(".review-side").boundingBox();
+  assert(description.y >= panel.y && description.y + description.height <= panel.y + panel.height);
+  assert.equal(await calls("analyze_review"),3);
+  await button("Usar no projeto").click();
+  await page.getByText("PI-6034 · Incluído",{exact:true}).first().waitFor();
+  await conversation().click();
+  await input.fill("A mudança atende ao requisito?");
+  await send();
+  await page.locator(".review-answer").nth(2).waitFor();
+  assert.match(await page.locator(".review-answer").last().innerText(),/PI-6034/);
+  await button("Ver contexto").click();
+  await button("Revogar no projeto").click();
+  await button("Comparar com o card").waitFor();
+  await conversation().click();
+  assert.equal(await page.locator(".review-answer").count(),2);
+  await button("Contexto").click();
+  async function erase(previous) {
+    const summary = page.getByText(previous ? "Limpar versões anteriores" : "Limpar histórico desta versão");
+    const target = button(previous ? "Apagar versões anteriores" : "Apagar histórico local");
+    const message = page.getByText(previous ? "Histórico das versões anteriores apagado." : "Histórico desta versão apagado.");
+    if (!await target.isVisible()) await summary.click();
+    const before = await calls("read_review_diff");
+    await target.press("Enter");
+    await message.waitFor();
+    await page.locator(".review-side [role=status]:focus").waitFor();
+    if (page.viewportSize().width===900) assert.equal(await button("Contexto").getAttribute("aria-pressed"),"true");
+    assert(await message.evaluate(el=>el===document.activeElement));
+    assert.equal(await calls("read_review_diff"),before);
+  }
+  async function assertConfirmationInView() {
+    const status = await page.locator(".review-side [role=status]:focus").boundingBox();
+    const area = await page.locator(".review-side").boundingBox();
+    assert(status && status.y >= area.y && status.y + status.height <= area.y + area.height);
+  }
+  await erase(false);
+  await assertConfirmationInView();
+  await conversation().click();
+  assert.equal(await page.locator(".review-answer").count(),0);
+  assert.equal(await calls("set_review_done"),0);
+  assert.equal(await calls("analyze_review"),4);
+
+  // A autorização do projeto sobrevive à limpeza, a da versão só à limpeza das anteriores.
+  await button("Contexto").click();
+  await button("Comparar com o card").click();
+  await button("Usar no projeto").click();
+  await button("Revogar no projeto").waitFor();
+  await erase(false);
+  await button("Revogar no projeto").waitFor();
+  await page.locator(".review-included").getByText(/PI-6034.*Incluído/).waitFor();
+  await assertConfirmationInView();
+  await conversation().click();
+  await input.fill("Ainda usa o requisito?");
+  await send();
+  await page.locator(".review-answer").waitFor();
+  assert.match(await page.locator(".review-answer").innerText(),/PI-6034/);
+  await button("Contexto").click();
+  await button("Revogar no projeto").click();
+  await button("Comparar com o card").click();
+  await button("Só nesta versão").click();
+  await button("Retirar desta revisão").waitFor();
+  await erase(true);
+  await button("Retirar desta revisão").waitFor();
+  await erase(false);
+  await button("Comparar com o card").waitFor();
+  assert.equal(await page.locator(".review-included").count(),0);
+  assert.equal(await calls("analyze_review"),5);
+  for (const [mode,message] of [
+    ["cardchanged",/O vínculo, o acesso ou o conteúdo mudou/],
+    ["badkey",/chave local do contexto/],
+  ]) {
+    await open(mode);
+    await button("Contexto").click();
+    await button("Vincular PI-6034").click();
+    await button("Comparar com o card").click();
+    await button("Só nesta versão").click();
+    await button("Ver contexto").waitFor();
+    await conversation().click();
+    await input.fill("Conferir a descrição");
+    await send();
+    await page.getByText(message).waitFor();
+    assert.equal(await page.locator(".review-included").count(),0);
+    assert.equal(await page.locator(".review-answer").count(),0);
+    assert.equal(await input.inputValue(),"Conferir a descrição");
+    assert.equal(await calls("analyze_review"),1);
+    await input.fill("Só diff");
+    await send();
+    await page.locator(".review-answer").waitFor();
+    assert.equal(await calls("analyze_review"),2);
+  }
+
+  // A confirmação fica no fim da lateral. O aviso precisa ficar visível junto dela.
+  await open("recheckfailed");
+  await button("Contexto").click();
+  await button("Vincular PI-6034").click();
+  await button("Comparar com o card").click();
+  await button("Usar no projeto").click();
+  await button("Revogar no projeto").waitFor();
+  await erase(false);
+  await page.getByText(/O vínculo, o acesso ou o conteúdo mudou/).waitFor();
+  const status = page.locator(".review-side [role=status]:focus");
+  assert.match(await status.innerText(),/Histórico desta versão apagado\. O card não foi reincluído\. A revisão usa só o diff\./);
+  await assertConfirmationInView();
+  assert.equal(await page.locator(".review-included").count(),0);
+  assert(await button("Analisar").isEnabled());
+  assert.equal(await calls("analyze_review"),0);
+  await button("Comparar com o card").click();
+  await button("Revogar no projeto").waitFor();
+  assert.equal(await page.getByText(/O card não foi reincluído/).count(),0);
+  assert.equal(await calls("analyze_review"),0);
+
+  await open("nocard");
+  await button("Contexto").click();
+  await button("Vincular PI-6034").click();
+  await page.getByText(/Descrição indisponível/).waitFor();
+  assert.equal(await calls("analyze_review"),0);
+  assert(await button("Analisar").isEnabled());
+  // Na janela larga a lateral cresce quando a autorização do projeto volta.
+  await page.setViewportSize({width:1380,height:830});
+  await open();
+  await button("Vincular PI-6034").click();
+  await button("Comparar com o card").click();
+  await button("Usar no projeto").click();
+  await button("Revogar no projeto").waitFor();
+  await erase(false);
+  await button("Revogar no projeto").waitFor();
+  await assertConfirmationInView();
   assert.deepEqual(errors, []);
-  console.log("Revisão privada em 900 × 600 aprovada.");
+  console.log("Revisão privada em 900 × 600 e 1380 × 830 aprovada.");
 } finally {
   await browser.close();
 }

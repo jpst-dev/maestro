@@ -48,6 +48,8 @@ function reportGroups(q: OptionQuery): OptionGroup[] {
 
 const completed = new Set<string>();
 const demoRuns: ReviewRun[] = [];
+const grants = new Map<string,string>();
+const permission = (id:string,revision:string,key:string) => grants.get(id.split("/")[0]) ?? grants.get(JSON.stringify([id,revision,key]));
 const cancelledRuns = new Set<string>();
 const projects = [
   { id: "p1", name: "meweb", path: "C:/repos/meweb", mono: "ME", color: "#8fa8ff" },
@@ -345,7 +347,7 @@ mockIPC(
           blocked:problem==="unsafe" ? "unsafe" : problem==="newer" ? "newer_history" : null,
           recovered:problem==="recovered",
           runner:{installed:problem==="unsupported" ? "2.1.999" : "2.1.353",verified:["2.1.353"]},
-          history:demoRuns.filter(r=>r.reviewId===a.id),
+          history:demoRuns.filter(r=>r.reviewId===a.id && !r.card),
           diff:{versionId:51,omitted:approval ? ["assets/approval.png · Arquivo binário"] : [],files:[
             {oldPath:newPath,newPath,reason:null,lines:statements.map(([old,n,text])=>({old,new:n,text}))},
             ...(approval ? [{oldPath:"assets/approval.png",newPath:"assets/approval.png",lines:[],reason:"Arquivo binário"}] : []),
@@ -354,6 +356,34 @@ mockIPC(
         if (problem === "unavailable") data.diff = {versionId:51,files:[],omitted:["Confira os arquivos no GitLab."]};
         return later(data);
       }
+      case "clear_review_history": {
+        for(let i=demoRuns.length-1;i>=0;i--) {
+          if (demoRuns[i].reviewId===a.id && (demoRuns[i].revision!==a.revision)===a.previous) demoRuns.splice(i,1);
+        }
+        for (const key of grants.keys()) {
+          if (!key.startsWith("[")) continue;
+          const [id,revision]=JSON.parse(key);
+          if (id===a.id && (revision!==a.revision)===a.previous) grants.delete(key);
+        }
+        return null;
+      }
+      case "revoke_review_context":
+        for (const [key,id] of grants) if (a.grantId==="all" || a.grantId===id) grants.delete(key);
+        return null;
+      case "review_requirement": {
+        if (!EDITION.mepro || params.get("diff")==="nocard") return Promise.reject("requirement");
+        const {id,revision,key,action}=a;
+        if (action==="review" || action==="project") {
+          if (a.stamp!==key+"-preview") return Promise.reject("context_changed");
+          grants.set(action==="project" ? id.split("/")[0] : JSON.stringify([id,revision,key]),crypto.randomUUID());
+        }
+        const grant=permission(id,revision,key);
+        if (action==="check" && !grant) return null;
+        if (action==="check" && params.get("diff")==="recheckfailed") return later(null,"context_changed");
+        return {id,revision,key,stamp:key+"-preview",grant:grant ?? null,project:grants.has(id.split("/")[0]),
+          description:key==="PI-6034" ? "Pedir aprovação adicional somente quando o total ultrapassar o limite do comprador.\n\nCritério de aceite\nUm pedido no valor exato do limite deve seguir direto." : "Conferir as preferências antes de salvar cada filial.",
+          history:demoRuns.filter(r=>r.reviewId===id && r.card && r.card.grant===grant && r.card.key===key)};
+      }
       case "analyze_review": {
         const approval = a.id.startsWith("p1/");
         const { file:_,side,line,...details } = demoClaude.privateReview.structured_output.findings[0];
@@ -361,6 +391,22 @@ mockIPC(
         const run: ReviewRun = { id:a.runId,revision:a.revision,reviewId:a.id,origin:"manual",createdAt:Date.now(),
           state:approval ? "partial":"complete", omitted:approval ? ["assets/approval.png · Arquivo binário"] : [],
           inputTokens:750,outputTokens:110,findings:approval ? [{...details,position:{oldPath:path,newPath:path,side:side as "new",line}}] : [] };
+        const {question,card}=a.request ?? {};
+        if (card) {
+          if (params.get("diff")==="badkey") return Promise.reject("context_key");
+          if (card.grant!==permission(a.id,a.revision,card.key) || params.get("diff")==="cardchanged")
+            return Promise.reject("context_changed");
+          run.card={key:card.key,grant:card.grant};
+        }
+        if (question) {
+          run.findings=[];
+          const answer = !approval ? "Confira se a segunda filial recebe as preferências. A chamada de gravação mudou na linha 14."
+            : /reproduzir/i.test(question) ? "1. Configure o limite do comprador em **100**.\n2. Crie um pedido de **100**.\n3. Confira se a aprovação extra é solicitada. A condição atual inclui o valor do limite."
+            : /que teste/i.test(question) ? demoClaude.privateAnswer.structured_output.answer
+            : card ? "O requisito deixa passar pedidos iguais ao limite. Na linha 43, `>=` exige aprovação também nesse caso. **Sugestão** · use `>` e teste o valor exato."
+            : demoClaude.privateAnswer.structured_output.answer;
+          run.turn={question,answer};
+        }
         return new Promise((resolve,reject)=>setTimeout(()=>{
           if (cancelledRuns.delete(a.runId)) { reject("interrupted"); return; }
           if (params.get("diff")==="ended" && a.id === "p1/4821") {

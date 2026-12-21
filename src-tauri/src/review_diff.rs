@@ -10,6 +10,8 @@ pub(crate) const NOT_REQUESTED: &str = "not_requested";
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Diff {
+    #[serde(skip)]
+    pub title: String,
     pub version_id: u64,
     pub files: Vec<Patch>,
     pub omitted: Vec<String>,
@@ -134,6 +136,7 @@ pub(crate) fn project(data: &Value) -> Result<Diff, String> {
         });
     }
     Ok(Diff {
+        title: String::new(),
         version_id,
         files,
         omitted,
@@ -163,7 +166,7 @@ fn fetch(api: &Api<'_>, scope: &Scope, repo: &str, iid: u64, revision: &Value) -
         return Err(DENIED.into());
     }
     let root = format!("/projects/{project_id}/merge_requests/{iid}");
-    let current = || -> Result<(u64, u64), String> {
+    let current = || -> Result<(u64, u64, String), String> {
         let mr = get(&root)?;
         if mr["iid"] != iid
             || mr["project_id"] != project_id
@@ -190,6 +193,7 @@ fn fetch(api: &Api<'_>, scope: &Scope, repo: &str, iid: u64, revision: &Value) -
         Ok((
             number(&mr["id"]).map_err(message)?,
             number(&mr["author"]["id"]).map_err(message)?,
+            field(&mr["title"]).map_err(message)?.to_owned(),
         ))
     };
     let identity = current()?;
@@ -214,19 +218,25 @@ fn fetch(api: &Api<'_>, scope: &Scope, repo: &str, iid: u64, revision: &Value) -
         }
         project(&data)
     });
-    let diff = match detail {
+    let mut diff = match detail {
         Ok(diff) => diff,
         Err(e) if e == INVALID => Diff {
+            title: String::new(),
             version_id: id,
             files: vec![],
             omitted: vec!["Não foi possível ler os arquivos desta versão. Confira no GitLab.".into()],
         },
         Err(e) => return Err(e),
     };
-    if current()? != identity {
+    let after = current()?;
+    if (after.0, after.1) != (identity.0, identity.1) {
         return Err(DENIED.into());
     }
     user()?;
+    if after.2 != identity.2 {
+        return Err(CHANGED.into());
+    }
+    diff.title = identity.2;
     Ok(diff)
 }
 
@@ -342,7 +352,7 @@ mod tests {
                     }
                     path if path == root => {
                         seen += 1;
-                        let mut mr = json!({"id":30,"iid":42,"project_id":9,"source_project_id":9,"target_project_id":9,
+                        let mut mr = json!({"id":30,"iid":42,"title":"Test MR","project_id":9,"source_project_id":9,"target_project_id":9,
                             "web_url":format!("{host}/g/repo/-/merge_requests/42"),"draft":false,"state":"opened","author":{"id":8},
                             "reviewers":[{"id":7}],"source_branch":"feat","target_branch":"main","sha":"a".repeat(40),
                             "diff_refs":{"base_sha":"b".repeat(40),"head_sha":"a".repeat(40),"start_sha":"c".repeat(40)}});
@@ -352,6 +362,7 @@ mod tests {
                                     mr["diff_refs"]["head_sha"] = json!("d".repeat(40));
                                     mr["sha"] = json!("d".repeat(40));
                                 }
+                                "title" => mr["title"] = json!("changed"),
                                 "target" => mr["target_branch"] = json!("other"),
                                 "reviewer" | "removed-account" => mr["reviewers"] = json!([]),
                                 "merged" | "closed" => mr["state"] = json!(case),
@@ -421,6 +432,7 @@ mod tests {
             "base",
             "start",
             "target",
+            "title",
             "account",
             "foreign",
             "foreign-closed",

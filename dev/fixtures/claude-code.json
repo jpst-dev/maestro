@@ -1,4 +1,11 @@
 {
+  "privateAnswer": {
+    "type": "result", "subtype": "success", "is_error": false,
+    "usage": { "input_tokens": 820, "output_tokens": 96 },
+    "structured_output": {
+      "answer": "Teste o **valor exato do limite**. Com limite de 100, confira se 99, 100 e 101 pedem aprovação. A linha 43 passou de `>` para `>=`. Esse é o caso que distingue as duas versões."
+    }
+  },
   "privateReview": {
     "type": "result", "subtype": "success", "is_error": false,
     "usage": { "input_tokens": 750, "output_tokens": 110 },

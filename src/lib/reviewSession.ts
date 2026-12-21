@@ -9,6 +9,8 @@ export type Position = { oldPath: string; newPath: string; side: "new" | "old"; 
 export type ReviewRun = {
   id: string; reviewId: string; revision: string; origin: "manual"; createdAt: number;
   state: "running" | "complete" | "partial" | "failed" | "interrupted" | "not_requested" | "stale";
+  turn?: {question:string; answer:string} | null;
+  card?: {key:string; grant:string} | null;
   omitted: string[]; inputTokens?: number | null; outputTokens?: number | null;
   findings: { impact: string; evidence: string; suggestion: string; test: string; position: Position }[];
 };
@@ -24,9 +26,14 @@ const messages:Record<string,string> = {
   denied: "Não foi possível confirmar seu acesso e o pedido de revisão. Consulte a fila novamente.",
   limited: "Limite de consultas ao GitLab atingido. Aguarde antes de tentar de novo.",
   profile: "Confira o perfil Revisar nas Configurações antes de analisar.",
+  question: "A pergunta está vazia ou excedeu 4.000 bytes.",
+  requirement: "Descrição indisponível, vazia ou longa demais. Você pode seguir só com o diff.",
+  context_key: "Não foi possível usar a chave local do contexto. Você pode seguir só com o diff.",
+  context_changed: "O vínculo, o acesso ou o conteúdo mudou. Confira o card antes de incluí-lo novamente.",
   busy: "Outra análise está em andamento. Atualize a leitura quando ela terminar.",
   newer_history: "O histórico foi salvo por um Maestro mais recente. Atualize o Maestro para analisar. O arquivo foi preservado.",
   storage: "O histórico privado está indisponível. A análise requer armazenamento local.",
+  question_interrupted: "Pergunta interrompida. O rascunho foi mantido.",
   interrupted: "Análise interrompida. Você pode iniciar outra quando quiser.",
   malformed: "O Claude não confirmou os arquivos ou as linhas do diff. Resultado descartado.",
   timeout: "O tempo da análise se esgotou. Nenhuma conclusão foi registrada.",

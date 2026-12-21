@@ -8,6 +8,8 @@ pub(super) struct Build {
     pub sha256: &'static str,
     pub tools: u64,
     pub prompt: u64,
+    pub answer_tools: u64,
+    pub answer_prompt: u64,
 }
 
 // Para incluir outra compilação, conferir a assinatura, aferir o contexto
@@ -17,6 +19,8 @@ pub(super) static VERIFIED: &[Build] = &[Build {
     sha256: "133E0A0BCD1DA2CE0184474E050D8976E76B8697E499B46B537ADB4AF905C9DB",
     tools: 611,
     prompt: 101,
+    answer_tools: 417,
+    answer_prompt: 100,
 }];
 
 pub(super) fn by_hash(output: &[u8]) -> Option<&'static Build> {

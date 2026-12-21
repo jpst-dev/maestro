@@ -25,6 +25,7 @@ mod repos;
 mod review;
 mod review_store;
 mod review_runner;
+mod review_context;
 mod safety;
 mod ship;
 mod templates;
@@ -158,6 +159,9 @@ pub fn run() {
             incoming::list_incoming_reviews,
             review_runner::read_review_diff,
             review_runner::analyze_review,
+            review_context::review_requirement,
+            review_context::revoke_review_context,
+            review_context::clear_review_history,
             review_runner::cancel_review_run,
             review_store::set_review_done,
             details::review_details,

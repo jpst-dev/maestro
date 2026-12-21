@@ -2,7 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Project } from "../types";
 import type { ReviewInbox } from "../lib/useIncomingReviews";
 import type { ReviewItem } from "../lib/reviewInbox";
-import { analyzeReview, cancelReviewRun, readReviewDiff } from "../lib/reviewApi";
+import { ReviewContext, useReviewContext } from "./ReviewContext";
+import { ReviewConversation } from "./ReviewConversation";
+import { clearDrafts, draftKey, messages, sameAuthorization, type Requirement } from "../lib/reviewConversation";
+import { analyzeReview, askReview, clearHistory, cancelReviewRun, readReviewDiff } from "../lib/reviewApi";
 import { analysisBlock, historyFor, ReviewError, type Patch, type Position, type ReviewRun, type ReviewSnapshot } from "../lib/reviewSession";
 import { EFFORTS } from "../lib/model";
 import { AgentIcon, BackIcon, FileIcon, PrivateIcon, RefreshIcon } from "./Icons";
@@ -10,7 +13,7 @@ import { Monogram } from "./Monogram";
 import { ReviewDetails } from "./IncomingReviews";
 
 type Props = { mr: ReviewItem; inbox: ReviewInbox; project?: Project; fromBoard: boolean };
-type Panel = "diff" | "findings" | "context" | "confirm";
+type Panel = "diff" | "findings" | "context" | "confirm" | "conversation";
 
 export function DiffFile({ file, target }: { file: Patch; target?: Position }) {
   const selected = useRef<HTMLDivElement>(null);
@@ -41,7 +44,7 @@ const labels = { complete:"Análise concluída", partial:"Cobertura parcial", st
 export function ReviewFindings({ run, jump }: { run: ReviewRun; jump: (target:Position) => void }) {
   const historical = run.state === "stale";
   return <section className="review-findings">
-    <div className="review-meta">{labels[run.state]} · {new Date(run.createdAt).toLocaleString("pt-BR")}</div>
+    <div className="review-meta">{labels[run.state]} {run.card && "· " + run.card.key} · {new Date(run.createdAt).toLocaleString("pt-BR")}</div>
     {run.findings.map((f,i) => <article key={i}>
       <h3>{i+1}. {f.impact}</h3>
       <button type="button" className="report-link mono" disabled={historical} onClick={() => jump(f.position)}>
@@ -69,6 +72,20 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
   const [target, setTarget] = useState<Position>();
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState<ReviewError | null>(null);
+  const draftId = draftKey(mr);
+  const [draft,setDraft]=useState(()=>inbox.drafts.get(draftId) ?? "");
+  const write = (text:string) => {
+    if (text) inbox.drafts.set(draftId,text);
+    else inbox.drafts.delete(draftId);
+    setDraft(text);
+  };
+  const [clearing,setClearing]=useState(false);
+  const [cleared,setCleared]=useState("");
+  const confirmation=useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(()=>{
+    if (cleared) confirmation.current?.focus();
+  },[cleared]);
+  const sending=useRef<Requirement|null>(null);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const active = useRef<string | null>(null);
@@ -88,7 +105,7 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
   }, [panel]);
   useEffect(() => {
     let live = true;
-    setData(null); setError(null); setIndex(0); setTarget(undefined); setPanel("diff");
+    setData(null); setError(null); setCleared(""); setIndex(0); setTarget(undefined); setPanel("diff");
     const revision = mr.revision;
     if (revision && !mr.stale) queueMicrotask(() => {
       if (live) void readReviewDiff(mr.id,revision).then(result => {
@@ -119,39 +136,90 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
       }
     });
   };
-  const run = async () => {
-    if (!data || active.current || analysisBlock(mr,data)) return;
+  const obsolete = error?.code === "changed" || mr.stale;
+  const unavailable = obsolete || error?.code === "denied";
+  const context=useReviewContext(mr,inbox,!!data && !unavailable);
+  const card=context.included;
+  // A autorização revalidada muda a altura da lateral. Respeitar quem já moveu o foco.
+  useLayoutEffect(()=>{
+    const status=confirmation.current;
+    if (status && document.activeElement===status) status.scrollIntoView({block:"nearest"});
+  },[card,context.busy,context.error]);
+  const locked = running || clearing || context.busy || inbox.loading;
+  useLayoutEffect(()=>{
+    if (running && sending.current && !sameAuthorization(sending.current,card)) {
+      cancel();
+      active.current=null;
+      sending.current=null;
+      cancelling.current=null;
+      setStopping(false);
+      setRunning(false);
+      setError(new ReviewError("context_changed"));
+    }
+  },[card,running]);
+  const clear = async (previous:boolean) => {
+    if (locked || !data || unavailable) return;
+    const confirmed=new Map(inbox.drafts);
+    setCleared("");
+    setClearing(true);
+    try {
+      await clearHistory(mr,previous);
+      clearDrafts(inbox.drafts,confirmed,mr,previous);
+      setDraft(inbox.drafts.get(draftId) ?? "");
+      // O backend já validou a versão e concluiu a exclusão. Manter o painel e
+      // a seleção de arquivo, sem repetir a abertura da revisão.
+      setData(current=>current && ({
+        ...current,
+        history:current.history?.filter(r=>(r.revision!==mr.revision)!==previous) ?? null,
+      }));
+      context.afterClear(previous);
+      setCleared(previous ? "Histórico das versões anteriores apagado." : "Histórico desta versão apagado.");
+    } catch (e) {
+      if(e instanceof ReviewError && (e.code==="denied" || e.code==="not_requested")) inbox.remove(mr.id,e.code);
+      else setError(e as ReviewError);
+    } finally {setClearing(false);}
+  };
+  const run = async (question?:string) => {
+    if (!data || active.current || locked || unavailable || analysisBlock(mr,data)) return;
+    setCleared("");
+    sending.current=card;
     const id = crypto.randomUUID();
     active.current = id;
     setRunning(true); setError(null);
     try {
-      const result = await analyzeReview(data,id);
+      const result = question ? await askReview(data,id,question,card) : await analyzeReview(data,id,card);
       if (active.current !== id) return;
-      setData({ ...data, history:[result,...(data.history ?? [])] });
-      change("findings");
+      if (card) context.add(result);
+      else setData({ ...data, history:[result,...(data.history ?? [])] });
+      if (question) write("");
+      change(question ? "conversation" : "findings");
     } catch (e) {
       if (active.current !== id) return;
       const failure = e instanceof ReviewError ? e : new ReviewError("runner");
-      setError(failure);
+      setError(question && failure.code==="interrupted" ? new ReviewError("question_interrupted") : failure);
       if (failure.code === "denied" || failure.code === "not_requested") inbox.remove(mr.id, failure.code);
-      change("diff");
+      if (["context_changed","context_key","requirement"].includes(failure.code)) context.reset();
+      change(question ? "conversation" : "diff");
     } finally {
       if (active.current === id) {
-        active.current = null; cancelling.current = null; setRunning(false); setStopping(false);
+        sending.current=null; active.current = null; cancelling.current = null; setRunning(false); setStopping(false);
         requestAnimationFrame(() => main.current?.focus());
       }
     }
   };
-  const obsolete = error?.code === "changed" || mr.stale;
-  const unavailable = obsolete || error?.code === "denied";
   const files = data?.diff.files ?? [];
   const covered = files.filter(f => f.lines.length);
   const file = files[index];
   const profile = data?.profile;
-  const history = historyFor({ ...mr, stale:obsolete }, data?.history ?? []);
+  const all = historyFor({ ...mr, stale:obsolete }, [...(data?.history ?? []), ...(card?.history ?? [])])
+    .sort((a,b)=>b.createdAt-a.createdAt);
+  const history = all.filter(r=>!r.turn);
+  const turns = messages(mr,all);
+  const older = all.filter(r=>r.turn && r.state==="stale");
+  const scope = (card ? card.key : "Só diff") + " · " + covered.length + "/" + files.length + " arquivos";
   const latest = history.find(r=>r.state==="complete" || r.state==="partial");
   const warning = data && analysisBlock(mr,data);
-  const disabled = !data || !!warning || unavailable || running || ["unsafe","unsupported","storage","newer_history"].includes(error?.code ?? "");
+  const disabled = !data || !!warning || unavailable || locked || ["unsafe","unsupported","storage","newer_history"].includes(error?.code ?? "");
   const change = (next:Panel) => {
     setPanel(next);
     main.current?.scrollTo(0,0);
@@ -191,26 +259,40 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
     <nav aria-label="Seções da revisão" className="report-tabs review-tabs">
       <button aria-pressed={panel==="diff"} onClick={()=>change("diff")}>Alterações {files.length || ""}</button>
       <button aria-pressed={panel==="findings"} onClick={()=>change("findings")}>Achados {latest?.findings.length || (latest?.state==="complete" ? "0" : "")}</button>
+      <button aria-pressed={panel==="conversation"} onClick={()=>change("conversation")}>Conversa{turns.length ? " "+turns.length : ""}</button>
       <button className="review-context-toggle" aria-pressed={panel==="context"} onClick={()=>change("context")}>Contexto</button>
       <span className="spacer" />
       {mr.version && <span className="mono">{mr.version.headSha.slice(0,8)}</span>}
     </nav>
+    {card && <div className="review-note review-included">
+      <span>{card.key} · Incluído</span>
+      <button className="report-link" onClick={()=>{
+        if (document.querySelector<HTMLElement>(".review-context-toggle")?.offsetWidth) change("context");
+        requestAnimationFrame(()=>{
+          const element=document.querySelector<HTMLDetailsElement>(".review-requirement details");
+          if (element) { element.open=true; element.querySelector("summary")?.focus(); }
+        });
+      }}>Ver contexto</button>
+    </div>}
     {data?.recovered && <div className="review-note" role="status">
       O Maestro guardou uma cópia do histórico privado e recuperou os registros compatíveis.
     </div>}
     {running && <div className="review-note" role="status">{preview ? "Simulando a análise. Sair da revisão cancela a execução." : "Análise em curso. Sair da revisão cancela a execução."}</div>}
     {(error || warning || !mr.revision || mr.stale) && <div className="review-note" role="alert">
       {error?.message || warning || (mr.stale ? "Pedido desatualizado." : "O GitLab ainda está preparando o diff.")}
-      <button className="report-link" disabled={inbox.loading || running} onClick={refresh}><RefreshIcon />Atualizar</button>
+      <button className="report-link" disabled={locked} onClick={refresh}><RefreshIcon />Atualizar</button>
     </div>}
     <div className="review-body" data-context={panel==="context"}>
       <div className="review-main" tabIndex={-1} aria-label="Conteúdo da revisão" ref={main}>
+        {panel==="conversation" && <ReviewConversation turns={turns} older={older} draft={draft} write={write}
+          disabled={disabled} running={running || clearing} preview={preview} ask={()=>void run(draft.trim())} scope={scope}
+          profile={"Revisar · "+(profile?.model || "Modelo padrão")+" · "+effort}/>}
         {panel==="confirm" && profile && <section className="review-confirm">
           <h2>Análise privada</h2>
           <p>Claude Code {data?.runner.installed} · Perfil Revisar · Modelo {profile.model || "padrão do Claude"} · Esforço {effort}</p>
           <p>{preview ? "Dados fictícios. Esta simulação não envia código nem consome tokens." :
             "Enviar ao Claude as instruções do perfil, os caminhos e os trechos disponíveis de " + covered.length + " de " + files.length + " arquivos. Pode consumir tokens."}</p>
-          <p>Sem card, comentários ou acesso ao projeto. Nada será publicado no GitLab.</p>
+          <p>{card ? "Inclui a descrição de " + card.key + "." : "Sem card."} Sem comentários ou acesso ao projeto. Nada será publicado no GitLab.</p>
           <details><summary>Conferir instruções e arquivos ({covered.length})</summary>
             <p>{profile.instructions}</p>{covered.map((f,i)=><div className="mono" key={i}>{f.newPath}</div>)}</details>
           {!!data?.diff.omitted.length && <details className="review-note">
@@ -246,12 +328,29 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
       <aside className="review-side" aria-label="Contexto da revisão">
         <h2>Contexto</h2>
         {data?.runner.installed && <p className="review-meta">Claude Code {data.runner.installed} · Versões verificadas pelo Maestro — {data.runner.verified.join(", ")}</p>}
-        <ReviewDetails mr={mr} inbox={inbox} disabled={running || unavailable || !data} />
+        <fieldset className="review-controls" disabled={locked || unavailable || panel==="confirm"}>
+          <ReviewDetails mr={mr} inbox={inbox} disabled={!data}>
+            <ReviewContext context={context} mr={mr} />
+          </ReviewDetails>
+        </fieldset>
+        {data?.history && <details className="review-delete">
+          <summary>Limpar histórico desta versão</summary>
+          <p>Apagar do Maestro a conversa, os achados, o rascunho e a autorização desta versão de !{mr.iid} ({mr.version?.headSha.slice(0,8)}). Sem alterar o GitLab, outras versões ou a autorização do projeto.</p>
+          <button className="btn btn-small btn-ghost" type="button" disabled={locked || unavailable || panel==="confirm"} onClick={()=>void clear(false)}>Apagar histórico local</button>
+        </details>}
+        {data?.history && <details className="review-delete">
+          <summary>Limpar versões anteriores</summary>
+          <p>Apagar do Maestro as conversas, os achados, os rascunhos e as autorizações individuais das versões anteriores de !{mr.iid}. A versão atual e o GitLab ficam intactos.</p>
+          <button className="btn btn-small btn-ghost" type="button" disabled={locked || unavailable || panel==="confirm"} onClick={()=>void clear(true)}>Apagar versões anteriores</button>
+        </details>}
+        {cleared && <p role="status" ref={confirmation} tabIndex={-1}>
+          {cleared}{context.error?.action==="check" && " O card não foi reincluído. A revisão usa só o diff."}
+        </p>}
         {!!files.length && <><h2>Arquivos</h2>
           {files.map((f,i)=><button key={i} className="report-link" aria-pressed={index===i}
             onClick={()=>show(i)}><FileIcon />{f.newPath}</button>)}</>}
       </aside>
     </div>
-    <footer className="review-meta">{preview ? "Dados fictícios · Sem custo" : "Somente leitura · Diff do GitLab"}<span>Nada publicado</span></footer>
+    <footer className="review-meta">{preview ? "Dados fictícios · Sem custo" : panel==="conversation" ? "Perguntas podem consumir tokens" : card ? "Leitura · Diff e descrição" : "Somente leitura · Diff do GitLab"}<span>Nada publicado</span></footer>
   </section>;
 }

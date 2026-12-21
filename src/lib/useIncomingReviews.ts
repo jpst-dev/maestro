@@ -28,6 +28,7 @@ export function useIncomingReviews(ctx: Context) {
   const options = { meproUrl, jiraUrl, keys: keySource };
   const projectPaths = JSON.stringify(projects.map(p => [p.id, p.path]));
   const source = useMemo(() => ({}), [gitlab, gitlabUrl, projectPaths, meproUrl, meproAccount, jiraUrl, keySource]);
+  const drafts = useMemo(() => new Map<string,string>(), [source]);
   const active = useRef(source);
   active.current = source;
   const request = useRef(0);
@@ -159,7 +160,7 @@ export function useIncomingReviews(ctx: Context) {
       r.id === mr.id && r.revision === mr.revision ? { ...r, done: !mr.done, attention: null } : r) })) }));
     if (currentId.current === mr.id) open(null);
   };
-  return { items, selected, batches, loading, consult, remove, open, current, link, complete, options, online, metadata, errors: details.errors };
+  return { items, drafts, selected, batches, loading, consult, remove, open, current, link, complete, options, online, metadata, errors: details.errors };
 }
 
 export type ReviewInbox = ReturnType<typeof useIncomingReviews>;
