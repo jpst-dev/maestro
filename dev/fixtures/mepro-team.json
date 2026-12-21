@@ -1,0 +1,83 @@
+{
+  "total": 6,
+  "checkedAt": 1797768000000,
+  "rows": [
+    {
+      "key": "DEMO-11",
+      "project": "ALFA",
+      "title": "Aprovar limite por filial",
+      "status": "In Development",
+      "category": "in_progress",
+      "type": "Tarefa",
+      "parent": "DEMO-10",
+      "version": 3,
+      "sprint": "Sprint 12",
+      "blocked": "false",
+      "updatedAt": "2026-12-19T12:00:00.000Z"
+    },
+    {
+      "key": "DEMO-12",
+      "project": "ALFA",
+      "title": "Validar o fluxo de aprovação",
+      "status": "Code Review",
+      "category": "in_progress",
+      "type": "Tarefa",
+      "parent": "DEMO-10",
+      "version": 3,
+      "sprint": "Sprint 12",
+      "blocked": false,
+      "updatedAt": "2026-12-18T12:00:00.000Z"
+    },
+    {
+      "key": "DEMO-21",
+      "project": "BETA",
+      "title": "Recalcular o frete",
+      "status": "Return QA",
+      "category": "in_progress",
+      "type": "Tarefa",
+      "parent": "DEMO-20",
+      "version": 3,
+      "sprint": "Sprint 12",
+      "blocked": "true",
+      "updatedAt": "2026-12-17T12:00:00.000Z"
+    },
+    {
+      "key": "DEMO-31",
+      "project": "GAMA",
+      "title": "Ajustar prazo de pagamento",
+      "status": "To Do",
+      "category": "todo",
+      "type": "Tarefa",
+      "parent": null,
+      "version": 3,
+      "sprint": "Sprint 12",
+      "updatedAt": "2026-12-20T12:00:00.000Z"
+    },
+    {
+      "key": "DEMO-10",
+      "project": "ALFA",
+      "title": "Liberar aprovação de pedidos",
+      "status": "In Development",
+      "category": "in_progress",
+      "type": "Bug",
+      "parent": null,
+      "version": 3,
+      "sprint": "Sprint 12",
+      "blocked": true,
+      "updatedAt": "2026-12-19T12:00:00.000Z"
+    },
+    {
+      "key": "DEMO-22",
+      "project": "BETA",
+      "title": "Rever totais da nota",
+      "status": "QA",
+      "category": "in_progress",
+      "type": "Tarefa",
+      "parent": null,
+      "version": 3,
+      "sprint": "Sprint 11",
+      "blocked": false,
+      "updatedAt": "2026-12-16T12:00:00.000Z"
+    }
+  ]
+}

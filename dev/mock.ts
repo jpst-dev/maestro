@@ -2,8 +2,46 @@
 // de exemplo. Uso: `npm run dev` e abrir http://localhost:1420/dev/preview.html
 import examples from "./fixtures/incoming-reviews.json";
 import { EDITION } from "../src/lib/edition";
+import demoTeam from "./fixtures/mepro-team.json";
+import type { OptionGroup, OptionQuery } from "../src/lib/reportApi";
+import type { FixedReport } from "../src/lib/teamReport";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
+
+// O seletor e o relatório usam os mesmos cards, inclusive ao mudar de sprint.
+const example = demoTeam.rows.map(row => row.project === "GAMA" ? { ...row, type:"História" } : row);
+const paymentsCard = { ...example.find(row => row.project === "GAMA")!, key:"DEMO-32", sprint:"Ciclo 3", title:"Revisar prazo do estorno" };
+const logistics = example.filter(row => row.project === "BETA");
+const reportTeams = new Map([
+  ["Time Exemplo", example],
+  ["Time de Pagamentos", [...example.filter(row => row.project !== "BETA")
+    .map(row => row.project === "GAMA" ? { ...row, sprint:"Ciclo 4" } : row), paymentsCard]],
+  ["Time de Logística", logistics],
+  ["Time Operação, Alfa [legado]", logistics.map(row => ({ ...row, sprint:row.sprint === "Sprint 12" ? "[AB] Sprint 1 -  Q1/2030" : "" }))],
+]);
+const myReportCards = [...example.slice(0,3),paymentsCard];
+function myTeamFor(key: string) {
+  if (key === paymentsCard.key) return ["Time de Pagamentos"];
+  if (key === "DEMO-12") return ["Time Exemplo"];
+  return key === "DEMO-11" ? [] : undefined;
+}
+function reportGroups(q: OptionQuery): OptionGroup[] {
+  if (q.kind === "teams" || q.kind === "myTeams") {
+    return [...reportTeams].flatMap(([value, rows]) => {
+      const total = q.kind === "teams" ? rows.length : myReportCards.filter(row => myTeamFor(row.key)?.includes(value)).length;
+      return total ? [{project:null,value,total}] : [];
+    });
+  }
+  const rows = "team" in q ? reportTeams.get(q.team) ?? [] : myReportCards;
+  const groups: OptionGroup[] = [];
+  for (const { project, sprint, type } of rows) {
+    const value = q.kind === "myProjects" ? null : q.kind === "sprints" ? sprint || null : type;
+    const prior = groups.find(g => g.project === project && g.value === value);
+    if (prior) prior.total++;
+    else groups.push({project,value,total:1});
+  }
+  return groups;
+}
 
 const completed = new Set<string>();
 const projects = [
@@ -284,6 +322,34 @@ mockIPC(
         return vitrine ? null : { username: "joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
       case "gitlab_reply":
         return `Respostas enviadas no MR: ${(a.replies as { thread: string; resolve: boolean }[]).map((r) => r.thread + (r.resolve ? " (resolvido)" : "")).join(", ")}.`;
+      case "mepro_report_options": {
+        const q = a.query as OptionQuery;
+        const fault = params.get("listas");
+        if (fault === "empty") return [];
+        if (fault) return Promise.reject({ code: fault });
+        return later(reportGroups(q));
+      }
+      case "cancel_report":
+        return null;
+      case "read_report_snapshot": {
+        const error = params.get("relatorio");
+        if (error) return Promise.reject({ code: error });
+        const request = a.request as FixedReport;
+        const now = Date.now();
+        const mine = request.kind === "myHygiene";
+        const projects = mine ? request.projectCodes : request.selection.projectCodes;
+        const source = mine ? myReportCards : reportTeams.get(request.selection.team) ?? [];
+        const rows = source.filter(row => projects.includes(row.project) &&
+          (request.types.mode === "include") === request.types.values.includes(row.type)
+        ).map(row => ({
+          ...row,
+          updatedAt: new Date(now - (demoTeam.checkedAt - Date.parse(row.updatedAt))).toISOString(),
+          ...(mine ? { team: myTeamFor(row.key),
+            sprint: row.key === "DEMO-12" || row === paymentsCard ? row.sprint : "", blocked: undefined } :
+            request.groupBy === "assignee" ? { assignee: row.project === "ALFA" ? "Ana Demo" : "Caio Demo" } : {}),
+        }));
+        return later({ rows, total: rows.length, checkedAt: now, sprintCountsVerified: !mine });
+      }
       case "mepro_status":
         return true;
       case "mepro_cards":

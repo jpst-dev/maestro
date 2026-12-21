@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as 
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, crFooter, crOf, crRef, observedCr, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
+import { EDITION } from "../lib/edition";
+import { MeproReports } from "./MeproReports";
+import type { ReportDraft } from "../lib/reportFilters";
 import { IncomingReviews } from "./IncomingReviews";
 import type { BoardReviews } from "../lib/useIncomingReviews";
 import { filterReviews } from "../lib/reviewInbox";
@@ -9,7 +12,7 @@ import { Monogram } from "./Monogram";
 import { ThreadList } from "./ThreadList";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { SearchIcon, AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, ThreadIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
+import { ReportIcon, SearchIcon, AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, ThreadIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
 import { saveFlag, storedFlag } from "../lib/layout";
 import { matchesSearch } from "../lib/search";
 import { ago } from "../lib/glance";
@@ -24,6 +27,10 @@ import { NoteField } from "./PermissionCard";
 
 type Props = {
   incoming?: BoardReviews;
+  meproAccount?: number;
+  meproConnected?: boolean;
+  meproUrl?: string;
+  readNotice?: React.ReactNode;
   projects: Project[];
   sessions: Session[];
   states: Record<string, ChangeState>;
@@ -107,6 +114,13 @@ const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${n
  * do PR/MR (CI, reviews, conflito). O que precisa de você fica numa raia só.
  */
 export function Board(p: Props) {
+  const [reports, setReports] = useState(false);
+  const reportButton = useRef<HTMLButtonElement>(null);
+  const scope = useRef<{ account?: number; value: ReportDraft } | null>(null);
+  const closeReports = () => {
+    setReports(false);
+    requestAnimationFrame(() => reportButton.current?.focus());
+  };
   const [projectId, setProjectId] = useState<string | null>(null);
   const [folds, setFolds] = useState(() => ({
     idle: storedFlag("boardIdleFolded"),
@@ -135,7 +149,7 @@ export function Board(p: Props) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
-      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
+      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open], .report-page")) return;
       e.preventDefault();
       searchRef.current?.focus();
     };
@@ -205,6 +219,11 @@ export function Board(p: Props) {
 
   return (
     <div className="board" onKeyDown={moveFocus}>
+      {reports && EDITION.mepro && <MeproReports key={String(p.meproAccount) + p.meproConnected}
+        connected={!!p.meproConnected} meproUrl={p.meproUrl} onBack={closeReports}
+        previous={scope.current && scope.current.account === p.meproAccount ? scope.current.value : undefined}
+        remember={value => { scope.current = { account: p.meproAccount, value }; }} />}
+      <div className="board-content" inert={reports}>
       <div className="board-bar">
         {/* Volta para a sessão aberta antes do Quadro (Esc); o destino fica na dica. */}
         <button type="button" className="icon-btn board-back" aria-label={backLabel} data-tip={`${backLabel} (Esc)`} data-tip-side="below-start" onClick={p.onBack}>
@@ -224,6 +243,10 @@ export function Board(p: Props) {
           </div>
         )}
         <span className="spacer" />
+        {EDITION.mepro && <button type="button" ref={reportButton} className="btn btn-ghost btn-small board-reports"
+          aria-label="Relatórios do ME.PRO" data-tip="Relatórios do ME.PRO" data-tip-side="below-end" onClick={() => setReports(true)}>
+          <ReportIcon /><span>Relatórios</span>
+        </button>}
         {p.archivedCount > 0 && (
           <button type="button" className="btn btn-ghost btn-small" onClick={p.onShowArchived} data-tip="Sessões arquivadas depois do merge">
             <ArchiveIcon />
@@ -337,6 +360,7 @@ export function Board(p: Props) {
           </label>
         </div>
       )}
+      {p.readNotice}
       {p.incoming && <IncomingReviews inbox={p.incoming} projects={p.projects} query={query} filter={filter} />}
       {sessions.length === 0 && matchingReviews.length ? null : sessions.length === 0 && query ? (
         <div className="empty">
@@ -424,6 +448,7 @@ export function Board(p: Props) {
           })}
         </div>
       )}
+      </div>
     </div>
   );
 }

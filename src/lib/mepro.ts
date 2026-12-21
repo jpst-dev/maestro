@@ -5,6 +5,17 @@ export function deferredMeproRead(error: unknown): boolean {
   return error === "MEPRO_READ_DEFERRED";
 }
 
+export function meproReadError(error: unknown) {
+  const reason = String(error);
+  const denied = /Sem acesso ao ME.PRO|Token do ME.PRO inválido|Conecte o ME.PRO|conexão com o ME.PRO mudou|respondeu 40[13]/i.test(reason);
+  const deferred = deferredMeproRead(error);
+  const text = denied ? "Sem acesso aos cards. Confira a conexão com o ME.PRO."
+    : deferred ? "O ME.PRO será atualizado na próxima consulta automática."
+    : /Limite|Muitas chamadas/.test(reason) ? "Limite de leituras do ME.PRO. Aguarde antes de tentar novamente."
+    : "Leitura incompleta do ME.PRO.";
+  return { denied, deferred, text };
+}
+
 /** Card como a API do ME.PRO devolve (campos que o app pede). */
 export type MeproCard = {
   key: string;

@@ -1,0 +1,181 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { EDITION } from "../lib/edition";
+import { ReportError, runFixedReport } from "../lib/reportApi";
+import { buildTeamReport, reportKey, type FixedReport, type TeamSnapshot, type ReportResult } from "../lib/teamReport";
+import { BackIcon, PrivateIcon, RefreshIcon } from "./Icons";
+import { clearReportFilters, codes, loadFilters, requestFor, saveFilters, type ReportDraft } from "../lib/reportFilters";
+import { ReportFilters } from "./ReportFilters";
+import { RoutineReport } from "./RoutineReport";
+
+const reports = {
+  sprint: ["Resumo da sprint", "Resumo da sprint"],
+  attention: ["Impedimentos", "Impedimentos e itens sem atualização"],
+  myHygiene: ["Meus cards", "Higiene dos meus cards"],
+};
+type Kind = keyof typeof reports;
+type Grouping = "stage" | "assignee";
+type Props = { meproUrl?: string; connected: boolean; onBack: () => void; previous?: ReportDraft; remember?: (s: ReportDraft) => void };
+type Reading = { request: FixedReport; data: TeamSnapshot; result: ReportResult };
+
+export function MeproReports({ meproUrl, connected, onBack, previous, remember }: Props) {
+  const [kind, setKind] = useState<Kind>("sprint");
+  const [drafts, setDrafts] = useState<ReportDraft>(() => previous ?? { team:loadFilters(false), mine:loadFilters(true) });
+  const [reading, setReading] = useState<Reading | null>(null);
+  const [editing, setEditing] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [filterVersion, resetFilters] = useState(0);
+  const [estimate, setEstimate] = useState(0);
+  const [failure, setFailure] = useState("");
+  const active = useRef<ReturnType<typeof runFixedReport> | null>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const cache = useRef<Reading | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    // Gerar, Atualizar e Cancelar deixam a árvore ao trocar de estado.
+    if (document.activeElement === document.body) (cancelButton.current ?? heading.current)?.focus();
+  }, [busy, editing, reading]);
+  useEffect(() => {
+    if (!EDITION.mepro) return;
+    back.current?.focus();
+    const stop = listen<{ id: string; reads: number }>("mepro://report-estimate", ({ payload }) => {
+      if (active.current?.id === payload.id) setEstimate(payload.reads);
+    });
+    return () => {
+      active.current?.cancel();
+      active.current = null;
+      void stop.then(off => off()).catch(() => {});
+    };
+  }, []);
+  if (!EDITION.mepro) return null;
+  const personal = kind === "myHygiene";
+  const section = personal ? "mine" : "team";
+  const scope = drafts[section];
+  const names = reading && reading.request.kind !== "myHygiene" && reading.request.groupBy === "assignee";
+  const draft = requestFor(kind, scope);
+  const backToBoard = () => {
+    remember?.(drafts);
+    onBack();
+  };
+  const stop = () => {
+    active.current?.cancel();
+    active.current = null;
+    setBusy(false);
+  };
+  const show = (request: FixedReport, data: TeamSnapshot) => {
+    const result = buildTeamReport(data, request, Date.now());
+    const next = { request, result, data };
+    if (request.kind === "myHygiene" || request.groupBy === "stage") cache.current = next;
+    setReading(next);
+    if (!result.sprintMisses.length && (request.kind === "myHygiene" || request.selection.sprint.kind === "selected")) {
+      saveFilters(scope, personal);
+    }
+    setEditing(false);
+    setFailure("");
+    remember?.(drafts);
+  };
+  const reuse = (request: FixedReport) => {
+    const last = cache.current;
+    if (!last || reportKey(last.request) !== reportKey(request) || Date.now() - last.data.checkedAt >= 120_000) return false;
+    show(request, last.data);
+    return true;
+  };
+  const deny = () => {
+    stop();
+    cache.current = null;
+    clearReportFilters();
+    resetFilters(version => version + 1);
+    const empty = { team:{ ...loadFilters(false), team:"", projects:"", sprints:{} }, mine:{ ...loadFilters(true), projects:"" } };
+    setDrafts(empty);
+    remember?.(empty);
+    setReading(null);
+    setEditing(true);
+    setFailure(new ReportError("denied").message);
+  };
+  const run = async (request: FixedReport, refresh = false) => {
+    if (active.current || !connected) return;
+    if (!refresh && reuse(request)) return;
+    if (refresh) cache.current = null;
+    if (names && request.kind !== "myHygiene" && request.groupBy === "stage") setReading(null);
+    setEstimate(0);
+    setBusy(true);
+    setFailure("");
+    const call = runFixedReport(request);
+    active.current = call;
+    try {
+      const data = await call.promise;
+      if (active.current === call) show(request, data);
+    } catch (error) {
+      if (active.current !== call) return;
+      const denied = error instanceof ReportError && error.code === "denied";
+      if (denied) { active.current = null; deny(); return; }
+      if (names && request.kind !== "myHygiene" && request.groupBy === "stage") setEditing(true);
+      const text = error instanceof Error ? error.message : "Confira a seleção e tente novamente.";
+      setFailure("Resultado incompleto. " + text);
+    } finally {
+      if (active.current === call) { active.current = null; setBusy(false); }
+    }
+  };
+  const choose = (target: Kind) => {
+    stop();
+    setKind(target);
+    setReading(null);
+    setFailure("");
+    setEditing(true);
+    const request = requestFor(target, scope);
+    if (target !== "myHygiene" && !personal && request && !editing && !failure) reuse(request);
+  };
+  const cancel = () => {
+    stop();
+    setFailure("");
+    if (!reading) setEditing(true);
+  };
+  const changeGroup = (group: Grouping) => {
+    const request = requestFor(kind, scope, group);
+    if (request) void run(request);
+  };
+  const projects = codes(scope);
+  const includeSprint = !personal && (kind === "sprint" || !scope.all);
+  const inPreview = import.meta.env.DEV && typeof location !== "undefined" && location.pathname === "/dev/preview.html";
+  return <section className="report-page" aria-label="Relatórios do ME.PRO" onKeyDown={e => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (busy) cancel(); else backToBoard(); }
+  }}>
+    <header className="report-top">
+      <button ref={back} type="button" className="report-link" onClick={backToBoard}><BackIcon />Quadro</button>
+      <span className="muted">/</span><h2>Relatórios do ME.PRO</h2>
+      <span className="spacer" /><span className="report-private"><PrivateIcon />Privado</span>
+    </header>
+    <nav className="report-tabs" aria-label="Relatórios disponíveis">
+      {(Object.keys(reports) as Kind[]).map(k => <button key={k} type="button" aria-pressed={k === kind}
+        aria-label={reports[k][1]} onClick={() => { if (k !== kind) choose(k); }}>{reports[k][0]}</button>)}
+    </nav>
+    <div className="report-scroll" key={kind + String(editing)}>
+      <div className="report-title">
+        <div><h1 tabIndex={-1} ref={heading}>{reports[kind][1]}</h1>
+          <p>{editing ? personal ? "Meus cards abertos, inclusive sem time ou sprint. Sem limite de data."
+            : "Veja os cards abertos do time no ME.PRO."
+            : [personal ? "Meus abertos" : scope.team, projects.join(", "), includeSprint ? [...new Set(projects.map(p => scope.sprints[p]))].join(", ") : !personal ? "Todas as sprints" : null].filter(Boolean).join(" · ")}</p>
+        </div>
+        {!editing && !busy && <div className="report-actions">
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => { setEditing(true); setReading(null); setFailure(""); }}>Filtros</button>
+          <button type="button" className="btn btn-primary btn-small" onClick={() => void run(reading?.request ?? draft!, true)}><RefreshIcon />Atualizar</button>
+        </div>}
+      </div>
+      {failure && <div role="alert" className="report-notice">{failure}{reading && " Exibindo a última leitura completa."}</div>}
+      {!connected ? <p className="report-notice">Conecte o ME.PRO nas Configurações para gerar o relatório.</p> :
+        editing && <ReportFilters key={filterVersion} scope={scope} personal={personal} attention={kind === "attention"}
+          busy={busy} retry={!!failure} ready={!!draft} denied={deny}
+          change={next => setDrafts(current => ({ ...current, [section]: next }))}
+          submit={() => { if (draft) void run(draft, !!failure); }} />}
+      {busy && <div className="report-submit" role="status">
+        {estimate ? "Consulta grande. Pelo menos " + estimate + " leituras do ME.PRO no total." : "Conferindo o ME.PRO…"}
+        <button className="btn btn-ghost" type="button" ref={cancelButton} onClick={cancel}>Cancelar</button>
+      </div>}
+      {!editing && reading && <RoutineReport key={reading.data.checkedAt + String(names)} result={reading.result}
+        request={reading.request} meproUrl={meproUrl} onGroup={changeGroup} onAttention={() => choose("attention")} busy={busy} />}
+    </div>
+    <footer>{reading ? "Leitura às " + new Date(reading.data.checkedAt).toLocaleTimeString("pt-BR") : "Consulta manual"}
+      <span>{inPreview ? "Dados fictícios" : "Piloto"} · Somente leitura · Sem IA</span></footer>
+  </section>;
+}

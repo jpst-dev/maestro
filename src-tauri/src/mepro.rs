@@ -4,12 +4,12 @@
 //! do sistema, nunca em arquivo.
 
 use std::time::Duration;
-use crate::mepro_budget as budget;
+use crate::{mepro_budget as budget, mepro_pages as pages};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const API: &str = "https://mepro-api.mercadoe.rocks/v1";
+pub(crate) const API: &str = "https://mepro-api.mercadoe.rocks/v1";
 const KEYRING_SERVICE: &str = "claude-workspace-mepro";
 const FIELDS: [&str; 10] = ["key", "titulo", "macro", "tipo", "profundidade", "status", "status_categoria", "responsavel_nome", "pai_key", "raiz_key"];
 
@@ -38,7 +38,7 @@ pub struct Card {
 }
 
 /// Chave segura para pôr na URL e no filtro (só letras, números e `-`).
-fn valid_key(key: &str) -> Result<&str, String> {
+pub(crate) fn valid_key(key: &str) -> Result<&str, String> {
     if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         Ok(key)
     } else {
@@ -67,7 +67,7 @@ thread_local! {
     static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+pub(crate) fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let read = budget::is_read(method.as_str(), path);
     let generation = GENERATION.get();
     let key = budget::operation(token, generation, method.as_str(), path, &body);
@@ -93,7 +93,7 @@ fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: O
         req = req.json(&b);
     }
     let resp = req.send().map_err(|e| {
-        if e.is_timeout() { *status = 504; }
+        if e.is_timeout() { *status = 504; return "ME.PRO respondeu 504"; }
         "Não foi possível falar com o ME.PRO"
     })?;
     let code = resp.status().as_u16();
@@ -108,14 +108,16 @@ fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: O
     let title = v.get("title").and_then(Value::as_str).unwrap_or("");
     Err(match code {
         401 => "Token do ME.PRO inválido ou vencido".into(),
+        403 => "Sem acesso ao ME.PRO (403)".into(),
+        504 => "ME.PRO respondeu 504".into(),
         429 => format!("Muitas chamadas ao ME.PRO; tente em {}s", retry.as_deref().unwrap_or("60")),
         _ if !title.is_empty() => format!("ME.PRO: {title}"),
         _ => format!("ME.PRO respondeu {code}"),
     })
 }
 
-fn items(v: Value) -> Vec<Card> {
-    v.get("items").cloned().and_then(|i| serde_json::from_value(i).ok()).unwrap_or_default()
+fn items(rows: Vec<Value>) -> Result<Vec<Card>, String> {
+    serde_json::from_value(Value::Array(rows)).map_err(|_| pages::INVALID.into())
 }
 
 /// Confere o token (qualquer token válido lê as próprias permissões).
@@ -123,36 +125,35 @@ pub fn check(base: &str, token: &str) -> Result<(), String> {
     call(base, token, reqwest::Method::GET, "/me/permissions", None).map(|_| ())
 }
 
-/// Vários cards numa chamada só (o limite é de 60 leituras por minuto).
+/// Cada lote de chaves e cada cursor passam pela mesma cota.
 pub fn cards(base: &str, token: &str, keys: &[String]) -> Result<Vec<Card>, String> {
-    let keys: Vec<&String> = keys.iter().filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).take(100).collect();
-    if keys.is_empty() {
-        return Ok(vec![]);
+    let mut seen = std::collections::HashSet::new();
+    let keys: Vec<&String> = keys.iter().filter(|k| valid_key(k).is_ok() && seen.insert(k.as_str())).collect();
+    let mut out = vec![];
+    for batch in keys.chunks(100) {
+        let filtro = format!("key in ({})", batch.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "));
+        let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
+        out.extend(card_batch(|cursor| pages::post(base, token, &body, cursor), batch)?);
     }
-    let filtro = format!("key in ({})", keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "));
-    let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
-    let page = call(base, token, reqwest::Method::POST, "/search", Some(body))?;
-    card_batch(page, &keys)
+    Ok(out)
 }
 
-fn card_batch(mut page: Value, keys: &[&String]) -> Result<Vec<Card>, String> {
-    let rows = page.get_mut("items").ok_or("Lista de cards ausente")?.take();
-    let cards: Vec<Card> = serde_json::from_value(rows).map_err(|_| "Lista de cards inválida")?;
-    let mut seen = std::collections::HashSet::new();
-    if !page["next_cursor"].is_null() || page["mais"] == true || page["has_more"] == true
-        || (!page["total"].is_null() && page["total"].as_u64() != Some(cards.len() as u64))
-        || cards.iter().any(|c| !seen.insert(&c.key))
-    {
-        return Err("Não foi possível confirmar a lista completa de cards.".into());
+fn card_batch(read: impl FnMut(Option<&str>) -> Result<Value, String>, keys: &[&String]) -> Result<Vec<Card>, String> {
+    let cards = items(pages::collect(read, None, false)?)?;
+    let selected: Vec<_> = cards.into_iter().filter(|c| keys.iter().any(|key| key.as_str() == c.key)).collect();
+    if selected.iter().any(|c| c.status.as_deref().is_none_or(|s| s.trim().is_empty())) {
+        return Err(pages::INVALID.into());
     }
-    // Só uma chave exata pode atualizar a tarefa. Uma chave movida não invalida as outras.
-    Ok(cards.into_iter().filter(|c| keys.iter().any(|key| key.as_str() == c.key)).collect())
+    Ok(selected)
 }
 
 /// Cards do usuário que ainda não foram concluídos, os mexidos por último primeiro.
 pub fn my_cards(base: &str, token: &str) -> Result<Vec<Card>, String> {
     let path = format!("/issues?responsavel=eu&atualizado_desde=-60d&limit=100&fields={}", FIELDS.join(","));
-    let mut list = items(call(base, token, reqwest::Method::GET, &path, None)?);
+    let mut list = items(pages::collect(|cursor| pages::get(base, token, &path, cursor), None, true)?)?;
+    if list.iter().any(|c| !matches!(c.status_categoria.as_deref(), Some("done" | "todo" | "in_progress"))) {
+        return Err(pages::INVALID.into());
+    }
     list.retain(|c| c.status_categoria.as_deref() != Some("done"));
     Ok(list)
 }
@@ -163,43 +164,38 @@ pub fn issue(base: &str, token: &str, key: &str) -> Result<Card, String> {
     serde_json::from_value(v).map_err(|e| format!("Resposta inesperada do ME.PRO: {e}"))
 }
 
-fn search_page(base: &str, token: &str, filtro: String) -> Result<Value, String> {
-    let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
-    call(base, token, reqwest::Method::POST, "/search", Some(body))
-}
-
 fn search(base: &str, token: &str, filtro: String) -> Result<Vec<Card>, String> {
-    search_page(base, token, filtro).map(items)
+    let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
+    items(pages::collect(|cursor| pages::post(base, token, &body, cursor), None, false)?)
 }
 
-// Uma página serve para exibir a árvore. Só um conjunto completo pode autorizar o pai.
 fn children_for_transition(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
-    let mut page = search_page(base, token, format!("parent = {}", valid_key(key)?))?;
-    let rows = page.get_mut("items").ok_or("Lista de tarefas ausente")?.take();
-    let children: Vec<Card> = serde_json::from_value(rows).map_err(|_| "Lista de tarefas inválida")?;
-    let mut keys = std::collections::HashSet::new();
-    if !page["next_cursor"].is_null() || page["mais"] == true || page["has_more"] == true
-        || (!page["total"].is_null() && page["total"].as_u64() != Some(children.len() as u64))
-        || (children.len() >= 100 && page.get("next_cursor").is_none() && page["total"].is_null())
-        || children.iter().any(|c| c.pai_key.as_deref() != Some(key) || !keys.insert(&c.key) || c.status.as_deref().is_none_or(str::is_empty))
-    {
+    let list = children(base, token, key)?;
+    if list.iter().any(|c| c.status.as_deref().is_none_or(|s| s.trim().is_empty())) {
         return Err("Lista de tarefas incompleta. O status do pai foi mantido.".into());
     }
-    Ok(children)
+    Ok(list)
 }
 
-/// Filhos diretos do card.
 pub fn children(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
-    search(base, token, format!("parent = {}", valid_key(key)?))
+    let list = search(base, token, format!("parent = {}", valid_key(key)?))?;
+    if list.iter().any(|c| c.pai_key.as_deref() != Some(key) || c.key == key) {
+        return Err(pages::INVALID.into());
+    }
+    Ok(list)
 }
 
-/// Filhos e netos numa lista plana (cada um com o `pai_key`), em duas buscas no máximo.
-// ponytail: uma página de 100 por nível; PDD com mais de 100 tarefas pede paginação.
+/// Dois níveis. Uma página ausente invalida a árvore toda.
 pub fn tree(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
     let mut list = children(base, token, key)?;
-    if !list.is_empty() {
-        let keys = list.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join(", ");
-        let grand = search(base, token, format!("parent in ({keys})"))?;
+    let parents: Vec<_> = list.iter().map(|c| c.key.clone()).collect();
+    let mut seen: std::collections::HashSet<_> = parents.iter().cloned().collect();
+    seen.insert(key.to_owned());
+    for batch in parents.chunks(100) {
+        let grand = search(base, token, format!("parent in ({})", batch.join(", ")))?;
+        if grand.iter().any(|c| c.pai_key.as_ref().is_none_or(|p| !batch.contains(p)) || !seen.insert(c.key.clone())) {
+            return Err(pages::INVALID.into());
+        }
         list.extend(grand);
     }
     Ok(list)
@@ -401,7 +397,7 @@ fn entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, "token").map_err(|e| e.to_string())
 }
 
-fn stored() -> Result<String, String> {
+pub(crate) fn stored() -> Result<String, String> {
     entry()?.get_password().map_err(|_| "Conecte o ME.PRO nas Configurações".to_string())
 }
 
@@ -432,7 +428,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
     run(false, f).await
 }
 
-async fn run<T: Send + 'static>(polling: bool, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+pub(crate) async fn run<T: Send + 'static>(polling: bool, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     let generation = *connection()?;
     tauri::async_runtime::spawn_blocking(move || {
         POLLING.set(polling);
@@ -634,6 +630,160 @@ mod tests {
     }
 
     #[test]
+    fn my_cards_reads_all_pages_before_excluding_done() {
+        for count in [101, 201] {
+            let (base, log) = page_server(move |n| {
+                let end = (n * 100).min(count);
+                let items: Vec<_> = ((n - 1) * 100..end)
+                    .map(|i| {
+                        json!({
+                            "key":format!("PI-{i}"), "status_categoria":if i<100 {"done"} else {"todo"}
+                        })
+                    })
+                    .collect();
+                (
+                    200,
+                    json!({"items":items,"total":count,"next_cursor":(end<count).then(||format!("a /&+{n}"))}),
+                )
+            });
+            assert_eq!(my_cards(&base, "tok").unwrap().len(), count - 100);
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), count.div_ceil(100));
+            assert!(log[1].contains("cursor=a%20%2F%26%2B1") || log[1].contains("cursor=a+%2F%26%2B1"));
+            assert!(log.iter().all(|l| l.contains("responsavel=eu&atualizado_desde=-60d")));
+        }
+    }
+
+    fn page_server(reply: impl Fn(usize) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr());
+        let log = Arc::new(Mutex::new(vec![]));
+        let calls = log.clone();
+        std::thread::spawn(move || {
+            while let Ok(Some(mut req)) = server.recv_timeout(Duration::from_secs(3)) {
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let n = {
+                    let mut l = calls.lock().unwrap();
+                    l.push(format!("{} {body}", req.url()));
+                    l.len()
+                };
+                let (code, answer) = reply(n);
+                let _ = req.respond(tiny_http::Response::from_string(answer.to_string()).with_status_code(code));
+            }
+        });
+        (url, log)
+    }
+
+    #[test]
+    fn my_cards_missing_items_never_means_empty() {
+        for bad in [
+            json!({}),
+            json!({"items":null}),
+            json!({"items":{}}),
+            json!({"items":[{}]}),
+            json!({"items":[{"key":""}]}),
+        ] {
+            let (base, _) = page_server(move |_| (200, bad.clone()));
+            assert!(my_cards(&base, "tok").is_err());
+        }
+        let (base, _) = page_server(|_| (200, json!({"items":[]})));
+        assert!(my_cards(&base, "tok").unwrap().is_empty());
+    }
+
+    #[test]
+    fn short_page_repeated_cursor_and_page_two_failure() {
+        for kind in ["repeat", "failed", "duplicate", "ok"] {
+            let (base, _) = page_server(move |n| {
+                if n == 1 {
+                    (
+                        200,
+                        json!({"items":[{"key":"PI-1","status_categoria":"todo"}],"next_cursor":"abc"}),
+                    )
+                } else {
+                    match kind {
+                        "repeat" => (
+                            200,
+                            json!({"items":[{"key":"PI-2","status_categoria":"todo"}],"next_cursor":"abc"}),
+                        ),
+                        "duplicate" => (200, json!({"items":[{"key":"PI-1","version":3}]})),
+                        "failed" => (504, json!({})),
+                        _ => (200, json!({"items":[{"key":"PI-2","status_categoria":"todo"}]})),
+                    }
+                }
+            });
+            let result = my_cards(&base, "tok");
+            if kind == "ok" {
+                assert_eq!(result.unwrap().len(), 2)
+            } else {
+                assert!(result.is_err(), "{kind}")
+            }
+        }
+    }
+
+    #[test]
+    fn notice_blocks_parent_move_and_duplicate_bug_task_before_writes() {
+        let (base, log) = page_server(|n| match n {
+            1 | 2 => (200, json!({
+                "items":[{"key":"PF-2","status":"To Do","pai_key":"PF-1","titulo":"[Other] Test"}],
+                "next_cursor":null, "avisos":["Esta página traz 1 de 2."]
+            })),
+            _ => (200, json!({"key":"PF-3","campos":[]})),
+        });
+        let children = children_for_transition(&base, "tok", "PF-1");
+        let task = bug_task(&base, "tok", "PF-1", "meweb", "Test");
+        let requests = log.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|s| s.starts_with("/search ")));
+        assert!(children.is_err() && task.is_err());
+    }
+
+    #[test]
+    fn parent_transition_rejects_a_full_page_without_end_evidence() {
+        let (base, _) = page_server(|_| {
+            let items: Vec<_> = (0..100)
+                .map(|n| {
+                    json!({
+                        "key": format!("PI-{n}"), "pai_key": "PI-200", "status": "To Do"
+                    })
+                })
+                .collect();
+            (200, json!({"items":items}))
+        });
+        assert!(children_for_transition(&base, "test", "PI-200").is_err());
+    }
+
+    #[test]
+    fn incomplete_status_cannot_feed_track_card() {
+        let key = "PI-1".to_string();
+        assert!(card_batch(|_| Ok(json!({"items":[{"key":"PI-1"}]})), &[&key]).is_err());
+        let (base, _) = page_server(|_| (200, json!({"items":[{"key":"PI-1"}]})));
+        assert!(my_cards(&base, "test").is_err());
+    }
+
+    #[test]
+    fn batches_and_two_level_tree_follow_cursors() {
+        let (base, log) = page_server(|n| {
+            (
+                200,
+                json!({"items":[{"key":if n==1 {"PF-1"} else {"PF-101"},"status":"To Do"}]}),
+            )
+        });
+        let keys = (1..=101).map(|n| format!("PF-{n}")).collect::<Vec<_>>();
+        assert_eq!(cards(&base, "tok", &keys).unwrap().len(), 2);
+        assert_eq!(log.lock().unwrap().len(), 2);
+        let (base, log) = page_server(|n| {
+            (
+                200,
+                json!({"items":[{"key":format!("PI-{n}"),"pai_key":if n<=2 {"PI-0"} else {"PI-1"},"status":"To Do"}],"next_cursor":(n==1 || n==3).then_some("next")}),
+            )
+        });
+        assert_eq!(tree(&base, "tok", "PI-0").unwrap().len(), 4);
+        assert!(log.lock().unwrap()[1].contains(r#""cursor":"next""#));
+        assert!(log.lock().unwrap()[2].contains("parent in (PI-1, PI-2)"));
+    }
+
+    #[test]
     fn idempotency_key_e_uuid_v4() {
         let (a, b) = (uuid_v4(), uuid_v4());
         assert_ne!(a, b);
@@ -728,11 +878,11 @@ mod tests {
     fn card_batch_keeps_requested_cards_when_another_key_changes() {
         let key = "PF-1".to_string();
         let page = json!({"items":[{"key":"PF-99"},{"key":"PF-1","status":"Return QA"}],"total":2});
-        let cards = card_batch(page, &[&key, &"PF-2".to_string()]).unwrap();
+        let cards = card_batch(|_| Ok(page.clone()), &[&key, &"PF-2".to_string()]).unwrap();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].key, key);
         assert_eq!(cards[0].status.as_deref(), Some("Return QA"));
-        assert!(card_batch(json!({"items":[{"key":"pf-1"}]}), &[&key]).unwrap().is_empty());
+        assert!(card_batch(|_| Ok(json!({"items":[{"key":"pf-1"}]})), &[&key]).unwrap().is_empty());
     }
 
     #[test]
@@ -744,9 +894,9 @@ mod tests {
             json!({"items":[{"key":"PF-2"}],"has_more":true}), json!({"items":[{"key":"PF-2"}],"mais":true}),
             json!({"items":[{"key":"PF-1"},{"key":"PF-1"}]}),
         ] {
-            assert!(card_batch(page, &[&key]).is_err());
+            assert!(card_batch(|_| Ok(page.clone()), &[&key]).is_err());
         }
-        assert_eq!(card_batch(json!({"items":[]}), &[&key]).unwrap(), vec![]);
+        assert_eq!(card_batch(|_| Ok(json!({"items":[]})), &[&key]).unwrap(), vec![]);
     }
 
     #[test]

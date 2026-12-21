@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { currentReturn, runDeployment, acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
+import { meproReadError, currentReturn, runDeployment, acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
 const card = (status: string, statusCategoria: string, macro = "PI", profundidade: string | null = "subtarefa"): MeproCard => ({ key: `${macro}-1`, titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro, profundidade, raizKey: null });
@@ -190,4 +190,14 @@ describe("deployment gate", () => {
     });
     expect(move).not.toHaveBeenCalled();
   });
+});
+
+it("distinguishes access loss from a failed refresh without leaking server messages", () => {
+  for (const error of ["Token do ME.PRO inválido ou vencido", "Sem acesso ao ME.PRO (403)", "Conecte o ME.PRO nas Configurações", "A conexão com o ME.PRO mudou. Atualize o quadro."]) {
+    expect(meproReadError(error).denied).toBe(true);
+  }
+  expect(meproReadError("untrusted detail").denied).toBe(false);
+  expect(meproReadError("untrusted detail").text).not.toContain("untrusted");
+  expect(meproReadError("MEPRO_READ_DEFERRED")).toMatchObject({ denied: false, deferred: true });
+  expect(meproReadError("Leitura incompleta").deferred).toBe(false);
 });

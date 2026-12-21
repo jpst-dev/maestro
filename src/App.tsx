@@ -52,7 +52,7 @@ import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
 import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
-import { NewTaskDialog } from "./components/NewTaskDialog";
+import { CardReadNotice, NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { newRisks, RISK_CHANGED, type Safety } from "./lib/safety";
 import { OpeningView } from "./components/OpeningView";
@@ -69,7 +69,8 @@ import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { useTaskMoves } from "./lib/useTaskMoves";
-import { evidencePrompt, meproKey, trackCard, type MeproCard } from "./lib/mepro";
+import { clearReportFilters } from "./lib/reportFilters";
+import { evidencePrompt, meproKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { useFeedback } from "./lib/useFeedback";
 import type { FeedbackHandler } from "./components/FeedbackControls";
@@ -117,6 +118,9 @@ function restartSession(s: Session): Session {
   };
 }
 
+type ReadIssue = ReturnType<typeof meproReadError>;
+const NO_CARDS: Record<string, MeproCard> = {};
+
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   /** Projetos mais o interno das abas maestro, para achar o projeto de qualquer sessão. */
@@ -159,17 +163,23 @@ export default function App() {
   const meproEnabled = EDITION.mepro || !!settings.meproUrl;
   const mepro = meproEnabled && meproStored;
   const [cardsAt, setCardsAt] = useState(0);
+  const [cardError, setCardError] = useState<ReadIssue | null>(null);
+  const [treeError, setTreeError] = useState<ReadIssue | null>(null);
+  const [retryTrees, setRetryTrees] = useState(0);
+  const manualTreeRead = useRef(false);
   const [meproAccount, setMeproAccount] = useState(0);
   const [cardConnection, setCardConnection] = useState(0);
   const cardRead = useRef(0);
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
+  // Conservar os cards na tela, mas suspender ações até confirmar a leitura.
+  const verifiedCards = cardError ? NO_CARDS : meproCards;
   const reviewSource = useMemo(() => ({
     connected: !!(github || gitlab), githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl,
     teamcity: !!teamcity, jenkins: !!jenkins, teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl,
   }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
   const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
   const taskMoves = useTaskMoves({
-    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: meproCards,
+    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards,
   }, setMeproCards);
   // Painel de código ao lado do terminal.
   // Coluna de arquivos sempre na direita (recolhida em trilho); o editor só
@@ -435,10 +445,13 @@ export default function App() {
     return () => { active = false; };
   }, [loaded, meproEnabled, meproAccount]);
   const onMepro = (connected: boolean) => {
+    clearReportFilters();
     setMepro(connected);
     cardRead.current++;
     triedWorkRef.current = new Map();
     setMeproAccount(n => n + 1);
+    setCardError(null);
+    setTreeError(null);
     setCardConnection(0);
     setCardsAt(0);
     setTrees({});
@@ -632,7 +645,7 @@ export default function App() {
     const [pdd, docs, tree] = await Promise.all([
       invoke<MeproCard>("mepro_issue", { key }),
       invoke<string>("mepro_docs", { key }).catch(() => ""),
-      invoke<MeproCard[]>("mepro_tree", { key }).catch(() => []),
+      invoke<MeproCard[]>("mepro_tree", { key }),
     ]);
     const cwd = await invoke<string>("pdd_prepare", { key, content: pddMarkdown(pdd, docs, tree, sessionsRef.current) });
     // Aba que já existe só recebe foco (o PDD.md acima já foi atualizado): nada é copiado nem enviado de novo.
@@ -784,11 +797,23 @@ export default function App() {
 
   // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: 1 chamada só.
   const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent, s.work?.key]).filter((k): k is string => !!k))].sort().join(",");
-  const refreshCards = useCallback(async () => {
+  const refreshCards = useCallback(async (polling = true) => {
     if (!mepro || !meproKeys) return;
     const read = ++cardRead.current;
-    const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys: meproKeys.split(","), polling: true }).catch(() => null);
+    const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys: meproKeys.split(","), polling }).catch(error => {
+      if (read !== cardRead.current) return null;
+      const issue = meproReadError(error);
+      setCardError(issue);
+      if (issue.denied) {
+        setMeproCards({});
+        setTrees({});
+        setCardConnection(0);
+        setCardsAt(0);
+      }
+      return null;
+    });
     if (!batch || read !== cardRead.current) return;
+    setCardError(null);
     setCardConnection(batch.connection);
     setCardsAt(Date.now());
     const byKey = Object.fromEntries(batch.cards.map((c) => [c.key, c]));
@@ -809,28 +834,48 @@ export default function App() {
   }, [mepro, meproKeys, meproAccount]);
   useEffect(() => {
     refreshCards();
-    const timer = window.setInterval(refreshCards, 120_000);
+    const timer = window.setInterval(() => refreshCards(), 120_000);
     return () => window.clearInterval(timer);
   }, [refreshCards]);
   // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral), a cada 2 minutos.
   const [trees, setTrees] = useState<Record<string, MeproCard[]>>({});
   const pddKeys = [...new Set(sessions.flatMap((s) => (s.work?.kind === "pdd" ? [s.work.key] : [])))].sort().join(",");
   useEffect(() => {
-    if (!mepro || !pddKeys) return;
+    if (!mepro || !pddKeys) { setTreeError(null); setTrees({}); return; }
     let active = true;
     const load = async () => {
       const next: Record<string, MeproCard[]> = {};
+      const denied = new Set<string>();
+      const polling = !manualTreeRead.current;
+      manualTreeRead.current = false;
+      let warning: ReadIssue | null = null;
       for (const key of pddKeys.split(",")) {
-        const tree = await invoke<MeproCard[]>("mepro_tree", { key, polling: true }).catch(() => null);
+        try {
+          next[key] = await invoke<MeproCard[]>("mepro_tree", { key, polling });
+        } catch (error) {
+          const issue = meproReadError(error);
+          if (issue.denied) denied.add(key);
+          if (!warning || warning.deferred || issue.denied) warning = issue;
+        }
         if (!active) return;
-        if (tree) next[key] = tree;
       }
-      setTrees((prev) => mergeTrees(prev, next, pddKeys.split(",")));
+      setTreeError(warning);
+      setTrees((prev) => mergeTrees(prev, next, pddKeys.split(",").filter(key => !denied.has(key))));
     };
     load();
     const timer = window.setInterval(load, 120_000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [mepro, pddKeys, meproAccount]);
+  }, [mepro, pddKeys, meproAccount, retryTrees]);
+  const retryMepro = () => {
+    void refreshCards(false);
+    manualTreeRead.current = true;
+    setRetryTrees(n => n + 1);
+  };
+  const readIssue = cardError && !cardError.deferred ? cardError : treeError ?? cardError;
+  const readNotice = mepro && readIssue ? <CardReadNotice
+    deferred={readIssue.deferred}
+    error={readIssue.text + (cardsAt && Object.keys(meproCards).length ? " Os dados anteriores podem estar desatualizados." : "")}
+    retry={retryMepro} /> : null;
 
   // Sessões de antes do maestro (sem `work`): o PDD ou Bug vem da hierarquia do
   // ME.PRO. Uma leitura adiada só volta a concorrer após a atualização do quadro.
@@ -853,7 +898,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mepro, missingWork, meproAccount, cardsAt]);
 
-  const sendFeedback = useFeedback({ sessions, settings, meproAccount, cardsAt, cards: meproCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
+  const sendFeedback = useFeedback({ sessions, settings, meproAccount, cardsAt, cards: verifiedCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
 
   // Segunda linha da lateral: os comentários do MR esperando você.
   const mrNotes = useMemo(() => {
@@ -1434,6 +1479,7 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar
+        readNotice={view !== "board" ? readNotice : null}
         mrNotes={mrNotes}
         railOnly={sidebarCollapsed}
         width={sidebarWidth}
@@ -1589,6 +1635,10 @@ export default function App() {
 
           {view === "board" && !pageOpen && (
             <Board
+              readNotice={readNotice}
+              meproAccount={meproAccount}
+              meproUrl={settings.meproUrl}
+              meproConnected={mepro}
               incoming={gitlab ? incoming : undefined}
               projects={projects}
               sessions={sessions.filter((s) => s.kind !== "maestro")}
@@ -1603,7 +1653,7 @@ export default function App() {
               onMoveCard={taskMoves.manualMove}
               onRefresh={() => {
                 refreshMrs();
-                refreshCards();
+                retryMepro();
               }}
               onOpen={(id) => {
                 setSelectedId(id);
@@ -1933,6 +1983,7 @@ export default function App() {
       {importRoot && <ImportReposDialog root={importRoot} projects={projects} onAdd={addProjects} onCancel={() => setImportRoot(null)} />}
       {dialogOpen && (
         <NewTaskDialog
+          key={meproAccount}
           projects={projects}
           defaultProjectId={dialogProjectId ?? (current?.kind === "maestro" ? undefined : currentProject?.id)}
           settings={settings}

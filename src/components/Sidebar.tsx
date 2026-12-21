@@ -24,6 +24,7 @@ export type Filter = "all" | "attention";
 
 
 type Props = {
+  readNotice?: React.ReactNode;
   projects: Project[];
   sessions: Session[];
   selectedId: string | null;
@@ -384,6 +385,7 @@ export function Sidebar(p: Props) {
       </div>
 
       <div className="project-list" key={p.filter}>
+        {p.readNotice}
         {narrowed && visible.length === 0 && !(queue && reviews.length) && (
           <p className="muted small empty-filter">{searching ? "Nenhuma sessão com esse nome." : "Nada esperando por você agora."}</p>
         )}

@@ -2,6 +2,7 @@
 // Os nomes daqui são os usados no app; para um ícone novo, escolha em
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
+  ChartNoAxesColumn, LockKeyhole,
   ArrowUp,
   Columns3,
   Rows3,
@@ -105,6 +106,8 @@ export const SendIcon = make(ArrowUp);
 export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);
+export const ReportIcon = make(ChartNoAxesColumn, 16);
+export const PrivateIcon = make(LockKeyhole, 13);
 export const SummaryIcon = make(List);
 export const BrowserIcon = make(Globe);
 export const IntegrationsIcon = make(Plug);

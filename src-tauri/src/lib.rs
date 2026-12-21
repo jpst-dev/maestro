@@ -12,6 +12,9 @@ mod log;
 mod mcp;
 mod mepro;
 mod mepro_budget;
+mod mepro_options;
+mod mepro_pages;
+mod mepro_reports;
 mod notify;
 mod orca;
 mod pdd;
@@ -122,6 +125,9 @@ pub fn run() {
             mepro::mepro_status,
             mepro::mepro_cards,
             mepro::mepro_my_cards,
+            mepro_options::mepro_report_options,
+            mepro_reports::read_report_snapshot,
+            mepro_reports::cancel_report,
             mepro::mepro_transition,
             mepro::mepro_transitions,
             mepro::mepro_return_details,

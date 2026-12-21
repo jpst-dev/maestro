@@ -3,7 +3,7 @@ import * as diagnostics from "./diagnostics";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
 import { firstMessage, planTask } from "./source";
-import { restoreWork, backgroundMeproApi, classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, findInvestigation, investigationPlan, investigationPrompt, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
+import { readTaskCard, restoreWork, backgroundMeproApi, classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, findInvestigation, investigationPlan, investigationPrompt, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -415,4 +415,10 @@ it("does not keep retrying an ordinary card or a denied lookup", async () => {
     for (const cycle of [0, 1]) expect(await restoreWork(key, { issue, children: async () => [] }, tried, cycle)).toBeNull();
   }
   expect(issue).toHaveBeenCalledTimes(2);
+});
+
+it("a failed lookup cannot suggest creating a duplicate bug task", async () => {
+  const broken = { ...api, children: async () => { throw "page 2"; } };
+  await expect(readTaskCard("PF-94400", broken)).rejects.toBe("page 2");
+  await expect(readTaskCard("PF-94400", api)).resolves.toMatchObject({ c: { kind: "bug" }, bugChildren: [{ key: "PF-94532" }] });
 });

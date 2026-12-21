@@ -1,3 +1,4 @@
+import { EDITION } from "../lib/edition";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChangeRequest, ChangeState } from "../lib/board";
@@ -279,4 +280,11 @@ it("shows one history warning and keeps unconfirmed completions visible outside 
   expect(html).toContain("Conclusão não confirmada");
   expect(html).not.toContain("Para revisar<b>1");
   expect(html).not.toContain("Concluídos (1)");
+});
+
+it("exposes manual reports only in ME without introducing decisions", () => {
+  const html = render([], {}, { meproAccount: 0, meproConnected: true });
+  expect(html.includes("Relatórios do ME.PRO")).toBe(EDITION.mepro);
+  expect(html).not.toContain("Gerar relatório");
+  expect(html).not.toContain("precisa de você");
 });

@@ -105,6 +105,13 @@ async function classify(key: string, api: MeproApi): Promise<Classified> {
   return { kind: "plain", card };
 }
 
+/** Uma falha na leitura das filhas não é evidência de que falta criar uma tarefa. */
+export async function readTaskCard(key: string, api: MeproApi) {
+  const c = await classify(key, api);
+  const bugChildren = c.kind === "bug" ? await api.children(c.work.key) : [];
+  return { key, c, bugChildren };
+}
+
 /** Tipo do card pela hierarquia do ME.PRO, sem LLM. Erro de leitura vira card comum. */
 export async function classifyCard(key: string, api: MeproApi): Promise<Classified> {
   try {
