@@ -174,6 +174,9 @@ pub struct TokenInfo {
 
 pub fn token_info(base_url: &str, token: &str) -> Result<TokenInfo, String> {
     let me = get(base_url, token, "/user")?;
+    if let Some(id) = me["id"].as_u64().filter(|id| *id > 0) {
+        crate::automation_store::remember_verified(base_url, token, id);
+    }
     // Disponível desde o GitLab 16; se falhar, segue sem a data.
     let pat = get(base_url, token, "/personal_access_tokens/self").unwrap_or(Value::Null);
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(String::from);
@@ -512,11 +515,20 @@ pub fn gitlab_disconnect(base_url: String) -> Result<(), String> {
     }
 }
 
+fn status_token(result: Result<String, keyring::Error>) -> Result<Option<String>, String> {
+    match result {
+        Ok(token) => Ok(Some(token)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err("Não foi possível consultar o cofre do GitLab.".into()),
+    }
+}
+
 /// Situação do token guardado (`None` se não houver).
 #[tauri::command]
 pub async fn gitlab_status(base_url: String) -> Result<Option<TokenInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Ok(token) = stored_token(&base_url) else { return Ok(None) };
+        let entry = keyring_entry(&base_url).map_err(|_| "Não foi possível consultar o cofre do GitLab.")?;
+        let Some(token) = status_token(entry.get_password())? else { return Ok(None) };
         token_info(&base_url, &token).map(Some)
     })
     .await
@@ -668,6 +680,13 @@ mod tests {
         assert_eq!(pipeline_ci(&serde_json::json!({"sha": sha, "head_pipeline":null})), (Ci::None, false));
         let mr = serde_json::json!({"sha": sha, "head_pipeline":{"status":"failed","sha":sha.to_uppercase()}});
         assert_eq!(pipeline_ci(&mr), (Ci::Failed, false));
+    }
+
+    #[test]
+    fn automation_account_failure_is_not_a_disconnect() {
+        assert_eq!(super::status_token(Ok("fake".into())).unwrap().as_deref(), Some("fake"));
+        assert!(super::status_token(Err(keyring::Error::NoEntry)).unwrap().is_none());
+        assert!(super::status_token(Err(keyring::Error::BadEncoding(vec![255]))).is_err());
     }
 
     #[test]

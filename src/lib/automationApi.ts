@@ -1,0 +1,75 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { TokenInfo } from "./board";
+import { invoke } from "./diagnostics";
+import type { Rule } from "./rulePolicy";
+
+type Snapshot = {
+  userId:number; version:number; rules:Rule[];
+  /** Local origin matched to a selected remote ID, 0 if distinct, null if unconfirmed. */
+  cardRemotes?: Record<string, number | null>;
+};
+export type RuleBook = Snapshot & { base:string };
+type Change = { op:"save"; draft:Rule } | { op:"pause" | "delete" | "activate"; id:string } | {op:"check"; id:string; targetProjectId?:string};
+const empty: Snapshot = { userId:0, version:0, rules:[] };
+const read = (base:string) => invoke<Snapshot>("automation_rules", { request:{ base, op:"load" } });
+function change(book:RuleBook, operation:Change) {
+  const { base, userId, version:expectedVersion } = book;
+  return invoke<Snapshot>("automation_rules", { request:{ base, userId, expectedVersion, ...operation } });
+}
+export async function confirmScope(book:RuleBook, rule:Rule, targetProjectId?:string) {
+  const result = await change(book,{op:"check",id:rule.id,targetProjectId}).catch(()=>null);
+  return !!result && result.userId===book.userId && result.version===book.version;
+}
+
+type RuleLoad = { data?: Snapshot; error?: string };
+
+async function loadRules(base: string, account: "connected" | "failed" | "disconnected"): Promise<RuleLoad> {
+  if (account === "connected") {
+    try {
+      return { data: await read(base) };
+    } catch {
+      // Owner verification or local storage may have failed. Never assume an empty book.
+    }
+  }
+  const inactive = await invoke<boolean>("automation_rules_inactive").catch(() => false);
+  if (account === "disconnected") {
+    return inactive === true ? { data:empty } : {
+      error:"GitLab desconectado. Reconecte a conta para conferir as regras locais. Os efeitos das automações estão suspensos.",
+    };
+  }
+  const reason = account === "failed" ? "A conta do GitLab não foi confirmada." : "Não foi possível carregar as regras.";
+  return inactive === true
+    ? { data:empty, error:reason + " Nenhuma regra ativa encontrada. Preferências globais mantidas." }
+    : { error:reason + " Efeitos das automações suspensos até conferir as regras locais." };
+}
+
+export function useRules(gitlab:TokenInfo | null | undefined, base:string, accountFailed: boolean, recheck: () => void) {
+  const [retry,setRetry] = useState(0);
+  const source = useMemo(()=>({gitlab, base, accountFailed}),[gitlab,base,accountFailed,retry]);
+  const current = useRef(source);
+  current.current = source;
+  const [cache,setCache] = useState<RuleLoad & { source:typeof source }>();
+  useEffect(()=>{
+    if (source.gitlab === undefined && !source.accountFailed) return;
+    const account = source.accountFailed ? "failed" : source.gitlab ? "connected" : "disconnected";
+    let live=true;
+    void loadRules(source.base, account).then(result => {
+      if (live) setCache({ source, ...result });
+    });
+    return ()=>{ live=false; };
+  },[source]);
+  const snapshot = cache?.source === source ? cache.data : undefined;
+  const book = useMemo(()=>snapshot && { ...snapshot, base },[snapshot,base]);
+  const mutate = async (operation:Change) => {
+    if (!book?.userId || source!==current.current) throw Error("Confira a conta do GitLab.");
+    const data = await change(book, operation);
+    if (source!==current.current || book.userId!==data.userId) throw Error("A conta mudou. Reabra Automações.");
+    setCache({source,data});
+  };
+  return { book, error:cache?.source===source ? cache.error : undefined,
+    reload:() => {
+      if (accountFailed || gitlab === null) recheck();
+      setRetry(n => n + 1);
+    }, mutate, saveDefinition:(draft:Rule)=>mutate({op:"save",draft}) };
+}
+export type RuleController = ReturnType<typeof useRules>;

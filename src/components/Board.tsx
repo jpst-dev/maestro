@@ -1,3 +1,6 @@
+import { mergedSuggestion, taskPolicy } from "../lib/ruleRuntime";
+import type { RuleBook } from "../lib/automationApi";
+import type { FeedbackOverride } from "../lib/useFeedback";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
@@ -47,6 +50,8 @@ type Props = {
   /** Abre a sessão já na aba Alterações (cartão "Terminou"). */
   onReview?: (id: string) => void;
   onConnect: () => void;
+  book?: RuleBook;
+  feedbackOverrides?: Map<string, FeedbackOverride>;
   feedbackMode: FeedbackMode;
   onFeedbackAction: FeedbackHandler;
   /** Manda ao Claude o que o PR pede (CI, review, conflito). */
@@ -177,6 +182,8 @@ export function Board(p: Props) {
         checkedAt={p.checkedAt[s.id]}
         builds={p.builds[s.id]}
         card={meproKey(s) ? p.cards[meproKey(s)!] : undefined}
+        book={p.book}
+        feedbackOverride={p.feedbackOverrides?.get(s.id)}
         feedbackMode={p.feedbackMode}
         onFeedbackAction={p.onFeedbackAction}
         onOpen={() => p.onOpen(s.id)}
@@ -672,6 +679,8 @@ function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: St
 }
 
 type CardProps = {
+  book?: RuleBook;
+  feedbackOverride?: FeedbackOverride;
   session: Session;
   project: Project;
   state?: ChangeState;
@@ -706,13 +715,15 @@ function waitingReason(requests: OpenRequest[]): string {
  * Em "Precisa de você" uma faixa no topo diz o motivo. Cada informação
  * aparece uma vez; branch, responsável e aprovadores ficam na dica.
  */
-function BoardCard({ session, unconfirmedDeployments, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
+function BoardCard({ book, session, unconfirmedDeployments, project, state, checkedAt, builds: buildState, card, feedbackMode, feedbackOverride, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
   const requests = useRequests(session.id);
   const cr = crOf(state);
   const observed = observedCr(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
-  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
+  const suggestion = mergedSuggestion(book, session, cr?.gitlab, cr?.state);
+  const checkMove = book && card && taskPolicy(book, session, cr?.gitlab, card.status ?? undefined).kind === "check";
+  const fb = feedbackMode === "off" && !feedbackOverride ? null : feedbackFor(cr, builds, session.mepro);
   const status = reviewCardStatus(session, state, buildState);
   const doing = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const todos = session.todos && session.todos.total > 0 ? `${session.todos.done}/${session.todos.total}` : null;
@@ -870,7 +881,7 @@ function BoardCard({ session, unconfirmedDeployments, project, state, checkedAt,
           )}
         </span>
       </footer>
-      <FeedbackControls compact session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />
+      <FeedbackControls override={feedbackOverride} compact session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />
       {status.label === "Terminou" && onReview && session.branch && (
         <div className="board-cta">
           <button type="button" className="btn btn-ghost btn-small" onClick={onReview} data-tip="Abre a sessão na aba Alterações" data-tip-side="below-start">
@@ -879,6 +890,7 @@ function BoardCard({ session, unconfirmedDeployments, project, state, checkedAt,
           </button>
         </div>
       )}
+      {checkMove && stale && <div className="feedback-controls"><span>Confira o projeto e o status do card em Automações.</span></div>}
       {!fb && stale &&
         card && (
           <button type="button" className="board-action" onClick={() => onMoveCard(session.id, event!)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
@@ -886,6 +898,7 @@ function BoardCard({ session, unconfirmedDeployments, project, state, checkedAt,
             <ForwardIcon />
           </button>
         )}
+      {suggestion && <div className="feedback-controls"><span>{suggestion.name} · {suggestion.action === "notify" ? "MR mergeado" : "Confira se já pode arquivar"}</span></div>}
       {canArchive(session, cr) && (
         <button type="button" className="board-action" data-tone="archive" onClick={onArchive} data-tip="Fecha a sessão, remove a worktree e apaga a branch local. Confere antes o que se perderia." data-tip-side="below-start">
           <ArchiveIcon />

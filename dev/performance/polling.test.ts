@@ -30,10 +30,11 @@ describe("offline polling experiment", () => {
   it("keeps a PDD child visible to its maestro even while idle", () => {
     const work = { kind: "pdd", key: "PI-8" } as const;
     const child = { ...session, work };
+    const book = { userId:7, base:"https://gl", version:0, rules:[] };
     const parent = { ...session, id: "parent", work, kind: "maestro", status: "finished" } as const;
-    expect(pendingNews(parent, [parent, child], { child: { cr: failed } }, {})).not.toBeNull();
+    expect(pendingNews(parent, [parent, child], { child: { cr: failed } }, {}, book)).not.toBeNull();
     const other = { ...failed, gitlab: { ...failed.gitlab!, role: "other" as const } };
-    expect(pendingNews(parent, [parent, child], { child: { cr: other } }, {})).toBeNull();
+    expect(pendingNews(parent, [parent, child], { child: { cr: other } }, {}, book)).toBeNull();
     expect(shouldRead({ ...quiet, session: child }, 1, 0)).toBe(true);
   });
 

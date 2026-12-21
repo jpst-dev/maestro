@@ -69,6 +69,7 @@ import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { useTaskMoves } from "./lib/useTaskMoves";
+import { useRules } from "./lib/automationApi";
 import { Automations } from "./components/Automations";
 import { MeproReports } from "./components/MeproReports";
 import { listAutomations, recentActivity, reportActivity, updateLegacy, type Activity, type ReviewTarget } from "./lib/automations";
@@ -76,7 +77,7 @@ import { clearReportFilters, type ReportDraft } from "./lib/reportFilters";
 import { evidencePrompt, meproKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { useFeedback } from "./lib/useFeedback";
-import type { FeedbackHandler } from "./components/FeedbackControls";
+import { RuleRequestDialog, type FeedbackHandler } from "./components/FeedbackControls";
 import { applyFeedbackAction } from "./lib/feedback";
 import { flushSync } from "react-dom";
 import { deliverDelegation, noteUserInput } from "./lib/feedbackDelivery";
@@ -205,6 +206,20 @@ export default function App() {
 
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
+  const [gitlabFailed, setGitlabFailed] = useState(false);
+  const gitlabAttempt = useRef(0);
+  const checkGitlab = (baseUrl: string) => {
+    const attempt = ++gitlabAttempt.current;
+    void invoke<TokenInfo | null>("gitlab_status", { baseUrl }).then(info => {
+      if (gitlabAttempt.current !== attempt) return;
+      setGitlabFailed(false);
+      setGitlab(info);
+    }, () => {
+      if (gitlabAttempt.current !== attempt) return;
+      setGitlabFailed(true);
+      setGitlab(null);
+    });
+  };
   const [github, setGithub] = useState<TokenInfo | null | undefined>(undefined);
   const [jira, setJira] = useState<TokenInfo | null | undefined>(undefined);
   const [teamcity, setTeamcity] = useState<TokenInfo | null | undefined>(undefined);
@@ -231,7 +246,9 @@ export default function App() {
     teamcity: !!teamcity, jenkins: !!jenkins, teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl,
   }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
   const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
+  const custom = useRules(gitlab, settings.gitlabUrl, gitlabFailed, () => checkGitlab(settings.gitlabUrl));
   const taskMoves = useTaskMoves({
+    book: custom.book,
     connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards,
   }, setMeproCards);
   // Painel de código ao lado do terminal.
@@ -293,9 +310,7 @@ export default function App() {
       setSelectedId(restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
       setLoaded(true);
       loadArchived().then(setArchived).catch(() => {});
-      invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
-        .then(setGitlab)
-        .catch(() => setGitlab(null));
+      checkGitlab(st.gitlabUrl);
       invoke<TokenInfo | null>("github_status", { baseUrl: st.githubUrl })
         .then(setGithub)
         .catch(() => setGithub(null));
@@ -317,8 +332,20 @@ export default function App() {
     });
   }, []);
 
+  const savedOrigins = useRef<string | null>(null);
   useEffect(() => {
-    if (loaded) saveProjects(projects);
+    if (!loaded) return;
+    const paths = JSON.stringify(projects.map(p => [p.id, p.path]));
+    const changed = savedOrigins.current !== null && paths !== savedOrigins.current;
+    let current = true;
+    void saveProjects(projects).then(() => {
+      if (!current) return;
+      savedOrigins.current = paths;
+      if (changed && custom.book?.rules.some(r => r.mode === "ask" && (r.trigger === "qa" || r.trigger === "taskFlow"))) {
+        custom.reload();
+      }
+    });
+    return () => { current = false; };
   }, [projects, loaded]);
 
   // Abas abertas e a conversa de cada uma, para retomar ao reabrir o app.
@@ -489,6 +516,8 @@ export default function App() {
       return next;
     });
   const onGitlab = (info: TokenInfo | null, url: string) => {
+    gitlabAttempt.current++;
+    setGitlabFailed(false);
     patchSettings({ gitlabUrl: url });
     setGitlab(info);
   };
@@ -965,7 +994,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mepro, missingWork, meproAccount, cardsAt]);
 
-  const sendFeedback = useFeedback({ sessions, settings, meproAccount, cardsAt, cards: verifiedCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
+  const { sendFeedback, overrides, request, submitRequest, cancelRequest } = useFeedback({ book: custom.book, sessions, settings, meproAccount, cardsAt, cards: verifiedCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
 
   // Segunda linha da lateral: os comentários do MR esperando você.
   const mrNotes = useMemo(() => {
@@ -1281,6 +1310,7 @@ export default function App() {
     else go();
   };
   const incoming = useIncomingReviews({
+    book: custom.book,
     sessions, projects, settings, states: mrs, gitlab, mepro, meproAccount, cards: meproCards, trees, cardsAt,
     save: reviewProjects => patchSettings({ reviewProjects }),
     opened: openedReview, open: focusReview, onDenied: () => {
@@ -1465,7 +1495,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e, isMac);
-      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .auto-dialog[open]")) return;
+      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .auto-dialog[open], .rule-editor[open]")) return;
       e.preventDefault();
       if (view === "review" || view === "automations" || reportsOpen) {
         if (action.type === "close-session") {
@@ -1688,6 +1718,9 @@ export default function App() {
           {!isMac && <WindowControls />}
         </div>
 
+        {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
+          project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
+          onSubmit={submitRequest} onClose={cancelRequest} />}
         <main className="center-panel">
           {settingsOpen && (
             <SettingsDialog
@@ -1758,6 +1791,7 @@ export default function App() {
               reports.runs.length = Math.min(reports.runs.length, 50);
             }} />}
           {automationsOpen && !pageOpen && <Automations
+            custom={{ projects, settings, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
             rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github) })}
             reportsAvailable={mepro} onReports={openReports} onBack={closeAutomations}
             activity={automationActivity}
@@ -1816,6 +1850,8 @@ export default function App() {
                   .catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))
               }
               feedbackMode={settings.feedbackMode}
+              book={custom.book}
+              feedbackOverrides={overrides}
               onFeedback={sendFeedback}
               onFeedbackAction={onFeedbackAction}
               onArchive={async (id) => {
@@ -2095,6 +2131,7 @@ export default function App() {
                         state={mrs[current.id]}
                         builds={builds[current.id]}
                         feedbackMode={settings.feedbackMode}
+                        feedbackOverride={overrides.get(current.id)}
                         onFeedback={(fb) => sendFeedback(current.id, fb)}
                         onFeedbackAction={onFeedbackAction}
                         connected={connected.length > 0}

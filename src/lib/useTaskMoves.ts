@@ -9,7 +9,11 @@ import {
 } from "./mepro";
 import { canApplyTaskEffect, requiresMoveApproval, taskMrKey, type ReviewSource, type TaskOrigin } from "./reviewPoll";
 
+import { taskPolicy } from "./ruleRuntime";
+import { confirmScope, type RuleBook } from "./automationApi";
+
 type Context = {
+  book: RuleBook | undefined;
   connected: boolean;
   account: number;
   cardsAt: number;
@@ -99,8 +103,8 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
   // A abertura é um evento único. Restaurar uma sessão não abre um card de novo.
   const opened = (s: Session, origin: TaskOrigin) => {
     const key = meproKey(s);
-    const { connected, flow } = latest.current;
-    if (connected && flow !== "off" && key && s.branch && origin !== "investigation") {
+    const { connected, flow, book } = latest.current;
+    if (connected && (flow !== "off" || book?.rules.some(r => r.trigger === "taskFlow" && r.mode === "ask")) && key && s.branch && origin !== "investigation") {
       opening.current.set(s.id, { key, origin, branch: s.branch });
     }
   };
@@ -110,22 +114,25 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     const s = start.sessions.find(x => x.id === id);
     const key = s && meproKey(s);
     const card = key && start.cards[key];
-    if (!s?.branch || s.opening || !key || !card || !start.connection || !start.connected || s.kind || (!manual && start.flow === "off")) return;
+    if (!s?.branch || s.opening || !key || !card || !start.connection || !start.connected || s.kind) return;
     const next = nextStatus(card, event);
     const state = start.mrs[id];
     if (!next || !canApplyTaskEffect(origin, state, event, start.source.connected)) return;
     const cr = crOf(state);
+    const policy = taskPolicy(start.book, s, cr?.gitlab, card.status ?? undefined);
+    const custom = !manual && policy.kind === "ask" ? policy.rule : undefined;
+    if (!manual && !custom && (policy.kind !== "legacy" || start.flow === "off")) return;
     const mrKey = taskMrKey(s, state);
     const sawOpen = !!mrKey && observedOpen.current.get(id) === mrKey;
     const inherited = cr?.provider === "gitlab" && cr.state === "merged" && !sawOpen;
-    const askFirst = !manual && requiresMoveApproval(start.flow, origin, state, event, sawOpen);
+    const askFirst = !!custom || !manual && requiresMoveApproval(start.flow, origin, state, event, sawOpen);
     const op = JSON.stringify([key, event, mrKey]);
     if (pending.current.has(key) || (!manual && (moved.current.has(op) || failed.current.has(op)))) return;
     const valid = (status = card.status) => {
       const now = latest.current;
       const session = now.sessions.find(x => x.id === id);
       const current = now.cards[key];
-      return now.connected && now.account === start.account && now.connection === start.connection && now.source === start.source && now.flow === start.flow &&
+      return (manual || now.book === start.book) && now.connected && now.account === start.account && now.connection === start.connection && now.source === start.source && now.flow === start.flow &&
         session?.branch === s.branch && session.cwd === s.cwd && session.projectId === s.projectId && !session.kind && !session.opening &&
         session.restarts === s.restarts && meproKey(session) === key && current?.key === key &&
         current.status === status && current.paiKey === card.paiKey && current.profundidade === card.profundidade &&
@@ -157,7 +164,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
         review: `O MR do card ${key} está aberto para revisão.`,
         merged: `O MR do card ${key} foi mergeado.`, deployed: `O código do card ${key} chegou ao trunk.`,
       }[event];
-      const ok = await ask(`${why} Mover de "${card.status}" para "${to}" no ME.PRO?`,
+      const ok = await ask(`${custom ? custom.name + " · " : ""}${why} Mover de "${card.status}" para "${to}" no ME.PRO?`,
         { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
       if (!ok && valid()) moved.current.add(op);
       return ok && valid();
@@ -166,6 +173,13 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     const submit = async (to: string) => {
       if (!valid()) return;
       try {
+        if (custom && (!start.book || !await confirmScope(start.book, custom, s.projectId) || !await verify())) {
+          if (valid()) {
+            failed.current.add(op);
+            void message("O card não foi movido. Confira a conta e o projeto em Automações.", { title: "ME.PRO" });
+          }
+          return;
+        }
         const status = await invoke<string>("mepro_transition", { key, status: to, connection: start.connection });
         if (!valid() || status !== to) return;
         moved.current.add(op);
@@ -223,7 +237,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     for (const id of observedOpen.current.keys()) {
       if (!sessions.some(s => s.id === id)) observedOpen.current.delete(id);
     }
-    if (!connected || flow === "off") return;
+    if (!connected || !context.book || (flow === "off" && !context.book.rules.some(r => r.trigger === "taskFlow" && r.mode === "ask"))) return;
     for (const s of sessions) {
       const key = meproKey(s);
       const first = opening.current.get(s.id);
@@ -242,7 +256,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       if (event) void move(s.id, event, "reused");
       if (event === "merged" && nextStatus(cards[key], "deployed")) void move(s.id, "deployed", "reused");
     }
-  }, [connected, account, flow, mrs, cards, taskKey, move]);
+  }, [connected, account, flow, context.book, mrs, cards, taskKey, move]);
 
   return {
     opened,

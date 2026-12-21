@@ -48,6 +48,7 @@ function reportGroups(q: OptionQuery): OptionGroup[] {
 
 const completed = new Set<string>();
 const demoRuns: ReviewRun[] = [];
+let demoRules: { version:number; userId:number; rules:import("../src/lib/rulePolicy").Rule[] } = {version:0,userId:7,rules:[]};
 const grants = new Map<string,string>();
 const permission = (id:string,revision:string,key:string) => grants.get(id.split("/")[0]) ?? grants.get(JSON.stringify([id,revision,key]));
 const cancelledRuns = new Set<string>();
@@ -78,6 +79,7 @@ if (new URLSearchParams(location.search).has("builds")) {
   (projects[1] as any).builds = { teamcity: [], jenkins: ["grpc/core-deploy"] };
   store.settings = { teamcityUrl: "https://teamcity.miisy.me", jenkinsUrl: "https://jenkins.miisy.me" };
 }
+if (params.has("qa-auto") && EDITION.mepro) store.settings = { feedbackMode:"auto", meproFlow:"auto", onboarded:true };
 // ?retomar na URL: o app reabre com abas da última vez (pausadas).
 if (new URLSearchParams(location.search).has("retomar")) {
   const u = (modelId: string, model: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
@@ -318,6 +320,32 @@ mockIPC(
         if (a.key === "history" && keepHistory) sessionStorage.setItem("mock.history", JSON.stringify(a.value));
         store[a.key] = a.value;
         return null;
+      case "automation_rules_inactive":
+        if (params.has("rules-unreadable")) throw "Arquivo ilegível";
+        return !params.has("rules-active") && demoRules.rules.every(r => r.mode === "off");
+      case "automation_rules": {
+        const { op, id, draft, expectedVersion } = a.request;
+        const remote = (key:string) => params.has("same-origin") && key === "p2" ? 101 : projects.findIndex(p=>p.id===key)+101;
+        const snapshot = () => ({...demoRules, cardRemotes:Object.fromEntries(projects.map(p=>[p.id,remote(p.id)]))});
+        if (op === "load" && params.has("rules-unreadable")) throw "Arquivo ilegível";
+        if (op === "load") return snapshot();
+        if (expectedVersion !== demoRules.version) throw "As regras mudaram. Recarregue antes de continuar.";
+        const version = demoRules.version + 1;
+        const old = demoRules.rules.find(r=>r.id===id);
+        if (op === "check") {
+          if (old?.mode !== "ask") throw "Regra inativa";
+          if (old.trigger !== "reviewRequested" && !old.remoteIds.includes(remote(a.request.targetProjectId))) throw "Projeto inválido";
+          return snapshot();
+        }
+        const row = draft ?? old;
+        if (!row) throw "Regra ausente";
+        const updated = { ...row, id:row.id || crypto.randomUUID(), version, mode:op==="activate"?"ask":"off",
+          remoteIds:op==="activate"?row.projectIds.map(remote):[] };
+        const rules=demoRules.rules.filter(r=>r.id!==updated.id);
+        if (op!=="delete") rules.push(updated);
+        demoRules={userId:7,version,rules};
+        return snapshot();
+      }
       case "list_incoming_reviews":
         return a.projectIds.map((id: string) => {
           const ex = examples.find(e => e.project === id);
@@ -440,7 +468,8 @@ mockIPC(
         else completed.delete(a.id);
         return null;
       case "gitlab_status":
-        return vitrine ? null : { username: "joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
+        if (params.has("account-error")) throw "Conta indisponível";
+        return vitrine || params.has("disconnected") ? null : { username: "joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
       case "gitlab_reply":
         return `Respostas enviadas no MR: ${(a.replies as { thread: string; resolve: boolean }[]).map((r) => r.thread + (r.resolve ? " (resolvido)" : "")).join(", ")}.`;
       case "mepro_report_options": {
@@ -480,7 +509,7 @@ mockIPC(
           { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
           ...(a.keys ? hierarchy : [byKey["PI-6024"]]),
         ]
-          .map((c) => ({ ...c, status: moved[c.key] ?? c.status }))
+          .map((c) => ({ ...c, status: params.has("qa-auto") && c.key === "PF-1234" ? "Return QA" : moved[c.key] ?? c.status }))
           .filter((c) => !a.keys || a.keys.includes(c.key));
         return cmd === "mepro_cards" ? { connection: 1, cards } : cards;
       }
@@ -528,7 +557,9 @@ mockIPC(
         return ((r: any) => r && {
           headSha: MOCK_SHA,
           gitlab: r.provider === "gitlab" ? {
-            role: "self", accountId: 7, projectId: 17, project: "g/r", instance: "https://gitlab.com",
+            role: "self", accountId: 7, project: "g/r",
+            projectId: params.has("automacoes") ? 101 + projects.findIndex(p => p.id === (store.sessions as any[])?.find(s => s.cwd === a.path)?.projectId) : 17,
+            instance: params.has("automacoes") ? a.gitlabUrl : "https://gitlab.com",
             iid: r.number, branch: a.branch, targetBranch: r.targetBranch, headSha: MOCK_SHA, mergeCommitSha: null,
           } : undefined, ...r,
         })((window as any).__review?.(a.branch) ?? null);
@@ -612,6 +643,7 @@ mockIPC(
         setTimeout(() => emit("pty://exit", { id: a.id }), 30);
         return null;
       case "pty_write": {
+        if (params.has("automacoes")) ((window as any).__ruleWrites ??= []).push({ id: a.id, data: a.data });
         // Shift+Tab: avança o modo e redesenha o rodapé, como o Claude Code.
         if (a.data === "\x1b[Z") {
           const cycle = ["default", "acceptEdits", "plan", "auto"];

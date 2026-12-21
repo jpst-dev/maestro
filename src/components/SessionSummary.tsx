@@ -1,3 +1,4 @@
+import type { FeedbackOverride } from "../lib/useFeedback";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { OverlapState } from "../lib/useOverlap";
 import type { SummaryTarget } from "../lib/decisionQueue";
@@ -35,6 +36,7 @@ type Props = {
   project: Project;
   state: ChangeState | undefined;
   builds: BuildState | undefined;
+  feedbackOverride?: FeedbackOverride;
   feedbackMode: FeedbackMode;
   onFeedbackAction: FeedbackHandler;
   onFeedback: (fb: Feedback) => void;
@@ -212,14 +214,14 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
  * seção recolhe pelo título.
  */
-export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
+export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
   const cr = observedCr(state);
   const own = crOf(state);
   const builds = buildsOf(buildState);
-  const fb = feedbackMode === "off" ? null : feedbackFor(own, builds, session.mepro);
+  const fb = feedbackMode === "off" && !feedbackOverride ? null : feedbackFor(own, builds, session.mepro);
   // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
   const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
-  const feedbackControls = <FeedbackControls session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />;
+  const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />;
   const revealFold = reveal === "feedback" ? (feedbackInTask ? "task" : "pr") : reveal;
   const [folds, toggle] = useFolds(revealFold);
   const fresh = unread(history);

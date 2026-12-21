@@ -10,7 +10,11 @@ import { keysToRead, matchesReviewTask, resolveReviewCard, reviewMatchesWork, ty
 import type { Activity } from "./automations";
 import type { ReviewItem } from "./reviewInbox";
 
+import { confirmScope, type RuleBook } from "./automationApi";
+import { mergePoll, reviewPollIds } from "./ruleRuntime";
+
 type Context = {
+  book: RuleBook | undefined;
   projects: Project[]; sessions: Session[]; settings: Settings; gitlab: TokenInfo | null | undefined;
   states: Record<string, ChangeState>; mepro: boolean; meproAccount: number;
   cardsAt: number; cards: Record<string, MeproCard>; trees: Record<string, MeproCard[]>;
@@ -66,6 +70,44 @@ export function useIncomingReviews(ctx: Context) {
     setSnapshot({ source, batches: mergeBatches(batches, next) });
     setLoading(false);
   };
+
+  // Manual queries and revocations always win over a pending timer.
+  const { book } = ctx;
+  const selection = JSON.stringify(selected);
+  const generation = useMemo(() => ({}), [source, book, selection]);
+  const pollGeneration = useRef(generation);
+  pollGeneration.current = generation;
+  const completed = useRef(0);
+  const reading = useRef(false);
+  const poll = useRef(async () => {});
+  poll.current = async () => {
+    if (!gitlab || !book || loading || reading.current) return;
+    const ids = reviewPollIds(book, selected);
+    if (!ids.length) return;
+    const rules = book.rules.filter(rule => rule.trigger === "reviewRequested" && rule.mode === "ask" &&
+      rule.projectIds.every(id => ids.includes(id)));
+    const seq = request.current;
+    const done = completed.current;
+    const valid = () => active.current === source && seq === request.current &&
+      done === completed.current && generation === pollGeneration.current;
+    reading.current = true;
+    try {
+      for (const rule of rules) {
+        const allowed = await confirmScope(book, rule);
+        if (!valid()) return;
+        const next = allowed ? await listIncomingReviews(rule.projectIds, gitlabUrl).catch(() => []) : [];
+        if (!valid()) return;
+        setSnapshot(prev => ({ source, batches: mergePoll(prev.batches, next, book, [rule]) }));
+      }
+    } finally {
+      reading.current = false;
+    }
+  };
+  useEffect(() => {
+    if (!reviewPollIds(book, selected).length) return;
+    const timer = window.setInterval(() => void poll.current(), 300_000);
+    return () => window.clearInterval(timer);
+  }, [source, book, selection]);
 
   const evidence = (id: string) => {
     const mr = batches.flatMap(b => b.rows).find(m => m.id === id);
@@ -159,6 +201,7 @@ export function useIncomingReviews(ctx: Context) {
   const complete = async (mr: ReviewItem) => {
     if (!mr.revision || mr.stale || mr.historyUnavailable || loading) return;
     await setReviewDone(mr.id, mr.revision, !mr.done);
+    completed.current++;
     if (active.current !== source) return;
     setSnapshot(prev => ({ ...prev, batches: prev.batches.map(b => ({ ...b, rows: b.rows.map(r =>
       r.id === mr.id && r.revision === mr.revision ? { ...r, done: !mr.done, attention: null } : r) })) }));

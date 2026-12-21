@@ -491,7 +491,7 @@ fn discover(
     batches
 }
 
-fn project_path(remote: &str, base: &str) -> Option<String> {
+pub(crate) fn project_path(remote: &str, base: &str) -> Option<String> {
     if !gitlab::matches_instance(remote, base) {
         return None;
     }
@@ -503,6 +503,35 @@ fn project_path(remote: &str, base: &str) -> Option<String> {
                 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
         })
         .then_some(path)
+}
+
+pub(crate) fn rule_projects(base: &str, token: &str, user: u64, paths: &[String]) -> Result<Vec<u64>, String> {
+    let error = "Não foi possível confirmar conta e projetos no GitLab.";
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| error)?;
+    let api = Api { base, token, client };
+    if api.get("/user").and_then(|v| number(&v["id"])).ok() != Some(user) {
+        return Err(error.into());
+    }
+    let mut ids = HashMap::new();
+    paths
+        .iter()
+        .map(|path| {
+            let repo = review::origin(path)
+                .and_then(|r| project_path(&r, base))
+                .ok_or(error)?
+                .to_lowercase();
+            if let Some(id) = ids.get(&repo) {
+                return Ok(*id);
+            }
+            let (id, _) = api.project(&repo).map_err(|_| error)?;
+            ids.insert(repo, id);
+            Ok(id)
+        })
+        .collect()
 }
 
 #[tauri::command]

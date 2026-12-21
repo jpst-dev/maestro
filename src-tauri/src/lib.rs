@@ -1,4 +1,6 @@
 mod activity;
+mod automation_policy;
+mod automation_store;
 mod builds;
 mod details;
 mod env;
@@ -157,6 +159,8 @@ pub fn run() {
             github::github_cli_token,
             review::review_status,
             incoming::list_incoming_reviews,
+            automation_store::automation_rules,
+            automation_store::automation_rules_inactive,
             review_runner::read_review_diff,
             review_runner::analyze_review,
             review_context::review_requirement,

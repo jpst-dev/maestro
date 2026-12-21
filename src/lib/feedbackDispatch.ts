@@ -3,6 +3,8 @@ import { buildsOf, crOf, sameReview, type Build, type BuildState, type ChangeReq
 import { canSendNow, decideFeedback, feedbackFor, recordFeedback, type Feedback, type FeedbackMode } from "./feedback";
 import { deliverFeedback, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
 import { isPermissionPending } from "./permissions";
+import type { RuleBook } from "./automationApi";
+import { allowsCoordinatorEvent } from "./ruleRuntime";
 import { childNews, childrenOf, newsMessage } from "./maestroNews";
 
 /** O Claude pode ter feito push entre a leitura do quadro e o fim da rodada. */
@@ -16,9 +18,18 @@ export async function verifyFeedback(
   return sameReview(expected, fresh) && feedbackFor(fresh, builds)?.key === fb.key;
 }
 
-export function pendingNews(m: Session, sessions: Session[], mrs: Record<string, ChangeState>, builds: Record<string, BuildState>) {
-  if (!m.work || m.kind !== "maestro") return null;
-  const news = childNews(childrenOf(m, sessions), (s) => crOf(mrs[s.id]), (s) => buildsOf(builds[s.id]));
+export function pendingNews(
+  m: Session, sessions: Session[], mrs: Record<string, ChangeState>, builds: Record<string, BuildState>, book: RuleBook | undefined,
+  excluded?: string[],
+) {
+  if (m.kind !== "maestro" || !m.work || !book) return null;
+  const review = (s: Session) => crOf(mrs[s.id]);
+  const news = childNews(childrenOf(m, sessions), review, s => buildsOf(builds[s.id]),
+    (s, trigger, key) => {
+      const allowed = allowsCoordinatorEvent(book, s, review(s)?.gitlab, trigger, key);
+      if (!allowed) excluded?.push(`${s.id}:${key}`);
+      return allowed;
+    });
   const seen = new Set(m.news ?? []);
   const fresh = news.filter((n) => !seen.has(n.key));
   const text = newsMessage(m.work.key, fresh);
@@ -31,6 +42,21 @@ export function pendingNews(m: Session, sessions: Session[], mrs: Record<string,
 /** Uma primeira leitura vazia também encerra a inicialização. */
 export function initialNews(s: Session, news: ReturnType<typeof pendingNews>): Session {
   return s.news || !s.work || s.kind !== "maestro" ? s : { ...s, news: news?.keys ?? [] };
+}
+
+/** A protected occurrence is already known to the coordinator, but was never delivered.
+ * Keep only its key so pausing a rule cannot turn it into new work. */
+export function observeNews(
+  m: Session, sessions: Session[], mrs: Record<string, ChangeState>, builds: Record<string, BuildState>, book: RuleBook,
+) {
+  const excluded: string[] = [];
+  const pending = pendingNews(m, sessions, mrs, builds, book, excluded);
+  const observed = initialNews(m, pending);
+  if (!observed.news || !excluded.length) return { pending, observed };
+  const previous = observed.news;
+  const keys = [...new Set([...previous, ...excluded.slice(-200)])].slice(-200);
+  const same = keys.length === previous.length && keys.every((key, i) => key === previous[i]);
+  return { pending, observed:same ? observed : { ...observed, news:keys } };
 }
 
 /** O destino é a sessão original, mesmo que outra aba esteja em primeiro plano. */
@@ -47,7 +73,7 @@ export function deliveryUpdate(s: Session, req: DeliveryRequest, result: Deliver
   if (result === "failed" || result === "uncertain") return { ...s, pendingFeedback: undefined, deliveryIssue: result };
   if (result !== "sent") return result === "cancelled" && s.pendingFeedback ? { ...s, pendingFeedback: undefined } : s;
   return req.origin === "pdd"
-    ? { ...s, news, pendingFeedback: undefined, deliveryIssue: undefined }
+    ? { ...s, news: [...new Set([...(s.news ?? []), ...(news ?? [])])].slice(-200), pendingFeedback: undefined, deliveryIssue: undefined }
     : recordFeedback(s, req.key, req.origin === "auto", at);
 }
 

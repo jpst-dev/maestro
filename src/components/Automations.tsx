@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Activity, Automation } from "../lib/automations";
+import { CustomRules, type CustomProps } from "./CustomRules";
 import { feedbackLimits } from "../lib/feedback";
 import { EDITION } from "../lib/edition";
 import type { MeproFlow } from "../lib/mepro";
@@ -7,6 +8,7 @@ import { BackIcon, CardIcon, ForwardIcon, ReportIcon, ThreadIcon, BranchIcon } f
 
 type Target = NonNullable<Activity["target"]>;
 type Props = {
+  custom?: CustomProps;
   rules: Automation[];
   reportsAvailable: boolean;
   activity: (Activity & { location?: string })[];
@@ -20,7 +22,7 @@ const modes = { ask: "Perguntar", auto: "Automático", off: "Desligado" };
 const dayMonth = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit" });
 const time = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
-export function Automations({ rules, reportsAvailable, activity, onSave, onBack, onReports, onOpen }: Props) {
+export function Automations({ custom, rules, reportsAvailable, activity, onSave, onBack, onReports, onOpen }: Props) {
   const back = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [editing, edit] = useState<Automation["id"] | null>(null);
@@ -35,7 +37,8 @@ export function Automations({ rules, reportsAvailable, activity, onSave, onBack,
     </header>
     <div className="auto-scroll">
       <div className="auto-body">
-        <div className="auto-heading"><h2>Regras</h2><span>Todos os projetos</span></div>
+        {custom && <CustomRules key={custom.controller.book?.base + ":" + custom.controller.book?.userId} {...custom}/>}
+        <div className="auto-heading"><h2>Regras globais</h2><span>Todos os projetos</span></div>
         <div className="auto-list">
           {rules.map(row => {
             const Icon = icons[row.id];

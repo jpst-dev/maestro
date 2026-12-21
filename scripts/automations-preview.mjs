@@ -110,6 +110,189 @@ try {
     assert.deepEqual(errors, []);
     console.log(me ? "ME.Maestro" : "Maestro", width, "OK");
   }
+  await page.setViewportSize({width:900,height:600});
+  url.search = "?retomar&comentarios&automacoes";
+  await page.goto(url.href);
+  await nav.press("Enter");
+  await button("Nova automação").press("Enter");
+  const editor = page.locator(".rule-editor");
+  await page.getByLabel("Modelo", {exact:true}).selectOption("comment");
+  await page.locator(".rule-projects button").first().click();
+  await button("Adicionar condição").click();
+  await page.locator(".rule-filter select").selectOption("prefix");
+  await page.locator(".rule-filter input").fill("fix/");
+  const initialSpawns = await calls("pty_spawn");
+  const before = await calls("automation_rules");
+  await button("Testar regra").press("Enter");
+  await page.getByText("2 de 3 correspondem").waitFor();
+  assert.equal(await calls("automation_rules"), before);
+  assert.equal(await calls("pty_write"), 0);
+  assert.equal(await calls("analyze_review"), 0);
+  assert(await editor.evaluate(e=>e.scrollWidth <= e.clientWidth));
+  assert(await editor.locator("textarea").evaluate(e=>e.scrollHeight <= e.clientHeight));
+  await page.locator(".rule-filter input").fill("feature/");
+  await button("Salvar desligada").click();
+  const custom = page.locator(".custom-rule");
+  await custom.getByText("Desligado").waitFor();
+  await button("Ativar").press("Enter");
+  await page.keyboard.press("Escape");
+  await custom.getByText("Desligado").waitFor();
+  const confirm = async (action) => {
+    await custom.first().getByRole("button", { name:action, exact:true }).click();
+    await page.getByRole("dialog").getByRole("button", {name:action}).click();
+    await page.locator(".auto-dialog").waitFor({ state:"detached" });
+  };
+  await confirm("Ativar");
+  await button("Duplicar Comentários no meu MR").click();
+  await button("Salvar desligada").click();
+  await custom.nth(1).getByText("Desligado").waitFor();
+  await custom.nth(1).getByText("Ativar").click();
+  await page.getByText(/se sobrepõe/).waitFor();
+  await page.keyboard.press("Escape");
+  await button("Quadro").click();
+  await page.getByText(/Retome a sessão para conferir/).first().waitFor();
+  assert.equal(await calls("pty_spawn"), initialSpawns);
+  await page.evaluate(()=>window.preview.activity("r6","finished","Ok"));
+  await button("Conferir pedido").first().press("Enter");
+  const input = page.getByLabel("Pedido à sessão");
+  await input.fill("/clear");
+  assert(await button("Enviar à sessão").isDisabled());
+  await page.keyboard.press("Escape");
+  await page.locator(".auto-dialog").waitFor({state:"detached"});
+  assert.deepEqual(await page.locator("button:focus").allTextContents(), ["Conferir pedido"]);
+  assert.equal(await calls("pty_write"), 0);
+  await button("Conferir pedido").first().click();
+  await input.fill("Revise apenas");
+  await button("Enviar à sessão").click();
+  await page.getByText("Regra atendida").first().waitFor();
+  const writes = await page.evaluate(()=>window.__ruleWrites);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0].id, "r6");
+  assert.match(writes[0].data, /Revise apenas/);
+  assert.doesNotMatch(writes[0].data, /push/);
+  assert.deepEqual(writes[1], {id:"r6", data:"\r"});
+  await nav.click();
+  await confirm("Desligar");
+  assert.deepEqual(await custom.locator(".auto-mode").allTextContents(), ["Desligado","Desligado"]);
+  if (!me) assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter(k => k.startsWith("mepro_"))), []);
+  assert.deepEqual(errors, []);
+  console.log("Editor, pause, overlap, preview and single confirmed delivery OK");
+  await page.clock.install();
+  await page.goto(url.href);
+  await button("Quadro").click();
+  await button("Consultar pedidos").click();
+  const projects = page.getByRole("dialog", { name:"Projetos para revisar" });
+  await projects.getByLabel(/meweb/).check();
+  await projects.getByLabel(/service-sheet-api/).check();
+  await projects.getByText("Consultar pedidos").press("Enter");
+  const rows = page.locator(".incoming-row");
+  await rows.filter({hasText:"!4825"}).waitFor();
+  await nav.click();
+  await button("Nova automação").click();
+  await page.getByLabel("Modelo",{exact:true}).selectOption("reviewRequested");
+  await page.locator(".rule-projects button").first().click();
+  await button("Salvar desligada").click();
+  await confirm("Ativar");
+  const reads = await calls("list_incoming_reviews");
+  await page.clock.fastForward(300_001);
+  await page.waitForFunction(n => window.__calls.list_incoming_reviews > n, reads);
+  await page.keyboard.press("Escape");
+  await rows.filter({hasText:"!4825"}).waitFor();
+  await rows.filter({hasText:"!4821"}).waitFor();
+  assert.equal(await calls("analyze_review"), 0);
+  await nav.click();
+  await confirm("Desligar");
+  await page.clock.fastForward(300_001);
+  assert.equal(await calls("list_incoming_reviews"), reads + 1);
+  console.log("Polling, manual projects and pause OK");
+  if (me) {
+    url.search = "?retomar&automacoes&qa-auto&same-origin";
+    await page.goto(url.href);
+    await nav.click();
+    await button("Nova automação").click();
+    await page.getByLabel("Modelo",{exact:true}).selectOption("qa");
+    await page.locator(".rule-projects button").nth(1).click();
+    await button("Salvar desligada").click();
+    await confirm("Ativar");
+    await page.keyboard.press("Escape");
+    await button("Quadro").click();
+    await page.evaluate(()=>window.preview.activity("r1","finished","Ok"));
+    await button("Conferir pedido").first().waitFor();
+    assert.equal(await calls("pty_write"), 0);
+    await button("Conferir pedido").first().click();
+    await button("Enviar à sessão").click();
+    await page.getByText("Regra atendida").first().waitFor();
+    assert.equal(await calls("pty_write"), 2);
+    await nav.click();
+    await button("Desligar").click();
+    await page.getByText(/coordenador do PDD não recebe/).waitFor();
+    await page.keyboard.press("Escape");
+    console.log("Same origin QA without MR, confirmed target and pause notice OK");
+  }
+  for (const scenario of ["account-error", "account-error&rules-active", "account-error&rules-unreadable", "rules-unreadable"]) {
+    // Each case starts with the default session, independent of the selected tab and clock above.
+    const page = await browser.newPage({ viewport:{width:900,height:600} });
+    page.setDefaultTimeout(5000);
+    page.on("pageerror", error => errors.push(error.message));
+    const button = name => page.getByRole("button", { name, exact:true });
+    const calls = key => page.evaluate(k => window.__calls[k] ?? 0, key);
+    const nav = page.locator(".nav-automations");
+    url.search = "?retomar&comentarios&automacoes&" + scenario;
+    await page.goto(url.href);
+    await button("Quadro").click();
+    const controls = page.locator(".board .feedback-controls");
+    const safe = scenario === "account-error";
+    await controls.first().waitFor();
+    if (safe) {
+      await controls.getByText("Retomar e pedir ajustes").nth(1).waitFor();
+      assert.equal(await controls.getByText("Retomar e pedir ajustes").count(), 2);
+    } else {
+      await controls.getByText(/Confira o projeto e a conta/).nth(1).waitFor();
+      assert.equal(await controls.getByText("Retomar e pedir ajustes").count(), 0);
+      assert.equal(await calls("mepro_transition"), 0);
+    }
+    await nav.click();
+    await page.getByText(safe ? /Preferências globais mantidas/ : /suspens/).first().waitFor();
+    if (scenario.includes("account-error")) {
+      await button("Recarregar").click();
+      await page.waitForFunction(() => window.__calls.gitlab_status >= 2);
+      assert.equal(await calls("automation_rules"), 0);
+    }
+    assert.equal(await calls("pty_write"), 0);
+    if (!me) assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter(k => k.startsWith("mepro_"))), []);
+    await page.close();
+  }
+  for (const rules of ["", "&rules-active", "&rules-unreadable"]) {
+    const offline = await browser.newPage({viewport:{width:900,height:600}});
+    offline.setDefaultTimeout(5000);
+    offline.on("pageerror", error => errors.push(error.message));
+    url.search = "?retomar&automacoes&disconnected" + (me ? "&qa-auto" : "") + rules;
+    await offline.goto(url.href);
+    await offline.getByRole("button",{name:"Quadro",exact:true}).click();
+    await offline.waitForFunction(() => window.__calls.automation_rules_inactive > 0);
+    if (me) {
+      const controls = offline.locator(".board .feedback-controls");
+      await controls.getByText(rules ? /Confira o projeto e a conta/ : /Retomar e analisar retorno do QA/).first().waitFor();
+      await offline.evaluate(()=>window.preview.activity("r1","finished","Ok"));
+      if (!rules) await controls.getByText(/Pedido enviado ao terminal/).first().waitFor();
+      else await offline.getByText(/Voltou do QA/).first().waitFor();
+    }
+    await offline.locator(".nav-automations").click();
+    if (rules) await offline.getByText(/GitLab desconectado/).waitFor();
+    else assert.equal(await offline.getByText(/GitLab desconectado|conta do GitLab não foi confirmada/).count(), 0);
+    const observed = await offline.evaluate(()=>window.__calls);
+    assert.equal(observed.automation_rules ?? 0, 0);
+    assert.equal(observed.pty_write ?? 0, me && !rules ? 2 : 0);
+    if (rules) {
+      assert.equal(observed.mepro_return_details ?? 0, 0);
+      assert.equal(observed.mepro_transition ?? 0, 0);
+    }
+    if (!me) assert.deepEqual(Object.keys(observed).filter(k=>k.startsWith("mepro_")), []);
+    await offline.close();
+  }
+  console.log("Offline fallback, disconnected account, protected rules and unreadable files OK");
+  if (!me) assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter(k => k.startsWith("mepro_"))), []);
+  assert.deepEqual(errors, []);
 } finally {
   await browser.close();
 }

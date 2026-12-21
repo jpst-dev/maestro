@@ -1,0 +1,105 @@
+import { useEffect, useRef, useState } from "react";
+import type { Project } from "../types";
+import type { Settings } from "../lib/storage";
+import type { RuleController } from "../lib/automationApi";
+import { actions, activationIssue, blankRule, duplicateRule, fields, overlaps, triggers, type Field, type Rule, type RuleCaps } from "../lib/rulePolicy";
+import { RuleEditor } from "./RuleEditor";
+import { CopyIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons";
+
+export type CustomProps = { projects:Project[]; settings:Settings; controller:RuleController; caps:RuleCaps };
+type Pending = { rule:Rule; op:"delete"|"activate"|"pause" };
+const verb = { activate:"Ativar", pause:"Desligar", delete:"Excluir" };
+
+function Confirmation({ pending:{rule,op}, settings, projects, controller, caps, close }:CustomProps & {pending:Pending;close:()=>void}) {
+  const ref=useRef<HTMLDialogElement>(null);
+  const [error,fail]=useState("");
+  const [busy,setBusy]=useState(false);
+  useEffect(()=>{ref.current?.showModal();},[]);
+  const apply=async()=>{
+    setBusy(true);
+    try {
+      await controller.mutate({op,id:rule.id});
+      close();
+    } catch(e) {
+      fail(typeof e==="string"?e:"Não foi possível confirmar. Recarregue as regras.");
+      setBusy(false);
+    }
+  };
+  const mode=rule.trigger==="taskFlow"?settings.meproFlow:settings.feedbackMode;
+  const merged=rule.trigger==="merged";
+  const review=rule.trigger==="reviewRequested";
+  return <dialog ref={ref} className="dialog auto-dialog" aria-labelledby="rule-confirm-title" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
+    <h2 id="rule-confirm-title">{verb[op]} “{rule.name}”?</h2>
+    <p>{rule.projectIds.map(id=>projects.find(p=>p.id===id)?.name ?? "Projeto removido").join(", ")} · {triggers[rule.trigger][0]}</p>
+    <p>{Object.entries(rule.where).map(([key,value])=>fields[key as Field]+" = "+value).join(" e ") || "Sem condições adicionais"}</p>
+    {op==="delete" ? <p>Remove esta regra local. O histórico das sessões será preservado.</p>
+      : op==="activate" ? <>
+        <p>O GitLab vai conferir a conta e os repositórios. A regra vale também para pastas do mesmo projeto remoto.</p>
+        {(rule.trigger==="qa" || rule.trigger==="taskFlow") &&
+          <p>Para reconhecer outras pastas antes de carregar o MR, o Maestro compara localmente as origens Git dos projetos cadastrados.</p>}
+        <p>{review ? "Enquanto o Maestro estiver aberto, consultar os pedidos a cada 5 minutos. Analisar só com seu clique." :
+          merged ? "Mostra uma sugestão no cartão do MR mergeado. Arquivar e limpar continua exigindo sua confirmação." :
+          "Para ocorrências compatíveis, inclusive pendências atuais, esta regra substitui o modo global. Nenhuma ação será enviada sem seu clique."}</p>
+        <p><strong>Perguntar · {actions[rule.action]}</strong></p>
+        {rule.instructions && <p>{rule.instructions}</p>}
+      </> : <p>{review ? "Interrompe a consulta desta regra. A consulta pelo Quadro continua disponível."
+        : merged ? "Remove a sugestão do cartão. A ação de arquivar continua disponível." : "Volta a valer o modo global " + (mode==="off"?"Desligado.":mode==="auto" ?
+          rule.trigger==="taskFlow"?"Automático. Cards podem mudar de status sem confirmação.":"Automático. Pendências podem ir ao Claude e gerar push." : "Perguntar.")}</p>}
+    {op==="pause" && !review && rule.trigger!=="taskFlow" && caps.me &&
+      <p>O coordenador do PDD não recebe de novo os eventos já filtrados por esta regra.</p>}
+    {error && <p role="alert">{error}</p>}
+    <div className="dialog-actions">
+      <button className="btn" disabled={busy} onClick={close}>Cancelar</button>
+      <button className="btn btn-primary" disabled={busy} onClick={()=>void apply()}>{busy?"Aguarde…":verb[op]}</button>
+    </div>
+  </dialog>;
+}
+
+export function CustomRules(props:CustomProps) {
+  const {controller,projects,settings,caps}=props;
+  const {book}=controller;
+  const [editor,edit]=useState<Rule>();
+  const [pending,confirm]=useState<Pending>();
+  const [warning,warn]=useState("");
+  const last=useRef<HTMLElement|null>(null);
+  const remember=()=>{ last.current=document.activeElement instanceof HTMLElement ? document.activeElement:null; warn(""); };
+  const close=()=>{
+    edit(undefined);confirm(undefined);
+    requestAnimationFrame(()=> (last.current?.isConnected ? last.current : document.querySelector<HTMLElement>(".rule-new"))?.focus());
+  };
+  const change=(rule:Rule,op:Pending["op"])=>{
+    remember();
+    if (op==="activate") {
+      const reason=activationIssue(rule,caps);
+      const conflict=book?.rules.find(other=>other.mode!=="off" && overlaps(rule,other));
+      if (reason || conflict) { warn(reason ?? "O alcance se sobrepõe à regra “"+conflict!.name+"”. Altere as condições ou desligue uma delas.");return; }
+    }
+    confirm({rule,op});
+  };
+  return <>
+    <div className="auto-heading"><h2>Minhas regras</h2>
+      <button type="button" className="btn btn-accent btn-small rule-new" onClick={()=>{remember();edit(blankRule());}}><PlusIcon />Nova automação</button>
+    </div>
+    {controller.error && <p role="alert">{controller.error} <button className="report-link" onClick={controller.reload}>Recarregar</button></p>}
+    {warning && <p role="alert">{warning}</p>}
+    {!book?.rules.length && !controller.error && <p className="muted">Monte uma regra por projeto e teste com exemplos antes de ativar.</p>}
+    {book?.rules.map(rule=>{
+      const active=rule.mode!=="off";
+      const summary=rule.projectIds.map(id=>projects.find(p=>p.id===id)?.name ?? "Projeto removido").join(", ");
+      return <div key={rule.id} className="custom-rule">
+        <div><strong>{rule.name}</strong><small>{summary} · {triggers[rule.trigger][0]} · {actions[rule.action]}</small></div>
+        <span className="auto-mode" data-mode={rule.mode}>{active?"Perguntar":"Desligado"}</span>
+        <div className="rule-tools">
+          <button className="icon-btn" data-tip="Duplicar desligada" aria-label={"Duplicar "+rule.name} onClick={()=>{remember();edit(duplicateRule(rule));}}><CopyIcon /></button>
+          {!active && <>
+            <button className="icon-btn" aria-label={"Editar "+rule.name} onClick={()=>{remember();edit(rule);}}><EditIcon /></button>
+            <button className="icon-btn" aria-label={"Excluir "+rule.name} onClick={()=>change(rule,"delete")}><TrashIcon /></button>
+          </>}
+          <button className="btn btn-primary btn-small" onClick={()=>change(rule,active?"pause":"activate")}>{active?"Desligar":"Ativar"}</button>
+        </div>
+      </div>;
+    })}
+    {editor && <RuleEditor initial={editor} projects={projects} profiles={settings.agentProfiles} caps={caps} onSave={controller.saveDefinition} onClose={close}/>}
+    {pending && <Confirmation {...props} pending={pending} close={close}/>}
+  </>;
+}
