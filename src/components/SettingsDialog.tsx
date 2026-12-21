@@ -15,7 +15,7 @@ import { BYPASS_WARNING, MODE_LABEL } from "../lib/chat";
 import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
-import { checkUpdate, useUpdate } from "../lib/update";
+import { UPDATE_CHANNELS, checkUpdate, effectiveChannel, useUpdate, type UpdateChannel } from "../lib/update";
 import { AgentIcon, AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
 import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
@@ -110,6 +110,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [resumeMode, setResumeMode] = useState(settings.resumeMode);
   const [mcp, setMcp] = useState(settings.mcp);
   const [notify, setNotify] = useState(settings.notify);
+  const [updateChannel, setUpdateChannel] = useState(settings.updateChannel);
   const update = useUpdate();
   const [version, setVersion] = useState("");
   useEffect(() => {
@@ -160,6 +161,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             resumeMode,
             notify,
             defaultView,
+            updateChannel,
   });
   // Salva cada mudança (texto espera o fim da digitação).
   const buildRef = useRef(build);
@@ -174,7 +176,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentProfiles, claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  }, [agentProfiles, claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView, updateChannel]);
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
   const promptGuard = useRef<LeaveGuard | null>(null);
   const leave = (proceed: () => void) => {
@@ -370,6 +372,20 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <button type="button" className="btn-small" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
                 {update.kind === "checking" ? "Procurando…" : "Procurar atualização"}
               </button>
+            </Row>
+            <Row
+              label="Canal de atualização"
+              htmlFor="update-channel"
+              hint="No Beta você recebe as novidades antes, para testar. Voltar ao Estável vale a partir da próxima versão estável."
+              tip="As versões beta podem ter defeitos. Quando sai a versão estável, ela chega nos dois canais."
+            >
+              <select id="update-channel" value={effectiveChannel(updateChannel, version)} onChange={(e) => setUpdateChannel(e.target.value as UpdateChannel)}>
+                {UPDATE_CHANNELS.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </Row>
             <Row label="Configuração inicial" hint="Refaz o passo a passo do primeiro uso." tip="Confere o Claude Code e o Git, adiciona projetos e conecta as integrações.">
               <button type="button" className="btn-small" onClick={onOnboarding}>
