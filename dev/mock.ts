@@ -368,6 +368,13 @@ mockIPC(
           return null;
         }
         const r = a.resume;
+        // Aba do Codex: só o aviso do que abriria (a linha real tem hooks e MCP por -c).
+        if (a.codex) {
+          const args = [a.codex.model && `-m ${a.codex.model}`, a.codex.effort && `-c model_reasoning_effort="${a.codex.effort}"`].filter(Boolean).join(" ");
+          setTimeout(() => emit("pty://output", { id: a.id, data: `\x1b[2m$ codex${r ? ` resume ${r.sessionId}` : ""} ${args} (+ hooks e MCP do Maestro)\x1b[0m\r\n\r\n\x1b[1m>_ OpenAI Codex\x1b[0m\r\n\x1b[2mdirectory: ${a.cwd}\x1b[0m\r\n\r\n› ` }), 50);
+          if (a.codex.model) setTimeout(() => emit("pty://usage", { id: a.id, model: a.codex.model, modelId: a.codex.model, effort: a.codex.effort, contextPercent: null, fiveHour: null, sevenDay: null }), 120);
+          return null;
+        }
         // Concessão do PDD: o autoMode vai no --settings; aqui só o aviso.
         const grant = a.grant ? `\x1b[2m  --append-system-prompt "${a.grant.systemPrompt}"\x1b[0m\r\n\x1b[2m  autoMode.allow: ${a.grant.autoMode.allow.length} · hard_deny: ${a.grant.autoMode.hard_deny.length}\x1b[0m\r\n` : "";
         const text = r

@@ -1,5 +1,6 @@
 mod activity;
 mod builds;
+mod codex;
 mod details;
 mod env;
 mod files;

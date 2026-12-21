@@ -1,3 +1,4 @@
+import { agentName, isCodex } from "./codex";
 import type { Project, Session, TaskTarget, Worktree } from "../types";
 import { samePath } from "./projects";
 import { cardStatus, crFooter, crOf, type BuildState, type ChangeState } from "./board";
@@ -186,6 +187,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
             parent: s.parent ?? null,
             work: s.work ?? null,
             kind: s.kind ?? null,
+            agent: agentName(s),
             board: cardStatus(s, crOf(ctx.changes?.[s.id]), ctx.builds?.[s.id]).label,
             pr: prOf(s, ctx),
             thisSession: s.id === ctx.sessionId || undefined,
@@ -210,11 +212,18 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         parent: s.parent ?? null,
         work: s.work ?? null,
         kind: s.kind ?? null,
+        agent: agentName(s),
         pr: prOf(s, ctx),
       });
+      // Aba do Codex: o app não lê o histórico dele; vale o último pedido e a última resposta (hooks).
+      const codexTalk = isCodex(s) && (s.summary || s.lastMessage)
+        ? [s.summary && `Último pedido: ${s.summary}`, s.lastMessage && `Última resposta do Codex:\n${s.lastMessage}`].filter(Boolean).join("\n\n")
+        : null;
       const talk = items.length
         ? conversationText(items, last)
-        : s.status === "paused"
+        : codexTalk
+          ? codexTalk
+          : s.status === "paused"
           ? "(aba pausada: a conversa só é lida quando o usuário abre a aba)"
           : "(sem conversa ainda)";
       return { ok: true, text: `${head}\n\nÚltimas mensagens:\n\n${talk}` };
@@ -230,7 +239,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         working: "está trabalhando agora; mande quando ela terminar (veja o estado em list_sessions)",
         input: "está esperando uma resposta do usuário (aprovação ou pergunta); digitar agora responderia por ele",
         paused: "está pausada; o usuário precisa abrir a aba para o Claude dela voltar",
-        exited: "está com o Claude encerrado",
+        exited: `está com o ${agentName(s)} encerrado`,
       };
       if (why[s.status]) return { ok: false, text: `A sessão "${s.title}" ${why[s.status]}.` };
       const from = ctx.sessions.find((x) => x.id === ctx.sessionId);
@@ -246,7 +255,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       } catch (e) {
         return { ok: false, text: `Não foi possível mandar: ${String(e)}` };
       }
-      return { ok: true, text: `Mensagem enviada ao Claude da sessão "${s.title}". Acompanhe com read_session.` };
+      return { ok: true, text: `Mensagem enviada ao ${agentName(s)} da sessão "${s.title}". Acompanhe com read_session.` };
     }
 
     case "commit_info": {

@@ -50,3 +50,16 @@ cargo test --manifest-path src-tauri/Cargo.toml eventos_que_soltam
 ```
 
 As quatro capturas, o roteiro local `smoke.cjs` e o registro `smoke.log` ficam em `docs/evidence/claude-compatibility-2026-12-17.local/`, fora do Git. O roteiro usa a vitrine em `localhost:1420` e uma instalação local já disponível de Playwright. A tarefa 6 continua pendente no Windows corporativo.
+
+## Codex CLI (edição pessoal), 21/12/2026
+
+Conferido com `codex-cli 0.179.0` num Linux, sem login (provedor de modelo falso apontando para uma porta fechada), então só até o modelo responder. Não houve conversa real nem teste no Windows.
+
+| Cenário | Comportamento verificado |
+|---|---|
+| Hooks por `-c hooks.<Evento>=[...]` | Sem `--dangerously-bypass-hook-trust` o Codex não roda os hooks (precisam de confiança no `/hooks`). Com ele, `SessionStart` e `UserPromptSubmit` chegam ao `/hook/<aba>?agent=codex` do app pelo `curl`. |
+| Formato dos eventos | Mesmos nomes e campos do Claude: `session_id`, `transcript_path`, `hook_event_name`, `model`, `permission_mode`; `source` no `SessionStart`, `prompt` no `UserPromptSubmit`, `last_assistant_message` no `Stop`. Coberto por `eventos_do_codex` (activity.rs). |
+| MCP do app | `-c mcp_servers.claude-workspace={url, bearer_token_env_var, http_headers}` conecta: `initialize`, `notifications/initialized` e `tools/list` chegam com o token da variável `MAESTRO_MCP_TOKEN` e o cabeçalho da aba. |
+| Linha de comando completa | A gerada por `codex_argv` (teste `codex::manual`, ignorado) roda no `codex exec` e manda os hooks e o MCP como acima. |
+
+Falta conferir com uma conversa real: `Stop`, `PermissionRequest` e `Interrupt` no terminal, `codex resume <id>`, o `command_windows` (`curl.exe`) no Windows e a colagem do `send_to_session` no campo do Codex.

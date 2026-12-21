@@ -69,6 +69,8 @@ export type ActivityPayload = {
   claudeSession?: string | null;
   transcript?: string | null;
   permissionMode?: string | null;
+  /** Última resposta do agente (hook Stop). */
+  lastMessage?: string | null;
 };
 
 export type Session = {
@@ -145,6 +147,10 @@ export type Session = {
   interrupted?: boolean;
   /** Visão da aba: o terminal do Claude ou a conversa em formato de chat. */
   view?: SessionView;
+  /** CLI da aba: o Codex no lugar do Claude Code (só no terminal). Vazio = Claude. */
+  agent?: Agent;
+  /** Última resposta do agente (hook Stop), para outra aba ler pelo read_session. */
+  lastMessage?: string | null;
   /** Aba maestro: coordena um PDD inteiro, na pasta do PDD. */
   kind?: "maestro" | "investigation";
   /** PDD ou Bug de que a sessão faz parte (agrupa a barra lateral e o quadro). */
@@ -166,7 +172,10 @@ export type Session = {
 export type SessionView = "terminal" | "chat";
 
 /** Como abrir o Claude de uma tarefa nova; vazio = o padrão das Configurações. */
-export type Launch = { profileName?: string; model?: string | null; effort?: string | null; mode?: string | null };
+export type Launch = { profileName?: string; model?: string | null; effort?: string | null; mode?: string | null; agent?: Agent };
+
+/** CLI que roda na aba. Sem valor = Claude Code. */
+export type Agent = "claude" | "codex";
 
 export type Worktree = { path: string; branch: string | null; main: boolean; root?: string; warning?: string };
 

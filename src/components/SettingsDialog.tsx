@@ -6,6 +6,7 @@ import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
+import { CODEX_EFFORTS } from "../lib/codex";
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { invoke } from "../lib/diagnostics";
@@ -93,6 +94,10 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [section, setSection] = useState<Section>("sessions");
   const [agentProfiles, setAgentProfiles] = useState(settings.agentProfiles);
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
+  const [codexArgs, setCodexArgs] = useState(settings.codexArgs);
+  const [codexModel, setCodexModel] = useState(settings.codexModel);
+  const [codexEffort, setCodexEffort] = useState(settings.codexEffort);
+  const [codexHookTrust, setCodexHookTrust] = useState(settings.codexHookTrust);
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
   const [permissionMode, setPermissionMode] = useState(settings.permissionMode);
@@ -142,6 +147,10 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             ...settings,
             agentProfiles: readProfiles(agentProfiles.map(p => p.name.trim() ? p : settings.agentProfiles.find(saved => saved.id === p.id))),
             claudeArgs: claudeArgs.trim(),
+            codexArgs: codexArgs.trim(),
+            codexModel: codexModel.trim(),
+            codexEffort,
+            codexHookTrust,
             model,
             effort,
             permissionMode,
@@ -174,7 +183,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentProfiles, claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  }, [agentProfiles, claudeArgs, codexArgs, codexModel, codexEffort, codexHookTrust, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
   const promptGuard = useRef<LeaveGuard | null>(null);
   const leave = (proceed: () => void) => {
@@ -298,6 +307,31 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             </Row>
           </Group>
 
+          {EDITION.codex && (
+            <Group title="Codex">
+              <Row label="Modelo" htmlFor="codex-model" hint="Das abas novas do Codex. Vazio = o do config.toml dele.">
+                <input id="codex-model" className="mono" placeholder="Do config.toml" value={codexModel} onChange={(e) => setCodexModel(e.target.value)} />
+              </Row>
+              <Row label="Esforço" htmlFor="codex-effort">
+                <select id="codex-effort" value={codexEffort} onChange={(e) => setCodexEffort(e.target.value)}>
+                  <option value="">Do config.toml</option>
+                  {CODEX_EFFORTS.map((e) => (
+                    <option key={e.level} value={e.level}>
+                      {e.label}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <Row
+                label="Status pelos hooks"
+                htmlFor="codex-hooks"
+                hint="O Codex só roda hooks revisados no /hooks. Ligado, as abas abrem com --dangerously-bypass-hook-trust para os hooks de status do Maestro rodarem; isso também roda hooks seus ainda não revisados. Desligado, a aba funciona, mas sem status no quadro."
+              >
+                <input id="codex-hooks" type="checkbox" className="switch" checked={codexHookTrust} onChange={(e) => setCodexHookTrust(e.target.checked)} />
+              </Row>
+            </Group>
+          )}
+
           <Group title="Ao abrir o app">
             <Row label="Abas" htmlFor="resume-mode" tip="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve.">
               <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
@@ -318,6 +352,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <Row label="Argumentos extras do Claude Code" htmlFor="claude-args" hint="Entram em toda sessão nova." stack>
                 <input id="claude-args" className="mono" placeholder="Ex.: --verbose" value={claudeArgs} onChange={(e) => setClaudeArgs(e.target.value)} />
               </Row>
+              {EDITION.codex && (
+                <Row label="Argumentos extras do Codex" htmlFor="codex-args" hint="Entram em toda aba nova do Codex (ex.: --search, -s workspace-write)." stack>
+                  <input id="codex-args" className="mono" placeholder="Ex.: --search" value={codexArgs} onChange={(e) => setCodexArgs(e.target.value)} />
+                </Row>
+              )}
             </div>
           </Advanced>
         </div>

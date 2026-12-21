@@ -4,6 +4,7 @@ import { Monogram } from "./Monogram";
 import { LOGO } from "../lib/logo";
 import { lookOf, statusLabel } from "../lib/attention";
 import type { FileTab } from "./code/CodePanel";
+import { agentName } from "../lib/codex";
 import { ClaudeIcon, CloseIcon, FileIcon, PlusIcon, TerminalIcon } from "./Icons";
 import { StatusIcon } from "./StatusBadge";
 import { ContextMenu, type MenuItem } from "./ActionMenu";
@@ -95,7 +96,7 @@ export function SessionTabs({ session, project, shells, files, active, onSelect,
           )}
           <span className="tab-text">
             {/* O título da sessão já está no cabeçalho logo abaixo (e na dica desta aba): aqui a aba diz o que ela é. */}
-            <span className="tab-title">{session.kind === "maestro" ? "Maestro" : "Claude"}</span>
+            <span className="tab-title">{session.kind === "maestro" ? "Maestro" : agentName(session)}</span>
           </span>
         </button>
         {/* O status e o X dividem o lugar: com o mouse em cima, a bolinha vira o fechar. */}
