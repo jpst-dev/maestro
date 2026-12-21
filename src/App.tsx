@@ -15,6 +15,7 @@ import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type Or
 import { displayTitle, projectsFromPaths } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
 import { applyActivity, notificationFor } from "./lib/attention";
+import { setUpdateChannel } from "./lib/update";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
@@ -144,6 +145,10 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  // Canal de atualização (Estável/Beta): trocar nas Configurações procura de novo.
+  useEffect(() => {
+    if (loaded) setUpdateChannel(settings.updateChannel);
+  }, [loaded, settings.updateChannel]);
   const [view, setView] = useState<"sessions" | "board">("sessions");
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);

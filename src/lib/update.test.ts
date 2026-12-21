@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { downloadPct, installQuestion, updateLabel } from "./update";
+import { downloadPct, effectiveChannel, installQuestion, isPrerelease, updateLabel } from "./update";
 
 const info = { version: "0.2.0", current: "0.1.0", notes: null, date: null };
 
 describe("update", () => {
+  it("canal: o escolhido vale; sem escolha, Beta só para quem está numa beta", () => {
+    expect(isPrerelease("0.5.0-beta.2")).toBe(true);
+    expect(isPrerelease("0.5.0")).toBe(false);
+    expect(effectiveChannel(undefined, "0.5.0-beta.2")).toBe("beta");
+    expect(effectiveChannel(undefined, "0.5.0")).toBe("stable");
+    expect(effectiveChannel("stable", "0.5.0-beta.2")).toBe("stable");
+    expect(effectiveChannel("beta", "0.5.0")).toBe("beta");
+  });
+
   it("porcentagem do download só com o tamanho conhecido", () => {
     expect(downloadPct(50, 200)).toBe(25);
     expect(downloadPct(10, null)).toBeNull();
