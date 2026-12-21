@@ -219,7 +219,8 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
   const scope = (card ? card.key : "Só diff") + " · " + covered.length + "/" + files.length + " arquivos";
   const latest = history.find(r=>r.state==="complete" || r.state==="partial");
   const warning = data && analysisBlock(mr,data);
-  const disabled = !data || !!warning || unavailable || locked || ["unsafe","unsupported","storage","newer_history"].includes(error?.code ?? "");
+  const disabled = !data || !!warning || unavailable || locked || error?.code?.startsWith("unsafe_") ||
+    ["unsafe","unsupported","storage","newer_history"].includes(error?.code ?? "");
   const change = (next:Panel) => {
     setPanel(next);
     main.current?.scrollTo(0,0);

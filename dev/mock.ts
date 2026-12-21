@@ -385,6 +385,7 @@ mockIPC(
           history:demoRuns.filter(r=>r.reviewId===id && r.card && r.card.grant===grant && r.card.key===key)};
       }
       case "analyze_review": {
+        if (params.get("diff")==="policyfailed") return Promise.reject("unsafe_policy_failed");
         const approval = a.id.startsWith("p1/");
         const { file:_,side,line,...details } = demoClaude.privateReview.structured_output.findings[0];
         const path = "src/ApprovalService.cs";

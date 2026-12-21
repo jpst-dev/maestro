@@ -97,6 +97,14 @@ try {
   const alert = page.locator(".review-session [role=alert]");
   await alert.getByText(/2\.1\.999.*2\.1\.353/).waitFor();
   assert.equal(await button("Analisar").isEnabled(), false);
+  await open("policyfailed");
+  await page.getByLabel("Arquivo do diff").waitFor();
+  await button("Analisar").click();
+  await button("Simular análise").press("Enter");
+  await alert.getByText(/política da organização.*unsafe_policy_failed/).waitFor();
+  assert.equal(await button("Analisar").isEnabled(),false);
+  assert(await page.getByLabel("Arquivo do diff").isVisible());
+  assert.equal(await page.evaluate(()=>window.__calls.analyze_review),1);
   await open("newer");
   await alert.getByText(/mais recente/).waitFor();
   assert.equal(await button("Analisar").isEnabled(), false);

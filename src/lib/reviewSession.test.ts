@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { analyzeReview, cancelReviewRun, readReviewDiff } from "./reviewApi";
 import { invoke } from "./diagnostics";
-import { analysisBlock, historyFor, type ReviewSnapshot, type ReviewRun } from "./reviewSession";
+import { analysisBlock, historyFor, ReviewError, type ReviewSnapshot, type ReviewRun } from "./reviewSession";
 
 vi.mock("./diagnostics", () => ({ invoke: vi.fn() }));
 const mr = { id:"project/42", revision:"r1", stale:false };
@@ -48,4 +48,13 @@ it("explains installed and verified versions and distinguishes newer local histo
   expect(analysisBlock(mr, {...data, runner:{...data.runner,installed:null}})).toContain("Windows");
   expect(analysisBlock(mr, {...data, blocked:"newer_history",history:null})).toContain("mais recente");
   expect(analysisBlock(mr, {...data, recovered:true})).toBe("");
+});
+
+it("explains isolation failures using only fixed, non-sensitive criteria", () => {
+  expect(new ReviewError("unsafe_preparation_timeout").message).toContain("preparar os dados");
+  expect(new ReviewError("unsafe_policy_pending").message).toContain("aguardava");
+  expect(new ReviewError("unsafe_settings_sources").message).toContain("fonte");
+  expect(new ReviewError("unsafe_policy_failed").message).toContain("política");
+  expect(new ReviewError("unsafe_context_tools").message).toContain("ferramentas");
+  expect(new ReviewError("unsafe_private-value").message).not.toContain("private-value");
 });

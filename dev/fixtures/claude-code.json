@@ -1,4 +1,9 @@
 {
+  "reviewPolicy": {
+    "eligible": ["pending", "pending", "ok"],
+    "failed": ["pending", "failed"],
+    "latePolicy": ["pending", "ok", "ok"]
+  },
   "privateAnswer": {
     "type": "result", "subtype": "success", "is_error": false,
     "usage": { "input_tokens": 820, "output_tokens": 96 },

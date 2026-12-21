@@ -40,10 +40,39 @@ const messages:Record<string,string> = {
   runner: "Falha ao executar o Claude Code. Confira a instalação e o login.",
   unsupported: "Esta versão do Claude Code ainda não foi verificada para análise isolada.",
   unsafe: "Não foi possível confirmar o isolamento e o login do Claude Code. O diff continua disponível.",
+  unsafe_control: "O Claude Code não confirmou os controles de isolamento.",
+  unsafe_preparation_timeout: "O prazo para preparar os dados da revisão terminou antes da confirmação final. Atualize a revisão.",
+  unsafe_control_timeout: "O Claude Code não confirmou os controles a tempo.",
+  unsafe_policy_pending: "O prazo terminou enquanto o Maestro aguardava a política da organização.",
+  unsafe_policy_failed: "O Claude Code não conseguiu consultar a política da organização.",
+  unsafe_policy_state: "O estado da política não pôde ser confirmado.",
+  unsafe_policy_changed: "O estado da política mudou antes do envio.",
+  unsafe_settings_errors: "O Claude Code relatou erros ao carregar as configurações.",
+  unsafe_settings_sources: "Não foi possível confirmar que a revisão usa apenas a fonte de configurações prevista.",
+  unsafe_settings_effective: "As configurações em uso divergem das exigidas pela revisão.",
+  unsafe_settings_provider: "O provedor em uso não foi confirmado.",
+  unsafe_context_tools: "O conjunto de ferramentas da revisão não pôde ser confirmado.",
+  unsafe_context_prompt: "As instruções de sistema da revisão não puderam ser confirmadas.",
+  unsafe_memory: "Não foi possível descartar arquivos de memória na revisão.",
+  unsafe_mcp_tools: "Não foi possível descartar ferramentas MCP na revisão.",
+  unsafe_mcp_instructions: "Não foi possível descartar instruções MCP na revisão.",
+  unsafe_agents: "Não foi possível descartar outros agentes na revisão.",
+  unsafe_tool_search: "Não foi possível confirmar a desativação da busca de ferramentas.",
+  unsafe_version: "A versão do processo não confere com a compilação verificada.",
+  unsafe_permissions: "O modo de permissões da revisão não foi confirmado.",
+  unsafe_login: "O login no Claude Code não foi confirmado.",
+  unsafe_account_provider: "O provedor da conta não foi confirmado.",
+  unsafe_commands: "Não foi possível descartar comandos extras na revisão.",
+  unsafe_mcp_servers: "Não foi possível descartar servidores MCP na revisão.",
   incomplete: "Não foi possível conferir o diff completo desta versão.",
 };
 export class ReviewError extends Error {
-  constructor(readonly code:string) { super(messages[code] || messages.incomplete); }
+  constructor(readonly code:string) {
+    const isolation = code.startsWith("unsafe_");
+    const reason = messages[code];
+    super(isolation ? (reason ? reason + " Nada enviado ao modelo. (" + code + ")" : messages.unsafe)
+      : reason || messages.incomplete);
+  }
 }
 type Target = Pick<ReviewItem, "id" | "revision" | "stale">;
 export function analysisBlock(mr:Target, data:ReviewSnapshot) {

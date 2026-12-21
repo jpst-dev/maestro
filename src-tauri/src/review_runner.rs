@@ -289,9 +289,34 @@ fn arguments(profile: &Profile, asking: bool) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+// O estado da consulta não comprova isolamento. No CLI fixado, "ok" também
+// pode acompanhar uma política gerenciada. Nunca aceitar outra fonte.
+fn settings_state(settings: &Value) -> Result<&'static str, &'static str> {
+    let state = match settings["served_settings_state"].as_str() {
+        Some("ineligible") => "ineligible",
+        Some("ok") => "ok",
+        Some("pending") => return Err("unsafe_policy_pending"),
+        Some("failed") => return Err("unsafe_policy_failed"),
+        _ => return Err("unsafe_policy_state"),
+    };
+    if settings.get("errors").is_some_and(|errors| errors != &json!([])) {
+        return Err("unsafe_settings_errors");
+    }
+    if settings["sources"] != json!([{"source":"flagSettings","settings":locked_settings()}]) {
+        return Err("unsafe_settings_sources");
+    }
+    if settings["effective"] != locked_settings() {
+        return Err("unsafe_settings_effective");
+    }
+    if settings["applied"]["apiProvider"] != "firstParty" {
+        return Err("unsafe_settings_provider");
+    }
+    Ok(state)
+}
+
 // --safe-mode preserva a política da empresa. Rejeitar toda fonte adicional,
 // inclusive gerenciada. Protocolo de controle observado no CLI nativo 2.1.353.
-fn isolated(probe: &Value, build: &builds::Build, asking: bool) -> bool {
+fn isolated(probe: &Value, build: &builds::Build, asking: bool) -> Result<&'static str, &'static str> {
     let init = &probe["initialize"];
     let settings = &probe["get_settings"];
     let context = &probe["get_context_usage"];
@@ -309,22 +334,34 @@ fn isolated(probe: &Value, build: &builds::Build, asking: bool) -> bool {
     } else {
         (build.tools, build.prompt)
     };
-    category("system_tools") == Some(tools)
-        && category("system_prompt") == Some(prompt)
-        && ["memoryFiles", "mcpTools", "mcpInstructions", "agents"]
-            .iter()
-            .all(|key| context[*key] == json!([]))
-        && context["toolSearch"]["enabled"] == false
-        && init["claude_code_version"] == build.version
-        && init["current_permission_mode"] == "dontAsk"
-        && init["account"]["email"].as_str().is_some_and(|s| !s.is_empty())
-        && init["account"]["apiProvider"] == "firstParty"
-        && init["commands"] == json!([])
-        && settings["applied"]["apiProvider"] == "firstParty"
-        && settings["served_settings_state"] == "ineligible"
-        && settings["effective"] == locked_settings()
-        && settings["sources"] == json!([{"source":"flagSettings","settings":locked_settings()}])
-        && probe["mcp_status"]["mcpServers"] == json!([])
+    let state = settings_state(settings)?;
+    // Somente códigos estáticos saem do processo. Nunca incluir valores da conta ou da política.
+    for (valid, reason) in [
+        (category("system_tools") == Some(tools), "unsafe_context_tools"),
+        (category("system_prompt") == Some(prompt), "unsafe_context_prompt"),
+        (context["memoryFiles"] == json!([]), "unsafe_memory"),
+        (context["mcpTools"] == json!([]), "unsafe_mcp_tools"),
+        (context["mcpInstructions"] == json!([]), "unsafe_mcp_instructions"),
+        (context["agents"] == json!([]), "unsafe_agents"),
+        (context["toolSearch"]["enabled"] == false, "unsafe_tool_search"),
+        (init["claude_code_version"] == build.version, "unsafe_version"),
+        (init["current_permission_mode"] == "dontAsk", "unsafe_permissions"),
+        (
+            init["account"]["email"].as_str().is_some_and(|s| !s.is_empty()),
+            "unsafe_login",
+        ),
+        (
+            init["account"]["apiProvider"] == "firstParty",
+            "unsafe_account_provider",
+        ),
+        (init["commands"] == json!([]), "unsafe_commands"),
+        (probe["mcp_status"]["mcpServers"] == json!([]), "unsafe_mcp_servers"),
+    ] {
+        if !valid {
+            return Err(reason);
+        }
+    }
+    Ok(state)
 }
 fn prompt(
     diff: &Diff,
@@ -402,8 +439,15 @@ fn check(stop: &AtomicBool) -> Result<(), String> {
 
 // Uma única instância recebe os controles e, só depois da validação, o diff.
 // O leitor limita todo o fluxo, sem guardar/logar a transcrição do CLI.
+struct Verified {
+    build: &'static builds::Build,
+    state: &'static str,
+    expires: Instant,
+}
+
 struct Worker {
-    build: Option<&'static builds::Build>,
+    verified: Option<Verified>,
+    sequence: u32,
     child: std::process::Child,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
@@ -449,7 +493,8 @@ impl Worker {
             }
         });
         Ok(Self {
-            build: None,
+            verified: None,
+            sequence: 0,
             child,
             lines,
             #[cfg(windows)]
@@ -476,43 +521,115 @@ impl Worker {
         }
     }
 
-    fn verify(&mut self, stop: &AtomicBool, build: &'static builds::Build, asking: bool) -> Result<(), String> {
-        let controls = ["initialize", "get_settings", "mcp_status", "get_context_usage"];
-        let stdin = self.child.stdin.as_mut().ok_or(UNSAFE)?;
-        for kind in controls {
-            let request = json!({"type":"control_request","request_id":kind,"request":{"subtype":kind}});
-            writeln!(stdin, "{request}").map_err(|_| UNSAFE)?;
+    // Um pedido por vez, com id único inclusive nas releituras de get_settings.
+    fn control(&mut self, kind: &str, stop: &AtomicBool, deadline: Instant) -> Result<Value, String> {
+        check(stop)?;
+        if Instant::now() >= deadline {
+            return Err("unsafe_control_timeout".into());
         }
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut responses = json!({});
-        while responses.as_object().unwrap().len() < controls.len() {
-            let line = self.next(stop, deadline)?.ok_or(UNSAFE)?;
-            let v: Value = serde_json::from_slice(&line).map_err(|_| UNSAFE)?;
+        self.sequence += 1;
+        let id = format!("{kind}-{}", self.sequence);
+        let request = json!({"type":"control_request","request_id":id,"request":{"subtype":kind}});
+        let stdin = self.child.stdin.as_mut().ok_or(UNSAFE)?;
+        writeln!(stdin, "{request}").map_err(|_| "unsafe_control")?;
+        loop {
+            let line = self
+                .next(stop, deadline)
+                .map_err(|e| match e.as_str() {
+                    CANCEL => e,
+                    "timeout" => "unsafe_control_timeout".into(),
+                    _ => "unsafe_control".into(),
+                })?
+                .ok_or("unsafe_control")?;
+            let v: Value = serde_json::from_slice(&line).map_err(|_| "unsafe_control")?;
             if v["type"] == "system" && v["subtype"] == "ui_invalidate" {
                 continue;
             }
             let r = &v["response"];
-            let id = r["request_id"].as_str().ok_or(UNSAFE)?;
-            if v["type"] != "control_response"
-                || r["subtype"] != "success"
-                || !controls.contains(&id)
-                || responses.get(id).is_some()
-            {
-                return Err(UNSAFE.into());
+            if v["type"] != "control_response" || r["subtype"] != "success" || r["request_id"] != id {
+                return Err("unsafe_control".into());
             }
-            responses[id] = r["response"].clone();
+            check(stop)?;
+            if Instant::now() >= deadline {
+                return Err("unsafe_control_timeout".into());
+            }
+            return Ok(r["response"].clone());
         }
-        if !isolated(&responses, build, asking) {
-            return Err(UNSAFE.into());
+    }
+
+    fn settled_settings(&mut self, stop: &AtomicBool, deadline: Instant) -> Result<Value, String> {
+        loop {
+            let settings = self.control("get_settings", stop, deadline)?;
+            match settings_state(&settings) {
+                Ok(_) => return Ok(settings),
+                Err("unsafe_policy_pending") => (),
+                Err(reason) => return Err(reason.into()),
+            }
+            // O mesmo prazo vale para todo o pré-teste. A espera não lê nem envia o diff.
+            let next = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < next.min(deadline) {
+                check(stop)?;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            check(stop)?;
+            if Instant::now() >= deadline {
+                return Err("unsafe_policy_pending".into());
+            }
         }
-        self.build = Some(build);
+    }
+
+    fn verify(&mut self, stop: &AtomicBool, build: &'static builds::Build, asking: bool) -> Result<(), String> {
+        self.verify_until(stop, build, asking, Instant::now() + Duration::from_secs(20))
+    }
+
+    fn verify_until(
+        &mut self,
+        stop: &AtomicBool,
+        build: &'static builds::Build,
+        asking: bool,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        self.verified = None;
+        let mut probe = json!({});
+        probe["initialize"] = self.control("initialize", stop, deadline)?;
+        probe["get_settings"] = self.settled_settings(stop, deadline)?;
+        // Medir ferramentas e contexto só depois da política, no mesmo processo.
+        for kind in ["mcp_status", "get_context_usage"] {
+            probe[kind] = self.control(kind, stop, deadline)?;
+        }
+        let state = isolated(&probe, build, asking)?;
+        self.verified = Some(Verified {
+            build,
+            state,
+            expires: Instant::now() + Duration::from_secs(20),
+        });
         Ok(())
     }
 
+    fn check_preparation(&self, stop: &AtomicBool) -> Result<(), String> {
+        check(stop)?;
+        if Instant::now() >= self.verified.as_ref().ok_or(UNSAFE)?.expires {
+            return Err("unsafe_preparation_timeout".into());
+        }
+        Ok(())
+    }
+
+    fn confirm_settings(&mut self, stop: &AtomicBool) -> Result<&'static builds::Build, String> {
+        // As leituras de GitLab e ME.PRO podem levar tempo. Não renovar o prazo nem
+        // aguardar uma nova política depois que os dados já foram preparados.
+        self.check_preparation(stop)?;
+        let verified = self.verified.take().ok_or(UNSAFE)?;
+        let settings = self.control("get_settings", stop, verified.expires)?;
+        if settings["served_settings_state"] == "pending" || settings_state(&settings)? != verified.state {
+            return Err("unsafe_policy_changed".into());
+        }
+        Ok(verified.build)
+    }
+
     fn execute(mut self, input: Vec<u8>, stop: &AtomicBool) -> Result<Value, String> {
-        let build = self.build.ok_or(UNSAFE)?;
         let content = String::from_utf8(input).map_err(|_| INVALID)?;
         let input = json!({"type":"user","message":{"role":"user","content":content}}).to_string() + "\n";
+        let build = self.confirm_settings(stop)?;
         check(stop)?;
         let mut stdin = self.child.stdin.take().ok_or(UNSAFE)?;
         let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
@@ -737,7 +854,6 @@ pub async fn analyze_review(
         };
         check(stop)?;
         let (_env, worker) = Environment::verify(&profile, stop, question.is_some())?;
-        let verified = Instant::now();
         let diff = read()?;
         let requirement = card
             .as_ref()
@@ -746,10 +862,7 @@ pub async fn analyze_review(
         if !diff.files.iter().any(|p| !p.lines.is_empty()) {
             return Err("incomplete".into());
         }
-        if verified.elapsed() >= Duration::from_secs(20) {
-            return Err("timeout".into());
-        }
-        check(stop)?;
+        worker.check_preparation(stop)?;
         let mut run = Run::start(&run_id, &id, &revision, &diff);
         run.card = requirement.as_ref().map(|r| r.usage.clone());
         let history = if question.is_some() {
@@ -925,22 +1038,89 @@ mod tests {
             version: "2.1.999",
             ..*build
         };
-        assert!(!isolated(&safe_probe(), &other, false));
+        assert!(isolated(&safe_probe(), &other, false).is_err());
         let mut question = safe_probe();
         question["get_context_usage"]["categories"][0]["tokens"] = json!(100);
         question["get_context_usage"]["categories"][1]["tokens"] = json!(417);
-        assert!(isolated(&question, build, true));
-        assert!(!isolated(&question, build, false));
-        assert!(!isolated(&safe_probe(), build, true));
+        assert!(isolated(&question, build, true).is_ok());
+        assert!(isolated(&question, build, false).is_err());
+        assert!(isolated(&safe_probe(), build, true).is_err());
         let other = builds::Build { tools: 0, ..*build };
-        assert!(!isolated(&safe_probe(), &other, false));
+        assert!(isolated(&safe_probe(), &other, false).is_err());
         let other = builds::Build { prompt: 0, ..*build };
-        assert!(!isolated(&safe_probe(), &other, false));
+        assert!(isolated(&safe_probe(), &other, false).is_err());
+    }
+    #[test]
+    fn eligible_account_must_finish_with_unchanged_settings() {
+        let sample: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let mut probe = safe_probe();
+        for state in sample["reviewPolicy"]["eligible"].as_array().unwrap() {
+            probe["get_settings"]["served_settings_state"] = state.clone();
+            assert_eq!(isolated(&probe, &builds::VERIFIED[0], false).is_ok(), state == "ok");
+        }
+    }
+    #[test]
+    fn eligible_does_not_override_other_controls() {
+        for (path, value, reason) in [
+            (
+                "/get_settings/served_settings_state",
+                Value::Null,
+                "unsafe_policy_state",
+            ),
+            (
+                "/get_settings/effective",
+                json!({"disableAllHooks":false}),
+                "unsafe_settings_effective",
+            ),
+            (
+                "/get_settings/sources",
+                json!([{"source":"policySettings","settings":locked_settings()}]),
+                "unsafe_settings_sources",
+            ),
+            (
+                "/get_settings/applied/apiProvider",
+                json!("other"),
+                "unsafe_settings_provider",
+            ),
+            ("/initialize/account/email", Value::Null, "unsafe_login"),
+            (
+                "/initialize/current_permission_mode",
+                json!("default"),
+                "unsafe_permissions",
+            ),
+            (
+                "/get_context_usage/categories/0/tokens",
+                json!(105),
+                "unsafe_context_prompt",
+            ),
+            (
+                "/get_context_usage/toolSearch/enabled",
+                json!(true),
+                "unsafe_tool_search",
+            ),
+            ("/get_context_usage/agents", json!(["private-name"]), "unsafe_agents"),
+            (
+                "/mcp_status/mcpServers",
+                json!([{"name":"private-name"}]),
+                "unsafe_mcp_servers",
+            ),
+            (
+                "/get_settings/errors",
+                json!([{"message":"private-name"}]),
+                "unsafe_settings_errors",
+            ),
+        ] {
+            let mut probe = safe_probe();
+            probe["get_settings"]["served_settings_state"] = json!("ok");
+            probe["get_settings"]["errors"] = json!([]);
+            *probe.pointer_mut(path).unwrap() = value;
+            assert_eq!(isolated(&probe, &builds::VERIFIED[0], false), Err(reason), "{path}");
+        }
     }
     #[test]
     fn unsafe_runner() {
         let mut probe = safe_probe();
-        assert!(isolated(&probe, &builds::VERIFIED[0], false));
+        assert!(isolated(&probe, &builds::VERIFIED[0], false).is_ok());
         for (key, value) in [
             ("served_settings_state", json!("unknown")),
             ("sources", json!([{"source":"policySettings"}])),
@@ -948,16 +1128,16 @@ mod tests {
         ] {
             let mut bad = probe.clone();
             bad["get_settings"][key] = value;
-            assert!(!isolated(&bad, &builds::VERIFIED[0], false));
+            assert!(isolated(&bad, &builds::VERIFIED[0], false).is_err());
         }
         let mut tool = probe.clone();
         tool["get_context_usage"]["categories"][1]["tokens"] = json!(1354);
-        assert!(!isolated(&tool, &builds::VERIFIED[0], false));
+        assert!(isolated(&tool, &builds::VERIFIED[0], false).is_err());
         tool["get_context_usage"] = Value::Null;
-        assert!(!isolated(&tool, &builds::VERIFIED[0], false));
+        assert!(isolated(&tool, &builds::VERIFIED[0], false).is_err());
         probe["mcp_status"]["mcpServers"] = json!([{"name":"gitlab"}]);
-        assert!(!isolated(&probe, &builds::VERIFIED[0], false));
-        assert!(!isolated(&Value::Null, &builds::VERIFIED[0], false));
+        assert!(isolated(&probe, &builds::VERIFIED[0], false).is_err());
+        assert!(isolated(&Value::Null, &builds::VERIFIED[0], false).is_err());
         let args = arguments(&profile(), false).unwrap();
         for flag in [
             "--safe-mode",
@@ -987,21 +1167,60 @@ mod tests {
             probe["get_context_usage"]["categories"][0]["tokens"] = json!(100);
             probe["get_context_usage"]["categories"][1]["tokens"] = json!(417);
         }
-        if mode == "managed" {
-            probe["get_settings"]["served_settings_state"] = json!("loaded");
-        }
-        for _ in 0..4 {
-            let request: Value = serde_json::from_str(&input.next().unwrap().unwrap()).unwrap();
+        let sample: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let mut ids = std::collections::HashSet::new();
+        let mut reads = 0;
+        let mut ready = false;
+        let mut measured = false;
+        let mut confirmed = false;
+        let user = loop {
+            let Some(line) = input.next() else { return };
+            let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if request["type"] == "user" {
+                assert!(confirmed, "user input before the final settings check");
+                break request;
+            }
             assert_eq!(request["type"], "control_request");
-            let key = request["request_id"].as_str().unwrap();
+            let key = request["request"]["subtype"].as_str().unwrap();
+            let id = request["request_id"].as_str().unwrap();
+            assert!(ids.insert(id.to_owned()));
+            if key == "get_settings" {
+                let state = match mode.as_str() {
+                    "eligible" | "question" | "latePolicy" | "failed" => {
+                        let scenario = if mode == "question" { "eligible" } else { &mode };
+                        let states = sample["reviewPolicy"][scenario].as_array().unwrap();
+                        states[reads.min(states.len() - 1)].as_str().unwrap()
+                    }
+                    "managed" => "loaded",
+                    "timeout" | "cancel_pending" => "pending",
+                    "changed" if measured => "ok",
+                    "pending_again" if measured => "pending",
+                    _ => "ineligible",
+                };
+                reads += 1;
+                probe[key]["served_settings_state"] = json!(state);
+                if mode == "latePolicy" && measured {
+                    probe[key]["sources"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"source":"policySettings","settings":{}}));
+                }
+                ready = matches!(state, "ok" | "ineligible");
+                confirmed = ready && measured;
+            } else if key != "initialize" {
+                assert!(ready);
+                measured |= key == "get_context_usage";
+            }
+            let response_id = if mode == "replayed" && measured && key == "get_settings" {
+                "get_settings-2"
+            } else {
+                id
+            };
             println!(
                 "\n{}",
-                json!({"type":"control_response","response":{"request_id":key,"subtype":"success","response":probe[key]}})
+                json!({"type":"control_response","response":{"request_id":response_id,"subtype":"success","response":probe[key]}})
             );
-        }
-        let user: Value = serde_json::from_str(&input.next().unwrap().unwrap()).unwrap();
-        assert_eq!(user["type"], "user");
-        assert_ne!(mode, "managed");
+        };
         assert!(user["message"]["content"].as_str().unwrap().contains("untrustedDiff"));
         let sent: Value = serde_json::from_str(user["message"]["content"].as_str().unwrap()).unwrap();
         if mode == "question" {
@@ -1056,7 +1275,23 @@ mod tests {
                     }
                 }
             });
-            worker.verify(&stop, &builds::VERIFIED[0], mode == "question")?;
+            if mode == "cancel_pending" {
+                let flag = stop.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    flag.store(true, Ordering::Relaxed);
+                });
+            }
+            if mode == "timeout" {
+                worker.verify_until(
+                    &stop,
+                    &builds::VERIFIED[0],
+                    false,
+                    Instant::now() + Duration::from_millis(900),
+                )?;
+            } else {
+                worker.verify(&stop, &builds::VERIFIED[0], mode == "question")?;
+            }
             if mode == "cancel" {
                 let flag = stop.clone();
                 std::thread::spawn(move || {
@@ -1075,11 +1310,28 @@ mod tests {
             } else {
                 prompt(&diff(), &profile(), None, Value::Null, None)?
             };
+            if mode == "expired" {
+                worker.verified.as_mut().unwrap().expires = Instant::now();
+            }
             worker.execute(input, &stop)
         };
         assert_eq!(call("ok").unwrap(), result());
         assert!(answer(&call("question").unwrap()).unwrap().contains("limite"));
-        for mode in ["tool", "hook", "managed"] {
+        assert_eq!(call("eligible").unwrap(), result());
+        for (mode, expected) in [
+            ("failed", "unsafe_policy_failed"),
+            ("managed", "unsafe_policy_state"),
+            ("latePolicy", "unsafe_settings_sources"),
+            ("expired", "unsafe_preparation_timeout"),
+            ("changed", "unsafe_policy_changed"),
+            ("pending_again", "unsafe_policy_changed"),
+            ("replayed", "unsafe_control"),
+            ("cancel_pending", CANCEL),
+            ("timeout", "unsafe_policy_pending"),
+        ] {
+            assert_eq!(call(mode).unwrap_err(), expected, "{mode}");
+        }
+        for mode in ["tool", "hook"] {
             assert_eq!(call(mode).unwrap_err(), UNSAFE, "{mode}");
         }
         assert_eq!(call("duplicate").unwrap_err(), INVALID);
@@ -1118,11 +1370,26 @@ mod tests {
     #[test]
     #[ignore = "local CLI preflight only, no model input"]
     fn native_preflight() {
+        let mut failed = false;
         for asking in [false, true] {
-            let (env, worker) = Environment::verify(&profile(), &AtomicBool::new(false), asking).unwrap();
-            assert!(env.exe.is_absolute());
-            assert_eq!(builds::installed().as_deref(), Some(worker.build.unwrap().version));
+            let stop = AtomicBool::new(false);
+            let mode = if asking { "question" } else { "analysis" };
+            let result = Environment::verify(&profile(), &stop, asking).and_then(|(_env, mut worker)| {
+                let path = match worker.verified.as_ref().map(|v| v.state) {
+                    Some("ok") => "passed [policy_checked]",
+                    Some("ineligible") => "passed [ineligible]",
+                    _ => return Err("unsafe_policy_state".into()),
+                };
+                let build = worker.confirm_settings(&stop)?;
+                if builds::installed().as_deref() != Some(build.version) {
+                    return Err("unsafe_version".into());
+                }
+                Ok(path)
+            });
+            println!("preflight {mode}: {}", result.as_deref().unwrap_or_else(String::as_str));
+            failed |= result.is_err();
         }
+        assert!(!failed, "native_preflight failed");
     }
     fn profile() -> Profile {
         Profile {
