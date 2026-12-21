@@ -9,6 +9,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Asterisk,
+  CodeXml,
   Bot,
   Check,
   CircleHelp,
@@ -105,6 +106,8 @@ export const SendIcon = make(ArrowUp);
 export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);
+/** Sessão do Codex (edição pessoal): marca neutra, sem o logo de terceiros. */
+export const CodexIcon = make(CodeXml);
 export const SummaryIcon = make(List);
 export const BrowserIcon = make(Globe);
 export const IntegrationsIcon = make(Plug);

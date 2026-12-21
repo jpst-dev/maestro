@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project, Session } from "../types";
-import { Monogram } from "./Monogram";
 import { LOGO } from "../lib/logo";
 import { lookOf, statusLabel } from "../lib/attention";
+import { EFFORTS } from "../lib/model";
+
+const effortLabel = (e?: string | null) => (e ? EFFORTS.find((x) => x.level === e)?.label ?? e : null);
 import type { FileTab } from "./code/CodePanel";
-import { agentName } from "../lib/codex";
-import { ClaudeIcon, CloseIcon, FileIcon, PlusIcon, TerminalIcon } from "./Icons";
+import { agentName, codexEffortLabel, isCodex } from "../lib/codex";
+import { ModelMenu } from "./ModelMenu";
+import { ClaudeIcon, CloseIcon, CodexIcon, FileIcon, PlusIcon, TerminalIcon } from "./Icons";
 import { StatusIcon } from "./StatusBadge";
 import { ContextMenu, type MenuItem } from "./ActionMenu";
 
@@ -25,6 +28,8 @@ type Props = {
   onNewTerminal: () => void;
   /** Mesmo menu do "…" do cabeçalho, aberto pelo clique direito na aba do Claude. */
   menu: MenuItem[];
+  /** Manda um comando (ex.: "/model opus") ao Claude da sessão: a 2ª linha da aba troca o modelo. */
+  onCommand: (command: string) => void;
 };
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -33,7 +38,7 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
  * Abas da sessão, como num navegador: o Claude primeiro, depois os terminais
  * abertos pelo "+" e os arquivos abertos pela coluna da direita.
  */
-export function SessionTabs({ session, project, shells, files, active, onSelect, onClose, onPin, onNewTerminal, menu }: Props) {
+export function SessionTabs({ session, project, shells, files, active, onSelect, onClose, onPin, onNewTerminal, menu, onCommand }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
@@ -62,6 +67,14 @@ export function SessionTabs({ session, project, shells, files, active, onSelect,
     }
   };
 
+  // 2ª linha da aba: modelo e esforço. O Claude troca por aqui; o Codex troca no terminal (/model).
+  const plain = (text: string, tip?: string) => <span className="tab-model" data-tip={tip}>{text}</span>;
+  const model = isCodex(session)
+    ? plain([session.usage?.model ?? session.launch?.model ?? "Modelo padrão", codexEffortLabel(session.usage?.effort ?? session.launch?.effort)].filter(Boolean).join(" · "), "Troque modelo e esforço no terminal do Codex, com /model.")
+    : session.status === "exited" || session.view === "chat"
+      ? plain(session.usage?.model ? [session.usage.model, effortLabel(session.usage.effort)].filter(Boolean).join(" · ") : statusLabel(session), session.view === "chat" && session.usage?.model ? "Troque o modelo no campo de mensagem." : undefined)
+      : <ModelMenu session={session} onCommand={onCommand} compact />;
+
   return (
     <div
       className="tabs"
@@ -79,26 +92,28 @@ export function SessionTabs({ session, project, shells, files, active, onSelect,
           setMenuAt({ x: e.clientX, y: e.clientY });
         }}
       >
+        {/* O botão cobre a aba toda (escolhe a aba); o menu de modelo fica por cima dele. */}
         <button
           type="button"
           role="tab"
           aria-selected={active === "claude"}
-          className="tab-main"
+          className="tab-main tab-hit"
+          aria-label={session.kind === "maestro" ? "Maestro" : agentName(session)}
           title={[session.title, session.summary].filter(Boolean).join("\n")}
           onClick={() => onSelect("claude")}
-        >
-          {session.kind === "maestro" ? (
-            <img className="maestro-baton" src={LOGO} alt="" width={16} height={16} />
-          ) : project ? (
-            <Monogram project={project} size={16} />
-          ) : (
-            <span className="tab-claude"><ClaudeIcon /></span>
-          )}
-          <span className="tab-text">
-            {/* O título da sessão já está no cabeçalho logo abaixo (e na dica desta aba): aqui a aba diz o que ela é. */}
-            <span className="tab-title">{session.kind === "maestro" ? "Maestro" : agentName(session)}</span>
+        />
+        {session.kind === "maestro" ? (
+          <img className="maestro-baton" src={LOGO} alt="" width={22} height={22} />
+        ) : (
+          <span className="tab-agent" data-agent={isCodex(session) ? "codex" : "claude"} aria-hidden="true">
+            {isCodex(session) ? <CodexIcon /> : <ClaudeIcon />}
           </span>
-        </button>
+        )}
+        <span className="tab-text tab-two">
+          {/* O título da sessão já está no cabeçalho logo abaixo (e na dica desta aba): aqui a aba diz o agente e o modelo. */}
+          <span className="tab-title">{session.kind === "maestro" ? "Maestro" : agentName(session)}</span>
+          <span className="tab-sub">{model}</span>
+        </span>
         {/* O status e o X dividem o lugar: com o mouse em cima, a bolinha vira o fechar. */}
         <span className="tab-end">
           <span className="tab-status">

@@ -10,6 +10,8 @@ type Props = {
   onCommand: (command: string) => void;
   /** Abre para cima (no campo de mensagem do chat). */
   up?: boolean;
+  /** Na 2ª linha da aba da sessão: texto pequeno, "Modelo · Esforço". */
+  compact?: boolean;
 };
 
 /**
@@ -17,7 +19,7 @@ type Props = {
  * modelos com descrição e o esforço numa fileira. A troca vai como `/model` e
  * `/effort` no terminal, igual a digitar; a statusLine confirma.
  */
-export function ModelMenu({ session, onCommand, up }: Props) {
+export function ModelMenu({ session, onCommand, up, compact }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const u = session.usage;
@@ -35,19 +37,25 @@ export function ModelMenu({ session, onCommand, up }: Props) {
     <div className="menu-anchor" ref={ref}>
       <button
         type="button"
-        className="model-btn"
+        className={compact ? "model-btn tab-model" : "model-btn"}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Modelo e esforço: ${label}`}
         data-tip={open ? undefined : "Trocar o modelo ou o esforço desta sessão"}
         onClick={() => setOpen((v) => !v)}
       >
-        <span>{u?.model ?? "Modelo"}</span>
-        {effort && <span className="model-btn-effort">{effort}</span>}
+        {compact ? (
+          <span>{[u?.model ?? "Modelo padrão", effort].filter(Boolean).join(" · ")}</span>
+        ) : (
+          <>
+            <span>{u?.model ?? "Modelo"}</span>
+            {effort && <span className="model-btn-effort">{effort}</span>}
+          </>
+        )}
         <DropdownIcon />
       </button>
       {open && (
-        <Popover anchor={ref} side={up ? "above-end" : "below-end"} onClose={() => setOpen(false)} className="menu menu-model" role="menu" aria-label="Modelo e esforço">
+        <Popover anchor={ref} side={up ? "above-end" : compact ? "below-start" : "below-end"} onClose={() => setOpen(false)} className="menu menu-model" role="menu" aria-label="Modelo e esforço">
           {blocked && <p className="menu-notice">{blocked}.</p>}
           {MODELS.map((m) => (
             <button key={m.alias} type="button" role="menuitemradio" aria-checked={alias === m.alias} disabled={!!blocked} onClick={() => pick(alias === m.alias ? null : modelCommand(m.alias))}>

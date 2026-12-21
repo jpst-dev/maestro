@@ -102,6 +102,10 @@ if (vitrine) {
     S("v7", "p3", null, "Atualizar React Native", "chore/react-native-0-82", "Subir o React Native e corrigir as quebras", u("Fable 5.2", "claude-fable-5-2", "high")),
     S("v6", "p4", "DS-31", "Tokens de espaçamento", "feature/DS-31-espacamento", "Grade de 4 px para margens e paddings"),
   ];
+  // ?vitrine&codex: duas sessões são do Codex (edição pessoal).
+  if (!firstRun && params.has("codex"))
+    for (const s of store.sessions as any[])
+      if (s.id === "v2" || s.id === "v7") Object.assign(s, { agent: "codex", launch: { agent: "codex", model: "gpt-5.5", effort: "high" }, usage: u("gpt-5.5", "gpt-5.5", "high") });
   const day = 86_400_000;
   const A = (id: string, projectId: string, key: string, title: string, pr: number, ago: number, more: Record<string, unknown> = {}) => ({
     id, projectId, projectName: repo(projectId), title: `${key} ${title}`, branch: `feature/${key}`, card: { key, url: `https://exemplo.atlassian.net/browse/${key}`, tracker: "jira" },

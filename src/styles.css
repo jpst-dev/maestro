@@ -456,6 +456,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-line { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
 .session-age { flex-shrink: 0; margin-left: auto; font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
 .session-sub { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.session-agent { flex-shrink: 0; font-size: var(--text-xs); color: var(--muted); }
 .session-sub-key { flex-shrink: 0; font-size: var(--text-xs); color: var(--muted); }
 .session-sub-key[data-tone="attention"] { color: var(--attention-text); }
 .session-sub-key[data-tone="danger"] { color: var(--danger-text); }
@@ -529,7 +530,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 /* Abas: só a escolhida tem a faixa do projeto e se funde ao cabeçalho;
    as outras mostram a sigla colorida e o × só no hover. */
 /* Abas como no protótipo Regência: largura fixa, cantos de cima arredondados; a escolhida vira a superfície do painel, com a linha da cor do projeto em cima. */
-.tabs { position: relative; display: flex; align-items: flex-end; gap: var(--space-1); padding: var(--space-1) var(--space-2) 0; height: 42px; flex-shrink: 0; background: color-mix(in srgb, var(--bg-deep) 70%, var(--panel)); border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tabs { position: relative; display: flex; align-items: flex-end; gap: var(--space-1); padding: var(--space-1) var(--space-2) 0; height: 46px; flex-shrink: 0; background: color-mix(in srgb, var(--bg-deep) 70%, var(--panel)); border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
 .tab { --tab-w: 168px; position: relative; display: flex; align-items: center; flex: 0 0 var(--tab-w); width: var(--tab-w); height: 34px; margin-bottom: -1px; padding-right: var(--space-1); border: 1px solid transparent; border-bottom: none; border-radius: var(--radius) var(--radius) 0 0; color: var(--muted); transition: color 0.15s var(--ease), background-color 0.15s var(--ease); }
 .tab:first-child { --tab-w: 232px; }
@@ -541,6 +542,26 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .tab[data-attention="true"] .tab-title { color: var(--text); font-weight: 600; }
 .tab > .icon-btn { flex-shrink: 0; width: var(--control-xs); height: var(--control-xs); visibility: hidden; }
 .tab-claude { display: inline-flex; color: var(--claude); }
+/* Aba da sessão: o agente num quadradinho e duas linhas (agente / modelo · esforço). O botão .tab-hit cobre a aba; o menu de modelo fica por cima. */
+.tab-session { gap: var(--space-2); height: 38px; padding-left: var(--space-2); }
+.tab-session > :not(.tab-hit) { position: relative; z-index: 1; pointer-events: none; }
+.tab-session .tab-end, .tab-session .tab-sub .menu-anchor, .tab-session .tab-sub [data-tip] { pointer-events: auto; }
+.tab-hit { position: absolute; inset: 0; z-index: 0; padding: 0; border-radius: inherit; }
+.tab-hit:focus-visible { outline-offset: -2px; }
+.tab-agent { display: grid; place-items: center; flex-shrink: 0; width: 22px; height: 22px; border-radius: var(--radius-sm); color: var(--claude); background: color-mix(in srgb, var(--claude) 16%, transparent); }
+.tab-agent[data-agent="codex"] { color: var(--text); background: color-mix(in srgb, var(--text) 10%, transparent); }
+.tab-agent svg { width: 14px; height: 14px; }
+.tab-session .maestro-baton { width: 22px; height: 22px; }
+.tab-two { flex-direction: column; justify-content: center; line-height: 1.15; }
+.tab-two .tab-title { font-size: var(--text-md); font-weight: 600; }
+.tab:not([data-selected="true"]) .tab-two .tab-title { font-weight: 500; }
+.tab-sub { display: flex; min-width: 0; }
+.tab-sub .menu-anchor { min-width: 0; }
+.tab-model { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-xs, 11px); font-weight: 400; }
+.model-btn.tab-model { max-width: none; height: auto; margin-left: calc(-1 * var(--space-1)); padding: 1px var(--space-1); gap: 2px; font-size: var(--text-xs, 11px); }
+.model-btn.tab-model > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.model-btn.tab-model svg { width: 12px; height: 12px; opacity: 0; transition: opacity 0.15s var(--ease); }
+.tab-session:hover .model-btn.tab-model svg, .model-btn.tab-model[aria-expanded="true"] svg, .model-btn.tab-model:focus-visible svg { opacity: 1; }
 .tab[data-preview] .tab-title { font-style: italic; }
 .tab-dirty { flex-shrink: 0; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--text); }
 .tab svg { flex-shrink: 0; }
@@ -1204,6 +1225,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
    para o nome caber inteiro mesmo em raia estreita (a chave do card desce para a atividade). */
 .board-proj { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 1 !important; min-width: 0; max-width: 100%; color: var(--muted); }
 .board-proj-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-agent { flex-shrink: 0; color: var(--muted); white-space: nowrap; }
 .board-age { margin-left: auto; padding-left: var(--space-2); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
 .board-age[data-old] { color: var(--attention-text); }
 .board-card-key { color: var(--accent); }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { isCodex } from "../lib/codex";
 import type { Project, Session } from "../types";
 import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
 import { DecisionList } from "./DecisionList";
@@ -211,10 +212,11 @@ export function Sidebar(p: Props) {
               <span className="session-title">{s.kind === "maestro" ? "Maestro do PDD" : displayTitle(s.title, s.card?.key, proj?.name, s.card ? p.cards[s.card.key]?.titulo : null)}</span>
               {g.age && <span className={compactTimes ? "sr-only" : "session-age"} data-tone={g.tone}>{g.age}</span>}
             </span>
-            {(subMono || key || detail) && (
+            {(subMono || key || detail || isCodex(s)) && (
               <span className="session-sub">
                 {subMono && <Monogram project={proj} size={14} />}
                 {key && <span className="session-sub-key mono" data-tone={g.tone}>{key}</span>}
+                {isCodex(s) && <span className="session-agent">{key ? "· Codex" : "Codex"}</span>}
                 {detail && <span className="session-detail" data-tone={g.tone}>{detail}</span>}
               </span>
             )}

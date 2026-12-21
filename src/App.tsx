@@ -1679,6 +1679,7 @@ export default function App() {
               onPin={(path) => setFileRequest((r) => ({ sessionId: current.id, action: "pin", path, n: (r?.n ?? 0) + 1 }))}
               onNewTerminal={() => newTerminal(current.id)}
               menu={sessionMenu}
+              onCommand={(command) => sendLine(current.id, command)}
             />
           )}
 
@@ -1724,7 +1725,7 @@ export default function App() {
               </div>
               <div className="session-strip-status">
                 <PrepInfo prep={current.prep} />
-                <SessionMeta session={current} chat={current.view === "chat"} onCommand={(command) => sendLine(current.id, command)} />
+                <SessionMeta session={current} />
               </div>
               <span className="header-actions">
                 {!isCodex(current) && <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
