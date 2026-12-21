@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { isCodex } from "../lib/codex";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
@@ -746,6 +747,7 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
               <span className="board-proj-name">{project.name}</span>
             </span>
           )}
+          {isCodex(session) && <span className="board-agent">{hideProject ? "Codex" : "· Codex"}</span>}
           {working && (
             <span className="meter board-card-meter" aria-hidden="true">
               <i />

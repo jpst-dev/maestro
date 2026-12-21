@@ -92,28 +92,45 @@ fn build_command(cwd: &str, argv: &[String]) -> CommandBuilder {
 ///
 /// Devolve `[programa, args...]` para iniciar direto, sem outro shell em volta.
 pub fn session_argv(claude: &[String], windows: bool, unix_shell: &str, powershell: &str) -> Vec<String> {
+    // `claude` digitado depois no terminal (ex.: `claude --resume <id>`)
+    // também leva os hooks e o MCP do app, para a aba seguir a conversa.
+    let sticky = claude
+        .windows(2)
+        .filter(|w| w[0] == "--settings" || w[0] == "--mcp-config")
+        .flat_map(|w| [w[0].clone(), w[1].clone()])
+        .collect::<Vec<_>>();
+    agent_session_argv(
+        claude,
+        &sticky,
+        "Claude Code não encontrado no PATH. Instale no PowerShell com: irm https://claude.ai/install.ps1 | iex (depois feche e abra o app).",
+        windows,
+        unix_shell,
+        powershell,
+    )
+}
+
+/// Igual a `session_argv` para qualquer CLI de agente (`argv[0]` é o
+/// programa, ex.: `codex`). `sticky` vai junto quando a pessoa digita o
+/// programa de novo no terminal da aba (PowerShell); `missing` aparece quando
+/// ele não está no PATH.
+pub fn agent_session_argv(argv: &[String], sticky: &[String], missing: &str, windows: bool, unix_shell: &str, powershell: &str) -> Vec<String> {
     if windows {
         // Get-Command -CommandType Application acha claude.exe/claude.cmd e
         // ignora claude.ps1, que a política de execução pode bloquear.
         let legacy = is_windows_powershell(powershell);
         let arg = |a: &String| if legacy { ps_quote(&ps51_native(a)) } else { ps_quote(a) };
-        let args = claude[1..].iter().map(arg).collect::<Vec<_>>().join(" ");
-        // `claude` digitado depois no terminal (ex.: `claude --resume <id>`)
-        // também leva os hooks e o MCP do app, para a aba seguir a conversa.
-        let hooks = claude
-            .windows(2)
-            .filter(|w| w[0] == "--settings" || w[0] == "--mcp-config")
-            .flat_map(|w| [arg(&w[0]), arg(&w[1])])
-            .collect::<Vec<_>>()
-            .join(" ");
+        let program = &argv[0];
+        let args = argv[1..].iter().map(arg).collect::<Vec<_>>().join(" ");
+        let hooks = sticky.iter().map(arg).collect::<Vec<_>>().join(" ");
         let line = format!(
-            "$c = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; \
-             if ($c) {{ $__cw = $c.Source; function global:claude {{ & $__cw @args {hooks} }}; & $c.Source {args} }} \
-             else {{ Write-Host 'Claude Code não encontrado no PATH. Instale no PowerShell com: irm https://claude.ai/install.ps1 | iex (depois feche e abra o app).' }}"
+            "$c = Get-Command {program} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; \
+             if ($c) {{ $__cw = $c.Source; function global:{program} {{ & $__cw @args {hooks} }}; & $c.Source {args} }} \
+             else {{ Write-Host {} }}",
+            ps_quote(missing)
         );
         vec![powershell.into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), line]
     } else {
-        let line = claude.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
+        let line = argv.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
         vec![
             unix_shell.into(),
             "-l".into(),
@@ -243,6 +260,17 @@ pub fn prompt_with_context(prompt: Option<String>, context_path: Option<&str>) -
 pub struct GrantRequest {
     pub auto_mode: serde_json::Value,
     pub system_prompt: String,
+}
+
+/// Aba do Codex (ver `codex.rs`): modelo, esforço e se os hooks do app rodam
+/// sem a confiança do `/hooks`.
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexRequest {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub bypass_hook_trust: bool,
 }
 
 /// Sem aspas duplas: o Windows PowerShell 5.1 as perde ao passar argumentos a um executável.
@@ -434,6 +462,7 @@ pub fn pty_spawn(
     resume: Option<ResumeRequest>,
     shell: Option<bool>,
     grant: Option<GrantRequest>,
+    codex: Option<CodexRequest>,
 ) -> Result<(), String> {
     // Aba reaberta cuja worktree foi apagada por fora do app.
     if !std::path::Path::new(&cwd).is_dir() {
@@ -461,6 +490,58 @@ pub fn pty_spawn(
             c.cwd(&cwd);
             c.env("TERM", "xterm-256color");
             c.env("COLORTERM", "truecolor");
+            c
+        }
+        // Aba do Codex: mesmo terminal, outro programa (ver `codex.rs`).
+        None if codex.is_some() => {
+            let req = codex.as_ref().unwrap();
+            let port = *mcp.port.lock().unwrap();
+            let endpoint = port
+                .filter(|_| activity::valid_session_id(&id))
+                .map(|port| crate::codex::Endpoint { port, token: &mcp.token, session_id: &id });
+            let prompt = match context.filter(|c| !c.trim().is_empty()) {
+                Some(text) => {
+                    let f = dir.join(format!("{id}.task.md"));
+                    std::fs::write(&f, text).map_err(|e| e.to_string())?;
+                    prompt_with_context(prompt, Some(&hook_path(&f, cfg!(windows))))
+                }
+                None => prompt_with_context(prompt, None),
+            };
+            let resume = resume.filter(|r| activity::is_session_id(&r.session_id));
+            let resumed = resume.as_ref().filter(|r| crate::codex::conversation_exists(r, crate::codex::codex_home().as_deref()));
+            if resume.is_some() && resumed.is_none() {
+                let _ = app.emit(
+                    "pty://output",
+                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into() },
+                );
+            }
+            let prompt = match &resume { Some(r) => r.followup.clone(), None => prompt };
+            let launch = crate::codex::Launch {
+                extra: extra_args.as_deref().unwrap_or(""),
+                model: req.model.as_deref(),
+                effort: req.effort.as_deref(),
+                bypass_hook_trust: req.bypass_hook_trust,
+            };
+            let (argv, sticky) = crate::codex::codex_argv(&launch, endpoint.as_ref(), resumed, prompt.as_deref());
+            let unix_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+            #[cfg(windows)]
+            let powershell = find_powershell();
+            #[cfg(not(windows))]
+            let powershell = String::new();
+            let argv = agent_session_argv(
+                &argv,
+                &sticky,
+                "Codex não encontrado no PATH. Instale com: npm install -g @openai/codex (depois feche e abra o app).",
+                cfg!(windows),
+                &unix_shell,
+                &powershell,
+            );
+            let mut c = CommandBuilder::new(&argv[0]);
+            c.args(&argv[1..]);
+            c.cwd(&cwd);
+            c.env("TERM", "xterm-256color");
+            c.env("COLORTERM", "truecolor");
+            c.env(crate::codex::TOKEN_ENV, &mcp.token);
             c
         }
         None => {
@@ -554,6 +635,9 @@ pub fn pty_spawn(
         .insert(id.clone(), Session { master: pair.master, writer, child });
 
     // Observa os arquivos escritos pelos hooks e pela statusLine.
+    // O histórico do Codex tem outro formato: a aba dele fica só no terminal.
+    let chat = codex.is_none();
+    let codex_effort = codex.as_ref().and_then(|c| c.effort.clone()).filter(|e| crate::codex::valid_effort(e));
     {
         let permissions = mcp.permissions.clone();
         let app = app.clone();
@@ -567,6 +651,8 @@ pub fn pty_spawn(
             let mut transcript: Option<std::path::PathBuf> = None;
             let mut transcript_offset = 0u64;
             let mut replay = false;
+            // Codex não tem statusLine: o modelo vem nos próprios hooks.
+            let mut codex_model: Option<String> = None;
             loop {
                 // Detecta o fim do processo aqui também: no Windows a leitura
                 // do terminal não termina sozinha quando o processo sai.
@@ -587,7 +673,8 @@ pub fn pty_spawn(
                 for line in activity::read_new_lines(&events_file, &mut offset) {
                     if let Ok(ev) = serde_json::from_str(&line) {
                         // `/clear` e `--resume` trocam de arquivo: o chat recomeça.
-                        if let Some(path) = crate::transcript::transcript_path(&ev)
+                        if chat
+                            && let Some(path) = crate::transcript::transcript_path(&ev)
                             && transcript.as_ref() != Some(&path)
                         {
                             transcript = Some(path);
@@ -598,6 +685,14 @@ pub fn pty_spawn(
                             let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: true, replay, entries: vec![] });
                         }
                         changed |= activity::apply_event(&mut current, &ev);
+                        if !chat
+                            && let Some(m) = ev["model"].as_str().filter(|m| !m.is_empty())
+                            && codex_model.as_deref() != Some(m)
+                        {
+                            codex_model = Some(m.to_string());
+                            let usage = Usage { model: Some(m.to_string()), model_id: Some(m.to_string()), effort: codex_effort.clone(), ..Default::default() };
+                            let _ = app.emit("pty://usage", UsageEvent { id: id.clone(), usage });
+                        }
                     }
                 }
                 if let Some(path) = &transcript {

@@ -102,6 +102,10 @@ if (vitrine) {
     S("v7", "p3", null, "Atualizar React Native", "chore/react-native-0-82", "Subir o React Native e corrigir as quebras", u("Fable 5.2", "claude-fable-5-2", "high")),
     S("v6", "p4", "DS-31", "Tokens de espaçamento", "feature/DS-31-espacamento", "Grade de 4 px para margens e paddings"),
   ];
+  // ?vitrine&codex: duas sessões são do Codex (edição pessoal).
+  if (!firstRun && params.has("codex"))
+    for (const s of store.sessions as any[])
+      if (s.id === "v2" || s.id === "v7") Object.assign(s, { agent: "codex", launch: { agent: "codex", model: "gpt-5.5", effort: "high" }, usage: u("gpt-5.5", "gpt-5.5", "high") });
   const day = 86_400_000;
   const A = (id: string, projectId: string, key: string, title: string, pr: number, ago: number, more: Record<string, unknown> = {}) => ({
     id, projectId, projectName: repo(projectId), title: `${key} ${title}`, branch: `feature/${key}`, card: { key, url: `https://exemplo.atlassian.net/browse/${key}`, tracker: "jira" },
@@ -368,6 +372,13 @@ mockIPC(
           return null;
         }
         const r = a.resume;
+        // Aba do Codex: só o aviso do que abriria (a linha real tem hooks e MCP por -c).
+        if (a.codex) {
+          const args = [a.codex.model && `-m ${a.codex.model}`, a.codex.effort && `-c model_reasoning_effort="${a.codex.effort}"`].filter(Boolean).join(" ");
+          setTimeout(() => emit("pty://output", { id: a.id, data: `\x1b[2m$ codex${r ? ` resume ${r.sessionId}` : ""} ${args} (+ hooks e MCP do Maestro)\x1b[0m\r\n\r\n\x1b[1m>_ OpenAI Codex\x1b[0m\r\n\x1b[2mdirectory: ${a.cwd}\x1b[0m\r\n\r\n› ` }), 50);
+          if (a.codex.model) setTimeout(() => emit("pty://usage", { id: a.id, model: a.codex.model, modelId: a.codex.model, effort: a.codex.effort, contextPercent: null, fiveHour: null, sevenDay: null }), 120);
+          return null;
+        }
         // Concessão do PDD: o autoMode vai no --settings; aqui só o aviso.
         const grant = a.grant ? `\x1b[2m  --append-system-prompt "${a.grant.systemPrompt}"\x1b[0m\r\n\x1b[2m  autoMode.allow: ${a.grant.autoMode.allow.length} · hard_deny: ${a.grant.autoMode.hard_deny.length}\x1b[0m\r\n` : "";
         const text = r

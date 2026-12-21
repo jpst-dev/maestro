@@ -233,6 +233,20 @@ describe("ferramentas", () => {
     expect((await runTool("read_session", { session: "nada" }, c)).text).toContain("PF-1 (PF-1 · Endpoint)");
   });
 
+  it("aba do Codex: read_session traz o último pedido e a última resposta; send_to_session fala com o Codex", async () => {
+    const codex: Session = { id: "cx", projectId: "p1", title: "Plano no Codex", status: "finished", branch: "feature/x", cwd: "c", agent: "codex", summary: "Escreva o plano", lastMessage: "Plano em docs/plano.md" };
+    const sendText = vi.fn(async () => {});
+    const c = ctx({ sessions: [...sessions, codex], sendText, transcript: () => [] });
+    const r = await runTool("read_session", { session: "codex" }, c);
+    expect(r.text).toContain('"agent": "Codex"');
+    expect(r.text).toContain("Último pedido: Escreva o plano\n\nÚltima resposta do Codex:\nPlano em docs/plano.md");
+    const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
+    expect(list.map((x: { agent: string }) => x.agent)).toEqual(["Claude", "Codex"]);
+    const sent = await runTool("send_to_session", { session: "codex", message: "revisei: 2 ajustes" }, c);
+    expect(sent.text).toBe('Mensagem enviada ao Codex da sessão "Plano no Codex". Acompanhe com read_session.');
+    expect(sendText).toHaveBeenCalledWith("cx", expect.stringContaining("revisei: 2 ajustes"), "s1");
+  });
+
   it("send_to_session só com a sessão parada, marcando a origem", async () => {
     const sendText = vi.fn(async () => {});
     const mk = (status: Session["status"]): Session => ({ id: "alvo", projectId: "p1", title: "Alvo", status, branch: null, cwd: "c" });

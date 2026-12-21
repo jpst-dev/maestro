@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, State};
 
 pub const SERVER_NAME: &str = "claude-workspace";
-const SESSION_HEADER: &str = "X-Claude-Workspace-Session";
+pub const SESSION_HEADER: &str = "X-Claude-Workspace-Session";
 
 /// Chamadas esperando o frontend: id -> canal da resposta (sucesso, texto).
 type Pending = Arc<Mutex<HashMap<u64, Sender<(bool, String)>>>>;
@@ -155,12 +155,12 @@ pub fn tools() -> Value {
         },
         {
             "name": "list_sessions",
-            "description": "Lista as sessões abertas no Maestro: projeto, título, estado, resumo do último pedido, branch, pasta, card do ME.PRO, tarefa mãe (parent), raia no quadro e o PR/MR (CI, review, conflito). Use para acompanhar as subtarefas de uma PI.",
+            "description": "Lista as sessões abertas no Maestro: projeto, título, estado, resumo do último pedido, branch, pasta, card do ME.PRO, tarefa mãe (parent), raia no quadro, o agente da aba (Claude ou Codex) e o PR/MR (CI, review, conflito). Use para acompanhar as subtarefas de uma PI.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "read_session",
-            "description": "Lê outra sessão do Maestro: estado, PR/MR e as últimas mensagens da conversa (pedidos, respostas e ferramentas usadas). Use para saber em que pé está uma subtarefa antes de responder sobre ela.",
+            "description": "Lê outra sessão do Maestro: estado, PR/MR e as últimas mensagens da conversa (pedidos, respostas e ferramentas usadas; numa aba do Codex, o último pedido e a última resposta). Use para saber em que pé está uma subtarefa antes de responder sobre ela.",
             "inputSchema": { "type": "object", "properties": {
                 "session": { "type": "string", "description": "Chave do card (ex.: PF-123), título ou parte do título da sessão." },
                 "last": { "type": "integer", "description": "Quantos itens da conversa trazer (padrão 12, máximo 60)." }
@@ -168,7 +168,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "send_to_session",
-            "description": "Manda uma mensagem ao Claude de outra sessão. Ela chega colada e marcada como vinda desta aba, e o Claude de lá a trata como pedido de outro agente, não do usuário. Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado) ou pedir trabalho que o usuário já aprovou. Não escreva que o usuário autorizou algo: a outra sessão não tem como conferir. O que precisa do usuário (push, abrir MR, gravar em ambiente compartilhado, mudar status de card, usar credenciais) ele pede na própria aba.",
+            "description": "Manda uma mensagem ao agente de outra sessão (Claude Code ou Codex; veja `agent` em list_sessions). Ela chega colada e marcada como vinda desta aba, e o agente de lá a trata como pedido de outro agente, não do usuário. Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado) ou pedir trabalho que o usuário já aprovou. Não escreva que o usuário autorizou algo: a outra sessão não tem como conferir. O que precisa do usuário (push, abrir MR, gravar em ambiente compartilhado, mudar status de card, usar credenciais) ele pede na própria aba.",
             "inputSchema": { "type": "object", "properties": {
                 "session": { "type": "string", "description": "Chave do card, título ou parte do título da sessão." },
                 "message": { "type": "string", "description": "O texto a mandar." }
@@ -380,11 +380,16 @@ pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall, hook
             // o evento; o pedido de permissão pode esperar a decisão do chat.
             // Resposta vazia = sem decisão.
             if let Some(id) = req.url().strip_prefix("/hook/") {
-                let id = id.split('?').next().unwrap_or_default().to_string();
+                let (id, query) = id.split_once('?').unwrap_or((id, ""));
+                let id = id.to_string();
+                // Codex: o pedido de permissão é respondido no terminal; o app só registra.
+                let codex = query.split('&').any(|kv| kv == "agent=codex");
                 if crate::activity::append_event(&id, &body).is_err() {
                     return respond_empty(req, 400);
                 }
-                let decision = serde_json::from_str::<Value>(&body).ok().and_then(|ev| hook(&id, &ev));
+                let decision = serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|ev| if codex && ev["hook_event_name"] == "PermissionRequest" { None } else { hook(&id, &ev) });
                 return match decision.and_then(|d| serde_json::from_str::<Value>(&d).ok()) {
                     Some(d) => respond(req, 200, Some(d)),
                     None => respond_empty(req, 200),
@@ -569,8 +574,10 @@ mod tests {
         assert_eq!(post_to(port, "/hook/..%2Fx", "segredo", "{}").0, 400);
         // Pedido de permissão: a resposta é a decisão que o app devolveu.
         assert_eq!(post_to(port, &format!("/hook/{id}"), "segredo", r#"{"hook_event_name":"PermissionRequest"}"#), (200, r#"{"ok":1}"#.to_string()));
+        // Codex: o pedido é respondido no terminal, o app só registra (sem segurar).
+        assert_eq!(post_to(port, &format!("/hook/{id}?agent=codex"), "segredo", r#"{"hook_event_name":"PermissionRequest"}"#), (200, String::new()));
         let mut offset = 0;
-        assert_eq!(crate::activity::read_new_lines(&f, &mut offset), [r#"{"hook_event_name":"Stop"}"#, r#"{"hook_event_name":"PermissionRequest"}"#]);
+        assert_eq!(crate::activity::read_new_lines(&f, &mut offset), [r#"{"hook_event_name":"Stop"}"#, r#"{"hook_event_name":"PermissionRequest"}"#, r#"{"hook_event_name":"PermissionRequest"}"#]);
         let _ = std::fs::remove_file(&f);
     }
 

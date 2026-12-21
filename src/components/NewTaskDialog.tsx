@@ -11,6 +11,9 @@ import { draftPlan, emptyDraft, finalPrompt, mustChoose, promptDraft, promptToSe
 import { withRequest, parseSource, planTask, SOURCE_HINT, withTemplate, type IssueDetails, type Source, type TaskPlan, type TemplateOrigin } from "../lib/source";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { MODE_LABEL } from "../lib/chat";
+import { EDITION } from "../lib/edition";
+import { CODEX_EFFORTS, codexEffortLabel, validCodexModel } from "../lib/codex";
+import type { Agent, Launch } from "../types";
 import type { Settings } from "../lib/storage";
 import type { MeproCard } from "../lib/mepro";
 import { displayTitle } from "../lib/projects";
@@ -63,6 +66,10 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const mode = manualMode || settings.permissionMode;
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  // Agente da aba (só na edição pessoal): o Codex tem modelo e esforço próprios.
+  const [agent, setAgent] = useState<Agent>("claude");
+  const [codexModel, setCodexModel] = useState("");
+  const [codexEffort, setCodexEffort] = useState("");
   // Arquivos para a aba maestro (copiados para a pasta do PDD ao abrir).
   const [files, setFiles] = useState<string[]>([]);
   // Worktrees existentes: só lidas quando a pessoa pede (a leitura é lenta em
@@ -255,7 +262,14 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     { value: modelOpts.find(m => m.value === launch.model)?.label ?? launch.model ?? "Modelo da conta", from: origins.model },
     { value: effortOpts.find(e => e.value === launch.effort)?.label ?? launch.effort ?? "Esforço padrão", from: origins.effort },
   ];
-  const launchSummary = effective.map(item => item.value).join(" · ");
+  const codex = EDITION.codex && agent === "codex" && !maestroKey;
+  const codexModelBad = codex && !!codexModel.trim() && !validCodexModel(codexModel.trim());
+  const launchSummary = codex
+    ? ["Codex", codexModel.trim() || settings.codexModel || "modelo do config.toml", codexEffortLabel(codexEffort || settings.codexEffort) ?? "esforço padrão"].join(" · ")
+    : effective.map(item => item.value).join(" · ");
+  /** O que a sessão guarda para abrir: no Codex, só o agente, o modelo e o esforço escolhidos aqui. */
+  const launchToSave = (): Launch =>
+    codex ? { agent: "codex", profileName: launch.profileName, model: codexModel.trim() || null, effort: codexEffort || null } : savedLaunch(resolved);
   // O que os Argumentos extras impõem: o campo do Avançado não mostra esse valor.
   const forced = effective.filter(item => item.from === "cli").map(item => item.value);
   const maestroSummary = [pickLabel(model, settings.maestroModel || settings.model, modelOpts), pickLabel(effort, settings.maestroEffort || settings.effort, effortOpts, "esforço")].join(" · ");
@@ -299,7 +313,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
       setError(null);
       const bug = { key: classified.work.key, title: classified.card.titulo ?? classified.work.key };
       try {
-        await onCreate(projectId, draftPlan(investigationPlan(bug, project.name), draft, savedLaunch(resolved)), { kind: "main" });
+        await onCreate(projectId, draftPlan(investigationPlan(bug, project.name), draft, launchToSave()), { kind: "main" });
       } catch (e) {
         setError(String(e));
         setBusy(false);
@@ -319,7 +333,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
     // Tarefa de PDD ou de Bug entra no grupo dele; Bug cria (ou reusa) a tarefa do projeto.
     // O que está no editor é o que vai (no Bug, com a chave da tarefa do projeto no lugar de {tarefa}).
     // A sessão guarda só o modelo e o esforço escolhidos (perfil ou ajuste manual); o resto segue as Configurações.
-    const asked = draftPlan(plan, draft, savedLaunch(resolved));
+    const asked = draftPlan(plan, draft, launchToSave());
     const full: TaskPlan =
       classified?.kind === "repo-task" || classified?.kind === "bug-task"
         ? { ...asked, parent: classified.parent, work: classified.work }
@@ -556,6 +570,15 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                   {settings.agentProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               </div>
+              {EDITION.codex && (
+                <div className="field task-select">
+                  <label htmlFor="task-agent">Agente</label>
+                  <select id="task-agent" value={agent} onChange={e => setAgent(e.target.value as Agent)}>
+                    <option value="claude">Claude Code</option>
+                    <option value="codex">Codex</option>
+                  </select>
+                </div>
+              )}
             </div>
             <PromptEditor
               id="task-request"
@@ -568,9 +591,35 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
             />
             <details className="advanced launch-advanced">
               <summary>
-                Avançado <span className="advanced-sum" data-warn={warnings.length > 0 || undefined}>{launchSummary}</span>
+                Avançado <span className="advanced-sum" data-warn={(codex ? codexModelBad : warnings.length > 0) || undefined}>{launchSummary}</span>
               </summary>
               <div className="advanced-body">
+                {codex ? (
+                <div className="task-launch task-launch-2">
+                  <label>
+                    <span className="muted small">Modelo</span>
+                    <input
+                      className="mono"
+                      value={codexModel}
+                      onChange={(e) => setCodexModel(e.target.value)}
+                      placeholder={settings.codexModel || "Do config.toml"}
+                      aria-label="Modelo do Codex"
+                      aria-invalid={codexModelBad || undefined}
+                    />
+                  </label>
+                  <label>
+                    <span className="muted small">Esforço</span>
+                    <select value={codexEffort} onChange={(e) => setCodexEffort(e.target.value)} aria-label="Esforço do Codex">
+                      <option value="">{codexEffortLabel(settings.codexEffort) ? `Padrão (${codexEffortLabel(settings.codexEffort)})` : "Do config.toml"}</option>
+                      {CODEX_EFFORTS.map((x) => (
+                        <option key={x.level} value={x.level}>
+                          {x.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                ) : (
                 <div className="task-launch">
                   <label>
                     <span className="muted small">Modo</span>
@@ -605,9 +654,12 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
                     </select>
                   </label>
                 </div>
+                )}
+                {codexModelBad && <p className="small hint warning-text">Modelo com caracteres inválidos: o Codex abre com o do config.toml.</p>}
+                {codex && <p className="small hint">O modo de permissão do Codex vem do config.toml dele (ou dos argumentos extras nas Configurações).</p>}
                 {/* Fechado, o resumo já fica amarelo; as frases aparecem aqui, ao lado do que dá para mudar. */}
-                {warnings.map(w => <p key={w} className="small hint warning-text">{w}</p>)}
-                {forced.length > 0 && (
+                {!codex && warnings.map(w => <p key={w} className="small hint warning-text">{w}</p>)}
+                {!codex && forced.length > 0 && (
                   <div className="profile-origins">
                     {forced.map(value => (
                       <span key={value} data-origin="cli">{value} · Argumentos extras</span>

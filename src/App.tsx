@@ -64,6 +64,7 @@ import { LOGO } from "./lib/logo";
 import { SessionMeta } from "./components/UsageInfo";
 import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
+import { codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { acceptedStatus, evidencePrompt, meproKey, mrEvent, nextStatus, parentStatus, trackCard, WAITING_BUILD, type MeproCard, type MeproEvent } from "./lib/mepro";
@@ -532,7 +533,7 @@ export default function App() {
     const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView, launch, permissionMode: launch?.mode ?? undefined, ...(plan.investigation && { kind: "investigation" as const }) };
+    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: launch?.agent === "codex" ? "terminal" : settings.defaultView, launch, permissionMode: launch?.mode ?? undefined, ...(launch?.agent === "codex" && { agent: "codex" as const }), ...(plan.investigation && { kind: "investigation" as const }) };
     // A aba provisória vira a de verdade (mesmo id); se ela foi fechada no meio, nada abre.
     if (opening) {
       if (!sessionsRef.current.some((s) => s.id === id)) return session;
@@ -1236,7 +1237,7 @@ export default function App() {
   };
   const toggleChat = () => {
     const cur = sessionsRef.current.find((s) => s.id === selectedId);
-    if (cur) setSessionView(cur.id, cur.view === "chat" ? "terminal" : "chat");
+    if (cur && !isCodex(cur)) setSessionView(cur.id, cur.view === "chat" ? "terminal" : "chat");
   };
   /** Mensagem do chat; comandos que abrem tela interativa mostram o terminal. */
   const sendFromChat = (id: string, text: string) => {
@@ -1678,6 +1679,7 @@ export default function App() {
               onPin={(path) => setFileRequest((r) => ({ sessionId: current.id, action: "pin", path, n: (r?.n ?? 0) + 1 }))}
               onNewTerminal={() => newTerminal(current.id)}
               menu={sessionMenu}
+              onCommand={(command) => sendLine(current.id, command)}
             />
           )}
 
@@ -1723,10 +1725,10 @@ export default function App() {
               </div>
               <div className="session-strip-status">
                 <PrepInfo prep={current.prep} />
-                <SessionMeta session={current} chat={current.view === "chat"} onCommand={(command) => sendLine(current.id, command)} />
+                <SessionMeta session={current} />
               </div>
               <span className="header-actions">
-                <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
+                {!isCodex(current) && <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
                   <button
                     type="button"
                     aria-pressed={onClaude && current.view !== "chat"}
@@ -1749,7 +1751,7 @@ export default function App() {
                   >
                     <ChatIcon /> Chat
                   </button>
-                </div>
+                </div>}
                 <button
                   type="button"
                   className="icon-btn"
@@ -1819,7 +1821,8 @@ export default function App() {
                 sessionId={s.id}
                 cwd={s.cwd}
                 // Ao retomar, o modo vem da conversa (pode ter mudado); o da Nova tarefa só vale na primeira abertura.
-                claudeArgs={launchArgs(settings.claudeArgs, settings, s.status === "paused" ? { ...s.launch, mode: null } : s.launch)}
+                claudeArgs={isCodex(s) ? settings.codexArgs : launchArgs(settings.claudeArgs, settings, s.status === "paused" ? { ...s.launch, mode: null } : s.launch)}
+                codex={isCodex(s) ? codexLaunch(settings, s.launch) : null}
                 prompt={s.prompt}
                 context={s.context}
                 externalMcp={externalMcp}

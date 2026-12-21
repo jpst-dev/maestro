@@ -5,6 +5,7 @@ import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";
+import { agentName } from "../lib/codex";
 import { BUILD_NAME, buildHint, buildsOf, cardStatus, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { ThreadList } from "./ThreadList";
@@ -248,6 +249,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
   const maestro = session.kind === "maestro";
   const lines = taskLines(session, project.name, card, where);
   const u = session.usage;
+  const agent = agentName(session);
   const { count: shells, now } = useShells(session.id);
   // A lista vem da conversa; o número do rodapé confirma quantos ainda rodam.
   const bg = useMemo(() => backgroundShells(entries), [entries]);
@@ -269,7 +271,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
           <Tile
             label="Contexto"
             level={level}
-            tip="Quanto da conversa cabe antes de o Claude compactar sozinho"
+            tip={`Quanto da conversa cabe antes de o ${agent} compactar sozinho`}
             value={
               ctx == null ? (
                 "—"
@@ -287,7 +289,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
           <Tile
             label="Tarefas"
             value={todos?.length ? `${todoDone} de ${todos.length}` : "—"}
-            sub={!todos?.length ? "Sem lista do Claude" : doing ? (doing.activeForm ?? doing.content) : todoDone === todos.length ? "Tudo feito" : "Parado"}
+            sub={!todos?.length ? `Sem lista do ${agent}` : doing ? (doing.activeForm ?? doing.content) : todoDone === todos.length ? "Tudo feito" : "Parado"}
           />
           <Tile
             label="Alterações"
@@ -302,12 +304,12 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
             tip={branchSum?.base ? `${branchSum.ahead} commit(s) à frente e ${branchSum.behind} atrás de ${branchSum.base}` : undefined}
           />
           <Tile
-            label="Tempo do Claude"
+            label={`Tempo do ${agent}`}
             value={u?.apiDurationMs != null ? formatDuration(u.apiDurationMs) : "—"}
             sub={u?.costUsd != null ? `${formatCost(u.costUsd)} estimado` : u?.durationMs != null ? `aberta há ${formatDuration(u.durationMs)}` : "Aparece depois da primeira resposta"}
             tip={
               u?.apiDurationMs != null
-                ? `Tempo do Claude respondendo${u.durationMs != null ? `; sessão aberta há ${formatDuration(u.durationMs)}` : ""}${u.costUsd != null ? ". Custo estimado com preço de API; no plano, não é cobrado à parte" : ""}`
+                ? `Tempo do ${agent} respondendo${u.durationMs != null ? `; sessão aberta há ${formatDuration(u.durationMs)}` : ""}${u.costUsd != null ? ". Custo estimado com preço de API; no plano, não é cobrado à parte" : ""}`
                 : undefined
             }
           />
@@ -315,7 +317,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
         {level && level !== "ok" && (
           <div className="summary-ctx-warn" data-level={level}>
             <span>Perto da compactação automática. Compacte agora para escolher o momento.</span>
-            <button type="button" className="btn btn-ghost btn-xs" disabled={!canCompact} data-tip={canCompact ? "Rodar /compact" : "Espere o Claude parar"} onClick={() => onCommand("/compact")}>
+            <button type="button" className="btn btn-ghost btn-xs" disabled={!canCompact} data-tip={canCompact ? "Rodar /compact" : `Espere o ${agent} parar`} onClick={() => onCommand("/compact")}>
               Compactar
             </button>
           </div>
