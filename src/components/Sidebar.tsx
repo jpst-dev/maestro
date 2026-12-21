@@ -33,6 +33,7 @@ type Props = {
   onQuery: (query: string) => void;
   decisions: DecisionRow[];
   reviews?: ReviewItem[];
+  activeReview?: string | null;
   onReview?: (id: string) => void;
   pending: number;
   onDecision: (id: string, key: string) => void;
@@ -390,7 +391,7 @@ export function Sidebar(p: Props) {
           <p className="muted small empty-filter">{searching ? "Nenhuma sessão com esse nome." : "Nada esperando por você agora."}</p>
         )}
         {queue ? (
-          <DecisionList reviews={reviews} firstReviewRef={firstReviewRef} onReview={p.onReview} rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
+          <DecisionList activeReview={p.activeReview} reviews={reviews} firstReviewRef={firstReviewRef} onReview={p.onReview} rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
             projectName={s => projectOf(s)?.name ?? s.projectId} onOpen={p.onDecision} lastFact={p.lastFact} />
         ) : <>
         {groups.pdds.length > 0 && (

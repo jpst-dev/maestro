@@ -28,6 +28,12 @@ Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação
 - Preserve as listas ao voltar aos filtros e descarte os dados em caso de recusa de acesso ou troca de conta. Mantenha os relatórios privados, sob demanda e sem modelo. Diferencie o que foi testado com dados fictícios do que foi conferido na REST autenticada, no MCP e na interface.
 - A edição pessoal deve funcionar sem ME.PRO configurado. Confira a ausência de chamadas corporativas na prévia e use apenas dados fictícios nos testes.
 
+## Revisão privada de MRs
+
+- Abrir a revisão só consulta o GitLab e o histórico local. Preserve a sessão que ficou em segundo plano. Não crie worktree, PTY ou tarefa, nem execute receitas. A análise manual exige confirmação do conteúdo e do destino. A prévia usa dados fictícios e nunca chama o modelo.
+- Confira conta, projeto, atribuição e versão antes e depois de cada execução. Se o pedido sair da fila, retire apenas aquele MR e descarte o resultado. Se perder o acesso, oculte o escopo. Só guarde achados de uma versão anterior com acesso confirmado. Preserve o histórico ilegível antes de recuperar registros e deixe versões futuras intactas.
+- Use o executor isolado e valide a compilação e os controles no mesmo processo antes de enviar conteúdo. Sem isolamento comprovado, mantenha o diff disponível e bloqueie o envio. Nunca repita automaticamente uma execução interrompida. Teste cancelamento, troca de revisão, foco e decisões urgentes em 900 × 600 com `scripts/review-preview.mjs`. O pré-teste local não comprova a compatibilidade com a política e a rede da empresa.
+
 ## Compatibilidade com o Claude Code
 
 - Ao alterar hooks, permissões, leitura de tela, histórico, retomada ou escrita no terminal, consulte o [guia de compatibilidade](docs/COMPATIBILIDADE.md). Registre a versão observada com `claude --version` e diferencie testes simulados de uma conversa real.

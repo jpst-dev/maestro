@@ -75,15 +75,13 @@ struct History {
 static WRITER: Mutex<()> = Mutex::new(());
 const STORAGE_ERROR: &str = "Não foi possível ler ou salvar as conclusões locais. Tente novamente.";
 
-fn preserve_unreadable(dir: &Path, data: &[u8]) -> std::io::Result<()> {
+fn preserve_unreadable(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    let prefix = format!("{name}.ilegivel-");
     // Se uma tentativa anterior não conseguiu substituir o original, a cópia já pode existir.
     for file in fs::read_dir(dir)? {
         let file = file?;
-        if file
-            .file_name()
-            .to_string_lossy()
-            .starts_with("review-history.json.ilegivel-")
+        if file.file_name().to_string_lossy().starts_with(&prefix)
             && file.file_type()?.is_file()
             && file.metadata()?.len() == data.len() as u64
             && fs::read(file.path())? == data
@@ -95,7 +93,7 @@ fn preserve_unreadable(dir: &Path, data: &[u8]) -> std::io::Result<()> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let mut backup = fs::File::create_new(dir.join(format!("review-history.json.ilegivel-{stamp}")))?;
+    let mut backup = private_file(&dir.join(format!("{prefix}{stamp}")), true)?;
     backup.write_all(data)?;
     backup.sync_all()
 }
@@ -122,7 +120,7 @@ fn update(
                 {
                     return Err(STORAGE_ERROR.into());
                 }
-                preserve_unreadable(dir, &data).map_err(|_| STORAGE_ERROR)?;
+                preserve_unreadable(dir, "review-history.json", &data).map_err(|_| STORAGE_ERROR)?;
                 recovered = true;
                 empty()
             }
@@ -206,6 +204,129 @@ pub fn set_review_done(app: tauri::AppHandle, id: String, revision: String, done
     })
     .map(|_| ())
 }
+// Os achados têm arquivo e versão próprios. Uma falha aqui não afeta o histórico
+// de conclusões do PR 1. O lock do sistema cobre a execução inteira entre instâncias.
+use crate::review_runner::Run;
+#[derive(Serialize, Deserialize)]
+struct Runs {
+    version: u32,
+    rows: Vec<Run>,
+}
+
+pub(crate) struct RunStore {
+    _lock: fs::File,
+    dir: std::path::PathBuf,
+    data: Runs,
+    pub recovered: bool,
+}
+
+fn private_file(path: &Path, create: bool) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    if create {
+        options.create_new(true);
+    } else {
+        options.create(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+impl RunStore {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        let lock = private_file(&dir.join("review-runs.lock"), false).map_err(|_| "storage")?;
+        lock.try_lock().map_err(|_| "busy")?;
+        let mut data = Runs {
+            version: 1,
+            rows: vec![],
+        };
+        let mut recovered = false;
+        match fs::read(dir.join("review-runs.json")) {
+            Ok(bytes) => {
+                let raw = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+                if let Some(value) = &raw {
+                    if value.get("version").is_some_and(|v| v != 1) {
+                        return Err("newer_history".into());
+                    }
+                    // Aproveitar as linhas compatíveis individualmente. O leitor do histórico
+                    // aceita campos adicionais, sem flexibilizar o schema de saída do Claude.
+                    if value["version"] == 1
+                        && let Some(rows) = value["rows"].as_array()
+                    {
+                        data.rows = rows
+                            .iter()
+                            .filter_map(|row| serde_json::from_value(row.clone()).ok())
+                            .collect();
+                    }
+                }
+                let canonical = serde_json::to_value(&data).map_err(|_| "storage")?;
+                if raw.as_ref() != Some(&canonical) {
+                    preserve_unreadable(dir, "review-runs.json", &bytes).map_err(|_| "storage")?;
+                    recovered = true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err("storage".into()),
+        }
+        let mut store = Self {
+            _lock: lock,
+            dir: dir.into(),
+            data,
+            recovered,
+        };
+        let mut rewrite = recovered;
+        for r in &mut store.data.rows {
+            if r.state == "running" {
+                r.state = "interrupted".into();
+                rewrite = true;
+            }
+        }
+        if rewrite {
+            store.write()?;
+        }
+        Ok(store)
+    }
+    fn write(&self) -> Result<(), String> {
+        use std::io::Write;
+        let temp = self.dir.join(format!("review-runs-{}.tmp", std::process::id()));
+        if temp.exists() {
+            fs::remove_file(&temp).map_err(|_| "storage")?;
+        }
+        let mut file = private_file(&temp, true).map_err(|_| "storage")?;
+        file.write_all(&serde_json::to_vec(&self.data).map_err(|_| "storage")?)
+            .map_err(|_| "storage")?;
+        file.sync_all().map_err(|_| "storage")?;
+        drop(file);
+        fs::rename(temp, self.dir.join("review-runs.json")).map_err(|_| "storage".into())
+    }
+    pub fn history(&self, id: &str, revision: &str) -> Vec<Run> {
+        self.data
+            .rows
+            .iter()
+            .rev()
+            .filter(|r| r.review_id == id)
+            .cloned()
+            .map(|mut r| {
+                if r.revision != revision {
+                    r.state = "stale".into();
+                }
+                r
+            })
+            .collect()
+    }
+    pub fn save(&mut self, run: &Run) -> Result<(), String> {
+        self.data
+            .rows
+            .retain(|r| !(r.review_id == run.review_id && r.revision == run.revision && r.id == run.id));
+        self.data.rows.push(run.clone());
+        self.write()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

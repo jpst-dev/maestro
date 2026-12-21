@@ -4,7 +4,7 @@ import type { ChangeState, TokenInfo } from "./board";
 import type { Settings } from "./storage";
 import type { MeproCard } from "./mepro";
 import { invoke } from "./diagnostics";
-import { mergeBatches, type ReviewBatch } from "./incomingReviews";
+import { mergeBatches, removeRequest, revokeScope, type ReviewBatch } from "./incomingReviews";
 import { listIncomingReviews, setReviewDone } from "./reviewApi";
 import { keysToRead, matchesReviewTask, resolveReviewCard, reviewMatchesWork, type CardMatch } from "./reviewCard";
 import type { ReviewItem } from "./reviewInbox";
@@ -14,6 +14,9 @@ type Context = {
   states: Record<string, ChangeState>; mepro: boolean; meproAccount: number;
   cardsAt: number; cards: Record<string, MeproCard>; trees: Record<string, MeproCard[]>;
   save: (ids: string[]) => void;
+  opened: string | null;
+  onDenied: () => void;
+  open: (id:string | null) => void;
 };
 
 type Association = { key: string | null; evidence: string };
@@ -30,7 +33,9 @@ export function useIncomingReviews(ctx: Context) {
   const request = useRef(0);
   const [snapshot, setSnapshot] = useState<{ source: object; batches: ReviewBatch[] }>({ source, batches: [] });
   const [loading, setLoading] = useState(false);
-  const [opened, open] = useState<string | null>(null);
+  const { opened, open } = ctx;
+  const currentId = useRef(opened);
+  currentId.current = opened;
   const [links, setLinks] = useState<Record<string, Association>>({});
   const [details, setDetails] = useState<Metadata>({ cards: {}, errors: {} });
   const selected = projects.filter(p => settings.reviewProjects?.includes(p.id)).map(p => p.id);
@@ -124,7 +129,27 @@ export function useIncomingReviews(ctx: Context) {
     const projectName = projects.filter(p => mr.localProjectIds.includes(p.id)).map(p => p.name).join(" / ");
     return { ...mr, cardMatch, projectName, works, stale, historyUnavailable };
   });
+  const remove = (id: string, reason: "denied" | "not_requested") => {
+    if (active.current !== source) return;
+    ++request.current;
+    setLoading(false);
+    const denied = reason === "denied";
+    const update = denied ? revokeScope : removeRequest;
+    setSnapshot(prev => ({ ...prev, batches: update(prev.batches, id) }));
+    const refused = denied ? batches.find(b => b.rows.some(row => row.id === id)) : null;
+    setLinks(prev => {
+      const next = { ...prev };
+      delete next[id];
+      for (const row of refused?.rows ?? []) delete next[row.id];
+      return next;
+    });
+    if (denied) ctx.onDenied();
+    else open(null);
+  };
   const current = items.find(mr => mr.id === opened);
+  useEffect(() => {
+    if (opened && !current) open(null);
+  }, [opened, current, open]);
   const link = (id: string, key: string | null) => setLinks(prev => ({ ...prev, [id]: { key, evidence: evidence(id) } }));
   const complete = async (mr: ReviewItem) => {
     if (!mr.revision || mr.stale || mr.historyUnavailable || loading) return;
@@ -132,9 +157,9 @@ export function useIncomingReviews(ctx: Context) {
     if (active.current !== source) return;
     setSnapshot(prev => ({ ...prev, batches: prev.batches.map(b => ({ ...b, rows: b.rows.map(r =>
       r.id === mr.id && r.revision === mr.revision ? { ...r, done: !mr.done, attention: null } : r) })) }));
-    open(null);
+    if (currentId.current === mr.id) open(null);
   };
-  return { items, selected, batches, loading, consult, open, current, link, complete, options, online, metadata, errors: details.errors };
+  return { items, selected, batches, loading, consult, remove, open, current, link, complete, options, online, metadata, errors: details.errors };
 }
 
 export type ReviewInbox = ReturnType<typeof useIncomingReviews>;

@@ -1144,6 +1144,82 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
   .report-list { border-left: none; padding-left: 0; }
   .report-tabs, .report-top, .report-page footer, .report-summary { flex-wrap: wrap; gap: var(--space-2); }
 }
+/* Revisão privada ocupa o centro, sem desmontar os filtros do Quadro. */
+.review-session ~ .board { display: none; }
+.review-session { flex: 1; display: flex; flex-direction: column; min-height: 0; font-size: var(--text-md); line-height: 1.5; overflow-wrap: anywhere; }
+.review-top, .review-heading, .review-session footer, .review-private, .review-file, .review-session > .review-note {
+  display: flex; align-items: center; gap: var(--space-2);
+}
+.review-top, .review-heading, .review-session footer { padding: var(--space-3) var(--space-5); }
+.review-top, .review-meta, .review-tabs .mono, .review-session summary { font-size: var(--text-sm); color: var(--muted); }
+.review-top strong { color: var(--text-secondary); }
+.review-top strong, .review-heading h1, .review-heading p { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.review-top > :not(strong), .review-heading .btn, .review-file svg, .review-side svg { flex-shrink: 0; }
+.review-session h1, .review-session h2, .review-session h3 { margin: 0; font-weight: 600; line-height: 1.3; }
+.review-heading { padding-top: 0; padding-bottom: var(--space-2); justify-content: space-between; }
+.review-heading > div { min-width: 0; }
+.review-heading h1 { font-size: var(--text-xl); letter-spacing: -.02em; }
+.review-heading p { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-sm); }
+.review-session h2, .review-session h3 { font-size: var(--text-base); }
+.review-session summary { cursor: pointer; }
+.review-session summary:hover { color: var(--text); }
+.review-context-toggle { display: none; }
+.review-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) 250px; grid-template-rows: minmax(0,1fr); }
+.review-main, .review-side { padding: var(--space-4) var(--space-5); overflow: auto; }
+.review-main:focus { outline: none; }
+.review-side { border-left: 1px solid var(--border); font-size: var(--text-sm); }
+.review-side h2 { margin: 0 0 var(--space-3); }
+.review-side .report-link, .review-findings button { max-width: 100%; text-align: left; }
+.review-side .report-link { display: flex; color: var(--muted); }
+.review-side .report-link[aria-pressed=true] { color: var(--accent); }
+.review-session .dialog-actions { margin: var(--space-3) 0; flex-wrap: wrap; }
+.review-details .dialog-actions .btn { flex: 1 0 auto; }
+.review-details { color: var(--text-secondary); margin-bottom: var(--space-5); }
+.review-details .incoming-card { margin: var(--space-3) 0; padding: var(--space-3); background: var(--raised); border-radius: var(--radius); flex-wrap: wrap; }
+.review-details form { display: flex; flex-wrap: wrap; width: 100%; gap: var(--space-2); }
+.review-details input { flex-basis: 100%; }
+.review-note { color: var(--text-secondary); font-size: var(--text-sm); background: var(--raised); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); margin: 0 0 var(--space-3); }
+.review-session > .review-note { justify-content: space-between; margin: var(--space-2) var(--space-5) 0; }
+.review-note .report-link { flex-shrink: 0; }
+.review-note summary { color: var(--text-secondary); }
+.review-file { background: var(--raised); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); border-radius: var(--radius) var(--radius) 0 0; }
+.review-file select { flex: 1; min-width: 0; background: var(--raised); color: var(--text-secondary); cursor: pointer; border: 0; font: inherit; }
+.review-code { background: var(--bg-deep); border-radius: 0 0 var(--radius) var(--radius); overflow-x: auto; font-size: var(--text-sm); line-height: 1.8; }
+.review-code > div { min-width: 100%; width: max-content; }
+.review-line { display: grid; grid-template-columns: 4ch 4ch 2ch auto; align-items: center; padding-inline: var(--space-2); gap: var(--space-2); }
+.review-line span { text-align: right; font-size: var(--text-xs); color: var(--muted); user-select: none; }
+.review-line code { white-space: pre; font: inherit; tab-size: 4; }
+.review-line b, .review-gap { text-align: center; }
+.review-gap { color: var(--muted); background: var(--raised); }
+.review-line[data-sign="+"] { background: var(--success-soft); }
+.review-line[data-sign="-"] { background: var(--danger-soft); }
+.review-line[data-sign="+"], .review-plus { color: var(--success-text); }
+.review-line[data-sign="-"], .review-minus { color: var(--danger-text); }
+.review-line:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.review-findings article { padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+.review-findings dl { display: grid; gap: var(--space-2); margin: var(--space-3) 0 0; }
+.review-findings dl > div { display: grid; grid-template-columns: 6em minmax(0,1fr); gap: var(--space-2); }
+.review-findings dt { color: var(--muted); }
+.review-findings dd { margin: 0; color: var(--text-secondary); white-space: pre-wrap; }
+.review-confirm, .review-findings { max-width: 860px; }
+.review-confirm p { color: var(--text-secondary); }
+.review-confirm details p { white-space: pre-wrap; }
+.review-main details:not(.review-note) { margin-block: var(--space-3); }
+.review-session footer { justify-content: space-between; border-top: 1px solid var(--border); padding-block: var(--space-2); }
+@container session-panel (max-width: 820px) {
+  .review-context-toggle { display: inline-flex; align-items: center; }
+  .review-body { grid-template-columns: minmax(0,1fr); }
+  .review-body[data-context=false] .review-side, .review-body[data-context=true] .review-main, .review-side h2:first-child { display: none; }
+  .review-side { border: 0; }
+  .review-side .dialog-actions .btn { flex-grow: 0; }
+  .review-side .report-link { margin-block: var(--space-1); }
+}
+@container session-panel (max-width: 480px) {
+  .review-tabs { gap: var(--space-3); }
+  .review-tabs .mono { display: none; }
+  .review-findings dl > div { grid-template-columns: 1fr; gap: 0; }
+}
+
 .board { position: relative; flex-grow: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--panel); container: board / inline-size; }
 /* Cabeçalho em uma linha: voltar, título, resumo das raias; à direita, arquivadas, hora e atualizar. */
 /* Pedidos atribuídos ao revisor. A lista rola sem empurrar as raias para fora. */

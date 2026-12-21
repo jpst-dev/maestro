@@ -9,6 +9,7 @@ import { AttentionIcon, CommentIcon, ForwardIcon, PassIcon } from "./Icons";
 type Props = {
   rows: DecisionRow[];
   reviews?: ReviewItem[];
+  activeReview?: string | null;
   firstReviewRef?: Ref<HTMLButtonElement>;
   onReview?: (id: string) => void;
   selectedId: string | null;
@@ -20,7 +21,7 @@ type Props = {
 
 const icons = [AttentionIcon, CommentIcon, PassIcon];
 
-export function DecisionList({ rows, reviews = [], firstReviewRef, onReview, selectedId, projectName, onOpen, lastFact }: Props) {
+export function DecisionList({ rows, activeReview, reviews = [], firstReviewRef, onReview, selectedId, projectName, onOpen, lastFact }: Props) {
   const now = useNow();
   return (
     <div className="decision-list" aria-label="Decisões por sessão" role="region">
@@ -68,7 +69,7 @@ export function DecisionList({ rows, reviews = [], firstReviewRef, onReview, sel
             })}
             {incoming.map((mr, index) => (
               <div className="decision-row" key={mr.id}>
-                <button ref={index === 0 ? firstReviewRef : undefined} type="button" className="decision-main" onClick={() => onReview?.(mr.id)}>
+                <button ref={index === 0 ? firstReviewRef : undefined} type="button" className="decision-main" aria-current={mr.id===activeReview ? "page" : undefined} onClick={() => onReview?.(mr.id)}>
                   <span className="decision-meta"><span>{mr.projectName} · !{mr.iid}</span><span>@{mr.author}</span></span>
                   <strong>{mr.title}</strong>
                   <span className="decision-foot">

@@ -1,4 +1,6 @@
 //! Pedidos de revisão por conta e projeto. Nunca interpreta uma página parcial como remoção.
+#[path = "review_diff.rs"]
+pub(crate) mod review_diff;
 use crate::{gitlab, review};
 use reqwest::{Url, blocking::Client};
 use serde::Serialize;
@@ -9,7 +11,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri_plugin_store::StoreExt;
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Scope {
     pub edition: String,
@@ -196,7 +198,20 @@ impl Api<'_> {
                 }
             }
         }
-        Ok((resp.json().map_err(|_| Failure::Invalid)?, next, count))
+        let data = if path.contains("/versions") {
+            use std::io::Read as _;
+            let mut bytes = Vec::new();
+            resp.take(8_388_609)
+                .read_to_end(&mut bytes)
+                .map_err(|_| Failure::Temporary)?;
+            if bytes.len() > 8_388_608 {
+                return Err(Failure::Invalid);
+            }
+            serde_json::from_slice(&bytes).map_err(|_| Failure::Invalid)?
+        } else {
+            resp.json().map_err(|_| Failure::Invalid)?
+        };
+        Ok((data, next, count))
     }
     fn get(&self, path: &str) -> Read<Value> {
         self.read(path, None).map(|r| r.0)
@@ -381,8 +396,7 @@ fn is_request(mr: &Value, scope: &Scope, iid: u64, drafts: &mut HashSet<String>)
         .as_bool()
         .or_else(|| mr["work_in_progress"].as_bool())
         .ok_or(Failure::Invalid)?;
-    let assigned =
-        number(&mr["author"]["id"])? != scope.user_id && reviewers.iter().any(|r| r["id"] == scope.user_id);
+    let assigned = number(&mr["author"]["id"])? != scope.user_id && reviewers.iter().any(|r| r["id"] == scope.user_id);
     if assigned && draft {
         drafts.insert(serde_json::to_string(&(scope, iid)).unwrap());
     }
@@ -639,15 +653,15 @@ mod tests {
                     .with_header(Header::from_bytes("X-Next-Page", next).unwrap());
                 let res = if url.contains("reviewer_id") {
                     match case {
-                        "total_changed" => res.with_header(
-                            Header::from_bytes("X-Total", if next == "2" { "2" } else { "1" }).unwrap(),
-                        ),
+                        "total_changed" => {
+                            res.with_header(Header::from_bytes("X-Total", if next == "2" { "2" } else { "1" }).unwrap())
+                        }
                         "missing_request" => res.with_header(Header::from_bytes("X-Total", "2").unwrap()),
                         "bad_page" => res.with_header(Header::from_bytes("X-Page", "2").unwrap()),
                         "bad_total" => res.with_header(Header::from_bytes("X-Total-Pages", "2").unwrap()),
-                        "bad_link" => res.with_header(
-                            Header::from_bytes("Link", r#"<https://example.org>; rel="next""#).unwrap(),
-                        ),
+                        "bad_link" => {
+                            res.with_header(Header::from_bytes("Link", r#"<https://example.org>; rel="next""#).unwrap())
+                        }
                         _ => res,
                     }
                 } else {

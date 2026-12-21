@@ -1,6 +1,9 @@
 // Prévia da interface no navegador, sem o Tauri: simula o backend com dados
 // de exemplo. Uso: `npm run dev` e abrir http://localhost:1420/dev/preview.html
 import examples from "./fixtures/incoming-reviews.json";
+import demoClaude from "./fixtures/claude-code.json";
+import { readProfiles } from "../src/lib/agentProfiles";
+import type { ReviewRun, ReviewSnapshot } from "../src/lib/reviewSession";
 import { EDITION } from "../src/lib/edition";
 import demoTeam from "./fixtures/mepro-team.json";
 import type { OptionGroup, OptionQuery } from "../src/lib/reportApi";
@@ -44,6 +47,8 @@ function reportGroups(q: OptionQuery): OptionGroup[] {
 }
 
 const completed = new Set<string>();
+const demoRuns: ReviewRun[] = [];
+const cancelledRuns = new Set<string>();
 const projects = [
   { id: "p1", name: "meweb", path: "C:/repos/meweb", mono: "ME", color: "#8fa8ff" },
   { id: "p2", name: "service-sheet-api", path: "C:/repos/service-sheet-api", mono: "SS", color: "#f29b6b" },
@@ -308,12 +313,70 @@ mockIPC(
           const checkedAt = Date.now();
           const version = { source: ex?.branch, target: "develop", baseSha: "b".repeat(40), startSha: "c".repeat(40), headSha: "a".repeat(40) };
           const key = id + "/" + ex?.iid;
-          return { state: "complete", localProjectIds, scope, checkedAt, rows: ex ? [{
+          const rows = ex ? [{
             ...ex, id: key, checkedAt, localProjectIds, scope, sourceBranch: ex.branch, targetBranch: "develop",
             revision: JSON.stringify(version), version, url: "https://git.example/group/" + id + "/-/merge_requests/" + ex.iid,
             myApproval: id === "p1" ? "absent" : "unknown", done: completed.has(key),
-          }] : [] };
+          }] : [];
+          if (params.has("sibling") && id === "p1" && rows.length) {
+            rows.push({ ...rows[0], id: "p1/4822", iid: 4822, title: "Conferir o limite mensal",
+              url: "https://git.example/group/p1/-/merge_requests/4822", done: completed.has("p1/4822") });
+          }
+          return { state: "complete", localProjectIds, scope, checkedAt, rows };
         });
+      case "read_review_diff": {
+        const problem = params.get("diff");
+        if (problem === "removed" && a.id === "p1/4821") return Promise.reject("not_requested");
+        if (problem === "changed" || problem === "denied") return Promise.reject(problem);
+        const approval = a.id.startsWith("p1/");
+        const newPath = approval ? "src/ApprovalService.cs" : "src/BranchPreferences.cs";
+        const statements: [number|null,number|null,string][] = approval ? [
+          [40,40,"public bool RequiresApproval(Order order)"],
+          [41,41,"{"],
+          [42,42,"    var limit = order.Buyer.ApprovalLimit;"],
+          [43,null,"    return order.Total > limit;"],
+          [null,43,"    return order.Total >= limit;"],
+          [44,44,"}"],
+        ] : [[12,12,"foreach (var branch in branches)"], [13,13,"{"],
+          [14,null,"    Save(branch);"], [null,14,"    Save(branch, preferences);"], [15,15,"}"]];
+        const profile = readProfiles(undefined).find(p=>p.id==="review")!;
+        const data:ReviewSnapshot = {
+          id:a.id, revision:a.revision, receipt:"sample", profile,
+          blocked:problem==="unsafe" ? "unsafe" : problem==="newer" ? "newer_history" : null,
+          recovered:problem==="recovered",
+          runner:{installed:problem==="unsupported" ? "2.1.999" : "2.1.353",verified:["2.1.353"]},
+          history:demoRuns.filter(r=>r.reviewId===a.id),
+          diff:{versionId:51,omitted:approval ? ["assets/approval.png · Arquivo binário"] : [],files:[
+            {oldPath:newPath,newPath,reason:null,lines:statements.map(([old,n,text])=>({old,new:n,text}))},
+            ...(approval ? [{oldPath:"assets/approval.png",newPath:"assets/approval.png",lines:[],reason:"Arquivo binário"}] : []),
+          ]},
+        };
+        if (problem === "unavailable") data.diff = {versionId:51,files:[],omitted:["Confira os arquivos no GitLab."]};
+        return later(data);
+      }
+      case "analyze_review": {
+        const approval = a.id.startsWith("p1/");
+        const { file:_,side,line,...details } = demoClaude.privateReview.structured_output.findings[0];
+        const path = "src/ApprovalService.cs";
+        const run: ReviewRun = { id:a.runId,revision:a.revision,reviewId:a.id,origin:"manual",createdAt:Date.now(),
+          state:approval ? "partial":"complete", omitted:approval ? ["assets/approval.png · Arquivo binário"] : [],
+          inputTokens:750,outputTokens:110,findings:approval ? [{...details,position:{oldPath:path,newPath:path,side:side as "new",line}}] : [] };
+        return new Promise((resolve,reject)=>setTimeout(()=>{
+          if (cancelledRuns.delete(a.runId)) { reject("interrupted"); return; }
+          if (params.get("diff")==="ended" && a.id === "p1/4821") {
+            demoRuns.unshift({...run, state:"not_requested", findings:[], inputTokens:null, outputTokens:null});
+            reject("not_requested");
+            return;
+          }
+          if (params.get("diff")==="revoked") { reject("denied"); return; }
+          if (params.get("diff")==="malformed") { reject("malformed"); return; }
+          demoRuns.unshift(run);
+          resolve(run);
+        },900));
+      }
+      case "cancel_review_run":
+        cancelledRuns.add(a.runId);
+        return null;
       case "set_review_done":
         if (a.done) completed.add(a.id);
         else completed.delete(a.id);

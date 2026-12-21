@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeIncoming, mergeBatches, type ReviewBatch, type IncomingReview } from "./incomingReviews";
+import { removeRequest, revokeScope, mergeIncoming, mergeBatches, type ReviewBatch, type IncomingReview } from "./incomingReviews";
 
 function batch(projectId = 1, userId = 7): ReviewBatch {
   const scope = { userId, instance: "https://git.example", projectId, edition: "me" as const };
@@ -12,6 +12,23 @@ function batch(projectId = 1, userId = 7): ReviewBatch {
 }
 
 describe("incoming reviews", () => {
+  it("removes the refused scope from the board and attention until a new query", () => {
+    const a = batch(), b = batch(2);
+    const [revoked, kept] = revokeScope([a,b],a.rows[0].id);
+    expect(revoked).toMatchObject({state:"denied",rows:[],checkedAt:null});
+    expect(kept).toEqual(b);
+    expect(mergeIncoming(revoked, { ...a, state:"error", rows:[] }).rows).toEqual([]);
+    expect(mergeIncoming(revoked, a)).toEqual(a);
+  });
+  it("removes only an ended request and keeps sibling MRs available", () => {
+    const a = batch(), b = batch(2);
+    const other = { ...a.rows[0], iid:43, id:"7/1/43" };
+    a.rows.push(other);
+    const [updated, untouched] = removeRequest([a,b],a.rows[0].id);
+    expect(updated).toMatchObject({state:"complete",rows:[other],checkedAt:10,scope:a.scope});
+    expect(untouched).toBe(b);
+    expect(a.rows).toHaveLength(2);
+  });
   it("same_iid_two_projects", () => {
     const a = batch(), b = batch(2);
     expect(mergeBatches([a], [a, b]).flatMap(x => x.rows.map(r => r.id))).toEqual(["7/1/42", "7/2/42"]);

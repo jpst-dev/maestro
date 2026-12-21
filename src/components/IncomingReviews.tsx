@@ -126,12 +126,11 @@ export function IncomingReviews({ inbox, projects, query, filter }: {
   );
 }
 
-export function ReviewDetails({ inbox, mr, project }: { inbox: ReviewInbox; mr: ReviewItem; project?: Project }) {
+export function ReviewDetails({ inbox, mr, disabled }: { inbox: ReviewInbox; mr: ReviewItem; disabled: boolean }) {
   const [input, setInput] = useState("");
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const close = () => inbox.open(null);
   const linked = mr.cardMatch.state === "linked" ? mr.cardMatch.keys[0] : null;
   const card = linked ? inbox.metadata[linked] : null;
   const parsed = parseReviewKey(input, inbox.options);
@@ -144,10 +143,7 @@ export function ReviewDetails({ inbox, mr, project }: { inbox: ReviewInbox; mr: 
     finally { setSaving(false); }
   };
   return (
-    <Modal title={"Revisão !" + mr.iid} close={close}>
-      <div className="incoming-by">{project && <Monogram project={project} size={20} />}{mr.projectName} · @{mr.author}</div>
-      <h3>{mr.title}</h3>
-      <p className="mono">{mr.sourceBranch} → {mr.targetBranch}</p>
+    <div className="review-details">
       {mr.version ? (
         <details>
           <summary>Versão {mr.version.headSha.slice(0, 8)} · consultada às {time(mr.checkedAt)}</summary>
@@ -189,11 +185,11 @@ export function ReviewDetails({ inbox, mr, project }: { inbox: ReviewInbox; mr: 
         : "Concluir ou reabrir muda apenas sua fila no Maestro."}</p>
       {error && <p role="alert">{error}</p>}
       <div className="dialog-actions">
-        <button type="button" className="btn btn-ghost" disabled={!mr.revision || mr.stale || mr.historyUnavailable || saving || inbox.loading} onClick={() => void finish()}>
+        <button type="button" className="btn btn-ghost" disabled={disabled || !mr.revision || mr.stale || mr.historyUnavailable || saving || inbox.loading} onClick={() => void finish()}>
           {mr.done ? "Reabrir" : "Concluir no Maestro"}
         </button>
         <button type="button" className="btn btn-accent" onClick={() => void visit(mr.url)}>Abrir no GitLab</button>
       </div>
-    </Modal>
+    </div>
   );
 }

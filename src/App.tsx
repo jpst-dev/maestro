@@ -26,7 +26,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
-import { ReviewDetails } from "./components/IncomingReviews";
+import { ReviewSession } from "./components/ReviewSession";
 import { useIncomingReviews } from "./lib/useIncomingReviews";
 import { composeInbox, filterReviews, needsReview, nextItem, type InboxItem } from "./lib/reviewInbox";
 import { decisionQueue, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
@@ -151,7 +151,32 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const [view, setView] = useState<"sessions" | "board">("sessions");
+  const [baseView, setBaseView] = useState<"sessions" | "board">("sessions");
+  const [openedReview, setOpenedReview] = useState<string | null>(null);
+  const reviewTrigger = useRef<HTMLElement | null>(null);
+  const restoreReviewFocus = useRef(false);
+  const view = openedReview ? "review" : baseView;
+  // A seleção pode mudar ao fechar uma sessão em segundo plano.
+  // Só uma navegação explícita deve sair da revisão e cancelar sua análise.
+  const setView: typeof setBaseView = next => { setOpenedReview(null); setBaseView(next); };
+  const focusReview = (id:string | null) => {
+    if (id && document.activeElement instanceof HTMLElement) reviewTrigger.current = document.activeElement;
+    restoreReviewFocus.current = !id && !!openedReview;
+    setOpenedReview(id);
+  };
+  // O terminal agenda o próprio foco ao voltar a ficar visível.
+  // Restaurar a linha que abriu a revisão depois desse efeito dos filhos.
+  useEffect(() => {
+    if (openedReview || !restoreReviewFocus.current) return;
+    restoreReviewFocus.current = false;
+    const trigger = reviewTrigger.current;
+    const frame = requestAnimationFrame(() => {
+      if (trigger?.isConnected && !trigger.matches(":disabled") && trigger.getClientRects().length) trigger.focus();
+      else document.querySelector<HTMLElement>(".incoming-toggle:not(:disabled), .incoming header .incoming-text, .nav-row[aria-pressed='true']")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [openedReview]);
+
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
   const [github, setGithub] = useState<TokenInfo | null | undefined>(undefined);
@@ -357,7 +382,16 @@ export default function App() {
       }),
       // Clique numa notificação: abre a sessão dela.
       listen<string>("notification://open", ({ payload }) => {
-        if (sessionsRef.current.some((s) => s.id === payload)) setSelectedId(payload);
+        const show = () => {
+          if (!sessionsRef.current.some(s => s.id === payload)) return;
+          setSettingsOpen(false);
+          setOnboardingOpen(false);
+          setSelectedId(payload);
+          setView("sessions");
+          selectTab(payload, "claude");
+        };
+        if (settingsLeave.current) settingsLeave.current(show);
+        else show();
       }),
       listen<Omit<Usage, "receivedAt"> & { id: string }>("pty://usage", ({ payload }) => {
         const { id, ...usage } = payload;
@@ -674,6 +708,11 @@ export default function App() {
     setSelectedId(session.id);
     setDialogOpen(false);
   });
+
+  const visitMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => {
+    if (openedReview) setView("sessions");
+    return openMaestro(key, focus, extra);
+  };
 
   // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
   // é registrado uma vez; o estado atual vem por esta ref.
@@ -1216,6 +1255,10 @@ export default function App() {
   const incoming = useIncomingReviews({
     sessions, projects, settings, states: mrs, gitlab, mepro, meproAccount, cards: meproCards, trees, cardsAt,
     save: reviewProjects => patchSettings({ reviewProjects }),
+    opened: openedReview, open: focusReview, onDenied: () => {
+      setView("board");
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".incoming header .btn")?.focus());
+    },
   });
   const pendingReviews = incoming.items.filter(needsReview);
   const visibleReviews = filterReviews(pendingReviews, filter === "attention" ? query : "");
@@ -1224,7 +1267,9 @@ export default function App() {
   useEffect(() => setLastReview(null), [visibleClaude, filter, query]);
   const openReview = (id: string) => {
     setLastReview(id);
-    incoming.open(id);
+    const go = () => { setSettingsOpen(false); setOnboardingOpen(false); incoming.open(id); };
+    if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
+    else go();
   };
   const openInboxItem = (item: InboxItem) => {
     if (item.kind === "review") openReview(item.mr.id);
@@ -1233,7 +1278,7 @@ export default function App() {
       openDecision(item.row.sessionId, item.row.reasons[0].key);
     }
   };
-  const next = nextItem(inbox, visibleClaude, lastReview);
+  const next = nextItem(inbox, visibleClaude, openedReview ?? lastReview);
   const goToNext = () => {
     if (next) openInboxItem(next);
   };
@@ -1377,6 +1422,11 @@ export default function App() {
       const action = matchShortcut(e, isMac);
       if (!action || anyDialog || document.querySelector(".incoming-dialog[open]")) return;
       e.preventDefault();
+      if (view === "review") {
+        if (action.type === "close-session") { focusReview(null); return; }
+        if (action.type === "toggle-board") { setView("board"); return; }
+        if (["new-terminal","cycle-tab","toggle-code","toggle-chat","find-file"].includes(action.type)) return;
+      }
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
       if (action.type === "close-session" && selectedId) {
         if (view === "sessions") closeTab(selectedId, centerOf(selectedId).active);
@@ -1406,7 +1456,7 @@ export default function App() {
       }
       if (action.type === "select-tab") {
         const target = sessions[action.index];
-        if (target) setSelectedId(target.id);
+        if (target) { setView("sessions"); setSelectedId(target.id); }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1479,7 +1529,7 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar
-        readNotice={view !== "board" ? readNotice : null}
+        readNotice={view === "sessions" ? readNotice : null}
         mrNotes={mrNotes}
         railOnly={sidebarCollapsed}
         width={sidebarWidth}
@@ -1487,8 +1537,9 @@ export default function App() {
         sessions={sessions}
         cards={meproCards}
         trees={trees}
-        onOpenMaestro={(key) => openMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
-        selectedId={selectedId}
+        onOpenMaestro={(key) => visitMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
+        selectedId={openedReview ? null : selectedId}
+        activeReview={openedReview}
         filter={filter}
         onFilter={setFilter}
         query={query}
@@ -1521,7 +1572,7 @@ export default function App() {
         }}
         onRemoveProject={removeProject}
         boardOpen={view === "board"}
-        onBoard={() => setView((v) => (v === "board" ? "sessions" : "board"))}
+        onBoard={() => setView(view === "board" ? "sessions" : "board")}
         onToggle={toggleSidebar}
         searchSignal={searchSignal}
       />
@@ -1633,7 +1684,11 @@ export default function App() {
             />
           )}
 
-          {view === "board" && !pageOpen && (
+          {incoming.current && !pageOpen && <ReviewSession
+            key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale])}
+            inbox={incoming} mr={incoming.current} fromBoard={baseView==="board"}
+            project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
+          {baseView === "board" && !pageOpen && (
             <Board
               readNotice={readNotice}
               meproAccount={meproAccount}
@@ -1684,7 +1739,7 @@ export default function App() {
             />
           )}
 
-          <div className="session-area" style={view === "board" || pageOpen ? { display: "none" } : undefined}>
+          <div className="session-area" style={view !== "sessions" || pageOpen ? { display: "none" } : undefined}>
           {current && (
             <SessionTabs
               session={current}
@@ -1978,8 +2033,6 @@ export default function App() {
         </main>
       </div>
 
-      {incoming.current && <ReviewDetails key={incoming.current.id} inbox={incoming} mr={incoming.current}
-        project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
       {importRoot && <ImportReposDialog root={importRoot} projects={projects} onAdd={addProjects} onCancel={() => setImportRoot(null)} />}
       {dialogOpen && (
         <NewTaskDialog
@@ -1990,6 +2043,7 @@ export default function App() {
           jiraConnected={!!jira}
           meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
+            if (openedReview) setView("sessions");
             // Card que já tem aba, ou Bug que já tem a aba de investigação: foca ela, em vez de abrir um segundo Claude na mesma pasta.
             const open = plan.investigation && plan.work ? findInvestigation(sessions, plan.work.key) : plan.card && findCardTab(sessions, plan.card.key);
             if (open) {
@@ -1999,7 +2053,7 @@ export default function App() {
             }
             startTask(projectId, plan, target);
           }}
-          onOpenMaestro={openMaestro}
+          onOpenMaestro={visitMaestro}
           maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}
           cardKeys={sessions.flatMap((s) => (s.kind !== "maestro" && s.card ? [s.card.key] : []))}
           investigations={sessions.flatMap((s) => (s.kind === "investigation" && s.work ? [s.work.key] : []))}

@@ -24,6 +24,7 @@ mod pty;
 mod repos;
 mod review;
 mod review_store;
+mod review_runner;
 mod safety;
 mod ship;
 mod templates;
@@ -155,6 +156,9 @@ pub fn run() {
             github::github_cli_token,
             review::review_status,
             incoming::list_incoming_reviews,
+            review_runner::read_review_diff,
+            review_runner::analyze_review,
+            review_runner::cancel_review_run,
             review_store::set_review_done,
             details::review_details,
             details::session_note,

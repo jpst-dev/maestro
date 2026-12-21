@@ -149,7 +149,7 @@ export function Board(p: Props) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
-      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open], .report-page")) return;
+      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open], .report-page, .review-session")) return;
       e.preventDefault();
       searchRef.current?.focus();
     };

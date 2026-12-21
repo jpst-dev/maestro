@@ -43,3 +43,19 @@ export function mergeIncoming(previous: ReviewBatch | undefined, next: ReviewBat
 export function mergeBatches(previous: ReviewBatch[], next: ReviewBatch[]) {
   return next.map(batch => mergeIncoming(previous.find(b => sameScope(b.scope, batch.scope)), batch));
 }
+
+export function removeRequest(batches: ReviewBatch[], id: string): ReviewBatch[] {
+  return batches.map(batch => {
+    const ended = batch.rows.find(row => row.id === id);
+    if (!ended) return batch;
+    return { ...batch, rows: batch.rows.filter(row => row.id !== id),
+      message: [batch.message, "O pedido de revisão !" + ended.iid + " saiu da sua fila no GitLab."].filter(Boolean).join(" ") };
+  });
+}
+
+export function revokeScope(batches: ReviewBatch[], id: string): ReviewBatch[] {
+  return batches.map(b => b.rows.some(row => row.id === id) ? {
+    state: "denied", localProjectIds: b.localProjectIds, scope: null, checkedAt: null, rows: [],
+    message: "Não foi possível confirmar o acesso ao projeto. Consulte os pedidos de novo.",
+  } : b);
+}
