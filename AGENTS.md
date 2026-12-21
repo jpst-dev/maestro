@@ -1,5 +1,9 @@
 # Maestro
 
+## Branches
+
+- Abra os PRs contra a `develop`. A `main` é produção: só recebe o PR `develop → main` de uma versão ou uma correção urgente (branch a partir da `main`, depois PR `main → develop`). Detalhes em [Desenvolvimento](docs/DESENVOLVIMENTO.md#branches-beta-e-correção-urgente).
+
 ## Escolha do modelo e do esforço
 
 - Use o modelo selecionado pelo usuário. Recomende o menor esforço que atenda à tarefa e respeite escolhas explícitas.

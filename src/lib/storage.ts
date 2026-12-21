@@ -8,6 +8,7 @@ import { DEFAULT_MEPRO_URL } from "./source";
 import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "./board";
 import { EDITION } from "./edition";
+import type { UpdateChannel } from "./update";
 import type { FeedbackMode } from "./feedback";
 import { readHistory, type History } from "./sessionHistory";
 
@@ -59,6 +60,8 @@ export type Settings = {
   defaultView: SessionView;
   /** Configuração inicial concluída ou pulada (a tela só volta pelas Configurações). */
   onboarded: boolean;
+  /** Canal de atualização. Sem valor: Beta se a versão instalada for beta, senão Estável. */
+  updateChannel?: UpdateChannel;
 };
 
 export const DEFAULT_SETTINGS: Settings = { agentProfiles: readProfiles(undefined), claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", onboarded: false };

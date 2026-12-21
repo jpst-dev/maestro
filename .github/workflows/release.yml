@@ -10,10 +10,25 @@ name: Release
 # (ME.Maestro) na mesma release. O app só enxerga a versão nova depois que o
 # rascunho é publicado. A chave pública vai em plugins.updater.pubkey do
 # src-tauri/tauri.conf.json.
+#
+# Canal Beta (rodar manualmente com canal = beta, normalmente na branch develop):
+# a versão vira <versão do tauri.conf.json>-beta.N sem precisar de PR de versão
+# (sobe o patch se a versão do arquivo já saiu como estável). Sai só o
+# instalador que o atualizador usa em cada sistema (o MSI não aceita "-beta").
+# Quando os builds terminam, a release é publicada sozinha como pre-release e
+# o canal Beta (release fixa "canal-beta") passa a apontar para ela. As
+# estáveis continuam em rascunho para revisar; ao publicar uma, ela também vai
+# para o canal Beta (job "canal-beta"). Detalhes em docs/DESENVOLVIMENTO.md.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      canal:
+        description: "estavel = rascunho da versão do tauri.conf.json; beta = versão de teste publicada como pre-release"
+        type: choice
+        options: [estavel, beta]
+        default: estavel
 
 jobs:
   # Cria o rascunho uma vez só. Sem isso, os 6 builds em paralelo podiam criar
@@ -25,14 +40,28 @@ jobs:
       contents: write
     outputs:
       id: ${{ steps.draft.outputs.id }}
+      version: ${{ steps.draft.outputs.version }}
+      beta: ${{ steps.draft.outputs.beta }}
+      published: ${{ steps.draft.outputs.published }}
     steps:
       - uses: actions/checkout@v4
       - id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANAL: ${{ inputs.canal }}
         shell: bash
         run: |
           version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            echo "::notice::$GITHUB_REF_NAME é uma beta: ela é publicada pelo próprio workflow. Nada a fazer."
+            exit 0
+          fi
+          if [ "$CANAL" = "beta" ]; then
+            tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.draft | not) | .tag_name]')
+            version=$(node -e 'import("./scripts/updater-json.mjs").then((m) => console.log(m.nextBeta(process.argv[1], JSON.parse(process.argv[2]))))' "$version" "$tags")
+            echo "beta=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           tag="v$version"
           existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq "[.[] | select(.tag_name == \"$tag\")][0] // empty")
           # Se a versão já foi publicada, não mexe nela: os builds iam trocar os
@@ -41,7 +70,8 @@ jobs:
             # Publicar o rascunho cria a tag e dispara este workflow de novo: aí
             # não há nada a fazer, então sai sem erro e os builds são pulados.
             if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-              echo "::notice::A versão $tag já está publicada. Nada a fazer."
+              echo "::notice::A versão $tag já está publicada. Só leva ela para o canal Beta."
+              echo "published=$tag" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "::error::A versão $tag já está publicada. Suba a versão em src-tauri/tauri.conf.json, package.json e src-tauri/Cargo.toml antes de rodar a release."
@@ -50,8 +80,8 @@ jobs:
           id=$(echo "$existing" | jq -r '.id // empty')
           if [ -z "$id" ]; then
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
-              -f name="Maestro $tag" -F draft=true \
-              -f body="Baixe o instalador do seu sistema abaixo. ME.Maestro é a edição da ME (ME.PRO e GitLab da empresa já configurados)." \
+              -f name="Maestro $tag" -F draft=true -F prerelease="$([ "$CANAL" = "beta" ] && echo true || echo false)" \
+              -f body="$([ "$CANAL" = "beta" ] && echo "Versão de teste (canal Beta). Pode ter defeitos. Para receber as próximas betas pelo app: Configurações › Sobre › Canal de atualização › Beta." || echo "Baixe o instalador do seu sistema abaixo. ME.Maestro é a edição da ME (ME.PRO e GitLab da empresa já configurados).")" \
               --jq .id)
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
@@ -100,6 +130,22 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
+      # Beta: carimba a versão beta.N e gera só o instalador que o atualizador usa
+      # (o MSI do Windows não aceita versão com "-beta"; .deb/.rpm ficam de fora).
+      - name: Versão beta
+        if: needs.release.outputs.beta == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          case "$PLATFORM" in
+            windows-*) targets='["nsis"]' ;;
+            macos-*) targets='["app","dmg"]' ;;
+            *) targets='["appimage"]' ;;
+          esac
+          echo "{\"version\":\"$VERSION\",\"bundle\":{\"targets\":$targets}}" > src-tauri/tauri.beta.conf.json
+          cat src-tauri/tauri.beta.conf.json
       # Pacotes de atualização (.sig) só quando há chave para assinar.
       - name: Ligar pacotes de atualização
         if: env.HAS_UPDATER_KEY == 'true'
@@ -114,7 +160,7 @@ jobs:
           releaseId: ${{ needs.release.outputs.id }}
           # As duas edições vão na mesma release: o job "updater" monta um json para cada.
           uploadUpdaterJson: false
-          args: ${{ matrix.args }}${{ env.HAS_UPDATER_KEY == 'true' && ' --config src-tauri/tauri.updater.conf.json' || '' }}
+          args: ${{ matrix.args }}${{ env.HAS_UPDATER_KEY == 'true' && ' --config src-tauri/tauri.updater.conf.json' || '' }}${{ needs.release.outputs.beta == 'true' && ' --config src-tauri/tauri.beta.conf.json' || '' }}
 
   updater:
     needs: [release, build]
@@ -132,7 +178,27 @@ jobs:
           node-version: 22
       - name: latest.json de cada edição
         if: env.HAS_UPDATER_KEY == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: node scripts/updater-json.mjs "v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          TAG: v${{ needs.release.outputs.version }}
+          MODE: ${{ needs.release.outputs.beta == 'true' && '--beta' || '' }}
+        run: node scripts/updater-json.mjs "$TAG" $MODE
+
+  # Estável recém-publicada: quem está no canal Beta também recebe.
+  canal-beta:
+    needs: release
+    if: needs.release.outputs.published != ''
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Leva a estável para o canal Beta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.published }}
+        run: node scripts/updater-json.mjs "$TAG" --sync-beta
