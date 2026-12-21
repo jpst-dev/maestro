@@ -8,7 +8,7 @@ const effortLabel = (e?: string | null) => (e ? EFFORTS.find((x) => x.level === 
 import type { FileTab } from "./code/CodePanel";
 import { agentName, codexEffortLabel, isCodex } from "../lib/codex";
 import { ModelMenu } from "./ModelMenu";
-import { ClaudeIcon, CloseIcon, CodexIcon, FileIcon, PlusIcon, TerminalIcon } from "./Icons";
+import { ClaudeCodeMark, CloseIcon, CodexMark, FileIcon, PlusIcon, TerminalIcon } from "./Icons";
 import { StatusIcon } from "./StatusBadge";
 import { ContextMenu, type MenuItem } from "./ActionMenu";
 
@@ -106,7 +106,7 @@ export function SessionTabs({ session, project, shells, files, active, onSelect,
           <img className="maestro-baton" src={LOGO} alt="" width={22} height={22} />
         ) : (
           <span className="tab-agent" data-agent={isCodex(session) ? "codex" : "claude"} aria-hidden="true">
-            {isCodex(session) ? <CodexIcon /> : <ClaudeIcon />}
+            {isCodex(session) ? <CodexMark /> : <ClaudeCodeMark />}
           </span>
         )}
         <span className="tab-text tab-two">

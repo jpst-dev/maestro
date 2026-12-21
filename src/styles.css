@@ -548,9 +548,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .tab-session .tab-end, .tab-session .tab-sub .menu-anchor, .tab-session .tab-sub [data-tip] { pointer-events: auto; }
 .tab-hit { position: absolute; inset: 0; z-index: 0; padding: 0; border-radius: inherit; }
 .tab-hit:focus-visible { outline-offset: -2px; }
-.tab-agent { display: grid; place-items: center; flex-shrink: 0; width: 22px; height: 22px; border-radius: var(--radius-sm); color: var(--claude); background: color-mix(in srgb, var(--claude) 16%, transparent); }
-.tab-agent[data-agent="codex"] { color: var(--text); background: color-mix(in srgb, var(--text) 10%, transparent); }
-.tab-agent svg { width: 14px; height: 14px; }
+.tab-agent { display: grid; place-items: center; flex-shrink: 0; width: 22px; height: 22px; }
+/* Aba escolhida: faixa fina embaixo, na cor do projeto. */
+.tab-session[data-selected="true"]::after { content: ""; position: absolute; left: var(--space-2); right: var(--space-2); bottom: 0; z-index: 2; height: 2px; border-radius: 2px 2px 0 0; background: var(--pc, var(--accent)); pointer-events: none; }
 .tab-session .maestro-baton { width: 22px; height: 22px; }
 .tab-two { flex-direction: column; justify-content: center; line-height: 1.15; }
 .tab-two .tab-title { font-size: var(--text-md); font-weight: 600; }
