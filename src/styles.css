@@ -411,8 +411,9 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .session-row-wrap:is(:hover, :has(:focus-visible), :has([aria-expanded="true"][aria-haspopup])) .session-age { display: none; }
 .session-row { display: flex; align-items: center; gap: var(--space-2); height: 30px; flex-shrink: 0; padding: 0 var(--space-2) 0 calc(var(--space-6) + var(--space-1)); border: none; border-radius: var(--radius); background-color: transparent; color: var(--muted); text-align: left; cursor: pointer; }
 .session-row:hover { color: var(--text); }
-.session-row[aria-current="page"] { background: var(--selected); color: var(--text); }
-.project[style] .session-row[aria-current="page"] > .status-icon { background: var(--selected); box-shadow: 0 0 0 2px var(--selected); }
+/* Sessão escolhida: traço fino à esquerda na cor do projeto, sumindo nas pontas, e uma luz leve vindo dele (mesma linguagem da faixa da aba). */
+.session-row[aria-current="page"] { position: relative; background: radial-gradient(60% 120% at 0% 50%, color-mix(in srgb, var(--pc, var(--accent)) 18%, transparent), transparent 70%), var(--selected); color: var(--text); }
+.session-row[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px; background: linear-gradient(180deg, transparent, var(--pc, var(--accent)) 25%, var(--pc, var(--accent)) 75%, transparent); box-shadow: 0 0 8px color-mix(in srgb, var(--pc, var(--accent)) 55%, transparent); pointer-events: none; }
 /* Aba dentro de uma história do PDD: um nível para dentro. */
 .session-row[data-depth="1"] { padding-left: calc(var(--space-6) + var(--space-1)); height: 28px; }
 
@@ -442,6 +443,8 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .story[data-state="done"] .story-toggle .session-key { color: var(--success-text); }
 .story[data-state="open"]::before { display: none; }
 .story .session-row[data-depth="1"] > .status-icon { position: relative; z-index: 1; border-radius: 50%; background: var(--bg-deep); box-shadow: 0 0 0 2px var(--bg-deep); }
+/* A bolinha tapa a linha da pauta: o fundo dela acompanha a luz naquele ponto. */
+.sidebar .session-row[aria-current="page"] > .status-icon { --dot-bg: color-mix(in srgb, var(--pc, var(--accent)) 11%, var(--selected)); background: var(--dot-bg); box-shadow: 0 0 0 2px var(--dot-bg); }
 .section-toggle { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0; border: none; background: transparent; color: inherit; font: inherit; cursor: pointer; transition: color var(--fast); }
 .section-toggle:hover { color: var(--text); }
 .session-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-md); }
