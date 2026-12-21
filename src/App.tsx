@@ -163,8 +163,11 @@ export default function App() {
   const [automationsOpen, setAutomationsOpen] = useState(false);
   const [reportsOpen, setReportsOpen] = useState(false);
   const reportTrigger = useRef<HTMLElement | null>(null);
-  const openReports = () => {
-    reportTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const routineRequested = useRef(false);
+  const openReports = (routine = false) => {
+    routineRequested.current = routine;
+    reportTrigger.current = routine ? document.querySelector(".rule-new") :
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setReportsOpen(true);
   };
   const closeReports = () => {
@@ -1495,7 +1498,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e, isMac);
-      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .auto-dialog[open], .rule-editor[open]")) return;
+      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
       e.preventDefault();
       if (view === "review" || view === "automations" || reportsOpen) {
         if (action.type === "close-session") {
@@ -1783,6 +1786,7 @@ export default function App() {
 
           {reportsOpen && !pageOpen && EDITION.mepro && <MeproReports
             key={String(meproAccount) + mepro}
+            model={settings.model} effort={settings.effort} startRoutine={routineRequested.current}
             from={automationsOpen ? "Automações" : "Quadro"}
             connected={mepro} meproUrl={settings.meproUrl} onBack={closeReports}
             previous={reports.draft} remember={value => { reports.draft = value; }}
@@ -1793,7 +1797,7 @@ export default function App() {
           {automationsOpen && !pageOpen && <Automations
             custom={{ projects, settings, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
             rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github) })}
-            reportsAvailable={mepro} onReports={openReports} onBack={closeAutomations}
+            reportsAvailable={mepro} onReports={() => openReports()} onRoutine={() => openReports(true)} onBack={closeAutomations}
             activity={automationActivity}
             onOpen={target => {
               if ("review" in target) openReview(target);
@@ -1815,7 +1819,7 @@ export default function App() {
               hidden={pageOpen}
               readNotice={readNotice}
               reportsOpen={reportsOpen}
-              onReports={openReports}
+              onReports={() => openReports()}
               incoming={gitlab ? incoming : undefined}
               projects={projects}
               sessions={sessions.filter((s) => s.kind !== "maestro")}

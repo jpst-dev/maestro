@@ -64,7 +64,22 @@ fn fold(s: &str) -> String {
 
 thread_local! {
     static POLLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REPORT_CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
     static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn with_report_cancel<T>(flag: std::sync::Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { REPORT_CANCEL.set(None); }
+    }
+    REPORT_CANCEL.set(Some(flag));
+    let _reset = Reset;
+    f()
+}
+
+pub(crate) fn report_active() -> bool {
+    REPORT_CANCEL.with_borrow(|flag| !flag.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
 pub(crate) fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
@@ -82,7 +97,9 @@ pub(crate) fn call(base: &str, token: &str, method: reqwest::Method, path: &str,
         if !current() { return Err("A conexão com o ME.PRO mudou. Atualize o quadro.".into()); }
         return send().2;
     }
-    budget::read(base, key, POLLING.get(), current, send)
+    let result = budget::read(base, key, POLLING.get(), || current() && report_active(), send);
+    if !report_active() { return Err("cancelled".into()); }
+    result
 }
 
 fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>,
@@ -409,7 +426,11 @@ fn connection() -> Result<std::sync::MutexGuard<'static, u64>, String> {
     CONNECTION.lock().map_err(|_| "Conexão com o ME.PRO indisponível".into())
 }
 
-fn token_for(expected: u64) -> Result<String, String> {
+pub(crate) fn report_connection() -> u64 {
+    GENERATION.get()
+}
+
+pub(crate) fn token_for(expected: u64) -> Result<String, String> {
     let current = connection()?;
     if *current != expected {
         return Err("A conexão com o ME.PRO mudou. Atualize o quadro.".into());

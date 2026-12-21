@@ -29,7 +29,7 @@ try {
   const calls = key => page.evaluate(k => window.__calls[k] ?? 0, key);
   for (const width of [900, 1380]) {
     await page.setViewportSize({width, height: width === 900 ? 600 : 830});
-    url.search = me ? "?retomar&comentarios&automacoes" : "?vitrine";
+    url.search = me ? "?retomar&comentarios&automacoes" + (width === 900 ? "&routine=partial" : "") : "?vitrine";
     await page.goto(url.href);
     await nav.waitFor();
     if (await page.locator(".sidebar[data-collapsed]").count()) await page.locator(".sidebar-top button").first().click();
@@ -46,6 +46,7 @@ try {
     assert.equal(await calls("read_report_snapshot"), 0);
     assert.equal(await calls("mepro_report_options"), 0);
     assert.equal(await calls("analyze_review"), 0);
+    assert.equal(await calls("compose_report"), 0);
     assert(await page.locator(".auto-scroll").evaluate(e => e.scrollWidth <= e.clientWidth));
     await rules.first().press("Enter");
     await button("Automático").click();
@@ -72,19 +73,69 @@ try {
     await rules.first().waitFor();
     assert.equal(await modes.first().innerText(), "Perguntar");
     if (me) {
-      await page.locator(".auto-reports").press("Enter");
+      if (width === 900) {
+        await button("Nova automação").press("Enter");
+        await button("Descrever uma rotina").press("Enter");
+      } else await page.locator(".auto-reports").press("Enter");
       assert.equal(await page.locator(".report-tabs button").count(), 3);
       await button("Gerar relatório").click();
       await button("Atualizar").waitFor();
+      const readings = await calls("read_report_snapshot");
+      const routine = button("Descrever uma rotina");
+      if (width !== 900) await routine.press("Enter");
+      const editor = page.locator(".routine-editor");
+      await editor.locator("textarea:focus").waitFor();
+      await button("Perguntas").click();
+      await editor.locator("textarea").fill("Instrução privada de exemplo");
+      await button("Testar rotina").click();
+      assert.match(await editor.innerText(), /dados fictícios/);
+      assert(await editor.evaluate(e => e.scrollHeight <= e.clientHeight && e.scrollWidth <= e.clientWidth));
+      await button("Gerar texto").click();
+      await button("Autorizar e gerar").waitFor();
+      assert.match(await editor.locator("aside").innerText(), /6 leituras/);
+      assert.doesNotMatch(await editor.locator("aside").innerText(), /DEMO-|Time Exemplo|Sprint 12/);
+      assert.equal(await calls("compose_report"), 0);
+      assert.equal(await calls("read_report_snapshot"), readings);
+      await page.keyboard.press("Escape");
+      await button("Gerar texto").click();
+      await page.evaluate(() => { window.__slow = 500; });
+      await button("Autorizar e gerar").click();
+      await button("Cancelar geração").click();
+      await page.evaluate(() => { window.__slow = 0; });
+      await editor.getByRole("alert").waitFor();
+      assert.match(await editor.innerText(), /Texto não gerado/);
+      await button("Gerar texto").click();
+      await button("Autorizar e gerar").click();
+      await editor.locator("summary").waitFor();
+      const omitted = editor.getByText(/sugestão omitida/i);
+      assert.equal(await omitted.count(), width === 900 ? 1 : 0);
+      assert.match(await editor.innerText(), /Qual entrega precisa de uma decisão hoje/);
+      await editor.locator("summary").click();
+      assert.match(await editor.locator("details").innerText(), /DEMO-/);
+      await button("Voltar ao relatório").click();
+      await button("Ver texto privado").click();
+      assert.equal(await omitted.count(), width === 900 ? 1 : 0);
+      await button("Remover texto").click();
+      assert.equal(await omitted.count(), 0);
+      await page.keyboard.press("Escape");
+      await routine.waitFor();
+      assert(await routine.evaluate(e => document.activeElement === e));
+      assert.equal(await calls("compose_report"), 2);
+      assert.equal(await calls("cancel_review_run"), 1);
       await button("Filtros").click();
       await button("Gerar relatório").click();
       await button("Atualizar").waitFor();
+      await button("Agrupar por responsável").click();
+      await button("Por etapa").click();
+      await button("Atualizar").waitFor();
+      assert.equal(await calls("read_report_snapshot"), 3);
       await page.keyboard.press("Escape");
-      await page.locator(".auto-reports:focus").waitFor();
+      await page.locator(width === 900 ? ".rule-new:focus" : ".auto-reports:focus").waitFor();
       const report = page.locator(".auto-event").filter({hasText:"Resumo da sprint"});
-      assert.equal(await report.count(), 1);
-      assert.match(await report.innerText(),/Resumo da sprint\s*Concluído/);
-      assert.equal(await calls("read_report_snapshot"), 1);
+      assert.equal(await report.count(), 3);
+      assert.doesNotMatch(await report.first().innerText(), /privada|decisão hoje/);
+      assert.match(await report.first().innerText(),/Resumo da sprint\s*Concluído/);
+      assert.equal(await calls("read_report_snapshot"), 3);
     } else {
       assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter(k => k.startsWith("mepro_"))), []);
     }
@@ -105,16 +156,35 @@ try {
     if (me) {
       await page.locator("button.auto-event").first().press("Enter");
       await page.locator(".session-area").waitFor();
-      assert.equal(await calls("read_report_snapshot"), 1);
+      assert.equal(await calls("read_report_snapshot"), 3);
     }
     assert.deepEqual(errors, []);
     console.log(me ? "ME.Maestro" : "Maestro", width, "OK");
   }
   await page.setViewportSize({width:900,height:600});
+  if (me) {
+    url.search = "?retomar&comentarios&automacoes&routine=format&refresh-fails";
+    await page.goto(url.href);
+    await nav.click();
+    await page.locator(".auto-reports").click();
+    await button("Gerar relatório").click();
+    await button("Descrever uma rotina").click();
+    await button("Gerar texto").click();
+    await button("Autorizar e gerar").click();
+    const alert = page.getByRole("alert");
+    assert.match(await alert.innerText(), /formato/i);
+    await page.keyboard.press("Escape");
+    await button("Atualizar").click();
+    assert.match(await alert.innerText(), /redação/i);
+    assert.equal(await button("Descrever uma rotina").count(), 0);
+    assert(await page.locator(".report-result").isVisible());
+    assert.equal(await calls("compose_report"), 1);
+  }
   url.search = "?retomar&comentarios&automacoes";
   await page.goto(url.href);
   await nav.press("Enter");
   await button("Nova automação").press("Enter");
+  if (me) await button("Montar uma regra").press("Enter");
   const editor = page.locator(".rule-editor");
   await page.getByLabel("Modelo", {exact:true}).selectOption("comment");
   await page.locator(".rule-projects button").first().click();
@@ -189,6 +259,7 @@ try {
   await rows.filter({hasText:"!4825"}).waitFor();
   await nav.click();
   await button("Nova automação").click();
+  if (me) await button("Montar uma regra").press("Enter");
   await page.getByLabel("Modelo",{exact:true}).selectOption("reviewRequested");
   await page.locator(".rule-projects button").first().click();
   await button("Salvar desligada").click();
@@ -210,6 +281,7 @@ try {
     await page.goto(url.href);
     await nav.click();
     await button("Nova automação").click();
+    await button("Montar uma regra").press("Enter");
     await page.getByLabel("Modelo",{exact:true}).selectOption("qa");
     await page.locator(".rule-projects button").nth(1).click();
     await button("Salvar desligada").click();

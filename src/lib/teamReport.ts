@@ -1,3 +1,5 @@
+import stages from "./reportStages.json";
+
 export type TeamSelection = {
   kind: "team"; team: string; projectCodes: string[];
   sprint: { kind: "selected"; byProject: Record<string, string> } | { kind: "all" };
@@ -11,29 +13,16 @@ export type ReportRow = {
   type: string; status: string; category: string; updatedAt: string | null;
   sprint?: unknown; team?: unknown; blocked?: unknown; assignee?: string | null;
 };
-export type TeamSnapshot = { total: number; checkedAt: number; localProjectCounts?: boolean; sprintCountsVerified?: boolean; rows: ReportRow[] };
+export type TeamSnapshot = {
+  total: number; checkedAt: number; localProjectCounts?: boolean; sprintCountsVerified?: boolean; rows: ReportRow[];
+  readCount?: number;
+  routine?: { revision: string; facts: Record<string, number> } | null;
+};
 
 export function reportKey(request: FixedReport) {
   return JSON.stringify(request.kind === "myHygiene" ? request : [request.selection, request.types, request.groupBy]);
 }
 
-const stages = [
-  ["Pendentes", "to do", "tarefas pendentes", "ready for development", "backlog", "pendente",
-    "selected for development", "backlog de produtos", "planejado"],
-  ["Refinamento", "refinement"],
-  ["Desenho", "desenho"],
-  ["Desenvolvimento", "in development", "em andamento", "in progress", "em desenvolvimento", "desenvolvimento"],
-  ["Revisão", "code review", "revisão de código", "in review"],
-  ["Aguardando build", "waiting for build"],
-  ["Preparação para QA", "preparação para qa"],
-  ["QA", "ready for testing", "ready for testing qa", "qa", "testing", "in testing", "teste", "em teste", "em testes"],
-  ["Retorno do QA", "return qa"],
-  ["Devolvido ao solicitante", "devolvido solicitante"],
-  ["Preparação para STG", "preparação para stg"],
-  ["STG", "liberado em stg", "stg"],
-  ["Preparação para produção", "preparation for production", "preparação para produção"],
-  ["Produção", "produção", "production"],
-];
 type Mapping = Record<string, Record<string, Record<string, string>>>;
 function stage(row: ReportRow, mapping: Mapping) {
   const name = row.status.trim().toLowerCase();

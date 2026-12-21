@@ -39,6 +39,12 @@ Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação
 - Reutilize os relatórios do Quadro. Registre cada leitura uma vez, sem repetir no cache. Mostre só tipo, data, hora e resultado da execução. Abra achados e conversa apenas na versão autorizada do MR. Não copie texto privado para a atividade.
 - Teste as duas edições com `scripts/automations-preview.mjs` (use `--personal` na pessoal) e a revisão privada com `scripts/review-preview.mjs`. Confira teclado, lateral recolhida e 900 × 600. Diferencie simulação, pré-teste e medição em MRs reais.
 
+## Redação privada de relatórios
+
+- Gere o relatório fixo sem modelo. “Testar rotina” usa amostra local. Para redigir, mostre as contagens, o destino, o modelo, o esforço, a estimativa de leituras e o possível consumo de tokens. Exija autorização a cada geração manual.
+- Envie somente instruções da pessoa e contagens com rótulos conhecidos. Mantenha nomes, chaves, títulos, datas e comentários no Maestro. Antes de enviar, confira a leitura inteira. Antes de entregar, confira novamente o acesso, os agregados e os vínculos por chave. Só desconsidere alterações de título, responsável, versão e data de atualização nessa última conferência.
+- Recuse fontes desconhecidas ou repetidas. Se apenas o texto de algumas sugestões falhar, mostre as válidas com a quantidade de omissões calculada no Rust. Preserve o relatório em falha comum, descarte os dados se perder o acesso e nunca repita uma geração por conta própria. Mantenha a redação só na leitura aberta, com remoção explícita.
+
 ## Revisão privada de MRs
 
 - Abrir a revisão consulta o GitLab e o histórico local. No ME.Maestro, um card vinculado com autorização vigente também pode exigir nova leitura da descrição. Preserve a sessão em segundo plano. Não crie worktree, PTY ou tarefa, nem execute receitas. Só envie dados ao Claude por ação explícita, com conteúdo, destino e possível consumo de tokens visíveis. A prévia usa dados fictícios e nunca chama o modelo.

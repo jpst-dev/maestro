@@ -7,7 +7,8 @@ import type { ReviewRun, ReviewSnapshot } from "../src/lib/reviewSession";
 import { EDITION } from "../src/lib/edition";
 import demoTeam from "./fixtures/mepro-team.json";
 import type { OptionGroup, OptionQuery } from "../src/lib/reportApi";
-import type { FixedReport } from "../src/lib/teamReport";
+import { routineFacts } from "../src/lib/routines";
+import { buildTeamReport, type FixedReport } from "../src/lib/teamReport";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
@@ -482,7 +483,7 @@ mockIPC(
       case "cancel_report":
         return null;
       case "read_report_snapshot": {
-        const error = params.get("relatorio");
+        const error = params.get("relatorio") ?? (calls[cmd] > 1 && params.has("refresh-fails") ? "incomplete" : null);
         if (error) return Promise.reject({ code: error });
         const request = a.request as FixedReport;
         const now = Date.now();
@@ -498,7 +499,17 @@ mockIPC(
             sprint: row.key === "DEMO-12" || row === paymentsCard ? row.sprint : "", blocked: undefined } :
             request.groupBy === "assignee" ? { assignee: row.project === "ALFA" ? "Ana Demo" : "Caio Demo" } : {}),
         }));
-        return later({ rows, total: rows.length, checkedAt: now, sprintCountsVerified: !mine });
+        const data = { rows, total: rows.length, checkedAt: now, sprintCountsVerified: !mine,
+          readCount: mine ? projects.length : 3 };
+        const facts = routineFacts(buildTeamReport(data, request, now), mine);
+        return later({ ...data, routine:{ revision:a.id, facts } });
+      }
+      case "compose_report": {
+        const scenario = params.get("routine");
+        const lines = [{ source:"Itens de trabalho", text:"Qual entrega precisa de uma decisão hoje?" }];
+        const partial = scenario === "partial";
+        return later({ lines, omitted:partial ? 1 : 0 }, partial ? undefined : scenario ?? undefined)
+          .then(brief => cancelledRuns.has(a.runId) ? Promise.reject("cancelled") : brief);
       }
       case "mepro_status":
         return true;

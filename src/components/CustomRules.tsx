@@ -4,7 +4,7 @@ import type { Settings } from "../lib/storage";
 import type { RuleController } from "../lib/automationApi";
 import { actions, activationIssue, blankRule, duplicateRule, fields, overlaps, triggers, type Field, type Rule, type RuleCaps } from "../lib/rulePolicy";
 import { RuleEditor } from "./RuleEditor";
-import { CopyIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons";
+import { AutomationIcon, CopyIcon, EditIcon, ForwardIcon, PlusIcon, ReportIcon, TrashIcon } from "./Icons";
 
 export type CustomProps = { projects:Project[]; settings:Settings; controller:RuleController; caps:RuleCaps };
 type Pending = { rule:Rule; op:"delete"|"activate"|"pause" };
@@ -55,7 +55,26 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
   </dialog>;
 }
 
-export function CustomRules(props:CustomProps) {
+function CreationChoice({rule,routine,close}:{rule:()=>void; routine:()=>void; close:()=>void}) {
+  const ref=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{ref.current?.showModal();},[]);
+  return <dialog ref={ref} className="dialog auto-dialog" aria-labelledby="new-automation"
+    onCancel={e=>{e.preventDefault();close();}}>
+    <h2 id="new-automation">Nova automação</h2>
+    <div className="auto-list">
+      <button className="auto-rule" aria-label="Montar uma regra" onClick={rule}>
+        <AutomationIcon /><span><strong>Montar uma regra</strong><small>Escolha um evento, condições e uma ação por projeto.</small></span><ForwardIcon />
+      </button>
+      <button className="auto-rule" aria-label="Descrever uma rotina" onClick={routine}>
+        <ReportIcon /><span><strong>Descrever uma rotina</strong><small>Gere um relatório do ME.PRO e personalize a redação. Sob demanda.</small></span><ForwardIcon />
+      </button>
+    </div>
+    <div className="dialog-actions"><button className="btn btn-ghost" onClick={close}>Cancelar</button></div>
+  </dialog>;
+}
+
+export function CustomRules(props:CustomProps & {onRoutine?:()=>void}) {
+  const [choosing,choose]=useState(false);
   const {controller,projects,settings,caps}=props;
   const {book}=controller;
   const [editor,edit]=useState<Rule>();
@@ -64,7 +83,7 @@ export function CustomRules(props:CustomProps) {
   const last=useRef<HTMLElement|null>(null);
   const remember=()=>{ last.current=document.activeElement instanceof HTMLElement ? document.activeElement:null; warn(""); };
   const close=()=>{
-    edit(undefined);confirm(undefined);
+    choose(false);edit(undefined);confirm(undefined);
     requestAnimationFrame(()=> (last.current?.isConnected ? last.current : document.querySelector<HTMLElement>(".rule-new"))?.focus());
   };
   const change=(rule:Rule,op:Pending["op"])=>{
@@ -78,7 +97,7 @@ export function CustomRules(props:CustomProps) {
   };
   return <>
     <div className="auto-heading"><h2>Minhas regras</h2>
-      <button type="button" className="btn btn-accent btn-small rule-new" onClick={()=>{remember();edit(blankRule());}}><PlusIcon />Nova automação</button>
+      <button type="button" className="btn btn-accent btn-small rule-new" onClick={()=>{remember();if(props.onRoutine)choose(true);else edit(blankRule());}}><PlusIcon />Nova automação</button>
     </div>
     {controller.error && <p role="alert">{controller.error} <button className="report-link" onClick={controller.reload}>Recarregar</button></p>}
     {warning && <p role="alert">{warning}</p>}
@@ -99,6 +118,8 @@ export function CustomRules(props:CustomProps) {
         </div>
       </div>;
     })}
+    {choosing && props.onRoutine && <CreationChoice rule={()=>{choose(false);edit(blankRule());}}
+      routine={()=>{choose(false);props.onRoutine?.();}} close={close}/>}
     {editor && <RuleEditor initial={editor} projects={projects} profiles={settings.agentProfiles} caps={caps} onSave={controller.saveDefinition} onClose={close}/>}
     {pending && <Confirmation {...props} pending={pending} close={close}/>}
   </>;

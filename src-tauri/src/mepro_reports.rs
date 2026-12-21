@@ -127,8 +127,26 @@ struct ReadEstimate {
 struct Progress<'a> {
     cancel: &'a AtomicBool,
     estimate: &'a dyn Fn(ReadEstimate),
+    completed: std::cell::Cell<u64>,
 }
-impl Progress<'_> {
+impl<'a> Progress<'a> {
+    fn new(cancel: &'a AtomicBool, estimate: &'a dyn Fn(ReadEstimate)) -> Self {
+        Self {
+            cancel,
+            estimate,
+            completed: std::cell::Cell::new(0),
+        }
+    }
+
+    fn advance(&self, minimum: u64) {
+        let completed = self.completed.get() + 1;
+        self.completed.set(completed);
+        (self.estimate)(ReadEstimate {
+            completed,
+            minimum: minimum.max(completed),
+        });
+    }
+
     fn check(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Relaxed) {
             Err("cancelled".into())
@@ -219,6 +237,7 @@ fn confirm_omissions(
         "/count",
         Some(json!({"filtro":filter,"agrupar_por":dimensions})),
     )?;
+    progress.advance(0);
     let total = options::count_total(&page)?;
     if page["grupos"].is_null() {
         pages::page_total(&page)?;
@@ -379,15 +398,13 @@ fn team_rows(
         Some(options::groups(&count, dimensions)?)
     };
     let minimum = 1 + total.div_ceil(100).max(1); // /count e ao menos uma página
-    let mut completed = 1;
-    (progress.estimate)(ReadEstimate { completed, minimum });
+    progress.advance(minimum);
     let body = json!({"filtro":filter,"fields":fields,"contar":true,"limit":100});
     let mut rows = pages::collect(
         |cursor| {
             progress.check()?;
             let page = search(base, token, &body, cursor)?;
-            completed += 1;
-            (progress.estimate)(ReadEstimate { completed, minimum });
+            progress.advance(minimum);
             Ok(page)
         },
         Some(total),
@@ -418,7 +435,6 @@ fn mine(
 ) -> Result<Vec<Value>, String> {
     let mut rows = vec![];
     // Cada projeto exige ao menos uma leitura. Aproveitar seu total sem pedir outro /count.
-    let mut completed = 0;
     let mut minimum = projects.len() as u64;
     for project in projects {
         let body = json!({"filtro":format!("project = {project} AND {MY_OPEN}"),
@@ -431,8 +447,7 @@ fn mine(
                 if cursor.is_none() {
                     minimum += total.div_ceil(100).saturating_sub(1);
                 }
-                completed += 1;
-                (progress.estimate)(ReadEstimate { completed, minimum });
+                progress.advance(minimum);
                 Ok(page)
             },
             None,
@@ -571,7 +586,7 @@ fn read(base: &str, token: &str, request: Value, progress: &Progress<'_>) -> Res
         .unwrap_or_default()
         .as_millis() as u64;
     Ok(json!({
-        "total": output.len(), "rows": output, "checkedAt": now,
+        "total": output.len(), "rows": output, "checkedAt": now, "readCount": progress.completed.get(),
         "localProjectCounts": local_project_counts,
         "sprintCountsVerified": !personal && !local_project_counts && fields.contains(&"Sprint")
     }))
@@ -579,7 +594,7 @@ fn read(base: &str, token: &str, request: Value, progress: &Progress<'_>) -> Res
 
 #[derive(Serialize)]
 pub struct ReportError {
-    code: &'static str,
+    pub(crate) code: &'static str,
 }
 pub(crate) fn report_error(message: String) -> ReportError {
     let code = match message.as_str() {
@@ -595,6 +610,10 @@ pub(crate) fn report_error(message: String) -> ReportError {
         _ => "incomplete",
     };
     ReportError { code }
+}
+
+pub(crate) fn recheck(request: Value, token: &str, cancel: &AtomicBool) -> Result<Value, String> {
+    read(mepro::API, token, request, &Progress::new(cancel, &|_| {}))
 }
 
 static ACTIVE: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
@@ -623,15 +642,13 @@ pub async fn read_report_snapshot(app: tauri::AppHandle, id: String, request: Va
                 }),
             );
         };
-        read(
-            mepro::API,
-            &mepro::stored()?,
-            request,
-            &Progress {
-                cancel: &cancel,
-                estimate: &notify,
-            },
-        )
+        let token = mepro::token_for(mepro::report_connection())?;
+        let mut data = read(mepro::API, &token, request.clone(), &Progress::new(&cancel, &notify))?;
+        if mepro::token_for(mepro::report_connection())? != token {
+            return Err("A conexão com o ME.PRO mudou".into());
+        }
+        data["routine"] = crate::routine_runner::register(request, &data, &token).unwrap_or(Value::Null);
+        Ok(data)
     })
     .await;
     ACTIVE.lock().unwrap().remove(&id);
@@ -800,15 +817,7 @@ mod tests {
                 let _ = r.respond(Response::from_string(value.to_string()).with_status_code(status));
             }
         });
-        let result = read(
-            &base,
-            "test",
-            req,
-            &Progress {
-                cancel: &AtomicBool::new(false),
-                estimate: &|_| {},
-            },
-        );
+        let result = read(&base, "test", req, &Progress::new(&AtomicBool::new(false), &|_| {}));
         let requests = log.lock().unwrap().clone();
         (result, requests)
     }
@@ -823,6 +832,15 @@ mod tests {
         assert_eq!(data["rows"][1]["project"], "DEMO");
         assert!(fake("ambiguous", request).0.is_err());
         assert!(fake("mixed-projects", team()).0.is_err());
+    }
+
+    #[test]
+    fn routine_estimate_includes_pages_and_additional_field_checks() {
+        let personal = json!({"kind":"myHygiene","projectCodes":["DEMO"],"types":{"mode":"exclude","values":[]}});
+        for (case, request) in [("ok", team()), ("unblocked", team()), ("personal-empty", personal)] {
+            let (data, calls) = fake(case, request);
+            assert_eq!(data.unwrap()["readCount"], calls.len(), "{case}");
+        }
     }
 
     #[test]
@@ -1021,10 +1039,7 @@ mod tests {
             "invalid",
             "test",
             team(),
-            &Progress {
-                cancel: &AtomicBool::new(true),
-                estimate: &|_| {},
-            },
+            &Progress::new(&AtomicBool::new(true), &|_| {}),
         )
         .unwrap_err();
         assert_eq!(report_error(cancelled).code, "cancelled");
@@ -1095,15 +1110,7 @@ mod tests {
                 estimate.set(n.minimum);
                 cancel.store(true, Ordering::Relaxed);
             };
-            let result = read(
-                &base,
-                "test",
-                request,
-                &Progress {
-                    cancel: &cancel,
-                    estimate: &notify,
-                },
-            );
+            let result = read(&base, "test", request, &Progress::new(&cancel, &notify));
             server.unblock();
             assert_eq!(estimate.get(), expected);
             assert_eq!(result.unwrap_err(), "cancelled");

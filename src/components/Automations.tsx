@@ -15,6 +15,7 @@ type Props = {
   onSave: (rule: Automation, mode: MeproFlow) => Promise<void>;
   onBack: () => void;
   onReports: () => void;
+  onRoutine?: () => void;
   onOpen: (target: Target) => void;
 };
 const icons = { comments: ThreadIcon, qa: CardIcon, status: BranchIcon };
@@ -22,7 +23,7 @@ const modes = { ask: "Perguntar", auto: "Automático", off: "Desligado" };
 const dayMonth = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit" });
 const time = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
-export function Automations({ custom, rules, reportsAvailable, activity, onSave, onBack, onReports, onOpen }: Props) {
+export function Automations({ custom, rules, reportsAvailable, activity, onSave, onBack, onReports, onRoutine, onOpen }: Props) {
   const back = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [editing, edit] = useState<Automation["id"] | null>(null);
@@ -37,7 +38,8 @@ export function Automations({ custom, rules, reportsAvailable, activity, onSave,
     </header>
     <div className="auto-scroll">
       <div className="auto-body">
-        {custom && <CustomRules key={custom.controller.book?.base + ":" + custom.controller.book?.userId} {...custom}/>}
+        {custom && <CustomRules key={custom.controller.book?.base + ":" + custom.controller.book?.userId} {...custom}
+          onRoutine={EDITION.mepro && reportsAvailable ? onRoutine : undefined}/>}
         <div className="auto-heading"><h2>Regras globais</h2><span>Todos os projetos</span></div>
         <div className="auto-list">
           {rules.map(row => {
@@ -54,7 +56,7 @@ export function Automations({ custom, rules, reportsAvailable, activity, onSave,
         {EDITION.mepro && <button type="button" className="auto-rule auto-reports" onClick={onReports} disabled={!reportsAvailable}>
           <ReportIcon />
           <span><strong>Relatórios do ME.PRO</strong><small>{reportsAvailable
-            ? "Resumo da sprint, impedimentos e meus cards" : "Conecte o ME.PRO nas Configurações."}</small></span>
+            ? "Sprint, impedimentos e meus cards · Redação opcional" : "Conecte o ME.PRO nas Configurações."}</small></span>
           <span>Manual</span><ForwardIcon />
         </button>}
         <div className="auto-heading"><h2>Atividade recente</h2>

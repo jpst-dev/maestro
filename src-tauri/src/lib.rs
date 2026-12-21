@@ -17,6 +17,7 @@ mod mepro_budget;
 mod mepro_options;
 mod mepro_pages;
 mod mepro_reports;
+mod routine_runner;
 mod notify;
 mod orca;
 mod pdd;
@@ -131,6 +132,7 @@ pub fn run() {
             mepro::mepro_my_cards,
             mepro_options::mepro_report_options,
             mepro_reports::read_report_snapshot,
+            routine_runner::compose_report,
             mepro_reports::cancel_report,
             mepro::mepro_transition,
             mepro::mepro_transitions,

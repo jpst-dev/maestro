@@ -1,4 +1,5 @@
 import { invoke } from "./diagnostics";
+import type { Brief } from "./routines";
 import { EDITION } from "./edition";
 import type { FixedReport, TeamSnapshot } from "./teamReport";
 
@@ -44,5 +45,13 @@ export function runFixedReport(request: FixedReport) {
     id,
     promise: readReportSnapshot(request, id),
     cancel: () => { if (EDITION.mepro) void invoke("cancel_report", { id }).catch(() => {}); },
+  };
+}
+
+export function composeReport(consent: { revision: string; model: string; effort: string; instructions: string }) {
+  const runId = crypto.randomUUID();
+  return {
+    promise: EDITION.mepro ? invoke<Brief>("compose_report", { runId, consent }) : Promise.reject("denied"),
+    cancel: () => { if (EDITION.mepro) void invoke("cancel_review_run", { runId }).catch(() => {}); },
   };
 }

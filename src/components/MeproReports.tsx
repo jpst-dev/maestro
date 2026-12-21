@@ -6,6 +6,8 @@ import { buildTeamReport, reportKey, type FixedReport, type TeamSnapshot, type R
 import { BackIcon, PrivateIcon, RefreshIcon } from "./Icons";
 import { clearReportFilters, codes, loadFilters, requestFor, saveFilters, type ReportDraft } from "../lib/reportFilters";
 import { ReportFilters } from "./ReportFilters";
+import { verifiedFacts } from "../lib/routines";
+import { RoutineEditor } from "./RoutineEditor";
 import { RoutineReport } from "./RoutineReport";
 
 const reports = {
@@ -16,6 +18,7 @@ const reports = {
 type Kind = keyof typeof reports;
 type Grouping = "stage" | "assignee";
 type Props = {
+  startRoutine?: boolean; model?: string; effort?: string;
   from: "Quadro" | "Automações";
   onResult: (kind: Kind, state: "Concluído" | "Parcial" | "Falha") => void;
   meproUrl?: string;
@@ -27,7 +30,8 @@ type Props = {
 type Estimate = { id: string; reads: number; completed: number };
 type Reading = { request: FixedReport; data: TeamSnapshot; result: ReportResult };
 
-export function MeproReports({ from, onResult, meproUrl, connected, onBack, previous, remember }: Props) {
+export function MeproReports({ startRoutine, model = "", effort = "", from, onResult, meproUrl, connected, onBack, previous, remember }: Props) {
+  const [pendingRoutine, setPendingRoutine] = useState(startRoutine);
   const [kind, setKind] = useState<Kind>("sprint");
   const [drafts, setDrafts] = useState<ReportDraft>(() => previous ?? { team:loadFilters(false), mine:loadFilters(true) });
   const [reading, setReading] = useState<Reading | null>(null);
@@ -81,7 +85,8 @@ export function MeproReports({ from, onResult, meproUrl, connected, onBack, prev
   const show = (request: FixedReport, data: TeamSnapshot) => {
     const result = buildTeamReport(data, request, Date.now());
     const next = { request, result, data };
-    if (request.kind === "myHygiene" || request.groupBy === "stage") cache.current = next;
+    // A leitura nominal substitui a autorização anterior, mas não deve ficar no cache.
+    cache.current = request.kind === "myHygiene" || request.groupBy === "stage" ? next : null;
     setReading(next);
     if (!result.sprintMisses.length && (request.kind === "myHygiene" || request.selection.sprint.kind === "selected")) {
       saveFilters(scope, personal);
@@ -156,6 +161,10 @@ export function MeproReports({ from, onResult, meproUrl, connected, onBack, prev
   };
   const projects = codes(scope);
   const includeSprint = !personal && (kind === "sprint" || !scope.all);
+  const source = [personal ? "Meus abertos" : scope.team, projects.join(", "), includeSprint
+    ? [...new Set(projects.map(p => scope.sprints[p]))].join(", ") : !personal ? "Todas as sprints" : null].filter(Boolean).join(" · ");
+  const receipt = reading?.data.routine;
+  const facts = connected && !failure && reading && verifiedFacts(reading.result, personal, receipt?.facts);
   const inPreview = import.meta.env.DEV && typeof location !== "undefined" && location.pathname === "/dev/preview.html";
   return <section className="report-page" aria-label="Relatórios do ME.PRO" onKeyDown={e => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (busy) cancel(); else backToSource(); }
@@ -174,14 +183,22 @@ export function MeproReports({ from, onResult, meproUrl, connected, onBack, prev
         <div><h1 tabIndex={-1} ref={heading}>{reports[kind][1]}</h1>
           <p>{editing ? personal ? "Meus cards abertos, inclusive sem time ou sprint. Sem limite de data."
             : "Veja os cards abertos do time no ME.PRO."
-            : [personal ? "Meus abertos" : scope.team, projects.join(", "), includeSprint ? [...new Set(projects.map(p => scope.sprints[p]))].join(", ") : !personal ? "Todas as sprints" : null].filter(Boolean).join(" · ")}</p>
+            : source}</p>
         </div>
         {!editing && !busy && <div className="report-actions">
+          {facts && receipt && reading && <RoutineEditor key={JSON.stringify([receipt.revision, model, effort])}
+            initial={pendingRoutine} opened={() => setPendingRoutine(false)}
+            readCount={reading.data.readCount} facts={facts} result={reading.result} title={reports[kind][1]} revision={receipt.revision}
+            scope={source + " · " + new Date(reading.data.checkedAt).toLocaleTimeString("pt-BR")}
+            model={model} effort={effort} denied={deny} />}
           <button type="button" className="btn btn-ghost btn-small" onClick={() => { setEditing(true); setReading(null); setFailure(""); }}>Filtros</button>
           <button type="button" className="btn btn-primary btn-small" onClick={() => void run(reading?.request ?? draft!, true)}><RefreshIcon />Atualizar</button>
         </div>}
       </div>
-      {failure && <div role="alert" className="report-notice">{failure}{reading && " Exibindo a última leitura completa."}</div>}
+      {pendingRoutine && editing && <p className="report-hint">Gere o relatório para abrir o editor de redação. Esta consulta não usa o Claude.</p>}
+      {pendingRoutine && !editing && !busy && !facts && <p className="report-hint">A redação precisa de uma leitura completa com itens. Confira os filtros e atualize.</p>}
+      {failure && <div role="alert" className="report-notice">{failure}
+        {reading && " Exibindo a última leitura completa. Atualize o relatório com sucesso para liberar a redação."}</div>}
       {!connected ? <p className="report-notice">Conecte o ME.PRO nas Configurações para gerar o relatório.</p> :
         <div hidden={!editing}><ReportFilters key={filterVersion} scope={scope} personal={personal} attention={kind === "attention"}
           busy={busy} retry={!!failure} ready={!!draft} denied={deny}
@@ -197,6 +214,6 @@ export function MeproReports({ from, onResult, meproUrl, connected, onBack, prev
         request={reading.request} meproUrl={meproUrl} onGroup={changeGroup} onAttention={() => choose("attention")} busy={busy} />}
     </div>
     <footer>{reading ? "Leitura às " + new Date(reading.data.checkedAt).toLocaleTimeString("pt-BR") : "Consulta manual"}
-      <span>{inPreview ? "Dados fictícios" : "Piloto"} · Somente leitura · Sem IA</span></footer>
+      <span>{inPreview ? "Dados fictícios" : "Piloto"} · Contagens locais · Somente leitura</span></footer>
   </section>;
 }

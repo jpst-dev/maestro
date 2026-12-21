@@ -134,7 +134,11 @@ pub fn read(
         q.manual -= 1;
     };
     drop(q);
-    let (status, retry, answer) = send();
+    let (status, retry, answer) = if current() {
+        send()
+    } else {
+        (0, None, Err("cancelled".into()))
+    };
     let mut q = gate.state.lock().unwrap();
     q.observe(now(), status, retry, &key);
     q.flights.remove(&key);
@@ -156,6 +160,35 @@ mod tests {
             assert!(q.reserve(0, false));
         }
         q
+    }
+    #[test]
+    fn routine_cancellation_stops_waiting_for_quota() {
+        use std::sync::atomic::AtomicBool;
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let gate = Arc::new(Gate::default());
+        *gate.state.lock().unwrap() = full();
+        GATES.lock().unwrap().insert("routine-quota".into(), gate.clone());
+        let task = std::thread::spawn(move || {
+            crate::mepro::with_report_cancel(signal, || {
+                read(
+                    "routine-quota",
+                    "key".into(),
+                    false,
+                    crate::mepro::report_active,
+                    || panic!("cancelled request sent"),
+                )
+            })
+        });
+        let start = Instant::now();
+        while gate.state.lock().unwrap().manual == 0 {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::Relaxed);
+        gate.changed.notify_all();
+        assert!(task.join().unwrap().is_err());
+        assert_eq!(gate.state.lock().unwrap().manual, 0);
     }
     #[test]
     fn sixtieth_read() {
