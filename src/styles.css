@@ -549,8 +549,10 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .tab-hit { position: absolute; inset: 0; z-index: 0; padding: 0; border-radius: inherit; }
 .tab-hit:focus-visible { outline-offset: -2px; }
 .tab-agent { display: grid; place-items: center; flex-shrink: 0; width: 22px; height: 22px; }
-/* Aba escolhida: faixa fina embaixo, na cor do projeto. */
-.tab-session[data-selected="true"]::after { content: ""; position: absolute; left: -1px; right: -1px; bottom: 0; z-index: 2; height: 2px; border-radius: 0; background: var(--pc, var(--accent)); pointer-events: none; }
+/* Aba escolhida: faixa fina embaixo, na cor do projeto, sumindo nas pontas. */
+.tab-session[data-selected="true"]::after { content: ""; position: absolute; left: -1px; right: -1px; bottom: 0; z-index: 2; height: 2px; background: linear-gradient(90deg, transparent, var(--pc, var(--accent)) 22%, var(--pc, var(--accent)) 78%, transparent); box-shadow: 0 0 10px 0 color-mix(in srgb, var(--pc, var(--accent)) 55%, transparent); pointer-events: none; }
+/* Luz da faixa subindo pela aba, bem de leve. */
+.tab-session[data-selected="true"] { background: radial-gradient(70% 90% at 50% 120%, color-mix(in srgb, var(--pc, var(--accent)) 16%, transparent), transparent 70%), var(--panel); }
 .tab-session .maestro-baton { width: 22px; height: 22px; }
 .tab-two { flex-direction: column; justify-content: center; line-height: 1.15; }
 .tab-two .tab-title { font-size: var(--text-md); font-weight: 600; }
