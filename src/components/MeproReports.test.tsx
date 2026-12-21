@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MeproReports } from "./MeproReports";
-import { initialScope, requestFor, commonSprints, projectOptions, optionNames, selectProjects, confirmedScope, parseScope, freshTeam } from "../lib/reportFilters";
+import { initialScope, suggestedProjects, requestFor, commonSprints, projectOptions, optionNames, selectProjects, confirmedScope, parseScope, freshTeam } from "../lib/reportFilters";
 import { readReportSnapshot, reportOptions } from "../lib/reportApi";
 import { invoke } from "../lib/diagnostics";
 import { EDITION } from "../lib/edition";
@@ -92,4 +92,11 @@ it("orders shared sprints by selected open cards and retains projects without sp
   expect(commonSprints(["ALFA","BETA"],lists,groups)).toEqual(["Sprint 2","Sprint 1"]);
   expect(commonSprints(["ALFA","GAMA"],lists,groups)).toEqual([]);
   expect(optionNames(groups,["ALFA","GAMA"])).toEqual(["Sprint 1","Sprint 2"]);
+});
+
+it("only suggests a single project automatically and keeps the confirmed scope on refresh", () => {
+  expect(suggestedProjects([], ["ALFA","BETA"])).toEqual([]);
+  expect(suggestedProjects([], ["ALFA"])).toEqual(["ALFA"]);
+  expect(suggestedProjects(["BETA","GAMA"], ["ALFA","BETA"])).toEqual(["BETA","GAMA"]);
+  expect(suggestedProjects([], [])).toEqual([]);
 });

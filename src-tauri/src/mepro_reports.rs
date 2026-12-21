@@ -143,22 +143,142 @@ fn search(base: &str, token: &str, body: &Value, cursor: Option<&str>) -> Result
     Ok(page)
 }
 
-fn verify_distribution(groups: Vec<options::Group>, rows: &[Value], by_sprint: bool) -> Result<(), String> {
-    let mut expected = HashMap::new();
-    for group in groups {
-        expected.insert((group.project.ok_or(pages::INVALID)?, group.value), group.total);
+// O projeto de tarefas pode omitir "macro". O prefixo da chave e o nome de
+// exibição não identificam o código usado em /count.
+fn resolve_projects(rows: &mut [Value], projects: &[String], groups: Option<&[options::Group]>) -> Result<(), String> {
+    let mut missing = 0;
+    for row in rows.iter_mut() {
+        if row.get("macro").is_none() {
+            missing += 1;
+            continue;
+        }
+        let code = row["macro"].as_str().ok_or(pages::INVALID)?.to_ascii_uppercase();
+        if !projects.contains(&code) {
+            return Err(pages::INVALID.into());
+        }
+        row["macro"] = Value::String(code);
+    }
+    if missing == 0 {
+        return Ok(());
+    }
+    let code = if let [only] = projects {
+        only.as_str()
+    } else {
+        let mut remaining = HashMap::new();
+        for group in groups.ok_or(pages::INVALID)? {
+            let project = group.project.as_ref().ok_or(pages::INVALID)?;
+            if !projects.contains(project) {
+                return Err(pages::INVALID.into());
+            }
+            *remaining.entry(project.as_str()).or_insert(0_u64) += group.total;
+        }
+        for code in rows.iter().filter_map(|r| r["macro"].as_str()) {
+            let n = remaining.get_mut(code).ok_or(pages::INVALID)?;
+            *n = n.checked_sub(1).ok_or(pages::INVALID)?;
+        }
+        let mut candidates = remaining.into_iter().filter(|(_, n)| *n > 0);
+        let (code, n) = candidates.next().ok_or(pages::INVALID)?;
+        if candidates.next().is_some() || n != missing {
+            return Err(pages::INVALID.into());
+        }
+        code
+    };
+    for row in rows.iter_mut().filter(|r| r.get("macro").is_none()) {
+        row["macro"] = json!(code);
+    }
+    Ok(())
+}
+
+// Uma omissão só vira ausência confirmada se o grupo vazio e os valores
+// visíveis fecharem com o mesmo recorte. A leitura extra é por campo, nunca por card.
+fn confirm_omissions(
+    base: &str,
+    token: &str,
+    filter: &str,
+    rows: &mut [Value],
+    field: &str,
+    progress: &Progress<'_>,
+) -> Result<(), String> {
+    if !rows
+        .iter()
+        .any(|r| r["campos"][field].is_null() && (field != "Sprint" || r["status_categoria"] == "in_progress"))
+    {
+        return Ok(());
+    }
+    progress.check()?;
+    let dimensions = ["projeto", field];
+    let page = mepro::call(
+        base,
+        token,
+        reqwest::Method::POST,
+        "/count",
+        Some(json!({"filtro":filter,"agrupar_por":dimensions})),
+    )?;
+    let total = options::count_total(&page)?;
+    if page["grupos"].is_null() {
+        pages::page_total(&page)?;
+        return Ok(());
+    }
+    let groups = options::groups(&page, &dimensions)?;
+    if total != rows.len() as u64 || !distribution_matches(&groups, rows, Some(field)) {
+        return Ok(());
     }
     for row in rows {
-        let project = row["macro"].as_str().ok_or(pages::INVALID)?.to_ascii_uppercase();
-        let sprint = if by_sprint {
-            options::label(&row["campos"]["Sprint"])?.map(str::to_owned)
-        } else {
-            None
-        };
-        let remaining = expected.get_mut(&(project, sprint)).ok_or(pages::INVALID)?;
-        *remaining = remaining.checked_sub(1).ok_or(pages::INVALID)?;
+        if row["campos"][field].is_null() {
+            if !(row["campos"].is_null() || row["campos"].is_object()) {
+                return Err(pages::INVALID.into());
+            }
+            row["campos"][field] = if field == "Impedimento" {
+                json!(false)
+            } else {
+                json!([])
+            };
+        }
     }
-    if expected.values().any(|&n| n != 0) {
+    Ok(())
+}
+
+// Cada card consome uma unidade do grupo do projeto e valor correspondentes.
+// Só Time pode consumir mais de uma, e cada nome precisa estar explícito.
+fn distribution_matches(groups: &[options::Group], rows: &[Value], field: Option<&str>) -> bool {
+    let mut remaining: HashMap<_, _> = groups
+        .iter()
+        .map(|g| ((g.project.as_deref(), g.value.as_deref()), g.total))
+        .collect();
+    for row in rows {
+        let Some(project) = row["macro"].as_str() else {
+            return false;
+        };
+        let mut take = |name| {
+            let Some(n) = remaining.get_mut(&(Some(project), name)) else {
+                return false;
+            };
+            if *n == 0 {
+                return false;
+            }
+            *n -= 1;
+            true
+        };
+        let matched = match field.map(|f| &row["campos"][f]) {
+            None => take(None),
+            Some(Value::Bool(b)) if field == Some("Impedimento") => take(Some(if *b { "true" } else { "false" })),
+            Some(Value::Array(teams)) if field == Some("Time") => {
+                !teams.is_empty()
+                    && teams
+                        .iter()
+                        .all(|t| matches!(options::label(t), Ok(Some(name)) if take(Some(name))))
+            }
+            Some(value) => options::label(value).is_ok_and(take),
+        };
+        if !matched {
+            return false;
+        }
+    }
+    remaining.values().all(|&n| n == 0)
+}
+
+fn verify_distribution(groups: Vec<options::Group>, rows: &[Value], by_sprint: bool) -> Result<(), String> {
+    if !distribution_matches(&groups, rows, by_sprint.then_some("Sprint")) {
         return Err(pages::INVALID.into());
     }
     Ok(())
@@ -213,7 +333,7 @@ fn team_rows(
         (progress.estimate)(pages + 1); // inclui a leitura de /count
     }
     let body = json!({"filtro":filter,"fields":fields,"contar":true,"limit":100});
-    let rows = pages::collect(
+    let mut rows = pages::collect(
         |cursor| {
             progress.check()?;
             search(base, token, &body, cursor)
@@ -221,6 +341,7 @@ fn team_rows(
         Some(total),
         true,
     )?;
+    resolve_projects(&mut rows, projects, groups.as_deref())?;
     let local_project_counts = groups.is_none();
     if let Some(groups) = groups {
         verify_distribution(groups, &rows, fields.contains(&"Sprint"))?;
@@ -231,6 +352,7 @@ fn team_rows(
             }
         }
     }
+    confirm_omissions(base, token, &filter, &mut rows, "Impedimento", progress)?;
     Ok((rows, local_project_counts))
 }
 
@@ -248,7 +370,7 @@ fn mine(
     for project in projects {
         let body = json!({"filtro":format!("project = {project} AND {MY_OPEN}"),
             "fields":fields, "contar":true, "limit":100});
-        let list = pages::collect(
+        let mut list = pages::collect(
             |cursor| {
                 progress.check()?;
                 let page = search(base, token, &body, cursor)?;
@@ -264,13 +386,16 @@ fn mine(
             None,
             true,
         )?;
-        if list
-            .iter()
-            .any(|v| !v["macro"].as_str().is_some_and(|p| p.eq_ignore_ascii_case(project)))
-        {
-            return Err(pages::INVALID.into());
-        }
+        resolve_projects(&mut list, std::slice::from_ref(project), None)?;
         rows.extend(list);
+    }
+    let filter = if let [only] = projects {
+        format!("project = {only} AND {MY_OPEN}")
+    } else {
+        format!("project in ({}) AND {MY_OPEN}", projects.join(", "))
+    };
+    for field in ["Time", "Sprint"] {
+        confirm_omissions(base, token, &filter, &mut rows, field, progress)?;
     }
     Ok(rows)
 }
@@ -472,12 +597,38 @@ mod tests {
                 r.as_reader().read_to_string(&mut text).unwrap();
                 let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 let second = body["cursor"] == "opaque";
+                let dimension = body["agrupar_por"][1].as_str().unwrap_or_default().to_owned();
+                let beta = body["filtro"] == format!("project = BETA AND {MY_OPEN}");
                 let url = r.url().to_owned();
                 calls.lock().unwrap().push((url.clone(), body));
                 let mut status = 200;
-                let mut item = json!({"key":"DEMO-1","macro":"DEMO","tipo":"Bug","status":"To Do","status_categoria":"todo","version":1,"campos":{"Sprint":"Sprint 12","private":"hidden"},"responsavel_nome":"Teste","descricao":"hidden"});
+                let mut item = json!({"key":"DEMO-1","macro":"DEMO","tipo":"Bug","status":"To Do","status_categoria":"todo","version":1,"campos":{"Sprint":"Sprint 12","Time":"Demo","Impedimento":"true","private":"hidden"},"responsavel_nome":"Teste","descricao":"hidden"});
                 if matches!(case, "missing-sprint" | "hidden-sprint" | "no-groups-missing") {
                     item.as_object_mut().unwrap().remove("campos");
+                }
+                if matches!(case, "no-macro" | "personal-empty" | "personal-hidden") {
+                    item.as_object_mut().unwrap().remove("macro");
+                }
+                if matches!(case, "personal-empty" | "personal-hidden") {
+                    item["status_categoria"] = json!("in_progress");
+                    item.as_object_mut().unwrap().remove("campos");
+                }
+                if matches!(case, "unblocked" | "blocked-hidden" | "denied-proof") {
+                    item["campos"].as_object_mut().unwrap().remove("Impedimento");
+                }
+                if matches!(case, "multi-team" | "malformed-team") {
+                    item["status_categoria"] = json!("in_progress");
+                    if beta {
+                        item["key"] = json!("TASK-2");
+                        item.as_object_mut().unwrap().remove("macro");
+                        item.as_object_mut().unwrap().remove("campos");
+                    } else {
+                        item["campos"]["Time"] = if case == "multi-team" {
+                            json!(["One", "Two"])
+                        } else {
+                            json!([null])
+                        };
+                    }
                 }
                 if case == "closed" {
                     item["status_categoria"] = json!("done");
@@ -491,6 +642,29 @@ mod tests {
                         _ => {}
                     }
                     match case {
+                        "denied-proof" if dimension == "Impedimento" => {
+                            status = 403;
+                            json!({})
+                        }
+                        "blocked-hidden" if dimension == "Impedimento" => {
+                            json!({"total":1,"grupos":[{"valores":["DEMO","true"],"total":1}]})
+                        }
+                        "multi-team" | "malformed-team" if dimension == "Sprint" => json!({"total":2,"grupos":[
+                            {"valores":["DEMO","Sprint 12"],"total":1},{"valores":["BETA","(vazio)"],"total":1}]}),
+                        "multi-team" => json!({"total":2,"grupos":[{"valores":["DEMO","One"],"total":1},
+                            {"valores":["DEMO","Two"],"total":1},{"valores":["BETA","(vazio)"],"total":1}],
+                            "avisos":["um card com mais de um valor (ex. dois times) conta em cada grupo: a soma dos grupos (3) passa do total de cards (2), que conta cada card uma vez."]}),
+                        "malformed-team" => json!({"total":2,"grupos":[
+                            {"valores":["DEMO","(vazio)"],"total":1},{"valores":["BETA","(vazio)"],"total":1}]}),
+                        "personal-hidden" => json!({"total":1,"grupos":[{"valores":["DEMO","Presente"],"total":1}]}),
+                        "personal-empty" => json!({"total":1,"grupos":[{"valores":["DEMO","(vazio)"],"total":1}]}),
+                        "mixed" if dimension == "Impedimento" => json!({"total":2,"grupos":[
+                            {"valores":["DEMO","true"],"total":1},{"valores":["DEMO","(vazio)"],"total":1}]}),
+                        "unblocked" | "missing-sprint" if dimension == "Impedimento" => {
+                            json!({"total":1,"grupos":[{"valores":["DEMO","(vazio)"],"total":1}]})
+                        }
+                        "mixed-projects" | "ambiguous" => json!({"total":2,"grupos":[
+                            {"valores":["DEMO","Sprint 12"],"total":1},{"valores":["BETA","Sprint 12"],"total":1}]}),
                         "count-truncated" => json!({"total":1,"next_cursor":"more"}),
                         "all-sprints" => json!({"total":1,"grupos":[{"valores":["DEMO"],"total":1}]}),
                         "mixed" => json!({"total":2,"grupos":[
@@ -513,13 +687,22 @@ mod tests {
                     }
                 } else {
                     match case {
+                        "mixed-projects" | "ambiguous" => {
+                            let mut another = item.clone();
+                            another["key"] = json!("TASK-7");
+                            another.as_object_mut().unwrap().remove("macro");
+                            if case == "ambiguous" {
+                                item.as_object_mut().unwrap().remove("macro");
+                            }
+                            json!({"total":2,"items":[another,item]})
+                        }
                         "mixed" if second => {
                             item["key"] = json!("DEMO-2");
                             item.as_object_mut().unwrap().remove("campos");
                             json!({"items":[item],"total":2})
                         }
                         "mixed" => {
-                            json!({"total":2,"items":[item],"avisos":["Esta página traz 1 de 2."],"next_cursor":"opaque"})
+                            json!({"total":2,"items":[item],"avisos":["Esta página traz 1 de 2 cards. O total exato é 2. Para listar todos, repita com next_cursor até ele não vir; para contar por cliente, status ou campo, use agrupar_por (ou countIssues)."],"next_cursor":"opaque"})
                         }
                         "empty" => json!({"items":[],"total":0}),
                         "search-preset" => {
@@ -564,6 +747,69 @@ mod tests {
         (result, requests)
     }
     #[test]
+    fn missing_macro_needs_a_unique_project_not_the_key_prefix() {
+        assert_eq!(fake("no-macro", team()).0.unwrap()["rows"][0]["project"], "DEMO");
+        let mut request = team();
+        request["selection"]["projectCodes"] = json!(["DEMO", "BETA"]);
+        request["selection"]["sprint"]["byProject"]["BETA"] = json!("Sprint 12");
+        let data = fake("mixed-projects", request.clone()).0.unwrap();
+        assert_eq!(data["rows"][0]["project"], "BETA");
+        assert_eq!(data["rows"][1]["project"], "DEMO");
+        assert!(fake("ambiguous", request).0.is_err());
+        assert!(fake("mixed-projects", team()).0.is_err());
+    }
+
+    #[test]
+    fn omitted_blockers_need_group_evidence_for_the_same_filter() {
+        let (data, calls) = fake("unblocked", team());
+        assert_eq!(data.unwrap()["rows"][0]["blocked"], false);
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].1["agrupar_por"], json!(["projeto", "Impedimento"]));
+        assert_eq!(calls[2].1["filtro"], calls[1].1["filtro"]);
+        let uncertain = fake("blocked-hidden", team()).0.unwrap();
+        assert!(uncertain["rows"][0].get("blocked").is_none());
+        assert_eq!(report_error(fake("denied-proof", team()).0.unwrap_err()).code, "denied");
+    }
+
+    #[test]
+    fn personal_omissions_use_project_scope_and_two_independent_proofs() {
+        let request = json!({"kind":"myHygiene","projectCodes":["DEMO"],"types":{"mode":"exclude","values":[]}});
+        let (data, calls) = fake("personal-empty", request.clone());
+        let result = data.unwrap();
+        assert_eq!(result["rows"][0]["project"], "DEMO");
+        assert_eq!(result["rows"][0]["team"], json!([]));
+        assert_eq!(result["rows"][0]["sprint"], json!([]));
+        assert_eq!(calls.len(), 3);
+        for field in ["Time", "Sprint"] {
+            assert!(calls.iter().any(|(path, body)| path == "/count"
+                && body["agrupar_por"] == json!(["projeto", field])
+                && body["filtro"] == calls[0].1["filtro"]));
+        }
+        let hidden = fake("personal-hidden", request).0.unwrap();
+        assert!(hidden["rows"][0].get("team").is_none());
+        assert!(hidden["rows"][0].get("sprint").is_none());
+    }
+
+    #[test]
+    fn hygiene_checks_both_projects_together_and_never_treats_malformed_teams_as_empty() {
+        let request = json!({"kind":"myHygiene","projectCodes":["DEMO","BETA"],"types":{"mode":"exclude","values":[]}});
+        let (data, calls) = fake("multi-team", request.clone());
+        let rows = &data.unwrap()["rows"];
+        assert_eq!(calls.len(), 4);
+        for (path, body) in &calls[2..] {
+            assert_eq!(path, "/count");
+            assert_eq!(body["filtro"], format!("project in (DEMO, BETA) AND {MY_OPEN}"));
+        }
+        assert_eq!(rows[0]["team"], json!(["One", "Two"]));
+        assert_eq!(rows[1]["project"], "BETA");
+        assert_eq!(rows[1]["team"], json!([]));
+        assert_eq!(rows[1]["sprint"], json!([]));
+        let uncertain = fake("malformed-team", request).0.unwrap();
+        assert!(uncertain["rows"][1].get("team").is_none());
+        assert_eq!(uncertain["rows"][1]["sprint"], json!([]));
+    }
+
+    #[test]
     fn same_filter_count_search() {
         let (result, calls) = fake("ok", team());
         let data = result.unwrap();
@@ -596,6 +842,8 @@ mod tests {
         let data = result.unwrap();
         assert_eq!(data["total"], 2);
         assert_eq!(data["rows"][0]["sprint"], "Sprint 12");
+        assert_eq!(data["rows"][0]["blocked"], "true");
+        assert_eq!(data["rows"][1]["blocked"], false);
         assert!(data["rows"][1].get("sprint").is_none());
         assert_eq!(calls[2].1["cursor"], "opaque");
         assert_eq!(calls[2].1["filtro"], calls[0].1["filtro"]);

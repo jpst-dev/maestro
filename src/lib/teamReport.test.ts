@@ -81,3 +81,16 @@ it("does not collapse whitespace or trim sprint values when matching", () => {
   const req = {...request,selection:{...request.selection,sprint:{kind:"selected" as const,byProject:{ALFA:label,BETA:label}}}};
   expect(run({...snapshot,rows,total:3},req).selected).toBe(1);
 });
+
+it("groups the observed ME.PRO statuses and preserves distinct handoffs", () => {
+  const expected: Record<string,string> = {
+    "Preparação para QA":"Preparação para QA", "Preparação para STG":"Preparação para STG",
+    "Ready For Testing QA":"QA", "Devolvido Solicitante":"Devolvido ao solicitante",
+    "Refinement":"Refinamento", "Selected for Development":"Pendentes", "Backlog de Produtos":"Pendentes",
+    "Planejado":"Pendentes", "Desenho":"Desenho", "Desenvolvimento":"Desenvolvimento",
+  };
+  for (const [status, stage] of Object.entries(expected)) {
+    const row = {...snapshot.rows[0],status};
+    expect(run({...snapshot,rows:[row],total:1}).groups[0].name, status).toBe(stage);
+  }
+});

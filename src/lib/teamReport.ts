@@ -18,12 +18,18 @@ export function reportKey(request: FixedReport) {
 }
 
 const stages = [
-  ["Pendentes", "to do", "tarefas pendentes", "ready for development", "backlog", "pendente"],
-  ["Desenvolvimento", "in development", "em andamento", "in progress", "em desenvolvimento"],
+  ["Pendentes", "to do", "tarefas pendentes", "ready for development", "backlog", "pendente",
+    "selected for development", "backlog de produtos", "planejado"],
+  ["Refinamento", "refinement"],
+  ["Desenho", "desenho"],
+  ["Desenvolvimento", "in development", "em andamento", "in progress", "em desenvolvimento", "desenvolvimento"],
   ["Revisão", "code review", "revisão de código", "in review"],
   ["Aguardando build", "waiting for build"],
-  ["QA", "ready for testing", "qa", "testing", "in testing", "em teste", "em testes"],
+  ["Preparação para QA", "preparação para qa"],
+  ["QA", "ready for testing", "ready for testing qa", "qa", "testing", "in testing", "em teste", "em testes"],
   ["Retorno do QA", "return qa"],
+  ["Devolvido ao solicitante", "devolvido solicitante"],
+  ["Preparação para STG", "preparação para stg"],
   ["STG", "liberado em stg", "stg"],
   ["Produção", "preparation for production", "produção", "production"],
 ];

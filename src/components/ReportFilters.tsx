@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { reportOptions, ReportError, type OptionGroup } from "../lib/reportApi";
-import { codes, codeValid, commonSprints, freshTeam, optionNames, projectOptions, selectProjects, split, type ReportScope } from "../lib/reportFilters";
+import { codes, codeValid, commonSprints, freshTeam, optionNames, projectOptions, selectProjects, suggestedProjects, split, type ReportScope } from "../lib/reportFilters";
 import { DropdownIcon, RefreshIcon, ReportIcon } from "./Icons";
 import { Popover } from "./Popover";
 
@@ -142,7 +142,7 @@ export function ReportFilters({ scope, change, personal, attention, busy, retry,
       const lists = projectOptions(rows);
       const found = Object.keys(lists);
       const prior = codes(base);
-      const chosen = prior.length ? prior : found.length <= 6 ? found : [];
+      const chosen = suggestedProjects(prior, found);
       const missing = prior.filter(p => !found.includes(p));
       // Atualizar listas preserva a seleção, inclusive se a sprint já não tiver cards abertos.
       setProjects([...new Set([...found,...prior])]);
@@ -226,6 +226,11 @@ export function ReportFilters({ scope, change, personal, attention, busy, retry,
               <input type="checkbox" checked={selected.includes(code)} disabled={!selected.includes(code) && selected.length >= 20}
                 onChange={() => toggle(code)} />{code}
             </label>)}
+            {projects.length > 1 && projects.length <= 20 &&
+              <button type="button" className="report-link" onClick={() =>
+                change(selectProjects(scope, selected.length === projects.length ? [] : projects))}>
+                {selected.length === projects.length ? "Desmarcar todos" : "Marcar todos"}
+              </button>}
           </div>
         </div>}
         {attention && <label className="report-check"><input type="checkbox" checked={scope.all}

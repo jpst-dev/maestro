@@ -6,6 +6,28 @@ use std::collections::{HashMap, HashSet};
 
 pub const INVALID: &str = "Não foi possível confirmar a lista completa de cards do ME.PRO.";
 
+// O texto de orientação depois do diagnóstico varia entre versões do servidor.
+pub(crate) fn empty_notice(text: &str) -> bool {
+    text.starts_with("os filtros existem, mas nenhum card visível para você atende a todos ao mesmo tempo")
+}
+
+fn pagination(text: &str) -> Option<(usize, u64)> {
+    let (size, rest) = text.strip_prefix("esta página traz ")?.split_once(" de ")?;
+    let (number, suffix) = rest.split_once(' ').unwrap_or((rest, ""));
+    let total = number.parse::<u64>().ok()?;
+    if !suffix.is_empty() {
+        let tail = suffix.strip_prefix("cards").or_else(|| suffix.strip_prefix("card"))?;
+        if !tail.is_empty() {
+            let exact = tail.strip_prefix(". o total exato é ")?;
+            let (repeat, _) = exact.split_once(". ").unwrap_or((exact, ""));
+            if repeat.parse::<u64>().ok()? != total {
+                return None;
+            }
+        }
+    }
+    Some((size.parse().ok()?, total))
+}
+
 /// O total pode vir no campo, no aviso de página ou em ambos.
 pub fn page_total(page: &Value) -> Result<Option<u64>, String> {
     // Estes leitores não enviam filtros salvos. Um preset aplicado mudaria o escopo.
@@ -22,15 +44,11 @@ pub fn page_total(page: &Value) -> Result<Option<u64>, String> {
     for notice in page["avisos"].as_array().ok_or(INVALID)? {
         let lower = notice.as_str().ok_or(INVALID)?.trim().to_lowercase();
         let text = lower.trim_end_matches('.');
-        let Some((n, total)) = text
-            .strip_prefix("esta página traz ")
-            .and_then(|s| s.split_once(" de "))
-        else {
-            return Err(INVALID.into());
-        };
-        // N descreve só esta página. M deve conferir com todas as páginas juntas.
-        let size = n.parse::<usize>().map_err(|_| INVALID)?;
-        let total = total.parse::<u64>().map_err(|_| INVALID)?;
+        if expected == Some(0) && empty_notice(text) {
+            continue;
+        }
+        // O tamanho descreve esta página. O total deve conferir com todas as páginas juntas.
+        let (size, total) = pagination(text).ok_or(INVALID)?;
         if page["items"].as_array().map(Vec::len) != Some(size)
             || size as u64 > total
             || expected.replace(total).is_some_and(|prior| prior != total)
@@ -112,6 +130,58 @@ pub fn post(base: &str, token: &str, body: &Value, cursor: Option<&str>) -> Resu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn full_rest_notices_reconcile_each_page_and_the_last_page_needs_no_cursor() {
+        let notice = "Esta página traz 100 de 250 cards. O total exato é 250. Para listar todos, repita com next_cursor até ele não vir; para contar por cliente, status ou campo, use agrupar_por (ou countIssues).";
+        let rows = |start, end| {
+            (start..end)
+                .map(|n| json!({"key":format!("X-{n}")}))
+                .collect::<Vec<_>>()
+        };
+        let first = json!({"items":rows(0,100),"total":250,"avisos":[notice],"next_cursor":"p2"});
+        let result = collect(
+            |cursor| {
+                Ok(match cursor {
+                    None => first.clone(),
+                    Some("p2") => json!({"items":rows(100,200),"total":250,"avisos":[notice],"next_cursor":"p3"}),
+                    Some("p3") => json!({"items":rows(200,250),"total":250}),
+                    _ => panic!("unexpected cursor"),
+                })
+            },
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(result.len(), 250);
+        for bad in [
+            notice.replace("100 de", "99 de"),
+            notice.replace("é 250", "é 300"),
+            notice.replace("de 250", "de 200"),
+            notice.replace("250 cards", "250x cards"),
+        ] {
+            let mut page = first.clone();
+            page["avisos"] = json!([bad]);
+            assert!(page_total(&page).is_err());
+        }
+        let mut cut = first;
+        cut.as_object_mut().unwrap().remove("next_cursor");
+        assert!(collect(|_| Ok(cut.clone()), None, false).is_err());
+    }
+
+    #[test]
+    fn an_empty_notice_needs_confirmed_zero() {
+        let notice = "Os filtros existem, mas nenhum card visível para você atende a todos ao mesmo tempo. Tire um filtro de cada vez (ou use contar) para ver qual zera o resultado.";
+        let empty = json!({"total":0,"items":[],"avisos":[notice]});
+        assert!(collect(|_| Ok(empty.clone()), None, false).unwrap().is_empty());
+        for page in [
+            json!({"items":[],"avisos":[notice]}),
+            json!({"total":1,"items":[],"avisos":[notice]}),
+            json!({"total":0,"items":[],"avisos":[notice,"Filtro ignorado"]}),
+        ] {
+            assert!(page_total(&page).is_err());
+        }
+    }
 
     #[test]
     fn notice_rejects_a_truncated_list_with_or_without_cursor() {

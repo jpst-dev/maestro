@@ -57,6 +57,10 @@ export function commonSprints(projects: string[], lists: Record<string, string[]
   return names.filter(name => projects.every(code => lists[code]?.includes(name)));
 }
 
+export function suggestedProjects(prior: string[], found: string[]) {
+  return !prior.length && found.length === 1 ? found : prior;
+}
+
 export function selectProjects(scope: ReportScope, projects: string[]): ReportScope {
   const selected = projects.filter(p => scope.sprints[p]);
   return { ...scope, projects: projects.join(", "),
