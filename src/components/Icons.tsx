@@ -2,7 +2,7 @@
 // Os nomes daqui são os usados no app; para um ícone novo, escolha em
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
-  ChartNoAxesColumn, LockKeyhole,
+  ChartNoAxesColumn, LockKeyhole, Workflow,
   ArrowUp,
   Columns3,
   Rows3,
@@ -86,6 +86,7 @@ export const FilesIcon = make(Files);
 export const ChangesIcon = make(GitCompare);
 export const SearchIcon = make(Search);
 export const NewTaskIcon = make(SquarePen);
+export const AutomationIcon = make(Workflow);
 export const BoardIcon = make(SquareKanban);
 export const AttentionIcon = make(CircleHelp);
 export const ExpandIcon = make(Maximize2);

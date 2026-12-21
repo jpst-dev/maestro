@@ -173,7 +173,10 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
       return;
     }
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      onSave(buildRef.current());
+    }, 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentProfiles, claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
@@ -186,19 +189,21 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   // Quem fecha as Configurações por fora (ex.: o botão "precisam de você") passa pela mesma pergunta.
   useEffect(() => {
     if (!leaveRef) return;
-    leaveRef.current = leave;
+    leaveRef.current = proceed => leave(() => { flushChanges(); proceed(); });
     return () => {
       leaveRef.current = null;
     };
   });
-  const back = () =>
-    leave(() => {
-      if (timer.current !== undefined) {
-        window.clearTimeout(timer.current);
-        onSave(buildRef.current());
-      }
-      onCancel();
-    });
+  const flushChanges = () => {
+    if (timer.current === undefined) return;
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+    onSave(buildRef.current());
+  };
+  const back = () => leave(() => {
+    flushChanges();
+    onCancel();
+  });
   // Esc volta, como fechava o diálogo.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -338,7 +343,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             >
               <input id="wt-template" className="mono" placeholder={DEFAULT_WORKTREE_TEMPLATE} value={worktreeTemplate} onChange={(e) => setWorktreeTemplate(e.target.value)} />
             </Row>
-            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint="No automático, o Claude corrige e faz push, até duas vezes por sessão." tip={FEEDBACK_HINT}>
+            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint={EDITION.mepro ? "Mesmo modo de Automações para revisão, CI, conflitos, QA e coordenador do PDD. No automático, o Claude pode corrigir e fazer push." : "Mesmo modo de Automações para revisão, CI e conflitos. No automático, o Claude pode corrigir e fazer push."} tip={FEEDBACK_HINT}>
               <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
                 {FEEDBACK_MODES.map(([id, label]) => (
                   <option key={id} value={id}>

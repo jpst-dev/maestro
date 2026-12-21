@@ -5,12 +5,21 @@
  * não repetir o mesmo pedido; um push novo gera chave nova.
  */
 import type { MeproTrack, Session } from "../types";
+import { EDITION } from "./edition";
 import { backKey, BACK_LABEL } from "./mepro";
 import { BUILD_NAME, ciKey, crKind, crRef, currentBuilds, feedbackKey, threadsKey, threadsLabel, threadWhere, type Build, type ChangeRequest } from "./board";
 
 export type FeedbackMode = "auto" | "button" | "off";
 
-export const FEEDBACK_HINT = "No automático, o Claude pode corrigir e fazer push. São até duas correções por sessão, com intervalo mínimo de 60 segundos. Avisos de QA e PDD não consomem o limite.";
+export const AUTO_LIMIT = 2;
+export const COOLDOWN_MS = 60_000;
+
+export function feedbackLimits(me: boolean) {
+  const limits = `Até ${AUTO_LIMIT} correções por sessão, com intervalo mínimo de ${COOLDOWN_MS / 1000} segundos.`;
+  return me ? limits + " Avisos de QA e do coordenador do PDD não entram nesse limite nem exigem esse intervalo." : limits;
+}
+
+export const FEEDBACK_HINT = "No automático, o Claude pode corrigir e fazer push. " + feedbackLimits(EDITION.mepro);
 
 export const FEEDBACK_MODES: [FeedbackMode, string][] = [
   ["auto", "Avisar o Claude sozinho"],
@@ -140,9 +149,6 @@ export function canSendNow(s: Pick<Session, "status">): boolean {
 export function canResumeWith(s: Pick<Session, "status" | "claudeSession" | "followup" | "pendingFeedback" | "opening">): boolean {
   return s.status === "paused" && !!s.claudeSession && !s.followup && !s.pendingFeedback && !s.opening;
 }
-
-export const AUTO_LIMIT = 2;
-export const COOLDOWN_MS = 60_000;
 
 export type FeedbackDecision =
   | { action: "auto"; reason: "ready" }

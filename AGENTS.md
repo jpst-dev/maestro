@@ -28,6 +28,13 @@ Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação
 - Preserve as listas ao voltar aos filtros e descarte os dados em caso de recusa de acesso ou troca de conta. Mantenha os relatórios privados, sob demanda e sem modelo. Diferencie o que foi testado com dados fictícios do que foi conferido na REST autenticada, no MCP e na interface.
 - A edição pessoal deve funcionar sem ME.PRO configurado. Confira a ausência de chamadas corporativas na prévia e use apenas dados fictícios nos testes.
 
+## Automações
+
+- Mantenha Quadro e Precisa de você como fila única. A área Automações mostra configurações e atividade. Ao voltar, preserve busca, projeto, PDD, foco e acesso à sessão.
+- Comentários e QA compartilham `feedbackMode` em todos os projetos. Explique efeitos sobre CI, conflitos e coordenador, limites, exceções e possível push antes de ativar. `meproFlow` é independente. Preserve preferências, autoria, permissões, pausas, intervalo e deduplicação. Não crie um segundo executor para o mesmo evento.
+- Reutilize os relatórios do Quadro. Registre cada leitura uma vez, sem repetir no cache. Mostre só tipo, data, hora e resultado da execução. Abra achados e conversa apenas na versão autorizada do MR. Não copie texto privado para a atividade.
+- Teste as duas edições com `scripts/automations-preview.mjs` (use `--personal` na pessoal) e a revisão privada com `scripts/review-preview.mjs`. Confira teclado, lateral recolhida e 900 × 600. Diferencie simulação, pré-teste e medição em MRs reais.
+
 ## Revisão privada de MRs
 
 - Abrir a revisão consulta o GitLab e o histórico local. No ME.Maestro, um card vinculado com autorização vigente também pode exigir nova leitura da descrição. Preserve a sessão em segundo plano. Não crie worktree, PTY ou tarefa, nem execute receitas. Só envie dados ao Claude por ação explícita, com conteúdo, destino e possível consumo de tokens visíveis. A prévia usa dados fictícios e nunca chama o modelo.

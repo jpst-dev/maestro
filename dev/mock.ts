@@ -121,6 +121,17 @@ if (new URLSearchParams(location.search).has("comentarios")) {
 const MOCK_SHA = "abc123".padEnd(40, "0");
 // ?vitrine na URL: dados de exemplo neutros (sem nomes da empresa) para os
 // prints do README. Os prints saem de `node scripts/screenshots.mjs`.
+if (params.has("automacoes") && params.has("retomar")) {
+  const now = Date.now();
+  store.history = { version: 1, seq: 2, sessions: {
+    r6: { projectId: "p1", since: now - 3_600_000, read: 2, events: [
+      { seq: 2, at: now - 300_000, type: "delivery", origin: "app", result: "sent", kind: "comments" },
+    ] },
+    b2: { projectId: "p2", since: now - 3_600_000, read: 1, events: [
+      { seq: 1, at: now - 1_200_000, type: "delivery", origin: "app", result: "sent", kind: "ci" },
+    ] },
+  } };
+}
 const vitrine = params.has("vitrine");
 if (vitrine) {
   const P = (id: string, name: string, mono: string, color: string) => ({ id, name, path: `C:/dev/${name}`, mono, color });

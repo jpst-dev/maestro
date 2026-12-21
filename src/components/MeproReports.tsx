@@ -15,11 +15,19 @@ const reports = {
 };
 type Kind = keyof typeof reports;
 type Grouping = "stage" | "assignee";
-type Props = { meproUrl?: string; connected: boolean; onBack: () => void; previous?: ReportDraft; remember?: (s: ReportDraft) => void };
+type Props = {
+  from: "Quadro" | "Automações";
+  onResult: (kind: Kind, state: "Concluído" | "Parcial" | "Falha") => void;
+  meproUrl?: string;
+  connected: boolean;
+  onBack: () => void;
+  previous?: ReportDraft;
+  remember?: (s: ReportDraft) => void;
+};
 type Estimate = { id: string; reads: number; completed: number };
 type Reading = { request: FixedReport; data: TeamSnapshot; result: ReportResult };
 
-export function MeproReports({ meproUrl, connected, onBack, previous, remember }: Props) {
+export function MeproReports({ from, onResult, meproUrl, connected, onBack, previous, remember }: Props) {
   const [kind, setKind] = useState<Kind>("sprint");
   const [drafts, setDrafts] = useState<ReportDraft>(() => previous ?? { team:loadFilters(false), mine:loadFilters(true) });
   const [reading, setReading] = useState<Reading | null>(null);
@@ -61,7 +69,7 @@ export function MeproReports({ meproUrl, connected, onBack, previous, remember }
   const scope = drafts[section];
   const names = reading && reading.request.kind !== "myHygiene" && reading.request.groupBy === "assignee";
   const draft = requestFor(kind, scope);
-  const backToBoard = () => {
+  const backToSource = () => {
     remember?.(drafts);
     onBack();
   };
@@ -81,6 +89,7 @@ export function MeproReports({ meproUrl, connected, onBack, previous, remember }
     setEditing(false);
     setFailure("");
     remember?.(drafts);
+    return result;
   };
   const reuse = (request: FixedReport) => {
     const last = cache.current;
@@ -112,9 +121,12 @@ export function MeproReports({ meproUrl, connected, onBack, previous, remember }
     active.current = call;
     try {
       const data = await call.promise;
-      if (active.current === call) show(request, data);
+      if (active.current !== call) return;
+      const result = show(request, data);
+      onResult(request.kind, result.sprintMisses.length ? "Parcial" : "Concluído");
     } catch (error) {
       if (active.current !== call) return;
+      onResult(request.kind, "Falha");
       const denied = error instanceof ReportError && error.code === "denied";
       if (denied) { active.current = null; deny(); return; }
       if (names && request.kind !== "myHygiene" && request.groupBy === "stage") setEditing(true);
@@ -146,10 +158,10 @@ export function MeproReports({ meproUrl, connected, onBack, previous, remember }
   const includeSprint = !personal && (kind === "sprint" || !scope.all);
   const inPreview = import.meta.env.DEV && typeof location !== "undefined" && location.pathname === "/dev/preview.html";
   return <section className="report-page" aria-label="Relatórios do ME.PRO" onKeyDown={e => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (busy) cancel(); else backToBoard(); }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (busy) cancel(); else backToSource(); }
   }}>
     <header className="report-top">
-      <button ref={back} type="button" className="report-link" onClick={backToBoard}><BackIcon />Quadro</button>
+      <button ref={back} type="button" className="report-link" onClick={backToSource}><BackIcon />{from}</button>
       <span className="muted">/</span><h2>Relatórios do ME.PRO</h2>
       <span className="spacer" /><span className="report-private"><PrivateIcon />Privado</span>
     </header>

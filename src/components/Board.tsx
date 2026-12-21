@@ -3,8 +3,6 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, crFooter, crOf, crRef, observedCr, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
 import { EDITION } from "../lib/edition";
-import { MeproReports } from "./MeproReports";
-import type { ReportDraft } from "../lib/reportFilters";
 import { IncomingReviews } from "./IncomingReviews";
 import type { BoardReviews } from "../lib/useIncomingReviews";
 import { filterReviews } from "../lib/reviewInbox";
@@ -27,9 +25,9 @@ import { NoteField } from "./PermissionCard";
 
 type Props = {
   incoming?: BoardReviews;
-  meproAccount?: number;
-  meproConnected?: boolean;
-  meproUrl?: string;
+  hidden?: boolean;
+  reportsOpen?: boolean;
+  onReports?: () => void;
   readNotice?: React.ReactNode;
   projects: Project[];
   sessions: Session[];
@@ -114,13 +112,6 @@ const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${n
  * do PR/MR (CI, reviews, conflito). O que precisa de você fica numa raia só.
  */
 export function Board(p: Props) {
-  const [reports, setReports] = useState(false);
-  const reportButton = useRef<HTMLButtonElement>(null);
-  const scope = useRef<{ account?: number; value: ReportDraft } | null>(null);
-  const closeReports = () => {
-    setReports(false);
-    requestAnimationFrame(() => reportButton.current?.focus());
-  };
   const [projectId, setProjectId] = useState<string | null>(null);
   const [folds, setFolds] = useState(() => ({
     idle: storedFlag("boardIdleFolded"),
@@ -146,16 +137,17 @@ export function Board(p: Props) {
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
+    if (p.hidden) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
-      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open], .report-page, .review-session")) return;
+      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open], .report-page, .review-session, .automations")) return;
       e.preventDefault();
       searchRef.current?.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [p.hidden]);
   // O título do card (ME.PRO/Jira) também conta: no Quadro é ele que aparece quando a aba tem só a branch.
   const found = (s: Session) => {
     const key = meproKey(s) ?? s.card?.key;
@@ -218,12 +210,8 @@ export function Board(p: Props) {
   if (idleCount) summary.push({ lane: "idle", count: idleCount, label: `${idleCount === 1 ? "parada" : "paradas"} · nada rodando` });
 
   return (
-    <div className="board" onKeyDown={moveFocus}>
-      {reports && EDITION.mepro && <MeproReports key={String(p.meproAccount) + p.meproConnected}
-        connected={!!p.meproConnected} meproUrl={p.meproUrl} onBack={closeReports}
-        previous={scope.current && scope.current.account === p.meproAccount ? scope.current.value : undefined}
-        remember={value => { scope.current = { account: p.meproAccount, value }; }} />}
-      <div className="board-content" inert={reports}>
+    <div className="board" style={p.hidden ? { display: "none" } : undefined} onKeyDown={moveFocus}>
+      <div className="board-content" inert={p.reportsOpen}>
       <div className="board-bar">
         {/* Volta para a sessão aberta antes do Quadro (Esc); o destino fica na dica. */}
         <button type="button" className="icon-btn board-back" aria-label={backLabel} data-tip={`${backLabel} (Esc)`} data-tip-side="below-start" onClick={p.onBack}>
@@ -243,8 +231,8 @@ export function Board(p: Props) {
           </div>
         )}
         <span className="spacer" />
-        {EDITION.mepro && <button type="button" ref={reportButton} className="btn btn-ghost btn-small board-reports"
-          aria-label="Relatórios do ME.PRO" data-tip="Relatórios do ME.PRO" data-tip-side="below-end" onClick={() => setReports(true)}>
+        {EDITION.mepro && <button type="button" className="btn btn-ghost btn-small board-reports"
+          aria-label="Relatórios do ME.PRO" data-tip="Relatórios do ME.PRO" data-tip-side="below-end" onClick={p.onReports}>
           <ReportIcon /><span>Relatórios</span>
         </button>}
         {p.archivedCount > 0 && (

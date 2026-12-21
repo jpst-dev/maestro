@@ -69,7 +69,10 @@ import { launchArgs } from "./lib/model";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { useTaskMoves } from "./lib/useTaskMoves";
-import { clearReportFilters } from "./lib/reportFilters";
+import { Automations } from "./components/Automations";
+import { MeproReports } from "./components/MeproReports";
+import { listAutomations, recentActivity, reportActivity, updateLegacy, type Activity, type ReviewTarget } from "./lib/automations";
+import { clearReportFilters, type ReportDraft } from "./lib/reportFilters";
 import { evidencePrompt, meproKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { useFeedback } from "./lib/useFeedback";
@@ -79,7 +82,7 @@ import { flushSync } from "react-dom";
 import { deliverDelegation, noteUserInput } from "./lib/feedbackDelivery";
 import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
-import { describeFact, lastFact } from "./lib/sessionHistory";
+import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
 import { cardStatus, crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
@@ -152,17 +155,40 @@ export default function App() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [baseView, setBaseView] = useState<"sessions" | "board">("sessions");
-  const [openedReview, setOpenedReview] = useState<string | null>(null);
+  const [reviewRoute, setReviewRoute] = useState<string | ReviewTarget | null>(null);
+  const openedReview = typeof reviewRoute === "string" ? reviewRoute : reviewRoute?.review ?? null;
   const reviewTrigger = useRef<HTMLElement | null>(null);
   const restoreReviewFocus = useRef(false);
-  const view = openedReview ? "review" : baseView;
+  const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [reportsOpen, setReportsOpen] = useState(false);
+  const reportTrigger = useRef<HTMLElement | null>(null);
+  const openReports = () => {
+    reportTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setReportsOpen(true);
+  };
+  const closeReports = () => {
+    setReportsOpen(false);
+    requestAnimationFrame(() => reportTrigger.current?.focus());
+  };
+  const view = openedReview ? "review" : automationsOpen ? "automations" : baseView;
+  const closeAutomations = () => {
+    setReportsOpen(false);
+    setAutomationsOpen(false);
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".sidebar .nav-automations")?.focus());
+  };
   // A seleção pode mudar ao fechar uma sessão em segundo plano.
   // Só uma navegação explícita deve sair da revisão e cancelar sua análise.
-  const setView: typeof setBaseView = next => { setOpenedReview(null); setBaseView(next); };
-  const focusReview = (id:string | null) => {
-    if (id && document.activeElement instanceof HTMLElement) reviewTrigger.current = document.activeElement;
-    restoreReviewFocus.current = !id && !!openedReview;
-    setOpenedReview(id);
+  const setView: typeof setBaseView = next => {
+    setReportsOpen(false);
+    setAutomationsOpen(false);
+    setReviewRoute(null);
+    setBaseView(next);
+  };
+  const focusReview = (target: string | ReviewTarget | null) => {
+    if (target && document.activeElement instanceof HTMLElement) reviewTrigger.current = document.activeElement;
+    restoreReviewFocus.current = !target && !!openedReview;
+    if (target) setReportsOpen(false);
+    setReviewRoute(target);
   };
   // O terminal agenda o próprio foco ao voltar a ficar visível.
   // Restaurar a linha que abriu a revisão depois desse efeito dos filhos.
@@ -193,6 +219,8 @@ export default function App() {
   const [retryTrees, setRetryTrees] = useState(0);
   const manualTreeRead = useRef(false);
   const [meproAccount, setMeproAccount] = useState(0);
+  const reports = useMemo<{ draft?: ReportDraft; runs: Activity[] }>(() => ({ runs: [] }),
+    [meproAccount, mepro, settings.meproUrl]);
   const [cardConnection, setCardConnection] = useState(0);
   const cardRead = useRef(0);
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
@@ -710,7 +738,7 @@ export default function App() {
   });
 
   const visitMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => {
-    if (openedReview) setView("sessions");
+    if (openedReview || automationsOpen) setView("sessions");
     return openMaestro(key, focus, extra);
   };
 
@@ -1260,14 +1288,31 @@ export default function App() {
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".incoming header .btn")?.focus());
     },
   });
+  const automationActivity = automationsOpen ? recentActivity(eventsOf(history), [
+    ...reports.runs,
+    ...incoming.items.flatMap(mr => mr.stale ? [] : incoming.activity.get(mr.id) ?? []),
+  ]).flatMap(row => {
+    const target = row.target;
+    if (!target) return [row];
+    if ("review" in target) {
+      const mr = incoming.items.find(m => m.id === target.review && m.revision === target.revision && !m.stale);
+      return mr ? [{ ...row, location: mr.projectName + " · !" + mr.iid }] : [];
+    }
+    const session = sessions.find(s => s.id === target.session);
+    const project = projects.find(p => p.id === session?.projectId);
+    if (!session || !project || history.sessions[session.id]?.projectId !== project.id) return [];
+    const key = session.card?.key;
+    const title = displayTitle(session.title, key, project.name);
+    return [{ ...row, location: [project.name, key !== title && key, title].filter(Boolean).join(" · ") }];
+  }) : [];
   const pendingReviews = incoming.items.filter(needsReview);
   const visibleReviews = filterReviews(pendingReviews, filter === "attention" ? query : "");
   const inbox = composeInbox(visibleDecisions, visibleReviews);
   const [lastReview, setLastReview] = useState<string | null>(null);
   useEffect(() => setLastReview(null), [visibleClaude, filter, query]);
-  const openReview = (id: string) => {
-    setLastReview(id);
-    const go = () => { setSettingsOpen(false); setOnboardingOpen(false); incoming.open(id); };
+  const openReview = (target: string | ReviewTarget) => {
+    setLastReview(typeof target === "string" ? target : target.review);
+    const go = () => { setSettingsOpen(false); setOnboardingOpen(false); focusReview(target); };
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
     else go();
   };
@@ -1420,10 +1465,15 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e, isMac);
-      if (!action || anyDialog || document.querySelector(".incoming-dialog[open]")) return;
+      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .auto-dialog[open]")) return;
       e.preventDefault();
-      if (view === "review") {
-        if (action.type === "close-session") { focusReview(null); return; }
+      if (view === "review" || view === "automations" || reportsOpen) {
+        if (action.type === "close-session") {
+          if (view === "review") focusReview(null);
+          else if (reportsOpen) closeReports();
+          else closeAutomations();
+          return;
+        }
         if (action.type === "toggle-board") { setView("board"); return; }
         if (["new-terminal","cycle-tab","toggle-code","toggle-chat","find-file"].includes(action.type)) return;
       }
@@ -1486,16 +1536,17 @@ export default function App() {
 
   // Esc sai do Quadro, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
-    if (view !== "board") return;
+    if ((view !== "board" && view !== "automations") || pageOpen || reportsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
-      setView("sessions");
+      if (view === "automations") closeAutomations();
+      else setView("sessions");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view]);
+  }, [view, pageOpen, reportsOpen]);
 
   // Menu da sessão: o "…" do cabeçalho e o clique direito na aba do Claude.
   /** Menu de opções de uma sessão: o mesmo no "…" do cabeçalho, na aba e na barra lateral. */
@@ -1538,7 +1589,7 @@ export default function App() {
         cards={meproCards}
         trees={trees}
         onOpenMaestro={(key) => visitMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
-        selectedId={openedReview ? null : selectedId}
+        selectedId={openedReview || automationsOpen ? null : selectedId}
         activeReview={openedReview}
         filter={filter}
         onFilter={setFilter}
@@ -1571,6 +1622,19 @@ export default function App() {
           if (project) revealItemInDir(project.path);
         }}
         onRemoveProject={removeProject}
+        automationsOpen={view === "automations"}
+        onAutomations={() => {
+          const go = () => {
+            setSettingsOpen(false);
+            setOnboardingOpen(false);
+            if (view === "automations" && !pageOpen) { closeAutomations(); return; }
+            setReviewRoute(null);
+            setReportsOpen(false);
+            setAutomationsOpen(true);
+          };
+          if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
+          else go();
+        }}
         boardOpen={view === "board"}
         onBoard={() => setView(view === "board" ? "sessions" : "board")}
         onToggle={toggleSidebar}
@@ -1684,16 +1748,40 @@ export default function App() {
             />
           )}
 
+          {reportsOpen && !pageOpen && EDITION.mepro && <MeproReports
+            key={String(meproAccount) + mepro}
+            from={automationsOpen ? "Automações" : "Quadro"}
+            connected={mepro} meproUrl={settings.meproUrl} onBack={closeReports}
+            previous={reports.draft} remember={value => { reports.draft = value; }}
+            onResult={(kind, state) => {
+              reports.runs.unshift(reportActivity(kind, state));
+              reports.runs.length = Math.min(reports.runs.length, 50);
+            }} />}
+          {automationsOpen && !pageOpen && <Automations
+            rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github) })}
+            reportsAvailable={mepro} onReports={openReports} onBack={closeAutomations}
+            activity={automationActivity}
+            onOpen={target => {
+              if ("review" in target) openReview(target);
+              else { setSelectedId(target.session); setView("sessions"); selectTab(target.session, "claude"); }
+            }}
+            onSave={async (rule, mode) => {
+              const patch = updateLegacy(rule.key, mode);
+              await saveSettings({ ...settingsRef.current, ...patch });
+              setSettings(previous => ({ ...previous, ...patch }));
+            }}
+          />}
           {incoming.current && !pageOpen && <ReviewSession
             key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale])}
-            inbox={incoming} mr={incoming.current} fromBoard={baseView==="board"}
+            destination={typeof reviewRoute === "string" ? null : reviewRoute}
+            inbox={incoming} mr={incoming.current} fromBoard={!automationsOpen && baseView==="board"}
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
-          {baseView === "board" && !pageOpen && (
+          {baseView === "board" && (
             <Board
+              hidden={pageOpen}
               readNotice={readNotice}
-              meproAccount={meproAccount}
-              meproUrl={settings.meproUrl}
-              meproConnected={mepro}
+              reportsOpen={reportsOpen}
+              onReports={openReports}
               incoming={gitlab ? incoming : undefined}
               projects={projects}
               sessions={sessions.filter((s) => s.kind !== "maestro")}
@@ -2043,7 +2131,7 @@ export default function App() {
           jiraConnected={!!jira}
           meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
-            if (openedReview) setView("sessions");
+            if (openedReview || automationsOpen) setView("sessions");
             // Card que já tem aba, ou Bug que já tem a aba de investigação: foca ela, em vez de abrir um segundo Claude na mesma pasta.
             const open = plan.investigation && plan.work ? findInvestigation(sessions, plan.work.key) : plan.card && findCardTab(sessions, plan.card.key);
             if (open) {

@@ -7,6 +7,7 @@ import { invoke } from "./diagnostics";
 import { mergeBatches, removeRequest, revokeScope, type ReviewBatch } from "./incomingReviews";
 import { listIncomingReviews, setReviewDone } from "./reviewApi";
 import { keysToRead, matchesReviewTask, resolveReviewCard, reviewMatchesWork, type CardMatch } from "./reviewCard";
+import type { Activity } from "./automations";
 import type { ReviewItem } from "./reviewInbox";
 
 type Context = {
@@ -28,6 +29,7 @@ export function useIncomingReviews(ctx: Context) {
   const options = { meproUrl, jiraUrl, keys: keySource };
   const projectPaths = JSON.stringify(projects.map(p => [p.id, p.path]));
   const source = useMemo(() => ({}), [gitlab, gitlabUrl, projectPaths, meproUrl, meproAccount, jiraUrl, keySource]);
+  const activity = useMemo(() => new Map<string, Activity[]>(), [source]);
   const drafts = useMemo(() => new Map<string,string>(), [source]);
   const active = useRef(source);
   active.current = source;
@@ -137,7 +139,9 @@ export function useIncomingReviews(ctx: Context) {
     const denied = reason === "denied";
     const update = denied ? revokeScope : removeRequest;
     setSnapshot(prev => ({ ...prev, batches: update(prev.batches, id) }));
+    activity.delete(id);
     const refused = denied ? batches.find(b => b.rows.some(row => row.id === id)) : null;
+    for (const row of refused?.rows ?? []) activity.delete(row.id);
     setLinks(prev => {
       const next = { ...prev };
       delete next[id];
@@ -160,7 +164,7 @@ export function useIncomingReviews(ctx: Context) {
       r.id === mr.id && r.revision === mr.revision ? { ...r, done: !mr.done, attention: null } : r) })) }));
     if (currentId.current === mr.id) open(null);
   };
-  return { items, drafts, selected, batches, loading, consult, remove, open, current, link, complete, options, online, metadata, errors: details.errors };
+  return { items, activity, drafts, selected, batches, loading, consult, remove, open, current, link, complete, options, online, metadata, errors: details.errors };
 }
 
 export type ReviewInbox = ReturnType<typeof useIncomingReviews>;

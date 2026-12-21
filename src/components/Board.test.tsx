@@ -283,7 +283,7 @@ it("shows one history warning and keeps unconfirmed completions visible outside 
 });
 
 it("exposes manual reports only in ME without introducing decisions", () => {
-  const html = render([], {}, { meproAccount: 0, meproConnected: true });
+  const html = render([], {}, { onReports: () => {} });
   expect(html.includes("Relatórios do ME.PRO")).toBe(EDITION.mepro);
   expect(html).not.toContain("Gerar relatório");
   expect(html).not.toContain("precisa de você");

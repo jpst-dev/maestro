@@ -14,7 +14,7 @@ import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
-import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
+import { AttentionIcon, AutomationIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
@@ -52,6 +52,8 @@ type Props = {
   onRevealProject: (id: string) => void;
   onRemoveProject: (id: string) => void;
   /** Quadro aberto no centro. */
+  automationsOpen: boolean;
+  onAutomations: () => void;
   boardOpen: boolean;
   onBoard: () => void;
   onToggle: () => void;
@@ -372,6 +374,9 @@ export function Sidebar(p: Props) {
         >
           <BoardIcon /> Quadro
         </button>
+        <button type="button" className="nav-row nav-automations" aria-pressed={p.automationsOpen} onClick={p.onAutomations}>
+          <AutomationIcon /> Automações
+        </button>
         <button
           type="button"
           className="nav-row"
@@ -507,6 +512,10 @@ function SidebarRail(p: Props) {
       </button>
       <button type="button" className="icon-btn" aria-label="Quadro" aria-pressed={p.boardOpen} data-tip={`Quadro (${shortcutLabel("B")})`} data-tip-side="right" onClick={p.onBoard}>
         <BoardIcon />
+      </button>
+      <button type="button" className="icon-btn nav-automations" aria-label="Automações" aria-pressed={p.automationsOpen}
+        data-tip="Automações" data-tip-side="right" onClick={p.onAutomations}>
+        <AutomationIcon />
       </button>
       {!!p.reviews?.length && <button type="button" className="icon-btn" aria-label="Precisa de você" data-tip="Precisa de você"
         data-tip-side="right" onClick={() => { p.onFilter("attention"); p.onToggle(); }}><AttentionIcon /></button>}

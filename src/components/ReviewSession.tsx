@@ -6,13 +6,14 @@ import { ReviewContext, useReviewContext } from "./ReviewContext";
 import { ReviewConversation } from "./ReviewConversation";
 import { clearDrafts, draftKey, messages, sameAuthorization, type Requirement } from "../lib/reviewConversation";
 import { analyzeReview, askReview, clearHistory, cancelReviewRun, readReviewDiff } from "../lib/reviewApi";
+import { reviewActivity, type ReviewTarget } from "../lib/automations";
 import { analysisBlock, historyFor, ReviewError, type Patch, type Position, type ReviewRun, type ReviewSnapshot } from "../lib/reviewSession";
 import { EFFORTS } from "../lib/model";
 import { AgentIcon, BackIcon, FileIcon, PrivateIcon, RefreshIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { ReviewDetails } from "./IncomingReviews";
 
-type Props = { mr: ReviewItem; inbox: ReviewInbox; project?: Project; fromBoard: boolean };
+type Props = { mr: ReviewItem; inbox: ReviewInbox; project?: Project; fromBoard: boolean; destination?: ReviewTarget | null };
 type Panel = "diff" | "findings" | "context" | "confirm" | "conversation";
 
 export function DiffFile({ file, target }: { file: Patch; target?: Position }) {
@@ -65,8 +66,10 @@ export function ReviewFindings({ run, jump }: { run: ReviewRun; jump: (target:Po
   </section>;
 }
 
-export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
-  const [panel, setPanel] = useState<Panel>("diff");
+export function ReviewSession({ mr, inbox, project, fromBoard, destination }: Props) {
+  const initialPanel = destination && !mr.stale && destination.review === mr.id && destination.revision === mr.revision
+    ? destination.panel : "diff";
+  const [panel, setPanel] = useState<Panel>(initialPanel);
   const [data, setData] = useState<ReviewSnapshot | null>(null);
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState<Position>();
@@ -105,7 +108,7 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
   }, [panel]);
   useEffect(() => {
     let live = true;
-    setData(null); setError(null); setCleared(""); setIndex(0); setTarget(undefined); setPanel("diff");
+    setData(null); setError(null); setCleared(""); setIndex(0); setTarget(undefined); setPanel(initialPanel);
     const revision = mr.revision;
     if (revision && !mr.stale) queueMicrotask(() => {
       if (live) void readReviewDiff(mr.id,revision).then(result => {
@@ -122,7 +125,7 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
       active.current = null;
       if (id && cancelling.current !== id) void cancelReviewRun(id).catch(() => {});
     };
-  }, [mr.id, mr.revision, mr.stale, retry]);
+  }, [mr.id, mr.revision, mr.stale, retry, initialPanel]);
 
   const cancel = () => {
     const id = active.current;
@@ -213,6 +216,13 @@ export function ReviewSession({ mr, inbox, project, fromBoard }: Props) {
   const profile = data?.profile;
   const all = historyFor({ ...mr, stale:obsolete }, [...(data?.history ?? []), ...(card?.history ?? [])])
     .sort((a,b)=>b.createdAt-a.createdAt);
+  useEffect(() => {
+    if (!mr.revision || mr.stale || obsolete || unavailable || !data?.history) {
+      inbox.activity.delete(mr.id);
+      return;
+    }
+    inbox.activity.set(mr.id, reviewActivity(mr.id, mr.revision, [...data.history, ...(card?.history ?? [])]));
+  }, [inbox.activity, mr.id, mr.revision, mr.stale, obsolete, unavailable, data?.history, card?.history]);
   const history = all.filter(r=>!r.turn);
   const turns = messages(mr,all);
   const older = all.filter(r=>r.turn && r.state==="stale");
