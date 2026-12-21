@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as 
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, crFooter, crOf, crRef, observedCr, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
+import { IncomingReviews } from "./IncomingReviews";
+import type { BoardReviews } from "../lib/useIncomingReviews";
+import { filterReviews } from "../lib/reviewInbox";
 import { Monogram } from "./Monogram";
 import { ThreadList } from "./ThreadList";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
@@ -20,6 +23,7 @@ import { NoteField } from "./PermissionCard";
 
 
 type Props = {
+  incoming?: BoardReviews;
   projects: Project[];
   sessions: Session[];
   states: Record<string, ChangeState>;
@@ -118,7 +122,8 @@ export function Board(p: Props) {
     setFolds((current) => ({ ...current, [id]: folded }));
     saveFlag(id === "idle" ? "boardIdleFolded" : "boardMergedFolded", folded);
   };
-  const withSessions = p.projects.filter((x) => p.sessions.some((s) => s.projectId === x.id));
+  const requests = p.incoming?.items ?? [];
+  const withSessions = p.projects.filter(x => p.sessions.some(s => s.projectId === x.id) || requests.some(m => m.localProjectIds.includes(x.id)));
   // PDDs e Bugs com abas abertas: o filtro mostra as abas do trabalho, de qualquer projeto.
   const chips = workChips(p.sessions, p.trees, p.cards);
   const filter =
@@ -143,6 +148,7 @@ export function Board(p: Props) {
     const cardTitle = key ? p.cards[key]?.titulo : undefined;
     return matchesSearch(cardTitle ? { ...s, title: `${s.title} ${cardTitle}` } : s, p.projects.find((x) => x.id === s.projectId), query);
   };
+  const matchingReviews = filterReviews(requests, query, filter);
   const sessions = (!filter
     ? p.sessions
     : filter.startsWith("w:")
@@ -190,7 +196,8 @@ export function Board(p: Props) {
   ];
   const summary = SUMMARY.map((x) => {
     const count = laneSessions(sessions, x.lane, p.states, p.builds).length;
-    return { lane: x.lane, count, label: count === 1 ? x.one : x.many };
+    const label = count === 1 ? x.one : x.many;
+    return { lane: x.lane, count, label: requests.length && x.lane === "action" ? (count === 1 ? "tarefa pede ação" : "tarefas pedem ação") : label };
   }).filter((x) => x.count > 0);
   // Nada andando: o resumo diz quantas estão paradas, em vez de ficar vazio.
   const idleCount = summary.length ? 0 : laneSessions(sessions, "idle", p.states, p.builds).length;
@@ -224,7 +231,7 @@ export function Board(p: Props) {
           </button>
         )}
         {/* Só a hora fica à vista; de onde veio está na dica. Sem conexão, o botão ao lado já diz o que falta. */}
-        {p.connected.length > 0 && (
+        {p.connected.length > 0 && p.sessions.length > 0 && (
           <span className="board-live" data-tip={time ? `${providers} · última consulta às ${time}` : undefined} data-tip-side="below-end">
             {time ? (
               <>
@@ -255,18 +262,18 @@ export function Board(p: Props) {
           </button>
         )}
       </div>
-      {p.sessions.length > 0 && (
+      {(p.sessions.length > 0 || requests.length > 0) && (
         <div className="board-tools">
         {(withSessions.length > 1 || chips.length > 0) ? (
         <div className="board-filter" role="group" aria-label="Projeto">
           <button type="button" aria-pressed={!filter} onClick={() => setProjectId(null)}>
-            Todos <span className="board-count">{p.sessions.length}</span>
+            Todos {p.sessions.length > 0 && <span className="board-count">{p.sessions.length}{requests.length ? (p.sessions.length === 1 ? " tarefa" : " tarefas") : ""}</span>}
           </button>
           {withSessions.map((x) => (
             <button key={x.id} type="button" aria-pressed={filter === x.id} onClick={() => setProjectId(filter === x.id ? null : x.id)}>
               <Monogram project={x} size={16} />
               {x.name}
-              <span className="board-count">{p.sessions.filter((s) => s.projectId === x.id).length}</span>
+              {!requests.length && <span className="board-count">{p.sessions.filter((s) => s.projectId === x.id).length}</span>}
             </button>
           ))}
           {chips.length > 0 && withSessions.length > 0 && <span className="board-filter-sep" aria-hidden="true" />}
@@ -281,7 +288,7 @@ export function Board(p: Props) {
               )}
               <span className="board-chip-key mono">{c.key}</span>
               <span className="board-chip-title">{c.title ?? (c.kind === "bug" ? "Bug" : "PDD")}</span>
-              <span className="board-count">{c.count}</span>
+              <span className="board-count">{c.count}{requests.length ? (c.count === 1 ? " aba" : " abas") : ""}</span>
             </button>
           ))}
         </div>
@@ -308,7 +315,7 @@ export function Board(p: Props) {
               type="search"
               value={query}
               placeholder="Filtrar"
-              aria-label="Filtrar sessões por título, chave, branch ou projeto"
+              aria-label={requests.length ? "Filtrar sessões e revisões por título, chave, branch, projeto, autor ou MR" : "Filtrar sessões por título, chave, branch ou projeto"}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 // Esc limpa; com o campo vazio, só sai dele. Seta para baixo vai para o primeiro cartão.
@@ -318,7 +325,7 @@ export function Board(p: Props) {
                   else e.currentTarget.blur();
                 }
                 if (e.key === "ArrowDown" || e.key === "Enter") {
-                  const first = e.currentTarget.closest(".board")?.querySelector<HTMLElement>(".board-card-main");
+                  const first = e.currentTarget.closest(".board")?.querySelector<HTMLElement>(".incoming-row, .board-card-main");
                   if (first) {
                     e.preventDefault();
                     first.focus();
@@ -330,7 +337,8 @@ export function Board(p: Props) {
           </label>
         </div>
       )}
-      {sessions.length === 0 && query ? (
+      {p.incoming && <IncomingReviews inbox={p.incoming} projects={p.projects} query={query} filter={filter} />}
+      {sessions.length === 0 && matchingReviews.length ? null : sessions.length === 0 && query ? (
         <div className="empty">
           <h1>Nenhuma sessão com “{query}”</h1>
           <p className="muted">A busca olha o título, a chave e o título do card, a branch e o projeto.</p>

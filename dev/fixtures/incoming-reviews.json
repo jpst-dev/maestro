@@ -1,0 +1,16 @@
+[
+  {
+    "project": "p1",
+    "iid": 4821,
+    "title": "ME.PRO PI-6034 - Validar o nível de aprovação",
+    "author": "ana.silva",
+    "branch": "feature/PI-6034"
+  },
+  {
+    "project": "p2",
+    "iid": 4825,
+    "title": "ME.PRO PI-6025 - Replicar preferências para as filiais",
+    "author": "bruno.lima",
+    "branch": "feature/PI-6025"
+  }
+]

@@ -43,6 +43,28 @@ describe("parent transition", () => {
     expect(calls("mepro_transition")).toHaveLength(0);
   });
 
+  it.each([true, false])("defers only the initial read before asking, cached = %s", async cached => {
+    const retry = () => moveParent(parent.key, task.key, WAITING_BUILD, 7, async () => true, () => true,
+      cached ? { [parent.key]: parent } : {}, true);
+    vi.mocked(invoke).mockRejectedValueOnce("MEPRO_READ_DEFERRED");
+    expect(await retry()).toBe("deferred");
+    expect(ask).not.toHaveBeenCalled();
+    expect(calls("mepro_transition")).toHaveLength(0);
+    expect(await retry()).toBeUndefined();
+    expect(ask).toHaveBeenCalledOnce();
+    expect(calls("mepro_transition")).toHaveLength(1);
+  });
+
+  it("does not retry after asking even if a subsequent read is throttled", async () => {
+    vi.mocked(ask).mockImplementationOnce(async () => {
+      vi.mocked(invoke).mockRejectedValueOnce("Limite de leituras do ME.PRO. Tente em 15 s.");
+      return true;
+    });
+    expect(await moveParent(parent.key, task.key, WAITING_BUILD, 7, async () => true, () => true, {}, true)).toBeUndefined();
+    expect(ask).toHaveBeenCalledOnce();
+    expect(calls("mepro_transition")).toHaveLength(0);
+  });
+
   it("blocks when a sibling is returned from QA while confirming", async () => {
     vi.mocked(ask).mockImplementationOnce(async () => {
       children = [task, { ...sibling, status: "Return QA" }];

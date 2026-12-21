@@ -5,7 +5,7 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, firstMessage, reuseTarget, type TaskPlan } from "./lib/source";
-import { bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
+import { backgroundMeproApi, bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, restoreWork, whereOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
 import { runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
 import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
@@ -26,7 +26,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
-import { decisionQueue, nextDecision, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
+import { ReviewDetails } from "./components/IncomingReviews";
+import { useIncomingReviews } from "./lib/useIncomingReviews";
+import { composeInbox, filterReviews, needsReview, nextItem, type InboxItem } from "./lib/reviewInbox";
+import { decisionQueue, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
 import { matchesSearch } from "./lib/search";
 import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
@@ -152,7 +155,10 @@ export default function App() {
   const [teamcity, setTeamcity] = useState<TokenInfo | null | undefined>(undefined);
   const [jenkins, setJenkins] = useState<TokenInfo | null | undefined>(undefined);
   // ME.PRO: token guardado e os cards das sessões (status e responsável).
-  const [mepro, setMepro] = useState(false);
+  const [meproStored, setMepro] = useState(false);
+  const meproEnabled = EDITION.mepro || !!settings.meproUrl;
+  const mepro = meproEnabled && meproStored;
+  const [cardsAt, setCardsAt] = useState(0);
   const [meproAccount, setMeproAccount] = useState(0);
   const [cardConnection, setCardConnection] = useState(0);
   const cardRead = useRef(0);
@@ -163,7 +169,7 @@ export default function App() {
   }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
   const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
   const taskMoves = useTaskMoves({
-    connected: mepro, account: meproAccount, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: meproCards,
+    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: meproCards,
   }, setMeproCards);
   // Painel de código ao lado do terminal.
   // Coluna de arquivos sempre na direita (recolhida em trilho); o editor só
@@ -227,7 +233,6 @@ export default function App() {
       invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
         .then(setGitlab)
         .catch(() => setGitlab(null));
-      invoke<boolean>("mepro_status").then(setMepro).catch(() => {});
       invoke<TokenInfo | null>("github_status", { baseUrl: st.githubUrl })
         .then(setGithub)
         .catch(() => setGithub(null));
@@ -423,10 +428,20 @@ export default function App() {
     patchSettings({ jiraUrl: url });
     setJira(info);
   };
+  useEffect(() => {
+    if (!loaded || !meproEnabled) return;
+    let active = true;
+    invoke<boolean>("mepro_status").then(connected => { if (active) setMepro(connected); }).catch(() => {});
+    return () => { active = false; };
+  }, [loaded, meproEnabled, meproAccount]);
   const onMepro = (connected: boolean) => {
     setMepro(connected);
     cardRead.current++;
+    triedWorkRef.current = new Map();
     setMeproAccount(n => n + 1);
+    setCardConnection(0);
+    setCardsAt(0);
+    setTrees({});
     setMeproCards({});
   };
 
@@ -772,9 +787,10 @@ export default function App() {
   const refreshCards = useCallback(async () => {
     if (!mepro || !meproKeys) return;
     const read = ++cardRead.current;
-    const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys: meproKeys.split(",") }).catch(() => null);
+    const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys: meproKeys.split(","), polling: true }).catch(() => null);
     if (!batch || read !== cardRead.current) return;
     setCardConnection(batch.connection);
+    setCardsAt(Date.now());
     const byKey = Object.fromEntries(batch.cards.map((c) => [c.key, c]));
     setMeproCards(byKey);
     // Volta do QA ou card reaberto: marca a sessão, que vai para "Precisa de você".
@@ -801,38 +817,43 @@ export default function App() {
   const pddKeys = [...new Set(sessions.flatMap((s) => (s.work?.kind === "pdd" ? [s.work.key] : [])))].sort().join(",");
   useEffect(() => {
     if (!mepro || !pddKeys) return;
+    let active = true;
     const load = async () => {
       const next: Record<string, MeproCard[]> = {};
       for (const key of pddKeys.split(",")) {
-        const tree = await invoke<MeproCard[]>("mepro_tree", { key }).catch(() => null);
+        const tree = await invoke<MeproCard[]>("mepro_tree", { key, polling: true }).catch(() => null);
+        if (!active) return;
         if (tree) next[key] = tree;
       }
       setTrees((prev) => mergeTrees(prev, next, pddKeys.split(",")));
     };
     load();
     const timer = window.setInterval(load, 120_000);
-    return () => window.clearInterval(timer);
-  }, [mepro, pddKeys]);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [mepro, pddKeys, meproAccount]);
 
   // Sessões de antes do maestro (sem `work`): o PDD ou Bug vem da hierarquia do
-  // ME.PRO, uma classificação por chave (a mãe ou o próprio card), uma vez só.
-  const triedWorkRef = useRef(new Set<string>());
+  // ME.PRO. Uma leitura adiada só volta a concorrer após a atualização do quadro.
+  const triedWorkRef = useRef(new Map<string, number>());
   const workKey = (s: Session) => (s.work || s.kind === "maestro" ? null : (s.parent ?? meproKey(s)));
-  const missingWork = [...new Set(sessions.map(workKey).filter((k): k is string => !!k && !triedWorkRef.current.has(k)))].sort().join(",");
+  const missingWork = [...new Set(sessions.map(workKey).filter((k): k is string => !!k))].sort().join(",");
   useEffect(() => {
     if (!mepro || !missingWork) return;
+    const tried = triedWorkRef.current;
+    const current = () => tried === triedWorkRef.current;
+    const reader = backgroundMeproApi(current);
     (async () => {
       for (const key of missingWork.split(",")) {
-        if (triedWorkRef.current.has(key)) continue;
-        triedWorkRef.current.add(key);
-        const work = workOf(await classifyCard(key, meproApi));
+        if (!current()) return;
+        const work = await restoreWork(key, reader, tried, cardsAt);
+        if (!current()) return;
         if (work) setSessions((prev) => prev.map((s) => (workKey(s) === key ? { ...s, work } : s)));
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mepro, missingWork]);
+  }, [mepro, missingWork, meproAccount, cardsAt]);
 
-  const sendFeedback = useFeedback({ sessions, settings, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
+  const sendFeedback = useFeedback({ sessions, settings, meproAccount, cardsAt, cards: meproCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
 
   // Segunda linha da lateral: os comentários do MR esperando você.
   const mrNotes = useMemo(() => {
@@ -1147,9 +1168,29 @@ export default function App() {
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
     else go();
   };
-  const next = nextDecision(visibleDecisions, visibleClaude);
+  const incoming = useIncomingReviews({
+    sessions, projects, settings, states: mrs, gitlab, mepro, meproAccount, cards: meproCards, trees, cardsAt,
+    save: reviewProjects => patchSettings({ reviewProjects }),
+  });
+  const pendingReviews = incoming.items.filter(needsReview);
+  const visibleReviews = filterReviews(pendingReviews, filter === "attention" ? query : "");
+  const inbox = composeInbox(visibleDecisions, visibleReviews);
+  const [lastReview, setLastReview] = useState<string | null>(null);
+  useEffect(() => setLastReview(null), [visibleClaude, filter, query]);
+  const openReview = (id: string) => {
+    setLastReview(id);
+    incoming.open(id);
+  };
+  const openInboxItem = (item: InboxItem) => {
+    if (item.kind === "review") openReview(item.mr.id);
+    else {
+      setLastReview(null);
+      openDecision(item.row.sessionId, item.row.reasons[0].key);
+    }
+  };
+  const next = nextItem(inbox, visibleClaude, lastReview);
   const goToNext = () => {
-    if (next) openDecision(next.sessionId, next.reasons[0].key);
+    if (next) openInboxItem(next);
   };
 
   /** Troca a aba entre o terminal e o chat (o Claude é o mesmo). */
@@ -1289,7 +1330,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e, isMac);
-      if (!action || anyDialog) return;
+      if (!action || anyDialog || document.querySelector(".incoming-dialog[open]")) return;
       e.preventDefault();
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
       if (action.type === "close-session" && selectedId) {
@@ -1333,8 +1374,9 @@ export default function App() {
   const onClaude = !!current && centerOf(current.id).active === "claude";
   const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
   const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
-  const pending = decisions.length;
-  const nextProject = next ? allProjects.find((p) => p.id === next.session.projectId) : undefined;
+  const pending = decisions.length + pendingReviews.length;
+  const nextLabel = next?.kind === "review" ? next.mr.projectName + " · !" + next.mr.iid
+    : next ? (allProjects.find(p => p.id === next.row.session.projectId)?.name ?? "") + " · " + next.row.session.title : "";
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
@@ -1406,6 +1448,8 @@ export default function App() {
         query={query}
         onQuery={setQuery}
         decisions={visibleDecisions}
+        reviews={visibleReviews}
+        onReview={openReview}
         pending={pending}
         onDecision={openDecision}
         lastFact={lastHistoryFact}
@@ -1474,10 +1518,10 @@ export default function App() {
               className="attention-pill"
               disabled={!next}
               onClick={goToNext}
-              data-tip={next ? `Ir para ${nextProject?.name ?? ""} · ${next.session.title} (${shortcutLabel("U")})` : "Nenhuma outra sessão precisa de você"}
+              data-tip={next ? `Ir para ${nextLabel} (${shortcutLabel("U")})` : "Nenhuma outra sessão precisa de você"}
             >
               <AttentionIcon />
-              <b>{visibleDecisions.length === pending ? pending : visibleDecisions.length + "/" + pending}</b> {visibleDecisions.length === 1 ? "precisa" : "precisam"} de você
+              <b>{inbox.length === pending ? pending : inbox.length + "/" + pending}</b> {inbox.length === 1 ? "precisa" : "precisam"} de você
             </button>
           )}
           {!isMac && <WindowControls />}
@@ -1545,6 +1589,7 @@ export default function App() {
 
           {view === "board" && !pageOpen && (
             <Board
+              incoming={gitlab ? incoming : undefined}
               projects={projects}
               sessions={sessions.filter((s) => s.kind !== "maestro")}
               trees={trees}
@@ -1883,6 +1928,8 @@ export default function App() {
         </main>
       </div>
 
+      {incoming.current && <ReviewDetails key={incoming.current.id} inbox={incoming} mr={incoming.current}
+        project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
       {importRoot && <ImportReposDialog root={importRoot} projects={projects} onAdd={addProjects} onCancel={() => setImportRoot(null)} />}
       {dialogOpen && (
         <NewTaskDialog

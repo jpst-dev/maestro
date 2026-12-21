@@ -1,6 +1,6 @@
 import { invoke } from "./diagnostics";
 import { displayTitle } from "./projects";
-import { meproKey, type MeproCard } from "./mepro";
+import { deferredMeproRead, meproKey, type MeproCard } from "./mepro";
 import { fold } from "./search";
 import type { Session } from "../types";
 import { planTask, type TaskPlan } from "./source";
@@ -37,6 +37,15 @@ export const meproApi: MeproApi = {
   issue: (key) => invoke<MeproCard>("mepro_issue", { key }),
   children: (key) => invoke<MeproCard[]>("mepro_children", { key }),
 };
+
+/** Classificação das sessões restauradas. Cada etapa cede a vez às ações manuais. */
+export function backgroundMeproApi(current: () => boolean): MeproApi {
+  const read = async <T>(operation: string, key: string) => {
+    if (!current()) throw Error("A conexão com o ME.PRO mudou.");
+    return invoke<T>(operation, { key, polling: true });
+  };
+  return { issue: key => read<MeproCard>("mepro_issue", key), children: key => read<MeproCard[]>("mepro_children", key) };
+}
 
 const BUG_TYPES = ["Bug", "Incidente", "Bug Improcedente"];
 const isInitiative = (c: MeproCard) => c.profundidade === "iniciativa" || c.tipo === "Iniciativa";
@@ -103,6 +112,14 @@ export async function classifyCard(key: string, api: MeproApi): Promise<Classifi
   } catch (e) {
     return { kind: "plain", card: null, error: String(e) };
   }
+}
+
+export async function restoreWork(key: string, api: MeproApi, attempts: Map<string, number>, cycle: number) {
+  if ((attempts.get(key) ?? 0) > cycle) return null;
+  attempts.set(key, Infinity);
+  const result = await classifyCard(key, api);
+  if (result.kind === "plain" && deferredMeproRead(result.error)) attempts.set(key, cycle + 1);
+  return workOf(result);
 }
 
 /** Linha que a Nova tarefa mostra sobre o card colado. */

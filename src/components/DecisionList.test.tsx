@@ -39,3 +39,11 @@ it("deixa o último fato do histórico na dica da linha, sem texto a mais na fil
   expect(html).not.toContain("decision-fact");
   expect(html.replace(/title="[^"]*"/g, "")).not.toContain("CI do PR #57 passou");
 });
+
+it("places incoming reviews below urgent decisions without a task", () => {
+  const html = renderToStaticMarkup(<DecisionList rows={rows} selectedId={null} projectName={() => "Loja"}
+    onOpen={() => {}} onReview={() => {}} reviews={[{ id: "r", iid: 42, title: "Cobrança", author: "ana", projectName: "Loja" } as import("../lib/reviewInbox").ReviewItem]} />);
+  expect(html).toContain("!42");
+  expect(html.indexOf("Decidir agora")).toBeLessThan(html.indexOf("!42"));
+  expect(html.indexOf("!42")).toBeLessThan(html.indexOf("Resultados novos"));
+});

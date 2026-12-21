@@ -1,8 +1,11 @@
 // Prévia da interface no navegador, sem o Tauri: simula o backend com dados
 // de exemplo. Uso: `npm run dev` e abrir http://localhost:1420/dev/preview.html
+import examples from "./fixtures/incoming-reviews.json";
+import { EDITION } from "../src/lib/edition";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
+const completed = new Set<string>();
 const projects = [
   { id: "p1", name: "meweb", path: "C:/repos/meweb", mono: "ME", color: "#8fa8ff" },
   { id: "p2", name: "service-sheet-api", path: "C:/repos/service-sheet-api", mono: "SS", color: "#f29b6b" },
@@ -258,6 +261,24 @@ mockIPC(
         if (a.key === "history" && (window as any).__failHistory) throw (window as any).__failHistory;
         if (a.key === "history" && keepHistory) sessionStorage.setItem("mock.history", JSON.stringify(a.value));
         store[a.key] = a.value;
+        return null;
+      case "list_incoming_reviews":
+        return a.projectIds.map((id: string) => {
+          const ex = examples.find(e => e.project === id);
+          const localProjectIds = [id];
+          const scope = { edition: EDITION.id, instance: a.gitlabUrl, userId: 7, projectId: projects.findIndex(p => p.id === id) + 101 };
+          const checkedAt = Date.now();
+          const version = { source: ex?.branch, target: "develop", baseSha: "b".repeat(40), startSha: "c".repeat(40), headSha: "a".repeat(40) };
+          const key = id + "/" + ex?.iid;
+          return { state: "complete", localProjectIds, scope, checkedAt, rows: ex ? [{
+            ...ex, id: key, checkedAt, localProjectIds, scope, sourceBranch: ex.branch, targetBranch: "develop",
+            revision: JSON.stringify(version), version, url: "https://git.example/group/" + id + "/-/merge_requests/" + ex.iid,
+            myApproval: id === "p1" ? "absent" : "unknown", done: completed.has(key),
+          }] : [] };
+        });
+      case "set_review_done":
+        if (a.done) completed.add(a.id);
+        else completed.delete(a.id);
         return null;
       case "gitlab_status":
         return vitrine ? null : { username: "joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };

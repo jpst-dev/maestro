@@ -6,10 +6,12 @@ mod files;
 mod git;
 mod github;
 mod gitlab;
+mod incoming;
 mod issues;
 mod log;
 mod mcp;
 mod mepro;
+mod mepro_budget;
 mod notify;
 mod orca;
 mod pdd;
@@ -18,6 +20,7 @@ mod prepare;
 mod pty;
 mod repos;
 mod review;
+mod review_store;
 mod safety;
 mod ship;
 mod templates;
@@ -145,6 +148,8 @@ pub fn run() {
             github::github_status,
             github::github_cli_token,
             review::review_status,
+            incoming::list_incoming_reviews,
+            review_store::set_review_done,
             details::review_details,
             details::session_note,
             issues::jira_connect,

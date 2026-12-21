@@ -1,0 +1,33 @@
+import { expect, it } from "vitest";
+import type { DecisionRow } from "./decisionQueue";
+import { composeInbox, filterReviews, nextItem, reviewLabel, type ReviewItem } from "./reviewInbox";
+
+const mr = { id: "one", iid: 42, title: "Cobrança", author: "Ana", localProjectIds: ["p"], projectName: "Loja",
+  cardMatch: { state: "suggested", keys: ["PF-123"] }, works: [] } as unknown as ReviewItem;
+const tasks = [{ sessionId: "t", group: 0 }, { sessionId: "qa", group: 1 }, { sessionId: "r", group: 2 }] as DecisionRow[];
+
+it("priority_of_terminal", () => {
+  const rows = composeInbox(tasks, [mr]);
+  expect(rows.map(r => r.kind)).toEqual(["task", "task", "review", "task"]);
+  expect(nextItem(rows, null)).toMatchObject({ row: { sessionId: "t" } });
+  expect(nextItem(rows, "qa")).toMatchObject({ mr });
+  expect(nextItem(rows, null, "one")).toMatchObject({ row: { sessionId: "r" } });
+});
+it("one_target_two_views", () => {
+  const inbox = composeInbox([tasks[1]], [mr, { ...mr, id: "two" }, mr, { ...mr, id: "three", done: true }]);
+  expect(inbox).toHaveLength(3);
+  expect(inbox[1]).toEqual({ kind: "review", mr });
+});
+it("pdd_scope and search", () => {
+  for (const q of ["loja", "!42", "Ana", "cobranca", "PF-123"]) expect(filterReviews([mr], q)).toHaveLength(1);
+  expect(filterReviews([mr], "", "p")).toHaveLength(1);
+  expect(filterReviews([mr], "", "w:PI-1")).toHaveLength(0);
+  expect(filterReviews([{ ...mr, works: ["PI-1"] }], "Ana", "w:PI-1")).toHaveLength(1);
+});
+
+it("does not add an unconfirmed completion to the action queue", () => {
+  const uncertain = { ...mr, historyUnavailable: true, completionUnconfirmed: true, done: false };
+  expect(composeInbox([], [uncertain])).toHaveLength(0);
+  expect(reviewLabel(uncertain)).toBe("Conclusão não confirmada");
+  expect(composeInbox([], [{ ...uncertain, completionUnconfirmed: false }])).toHaveLength(1);
+});

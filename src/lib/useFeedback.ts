@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import { flushSync } from "react-dom";
 import type { Session } from "../types";
 import { buildsOf, crOf, currentBuilds, sameReview, type BuildState, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
 import { canResumeWith, commentsTail, decideFeedback, feedbackFor, type Feedback } from "./feedback";
 import { feedbackTransaction, initialNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
+import { currentReturn, deferredMeproRead, type MeproCard } from "./mepro";
 import { openRequests } from "./permissions";
 import { resumeWithFollowup } from "./restore";
 import { saveSessions, type Settings } from "./storage";
@@ -12,6 +13,9 @@ import { saveSessions, type Settings } from "./storage";
 type Snapshot = {
   sessions: Session[];
   settings: Settings;
+  meproAccount: number;
+  cardsAt: number;
+  cards: Record<string, MeproCard>;
   reviewSource: object;
   mrs: Record<string, ChangeState>;
   builds: Record<string, BuildState>;
@@ -24,18 +28,18 @@ function feedbackOf(s: Session, { mrs, builds }: Snapshot) {
 }
 
 /** O terminal recebe só o pedido e o caminho da nota, nunca os logs. */
-async function prepareFeedback(s: Session, fb: Feedback, snapshot: Snapshot) {
+async function prepareFeedback(s: Session, fb: Feedback, snapshot: Snapshot, polling = false) {
   const message = fb.kind === "comments" ? `${fb.message} ${commentsTail(!!snapshot.gitlabReply)}` : fb.message;
-  return withDetails(s, { ...fb, message }, snapshot);
+  return withDetails(s, { ...fb, message }, snapshot, polling);
 }
 
-async function withDetails(s: Session, fb: Feedback, { settings, mrs, builds }: Snapshot) {
+async function withDetails(s: Session, fb: Feedback, { settings, mrs, builds }: Snapshot, polling: boolean) {
   const { githubUrl, gitlabUrl, teamcityUrl, jenkinsUrl } = settings;
   const pr = crOf(mrs[s.id]);
   const failed = fb.kind === "ci" ? currentBuilds(pr, buildsOf(builds[s.id])).filter((b) => b.ci === "failed") : [];
   const parts = await Promise.all([
-    fb.kind === "mepro" && s.mepro
-      ? invoke<string>("mepro_return_details", { key: s.mepro.key })
+    fb.kind === "mepro" && s.mepro && settings.meproUrl
+      ? invoke<string>("mepro_return_details", { key: s.mepro.key, polling })
       : s.branch && pr && (fb.kind === "changes" || fb.kind === "comments" || (fb.kind === "ci" && pr.ci === "failed"))
         ? invoke<string>("review_details", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch, expected: pr.gitlab, kind: fb.kind === "ci" ? "ci" : "changes" })
         : "",
@@ -86,11 +90,15 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
   // Se a consulta direta invalidou o cartão, aguarda a próxima leitura do quadro.
   const stale = useRef(new WeakSet<ChangeState>());
 
+  const deferred = useMemo(() => new Set<string>(), [snapshot.cardsAt, snapshot.meproAccount]);
   const send = useCallback((id: string, notice: Notice) => {
     const initial = latest.current;
     const start = initial.sessions.find((s) => s.id === id);
     if (!start) return;
     const key = notice.origin === "pdd" ? notice.news.key : notice.fb.key;
+    const automaticReturn = notice.origin === "auto" && notice.fb.kind === "mepro";
+    const attempt = JSON.stringify([id, key]);
+    if (automaticReturn && deferred.has(attempt)) return;
     let verified = true;
     void feedbackTransaction({ id, key, origin: notice.origin }, {
       current: () => latest.current.sessions.find((s) => s.id === id),
@@ -104,7 +112,18 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
           verified = await verifyNews(start, notice.news, initial).catch(() => false);
           return notice.news.text;
         }
-        const text = await prepareFeedback(start, notice.fb, initial).catch(() => notice.fb.message);
+        let text: string;
+        try {
+          text = await prepareFeedback(start, notice.fb, initial, notice.origin === "auto");
+        } catch (error) {
+          if (automaticReturn && deferredMeproRead(error)) {
+            // Cancela antes de reservar o terminal. A próxima leitura do quadro reavalia o retorno.
+            deferred.add(attempt);
+            verified = false;
+            return "";
+          }
+          text = notice.fb.message;
+        }
         verified = await verify(start, notice.fb, initial);
         if (!verified && initial.mrs[id]) stale.current.add(initial.mrs[id]);
         return text;
@@ -112,6 +131,8 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
       valid: () => {
         const now = latest.current;
         const s = now.sessions.find((x) => x.id === id);
+        if (notice.origin !== "pdd" && notice.fb.kind === "mepro" && now.meproAccount !== initial.meproAccount) return false;
+        if (automaticReturn && (!s || !now.settings.meproUrl || !currentReturn(s, now.cards))) return false;
         if (!verified || !s || openRequests(id).length || now.settings.feedbackMode !== initial.settings.feedbackMode) return false;
         if (notice.origin === "pdd" ? !notice.news.sources.every(child => stillCurrent(initial, now, child)) :
             notice.fb.kind !== "mepro" && !stillCurrent(initial, now, start)) return false;
@@ -121,7 +142,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
       write: (data) => invoke("pty_write", { id, data }),
       enter: () => invoke("pty_write", { id, data: "\r" }),
     });
-  }, [setSessions]);
+  }, [setSessions, deferred]);
 
   const { sessions, settings, mrs, builds } = snapshot;
   useEffect(() => {

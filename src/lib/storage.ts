@@ -35,6 +35,7 @@ export type Settings = {
   worktreeTemplate: string;
   /** Endereço do GitLab do quadro. O token fica no cofre do sistema. */
   gitlabUrl: string;
+  reviewProjects?: string[];
   /** Endereço do GitHub (github.com ou Enterprise). O token fica no cofre do sistema. */
   githubUrl: string;
   /** Endereço do Jira (vazio = sem Jira). A credencial fica no cofre do sistema. */

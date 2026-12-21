@@ -246,3 +246,37 @@ it("shows an inconclusive deploy only after checking this exact task and owned m
     expect(show(role, JSON.stringify([card.key, { ...gitlab, role }]))).toBe(false);
   }
 });
+
+it("board_without_sessions can consult incoming GitLab reviews", () => {
+  const html = render([], {}, { incoming: { items: [], selected: [], batches: [], loading: false,
+    consult: async () => {}, open: () => {} } });
+  expect(html).toContain("Para revisar");
+  expect(html).toContain("Consultar pedidos");
+});
+
+it("keeps task counts distinct from incoming requests when no session is open", () => {
+  const mr = { id: "one", iid: 42, title: "Test", projectName: "Loja", author: "ana", localProjectIds: ["p"],
+    cardMatch: { state: "none", keys: [] }, revision: "v1", done: false } as unknown as import("../lib/reviewInbox").ReviewItem;
+  const html = render([], {}, { incoming: { items: [mr], selected: ["p"], batches: [], loading: false,
+    consult: async () => {}, open: () => {} } });
+  expect(html).toContain("!42");
+  expect(html).not.toContain("Buscando no");
+  expect(html).not.toContain("Nenhuma sessão aberta");
+});
+
+it("shows one history warning and keeps unconfirmed completions visible outside both counts", () => {
+  const mr = { id: "one", iid: 42, title: "Test", projectName: "Loja", author: "ana", localProjectIds: ["p"],
+    cardMatch: { state: "none", keys: [] }, revision: "v1", done: false, historyUnavailable: true,
+    completionUnconfirmed: true } as unknown as import("../lib/reviewInbox").ReviewItem;
+  const batches = ["p", "q"].map(id => ({ localProjectIds: [id], scope: null, rows: [], checkedAt: 120,
+    state: "complete" as const, historyUnavailable: true, historyWarning: "Histórico indisponível",
+    message: id === "p" ? "Pedido de fork" : null }));
+  const html = render([], {}, { incoming: { items: [mr], selected: ["p", "q"], batches, loading: false,
+    consult: async () => {}, open: () => {} } });
+  expect(html.match(/Histórico indisponível/g)).toHaveLength(1);
+  expect(html).toContain("Pedido de fork");
+  expect(html).toContain("!42");
+  expect(html).toContain("Conclusão não confirmada");
+  expect(html).not.toContain("Para revisar<b>1");
+  expect(html).not.toContain("Concluídos (1)");
+});

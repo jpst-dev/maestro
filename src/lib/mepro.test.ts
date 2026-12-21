@@ -1,10 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { runDeployment, acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
+import { currentReturn, runDeployment, acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
 const card = (status: string, statusCategoria: string, macro = "PI", profundidade: string | null = "subtarefa"): MeproCard => ({ key: `${macro}-1`, titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro, profundidade, raizKey: null });
 
 describe("mepro", () => {
+  it("only sends a return confirmed in the current account and session", () => {
+    const back = card("Return QA", "in_progress");
+    const session = { branch: "fix/PI-1", mepro: trackCard(undefined, back) };
+    const cards = { "PI-1": back };
+    expect(currentReturn(session, cards)).toBe(true);
+    expect(currentReturn(session, {})).toBe(false);
+    expect(currentReturn(session, { "PI-1": { ...back, status: "QA" } })).toBe(false);
+    expect(currentReturn({ ...session, branch: "fix/PI-2" }, cards)).toBe(false);
+    expect(currentReturn({ ...session, mepro: undefined }, cards)).toBe(false);
+  });
+
   it("abrir a aba tira o card de To Do", () => {
     expect(nextStatus(card("To Do", "todo"), "open")).toBe(IN_DEV);
     expect(nextStatus(card(IN_DEV, "in_progress"), "open")).toBeNull();

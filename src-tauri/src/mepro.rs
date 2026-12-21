@@ -4,6 +4,7 @@
 //! do sistema, nunca em arquivo.
 
 use std::time::Duration;
+use crate::mepro_budget as budget;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -61,15 +62,44 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
+thread_local! {
+    static POLLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+    let read = budget::is_read(method.as_str(), path);
+    let generation = GENERATION.get();
+    let key = budget::operation(token, generation, method.as_str(), path, &body);
+    let send = || {
+        let mut status = 0;
+        let mut retry = None;
+        let answer = request(base, token, method, path, body, &mut status, &mut retry);
+        (status, retry, answer)
+    };
+    let current = || generation == 0 || connection().is_ok_and(|c| *c == generation);
+    if !read {
+        if !current() { return Err("A conexão com o ME.PRO mudou. Atualize o quadro.".into()); }
+        return send().2;
+    }
+    budget::read(base, key, POLLING.get(), current, send)
+}
+
+fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>,
+           status: &mut u16, retry_after: &mut Option<u64>) -> Result<Value, String> {
+    let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
     let mut req = client.request(method, format!("{base}{path}")).bearer_auth(token);
     if let Some(b) = body {
         req = req.json(&b);
     }
-    let resp = req.send().map_err(|e| format!("Não foi possível falar com o ME.PRO: {e}"))?;
+    let resp = req.send().map_err(|e| {
+        if e.is_timeout() { *status = 504; }
+        "Não foi possível falar com o ME.PRO"
+    })?;
     let code = resp.status().as_u16();
     let retry = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(String::from);
+    *status = code;
+    *retry_after = retry.as_deref().and_then(|s| s.parse().ok());
     let v: Value = resp.json().unwrap_or(Value::Null);
     if code < 300 {
         return Ok(v);
@@ -101,7 +131,22 @@ pub fn cards(base: &str, token: &str, keys: &[String]) -> Result<Vec<Card>, Stri
     }
     let filtro = format!("key in ({})", keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "));
     let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
-    call(base, token, reqwest::Method::POST, "/search", Some(body)).map(items)
+    let page = call(base, token, reqwest::Method::POST, "/search", Some(body))?;
+    card_batch(page, &keys)
+}
+
+fn card_batch(mut page: Value, keys: &[&String]) -> Result<Vec<Card>, String> {
+    let rows = page.get_mut("items").ok_or("Lista de cards ausente")?.take();
+    let cards: Vec<Card> = serde_json::from_value(rows).map_err(|_| "Lista de cards inválida")?;
+    let mut seen = std::collections::HashSet::new();
+    if !page["next_cursor"].is_null() || page["mais"] == true || page["has_more"] == true
+        || (!page["total"].is_null() && page["total"].as_u64() != Some(cards.len() as u64))
+        || cards.iter().any(|c| !seen.insert(&c.key))
+    {
+        return Err("Não foi possível confirmar a lista completa de cards.".into());
+    }
+    // Só uma chave exata pode atualizar a tarefa. Uma chave movida não invalida as outras.
+    Ok(cards.into_iter().filter(|c| keys.iter().any(|key| key.as_str() == c.key)).collect())
 }
 
 /// Cards do usuário que ainda não foram concluídos, os mexidos por último primeiro.
@@ -179,13 +224,13 @@ fn task_name(project: &str, title: &str) -> String {
 /// uma (tipo Tarefa, subtipo Desenvolvimento). O responsável é quem cria.
 pub fn bug_task(base: &str, token: &str, bug: &str, project: &str, title: &str) -> Result<Card, String> {
     let prefix = fold(&format!("[{project}]"));
-    if let Some(found) = children(base, token, bug)?.into_iter().find(|c| c.titulo.as_deref().is_some_and(|t| fold(t).starts_with(&prefix))) {
+    if let Some(found) = children_for_transition(base, token, bug)?.into_iter().find(|c| c.titulo.as_deref().is_some_and(|t| fold(t).starts_with(&prefix))) {
         return Ok(found);
     }
     let name = task_name(project, title);
     // Sem Time o ME.PRO não deixa mudar o status: a tarefa nasce com o do Bug.
     let mut dados = json!({ "tipo": "Tarefa", "subtipo": "pf_desenvolvimento" });
-    if let Ok(Some(team)) = team_of(base, token, bug) {
+    if let Some(team) = team_of(base, token, bug)? {
         dados["campos"] = json!({ "time": team });
     }
     let body = json!({
@@ -206,7 +251,8 @@ fn team_of(base: &str, token: &str, key: &str) -> Result<Option<String>, String>
     let mut key = valid_key(key)?.to_string();
     for _ in 0..6 {
         let v = call(base, token, reqwest::Method::GET, &format!("/issues/{key}?abas=campos"), None)?;
-        let team = v.get("campos").and_then(Value::as_array).and_then(|a| a.iter().find(|c| c.get("field_id").and_then(Value::as_str) == Some("team_id")));
+        let fields = v.get("campos").and_then(Value::as_array).ok_or("O ME.PRO não confirmou os campos do card")?;
+        let team = fields.iter().find(|c| c.get("field_id").and_then(Value::as_str) == Some("team_id"));
         if let Some(t) = team.and_then(|c| c.get("valor")).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
             return Ok(Some(t.to_string()));
         }
@@ -269,7 +315,11 @@ pub fn return_details(base: &str, token: &str, key: &str) -> Result<String, Stri
         out += "\nSem comentários.\n";
     }
     // Anexos (vídeo e prints do QA): só os nomes; baixar pede o link do ME.PRO.
-    if let Ok(a) = call(base, token, reqwest::Method::GET, &format!("/issues/{key}/attachments?limit=20"), None) {
+    let attachments = call(base, token, reqwest::Method::GET, &format!("/issues/{key}/attachments?limit=20"), None);
+    if attachments.as_ref().is_err_and(|e| e == budget::DEFERRED) {
+        return Err(budget::DEFERRED.into());
+    }
+    if let Ok(a) = attachments {
         let list = a.pointer("/anexos/itens").or_else(|| a.get("items")).and_then(Value::as_array).cloned().unwrap_or_default();
         if !list.is_empty() {
             out += "\n## Anexos (mais recentes primeiro)\n\n";
@@ -379,7 +429,19 @@ pub struct CardBatch {
 
 /// Roda fora da thread da interface (as chamadas são bloqueantes).
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+    run(false, f).await
+}
+
+async fn run<T: Send + 'static>(polling: bool, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let generation = *connection()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        POLLING.set(polling);
+        GENERATION.set(generation);
+        let result = f();
+        GENERATION.set(0);
+        POLLING.set(false);
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -411,8 +473,8 @@ pub fn mepro_status() -> bool {
 }
 
 #[tauri::command]
-pub async fn mepro_cards(keys: Vec<String>) -> Result<CardBatch, String> {
-    blocking(move || {
+pub async fn mepro_cards(keys: Vec<String>, polling: Option<bool>) -> Result<CardBatch, String> {
+    run(polling.unwrap_or(false), move || {
         let connection = *connection()?;
         let cards = cards(API, &token_for(connection)?, &keys)?;
         Ok(CardBatch { connection, cards })
@@ -425,21 +487,21 @@ pub async fn mepro_my_cards() -> Result<Vec<Card>, String> {
 }
 
 #[tauri::command]
-pub async fn mepro_issue(key: String, connection: Option<u64>) -> Result<Card, String> {
-    blocking(move || issue(API, &connection.map_or_else(stored, token_for)?, &key)).await
+pub async fn mepro_issue(key: String, connection: Option<u64>, polling: Option<bool>) -> Result<Card, String> {
+    run(polling.unwrap_or(false), move || issue(API, &connection.map_or_else(stored, token_for)?, &key)).await
 }
 
 #[tauri::command]
-pub async fn mepro_children(key: String, connection: Option<u64>) -> Result<Vec<Card>, String> {
-    blocking(move || match connection {
+pub async fn mepro_children(key: String, connection: Option<u64>, polling: Option<bool>) -> Result<Vec<Card>, String> {
+    run(polling.unwrap_or(false), move || match connection {
         Some(id) => children_for_transition(API, &token_for(id)?, &key),
         None => children(API, &stored()?, &key),
     }).await
 }
 
 #[tauri::command]
-pub async fn mepro_tree(key: String) -> Result<Vec<Card>, String> {
-    blocking(move || tree(API, &stored()?, &key)).await
+pub async fn mepro_tree(key: String, polling: Option<bool>) -> Result<Vec<Card>, String> {
+    run(polling.unwrap_or(false), move || tree(API, &stored()?, &key)).await
 }
 
 #[tauri::command]
@@ -458,18 +520,18 @@ pub async fn mepro_transition(key: String, status: String, connection: u64) -> R
 }
 
 #[tauri::command]
-pub async fn mepro_transitions(key: String, expected_status: String, connection: u64) -> Result<Vec<String>, String> {
-    blocking(move || transitions(API, &token_for(connection)?, &key, Some(&expected_status))).await
+pub async fn mepro_transitions(key: String, expected_status: String, connection: u64, polling: Option<bool>) -> Result<Vec<String>, String> {
+    run(polling.unwrap_or(false), move || transitions(API, &token_for(connection)?, &key, Some(&expected_status))).await
 }
 
 #[tauri::command]
-pub async fn mepro_return_details(key: String) -> Result<String, String> {
-    blocking(move || return_details(API, &stored()?, &key)).await
+pub async fn mepro_return_details(key: String, polling: Option<bool>) -> Result<String, String> {
+    run(polling.unwrap_or(false), move || return_details(API, &stored()?, &key)).await
 }
 
 #[tauri::command]
 pub async fn mepro_deployed(key: String, expected: crate::gitlab::MrIdentity, connection: u64) -> Result<Deployment, String> {
-    blocking(move || deployed(API, &token_for(connection)?, &key, &expected)).await
+    run(true, move || deployed(API, &token_for(connection)?, &key, &expected)).await
 }
 
 #[tauri::command]
@@ -504,6 +566,8 @@ mod tests {
                     (200, r#"{"key":"PI-5877","titulo":"Obrigatoriedade","macro":"PI","tipo":"Iniciativa","profundidade":"iniciativa","raiz_key":"PI-5302","descricao":"d"}"#.into())
                 } else if url == "/issues/PI-5877/docs" {
                     (200, r#"{"docs":[{"texto":"a"},{"texto":"b"}]}"#.into())
+                } else if url == "/issues/PF-69?abas=campos" {
+                    (504, "{}".into())
                 } else if url == "/issues/PF-9?abas=campos" || url == "/issues/PI-8?abas=campos" {
                     (200, r#"{"key":"x","campos":[{"field_id":"team_id","nome":"Time","valor":"Time APIA"}]}"#.into())
                 } else if url == "/issues/PI-7?abas=campos" {
@@ -529,7 +593,7 @@ mod tests {
                     (200, r#"{"items":[{"key":"PF-2","status":"In Development","pai_key":"PF-67"}],"total":2}"#.into())
                 } else if url == "/search" && body.contains("parent in (PF-2)") {
                     (200, r#"{"items":[{"key":"PF-3","titulo":"neto","pai_key":"PF-2"}]}"#.into())
-                } else if url == "/search" && body.contains("parent = PF-9") {
+                } else if url == "/search" && (body.contains("parent = PF-9") || body.contains("parent = PF-69")) {
                     (200, r#"{"items":[]}"#.into())
                 } else if url == "/search" {
                     (200, format!(r#"{{"items":[{}]}}"#, card("PI-2", "todo")))
@@ -537,6 +601,10 @@ mod tests {
                     (200, format!(r#"{{"items":[{},{}]}}"#, card("PI-3", "in_progress"), card("PI-4", "done")))
                 } else if url == "/issues/PF-2/comments" && req.method().as_str() == "POST" {
                     (201, r#"{"id":"c1"}"#.into())
+                } else if url == "/issues/PF-71/comments?limit=10" {
+                    (200, r#"{"comentarios":{"itens":[{"corpo":"QA"}]}}"#.into())
+                } else if url == "/issues/PF-71/attachments?limit=20" {
+                    (429, "{}".into())
                 } else if url == "/issues/PF-2/comments?limit=10" {
                     (200, r#"{"key":"PF-2","comentarios":{"itens":[{"autor":"Otavio","corpo":"Retorno QA - 14/12/2026\nNão calcula.","criado_em":"2026-12-14T18:35:36Z"}],"next_cursor":null}}"#.into())
                 } else if url == "/issues/PF-2/attachments?limit=20" {
@@ -636,6 +704,49 @@ mod tests {
         let mut stale = expected.clone();
         stale.role = crate::gitlab::MrRole::Other;
         assert_eq!(check_deployment(&proof, "PF-5", &stale), Deployment::Unknown);
+    }
+
+    #[test]
+    fn no_creation_after_incomplete_read_or_team_timeout() {
+        for key in ["PF-69", "PF-66", "PF-68"] {
+            let (base, seen) = fake();
+            assert!(bug_task(&base, "tok", key, "meweb", "Test").is_err());
+            assert!(!seen.lock().unwrap().iter().any(|l| l.starts_with("POST /issues ")));
+        }
+    }
+
+    #[test]
+    fn deferred_attachment_read_keeps_the_automatic_return_pending() {
+        let (base, _) = fake();
+        POLLING.set(true);
+        let result = return_details(&base, "tok", "PF-71");
+        POLLING.set(false);
+        assert_eq!(result.unwrap_err(), "MEPRO_READ_DEFERRED");
+    }
+
+    #[test]
+    fn card_batch_keeps_requested_cards_when_another_key_changes() {
+        let key = "PF-1".to_string();
+        let page = json!({"items":[{"key":"PF-99"},{"key":"PF-1","status":"Return QA"}],"total":2});
+        let cards = card_batch(page, &[&key, &"PF-2".to_string()]).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].key, key);
+        assert_eq!(cards[0].status.as_deref(), Some("Return QA"));
+        assert!(card_batch(json!({"items":[{"key":"pf-1"}]}), &[&key]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn card_batch_rejects_malformed_partial_or_duplicate_results() {
+        let key = "PF-1".to_string();
+        for page in [
+            json!({}), json!({"items":{}}), json!({"items":[],"next_cursor":"next"}),
+            json!({"items":[],"total":1}), json!({"items":[{"key":"PF-2"},{"key":"PF-2"}]}),
+            json!({"items":[{"key":"PF-2"}],"has_more":true}), json!({"items":[{"key":"PF-2"}],"mais":true}),
+            json!({"items":[{"key":"PF-1"},{"key":"PF-1"}]}),
+        ] {
+            assert!(card_batch(page, &[&key]).is_err());
+        }
+        assert_eq!(card_batch(json!({"items":[]}), &[&key]).unwrap(), vec![]);
     }
 
     #[test]

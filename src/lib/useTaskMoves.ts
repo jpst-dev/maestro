@@ -4,7 +4,7 @@ import type { Session } from "../types";
 import { crOf, sameReview, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
 import {
-  acceptedStatus, meproKey, mrEvent, nextStatus, parentStatus, runDeployment,
+  acceptedStatus, deferredMeproRead, meproKey, mrEvent, nextStatus, parentStatus, runDeployment,
   type Deployment, type MeproCard, type MeproEvent, type MeproFlow,
 } from "./mepro";
 import { canApplyTaskEffect, requiresMoveApproval, taskMrKey, type ReviewSource, type TaskOrigin } from "./reviewPoll";
@@ -12,6 +12,7 @@ import { canApplyTaskEffect, requiresMoveApproval, taskMrKey, type ReviewSource,
 type Context = {
   connected: boolean;
   account: number;
+  cardsAt: number;
   connection: number;
   source: ReviewSource;
   flow: MeproFlow;
@@ -22,23 +23,30 @@ type Context = {
 type Opening = { branch: string | null; origin: TaskOrigin; key: string };
 type Check = () => Promise<boolean>;
 
-function destinations(card: MeproCard, connection: number) {
-  return invoke<string[]>("mepro_transitions", { key: card.key, connection, expectedStatus: card.status }).catch(() => null);
+function destinations(card: MeproCard, connection: number, polling = false) {
+  return invoke<string[]>("mepro_transitions", { key: card.key, connection, expectedStatus: card.status, polling }).catch(() => null);
 }
 
 // O pai é outro card. Mesmo no automático, exige confirmação própria.
 export async function moveParent(
   key: string, child: string, to: string, connection: number, valid: Check, current: () => boolean,
-  cards: Context["cards"] = {},
+  cards: Context["cards"] = {}, polling = false,
 ) {
   // O orçamento continua em até três leituras. Se faltar o pai no lote do quadro,
   // a pergunta é condicional e a consulta completa de filhas fica para depois do aceite.
   const cached = cards[key];
-  const parent = cached ?? await invoke<MeproCard>("mepro_issue", { key, connection });
-  if (parent.key !== key || !parent.status) return;
-  const readChildren = () => invoke<MeproCard[]>("mepro_children", { key, connection });
+  const readChildren = (background = false) => invoke<MeproCard[]>("mepro_children", { key, connection, polling: background });
+  let parent: MeproCard;
+  let before: MeproCard[] | null;
+  try {
+    parent = cached ?? await invoke<MeproCard>("mepro_issue", { key, connection, polling });
+    if (parent.key !== key || !parent.status) return;
+    before = cached ? await readChildren(polling) : null;
+  } catch (error) {
+    if (polling && deferredMeproRead(error)) return "deferred";
+    throw error;
+  }
   const eligible = (list: MeproCard[]) => list.some(c => c.key === child && c.status === to) && parentStatus(parent, list, to) === to;
-  const before = cached ? await readChildren() : null;
   if (before) {
     if (!eligible(before)) return;
   } else {
@@ -66,6 +74,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
   const pending = useRef(new Set<string>());
   const moved = useRef(new Set<string>());
   const failed = useRef(new Set<string>());
+  const deferredParents = useRef(new Map<string, () => void>());
   const checked = useRef(new Map<string, number>());
   // Só dispensa o aceite se esta sessão acompanhou o mesmo MR aberto para este card.
   const observedOpen = useRef(new Map<string, string>());
@@ -75,10 +84,17 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     moved.current.clear();
     failed.current.clear();
     checked.current.clear();
+    deferredParents.current.clear();
     opening.current.clear();
     observedOpen.current.clear();
     setUnconfirmed({});
   }, [context.account, context.source]);
+
+  useEffect(() => {
+    const pending = [...deferredParents.current.values()];
+    deferredParents.current.clear();
+    for (const retry of pending) retry();
+  }, [context.cardsAt]);
 
   // A abertura é um evento único. Restaurar uma sessão não abre um card de novo.
   const opened = (s: Session, origin: TaskOrigin) => {
@@ -146,7 +162,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       if (!ok && valid()) moved.current.add(op);
       return ok && valid();
     };
-    const allowed = async () => await verify() ? destinations(card, start.connection) : null;
+    const allowed = async () => await verify() ? destinations(card, start.connection, !manual && !askFirst) : null;
     const submit = async (to: string) => {
       if (!valid()) return;
       try {
@@ -155,8 +171,19 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
         moved.current.add(op);
         failed.current.delete(op);
         setCards(prev => ({ ...prev, [key]: { ...card, status, statusCategoria: "in_progress" } }));
-        if (card.paiKey && start.flow !== "off") {
-          void moveParent(card.paiKey, key, status, start.connection, () => verify(status), () => valid(status), start.cards).catch(() => {});
+        const parent = card.paiKey;
+        if (parent && start.flow !== "off") {
+          // Repete apenas a leitura anterior à pergunta, nunca o efeito no card filho.
+          const checkParent = async () => {
+            const result = await moveParent(parent, key, status, start.connection, () => verify(status), () => valid(status),
+              latest.current.cards, !manual && !askFirst);
+            if (result === "deferred" && latest.current.account === start.account && latest.current.source === start.source) {
+              deferredParents.current.set(key, () => {
+                if (valid(status)) void checkParent().catch(() => {});
+              });
+            }
+          };
+          void checkParent().catch(() => {});
         }
       } catch (error) {
         if (!valid()) return;

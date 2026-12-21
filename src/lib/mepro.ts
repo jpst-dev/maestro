@@ -1,5 +1,10 @@
 import type { MeproBack, MeproTrack, Session } from "../types";
 
+/** Somente leituras de fundo. Nunca se repete uma transição em caso de erro. */
+export function deferredMeproRead(error: unknown): boolean {
+  return error === "MEPRO_READ_DEFERRED";
+}
+
 /** Card como a API do ME.PRO devolve (campos que o app pede). */
 export type MeproCard = {
   key: string;
@@ -168,6 +173,12 @@ export function trackCard(prev: MeproTrack | undefined, card: Pick<MeproCard, "k
   const back: MeproBack | null =
     status === RETURN_QA ? "qa" : prev?.category === "done" && category !== null && category !== "done" ? "reopened" : null;
   return { key: card.key, status, category, returns: (prev?.returns ?? 0) + (back ? 1 : 0), back };
+}
+
+/** O histórico restaurado da sessão, sozinho, não confirma o retorno nesta conta. */
+export function currentReturn(s: Pick<Session, "mepro" | "card" | "branch" | "kind">, cards: Record<string, MeproCard>) {
+  const track = s.mepro;
+  return !!track?.back && meproKey(s) === track.key && cards[track.key]?.status === track.status;
 }
 
 /** Chave do aviso de uma volta: card + número da volta (a próxima reprovação gera outra). */

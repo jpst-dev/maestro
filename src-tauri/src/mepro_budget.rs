@@ -1,0 +1,288 @@
+//! Uma janela por instância no processo inteiro. A API não dá um identificador
+//! de pessoa estável antes da primeira leitura. Compartilhar a cota é conservador,
+//! mas os resultados em voo são isolados pela credencial e geração da conexão.
+use serde_json::Value;
+use std::{
+    collections::{HashMap, VecDeque},
+    hash::BuildHasher,
+    sync::{Arc, Condvar, LazyLock, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+type Reply = Result<Value, String>;
+type Flight = Arc<OnceLock<(u16, Reply)>>;
+pub const DEFERRED: &str = "MEPRO_READ_DEFERRED";
+
+// A mesma chamada pode atender ao quadro e a um clique. Só o quadro recebe o sinal de adiamento.
+fn reply(poll: bool, status: u16, answer: Reply) -> Reply {
+    if poll && matches!(status, 429 | 504) {
+        Err(DEFERRED.into())
+    } else {
+        answer
+    }
+}
+
+#[derive(Default)]
+struct Quota {
+    reads: VecDeque<u64>,
+    paused: u64,
+    timeouts: HashMap<String, (u64, u64)>,
+    flights: HashMap<String, Flight>,
+    manual: usize,
+}
+
+impl Quota {
+    fn reserve(&mut self, now: u64, poll: bool) -> bool {
+        while self.reads.front().is_some_and(|t| now.saturating_sub(*t) >= 60_000) {
+            self.reads.pop_front();
+        }
+        if now < self.paused || self.reads.len() >= 60 || poll && (self.manual > 0 || self.reads.len() >= 55) {
+            return false;
+        }
+        self.reads.push_back(now);
+        true
+    }
+
+    fn observe(&mut self, now: u64, status: u16, retry: Option<u64>, key: &str) {
+        if status == 429 {
+            let delay = retry.unwrap_or(60).max(1).saturating_mul(1000);
+            self.paused = self.paused.max(now.saturating_add(delay));
+        } else if status == 504 {
+            self.timeouts
+                .retain(|_, (until, _)| until.saturating_add(120_000) > now);
+            let delay = self.timeouts.get(key).map_or(5000, |(_, d)| (2 * d).min(60_000));
+            self.timeouts.insert(key.into(), (now + delay, delay));
+        } else if status == 200 {
+            self.timeouts.remove(key);
+        }
+    }
+
+    fn delayed(&self, now: u64, key: &str) -> bool {
+        self.timeouts.get(key).is_some_and(|(t, _)| *t > now)
+    }
+}
+
+pub fn is_read(method: &str, path: &str) -> bool {
+    method == "GET" || method == "POST" && matches!(path.split('?').next(), Some("/search" | "/count"))
+}
+
+pub fn operation(token: &str, connection: u64, method: &str, path: &str, body: &Option<Value>) -> String {
+    static HASH: LazyLock<std::collections::hash_map::RandomState> = LazyLock::new(Default::default);
+    serde_json::to_string(&(HASH.hash_one(token), connection, method, path, body)).unwrap()
+}
+
+#[derive(Default)]
+struct Gate {
+    state: Mutex<Quota>,
+    changed: Condvar,
+}
+static GATES: LazyLock<Mutex<HashMap<String, Arc<Gate>>>> = LazyLock::new(Default::default);
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+fn now() -> u64 {
+    START.elapsed().as_millis() as u64
+}
+
+pub fn read(
+    base: &str,
+    key: String,
+    poll: bool,
+    current: impl Fn() -> bool,
+    send: impl FnOnce() -> (u16, Option<u64>, Reply),
+) -> Reply {
+    let gate = GATES.lock().unwrap().entry(base.to_owned()).or_default().clone();
+    let mut q = gate.state.lock().unwrap();
+    let cancelled = || Err("A conexão com o ME.PRO mudou. Atualize o quadro.".into());
+    let flight = loop {
+        if !current() {
+            return cancelled();
+        }
+        if let Some(flight) = q.flights.get(&key).cloned() {
+            while flight.get().is_none() && current() {
+                q = gate.changed.wait_timeout(q, Duration::from_millis(500)).unwrap().0;
+            }
+            return if current() {
+                let (status, answer) = flight.get().unwrap();
+                reply(poll, *status, answer.clone())
+            } else {
+                cancelled()
+            };
+        }
+        let t = now();
+        if poll && (t < q.paused || q.delayed(t, &key)) {
+            return Err(DEFERRED.into());
+        }
+        if t < q.paused {
+            return Err(format!(
+                "Limite de leituras do ME.PRO. Tente em {} s.",
+                (q.paused - t).div_ceil(1000)
+            ));
+        }
+        if q.delayed(t, &key) {
+            return Err("A leitura do ME.PRO demorou demais. Aguarde antes de tentar novamente.".into());
+        }
+        if q.reserve(t, poll) {
+            let flight = Flight::default();
+            q.flights.insert(key.clone(), flight.clone());
+            break flight;
+        }
+        // A atualização periódica cede a vez e conserva o último retrato válido.
+        if poll {
+            return Err(DEFERRED.into());
+        }
+        q.manual += 1;
+        q = gate.changed.wait_timeout(q, Duration::from_millis(500)).unwrap().0;
+        q.manual -= 1;
+    };
+    drop(q);
+    let (status, retry, answer) = send();
+    let mut q = gate.state.lock().unwrap();
+    q.observe(now(), status, retry, &key);
+    q.flights.remove(&key);
+    let _ = flight.set((status, answer.clone()));
+    gate.changed.notify_all();
+    if current() {
+        reply(poll, status, answer)
+    } else {
+        cancelled()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    fn full() -> Quota {
+        let mut q = Quota::default();
+        for _ in 0..60 {
+            assert!(q.reserve(0, false));
+        }
+        q
+    }
+    #[test]
+    fn sixtieth_read() {
+        let mut q = full();
+        assert_eq!(q.reads.len(), 60);
+        assert!(!q.reserve(1, true));
+    }
+    #[test]
+    fn sixty_first_waits() {
+        let mut q = full();
+        assert!(!q.reserve(59999, false));
+        assert!(q.reserve(60000, false));
+    }
+    #[test]
+    fn manual_before_poll() {
+        let mut q = Quota::default();
+        for _ in 0..55 {
+            assert!(q.reserve(0, true));
+        }
+        assert!(!q.reserve(1, true));
+        assert!(q.reserve(1, false));
+    }
+    #[test]
+    fn retry_after_shared() {
+        let mut q = Quota::default();
+        q.observe(100, 429, Some(10), "a");
+        assert!(!q.reserve(10099, false));
+        assert!(q.reserve(10100, true));
+        q.observe(10100, 429, None, "b");
+        assert!(!q.reserve(70100 - 1, false));
+    }
+    #[test]
+    fn timeout_no_spin() {
+        let mut q = Quota::default();
+        q.observe(0, 504, None, "a");
+        assert!(q.delayed(10, "a"));
+        assert!(!q.delayed(10, "b"));
+        q.observe(5000, 504, None, "a");
+        assert!(q.delayed(11000, "a"));
+        assert!(!q.delayed(15000, "a"));
+        q.observe(15000, 200, None, "a");
+        assert!(!q.delayed(15000, "a"));
+    }
+    #[test]
+    fn deferred_poll_is_distinct_from_manual_failure() {
+        for status in [429, 504] {
+            let base = format!("test-backoff-{status}");
+            let poll = || {
+                read(
+                    &base,
+                    "key".into(),
+                    true,
+                    || true,
+                    || (status, None, Err("detail".into())),
+                )
+            };
+            assert_eq!(poll().unwrap_err(), "MEPRO_READ_DEFERRED");
+            assert_eq!(
+                read(&base, "key".into(), true, || true, || panic!("backoff")).unwrap_err(),
+                "MEPRO_READ_DEFERRED"
+            );
+            let manual = read(&base, "key".into(), false, || true, || panic!("backoff")).unwrap_err();
+            assert!(manual.contains("ME.PRO"));
+        }
+        for _ in 0..55 {
+            read(
+                "test-limit",
+                "key".into(),
+                true,
+                || true,
+                || (200, None, Ok(Value::Null)),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            read("test-limit", "key".into(), true, || true, || panic!("limit")).unwrap_err(),
+            "MEPRO_READ_DEFERRED"
+        );
+    }
+
+    #[test]
+    fn cursor_counts_again() {
+        assert!(is_read("POST", "/count"));
+        assert!(is_read("POST", "/search"));
+        assert!(!is_read("POST", "/issues/PF-1/transition"));
+        assert!(!is_read("PATCH", "/issues/PF-1"));
+        assert_ne!(
+            operation("t", 1, "POST", "/search", &Some(serde_json::json!({"cursor":1}))),
+            operation("t", 1, "POST", "/search", &Some(serde_json::json!({"cursor":2})))
+        );
+    }
+    #[test]
+    fn account_switch() {
+        assert_ne!(
+            operation("a", 1, "GET", "/me", &None),
+            operation("a", 2, "GET", "/me", &None)
+        );
+        assert_ne!(
+            operation("a", 1, "GET", "/me", &None),
+            operation("b", 1, "GET", "/me", &None)
+        );
+        assert!(read("cancel", "key".into(), false, || false, || panic!("cancelled")).is_err());
+    }
+    #[test]
+    fn same_request_two_windows() {
+        let calls = AtomicUsize::new(0);
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let run = || {
+                gate.wait();
+                read(
+                    "windows",
+                    "same".into(),
+                    false,
+                    || true,
+                    || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(60));
+                        (200, None, Ok(Value::Bool(true)))
+                    },
+                )
+                .unwrap()
+            };
+            let other = s.spawn(run);
+            assert_eq!(run(), Value::Bool(true));
+            assert_eq!(other.join().unwrap(), Value::Bool(true));
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
