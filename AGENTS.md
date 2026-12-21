@@ -24,6 +24,8 @@ Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação
 - Mantenha pedidos de revisão de colegas em modo de leitura. Só avance um card por deploy quando houver prova de que a versão integrada do MR chegou ao trunk do mesmo repositório.
 - Em “Para revisar”, identifique o pedido por edição, instância, conta, projeto e IID. Confira a versão do diff antes de concluir. Uma leitura parcial preserva o último resultado do mesmo escopo como desatualizado. Uma recusa de acesso oculta os dados. Uma conclusão incerta continua visível no Quadro, fora da contagem de pendências.
 - Toda leitura do ME.PRO usa o orçamento compartilhado de `mepro_budget`. Dê prioridade aos cliques. Se uma leitura de fundo retornar `MEPRO_READ_DEFERRED`, aguarde o próximo ciclo e revalide o contexto antes de tentar de novo. Não reserve o terminal, envie Enter nem repita transições ou confirmações por causa desse adiamento.
+- Nos relatórios do ME.PRO, confira a paginação, os totais e os grupos do mesmo recorte antes de exibir os números. Só atribua um card sem `macro` quando o projeto for inequívoco. Confirme campos omitidos pelo grupo vazio. Nomes de times podem conter vírgulas. Em caso de ambiguidade, mantenha o critério como não verificável.
+- Preserve as listas ao voltar aos filtros e descarte os dados em caso de recusa de acesso ou troca de conta. Mantenha os relatórios privados, sob demanda e sem modelo. Diferencie o que foi testado com dados fictícios do que foi conferido na REST autenticada, no MCP e na interface.
 - A edição pessoal deve funcionar sem ME.PRO configurado. Confira a ausência de chamadas corporativas na prévia e use apenas dados fictícios nos testes.
 
 ## Compatibilidade com o Claude Code

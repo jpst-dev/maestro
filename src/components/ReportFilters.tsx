@@ -18,37 +18,37 @@ function TeamPicker({ value, choose, denied }: PickerProps) {
   const [lists, setLists] = useState<Partial<Record<"teams" | "myTeams", string[]>>>({});
   const teams = all ? lists.teams : lists.myTeams;
   const [term, setTerm] = useState<string | null>(null);
-  const [message, setMessage] = useState("");
+  const [failure, setFailure] = useState("");
   const [index, setIndex] = useState(0);
   const loading = useRef(false);
   const alive = useRef(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const open = term !== null;
+  const open = term !== null && !failure;
   const matches = (teams ?? []).filter(name => name.toLowerCase().includes(term?.trim().toLowerCase() ?? ""));
   const highlighted = matches[index];
   useEffect(() => {
     if (open) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [index, open]);
-  const search = async (text: string, everyone = all) => {
+  const search = async (text: string, everyone = all, retry = false) => {
     setTerm(text);
     setIndex(0);
-    if (loading.current || (open && everyone === all && message)) return;
+    if (loading.current || (failure && everyone === all && !retry)) return;
     setAll(everyone);
-    setMessage("");
+    setFailure("");
     const kind = everyone ? "teams" : "myTeams";
     if (lists[kind]) return;
     loading.current = true;
-    setMessage("Buscando times…");
     try {
       const found = await reportOptions({ kind });
       if (!alive.current) return;
       const names = found.flatMap(g => g.value ? [g.value] : []).sort((a,b) => a.localeCompare(b, "pt-BR"));
       setLists(old => ({ ...old, [kind]:names }));
-      setMessage("");
     } catch (e) {
       if (!alive.current) return;
       if (e instanceof ReportError && e.code === "denied") { setTerm(null); denied(); }
-      else setMessage("Não foi possível listar os times. Você pode digitar manualmente.");
+      else if (e instanceof ReportError && e.code === "timeout") setFailure("O ME.PRO demorou demais para listar os times. Aguarde um pouco.");
+      else setFailure(e instanceof ReportError && e.code === "limited" ? e.message :
+        "Não foi possível listar os times. Você pode digitar manualmente.");
     } finally { loading.current = false; }
   };
   const pick = (team: string) => {
@@ -73,13 +73,13 @@ function TeamPicker({ value, choose, denied }: PickerProps) {
         value={term ?? value} onClick={() => { if (!open) void search(""); }}
         onChange={e => void search(e.target.value)}
         onKeyDown={e => {
-          if (e.key === "Escape" && open) { e.stopPropagation(); e.preventDefault(); setTerm(null); }
+          if (e.key === "Escape" && term !== null) { e.stopPropagation(); e.preventDefault(); setTerm(null); }
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             if (!open) void search("");
             else if (matches.length) setIndex(i => (i + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
           }
-          if (e.key === "Enter" && open) { e.preventDefault(); if (highlighted) pick(highlighted); }
+          if (e.key === "Enter" && term !== null) { e.preventDefault(); if (highlighted) pick(highlighted); }
         }} />
       <button type="button" className="combo-toggle" tabIndex={-1} aria-label={open ? "Fechar sugestões" : "Buscar times"}
         onMouseDown={e => e.preventDefault()} onClick={() => {
@@ -92,10 +92,16 @@ function TeamPicker({ value, choose, denied }: PickerProps) {
         <div ref={list} className="combo-scroll">
           {matches.map((team,i) => <button key={team} type="button" tabIndex={-1} role="option" id={"team-" + i}
             aria-selected={index === i} onMouseDown={e => e.preventDefault()} onClick={() => pick(team)}>{team}</button>)}
-          {!matches.length && <p className="combo-more muted small">{message || (all ? "Nenhum time encontrado. Você pode digitar manualmente." : "Nenhum time encontrado. Experimente ver todos os times.")}</p>}
+          {!matches.length && <p className="combo-more muted small">{loading.current ? "Buscando times…" : (all ? "Nenhum time encontrado. Você pode digitar manualmente." : "Nenhum time encontrado. Experimente ver todos os times.")}</p>}
         </div>
       </Popover>}
     </div>
+    {failure && <p className="report-hint" role="status">{failure}{" "}
+      <button type="button" className="report-link" onClick={() => {
+        input.current?.focus();
+        void search(term ?? "", all, true);
+      }}>Tentar novamente</button>
+    </p>}
   </div>;
 }
 

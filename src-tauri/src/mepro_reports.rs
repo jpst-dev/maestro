@@ -119,9 +119,14 @@ fn validate(projects: &[String], types: &Types) -> Result<(), String> {
     }
     Ok(())
 }
+struct ReadEstimate {
+    completed: u64,
+    minimum: u64,
+}
+
 struct Progress<'a> {
     cancel: &'a AtomicBool,
-    estimate: &'a dyn Fn(u64),
+    estimate: &'a dyn Fn(ReadEstimate),
 }
 impl Progress<'_> {
     fn check(&self) -> Result<(), String> {
@@ -238,6 +243,40 @@ fn confirm_omissions(
     Ok(())
 }
 
+// A REST junta os times com ", ", que também pode fazer parte de um nome.
+// Para cada sufixo, guardar o primeiro nome da única leitura possível. Uma
+// entrada ausente indica que não há solução e None indica ambiguidade.
+fn joined_teams<'a>(text: &str, names: &[&'a str]) -> Option<HashSet<&'a str>> {
+    let mut choices = HashMap::<usize, Option<&str>>::new();
+    for start in text.rmatch_indices(", ").map(|(i, _)| i + 2).chain([0]) {
+        for &name in names {
+            let Some(tail) = text[start..].strip_prefix(name) else {
+                continue;
+            };
+            let choice = if tail.is_empty() {
+                Some(name)
+            } else if let Some(rest) = tail.strip_prefix(", ")
+                && let Some(next) = choices.get(&(text.len() - rest.len()))
+            {
+                next.map(|_| name)
+            } else {
+                continue;
+            };
+            choices.entry(start).and_modify(|path| *path = None).or_insert(choice);
+        }
+    }
+    let mut result = HashSet::new();
+    let mut start = 0;
+    while start < text.len() {
+        let name = choices.get(&start).copied().flatten()?;
+        if !result.insert(name) {
+            return None;
+        }
+        start += name.len() + 2;
+    }
+    Some(result)
+}
+
 // Cada card consome uma unidade do grupo do projeto e valor correspondentes.
 // Só Time pode consumir mais de uma, e cada nome precisa estar explícito.
 fn distribution_matches(groups: &[options::Group], rows: &[Value], field: Option<&str>) -> bool {
@@ -245,6 +284,14 @@ fn distribution_matches(groups: &[options::Group], rows: &[Value], field: Option
         .iter()
         .map(|g| ((g.project.as_deref(), g.value.as_deref()), g.total))
         .collect();
+    let mut teams = HashMap::<&str, Vec<&str>>::new();
+    if field == Some("Time") && groups.iter().map(|g| g.total).sum::<u64>() > rows.len() as u64 {
+        for group in groups {
+            if let (Some(project), Some(name)) = (group.project.as_deref(), group.value.as_deref()) {
+                teams.entry(project).or_default().push(name);
+            }
+        }
+    }
     for row in rows {
         let Some(project) = row["macro"].as_str() else {
             return false;
@@ -262,6 +309,9 @@ fn distribution_matches(groups: &[options::Group], rows: &[Value], field: Option
         let matched = match field.map(|f| &row["campos"][f]) {
             None => take(None),
             Some(Value::Bool(b)) if field == Some("Impedimento") => take(Some(if *b { "true" } else { "false" })),
+            Some(Value::String(text)) if text.contains(", ") && teams.contains_key(project) => {
+                joined_teams(text, &teams[project]).is_some_and(|names| names.into_iter().all(|name| take(Some(name))))
+            }
             Some(Value::Array(teams)) if field == Some("Time") => {
                 !teams.is_empty()
                     && teams
@@ -328,21 +378,23 @@ fn team_rows(
     } else {
         Some(options::groups(&count, dimensions)?)
     };
-    let pages = total.div_ceil(100);
-    if pages > 10 {
-        (progress.estimate)(pages + 1); // inclui a leitura de /count
-    }
+    let minimum = 1 + total.div_ceil(100).max(1); // /count e ao menos uma página
+    let mut completed = 1;
+    (progress.estimate)(ReadEstimate { completed, minimum });
     let body = json!({"filtro":filter,"fields":fields,"contar":true,"limit":100});
     let mut rows = pages::collect(
         |cursor| {
             progress.check()?;
-            search(base, token, &body, cursor)
+            let page = search(base, token, &body, cursor)?;
+            completed += 1;
+            (progress.estimate)(ReadEstimate { completed, minimum });
+            Ok(page)
         },
         Some(total),
         true,
     )?;
     resolve_projects(&mut rows, projects, groups.as_deref())?;
-    let local_project_counts = groups.is_none();
+    let local_project_counts = total > 0 && groups.is_none();
     if let Some(groups) = groups {
         verify_distribution(groups, &rows, fields.contains(&"Sprint"))?;
     } else if fields.contains(&"Sprint") {
@@ -366,6 +418,7 @@ fn mine(
 ) -> Result<Vec<Value>, String> {
     let mut rows = vec![];
     // Cada projeto exige ao menos uma leitura. Aproveitar seu total sem pedir outro /count.
+    let mut completed = 0;
     let mut minimum = projects.len() as u64;
     for project in projects {
         let body = json!({"filtro":format!("project = {project} AND {MY_OPEN}"),
@@ -377,10 +430,9 @@ fn mine(
                 let total = page["total"].as_u64().ok_or(pages::INVALID)?;
                 if cursor.is_none() {
                     minimum += total.div_ceil(100).saturating_sub(1);
-                    if minimum > 10 {
-                        (progress.estimate)(minimum);
-                    }
                 }
+                completed += 1;
+                (progress.estimate)(ReadEstimate { completed, minimum });
                 Ok(page)
             },
             None,
@@ -492,10 +544,19 @@ fn read(base: &str, token: &str, request: Value, progress: &Progress<'_>) -> Res
                 ("Impedimento", "blocked")
             },
         ] {
-            if let Some(value) = row["campos"].get(source)
-                && (value.is_string()
-                    || value.is_boolean()
-                    || value.as_array().is_some_and(|v| v.iter().all(Value::is_string)))
+            let Some(value) = row["campos"].get(source) else {
+                continue;
+            };
+            if source == "Impedimento" {
+                let flag = value
+                    .as_bool()
+                    .or_else(|| value.as_str()?.trim().to_ascii_lowercase().parse::<bool>().ok());
+                if let Some(blocked) = flag {
+                    item[target] = json!(blocked);
+                }
+            } else if value.is_string()
+                || value.is_boolean()
+                || value.as_array().is_some_and(|v| v.iter().all(Value::is_string))
             {
                 item[target] = value.clone();
             }
@@ -554,8 +615,13 @@ pub async fn read_report_snapshot(app: tauri::AppHandle, id: String, request: Va
     let reading = id.clone();
     let result = mepro::run(false, move || {
         use tauri::Emitter;
-        let notify = |reads| {
-            let _ = app.emit("mepro://report-estimate", json!({"id":reading,"reads":reads}));
+        let notify = |estimate: ReadEstimate| {
+            let _ = app.emit(
+                "mepro://report-estimate",
+                json!({
+                    "id":reading,"reads":estimate.minimum,"completed":estimate.completed
+                }),
+            );
         };
         read(
             mepro::API,
@@ -624,7 +690,7 @@ mod tests {
                         item.as_object_mut().unwrap().remove("campos");
                     } else {
                         item["campos"]["Time"] = if case == "multi-team" {
-                            json!(["One", "Two"])
+                            json!("One, Two, Legacy")
                         } else {
                             json!([null])
                         };
@@ -652,7 +718,7 @@ mod tests {
                         "multi-team" | "malformed-team" if dimension == "Sprint" => json!({"total":2,"grupos":[
                             {"valores":["DEMO","Sprint 12"],"total":1},{"valores":["BETA","(vazio)"],"total":1}]}),
                         "multi-team" => json!({"total":2,"grupos":[{"valores":["DEMO","One"],"total":1},
-                            {"valores":["DEMO","Two"],"total":1},{"valores":["BETA","(vazio)"],"total":1}],
+                            {"valores":["DEMO","Two, Legacy"],"total":1},{"valores":["BETA","(vazio)"],"total":1}],
                             "avisos":["um card com mais de um valor (ex. dois times) conta em cada grupo: a soma dos grupos (3) passa do total de cards (2), que conta cada card uma vez."]}),
                         "malformed-team" => json!({"total":2,"grupos":[
                             {"valores":["DEMO","(vazio)"],"total":1},{"valores":["BETA","(vazio)"],"total":1}]}),
@@ -800,13 +866,46 @@ mod tests {
             assert_eq!(path, "/count");
             assert_eq!(body["filtro"], format!("project in (DEMO, BETA) AND {MY_OPEN}"));
         }
-        assert_eq!(rows[0]["team"], json!(["One", "Two"]));
+        assert_eq!(rows[0]["team"], "One, Two, Legacy");
         assert_eq!(rows[1]["project"], "BETA");
         assert_eq!(rows[1]["team"], json!([]));
         assert_eq!(rows[1]["sprint"], json!([]));
         let uncertain = fake("malformed-team", request).0.unwrap();
         assert!(uncertain["rows"][1].get("team").is_none());
         assert_eq!(uncertain["rows"][1]["sprint"], json!([]));
+    }
+
+    #[test]
+    fn team_groups_match_only_unambiguous_names_within_the_same_project() {
+        let matches = |names: &[&str], values: Vec<Value>| {
+            let groups = names
+                .iter()
+                .map(|name| options::Group {
+                    project: Some("DEMO".to_owned()),
+                    value: Some(name.to_string()),
+                    total: 1,
+                })
+                .collect::<Vec<_>>();
+            let rows = values
+                .into_iter()
+                .map(|value| json!({"macro":"DEMO","campos":{"Time":value}}))
+                .collect::<Vec<_>>();
+            distribution_matches(&groups, &rows, Some("Time"))
+        };
+        assert!(matches(
+            &["Time Um", "Time Dois", "Time Três, Legado"],
+            vec![json!("Time Um, Time Dois, Time Três, Legado")]
+        ));
+        assert!(matches(&["A", "B, C"], vec![json!(["A", "B, C"])]));
+        assert!(matches(&["A, B"], vec![json!("A, B")]));
+        assert!(!matches(
+            &["A", "B, C", "A, B", "C"],
+            vec![json!("A, B, C"), json!("A, B, C")]
+        ));
+        assert!(!matches(&["A", "B"], vec![json!("A, Missing")]));
+        assert!(!matches(&["A", "B"], vec![json!("A, A, B")]));
+        assert!(!matches(&["A", "B"], vec![json!("A, B, ")]));
+        assert!(!matches(&["A", "B"], vec![json!("A,B")]));
     }
 
     #[test]
@@ -842,7 +941,7 @@ mod tests {
         let data = result.unwrap();
         assert_eq!(data["total"], 2);
         assert_eq!(data["rows"][0]["sprint"], "Sprint 12");
-        assert_eq!(data["rows"][0]["blocked"], "true");
+        assert_eq!(data["rows"][0]["blocked"], true);
         assert_eq!(data["rows"][1]["blocked"], false);
         assert!(data["rows"][1].get("sprint").is_none());
         assert_eq!(calls[2].1["cursor"], "opaque");
@@ -895,6 +994,7 @@ mod tests {
 
     #[test]
     fn missing_groups_keep_the_overall_check_but_flag_local_project_counts() {
+        assert_eq!(fake("empty", team()).0.unwrap()["localProjectCounts"], false);
         assert_eq!(fake("no-groups", team()).0.unwrap()["localProjectCounts"], true);
         assert_eq!(fake("ok", team()).0.unwrap()["localProjectCounts"], false);
     }
@@ -961,11 +1061,13 @@ mod tests {
         assert!(fake("ok", req).1.is_empty());
     }
     #[test]
-    fn large_read_estimates_use_existing_totals_before_the_next_page() {
-        for (request, expected) in [
-            (team(), 24),
+    fn read_estimates_use_existing_totals_even_for_two_pages_before_the_next_read() {
+        for (request, total, expected) in [
+            (team(), 101, 3),
+            (team(), 2250, 24),
             (
                 json!({"kind":"myHygiene","projectCodes":["DEMO"],"types":{"mode":"exclude","values":[]}}),
+                2250,
                 23,
             ),
         ] {
@@ -978,9 +1080,9 @@ mod tests {
                 while let Ok(r) = listener.recv() {
                     count += 1;
                     let reply = if r.url() == "/count" {
-                        json!({"total":2250})
+                        json!({"total":total})
                     } else {
-                        json!({"total":2250,"items":[{"key":"DEMO-1"}],"next_cursor":"next"})
+                        json!({"total":total,"items":[{"key":"DEMO-1"}],"next_cursor":"next"})
                     };
                     r.respond(Response::from_string(reply.to_string())).unwrap();
                 }
@@ -988,8 +1090,9 @@ mod tests {
             });
             let cancel = AtomicBool::new(false);
             let estimate = std::cell::Cell::new(0);
-            let notify = |n| {
-                estimate.set(n);
+            let notify = |n: ReadEstimate| {
+                assert_eq!(n.completed, 1);
+                estimate.set(n.minimum);
                 cancel.store(true, Ordering::Relaxed);
             };
             let result = read(

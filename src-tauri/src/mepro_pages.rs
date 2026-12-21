@@ -17,8 +17,10 @@ fn pagination(text: &str) -> Option<(usize, u64)> {
     let total = number.parse::<u64>().ok()?;
     if !suffix.is_empty() {
         let tail = suffix.strip_prefix("cards").or_else(|| suffix.strip_prefix("card"))?;
-        if !tail.is_empty() {
-            let exact = tail.strip_prefix(". o total exato é ")?;
+        if !tail.is_empty() && !tail.starts_with(". ") {
+            return None;
+        }
+        if let Some((_, exact)) = tail.split_once(". o total exato é ") {
             let (repeat, _) = exact.split_once(". ").unwrap_or((exact, ""));
             if repeat.parse::<u64>().ok()? != total {
                 return None;
@@ -154,6 +156,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.len(), 250);
+        let mut changed_help = first.clone();
+        changed_help["avisos"] = json!(["Esta página traz 100 de 250 cards. Para continuar, use next_cursor."]);
+        assert_eq!(page_total(&changed_help).unwrap(), Some(250));
         for bad in [
             notice.replace("100 de", "99 de"),
             notice.replace("é 250", "é 300"),

@@ -94,3 +94,10 @@ it("groups the observed ME.PRO statuses and preserves distinct handoffs", () => 
     expect(run({...snapshot,rows:[row],total:1}).groups[0].name, status).toBe(stage);
   }
 });
+
+it("keeps test work in QA and distinguishes preparation from a production release", () => {
+  const rows = ["Production", "Preparation For Production", "Teste"].map((status,i) => ({
+    ...snapshot.rows[0],key:"DEMO-"+i,status,
+  }));
+  expect(run({...snapshot,rows,total:3}).groups.map(g=>g.name)).toEqual(["QA","Preparação para produção","Produção"]);
+});

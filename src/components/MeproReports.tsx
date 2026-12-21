@@ -16,6 +16,7 @@ const reports = {
 type Kind = keyof typeof reports;
 type Grouping = "stage" | "assignee";
 type Props = { meproUrl?: string; connected: boolean; onBack: () => void; previous?: ReportDraft; remember?: (s: ReportDraft) => void };
+type Estimate = { id: string; reads: number; completed: number };
 type Reading = { request: FixedReport; data: TeamSnapshot; result: ReportResult };
 
 export function MeproReports({ meproUrl, connected, onBack, previous, remember }: Props) {
@@ -25,22 +26,28 @@ export function MeproReports({ meproUrl, connected, onBack, previous, remember }
   const [editing, setEditing] = useState(true);
   const [busy, setBusy] = useState(false);
   const [filterVersion, resetFilters] = useState(0);
-  const [estimate, setEstimate] = useState(0);
+  const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [failure, setFailure] = useState("");
   const active = useRef<ReturnType<typeof runFixedReport> | null>(null);
   const back = useRef<HTMLButtonElement>(null);
   const cache = useRef<Reading | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [editing]);
+  useLayoutEffect(() => {
     // Gerar, Atualizar e Cancelar deixam a árvore ao trocar de estado.
-    if (document.activeElement === document.body) (cancelButton.current ?? heading.current)?.focus();
+    if (document.activeElement === document.body || document.activeElement?.closest("[hidden]")) {
+      (cancelButton.current ?? heading.current)?.focus();
+    }
   }, [busy, editing, reading]);
   useEffect(() => {
     if (!EDITION.mepro) return;
     back.current?.focus();
-    const stop = listen<{ id: string; reads: number }>("mepro://report-estimate", ({ payload }) => {
-      if (active.current?.id === payload.id) setEstimate(payload.reads);
+    const stop = listen<Estimate>("mepro://report-estimate", ({ payload }) => {
+      if (active.current?.id === payload.id) setEstimate(payload);
     });
     return () => {
       active.current?.cancel();
@@ -98,7 +105,7 @@ export function MeproReports({ meproUrl, connected, onBack, previous, remember }
     if (!refresh && reuse(request)) return;
     if (refresh) cache.current = null;
     if (names && request.kind !== "myHygiene" && request.groupBy === "stage") setReading(null);
-    setEstimate(0);
+    setEstimate(null);
     setBusy(true);
     setFailure("");
     const call = runFixedReport(request);
@@ -150,7 +157,7 @@ export function MeproReports({ meproUrl, connected, onBack, previous, remember }
       {(Object.keys(reports) as Kind[]).map(k => <button key={k} type="button" aria-pressed={k === kind}
         aria-label={reports[k][1]} onClick={() => { if (k !== kind) choose(k); }}>{reports[k][0]}</button>)}
     </nav>
-    <div className="report-scroll" key={kind + String(editing)}>
+    <div className="report-scroll" key={kind} ref={scroll}>
       <div className="report-title">
         <div><h1 tabIndex={-1} ref={heading}>{reports[kind][1]}</h1>
           <p>{editing ? personal ? "Meus cards abertos, inclusive sem time ou sprint. Sem limite de data."
@@ -164,12 +171,14 @@ export function MeproReports({ meproUrl, connected, onBack, previous, remember }
       </div>
       {failure && <div role="alert" className="report-notice">{failure}{reading && " Exibindo a última leitura completa."}</div>}
       {!connected ? <p className="report-notice">Conecte o ME.PRO nas Configurações para gerar o relatório.</p> :
-        editing && <ReportFilters key={filterVersion} scope={scope} personal={personal} attention={kind === "attention"}
+        <div hidden={!editing}><ReportFilters key={filterVersion} scope={scope} personal={personal} attention={kind === "attention"}
           busy={busy} retry={!!failure} ready={!!draft} denied={deny}
           change={next => setDrafts(current => ({ ...current, [section]: next }))}
-          submit={() => { if (draft) void run(draft, !!failure); }} />}
+          submit={() => { if (draft) void run(draft, !!failure); }} /></div>}
       {busy && <div className="report-submit" role="status">
-        {estimate ? "Consulta grande. Pelo menos " + estimate + " leituras do ME.PRO no total." : "Conferindo o ME.PRO…"}
+        {!estimate ? "Conferindo o ME.PRO…" : estimate.completed >= estimate.reads ? "Conferindo os campos dos cards…" :
+          (estimate.completed === 1 ? "1 leitura concluída" : estimate.completed + " leituras concluídas") +
+            " · Pelo menos " + estimate.reads + " no total."}
         <button className="btn btn-ghost" type="button" ref={cancelButton} onClick={cancel}>Cancelar</button>
       </div>}
       {!editing && reading && <RoutineReport key={reading.data.checkedAt + String(names)} result={reading.result}

@@ -26,12 +26,13 @@ const stages = [
   ["Revisão", "code review", "revisão de código", "in review"],
   ["Aguardando build", "waiting for build"],
   ["Preparação para QA", "preparação para qa"],
-  ["QA", "ready for testing", "ready for testing qa", "qa", "testing", "in testing", "em teste", "em testes"],
+  ["QA", "ready for testing", "ready for testing qa", "qa", "testing", "in testing", "teste", "em teste", "em testes"],
   ["Retorno do QA", "return qa"],
   ["Devolvido ao solicitante", "devolvido solicitante"],
   ["Preparação para STG", "preparação para stg"],
   ["STG", "liberado em stg", "stg"],
-  ["Produção", "preparation for production", "produção", "production"],
+  ["Preparação para produção", "preparation for production", "preparação para produção"],
+  ["Produção", "produção", "production"],
 ];
 type Mapping = Record<string, Record<string, Record<string, string>>>;
 function stage(row: ReportRow, mapping: Mapping) {
