@@ -1,5 +1,7 @@
 // Prévia da interface no navegador, sem o Tauri: simula o backend com dados
 // de exemplo. Uso: `npm run dev` e abrir http://localhost:1420/dev/preview.html
+// Demonstração completa da edição ME: `npm run dev:me` e abrir
+// http://localhost:1420/dev/preview.html?demo
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
@@ -10,8 +12,15 @@ const projects = [
 ];
 // ?primeiro-uso: app recém-instalado (sem projetos), abre a configuração inicial.
 // ?ambiente=sem-claude | sem-login: como a etapa Ambiente aparece nesses casos.
+/** SHA de exemplo do PR (o histórico só aceita SHA de verdade). */
+const MOCK_SHA = "abc123".padEnd(40, "0");
 const params = new URLSearchParams(location.search);
 const firstRun = params.has("primeiro-uso");
+// ?demo: tudo preenchido com dados fictícios para apresentar o app (abas retomadas,
+// PDD e bug com várias abas, MRs com comentários, builds, limites de uso, Quadro e Arquivadas).
+// As abas acordam em estados diferentes: trabalhando, pedindo aprovação, terminada, com erro.
+const demo = params.has("demo") && !firstRun;
+const has = (flag: string) => params.has(flag) || (demo && ["retomar", "comentarios", "builds"].includes(flag));
 const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true } };
 // Modelos do primeiro pedido "editados" (Configurações › Prompts): o "arquivo" de cada origem e a versão dele.
 const templates: Record<string, string> = {};
@@ -25,13 +34,13 @@ const setTemplate = (origin: string, text: string | null) => {
 const templateText = (origin: string) => (templates[origin]?.trim() ? templates[origin] : null);
 const TEMPLATE_ORIGINS = ["card", "jira", "issue", "link", "maestro"];
 // ?builds na URL: TeamCity e Jenkins conectados e o meweb acompanhando builds.
-if (new URLSearchParams(location.search).has("builds")) {
+if (has("builds")) {
   (projects[0] as any).builds = { teamcity: ["MeWeb_Build"], jenkins: [] };
   (projects[1] as any).builds = { teamcity: [], jenkins: ["grpc/core-deploy"] };
   store.settings = { teamcityUrl: "https://teamcity.miisy.me", jenkinsUrl: "https://jenkins.miisy.me" };
 }
 // ?retomar na URL: o app reabre com abas da última vez (pausadas).
-if (new URLSearchParams(location.search).has("retomar")) {
+if (has("retomar")) {
   const u = (modelId: string, model: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
   store.sessions = [
     { id: "r0", projectId: "p1", title: "PI-6024 · Preferências do comprador", branch: "develop", cwd: "C:/repos/meweb", card: { key: "PI-6024", url: "https://me.pro.mercadoe.rocks/PI-6024" }, claudeSession: "c-0" },
@@ -50,7 +59,7 @@ if (new URLSearchParams(location.search).has("retomar")) {
   ];
 }
 // ?retomar&comentarios: MRs do GitLab com fios de revisão abertos (retorno dos comentários do MR).
-if (new URLSearchParams(location.search).has("comentarios")) {
+if (has("comentarios")) {
   const T = (id: string, author: string, path: string | null, line: number | null, body: string, lastNote: number, replies = 0) =>
     ({ id, author, path, line, body, replies, lastNote, webUrl: `https://gitlab.com/g/r/-/merge_requests/1#note_${lastNote}` });
   const mr = (number: number, title: string, more: Record<string, unknown>) => ({
@@ -69,8 +78,52 @@ if (new URLSearchParams(location.search).has("comentarios")) {
   };
   (window as any).__review = (branch: string) => reviews[branch] ?? null;
 }
-/** SHA de exemplo do PR (o histórico só aceita SHA de verdade). */
-const MOCK_SHA = "abc123".padEnd(40, "0");
+// ?demo: completa o que ?retomar, ?comentarios e ?builds já trazem.
+if (demo) {
+  store.settings = { onboarded: true, resumeMode: "all", teamcityUrl: "https://teamcity.exemplo.dev", jenkinsUrl: "https://jenkins.exemplo.dev" };
+  const sessions = store.sessions as any[];
+  const usage = (model: string, modelId: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
+  for (const s of sessions) s.usage ??= usage("Opus 5.5", "claude-opus-5-5", "medium");
+  // Abre direto na conversa que pede aprovação.
+  const first = sessions.findIndex((s) => s.id === "r1");
+  sessions.unshift({ ...sessions.splice(first, 1)[0], view: "chat" });
+  // Mais MRs: bug com MR aprovado, outro com pipeline falhando, um em rascunho e um já mergeado.
+  const base = (window as any).__review as (branch: string) => unknown;
+  const mr = (number: number, title: string, more: Record<string, unknown>) => ({
+    provider: "gitlab", number, title, state: "open", draft: false, webUrl: `https://gitlab.com/g/r/-/merge_requests/${number}`, targetBranch: "develop",
+    conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...more,
+  });
+  const more: Record<string, unknown> = {
+    "feature/PF-94532": mr(430, "ME.PRO PF-94532 - Flag Emissor", { review: "approved", approvedBy: ["marina.lopes"], comments: 1 }),
+    "feature/PF-94533": mr(431, "ME.PRO PF-94533 - Flag Emissor (API)", { ci: "failed", blocker: "ci" }),
+    "feature/PI-6050": mr(433, "ME.PRO PI-6050 - Exportar pedidos em lote", { state: "merged", review: "approved", approvedBy: ["rafael.costa"] }),
+    "feature/paginacao": mr(427, "Paginação da API", { draft: true, ci: "running" }),
+  };
+  (window as any).__review = (branch: string) => more[branch] ?? base(branch);
+  // Builds no TeamCity e no Jenkins: um falhou, um rodando e um aprovado.
+  const build = (config: string, name: string, n: number, ci: string, statusText: string | null) => ({
+    provider: "teamcity", config, name, id: String(9000 + n), number: String(n), ci, webUrl: `https://teamcity.exemplo.dev/build/${9000 + n}`, revision: MOCK_SHA, statusText,
+  });
+  const builds: Record<string, unknown[]> = {
+    "feature/PI-6034": [build("MeWeb_Build", "MeWeb Build", 981, "failed", "Tests failed: 2 (FrsServiceTests)")],
+    "feature/PF-1234-frete": [build("MeWeb_Build", "MeWeb Build", 984, "running", "Step 3/5: dotnet test")],
+    "feature/PF-94532": [build("MeWeb_Build", "MeWeb Build", 979, "passed", "Success")],
+  };
+  (window as any).__builds = (branch: string) => builds[branch] ?? [];
+  // Tarefas já entregues, para a lista de Arquivadas.
+  const hour = 3_600_000;
+  const A = (id: string, projectId: string, key: string, title: string, mrNumber: number, ago: number, extra: Record<string, unknown> = {}) => ({
+    id, projectId, projectName: projects.find((p) => p.id === projectId)!.name, title: `${key} · ${title}`, branch: `feature/${key}`,
+    card: { key, url: `https://me.pro.exemplo.dev/${key}` },
+    pr: { kind: "MR", ref: `!${mrNumber}`, url: `https://gitlab.com/g/r/-/merge_requests/${mrNumber}`, title: `ME.PRO ${key} - ${title}` },
+    summary: null, workedMs: 80 * 60_000, claudeSession: null, archivedAt: Date.now() - ago, worktree: "removed", branchState: "deleted", note: null, ...extra,
+  });
+  store.archived = [
+    A("da1", "p1", "PI-6021", "Cadastro de níveis de FRS", 410, 5 * hour, { summary: "Tabela de níveis e tela de cadastro" }),
+    A("da2", "p2", "PF-94210", "Timeout na exportação", 402, 30 * hour, { branchState: "kept", note: "1 commit fora do MR" }),
+    A("da3", "p1", "PI-5990", "Filtro por centro de custo", 395, 4 * 24 * hour, { workedMs: 210 * 60_000 }),
+  ];
+}
 // ?vitrine na URL: dados de exemplo neutros (sem nomes da empresa) para os
 // prints do README. Os prints saem de `node scripts/screenshots.mjs`.
 const vitrine = params.has("vitrine");
@@ -197,7 +250,7 @@ const PEDIDO_NOVO = PEDIDO_HEAD.replace(
     public decimal Total() => Subtotal() - Desconto() + Pedido.Frete;`,
 );
 /** Chave do card nos exemplos de chat e aprovação. */
-const KEY = vitrine ? "LOJA-142" : "PF-123";
+const KEY = vitrine ? "LOJA-142" : demo ? "PF-1234" : "PF-123";
 let mcpRequest = 0;
 let lastWorktree = vitrine ? "C:/wt/LOJA-142/loja-web" : "C:/repos/meweb";
 const usageById: Record<string, Record<string, unknown>> = {};
@@ -264,7 +317,7 @@ mockIPC(
         store[a.key] = a.value;
         return null;
       case "gitlab_status":
-        return vitrine ? null : { username: "joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
+        return vitrine ? null : { username: "joao", name: "João", scopes: [has("comentarios") ? "api" : "read_api"], expiresAt: null };
       case "gitlab_reply":
         return `Respostas enviadas no MR: ${(a.replies as { thread: string; resolve: boolean }[]).map((r) => r.thread + (r.resolve ? " (resolvido)" : "")).join(", ")}.`;
       case "mepro_status":
@@ -395,6 +448,7 @@ mockIPC(
         if (vitrine && params.has("central") && a.id === "v7")
           setTimeout(() => window.preview.activity("v7", "finished", "Atualização concluída"), 350);
         if (r) setTimeout(() => emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId }), 120);
+        if (demo && DEMO[a.id]) setTimeout(DEMO[a.id], 400);
         return null;
       }
       case "__unused_pty_spawn":
@@ -601,6 +655,39 @@ declare global {
     };
   }
 }
+
+/** ?demo: como cada aba acorda (estado, resumo, modelo e limites de uso). */
+const limits = (ctx: number, five: number, seven: number) => ({
+  contextPercent: ctx, fiveHour: { usedPercentage: five, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 }, sevenDay: { usedPercentage: seven, resetsAt: Math.floor(Date.now() / 1000) + 4 * 86400 },
+});
+const DEMO: Record<string, () => void> = {
+  // Maestro do PDD coordenando as abas.
+  m1: () => {
+    void window.preview.usage("m1", { model: "Fable 5.2", modelId: "claude-fable-5-2", effort: "high", ...limits(38, 46, 22) });
+    void window.preview.activity("m1", "working", "Coordenando 6 abas do PI-5877");
+  },
+  // Pedido de aprovação na conversa (aparece em "Precisa de você").
+  r1: () => {
+    void window.preview.usage("r1", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "high", ...limits(61, 48, 23), costUsd: 1.84, linesAdded: 42, linesRemoved: 9 });
+    void window.preview.chat("r1", true);
+  },
+  r2: () => {
+    void window.preview.usage("r2", { model: "Sonnet 5.5", modelId: "claude-sonnet-5-5", effort: "medium", ...limits(12, 47, 22) });
+    void window.preview.activity("r2", "error", "Paginação da API", "Rate limit: tente de novo em 2 min");
+  },
+  r4: () => void window.preview.activity("r4", "finished", "Exportação em lote pronta; pode commitar"),
+  r5: () => {
+    void window.preview.usage("r5", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "xhigh", ...limits(83, 48, 23) });
+    void window.preview.activity("r5", "working", "Separando a validação de rateio da de limite");
+  },
+  r6: () => {
+    void window.preview.usage("r6", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "high", ...limits(44, 48, 23) });
+    void window.preview.activity("r6", "working", "Corrigindo os 2 testes do FrsService");
+  },
+  r7: () => void window.preview.activity("r7", "input", "Pergunta: qual nível de FRS vale para filiais?"),
+  b1: () => void window.preview.activity("b1", "finished", "Flag Emissor respeitada no meweb; MR aprovado"),
+  b2: () => void window.preview.activity("b2", "working", "Investigando o pipeline que falhou"),
+};
 
 let permissionId = 0;
 
