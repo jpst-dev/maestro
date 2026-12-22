@@ -1,3 +1,5 @@
+import { AgendaList } from "./RoutineSchedule";
+import type { Agenda } from "../lib/useRoutineSchedule";
 import { useEffect, useRef, useState } from "react";
 import type { Activity, Automation } from "../lib/automations";
 import { CustomRules, type CustomProps } from "./CustomRules";
@@ -11,11 +13,12 @@ type Props = {
   custom?: CustomProps;
   rules: Automation[];
   reportsAvailable: boolean;
+  agenda?: Agenda;
   activity: (Activity & { location?: string })[];
   onSave: (rule: Automation, mode: MeproFlow) => Promise<void>;
   onBack: () => void;
   onReports: () => void;
-  onRoutine?: () => void;
+  onRoutine?: (schedule?:boolean) => void;
   onOpen: (target: Target) => void;
 };
 const icons = { comments: ThreadIcon, qa: CardIcon, status: BranchIcon };
@@ -23,7 +26,7 @@ const modes = { ask: "Perguntar", auto: "Automático", off: "Desligado" };
 const dayMonth = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit" });
 const time = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
-export function Automations({ custom, rules, reportsAvailable, activity, onSave, onBack, onReports, onRoutine, onOpen }: Props) {
+export function Automations({ agenda, custom, rules, reportsAvailable, activity, onSave, onBack, onReports, onRoutine, onOpen }: Props) {
   const back = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [editing, edit] = useState<Automation["id"] | null>(null);
@@ -40,7 +43,8 @@ export function Automations({ custom, rules, reportsAvailable, activity, onSave,
       <div className="auto-body">
         {custom && <CustomRules key={custom.controller.book?.base + ":" + custom.controller.book?.userId} {...custom}
           onRoutine={EDITION.mepro && reportsAvailable ? onRoutine : undefined}/>}
-        <div className="auto-heading"><h2>Regras globais</h2><span>Todos os projetos</span></div>
+        {agenda && <AgendaList agenda={agenda}/>}
+        <div className="auto-heading"><h2 id="global-rules" tabIndex={-1}>Regras globais</h2><span>Todos os projetos</span></div>
         <div className="auto-list">
           {rules.map(row => {
             const Icon = icons[row.id];
@@ -57,7 +61,7 @@ export function Automations({ custom, rules, reportsAvailable, activity, onSave,
           <ReportIcon />
           <span><strong>Relatórios do ME.PRO</strong><small>{reportsAvailable
             ? "Sprint, impedimentos e meus cards · Redação opcional" : "Conecte o ME.PRO nas Configurações."}</small></span>
-          <span>Manual</span><ForwardIcon />
+          <span>Consultar ou agendar</span><ForwardIcon />
         </button>}
         <div className="auto-heading"><h2>Atividade recente</h2>
           {activity.length > 5 && <button type="button" className="report-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>

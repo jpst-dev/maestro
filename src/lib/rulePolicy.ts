@@ -36,7 +36,7 @@ export type Template = keyof typeof templates;
 export type Rule = {
   id: string; version: number; name: string; mode: "off" | "ask" | "auto"; trigger: Trigger; action: Action;
   projectIds: string[]; remoteIds: number[]; where: Partial<Record<Field,string>>;
-  instructions: string; profileId: string; comparePrevious: boolean; localTime: string;
+  instructions: string; profileId: string; comparePrevious: boolean; localTime: string; zone?: string;
 };
 export type RuleCaps = { me: boolean; gitlab: boolean; mepro: boolean; reviewProjects: string[] };
 export type RuleEvent = {
@@ -78,6 +78,10 @@ export function activationIssue(rule: Rule, caps: RuleCaps) {
   if (invalid) return invalid;
   if (!caps.gitlab) return "Conecte o GitLab para ativar.";
   if (rule.mode === "auto" && rule.action !== "privateReview") return "Esta ação exige confirmação. A regra não pode executar sozinha.";
+  if (rule.trigger==="weekday") {
+    if (!rule.zone || rule.zone!==Intl.DateTimeFormat().resolvedOptions().timeZone) return "Edite o horário para confirmar o fuso local.";
+    return;
+  }
   if (isCard(rule.trigger) && !caps.mepro) return "Conecte o ME.PRO para usar os cards.";
   if (rule.trigger === "reviewRequested" || rule.trigger === "newRevision") {
     if (rule.projectIds.some(id => !caps.reviewProjects.includes(id))) return "Consulte esses projetos em Para revisar antes de ativar.";
@@ -118,6 +122,7 @@ export function previewRule(rule: Rule, events: RuleEvent[], caps: RuleCaps) {
 }
 
 export function overlaps(a: Rule, b: Rule) {
+  if (a.trigger==="weekday" && b.trigger==="weekday" && a.localTime!==b.localTime) return false;
   const reviewTrigger = (r:Rule) => r.trigger==="reviewRequested" || r.trigger==="newRevision";
   if ((a.trigger !== b.trigger && !(reviewTrigger(a) && reviewTrigger(b) && a.action!==b.action)) || !(a.projectIds.some(id=>b.projectIds.includes(id)) || a.remoteIds.some(id=>b.remoteIds.includes(id)))) return false;
   for (const field of ["prefix","author","pdd","status","target"] as const) {

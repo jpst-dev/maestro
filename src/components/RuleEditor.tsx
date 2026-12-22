@@ -1,3 +1,4 @@
+import { localZone, nextLabel, weekdays } from "../lib/routineSchedule";
 import { useEffect, useRef, useState } from "react";
 import type { Project } from "../types";
 import type { AgentProfile } from "../lib/agentProfiles";
@@ -54,7 +55,7 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
     if (invalid || busy || !caps.gitlab) return;
     setBusy(true);
     try {
-      await onSave({...rule, name:rule.name.trim(), mode:"off", remoteIds:[]});
+      await onSave({...rule, zone:rule.trigger==="weekday"?localZone():undefined, name:rule.name.trim(), mode:"off", remoteIds:[]});
       onClose();
     } catch (err) {
       fail(typeof err==="string" ? err : "Não foi possível salvar. Confira a conexão.");
@@ -103,7 +104,8 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
             {(Object.keys(triggers) as Trigger[]).filter(k=>caps.me || !isCard(k)).map(k=>
               <option key={k} value={k}>{triggers[k][0]}</option>)}
           </select>
-          {rule.trigger==="weekday" && <input type="time" aria-label="Hora local" value={rule.localTime} onChange={e=>update({localTime:e.target.value})}/>}
+          {rule.trigger==="weekday" && <><input type="time" aria-label="Hora local" value={rule.localTime} onChange={e=>update({localTime:e.target.value,zone:localZone()})}/>
+          <p>{nextLabel(weekdays,rule.localTime,localZone())} · {localZone()} · Lembrete no Precisa de você com o app aberto.</p></>}
         </section>
         <section>
           <i><AutomationIcon /></i><h3>Se <small>um dos projetos e todas as condições corresponderem</small></h3>

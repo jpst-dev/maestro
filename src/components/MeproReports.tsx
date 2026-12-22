@@ -1,3 +1,5 @@
+import { ScheduleButton } from "./RoutineSchedule";
+import type { Agenda } from "../lib/useRoutineSchedule";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { EDITION } from "../lib/edition";
@@ -18,7 +20,7 @@ const reports = {
 type Kind = keyof typeof reports;
 type Grouping = "stage" | "assignee";
 type Props = {
-  startRoutine?: boolean; model?: string; effort?: string;
+  agenda?:Agenda; startSchedule?:boolean; startRoutine?: boolean; model?: string; effort?: string;
   from: "Quadro" | "Automações";
   onResult: (kind: Kind, state: "Concluído" | "Parcial" | "Falha") => void;
   meproUrl?: string;
@@ -30,9 +32,10 @@ type Props = {
 type Estimate = { id: string; reads: number; completed: number };
 type Reading = { request: FixedReport; data: TeamSnapshot; result: ReportResult };
 
-export function MeproReports({ startRoutine, model = "", effort = "", from, onResult, meproUrl, connected, onBack, previous, remember }: Props) {
+export function MeproReports({ agenda, startSchedule, startRoutine, model = "", effort = "", from, onResult, meproUrl, connected, onBack, previous, remember }: Props) {
   const [pendingRoutine, setPendingRoutine] = useState(startRoutine);
-  const [kind, setKind] = useState<Kind>("sprint");
+  const [pendingSchedule,setPendingSchedule]=useState(startSchedule);
+  const [kind, setKind] = useState<Kind>(startSchedule?"myHygiene":"sprint");
   const [drafts, setDrafts] = useState<ReportDraft>(() => previous ?? { team:loadFilters(false), mine:loadFilters(true) });
   const [reading, setReading] = useState<Reading | null>(null);
   const [editing, setEditing] = useState(true);
@@ -186,6 +189,8 @@ export function MeproReports({ startRoutine, model = "", effort = "", from, onRe
             : source}</p>
         </div>
         {!editing && !busy && <div className="report-actions">
+          {agenda && facts && receipt && reading && <ScheduleButton initial={pendingSchedule} opened={()=>setPendingSchedule(false)} agenda={agenda} scope={source} request={reading.request}
+            model={model} effort={effort} revision={receipt.revision} reads={reading.data.readCount}/>}
           {facts && receipt && reading && <RoutineEditor key={JSON.stringify([receipt.revision, model, effort])}
             initial={pendingRoutine} opened={() => setPendingRoutine(false)}
             readCount={reading.data.readCount} facts={facts} result={reading.result} title={reports[kind][1]} revision={receipt.revision}
@@ -195,6 +200,8 @@ export function MeproReports({ startRoutine, model = "", effort = "", from, onRe
           <button type="button" className="btn btn-primary btn-small" onClick={() => void run(reading?.request ?? draft!, true)}><RefreshIcon />Atualizar</button>
         </div>}
       </div>
+      {pendingSchedule && editing && <p className="report-hint">Confira os filtros e gere o relatório para escolher os dias e o horário. Esta leitura não usa o Claude.</p>}
+      {pendingSchedule && !editing && !busy && !facts && <p className="report-hint">Para agendar, é preciso conferir uma leitura completa com itens.</p>}
       {pendingRoutine && editing && <p className="report-hint">Gere o relatório para abrir o editor de redação. Esta consulta não usa o Claude.</p>}
       {pendingRoutine && !editing && !busy && !facts && <p className="report-hint">A redação precisa de uma leitura completa com itens. Confira os filtros e atualize.</p>}
       {failure && <div role="alert" className="report-notice">{failure}

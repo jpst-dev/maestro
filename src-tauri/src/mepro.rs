@@ -279,7 +279,11 @@ fn team_of(base: &str, token: &str, key: &str) -> Result<Option<String>, String>
 
 fn move_card(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
     let body = json!({ "new_status": status, "idempotency_key": uuid_v4() });
-    let v = call(base, token, reqwest::Method::POST, &format!("/issues/{key}/transition"), Some(body))?;
+    // A poll can see the server-side change before the POST returns.
+    crate::automation_scheduler::own_transition(key);
+    let response = call(base, token, reqwest::Method::POST, &format!("/issues/{key}/transition"), Some(body));
+    crate::automation_scheduler::own_transition(key);
+    let v = response?;
     if v["key"] != key || v["status"] != status {
         return Err("O ME.PRO não confirmou a mudança. Atualize o quadro antes de tentar de novo.".into());
     }
@@ -533,7 +537,9 @@ pub async fn mepro_bug_task(bug: String, project: String, title: String) -> Resu
 
 #[tauri::command]
 pub async fn mepro_transition(key: String, status: String, connection: u64) -> Result<String, String> {
-    blocking(move || transition(API, &token_for(connection)?, valid_key(&key)?, &status)).await
+    blocking(move || {
+        transition(API, &token_for(connection)?, valid_key(&key)?, &status)
+    }).await
 }
 
 #[tauri::command]

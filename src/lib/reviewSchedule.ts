@@ -12,7 +12,7 @@ export function reviewProfile(settings: Pick<Settings,"agentProfiles"|"model"|"e
 
 type Summary = { used:number; baseline:boolean; manual:number; finished:number; failed:number };
 export function scheduleSummary(s:Summary) {
-  const notes=[s.used+" de 3 análises automáticas hoje"];
+  const notes=[s.used+" de 3 usos automáticos de modelo hoje"];
   if (s.baseline) notes.push("Pedidos anteriores ficam para revisão manual");
   if (s.finished) notes.push("Análises privadas concluídas nesta consulta: "+s.finished);
   if (s.manual) notes.push("Para revisão manual: "+s.manual);

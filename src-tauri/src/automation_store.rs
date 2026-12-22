@@ -27,6 +27,9 @@ pub fn remember_verified(base: &str, token: &str, user: u64) {
         *value = Some((credential(base, token), user));
     }
 }
+pub(crate) fn same_owner(base: &str, id: u64) -> bool {
+    owner(base).is_ok_and(|(_, user)| user == id)
+}
 fn owner(base: &str) -> Result<(String, u64), String> {
     let token = gitlab::stored_token(base).map_err(|_| SCOPE)?;
     let id = VERIFIED
@@ -375,7 +378,7 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
                     return Err(SCOPE.into());
                 }
                 let mut folders = paths(rule)?;
-                let check_target = verify && !review;
+                let check_target = verify && !review && rule.trigger != "weekday";
                 if check_target {
                     folders.push(path(request.target_project_id.as_ref().ok_or(SCOPE)?)?);
                 }

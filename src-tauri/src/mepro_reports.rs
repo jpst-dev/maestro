@@ -603,6 +603,7 @@ pub(crate) fn report_error(message: String) -> ReportError {
         "Sem acesso ao ME.PRO (403)" | "Token do ME.PRO inválido ou vencido" | "Conecte o ME.PRO nas Configurações" => {
             "denied"
         }
+        crate::mepro_budget::DEFERRED => "limited",
         "ME.PRO respondeu 504" => "timeout",
         s if s.starts_with("A conexão com o ME.PRO mudou") => "denied",
         s if s.starts_with("A leitura do ME.PRO demorou") => "timeout",

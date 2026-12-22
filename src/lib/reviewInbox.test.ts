@@ -41,3 +41,10 @@ it("shows private review coverage without hiding urgent states",()=>{
   expect(reviewLabel({...ready,attention:"Aprovação retirada"})).toBe("Aprovação retirada");
   expect(reviewLabel({...ready,done:true})).toBe("Concluído aqui");
 });
+
+it("keeps scheduled proposals after urgent requests and before routine decisions",()=>{
+  const proposal={id:"routine",title:"Daily",detail:"Private",dismiss:()=>{}};
+  const queue=composeInbox(tasks,[mr],[proposal]);
+  expect(queue.map(item=>item.kind)).toEqual(["task","task","review","routine","task"]);
+  expect(nextItem(queue,null,mr.id)).toEqual({kind:"routine",proposal});
+});

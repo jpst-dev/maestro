@@ -32,6 +32,7 @@ type Props = {
   query: string;
   onQuery: (query: string) => void;
   decisions: DecisionRow[];
+  proposals?: import("../lib/routineSchedule").Proposal[];
   reviews?: ReviewItem[];
   activeReview?: string | null;
   onReview?: (id: string) => void;
@@ -140,6 +141,7 @@ export function Sidebar(p: Props) {
   const searching = query.trim() !== "";
   const projectOf = (s: Session) => (s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId));
   const queue = p.filter === "attention";
+  const proposals = p.proposals ?? [];
   const reviews = p.reviews ?? [];
   const visible = queue ? p.decisions.map(row => row.session) : p.sessions.filter(s => matchesSearch(s, projectOf(s), query));
   const compactTimes = !queue && hideRepeatedNow(visible, now);
@@ -379,24 +381,24 @@ export function Sidebar(p: Props) {
         </button>
         <button
           type="button"
-          className="nav-row"
+          className="nav-row nav-attention"
           aria-pressed={p.filter === "attention"}
           data-tip={`Decisões, revisões e resultados novos (${shortcutLabel("E")})`}
           data-tip-side="right"
           onClick={() => p.onFilter(p.filter === "all" ? "attention" : "all")}
         >
           <AttentionIcon /> Precisa de você
-          {pending > 0 && <span className="nav-count">{queue && searching ? p.decisions.length + reviews.length + "/" + pending : pending}</span>}
+          {pending > 0 && <span className="nav-count">{queue && searching ? p.decisions.length + reviews.length + proposals.length + "/" + pending : pending}</span>}
         </button>
       </div>
 
       <div className="project-list" key={p.filter}>
         {p.readNotice}
-        {narrowed && visible.length === 0 && !(queue && reviews.length) && (
+        {narrowed && visible.length === 0 && !(queue && (reviews.length || proposals.length)) && (
           <p className="muted small empty-filter">{searching ? "Nenhuma sessão com esse nome." : "Nada esperando por você agora."}</p>
         )}
         {queue ? (
-          <DecisionList activeReview={p.activeReview} reviews={reviews} firstReviewRef={firstReviewRef} onReview={p.onReview} rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
+          <DecisionList proposals={proposals} activeReview={p.activeReview} reviews={reviews} firstReviewRef={firstReviewRef} onReview={p.onReview} rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
             projectName={s => projectOf(s)?.name ?? s.projectId} onOpen={p.onDecision} lastFact={p.lastFact} />
         ) : <>
         {groups.pdds.length > 0 && (
@@ -517,7 +519,7 @@ function SidebarRail(p: Props) {
         data-tip="Automações" data-tip-side="right" onClick={p.onAutomations}>
         <AutomationIcon />
       </button>
-      {!!p.reviews?.length && <button type="button" className="icon-btn" aria-label="Precisa de você" data-tip="Precisa de você"
+      {(!!p.reviews?.length || !!p.proposals?.length) && <button type="button" className="icon-btn" aria-label="Precisa de você" data-tip="Precisa de você"
         data-tip-side="right" onClick={() => { p.onFilter("attention"); p.onToggle(); }}><AttentionIcon /></button>}
       <div className="rail-scroll">
         {railGroups(p).map(({ label, sessions }) => (

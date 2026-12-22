@@ -20,7 +20,7 @@ fn empty(value: &Value) -> bool {
 }
 
 // Only built-in labels can cross the boundary, even with grouping by assignee.
-fn aggregate(request: &Value, data: &Value) -> Option<Value> {
+pub(crate) fn aggregate(request: &Value, data: &Value) -> Option<Value> {
     let rows = data["rows"].as_array()?;
     if rows.len() as u64 != data["total"].as_u64()? {
         return None;
@@ -170,6 +170,21 @@ impl Grant {
     }
 }
 
+pub(crate) fn confirm_schedule(revision: &str, request: &Value, token: &str) -> Result<(), String> {
+    let latest = LATEST.lock().map_err(|_| "changed")?;
+    let grant = latest
+        .as_ref()
+        .filter(|g| g.revision == revision && &g.request == request)
+        .ok_or("changed")?;
+    if mepro::token_for(grant.connection).map_err(report_code)? != token {
+        return Err("denied".into());
+    }
+    Ok(())
+}
+pub(crate) fn same_delivery(a: &Value, b: &Value, token: &str, connection: u64) -> bool {
+    delivery_stamp(a, token, connection) == delivery_stamp(b, token, connection)
+}
+
 static LATEST: Mutex<Option<Grant>> = Mutex::new(None);
 
 pub(crate) fn register(request: Value, data: &Value, token: &str) -> Option<Value> {
@@ -303,7 +318,7 @@ fn valid_suggestion(text: &str) -> bool {
         })
 }
 
-fn validate(value: &Value, facts: &Value) -> Result<Brief, String> {
+pub(crate) fn validate(value: &Value, facts: &Value) -> Result<Brief, String> {
     if value["type"] != "result" || value["subtype"] != "success" || value["is_error"] != false {
         return Err("invalid".into());
     }

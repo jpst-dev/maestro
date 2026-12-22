@@ -162,6 +162,14 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 
+pub(crate) fn charge_routine(dir: &Path, key: &str, day: u32) -> Result<(), String> {
+    let mut storage = Storage::open(dir)?;
+    if day != today()? || !storage.state.reserve(&fingerprint(&format!("routine:{key}")), day) {
+        return Err("limit".into());
+    }
+    storage.save()
+}
+
 #[cfg(windows)]
 fn today() -> Result<u32, String> {
     #[link(name = "kernel32")]
@@ -278,13 +286,16 @@ fn applies(rule: &Rule, mr: &Incoming) -> bool {
             .get("prefix")
             .is_none_or(|v| mr.source_branch.starts_with(v))
 }
+pub(crate) fn eligible(mr: &Incoming) -> bool {
+    !mr.done
+        && mr.my_approval == "absent"
+        && !matches!(mr.attention.as_deref(), Some("Reatribuído" | "Aprovação retirada"))
+}
 fn observe(mr: &Incoming) -> Observation {
     Observation {
         id: mr.id.clone(),
         revision: mr.revision.clone(),
-        eligible: !mr.done
-            && mr.my_approval == "absent"
-            && !matches!(mr.attention.as_deref(), Some("Reatribuído" | "Aprovação retirada")),
+        eligible: eligible(mr),
     }
 }
 
@@ -716,6 +727,25 @@ mod tests {
         assert!(!ledger.reserve("excess", 20261222));
         assert!(ledger.reserve("tomorrow", 20261222));
         assert!(!ledger.reserve("rollback", 20261221));
+    }
+    #[test]
+    #[cfg(windows)]
+    fn shared_budget_for_reviews_and_reports() {
+        let dir = std::env::temp_dir().join(automation_store::new_id().unwrap());
+        fs::create_dir(&dir).unwrap();
+        let day = today().unwrap();
+        let mut ledger = Storage::open(&dir).unwrap();
+        assert!(ledger.state.reserve("review", day));
+        ledger.save().unwrap();
+        drop(ledger);
+        assert!(charge_routine(&dir, "first", day).is_ok());
+        assert!(charge_routine(&dir, "first", day).is_err());
+        assert!(charge_routine(&dir, "second", day).is_ok());
+        assert!(charge_routine(&dir, "third", day).is_err());
+        assert_eq!(Storage::open(&dir).unwrap().state.used, 3);
+        fs::remove_file(dir.join(FILE)).unwrap();
+        fs::remove_file(dir.join(LOCK)).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn same_revision_two_windows_and_restart_with_reserved_run() {

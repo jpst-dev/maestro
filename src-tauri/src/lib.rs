@@ -28,6 +28,7 @@ mod repos;
 mod review;
 mod review_store;
 mod review_scheduler;
+mod automation_scheduler;
 mod review_runner;
 mod review_context;
 mod safety;
@@ -134,6 +135,8 @@ pub fn run() {
             mepro_options::mepro_report_options,
             mepro_reports::read_report_snapshot,
             routine_runner::compose_report,
+            automation_scheduler::routine_agenda,
+            automation_scheduler::claim_reminder,
             mepro_reports::cancel_report,
             mepro::mepro_transition,
             mepro::mepro_transitions,

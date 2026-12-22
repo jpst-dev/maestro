@@ -1,3 +1,4 @@
+import { nextLabel, weekdays } from "../lib/routineSchedule";
 import { useEffect, useRef, useState } from "react";
 import type { Project } from "../types";
 import type { Settings } from "../lib/storage";
@@ -40,10 +41,11 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
     <p>{rule.projectIds.map(id=>projects.find(p=>p.id===id)?.name ?? "Projeto removido").join(", ")} · {triggers[rule.trigger][0]}</p>
     <p>{Object.entries(rule.where).map(([key,value])=>fields[key as Field]+" = "+value).join(" e ") || "Sem condições adicionais"}</p>
     {op==="delete" ? <p>Remove esta regra local. O histórico das sessões será preservado.</p>
+      : rule.trigger==="weekday" ? <p>{op==="activate" ? "Lembrar no Precisa de você em dias úteis às "+rule.localTime+" · "+rule.zone+". O app precisa estar aberto. O GitLab confirma os projetos. Sem modelo ou envio à sessão." : "Remove o lembrete e interrompe novos avisos."}</p>
       : op==="activate" && automatic ? <>
         <div className="review-limit">
-          <strong>Até 3 análises automáticas por dia</strong>
-          <small>Limite compartilhado entre projetos e contas nesta edição. Cada início pode consumir tokens. O excedente fica para revisão manual.</small>
+          <strong>Até 3 usos automáticos de modelo por dia</strong>
+          <small>Limite compartilhado com redações, projetos e contas nesta edição. Cada início pode consumir tokens. O excedente fica para revisão manual.</small>
         </div>
         <p>Com o Maestro aberto, o GitLab será consultado a cada 5 minutos. {rule.trigger==="newRevision"
           ? "Só novas versões de MRs já analisados entram na regra. Se o GitLab retirar sua aprovação após um push, confira o MR manualmente."
@@ -67,7 +69,7 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
       </> : <p>{automatic ? "Interrompe novas análises e pede o cancelamento da atual. Tokens já consumidos continuam contando." : review ? "Interrompe a consulta desta regra. A consulta pelo Quadro continua disponível."
         : merged ? "Remove a sugestão do cartão. A ação de arquivar continua disponível." : "Volta a valer o modo global " + (mode==="off"?"Desligado.":mode==="auto" ?
           rule.trigger==="taskFlow"?"Automático. Cards podem mudar de status sem confirmação.":"Automático. Pendências podem ir ao Claude e gerar push." : "Perguntar.")}</p>}
-    {op==="pause" && !review && rule.trigger!=="taskFlow" && caps.me &&
+    {op==="pause" && !review && rule.trigger!=="weekday" && rule.trigger!=="taskFlow" && caps.me &&
       <p>O coordenador do PDD não recebe de novo os eventos já filtrados por esta regra.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="dialog-actions">
@@ -77,7 +79,7 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
   </dialog>;
 }
 
-function CreationChoice({rule,routine,close}:{rule:()=>void; routine:()=>void; close:()=>void}) {
+function CreationChoice({rule,routine,schedule,close}:{schedule:()=>void;rule:()=>void; routine:()=>void; close:()=>void}) {
   const ref=useRef<HTMLDialogElement>(null);
   useEffect(()=>{ref.current?.showModal();},[]);
   return <dialog ref={ref} className="dialog auto-dialog" aria-labelledby="new-automation"
@@ -87,6 +89,9 @@ function CreationChoice({rule,routine,close}:{rule:()=>void; routine:()=>void; c
       <button className="auto-rule" aria-label="Montar uma regra" onClick={rule}>
         <AutomationIcon /><span><strong>Montar uma regra</strong><small>Escolha um evento, condições e uma ação por projeto.</small></span><ForwardIcon />
       </button>
+      <button className="auto-rule" aria-label="Agendar relatório" onClick={schedule}>
+        <ReportIcon /><span><strong>Agendar relatório</strong><small>Escolha quando consultar meus cards. Redação opcional.</small></span><ForwardIcon />
+      </button>
       <button className="auto-rule" aria-label="Descrever uma rotina" onClick={routine}>
         <ReportIcon /><span><strong>Descrever uma rotina</strong><small>Gere um relatório do ME.PRO e personalize a redação. Sob demanda.</small></span><ForwardIcon />
       </button>
@@ -95,7 +100,7 @@ function CreationChoice({rule,routine,close}:{rule:()=>void; routine:()=>void; c
   </dialog>;
 }
 
-export function CustomRules(props:CustomProps & {onRoutine?:()=>void}) {
+export function CustomRules(props:CustomProps & {onRoutine?:(schedule?:boolean)=>void}) {
   const [choosing,choose]=useState(false);
   const {controller,projects,settings,caps}=props;
   const {book}=controller;
@@ -129,7 +134,7 @@ export function CustomRules(props:CustomProps & {onRoutine?:()=>void}) {
       const active=rule.mode!=="off";
       const summary=rule.projectIds.map(id=>projects.find(p=>p.id===id)?.name ?? "Projeto removido").join(", ");
       return <div key={rule.id} className="custom-rule">
-        <div><strong>{rule.name}</strong><small>{summary} · {triggers[rule.trigger][0]} · {actions[rule.action]}</small></div>
+        <div><strong>{rule.name}</strong><small>{summary} · {triggers[rule.trigger][0]} · {rule.trigger==="weekday"?nextLabel(weekdays,rule.localTime,rule.zone??""):actions[rule.action]}</small></div>
         <span className="auto-mode" data-mode={rule.mode}>{rule.mode==="auto"?"Automático":active?"Perguntar":"Desligado"}</span>
         <div className="rule-tools">
           <button className="icon-btn" data-tip="Duplicar desligada" aria-label={"Duplicar "+rule.name} onClick={()=>{remember();edit(duplicateRule(rule));}}><CopyIcon /></button>
@@ -142,6 +147,7 @@ export function CustomRules(props:CustomProps & {onRoutine?:()=>void}) {
       </div>;
     })}
     {choosing && props.onRoutine && <CreationChoice rule={()=>{choose(false);edit(blankRule());}}
+      schedule={()=>{choose(false);props.onRoutine?.(true);}}
       routine={()=>{choose(false);props.onRoutine?.();}} close={close}/>}
     {editor && <RuleEditor initial={editor} projects={projects} profiles={settings.agentProfiles} caps={caps} onSave={controller.saveDefinition} onClose={close}/>}
     {pending && <Confirmation {...props} pending={pending} close={close}/>}

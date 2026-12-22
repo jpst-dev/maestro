@@ -1,3 +1,4 @@
+import { states as routineStates, useRoutineSchedule } from "./lib/useRoutineSchedule";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "./lib/diagnostics";
 import { listen } from "@tauri-apps/api/event";
@@ -164,7 +165,9 @@ export default function App() {
   const [reportsOpen, setReportsOpen] = useState(false);
   const reportTrigger = useRef<HTMLElement | null>(null);
   const routineRequested = useRef(false);
-  const openReports = (routine = false) => {
+  const scheduleRequested = useRef(false);
+  const openReports = (routine = false,schedule=false) => {
+    scheduleRequested.current=schedule;
     routineRequested.current = routine;
     reportTrigger.current = routine ? document.querySelector(".rule-new") :
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1321,8 +1324,32 @@ export default function App() {
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".incoming header .btn")?.focus());
     },
   });
+  const agenda=useRoutineSchedule(mepro,meproAccount,custom.book,incoming.batches,projects,
+    JSON.stringify([settings.model,settings.effort,settings.meproUrl,settings.reviewProjects]));
+  const receipt=agenda.receipt;
+  const viewResult=(id:string)=>{
+    const open=()=>{
+      setSettingsOpen(false);
+      setOnboardingOpen(false);
+      setReviewRoute(null);
+      setReportsOpen(false);
+      setAutomationsOpen(true);
+      agenda.closeReceipt();
+      requestAnimationFrame(()=>{
+        const details=document.getElementById("result-"+id);
+        if(details instanceof HTMLDetailsElement){
+          details.open=true;
+          details.querySelector("summary")?.focus();
+        }
+      });
+    };
+    if(settingsOpen && settingsLeave.current)settingsLeave.current(open);
+    else open();
+  };
+  const proposals=agenda.proposals.filter(p=>!query || (p.title+" "+p.detail).toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const automationActivity = automationsOpen ? recentActivity(eventsOf(history), [
     ...reports.runs,
+    ...agenda.jobs.filter(j=>j.at && j.state!=="ask").map(j=>({at:j.at,title:"Meus cards · Agenda",state:routineStates[j.state]} as Activity)),
     ...incoming.items.flatMap(mr => mr.stale ? [] : incoming.activity.get(mr.id) ?? []),
   ]).flatMap(row => {
     const target = row.target;
@@ -1340,7 +1367,7 @@ export default function App() {
   }) : [];
   const pendingReviews = incoming.items.filter(needsReview);
   const visibleReviews = filterReviews(pendingReviews, filter === "attention" ? query : "");
-  const inbox = composeInbox(visibleDecisions, visibleReviews);
+  const inbox = composeInbox(visibleDecisions, visibleReviews, proposals);
   const [lastReview, setLastReview] = useState<string | null>(null);
   useEffect(() => setLastReview(null), [visibleClaude, filter, query]);
   const openReview = (target: string | ReviewTarget) => {
@@ -1350,7 +1377,11 @@ export default function App() {
     else go();
   };
   const openInboxItem = (item: InboxItem) => {
-    if (item.kind === "review") openReview(item.mr.id);
+    if (item.kind==="routine") {
+      setCollapsedSaved(false);
+      setFilter("attention");
+      requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>(".agenda-proposal button")?.focus());
+    } else if (item.kind === "review") openReview(item.mr.id);
     else {
       setLastReview(null);
       openDecision(item.row.sessionId, item.row.reasons[0].key);
@@ -1552,9 +1583,9 @@ export default function App() {
   const onClaude = !!current && centerOf(current.id).active === "claude";
   const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
   const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
-  const pending = decisions.length + pendingReviews.length;
+  const pending = decisions.length + pendingReviews.length + agenda.proposals.length;
   const nextLabel = next?.kind === "review" ? next.mr.projectName + " · !" + next.mr.iid
-    : next ? (allProjects.find(p => p.id === next.row.session.projectId)?.name ?? "") + " · " + next.row.session.title : "";
+    : next?.kind==="routine" ? next.proposal.title : next ? (allProjects.find(p => p.id === next.row.session.projectId)?.name ?? "") + " · " + next.row.session.title : "";
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
@@ -1613,7 +1644,12 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar
-        readNotice={view === "sessions" ? readNotice : null}
+        readNotice={<>{view === "sessions" ? readNotice : null}
+          {filter==="attention" && receipt && <div className="agenda-receipt" role="status" id={"receipt-"+receipt.id}>
+            <strong>Meus cards · {routineStates[receipt.state]}</strong>
+            {agenda.outputs[receipt.id] && <button className="btn btn-primary btn-small" onClick={()=>viewResult(receipt.id)}>Ver resultado</button>}
+            <button className="btn btn-ghost btn-small" onClick={()=>{agenda.closeReceipt();document.querySelector<HTMLButtonElement>(".nav-attention")?.focus();}}>Fechar aviso</button>
+          </div>}</>}
         mrNotes={mrNotes}
         railOnly={sidebarCollapsed}
         width={sidebarWidth}
@@ -1629,6 +1665,7 @@ export default function App() {
         query={query}
         onQuery={setQuery}
         decisions={visibleDecisions}
+        proposals={proposals}
         reviews={visibleReviews}
         onReview={openReview}
         pending={pending}
@@ -1784,9 +1821,9 @@ export default function App() {
             />
           )}
 
-          {reportsOpen && !pageOpen && EDITION.mepro && <MeproReports
+          {reportsOpen && !pageOpen && EDITION.mepro && <MeproReports agenda={agenda}
             key={String(meproAccount) + mepro}
-            model={settings.model} effort={settings.effort} startRoutine={routineRequested.current}
+            model={settings.model} effort={settings.effort} startRoutine={routineRequested.current && !scheduleRequested.current} startSchedule={scheduleRequested.current}
             from={automationsOpen ? "Automações" : "Quadro"}
             connected={mepro} meproUrl={settings.meproUrl} onBack={closeReports}
             previous={reports.draft} remember={value => { reports.draft = value; }}
@@ -1794,10 +1831,10 @@ export default function App() {
               reports.runs.unshift(reportActivity(kind, state));
               reports.runs.length = Math.min(reports.runs.length, 50);
             }} />}
-          {automationsOpen && !pageOpen && <Automations
+          {automationsOpen && !pageOpen && <Automations agenda={agenda}
             custom={{ projects, settings, schedule:incoming.schedule, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
             rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github) })}
-            reportsAvailable={mepro} onReports={() => openReports()} onRoutine={() => openReports(true)} onBack={closeAutomations}
+            reportsAvailable={mepro} onReports={() => openReports()} onRoutine={schedule => openReports(true,schedule)} onBack={closeAutomations}
             activity={automationActivity}
             onOpen={target => {
               if ("review" in target) openReview(target);

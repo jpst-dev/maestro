@@ -896,6 +896,17 @@ impl Reservation {
     pub(crate) fn take(id: &str) -> Result<Self, String> {
         Self::claim(id, None)
     }
+    pub(crate) fn send_routine(&self, charge: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let mut active = ACTIVE.lock().map_err(|_| "busy")?;
+        let job = active
+            .as_mut()
+            .filter(|job| Arc::ptr_eq(&job.flag, &self.0))
+            .ok_or(CANCEL)?;
+        check(&self.0)?;
+        charge()?;
+        job.sent = true;
+        Ok(())
+    }
     // Keep automatic claims out until the grant is revoked. Manual work
     // (e.g. report drafting) only conflicts if it holds the history lock.
     pub(crate) fn for_revocation() -> Result<Waiting, String> {
@@ -911,7 +922,10 @@ impl Reservation {
         }
         Ok(waiting)
     }
-    fn claim(id: &str, rule: Option<String>) -> Result<Self, String> {
+    pub(crate) fn claim(id: &str, rule: Option<String>) -> Result<Self, String> {
+        Self::claim_with_flag(id, rule, Arc::new(AtomicBool::new(false)))
+    }
+    pub(crate) fn claim_with_flag(id: &str, rule: Option<String>, flag: Arc<AtomicBool>) -> Result<Self, String> {
         if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(INVALID.into());
         }
@@ -934,7 +948,7 @@ impl Reservation {
         if active.is_some() {
             return Err("busy".into());
         }
-        let flag = Arc::new(AtomicBool::new(false));
+        check(&flag)?;
         *active = Some(Active {
             id: id.into(),
             rule,
@@ -1186,6 +1200,11 @@ mod tests {
     use crate::incoming::review_diff::project;
     #[test]
     fn disable_while_running_and_manual_review_won_race() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let manual = Reservation::claim_with_flag("manual-scheduled", None, flag.clone()).unwrap();
+        flag.store(true, Ordering::Relaxed);
+        assert_eq!(check(&manual.0).unwrap_err(), CANCEL);
+        drop(manual);
         let report = Reservation::take("report").unwrap();
         let revoke = Reservation::for_revocation().unwrap();
         assert!(check(&report.0).is_ok());

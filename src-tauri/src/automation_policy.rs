@@ -17,7 +17,9 @@ pub struct Rule {
     pub instructions: String,
     profile_id: String,
     compare_previous: bool,
-    local_time: String,
+    pub(crate) local_time: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) zone: String,
 }
 
 fn text(value: &str, limit: usize) -> bool {
@@ -39,6 +41,9 @@ impl Rule {
             "weekday" => (&["notify"], &[]),
             _ => return false,
         };
+        if !(self.zone.is_empty() || self.trigger == "weekday" && text(&self.zone, 100)) {
+            return false;
+        }
         if self.trigger == "weekday" {
             let Some((h, m)) = self.local_time.split_once(':') else {
                 return false;
@@ -93,6 +98,7 @@ impl Rule {
                     self.remote_ids.len() == self.project_ids.len()
                         && self.remote_ids.iter().all(|id| *id > 0 && *id <= 9_007_199_254_740_991)
                         && match self.trigger.as_str() {
+                            "weekday" => !self.zone.is_empty(),
                             "reviewRequested" => self.action == "notify" && self.filters.is_empty(),
                             "comment" | "ci" | "conflict" | "qa" | "taskFlow" | "merged" => {
                                 !self.filters.contains_key("label")
@@ -105,6 +111,9 @@ impl Rule {
     }
 
     pub fn overlaps(&self, other: &Rule) -> bool {
+        if self.trigger == "weekday" && other.trigger == "weekday" && self.local_time != other.local_time {
+            return false;
+        }
         let reviews = |r: &Rule| matches!(r.trigger.as_str(), "reviewRequested" | "newRevision");
         if (self.trigger != other.trigger && !(reviews(self) && reviews(other) && self.action != other.action))
             || !(self.project_ids.iter().any(|id| other.project_ids.contains(id))

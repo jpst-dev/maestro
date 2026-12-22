@@ -82,6 +82,23 @@ fn now() -> u64 {
     START.elapsed().as_millis() as u64
 }
 
+thread_local! {
+    static DELIVERY_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+// Share one deadline across every page of a paid report's final check.
+// Keep polling priority and never retry an HTTP request that has been sent.
+pub(crate) fn with_delivery_wait<T>(duration: Duration, read: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Instant>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DELIVERY_DEADLINE.set(self.0);
+        }
+    }
+    let _reset = Reset(DELIVERY_DEADLINE.replace(Some(Instant::now() + duration)));
+    read()
+}
+
 pub fn read(
     base: &str,
     key: String,
@@ -108,26 +125,34 @@ pub fn read(
             };
         }
         let t = now();
-        if poll && (t < q.paused || q.delayed(t, &key)) {
-            return Err(DEFERRED.into());
-        }
-        if t < q.paused {
+        if !poll && t < q.paused {
             return Err(format!(
                 "Limite de leituras do ME.PRO. Tente em {} s.",
                 (q.paused - t).div_ceil(1000)
             ));
         }
-        if q.delayed(t, &key) {
+        if !poll && q.delayed(t, &key) {
             return Err("A leitura do ME.PRO demorou demais. Aguarde antes de tentar novamente.".into());
         }
-        if q.reserve(t, poll) {
+        if !q.delayed(t, &key) && q.reserve(t, poll) {
             let flight = Flight::default();
             q.flights.insert(key.clone(), flight.clone());
             break flight;
         }
         // A atualização periódica cede a vez e conserva o último retrato válido.
         if poll {
-            return Err(DEFERRED.into());
+            let Some(wait) = DELIVERY_DEADLINE
+                .get()
+                .and_then(|end| end.checked_duration_since(Instant::now()))
+            else {
+                return Err(DEFERRED.into());
+            };
+            q = gate
+                .changed
+                .wait_timeout(q, wait.min(Duration::from_millis(500)))
+                .unwrap()
+                .0;
+            continue;
         }
         q.manual += 1;
         q = gate.changed.wait_timeout(q, Duration::from_millis(500)).unwrap().0;
@@ -160,6 +185,60 @@ mod tests {
             assert!(q.reserve(0, false));
         }
         q
+    }
+    #[test]
+    fn paid_delivery_waits_without_taking_manual_capacity() {
+        let gate = Arc::new(Gate::default());
+        *gate.state.lock().unwrap() = full();
+        GATES.lock().unwrap().insert("paid-delivery".into(), gate.clone());
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || {
+            with_delivery_wait(Duration::from_secs(3), || {
+                read(
+                    "paid-delivery",
+                    "final".into(),
+                    true,
+                    || {
+                        let _ = ready.send(());
+                        true
+                    },
+                    || (200, None, Ok(Value::from(42))),
+                )
+            })
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        {
+            let mut q = gate.state.lock().unwrap();
+            assert_eq!(q.manual, 0);
+            q.reads.clear();
+        }
+        gate.changed.notify_all();
+        assert_eq!(task.join().unwrap(), Ok(Value::from(42)));
+        assert_eq!(gate.state.lock().unwrap().reads.len(), 1);
+    }
+    #[test]
+    fn delivery_respects_stop_deadline_and_server_pause() {
+        let gate = Arc::new(Gate::default());
+        gate.state.lock().unwrap().paused = now() + 60_000;
+        GATES.lock().unwrap().insert("delivery-paused".into(), gate);
+        let poll = || read("delivery-paused", "page".into(), true, || true, || panic!("paused"));
+        assert_eq!(
+            with_delivery_wait(Duration::from_millis(10), poll).unwrap_err(),
+            DEFERRED
+        );
+        assert_eq!(poll().unwrap_err(), DEFERRED);
+        let checks = AtomicUsize::new(0);
+        let err = with_delivery_wait(Duration::from_secs(2), || {
+            read(
+                "delivery-paused",
+                "page".into(),
+                true,
+                || checks.fetch_add(1, Ordering::Relaxed) == 0,
+                || panic!("stopped"),
+            )
+        })
+        .unwrap_err();
+        assert!(err.contains("conexão"));
     }
     #[test]
     fn routine_cancellation_stops_waiting_for_quota() {

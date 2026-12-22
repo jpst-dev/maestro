@@ -61,6 +61,13 @@ Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação
 - Grave a reserva antes do envio, uma vez por versão e no máximo três usos automáticos de modelo por edição e dia local, somando contas e projetos. Nunca reenvie por falha ou incerteza. Priorize ações manuais. Mantenha o resultado na revisão privada, sem publicar, escrever no terminal ou exibir contagem de achados derivados de card no Quadro.
 - Valide com GitLab simulado, falhas de disco, duas janelas e cancelamento. O pré-teste do CLI não substitui o piloto manual com cinco MRs da empresa.
 
+## Agenda de relatórios e lembretes
+
+- Agende apenas com o app aberto e autorização para o recorte, fuso, modelo e esforço. Lembretes de projeto funcionam nas duas edições. No ME.Maestro, agende somente Meus cards. Mantenha os relatórios de equipe em simulação até validar três dailies na empresa.
+- Ao cruzar o horário, permita recuperar o início por até dois minutos. Não recupere horários anteriores à abertura ou a uma suspensão longa. Reserve o dia uma vez no Rust. Em eventos, use a primeira leitura completa como referência e ignore transições do Maestro. O desaparecimento de um card não comprova conclusão.
+- Uma consulta adiada preserva a entrega e a proposta anteriores. Após iniciar a execução, falhas transitórias antes do envio podem voltar ao Precisa de você para tentativa manual. Nunca repita o envio por conta própria. Compartilhe o limite diário com a revisão automática e revalide o acesso após a geração. A conferência final automática pode aguardar cota por até 60 segundos, com prioridade dos cliques e cancelamento.
+- Guarde o resultado privado só em memória. Oculte o conteúdo de entradas inválidas, preserve arquivos ilegíveis e confirme a remoção. Teste falhas, disputa entre janelas, cancelamento, segundo plano e foco com dados fictícios.
+
 ## Compatibilidade com o Claude Code
 
 - Ao alterar hooks, permissões, leitura de tela, histórico, retomada ou escrita no terminal, consulte o [guia de compatibilidade](docs/COMPATIBILIDADE.md). Registre a versão observada com `claude --version` e diferencie testes simulados de uma conversa real.

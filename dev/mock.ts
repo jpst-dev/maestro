@@ -1,3 +1,4 @@
+import type { Scheduled } from "../src/lib/routineSchedule";
 // Prévia da interface no navegador, sem o Tauri: simula o backend com dados
 // de exemplo. Uso: `npm run dev` e abrir http://localhost:1420/dev/preview.html
 import examples from "./fixtures/incoming-reviews.json";
@@ -297,6 +298,13 @@ const byKey = Object.fromEntries(hierarchy.map((c) => [c.key, c]));
 mockWindows("main");
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
+let pendingLists=0,attempts=0,reminderChecks=0;
+let blockedAgenda=params.has("agenda-blocked");
+let scheduled:Scheduled[]=params.has("agenda")?[{
+  id:"sample",at:Date.now(),checked:0,state:params.has("agenda-retry")?"ready":"ask",pending:params.has("agenda-retry")?null:"example",
+  plan:{mode:"ask",trigger:"time",days:[1,2,3,4,5],time:"09:00",zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+    request:{kind:"myHygiene",projectCodes:["DEMO"],types:{mode:"exclude",values:[]}}}
+}]:[];
 /** Resposta (ou erro) depois de `window.__slow` ms; sem ele, na hora. */
 const later = <T,>(value: T, error?: string): Promise<T> =>
   new Promise((ok, fail) => setTimeout(() => (error ? fail(error) : ok(value)), (window as any).__slow ?? 0));
@@ -339,8 +347,9 @@ mockIPC(
         const version = demoRules.version + 1;
         const old = demoRules.rules.find(r=>r.id===id);
         if (op === "check") {
+          if (old?.trigger==="weekday" && params.has("agenda-retry") && !reminderChecks++) throw "offline";
           if (old?.mode !== "ask") throw "Regra inativa";
-          if (old.trigger !== "reviewRequested" && !old.remoteIds.includes(remote(a.request.targetProjectId))) throw "Projeto inválido";
+          if (old.trigger !== "reviewRequested" && old.trigger !== "weekday" && !old.remoteIds.includes(remote(a.request.targetProjectId))) throw "Projeto inválido";
           return snapshot();
         }
         const row = draft ?? old;
@@ -514,6 +523,37 @@ mockIPC(
           readCount: mine ? projects.length : 3 };
         const facts = routineFacts(buildTeamReport(data, request, now), mine);
         return later({ ...data, routine:{ revision:a.id, facts } });
+      }
+      case "claim_reminder": return true;
+      case "routine_agenda": {
+        if(!EDITION.mepro) return Promise.reject("denied");
+        const {op,id,plan}=a.cmd;
+        if(op==="list"){
+          if(params.has("agenda-errors") && !pendingLists++) throw "busy";
+          return later(structuredClone(blockedAgenda?[{id:"blocked",blocked:true},...scheduled]:scheduled));
+        }
+        if(op==="tick" && params.has("agenda-retry") && !attempts++)throw "busy";
+        if(op==="stop" && id==="blocked")blockedAgenda=false;
+        if(op==="stop") scheduled=scheduled.filter(j=>j.id!==id);
+        if(op==="add"){
+          if(plan.request.kind!=="myHygiene")return Promise.reject("invalid");
+          scheduled.push({id:crypto.randomUUID(),at:0,checked:0,state:"ready",plan});
+        }
+        const row=scheduled.find(j=>j.id===id);
+        if(row){
+          row.at=Date.now();row.checked=row.at;
+          if(op==="execute" && params.has("agenda-errors") && !attempts++){
+            row.state="limited";row.pending="retry";
+            return later(null);
+          }
+          if(op==="dismiss"){row.state="dismissed";row.pending=null;}
+          else if(op==="tick" && row.plan.mode==="ask"){row.state="ask";row.pending=crypto.randomUUID();}
+          else {
+            row.pending=null;row.state="done";
+            return later({facts:{"Itens de trabalho":4,"Sem time":1},brief:row.plan.writing?{omitted:0,lines:[{source:"Sem time",text:"Quais itens precisam de um time?"}]}:undefined});
+          }
+        }
+        return later(null);
       }
       case "compose_report": {
         const scenario = params.get("routine");
