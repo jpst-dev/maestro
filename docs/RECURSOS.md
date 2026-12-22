@@ -50,9 +50,7 @@ Em **Quadro › Para revisar**, abra um MR e escolha **Investigar no projeto**. 
 
 O commit deve estar disponível em uma das pastas selecionadas do mesmo projeto. Se necessário, atualize manualmente a referência do MR. Se a pasta autorizada ficar indisponível, o leitor fecha. Se outra cópia selecionada confirmar o projeto, o diff e os rascunhos continuam disponíveis.
 
-Se a origem ficar incerta, o Maestro oculta a revisão. Restabeleça o acesso à pasta e use **Atualizar** na revisão para conferir o diff no GitLab. Os rascunhos de publicação ficam na memória desta janela enquanto o pedido permanece na fila com a mesma versão e autorização.
-
-**Atenção ao atualizar a fila.** Se a pasta do projeto estiver ilegível, **Consultar pedidos** pode retirar o MR da fila e apagar comentários ainda não enviados, mesmo com o editor aberto. Esse risco também existe quando uma regra atualiza a fila em **Perguntar** ou **Automático**. A análise privada automática consulta a fila tanto para novos pedidos quanto para novas versões de MRs já revisados.
+Se a origem ficar incerta ou o GitLab não devolver os dados necessários para confirmar a versão, o Maestro encerra a leitura e oculta a revisão. Restabeleça o acesso à pasta e use **Atualizar** na revisão. Se o pedido saiu da tela, use **Consultar pedidos** no Quadro. Veja como [recuperar os rascunhos de publicação](#publicar-achados-de-uma-revisão-no-gitlab).
 
 O Git local precisa aceitar `--no-lazy-fetch` (Git 2.45 ou superior) e produzir metadados compatíveis. Se a conferência falhar, continue pelo diff. O leitor aceita textos até 512 KiB, sinaliza a interpretação Windows-1252 e omite links, submódulos e nomes incompatíveis.
 
@@ -60,7 +58,25 @@ Fechar o leitor preserva o ambiente. A retomada exige nova autorização. Para l
 
 ## Publicar achados de uma revisão no GitLab
 
-Em **Quadro › Para revisar**, abra o MR e escolha **Achados › Preparar discussões**. Selecione até cinco comentários, edite os textos e confira cada linha, a conta e a versão antes de confirmar. A publicação requer acesso de escrita com escopo `api` e pode notificar o autor. Você também pode copiar o texto. Os rascunhos ficam na memória desta janela enquanto o pedido e a autorização continuarem válidos. Ao reabrir o diálogo, marque novamente os itens desejados.
+Em **Quadro › Para revisar**, abra o MR e escolha **Achados › Preparar discussões**. Selecione até cinco comentários, edite os textos e confira cada linha, a conta e a versão antes de confirmar. A publicação requer acesso de escrita com escopo `api` e pode notificar o autor. A cópia das sugestões exige leitura confirmada. Ao reabrir o diálogo, marque novamente os itens desejados.
+
+**Na análise privada automática**, cada regra exige a confirmação de todos os seus projetos. Se um deles falhar, os pedidos novos e as novas versões já identificados nos demais ficam para revisão manual quando dependem dessa regra. A primeira consulta completa da regra, inclusive após uma interrupção, estabelece a referência. A recuperação não dispara análises retroativas. Um MR que ainda estiver em rascunho pode ser analisado quando ficar pronto depois de restabelecida a referência. Se a versão de um pedido anterior ficou pendente durante a falha, completar os dados dessa versão não dispara a análise. Regras independentes com todos os projetos confirmados continuam funcionando, com a mesma cota compartilhada.
+
+**Se o projeto ficar indisponível**, uma consulta manual ou uma regra em **Perguntar** ou **Automático** pode fechar o editor e retirar o pedido da tela. Isso vale para novos pedidos e novas versões. A análise automática só inicia se todos os projetos da regra forem confirmados. Em **Perguntar**, se uma pasta impedir a conferência da regra inteira, os outros projetos dessa regra também podem ficar ocultos. O Maestro mantém os rascunhos ocultos apenas na memória desta janela. Fechar ou recarregar a janela apaga essas edições.
+
+Depois de recuperar a pasta e o `origin`, use **Tentar novamente** ou **Consultar pedidos** no Quadro, reabra o MR e escolha **Preparar discussões** na mesma análise. O texto só volta após conferir a conta, o projeto, o pedido, a versão, a análise, as posições, os recibos e as permissões, inclusive a autorização do card quando houver. Sem escrita verificada, você pode copiar as sugestões originais se a leitura for confirmada. Para tentar a conferência novamente, use **Conferir envios**.
+
+Trocar de conta, projeto ou versão, perder o acesso ou a atribuição, remover a análise ou revogar a autorização do card descarta as edições afetadas. Uma nova autorização não recupera as edições anteriores, mesmo ao ampliar o acesso de uma versão para o projeto inteiro.
+
+**Se o Maestro não conseguir confirmar a conta do GitLab**, a fila inteira fica oculta e as consultas de revisão em segundo plano param. Confira a conexão e, em **Quadro → Para revisar**, escolha **Tentar novamente**. Se mudou de conta, reconecte o GitLab nas Configurações. A troca pode ser percebida apenas na próxima operação que conferir a credencial. Se o cofre estiver inacessível, os textos permanecem ocultos. Se a consulta de recuperação confirmar que a credencial foi removida ou que o GitLab recusou a autenticação, as edições da conta anterior são descartadas.
+
+Perguntas ainda não enviadas e vínculos manuais também ficam apenas na memória da janela. Uma pergunta só reaparece depois de conferir o diff e, se usava um card, a autorização correspondente. Se a pergunta usava um card, você pode conferir o acesso novamente ou confirmar o descarte para escrever outra. Uma pergunta sem card pode ser substituída enquanto o diff carrega.
+
+O vínculo manual, inclusive **Sem card**, continua em um novo push do mesmo MR se a conta, o projeto, o título e as branches forem os mesmos. Rascunhos e autorizações individuais ficam na versão original. Para usar a descrição na nova versão, o Maestro confere de novo o vínculo, a autorização e a descrição. Refazer ou retirar o vínculo descarta as edições de publicação desse MR, inclusive as que usam apenas o diff.
+
+Quando o GitLab confirma o pedido e a versão, mas os trechos não carregam, você pode consultar o histórico disponível e **Concluir no Maestro**. Atualize a revisão para voltar a analisar, perguntar ou preparar discussões. A conclusão é local. Se a verificação de acesso falhar após uma análise, a resposta pode ser descartada mesmo que o modelo já tenha consumido tokens. Confira o acesso antes de tentar de novo.
+
+**Antes de mudar projetos ou integrações**, guarde os comentários que deseja manter. Adicionar ou alterar uma pasta, trocar a origem das chaves, alterar endereços do GitLab, Jira ou ME.PRO ou reconectar integrações pode apagar os rascunhos da janela. Isso também vale para projetos sem relação com a mudança. Os ajustes disponíveis dependem da edição.
 
 Se aparecer **Conferir no GitLab**, abra o MR e procure a discussão antes de copiar ou enviar qualquer coisa. **Conferir envios** procura uma nota compatível da mesma conta. Sem confirmação, o Maestro bloqueia outro envio naquela posição e versão, inclusive depois de uma nova análise. Após reiniciar o aplicativo, a sugestão da análise pode ser diferente do texto que você enviou.
 

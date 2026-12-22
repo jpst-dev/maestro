@@ -94,6 +94,7 @@ export function IncomingReviews({ inbox, projects, query, filter }: {
         </button>
       </header>
       <div className="incoming-list" data-open={expanded}>
+        {inbox.suspended && <p role="status">Há rascunhos ocultos nesta janela. Consulte os pedidos novamente para conferir o acesso.</p>}
         {historyWarning && <p role="status">{historyWarning}</p>}
         {batches.filter(b => b.message).map(b => (
           <p key={b.localProjectIds.join(",")} role="status">
@@ -175,7 +176,7 @@ export function ReviewDetails({ inbox, mr, disabled, children }: { inbox: Review
                   <button type="button" className="incoming-text" onClick={() => link(null)}>Sem card</button>
                 </form>
               )}
-              <p>Vincular consulta o título e o status, sem alterar o card.</p>
+              <p>Vincular consulta o título e o status, sem alterar o card. Confirmar um vínculo ou escolher Sem card descarta as edições de publicação e as perguntas com card deste MR.</p>
             </>
           )}
         </section>

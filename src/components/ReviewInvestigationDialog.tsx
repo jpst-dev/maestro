@@ -110,7 +110,7 @@ export function ReviewInvestigationDialog({review,close}:{review?:Review;close:(
     try { await action(); setRetry(undefined); }
     catch(e) {
       // A closed reader can still report access loss to its original review.
-      if(e instanceof ReviewError && ["denied","not_requested","changed","investigation_unconfirmed"].includes(e.code) && review) {
+      if(e instanceof ReviewError && ["denied","not_requested","changed","investigation_unconfirmed","investigation_metadata_unconfirmed","credential_unconfirmed","account_changed"].includes(e.code) && review) {
         review.onLoss(e.code);
         return;
       }

@@ -177,15 +177,49 @@ pub(crate) fn allows_discussions(token: &Value, user: u64) -> bool {
         && token["scopes"].as_array().is_some_and(|scopes| scopes.iter().any(|scope| scope == "api"))
 }
 
-pub fn token_info(base_url: &str, token: &str) -> Result<TokenInfo, String> {
-    let me = get(base_url, token, "/user")?;
-    if let Some(id) = me["id"].as_u64().filter(|id| *id > 0) {
-        crate::automation_store::remember_verified(base_url, token, id);
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct GitlabAccount {
+    user_id: u64,
+    #[serde(flatten)]
+    profile: TokenInfo,
+}
+
+fn review_profile(base_url: &str, token: &str) -> Result<GitlabAccount, String> {
+    let response = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| crate::automation_store::UNVERIFIED)?
+        .get(format!("{}/user", api(base_url)))
+        .header("PRIVATE-TOKEN", token)
+        .send()
+        .map_err(|_| crate::automation_store::UNVERIFIED)?;
+    match response.status().as_u16() {
+        401 | 403 => Err(crate::automation_store::ACCOUNT_CHANGED.into()),
+        200 => profile(
+            base_url,
+            token,
+            response.json().map_err(|_| crate::automation_store::UNVERIFIED)?,
+        ),
+        _ => Err(crate::automation_store::UNVERIFIED.into()),
     }
+}
+
+pub fn token_info(base_url: &str, token: &str) -> Result<GitlabAccount, String> {
+    profile(base_url, token, get(base_url, token, "/user")?)
+}
+
+fn profile(base_url: &str, token: &str, me: Value) -> Result<GitlabAccount, String> {
+    let user_id = me["id"]
+        .as_u64()
+        .filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+        .ok_or("Não foi possível confirmar a conta do GitLab.")?;
+    crate::automation_store::remember_verified(base_url, token, user_id);
     // Disponível desde o GitLab 16; se falhar, segue sem a data.
     let pat = get(base_url, token, "/personal_access_tokens/self").unwrap_or(Value::Null);
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(String::from);
-    Ok(TokenInfo {
+    let profile = TokenInfo {
         username: s(&me, "username"),
         name: s(&pat, "name"),
         scopes: pat
@@ -194,7 +228,8 @@ pub fn token_info(base_url: &str, token: &str) -> Result<TokenInfo, String> {
             .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
             .unwrap_or_default(),
         expires_at: s(&pat, "expires_at"),
-    })
+    };
+    Ok(GitlabAccount { user_id, profile })
 }
 
 /// Estado do pipeline do GitLab no formato comum.
@@ -511,7 +546,7 @@ pub fn stored_token(base_url: &str) -> Result<String, String> {
 
 /// Confere o token e guarda no cofre do sistema.
 #[tauri::command]
-pub async fn gitlab_connect(base_url: String, token: String) -> Result<TokenInfo, String> {
+pub async fn gitlab_connect(base_url: String, token: String) -> Result<GitlabAccount, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let info = token_info(&base_url, token.trim())?;
         keyring_entry(&base_url)?.set_password(token.trim()).map_err(|e| e.to_string())?;
@@ -539,10 +574,13 @@ fn status_token(result: Result<String, keyring::Error>) -> Result<Option<String>
 
 /// Situação do token guardado (`None` se não houver).
 #[tauri::command]
-pub async fn gitlab_status(base_url: String) -> Result<Option<TokenInfo>, String> {
+pub async fn gitlab_status(base_url: String, review: Option<bool>) -> Result<Option<GitlabAccount>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let entry = keyring_entry(&base_url).map_err(|_| "Não foi possível consultar o cofre do GitLab.")?;
         let Some(token) = status_token(entry.get_password())? else { return Ok(None) };
+        if review == Some(true) {
+            return review_profile(&base_url, &token).map(Some);
+        }
         token_info(&base_url, &token).map(Some)
     })
     .await
@@ -600,7 +638,9 @@ mod tests {
                 let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
                 let ok = req.headers().iter().any(|h| h.field.as_str().as_str().eq_ignore_ascii_case("PRIVATE-TOKEN") && h.value.as_str() == "tok");
                 let url = req.url().replace("MeWeb%2Fmeweb", "meweb%2Fmeweb");
-                let (code, body) = if !ok {
+                let (code, body) = if req.headers().iter().any(|h| h.value.as_str() == "forbidden") {
+                    (403, "{}".to_string())
+                } else if !ok {
                     (401, "{}".to_string())
                 } else if url == "/api/v4/user" && fail_user {
                     (500, "{}".into())
@@ -732,9 +772,14 @@ mod tests {
     fn le_token_e_mr_do_gitlab_simulado() {
         let base = fake_gitlab();
         let info = token_info(&base, "tok").unwrap();
+        assert_eq!(serde_json::to_value(&info).unwrap()["userId"], 7);
+        let info = info.profile;
         assert_eq!(info.username.as_deref(), Some("joao"));
         assert_eq!(info.scopes, ["read_api"]);
         assert_eq!(info.expires_at.as_deref(), Some("2027-01-10"));
+        for token in ["errado", "forbidden"] {
+            assert_eq!(review_profile(&base, token).unwrap_err(), "account_changed");
+        }
         assert_eq!(token_info(&base, "errado").unwrap_err(), "Token do GitLab inválido ou vencido");
 
         let mr = merge_request(&base, "tok", "meweb/meweb", "feature/PF-1", false).unwrap().unwrap();

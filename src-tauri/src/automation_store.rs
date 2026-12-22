@@ -30,16 +30,37 @@ pub fn remember_verified(base: &str, token: &str, user: u64) {
 pub(crate) fn same_owner(base: &str, id: u64) -> bool {
     owner(base).is_ok_and(|(_, user)| user == id)
 }
-fn owner(base: &str) -> Result<(String, u64), String> {
-    let token = gitlab::stored_token(base).map_err(|_| SCOPE)?;
-    let id = VERIFIED
-        .lock()
-        .map_err(|_| SCOPE)?
-        .as_ref()
-        .filter(|(key, _)| key.as_ref() == credential(base, &token).as_ref())
-        .map(|(_, id)| *id)
-        .ok_or(SCOPE)?;
+pub(crate) const UNVERIFIED: &str = "credential_unconfirmed";
+pub(crate) const ACCOUNT_CHANGED: &str = "account_changed";
+
+pub(crate) fn owner(base: &str) -> Result<(String, u64), String> {
+    read_owner(gitlab::stored_token(base), |token| verified_user(base, token))
+}
+fn read_owner(
+    stored: Result<String, String>,
+    lookup: impl FnOnce(&str) -> Option<u64>,
+) -> Result<(String, u64), String> {
+    let token = stored.map_err(|_| UNVERIFIED)?;
+    let id = lookup(&token).ok_or(UNVERIFIED)?;
     Ok((token, id))
+}
+pub(crate) fn check_owner((current, id): (String, u64), token: &str, user: u64) -> Result<(), String> {
+    if id != user {
+        return Err(ACCOUNT_CHANGED.into());
+    }
+    if current != token {
+        return Err(UNVERIFIED.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn verified_user(base: &str, token: &str) -> Option<u64> {
+    VERIFIED
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|(key, _)| key.as_ref() == credential(base, token).as_ref())
+        .map(|(_, id)| *id)
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -166,6 +187,8 @@ pub struct Snapshot {
     base_remotes: HashMap<String, Option<u64>>,
     #[serde(flatten)]
     readings: BaseReadings,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    review_failures: Vec<incoming::Batch>,
 }
 
 // Only a local routing hint for cards without an MR. A positive ID is a candidate
@@ -259,8 +282,12 @@ pub(crate) fn automatic_rules(
     let projects = store.get("projects").ok_or(SCOPE)?;
     let me = app.config().identifier == "com.maestro.me";
     let base = base.trim_end_matches('/');
-    if settings["gitlabUrl"].as_str().map(|s| s.trim_end_matches('/')) != Some(base) || owner(base)?.1 != user {
+    if settings["gitlabUrl"].as_str().map(|s| s.trim_end_matches('/')) != Some(base) {
         return Err(SCOPE.into());
+    }
+    let (token, verified) = owner(base)?;
+    if verified != user {
+        return Err(ACCOUNT_CHANGED.into());
     }
     let key = hex(digest::digest(&digest::SHA256, format!("{me}\0{base}\0{user}").as_bytes()).as_ref());
     let file = app
@@ -269,11 +296,43 @@ pub(crate) fn automatic_rules(
         .map_err(|_| STORAGE)?
         .join(format!("automation-{key}.json"));
     let data = read(&file, me)?;
-    data.check_poll(&check)?;
+    checked_rules(
+        &data,
+        &check,
+        &token,
+        user,
+        |rule| {
+            let profile =
+                crate::review_runner::automatic_profile(app, &rule.instructions).map_err(|_| "profile_changed")?;
+            if data.consents.get(&rule.id) != Some(&approval(rule, &profile, &projects)?) {
+                return Err("consent_changed".into());
+            }
+            if !rule.project_ids.iter().all(|id| {
+                settings["reviewProjects"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v == id))
+            }) {
+                return Err(SCOPE.into());
+            }
+            Ok(())
+        },
+        || owner(base),
+    )
+}
+
+fn checked_rules(
+    data: &Data,
+    check: &PollCheck<'_>,
+    token: &str,
+    user: u64,
+    authorize: impl Fn(&Rule) -> Result<(), String>,
+    current: impl FnOnce() -> Result<(String, u64), String>,
+) -> Result<Vec<Rule>, String> {
+    data.check_poll(check)?;
     let mut rules = vec![];
     for rule in data
         .rules
-        .into_iter()
+        .iter()
         .filter(|r| r.mode == "auto" && r.action == "privateReview")
     {
         if let PollCheck::Running(active) = check
@@ -281,21 +340,30 @@ pub(crate) fn automatic_rules(
         {
             continue;
         }
-        let profile =
-            crate::review_runner::automatic_profile(app, &rule.instructions).map_err(|_| "profile_changed")?;
-        if data.consents.get(&rule.id) != Some(&approval(&rule, &profile, &projects)?) {
-            return Err("consent_changed".into());
-        }
-        if !rule.project_ids.iter().all(|id| {
-            settings["reviewProjects"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|v| v == id))
-        }) {
-            return Err(SCOPE.into());
-        }
-        rules.push(rule);
+        authorize(rule)?;
+        rules.push(rule.clone());
     }
+    check_owner(current()?, token, user)?;
     Ok(rules)
+}
+
+fn checked_scope(
+    snapshot: Snapshot,
+    data: &Data,
+    token: &str,
+    current: impl FnOnce() -> Result<(String, u64), String>,
+) -> Result<Snapshot, String> {
+    let latest = current();
+    if snapshot
+        .review_failures
+        .iter()
+        .any(|batch| batch.loss == Some("account"))
+    {
+        return Err(ACCOUNT_CHANGED.into());
+    }
+    check_owner(latest?, token, snapshot.user_id)?;
+    data.check_version(snapshot.version)?;
+    Ok(snapshot)
 }
 
 // The rule's projects are authenticated together. A missing task folder only
@@ -392,6 +460,35 @@ fn check_base(
     Ok(readings)
 }
 
+fn review_failures(
+    ids: &[String],
+    expected: &[u64],
+    selected: Result<Vec<Result<u64, incoming::Failure>>, incoming::Failure>,
+) -> Vec<incoming::Batch> {
+    let selected = selected.unwrap_or_else(|error| vec![Err(error); ids.len()]);
+    if selected.len() == ids.len()
+        && expected.len() == ids.len()
+        && selected
+            .iter()
+            .zip(expected)
+            .all(|(actual, id)| actual.as_ref().ok() == Some(id))
+    {
+        return vec![];
+    }
+    // Never run a partially verified rule. Only discard drafts for a proven loss.
+    ids.iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let reason = match selected.get(i) {
+                Some(Err(reason)) => *reason,
+                Some(Ok(actual)) if expected.get(i).is_some_and(|id| id != actual) => incoming::Failure::Binding,
+                _ => incoming::Failure::Temporary,
+            };
+            incoming::Batch::failed(vec![id.clone()], None, reason)
+        })
+        .collect()
+}
+
 fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> {
     let store = app.store("workspace.json").map_err(|_| STORAGE)?;
     let me = app.config().identifier == "com.maestro.me";
@@ -415,6 +512,7 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
     let projects = store.get("projects").unwrap_or(Value::Null);
     let snapshot = |data: Data| Snapshot {
         readings: BaseReadings::default(),
+        review_failures: vec![],
         base_remotes: if matches!(request.op.as_str(), "check" | "checkBase") {
             HashMap::new()
         } else {
@@ -438,7 +536,7 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
         return Ok(snapshot(read(&file, me)?));
     }
     if request.user_id != Some(user) {
-        return Err(SCOPE.into());
+        return Err(ACCOUNT_CHANGED.into());
     }
     let expected = request.expected_version.ok_or(STALE)?;
     let mut data = read(&file, me)?;
@@ -542,7 +640,21 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
                 if check_target {
                     folders.push(path(request.target_project_id.as_ref().ok_or(SCOPE)?)?);
                 }
-                let mut ids = incoming::rule_projects(base, &token, user, &folders)?;
+                let mut review_failures = vec![];
+                let mut ids = if verify && review {
+                    let actual = incoming::review_bindings(
+                        base,
+                        &token,
+                        user,
+                        &folders,
+                        Some((if me { "me" } else { "personal" }, &rule.remote_ids)),
+                    )
+                    .map(|bindings| bindings.selected);
+                    review_failures = self::review_failures(&rule.project_ids, &rule.remote_ids, actual);
+                    rule.remote_ids.clone()
+                } else {
+                    incoming::rule_projects(base, &token, user, &folders)?
+                };
                 if check_target && !ids.pop().is_some_and(|id| rule.remote_ids.contains(&id)) {
                     return Err(SCOPE.into());
                 }
@@ -555,14 +667,20 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
                     return Err(INVALID.into());
                 }
                 if verify {
-                    if owner(base)? != (token, user)
-                        || projects != store.get("projects").unwrap_or(Value::Null)
+                    if projects != store.get("projects").unwrap_or(Value::Null)
                         || settings["reviewProjects"] != store.get("settings").unwrap_or(Value::Null)["reviewProjects"]
                     {
                         return Err(SCOPE.into());
                     }
-                    read(&file, me)?.check_version(expected)?;
-                    return Ok(snapshot(data));
+                    return checked_scope(
+                        Snapshot {
+                            review_failures,
+                            ..snapshot(data)
+                        },
+                        &read(&file, me)?,
+                        &token,
+                        || owner(base),
+                    );
                 }
                 rule.version = next;
                 if automatic {
@@ -649,6 +767,46 @@ pub async fn automation_rules(app: tauri::AppHandle, request: Request) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn draft_scope_credential_switch_is_global_even_before_a_batch_exists() {
+        for stored in [Ok("renewal".into()), Ok("other".into()), Err("locked".into())] {
+            assert_eq!(
+                read_owner(stored, |s| (s == "original").then_some(7)).unwrap_err(),
+                "credential_unconfirmed"
+            );
+        }
+        assert_eq!(read_owner(Ok("renewal".into()), |_| Some(7)).unwrap().1, 7);
+        for (token, user, expected) in [
+            ("original", 7, None),
+            ("other", 8, Some(ACCOUNT_CHANGED)),
+            ("renewal", 7, Some(UNVERIFIED)),
+            ("original", 7, None),
+        ] {
+            assert_eq!(
+                check_owner((token.into(), user), "original", 7).err().as_deref(),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn draft_scope_preserves_other_projects_when_one_binding_fails() {
+        use incoming::Failure::{Denied, Temporary};
+        let ids = vec!["a".into(), "b".into()];
+        let expected = [11, 12];
+        assert!(!review_failures(&ids, &[11], Ok(vec![Ok(11), Ok(12)])).is_empty());
+        let failures = |selected| review_failures(&ids, &expected, selected);
+        assert!(failures(Ok(vec![Ok(11), Ok(12)])).is_empty());
+        for failed in [Err(Denied), Ok(13)] {
+            let result = failures(Ok(vec![failed, Ok(12)]));
+            assert_eq!(result[0].state, "denied");
+            assert_eq!(result[0].loss, failed.is_ok().then_some("binding"));
+            assert_eq!(result[1].state, "error");
+            assert_eq!(result[1].local_project_ids, ["b"]);
+        }
+        assert!(failures(Err(Temporary)).iter().all(|b| b.state == "error"));
+        assert!(failures(Err(Denied)).iter().all(|b| b.state == "denied"));
+    }
+
     #[test]
     fn base_binding_isolates_a_missing_worktree() {
         let binding = HashMap::from([("g/api".into(), 17)]);
@@ -811,9 +969,47 @@ mod tests {
             rules: vec![rule.clone()],
             consents: HashMap::new(),
         };
+        let snapshot = |review_failures| Snapshot {
+            user_id: 7,
+            version: 2,
+            rules: vec![rule.clone()],
+            readings: BaseReadings::default(),
+            base_remotes: HashMap::new(),
+            card_remotes: HashMap::new(),
+            review_failures,
+        };
+        let refusal = incoming::Batch::failed(vec!["a".into()], None, incoming::Failure::Account);
+        let check = checked_scope(snapshot(vec![refusal]), &data, "t", || Err(UNVERIFIED.into()));
+        assert_eq!(check.err().as_deref(), Some(ACCOUNT_CHANGED));
+        for (token, id, expected) in [
+            ("changed", 8, Some(ACCOUNT_CHANGED)),
+            ("renewed", 7, Some(UNVERIFIED)),
+            ("t", 7, None),
+        ] {
+            let owner = || Ok((token.into(), id));
+            let automatic = checked_rules(&data, &PollCheck::Running(&rule), "t", 7, |_| Ok(()), owner);
+            assert_eq!(automatic.err().as_deref(), expected);
+            let check = checked_scope(snapshot(vec![]), &data, "t", owner);
+            assert_eq!(check.err().as_deref(), expected);
+        }
+        // Exercise the command path with an unchanged owner. An empty success
+        // would also pass the running check, which maps the result to ().
+        let owner = || Ok(("t".into(), 7));
+        let running = PollCheck::Running(&rule);
+        let refused = checked_rules(&data, &running, "t", 7, |_| Err("consent_changed".into()), owner);
+        assert_eq!(refused.err().as_deref(), Some("consent_changed"));
+        data.version += 1;
+        let stale = checked_scope(snapshot(vec![]), &data, "t", owner);
+        assert_eq!(stale.err().as_deref(), Some(STALE));
+        assert_eq!(
+            checked_rules(&data, &running, "t", 7, |_| Ok(()), owner).unwrap().len(),
+            1
+        );
         assert!(data.check_poll(&PollCheck::Start(1)).is_err());
         assert!(data.check_poll(&PollCheck::Running(&rule)).is_ok());
         data.rules[0].mode = "off".into();
+        let paused = checked_rules(&data, &running, "t", 7, |_| Ok(()), owner);
+        assert_eq!(paused.err().as_deref(), Some(STALE));
         assert!(data.check_poll(&PollCheck::Running(&rule)).is_err());
         data.rules[0].mode = "auto".into();
         data.rules[0].version = 2;

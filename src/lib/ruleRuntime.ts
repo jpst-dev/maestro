@@ -1,5 +1,5 @@
 import { EDITION } from "./edition";
-import { mergeBatches, sameScope, type ReviewBatch } from "./incomingReviews";
+import { accountLoss, mergeBatches, sameScope, unavailableReviews, type ReviewBatch, type ReviewChange } from "./incomingReviews";
 import type { Rule } from "./rulePolicy";
 import type { Session } from "../types";
 import type { GitlabIdentity } from "./board";
@@ -72,11 +72,54 @@ export function reviewPollIds(book:RuleBook | undefined,selected:string[]) {
   return [...new Set(active.flatMap(r=>r.projectIds))];
 }
 
-/** A partial refresh cannot replace unrelated manual queries or carry rows across accounts. */
-export function mergePoll(previous: ReviewBatch[], next: ReviewBatch[], book: RuleBook, rules: Rule[]) {
-  const targets = new Map(rules.flatMap(rule => rule.projectIds.map((id, i) => [id, rule.remoteIds[i]] as const)));
+// Changing one row cannot invalidate evidence about the account.
+export function reviewRefresh(seq:number,current:number,blockedAt:number,rowsChanged:boolean) {
+  if(seq!==current)return "obsolete";
+  if(seq===blockedAt)return "identity";
+  return rowsChanged ? "reconcile" : "all";
+}
+
+export function strongerFailure(previous:ReviewBatch[],failure:ReviewBatch) {
+  return previous.some(b=>b.loss==="account") ? previous : [failure];
+}
+
+export function accountChanged(next:ReviewBatch[],book:RuleBook) {
+  return next.some(({scope,loss})=>loss==="account" || (scope && scope.edition===EDITION.id &&
+    scope.instance===book.base.replace(/\/+$/, "") && scope.userId!==book.userId));
+}
+
+function outsidePoll(previous:ReviewBatch[],targets:Map<string,number>) {
   const bound = new Set(targets.values());
-  const rest = previous.filter(b => !b.localProjectIds.some(id => targets.has(id)) && !(b.scope && bound.has(b.scope.projectId)));
+  return previous.flatMap(batch => {
+    if (batch.scope && bound.has(batch.scope.projectId)) return [];
+    const localProjectIds = batch.localProjectIds.filter(id => !targets.has(id));
+    // An account change invalidates the old queue once. Unchecked projects
+    // remain hidden without invalidating new drafts on every partial poll.
+    if (batch.loss==="account") return localProjectIds.length ? [unavailableReviews(localProjectIds,true)] : [];
+    if (localProjectIds.length === batch.localProjectIds.length) return [batch];
+    // A failed manual refresh may cover projects outside this rule.
+    return !batch.scope && localProjectIds.length ? [{...batch,localProjectIds}] : [];
+  });
+}
+
+// Validate once before updating access. Only the returned merge runs inside React.
+export function preparePoll(next:ReviewBatch[],book:RuleBook,rules:Rule[],confirm?:(batches:ReviewBatch[])=>void)
+    :(previous:ReviewBatch[],changes?:ReviewChange[])=>ReviewBatch[] {
+  const targets = new Map(rules.flatMap(rule => rule.projectIds.map((id, i) => [id, rule.remoteIds[i]] as const)));
+  if(accountChanged(next,book))
+    return previous=>[accountLoss([...previous.flatMap(b=>b.localProjectIds),...targets.keys()])];
+  // A verified scope for a different project proves a detached local
+  // binding. Keep it out of the rule and never display its rows.
+  next=next.flatMap((batch):ReviewBatch[]=>{
+    const {scope,localProjectIds,rows}=batch;
+    if(!scope || scope.edition!==EDITION.id || scope.userId!==book.userId ||
+        scope.instance!==book.base.replace(/\/+$/, "") || rows.some(row=>!sameScope(scope,row.scope)) ||
+        !localProjectIds.length || localProjectIds.some(id=>!targets.has(id)))return [batch];
+    const detached=localProjectIds.filter(id=>targets.get(id)!==scope.projectId);
+    if(!detached.length)return [batch];
+    const matched=localProjectIds.filter(id=>targets.get(id)===scope.projectId);
+    return [{...unavailableReviews(detached,true),loss:"binding"},...(matched.length?[unavailableReviews(matched,batch.state==="denied")]:[])];
+  });
   const returned = next.flatMap(batch => batch.localProjectIds);
   if (returned.length !== targets.size || new Set(returned).size !== targets.size || next.some(({scope, localProjectIds, rows,state}) => {
       if (!localProjectIds.length || localProjectIds.some(id=>!targets.has(id))) return true;
@@ -85,8 +128,15 @@ export function mergePoll(previous: ReviewBatch[], next: ReviewBatch[], book: Ru
         scope.userId !== book.userId || localProjectIds.some(id => targets.get(id) !== scope.projectId) ||
         rows.some(row => !sameScope(scope, row.scope));
     })) {
-    return [...rest, { scope:null, localProjectIds:[...targets.keys()], state:"denied" as const,
-      checkedAt:null, rows:[], message:"Confira o acesso e os projetos em Automações. Consulte os pedidos de novo." }];
+    // Reject the entire response for display. A partial failure must not turn
+    // into an access revocation for every other project covered by the rule.
+    const refused = [...targets.keys()].filter(id=>next.some(b=>b.localProjectIds.includes(id) &&
+      (b.state==="denied" || (b.scope && (b.scope.edition!==EDITION.id || b.scope.userId!==book.userId ||
+        b.scope.instance!==book.base.replace(/\/+$/, "") || b.scope.projectId!==targets.get(id))))));
+    const unknown = [...targets.keys()].filter(id=>!refused.includes(id));
+    return previous=>[...outsidePoll(previous,targets), ...(refused.length?[unavailableReviews(refused,true)]:[]),
+      ...(unknown.length?[unavailableReviews(unknown)]:[])];
   }
-  return [...rest, ...mergeBatches(previous, next)];
+  confirm?.(next);
+  return (previous,changes)=>[...outsidePoll(previous,targets), ...mergeBatches(previous,next,changes)];
 }

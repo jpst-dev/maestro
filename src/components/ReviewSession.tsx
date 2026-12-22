@@ -8,7 +8,7 @@ import type { Outcome } from "../lib/reviewPublication";
 import { ReviewInvestigationDialog } from "./ReviewInvestigationDialog";
 import { ReviewPublishDialog } from "./ReviewPublishDialog";
 import { ReviewConversation } from "./ReviewConversation";
-import { clearDrafts, draftKey, messages, sameAuthorization, type Requirement } from "../lib/reviewConversation";
+import { clearDrafts, draftKey, questionProtected, questionText, type QuestionDraft, messages, sameAuthorization, type Requirement } from "../lib/reviewConversation";
 import { analyzeReview, askReview, clearHistory, cancelReviewRun, readReviewDiff } from "../lib/reviewApi";
 import { reviewActivity, type ReviewTarget } from "../lib/automations";
 import { analysisBlock, historyFor, ReviewError, type Patch, type Position, type ReviewRun, type ReviewSnapshot } from "../lib/reviewSession";
@@ -90,12 +90,7 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState<ReviewError | null>(null);
   const draftId = draftKey(mr);
-  const [draft,setDraft]=useState(()=>inbox.drafts.get(draftId) ?? "");
-  const write = (text:string) => {
-    if (text) inbox.drafts.set(draftId,text);
-    else inbox.drafts.delete(draftId);
-    setDraft(text);
-  };
+  const [typed,setTyped]=useState<QuestionDraft|null>();
   const [clearing,setClearing]=useState(false);
   const [cleared,setCleared]=useState("");
   const confirmation=useRef<HTMLParagraphElement>(null);
@@ -123,19 +118,33 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
   }, [panel]);
   useEffect(() => {
     let live = true;
+    setTyped(undefined);
     setData(null); setError(null); setCleared(""); setIndex(0); setTarget(undefined); setPanel(initialPanel);
     const revision = mr.revision;
     if (revision && !mr.stale) queueMicrotask(() => {
-      if (live) void readReviewDiff(mr.id,revision).then(result => {
-        if (live) { setData(result); setOriginPending(false); }
-      }).catch(e => {
-        if (!live) return;
-        if (e instanceof ReviewError && (e.code === "denied" || e.code === "not_requested")) inbox.remove(mr.id, e.code);
-        else {
-          if (e instanceof ReviewError && e.code === "investigation_unconfirmed") setOriginPending(true);
-          setError(e);
-        }
+      if(!live)return;
+      const access=inbox.watchAccess(mr,()=>{
+        if(live)suspendReview("review_unconfirmed");
       });
+      void readReviewDiff(mr.id,revision).then(result => {
+        if (live) {
+          access.confirm();
+          const saved=inbox.drafts.get(draftId);
+          if(saved){
+            if(saved.version===undefined)saved.version=result.diff.versionId;
+            else if(saved.version!==result.diff.versionId)inbox.drafts.delete(draftId);
+          }
+          inbox.publications.confirmVersion(mr.id,revision,result.diff.versionId);
+          if(result.history)inbox.publications.confirmHistory(mr.id,revision,result.history,"diff");
+          setData(result);
+          setOriginPending(false);
+        }
+      }).catch(e => {
+        if (e instanceof ReviewError && (inbox.connectionLost(e.code) || access.refused(e.code)))return;
+        if (!live) return;
+        if (e instanceof ReviewError && e.code === "investigation_unconfirmed") setOriginPending(true);
+        setError(e);
+      }).finally(access.finish);
     });
     return () => {
       live = false;
@@ -163,14 +172,45 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
     const focus=document.activeElement;
     if(focus===document.body || (focus?.matches(":disabled") && session.current?.contains(focus)))back.current?.focus();
   },[error,originPending,running]);
-  const obsolete = error?.code === "changed" || mr.stale;
+  const obsolete = error?.code === "changed" || error?.code === "analysis_changed" || mr.stale;
   useLayoutEffect(()=>{
-    if(error && ["changed","denied","not_requested","context_changed","requirement"].includes(error.code))
-      inbox.publications.remove(mr.id);
-  },[error,inbox.publications,mr.id]);
+    if(error)inbox.publications.invalidate(mr.id,mr.revision,error.code);
+  },[error,inbox.publications,mr.id,mr.revision]);
   const unavailable = obsolete || error?.code === "denied" || originPending;
-  const context=useReviewContext(mr,inbox,!!data && !unavailable);
+  const suspendReview=(reason="investigation_unconfirmed")=>{
+    // Only a fresh diff can restore this review. Keep the drafts hidden until revalidated.
+    setOriginPending(true);
+    setTyped(undefined);
+    setData(null);
+    setPanel("diff");
+    setPublishing("");
+    investigate(false);
+    setError(new ReviewError(reason));
+  };
+  const context=useReviewContext(mr,inbox,!!data && !unavailable,suspendReview);
   const card=context.included;
+  const saved=inbox.drafts.get(draftId);
+  // Keep the author's own input on a failed question in this session. A fresh
+  // diff or a reopened session must revalidate the saved text and its card.
+  const draft=unavailable ? "" : typed && saved===typed ? typed.text : questionText(saved,data,card);
+  const protectedQuestion=questionProtected(saved,data,card,typed);
+  const discardQuestion=()=>{
+    if(!protectedQuestion || inbox.drafts.get(draftId)!==saved)return;
+    if(context.busy)context.reset();
+    inbox.drafts.delete(draftId);
+    setTyped(null);
+  };
+  const write = (text:string) => {
+    if(unavailable || !mr.revision || protectedQuestion)return;
+    const entry=text ? {
+      text,reviewId:mr.id,revision:mr.revision,scope:mr.scope,localProjectIds:mr.localProjectIds,
+      version:data?.diff.versionId,
+      card:card ? {id:card.id,revision:card.revision,key:card.key,grant:card.grant,stamp:card.stamp} : null,
+    } : undefined;
+    if(entry)inbox.drafts.set(draftId,entry);
+    else inbox.drafts.delete(draftId);
+    setTyped(entry ?? null);
+  };
   // A autorização revalidada muda a altura da lateral. Respeitar quem já moveu o foco.
   useLayoutEffect(()=>{
     const status=confirmation.current;
@@ -190,14 +230,19 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
   },[card,running,originPending]);
   const clear = async (previous:boolean) => {
     if (locked || !data || unavailable) return;
+    const access=inbox.watchAccess(mr,()=>{
+      if(currentSnapshot.current===data)suspendReview("review_unconfirmed");
+    });
     const confirmed=new Map(inbox.drafts);
     setCleared("");
     setClearing(true);
     try {
       await clearHistory(mr,previous);
-      inbox.historyCleared(mr,previous);
       clearDrafts(inbox.drafts,confirmed,mr,previous);
-      setDraft(inbox.drafts.get(draftId) ?? "");
+      const late=currentSnapshot.current!==data;
+      inbox.historyCleared(mr,previous,late);
+      if(late)return;
+      setTyped(undefined);
       // O backend já validou a versão e concluiu a exclusão. Manter o painel e
       // a seleção de arquivo, sem repetir a abertura da revisão.
       setData(current=>current && ({
@@ -207,9 +252,11 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
       context.afterClear(previous);
       setCleared(previous ? "Histórico das versões anteriores apagado." : "Histórico desta versão apagado.");
     } catch (e) {
-      if(e instanceof ReviewError && (e.code==="denied" || e.code==="not_requested")) inbox.remove(mr.id,e.code);
-      else setError(e as ReviewError);
-    } finally {setClearing(false);}
+      if(e instanceof ReviewError && (inbox.connectionLost(e.code) || access.refused(e.code)))return;
+      if(currentSnapshot.current!==data)return;
+      if(e instanceof ReviewError && e.code==="investigation_unconfirmed")return suspendReview();
+      setError(e as ReviewError);
+    } finally {access.finish();setClearing(false);}
   };
   const run = async (question?:string) => {
     if (!data || active.current || locked || unavailable || analysisBlock(mr,data)) return;
@@ -226,8 +273,10 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
       if (question) write("");
       change(question ? "conversation" : "findings");
     } catch (e) {
+      if(e instanceof ReviewError && inbox.connectionLost(e.code))return;
       if (active.current !== id) return;
       const failure = e instanceof ReviewError ? e : new ReviewError("runner");
+      if(failure.code==="investigation_unconfirmed")return suspendReview();
       setError(question && failure.code==="interrupted" ? new ReviewError("question_interrupted") : failure);
       if (failure.code === "denied" || failure.code === "not_requested") inbox.remove(mr.id, failure.code);
       if (["context_changed","context_key","requirement"].includes(failure.code)) context.reset();
@@ -257,7 +306,7 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
   const older = all.filter(r=>r.turn && r.state==="stale");
   const scope = (card ? card.key : "Só diff") + " · " + covered.length + "/" + files.length + " arquivos";
   const latest = history.find(r=>r.state==="complete" || r.state==="partial");
-  const publishable=(r:ReviewRun)=>!!data && !unavailable && !mr.stale && r.reviewId===mr.id && r.revision===mr.revision &&
+  const publishable=(r:ReviewRun)=>!!data && covered.length>0 && !unavailable && !mr.stale && r.reviewId===mr.id && r.revision===mr.revision &&
     !!r.findings.length && (r.state==="complete" || r.state==="partial") && (!r.card || r.card.grant===card?.grant);
   const selectedRun=history.find(r=>r.id===publishing && publishable(r));
   const findings=(r:ReviewRun)=><ReviewFindings key={r.id} run={r} jump={jump}
@@ -333,7 +382,12 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
     {!originPending && <div className="review-body" data-context={panel==="context"}>
       <div className="review-main" tabIndex={-1} aria-label="Conteúdo da revisão" ref={main}>
         {panel==="conversation" && <ReviewConversation turns={turns} older={older} draft={draft} write={write}
-          disabled={disabled} running={running || clearing} preview={preview} ask={()=>void run(draft.trim())} scope={scope}
+          protection={protectedQuestion && !unavailable ? {
+            changed:!!card,
+            retry:context.key && !card && !locked ? ()=>void context.load("check") : undefined,
+            discard:discardQuestion,
+          } : undefined}
+          disabled={disabled || protectedQuestion} running={running || clearing || unavailable || !mr.revision} preview={preview} ask={()=>void run(draft.trim())} scope={scope}
           profile={"Revisar · "+(profile?.model || "Modelo padrão")+" · "+effort}/>}
         {panel==="confirm" && profile && <section className="review-confirm">
           <h2>Análise privada</h2>
@@ -402,25 +456,22 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
     <footer className="review-meta">{preview ? "Dados fictícios · Sem custo" : panel==="conversation" ? "Perguntas podem consumir tokens" : card ? "Leitura · Diff e descrição" : "Diff do GitLab"}<span>Publicação só com confirmação</span></footer>
     {investigating && data && !unavailable && <ReviewInvestigationDialog key={data.diff.versionId}
       review={{mr,versionId:data.diff.versionId,run:history.find(r=>!r.card && !r.turn && publishable(r)),latestId:latest?.id,onLoss:code=>{
-        if(currentSnapshot.current!==data)return;
+        if(inbox.connectionLost(code))return;
+        // Clearing old history replaces the snapshot but keeps the same authorized diff.
+        if(currentSnapshot.current?.diff!==data.diff)return;
+        if(code==="investigation_unconfirmed" || code==="investigation_metadata_unconfirmed")return suspendReview(code);
         investigate(false);
-        if(code==="investigation_unconfirmed"){
-          // Keep drafts in memory. Only an explicit reload of the normal diff can restore the snapshot.
-          setOriginPending(true);
-          setData(null);
-          setPanel("diff");
-          setPublishing("");
-          setError(new ReviewError(code));
-          return;
-        }
-        inbox.publications.remove(mr.id);
+        inbox.publications.invalidate(mr.id,mr.revision,code);
         if(code==="denied" || code==="not_requested")inbox.remove(mr.id,code);
         else setError(new ReviewError(code));
       }}} close={()=>investigate(false)}/>}
-    {selectedRun && data && panel==="findings" && <ReviewPublishDialog key={selectedRun.id} mr={mr} run={selectedRun}
-      cache={inbox.publications} diff={data.diff} card={card} onInterrupted={onInterrupted} simulation={preview} account={gitlab?.username} canWrite={!!gitlab?.scopes.includes("api")} close={()=>setPublishing("")} onLoss={code=>{
-        inbox.publications.remove(mr.id);
+    {selectedRun && data && panel==="findings" && <ReviewPublishDialog key={JSON.stringify([selectedRun.id,data.diff.versionId,selectedRun.card && card?.stamp])} mr={mr} run={selectedRun}
+      cache={inbox.publications} connectionLost={inbox.connectionLost} diff={data.diff} card={card} onInterrupted={onInterrupted} simulation={preview} account={gitlab?.username} canWrite={!!gitlab?.scopes.includes("api")} close={()=>setPublishing("")} onLoss={code=>{
+        if(currentSnapshot.current!==data)return;
         setPublishing("");
+        if(code==="analysis_changed")inbox.publications.forget(selectedRun,data.diff.versionId);
+        if(code==="investigation_unconfirmed")return suspendReview();
+        inbox.publications.invalidate(mr.id,mr.revision,code);
         if(code==="denied" || code==="not_requested")inbox.remove(mr.id,code);
         else {
           if(code==="context_changed" || code==="requirement")context.reset();

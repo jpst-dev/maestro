@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdown } from "../lib/markdown";
 import { questionError } from "../lib/reviewConversation";
@@ -37,15 +37,18 @@ export function ReviewAnswer({ run }: {run: ReviewRun}) {
 
 type Props = {
   turns: ReviewRun[]; older: ReviewRun[]; draft: string; write:(text:string)=>void;
+  protection?:{ changed:boolean; retry?():void; discard():void };
   disabled:boolean; running:boolean; ask:()=>void; preview:boolean; scope:string; profile:string;
 };
-export function ReviewConversation({turns,older,draft,write,disabled,running,ask,preview,scope,profile}:Props) {
+export function ReviewConversation({turns,older,draft,write,protection,disabled,running,ask,preview,scope,profile}:Props) {
   const input=useRef<HTMLTextAreaElement>(null);
   const thread=useRef<HTMLDivElement>(null);
   useEffect(()=>{
     const node=thread.current;
     if (node) node.scrollTop=node.scrollHeight;
   }, [turns.length]);
+  const [confirm,setConfirm]=useState(false);
+  useEffect(()=>{ if(!protection)setConfirm(false); },[!!protection]);
   const warning=questionError(draft);
   return <div className="review-conversation">
     <div className="review-thread" ref={thread} role="log" aria-label="Conversa desta versão" tabIndex={0}>
@@ -58,11 +61,21 @@ export function ReviewConversation({turns,older,draft,write,disabled,running,ask
       {turns.map(r=><ReviewAnswer key={r.id} run={r}/>)}
     </div>
     <div className="review-compose">
+      {protection ? <div className="review-shortcuts">
+        <span role="status">{confirm ? "Apagar a pergunta oculta desta versão?" : protection.changed ? "A autorização ou a descrição mudou. Pergunta anterior oculta." : "Pergunta oculta até confirmar o acesso ao card."}</span>
+        {confirm ? <>
+          <button type="button" className="report-link" autoFocus onClick={()=>{protection.discard();input.current?.focus();}}>Confirmar descarte</button>
+          <button type="button" className="report-link" onClick={()=>{setConfirm(false);input.current?.focus();}}>Cancelar</button>
+        </> : <>
+          {protection.retry && <button type="button" className="report-link" onClick={()=>{input.current?.focus();protection.retry?.();}}>Conferir novamente</button>}
+          <button type="button" className="report-link" disabled={running} onClick={()=>setConfirm(true)}>Descartar pergunta</button>
+        </>}
+      </div> : null}
       <div className="review-shortcuts">
         {["Que teste falta?","Como reproduzir?"].map(q=><button className="btn btn-small btn-ghost"
-          key={q} type="button" disabled={running} onClick={()=>{write(draft.trim() ? draft+"\n"+q : q); input.current?.focus();}}>{q}</button>)}
+          key={q} type="button" disabled={running || !!protection} onClick={()=>{write(draft.trim() ? draft+"\n"+q : q); input.current?.focus();}}>{q}</button>)}
       </div>
-      <textarea ref={input} rows={2} readOnly={running} aria-label="Pergunta sobre a revisão" value={draft}
+      <textarea ref={input} rows={2} readOnly={running || !!protection} aria-label="Pergunta sobre a revisão" value={draft}
         placeholder="Pergunte sobre o diff ou os achados…" onChange={e=>write(e.target.value)}
         onKeyDown={e=>{if(e.key==="Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
           e.preventDefault(); if (!warning && !disabled) ask();

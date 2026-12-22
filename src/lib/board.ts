@@ -72,7 +72,7 @@ export type ChangeRequest = {
   ciUnconfirmed?: boolean;
 };
 
-export type TokenInfo = { username: string | null; name: string | null; scopes: string[]; expiresAt: string | null };
+export type TokenInfo = { userId?: number; username: string | null; name: string | null; scopes: string[]; expiresAt: string | null };
 
 /** Uma origem sem integração não equivale a uma consulta que não encontrou MR. */
 export type ReviewLookup = ChangeRequest | null | { unsupported: true };

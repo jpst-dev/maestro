@@ -554,7 +554,15 @@ fn late_access_or_source_change_never_returns_text() {
     let f = Fixture::new();
     let reader = f.open();
     let read = |target| read_checked(&reader, "example.txt", || target);
-    assert_eq!(read(Err("denied".into())).unwrap_err(), "denied");
+    for code in [
+        "denied",
+        "investigation_metadata_unconfirmed",
+        "credential_unconfirmed",
+        "account_changed",
+    ] {
+        assert_eq!(read(Err(code.into())).unwrap_err(), code);
+        assert!(matches!(f.plan.start(||Err(code.into())),Err(e) if e==code));
+    }
     let mut changed = reader.target.clone();
     changed.repo = f.base.clone();
     assert_eq!(read(Ok(changed)).unwrap_err(), "investigation_source");
@@ -752,7 +760,15 @@ fn discarded_reader_forwards_only_access_loss_to_the_same_page() {
     let id = g.issue(&page, Grant::Read(std::sync::Arc::new(f.open()))).unwrap();
     drop(g.take(&page, &id).unwrap());
     assert_eq!(g.finish_read(&page, &id, Ok(json!("private"))).unwrap_err(), "expired");
-    for code in ["denied", "not_requested", "changed", "investigation_unconfirmed"] {
+    for code in [
+        "denied",
+        "not_requested",
+        "changed",
+        "investigation_unconfirmed",
+        "investigation_metadata_unconfirmed",
+        "credential_unconfirmed",
+        "account_changed",
+    ] {
         assert_eq!(g.finish_read(&page, &id, Err(code.into())).unwrap_err(), code);
     }
     g.invalidate("main");

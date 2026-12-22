@@ -493,7 +493,9 @@ impl Grants {
         self.check(page)?;
         // Discard suppresses content, but the same page still needs to know
         // when its underlying diff needs to be hidden or revalidated.
-        if !matches!(&result,Err(e) if matches!(e.as_str(),"denied"|"not_requested"|"changed"|review_diff::UNCONFIRMED))
+        if !matches!(&result, Err(e) if matches!(e.as_str(),
+            "denied" | "not_requested" | "changed" | review_diff::ACCOUNT_CHANGED |
+            crate::automation_store::UNVERIFIED | review_diff::UNCONFIRMED | review_diff::METADATA_UNCONFIRMED))
         {
             self.reader(page, id)?;
         }

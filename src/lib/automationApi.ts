@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TokenInfo } from "./board";
 import { invoke } from "./diagnostics";
+import { accountLoss, unavailableReviews, type ReviewBatch } from "./incomingReviews";
 import type { Rule } from "./rulePolicy";
 
 type Snapshot = {
   userId:number; version:number; rules:Rule[];
+  reviewFailures?:ReviewBatch[];
   /** Local origin matched to a selected remote ID, 0 if distinct, null if unconfirmed. */
   baseRemotes?: Record<string, number | null>;
   cardRemotes?: Record<string, number | null>;
@@ -19,7 +21,17 @@ function change(book:RuleBook, operation:Change) {
 }
 export async function confirmScope(book:RuleBook, rule:Rule, targetProjectId?:string) {
   const result = await change(book,{op:"check",id:rule.id,targetProjectId}).catch(()=>null);
-  return !!result && result.userId===book.userId && result.version===book.version;
+  return !!result && !result.reviewFailures && result.userId===book.userId && result.version===book.version;
+}
+
+export async function checkReviewScope(book:RuleBook,rule:Rule) {
+  const result = await change(book,{op:"check",id:rule.id}).catch(e=>{
+    if(e==="credential_unconfirmed" || e==="account_changed")throw e;
+    return null;
+  });
+  if(!result || result.version!==book.version)return [unavailableReviews(rule.projectIds)];
+  if(result.userId!==book.userId)return [accountLoss(rule.projectIds)];
+  return result.reviewFailures;
 }
 
 type RuleLoad = { data?: Snapshot; error?: string };
@@ -44,7 +56,7 @@ async function loadRules(base: string, account: "connected" | "failed" | "discon
     : { error:reason + " Efeitos das automações suspensos até conferir as regras locais." };
 }
 
-export function useRules(gitlab:TokenInfo | null | undefined, base:string, accountFailed: boolean, recheck: () => void) {
+export function useRules(gitlab:TokenInfo | null | undefined, base:string, accountFailed: boolean, recheck: () => void, connectionLost:(reason:unknown)=>void, hasReviewProjects:boolean) {
   const [retry,setRetry] = useState(0);
   const source = useMemo(()=>({gitlab, base, accountFailed}),[gitlab,base,accountFailed,retry]);
   const current = useRef(source);
@@ -63,8 +75,18 @@ export function useRules(gitlab:TokenInfo | null | undefined, base:string, accou
   const book = useMemo(()=>snapshot && { ...snapshot, base },[snapshot,base]);
   const mutate = async (operation:Change) => {
     if (!book?.userId || source!==current.current) throw Error("Confira a conta do GitLab.");
-    const data = await change(book, operation);
-    if (source!==current.current || book.userId!==data.userId) throw Error("A conta mudou. Reabra Automações.");
+    const data = await change(book, operation).catch(e=>{
+      if(source===current.current)connectionLost(e);
+      if(e==="credential_unconfirmed")throw hasReviewProjects
+        ? "Alteração não confirmada. Confira a conexão com o GitLab. No Quadro, em Para revisar, escolha Tentar novamente."
+        : "Alteração não confirmada. Confira a conexão com o GitLab e tente novamente.";
+      if(e==="account_changed")throw "Alteração não confirmada. A conta mudou ou o GitLab recusou o acesso. Reabra Automações.";
+      throw e;
+    });
+    if (source!==current.current || book.userId!==data.userId) {
+      if(source===current.current)connectionLost("account_changed");
+      throw "Alteração não confirmada. A conta mudou. Reabra Automações.";
+    }
     setCache({source,data});
   };
   return { book, error:cache?.source===source ? cache.error : undefined,

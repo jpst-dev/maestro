@@ -814,31 +814,84 @@ fn receipt(id: &str, revision: &str, diff: &Diff, profile: &Option<Profile>) -> 
     use std::hash::BuildHasher;
     static SEED: std::sync::LazyLock<std::collections::hash_map::RandomState> =
         std::sync::LazyLock::new(Default::default);
-    SEED.hash_one(json!([id, revision, diff, profile]).to_string())
-        .to_string()
+    // Keep the full comparison. The first two fields only distinguish a
+    // different target from a temporary change in what GitLab returned.
+    let target = SEED.hash_one((id, revision, diff.version_id, &diff.title));
+    let omissions = SEED.hash_one(&diff.omitted);
+    let full = SEED.hash_one(json!([id, revision, diff, profile]).to_string());
+    format!("{target}.{omissions}.{full}")
+}
+
+fn verify_diff_receipt(
+    id: &str,
+    revision: &str,
+    diff: &Diff,
+    profile: &Option<Profile>,
+    stamp: &str,
+) -> Result<(), String> {
+    let current = receipt(id, revision, diff, profile);
+    let mut before = stamp.split('.');
+    let mut after = current.split('.');
+    if before.next() != after.next() {
+        return Err("changed".into());
+    }
+    if !diff.has_lines() || before.next() != after.next() {
+        return Err("incomplete".into());
+    }
+    if current != stamp {
+        return Err("changed".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn read_review_diff(app: tauri::AppHandle, id: String, revision: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let diff = review_diff::open(&app, &id, &revision)?;
-        let profile = configured_profile(&app);
-        let stamp = receipt(&id, &revision, &diff, &profile);
-        let history = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "storage".to_owned())
-            .and_then(|dir| RunStore::snapshot(&dir))
-            .map(|store| (store.history(&id, &revision).into_iter().filter(|r| r.card.is_none()).collect::<Vec<_>>(), store.recovered));
-        Ok(
-            json!({"id":id,"revision":revision,"receipt":stamp,"diff":diff,"profile":profile,
-            "runner":{"installed":builds::installed(),"verified":builds::VERIFIED.iter().map(|b|b.version).collect::<Vec<_>>()},
-            "history":history.as_ref().ok().map(|(rows,_)| rows),"blocked":history.as_ref().err(),
-            "recovered":history.is_ok_and(|(_,recovered)| recovered)}),
+        screen_snapshot(
+            &id,
+            &revision,
+            |lookup| review_diff::load_checked(&app, &id, &revision, None, lookup).map(|(diff, _, _)| diff),
+            || configured_profile(&app),
+            || {
+                app.path()
+                    .app_data_dir()
+                    .map_err(|_| "storage".to_owned())
+                    .and_then(|dir| RunStore::snapshot(&dir))
+            },
+            builds::installed,
         )
     })
     .await
     .map_err(|_| "incomplete")?
+}
+
+fn screen_snapshot(
+    id: &str,
+    revision: &str,
+    read: impl FnOnce(review_diff::Lookup<'_>) -> Result<Diff, String>,
+    profile: impl FnOnce() -> Option<Profile>,
+    history: impl FnOnce() -> Result<RunStore, String>,
+    installed: impl FnOnce() -> Option<String>,
+) -> Result<Value, String> {
+    let diff = read(review_diff::Lookup::Screen)?;
+    let profile = profile();
+    let stamp = receipt(id, revision, &diff, &profile);
+    let history = history().map(|store| {
+        (
+            store
+                .history(id, revision)
+                .into_iter()
+                .filter(|r| r.card.is_none())
+                .collect::<Vec<_>>(),
+            store.recovered,
+        )
+    });
+    Ok(
+        json!({"id":id,"revision":revision,"receipt":stamp,"diff":diff,"profile":profile,
+        "runner":{"installed":installed(),"verified":builds::VERIFIED.iter().map(|b|b.version).collect::<Vec<_>>()},
+        "history":history.as_ref().ok().map(|(rows,_)| rows),"blocked":history.as_ref().err(),
+        "recovered":history.is_ok_and(|(_,recovered)| recovered)}),
+    )
 }
 
 struct Active {
@@ -976,13 +1029,29 @@ pub fn cancel_review_run(run_id: String) {
     }
 }
 
+fn verify_automatic(
+    stop: &AtomicBool,
+    allowed: impl FnOnce() -> Result<(), String>,
+    same_profile: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    check(stop)?;
+    allowed().map_err(|reason| match reason.as_str() {
+        crate::automation_store::UNVERIFIED | review_diff::ACCOUNT_CHANGED => reason,
+        _ => CANCEL.into(),
+    })?;
+    if !same_profile() {
+        return Err(CANCEL.into());
+    }
+    check(stop)
+}
+
 pub(crate) fn run_automatic(
     app: &tauri::AppHandle,
     rule: &crate::automation_policy::Rule,
     id: &str,
     revision: &str,
     linked: Option<&str>,
-    allowed: impl Fn() -> bool,
+    allowed: impl Fn() -> Result<(), String>,
     reserve: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let run_id = format!("auto-{}", crate::automation_store::new_id()?);
@@ -995,13 +1064,7 @@ pub(crate) fn run_automatic(
     }
     let base = configured_profile(app).ok_or("profile")?;
     let profile = extended(base.clone(), &rule.instructions)?;
-    let verify = || -> Result<(), String> {
-        check(stop)?;
-        if !allowed() || configured_profile(app).as_ref() != Some(&base) {
-            return Err(CANCEL.into());
-        }
-        check(stop)
-    };
+    let verify = || verify_automatic(stop, &allowed, || configured_profile(app).as_ref() == Some(&base));
     let pending = || -> Result<(), String> {
         verify()?;
         if !crate::review_store::still_pending(&dir, id, revision) {
@@ -1013,7 +1076,7 @@ pub(crate) fn run_automatic(
     let (_env, worker) = Environment::verify(&profile, stop, Task::Analysis)?;
     let read = || review_diff::load_for(app, id, revision, Some(rule));
     let diff = read()?;
-    if !diff.files.iter().any(|p| !p.lines.is_empty()) {
+    if !diff.has_lines() {
         return Err("incomplete".into());
     }
     let requirement = linked.and_then(|key| review_context::automatic(app, &store, id, revision, &diff.title, key));
@@ -1049,8 +1112,13 @@ pub(crate) fn run_automatic(
         keep_result(&mut run, &diff, &value, || {
             verify()?;
             let latest = read();
-            verify()?;
-            if matches!(&latest,Err(e) if e=="denied" || e==review_diff::NOT_REQUESTED || e==review_diff::APPROVAL_UNKNOWN)
+            let rechecked = verify();
+            if matches!(&latest,Err(e) if e==review_diff::ACCOUNT_CHANGED) {
+                return Err(review_diff::ACCOUNT_CHANGED.into());
+            }
+            rechecked?;
+            if matches!(&latest, Err(e) if matches!(e.as_str(), "denied" | review_diff::ACCOUNT_CHANGED | crate::automation_store::UNVERIFIED |
+                review_diff::NOT_REQUESTED | review_diff::UNCONFIRMED | review_diff::APPROVAL_UNKNOWN))
             {
                 return latest.map(|_| ());
             }
@@ -1107,9 +1175,10 @@ pub async fn analyze_review(
         let mut store = RunStore::open(&dir)?;
         let profile = configured_profile(&app).ok_or("profile")?;
         let read = || -> Result<Diff, String> {
-            let diff = review_diff::load(&app, &id, &revision)?;
+            let diff = review_diff::open(&app, &id, &revision)?;
             let saved = configured_profile(&app);
-            if saved.as_ref() != Some(&profile) || receipt(&id, &revision, &diff, &saved) != stamp {
+            verify_diff_receipt(&id, &revision, &diff, &saved, &stamp)?;
+            if saved.as_ref() != Some(&profile) {
                 return Err("changed".into());
             }
             Ok(diff)
@@ -1129,9 +1198,6 @@ pub async fn analyze_review(
             .as_ref()
             .map(|reference| review_context::verify(&app, &store, &id, &revision, &diff.title, reference))
             .transpose()?;
-        if !diff.files.iter().any(|p| !p.lines.is_empty()) {
-            return Err("incomplete".into());
-        }
         worker.check_preparation(stop)?;
         let mut run = Run::start(&run_id, &id, &revision, &diff);
         run.card = requirement.as_ref().map(|r| r.usage.clone());
@@ -1153,6 +1219,10 @@ pub async fn analyze_review(
             check(stop)?;
             let verify = || {
                 let checked = read();
+                if matches!(&checked,Err(e) if e==review_diff::ACCOUNT_CHANGED || e==crate::automation_store::UNVERIFIED)
+                {
+                    return checked.map(|_| ());
+                }
                 check(stop)?;
                 if let Some(reference) = &card {
                     let current = checked.as_ref().map_err(|e| {
@@ -1293,6 +1363,44 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
     }
     #[test]
+    fn draft_scope_screen_command_keeps_history_and_marks_missing_patch() {
+        let dir = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let run = Run::start("prior", "mr", "v", &diff());
+        RunStore::open(&dir).unwrap().save(&run).unwrap();
+        let result = screen_snapshot(
+            "mr",
+            "v",
+            |lookup| review_diff::tests::fixture_diff("screen-detail-503", Some(lookup)),
+            || None,
+            || RunStore::snapshot(&dir),
+            || None,
+        )
+        .unwrap();
+        assert_eq!(result["history"][0]["id"], "prior");
+        assert_eq!(result["diff"]["versionId"], 91);
+        assert_eq!(result["diff"]["files"], json!([]));
+        assert!(!result["diff"]["omitted"].as_array().unwrap().is_empty());
+        assert!(result["blocked"].is_null());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn draft_scope_automatic_verification_preserves_identity_loss() {
+        let stop = AtomicBool::new(false);
+        for (reason, expected) in [
+            ("changed", CANCEL),
+            ("account_changed", "account_changed"),
+            ("credential_unconfirmed", "credential_unconfirmed"),
+        ] {
+            assert_eq!(
+                verify_automatic(&stop, || Err(reason.into()), || true).unwrap_err(),
+                expected
+            );
+        }
+        assert!(verify_automatic(&stop, || Ok(()), || true).is_ok());
+        assert_eq!(verify_automatic(&stop, || Ok(()), || false).unwrap_err(), CANCEL);
+    }
+    #[test]
     fn manual_history_available_during_automatic_run() {
         let dir = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
         std::fs::create_dir(&dir).unwrap();
@@ -1325,6 +1433,45 @@ mod tests {
             {"old_path":"before","new_path":"after","diff":"@@ -42,2 +42,2 @@\n price\n-limit\n+changed\n"},
             {"old_path":"icon","new_path":"icon","diff":"","binary":true}]}))
         .unwrap()
+    }
+    #[test]
+    fn draft_scope_partial_omission_does_not_prove_a_change_of_version() {
+        let prior = diff();
+        let stamp = receipt("mr", "v", &prior, &None);
+        let mut fresh = diff();
+        fresh.omitted.push("extra.rs".into());
+        assert!(fresh.has_lines());
+        let check = |d: &Diff| verify_diff_receipt("mr", "v", d, &None, &stamp);
+        assert_eq!(check(&fresh).unwrap_err(), "incomplete");
+        assert_eq!(
+            verify_diff_receipt("mr", "v", &prior, &None, &receipt("mr", "v", &fresh, &None)).unwrap_err(),
+            "incomplete"
+        );
+        fresh.version_id += 1;
+        assert_eq!(check(&fresh).unwrap_err(), "changed");
+        fresh.version_id -= 1;
+        fresh.omitted.pop();
+        assert!(check(&fresh).is_ok());
+        fresh.files[0].lines[0].text.push('!');
+        assert_eq!(check(&fresh).unwrap_err(), "changed");
+    }
+    #[test]
+    fn draft_scope_unavailable_patch_cannot_invalidate_manual_edits() {
+        let mut d = diff();
+        let stamp = receipt("mr", "v", &d, &None);
+        for file in &mut d.files {
+            file.lines.clear();
+            file.reason = Some("collapsed");
+        }
+        assert_eq!(
+            verify_diff_receipt("mr", "v", &d, &None, &stamp).unwrap_err(),
+            "incomplete"
+        );
+        d.files.clear();
+        assert_eq!(
+            verify_diff_receipt("mr", "v", &d, &None, &stamp).unwrap_err(),
+            "incomplete"
+        );
     }
     fn result() -> Value {
         serde_json::from_str::<Value>(include_str!("../../dev/fixtures/claude-code.json")).unwrap()["privateReview"]

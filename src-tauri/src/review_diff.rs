@@ -4,7 +4,10 @@ use serde_json::json;
 
 const INVALID: &str = "incomplete";
 const CHANGED: &str = "changed";
+pub(crate) const METADATA_UNCONFIRMED: &str = "investigation_metadata_unconfirmed";
 const DENIED: &str = "denied";
+pub(crate) use crate::automation_store::ACCOUNT_CHANGED;
+use crate::automation_store::UNVERIFIED;
 pub(crate) const UNCONFIRMED: &str = "investigation_unconfirmed";
 pub(crate) const APPROVAL_UNKNOWN: &str = "approval_unknown";
 pub(crate) const NOT_REQUESTED: &str = "not_requested";
@@ -35,6 +38,12 @@ pub struct Line {
     pub old: Option<u32>,
     pub new: Option<u32>,
     pub text: String,
+}
+
+impl Diff {
+    pub(crate) fn has_lines(&self) -> bool {
+        self.files.iter().any(|patch| !patch.lines.is_empty())
+    }
 }
 
 fn range(raw: &str, prefix: char) -> Option<(u32, u32)> {
@@ -150,11 +159,20 @@ pub(crate) fn project(data: &Value) -> Result<Diff, String> {
 
 fn message(error: Failure) -> String {
     match error {
-        Failure::Denied | Failure::Origin => DENIED,
+        Failure::Account => ACCOUNT_CHANGED,
+        Failure::Denied | Failure::Lookup | Failure::Binding | Failure::Origin => DENIED,
         Failure::Limited(_) => "limited",
         _ => INVALID,
     }
     .into()
+}
+
+fn check_user(user: &Value, scope: &Scope) -> Result<(), String> {
+    match number(&user["id"]) {
+        Ok(id) if id == scope.user_id => Ok(()),
+        Ok(_) => Err(ACCOUNT_CHANGED.into()),
+        _ => Err(UNVERIFIED.into()),
+    }
 }
 
 fn fetch(
@@ -164,27 +182,34 @@ fn fetch(
     iid: u64,
     revision: &Value,
     automatic: Option<&crate::automation_policy::Rule>,
-    metadata_only: bool,
+    lookup: Lookup<'_>,
 ) -> Result<Diff, String> {
+    let metadata_only = lookup.metadata_only();
     let api_error = |failure| match failure {
+        Failure::Invalid if metadata_only => METADATA_UNCONFIRMED.to_owned(),
         Failure::Temporary if metadata_only => "investigation_temporary".to_owned(),
         other => message(other),
     };
     let get = |path: &str| api.get(path).map_err(api_error);
-    let user = || -> Result<(), String> {
-        if get("/user")?["id"] != scope.user_id {
-            return Err(DENIED.into());
-        }
-        Ok(())
-    };
+    let user = || check_user(&get("/user")?, scope);
     user()?;
     let (project_id, name) = api.project(repo).map_err(api_error)?;
     if project_id != scope.project_id {
         return Err(DENIED.into());
     }
     let root = format!("/projects/{project_id}/merge_requests/{iid}");
+    // An incomplete proof closes the reader without asserting that the version changed.
+    let pending = if metadata_only { METADATA_UNCONFIRMED } else { INVALID };
     let current = || -> Result<(u64, u64, String, String), String> {
         let mr = get(&root)?;
+        if ["iid", "project_id", "target_project_id", "source_project_id"]
+            .iter()
+            .any(|key| number(&mr[*key]).is_err())
+            || field(&mr["web_url"]).is_err()
+            || (metadata_only && field(&mr["author"]["username"]).is_err())
+        {
+            return Err(pending.into());
+        }
         if mr["iid"] != iid
             || mr["project_id"] != project_id
             || mr["target_project_id"] != project_id
@@ -194,16 +219,16 @@ fn fetch(
             return Err(DENIED.into());
         }
         // Perder a atribuição de um MR não revoga o acesso aos outros.
-        if !is_request(&mr, scope, iid, &mut HashSet::new()).map_err(message)? {
+        if !is_request(&mr, scope, iid, &mut HashSet::new()).map_err(api_error)? {
             user()?;
             return Err(NOT_REQUESTED.into());
         }
         let version = version_of(
             &mr,
-            field(&mr["source_branch"]).map_err(message)?,
-            field(&mr["target_branch"]).map_err(message)?,
+            field(&mr["source_branch"]).map_err(api_error)?,
+            field(&mr["target_branch"]).map_err(api_error)?,
         )
-        .ok_or(CHANGED)?;
+        .ok_or(pending)?;
         if json!(version) != *revision {
             return Err(CHANGED.into());
         }
@@ -226,28 +251,37 @@ fn fetch(
             }
         }
         Ok((
-            number(&mr["id"]).map_err(message)?,
-            number(&mr["author"]["id"]).map_err(message)?,
-            field(&mr["title"]).map_err(message)?.to_owned(),
+            number(&mr["id"]).map_err(api_error)?,
+            number(&mr["author"]["id"]).map_err(api_error)?,
+            field(&mr["title"]).map_err(api_error)?.to_owned(),
             mr["author"]["username"].as_str().unwrap_or_default().to_owned(),
         ))
     };
     let identity = current()?;
-    let matches = |v: &Value| {
-        v["merge_request_id"] == identity.0
+    let matches = |v: &Value| -> Result<bool, String> {
+        if number(&v["merge_request_id"]).is_err()
+            || ["base_commit_sha", "start_commit_sha", "head_commit_sha"]
+                .iter()
+                .any(|key| !v[*key].as_str().is_some_and(gitlab::full_sha))
+        {
+            return Err(pending.into());
+        }
+        Ok(v["merge_request_id"] == identity.0
             && v["base_commit_sha"] == revision["baseSha"]
             && v["start_commit_sha"] == revision["startSha"]
-            && v["head_commit_sha"] == revision["headSha"]
+            && v["head_commit_sha"] == revision["headSha"])
     };
-    let versions = get(&format!("{root}/versions?per_page=100&page=1"))?;
-    let version = versions
-        .as_array()
-        .and_then(|a| a.first())
-        .filter(|v| matches(v))
-        .ok_or(CHANGED)?;
-    let id = number(&version["id"]).map_err(message)?;
+    let latest_version = || {
+        let versions = get(&format!("{root}/versions?per_page=100&page=1"))?;
+        let version = versions.as_array().and_then(|a| a.first()).ok_or(pending)?;
+        if !matches(version)? {
+            return Err(CHANGED.into());
+        }
+        number(&version["id"]).map_err(api_error)
+    };
+    let id = latest_version()?;
     if metadata_only {
-        if identity.3.trim().is_empty() || current()? != identity {
+        if current()? != identity {
             return Err(CHANGED.into());
         }
         user()?;
@@ -259,14 +293,23 @@ fn fetch(
             omitted: vec![],
         });
     }
-    // Um patch grande ou ilegível não impede a conclusão local após conferir
-    // a versão e o acesso. Nenhum trecho fica habilitado para análise.
-    let detail = get(&format!("{root}/versions/{id}")).and_then(|data| {
-        if data["id"] != id || !matches(&data) {
-            return Err(CHANGED.into());
+    // Only the review screen may fall back to verified metadata on transport
+    // or decoding failure. A failed action must never look like a new version.
+    let detail = match api.get(&format!("{root}/versions/{id}")) {
+        Ok(data) => {
+            if number(&data["id"]).map_err(message)? != id || !matches(&data)? {
+                return Err(CHANGED.into());
+            }
+            project(&data)
         }
-        project(&data)
-    });
+        Err(Failure::Temporary | Failure::Invalid) if matches!(lookup, Lookup::Screen) => {
+            if latest_version()? != id {
+                return Err(CHANGED.into());
+            }
+            Err(INVALID.into())
+        }
+        Err(e) => return Err(api_error(e)),
+    };
     let mut diff = match detail {
         Ok(diff) => diff,
         Err(e) if e == INVALID => Diff {
@@ -292,14 +335,16 @@ fn fetch(
 
 // O identificador da UI só seleciona um escopo que o PR 1 já conferiu com a mesma credencial.
 pub(crate) fn connection(app: &tauri::AppHandle, scope: &Scope) -> Result<(String, String), String> {
-    connection_paths(app, scope, Lookup::Diff).map(|(token, repo, _)| (token, repo))
+    // Preserve the reason for a blocked publication without granting access on a missing origin.
+    connection_paths(app, scope, Lookup::Open).map(|(token, repo, _)| (token, repo))
 }
 
 type LocalPaths = Vec<std::path::PathBuf>;
 #[derive(Clone, Copy)]
-enum Lookup<'a> {
-    Diff,
+pub(crate) enum Lookup<'a> {
+    // Every regular diff action revalidates the same local and remote binding.
     Open,
+    Screen,
     Preview,
     Pinned(&'a std::path::Path, &'a str),
 }
@@ -336,17 +381,38 @@ fn connection_paths(
     {
         return Err(DENIED.into());
     }
-    let token = gitlab::stored_token(base).map_err(|_| DENIED)?;
     let ids = settings["reviewProjects"].as_array().ok_or(DENIED)?;
     let projects = store.get("projects").ok_or(DENIED)?;
-    select_paths(
+    verified_paths(
         projects.as_array().ok_or(DENIED)?,
         ids,
         scope,
-        token,
+        crate::automation_store::owner(base),
         lookup,
-        crate::review_investigation::origin,
     )
+}
+
+fn verified_paths(
+    projects: &[Value],
+    ids: &[Value],
+    scope: &Scope,
+    owner: Result<(String, u64), String>,
+    lookup: Lookup<'_>,
+) -> Result<(String, String, LocalPaths), String> {
+    let (token, user) = owner?;
+    if user != scope.user_id {
+        return Err(ACCOUNT_CHANGED.into());
+    }
+    // A freshly verified token still needs its own successful project listing.
+    // An older credential can explain the gap, never authorize the new one.
+    let key = credential_key(&scope.edition, &scope.instance, &token);
+    {
+        let scopes = SCOPES.lock().map_err(|_| DENIED)?;
+        if scopes.values().any(|prior| prior == scope) && !scopes.iter().any(|((k, _), s)| *k == key && s == scope) {
+            return Err(UNVERIFIED.into());
+        }
+    }
+    select_paths(projects, ids, scope, token, lookup, crate::review_investigation::origin)
 }
 
 fn select_paths(
@@ -412,26 +478,34 @@ fn select_paths(
     for local in selected {
         // Local URL rewrites may disappear under isolated Git. This blocks the
         // reader without revoking a still-valid remote diff.
-        let origin = if investigating {
-            match isolated_origin(local) {
-                Ok(remote) => Some(remote),
+        let path = if investigating {
+            let remote = match isolated_origin(local) {
+                Ok(remote) => remote,
                 Err(e) => {
                     if failure == DENIED || matches!(e.as_str(), "investigation_git" | "investigation_owner") {
                         failure = e;
                     }
                     continue;
                 }
-            }
+            };
+            let Some(path) = project_path(&remote, base) else {
+                if failure == DENIED {
+                    failure = "investigation_unsafe".into();
+                }
+                continue;
+            };
+            path
         } else {
-            review::origin(local)
-        };
-        let Some(path) = origin.and_then(|r| project_path(&r, base)) else {
-            if matches!(lookup, Lookup::Open) {
-                failure = UNCONFIRMED.into();
-            } else if investigating && failure == DENIED {
-                failure = "investigation_unsafe".into();
+            // Both opening and acting on a diff require a valid binding. An
+            // unreadable folder with a known credential is not a revocation.
+            match local_project(local, base) {
+                Ok(path) => path,
+                Err(Failure::LocalOrigin) => {
+                    failure = UNCONFIRMED.into();
+                    continue;
+                }
+                Err(_) => continue,
             }
-            continue;
         };
         let key = scope_key(edition, base, &token, &path.to_ascii_lowercase());
         if SCOPES.lock().map_err(|_| DENIED)?.get(&key) == Some(scope) {
@@ -459,10 +533,6 @@ fn select_paths(
 }
 
 pub(crate) fn open(app: &tauri::AppHandle, id: &str, revision: &str) -> Result<Diff, String> {
-    load_checked(app, id, revision, None, Lookup::Open).map(|(diff, _, _)| diff)
-}
-
-pub fn load(app: &tauri::AppHandle, id: &str, revision: &str) -> Result<Diff, String> {
     load_for(app, id, revision, None)
 }
 
@@ -472,7 +542,7 @@ pub(crate) fn load_for(
     revision: &str,
     automatic: Option<&crate::automation_policy::Rule>,
 ) -> Result<Diff, String> {
-    load_checked(app, id, revision, automatic, Lookup::Diff).map(|(diff, _, _)| diff)
+    load_checked(app, id, revision, automatic, Lookup::Open).map(|(diff, _, _)| diff)
 }
 
 pub(crate) fn investigation_target(
@@ -503,13 +573,16 @@ fn confirm_connection(
     // GitLab verifies path_with_namespace case-insensitively. Reordering
     // selected copies may change the spelling during a preview.
     let same_repo = latest_repo == repo || (metadata_only && latest_repo.eq_ignore_ascii_case(repo));
-    if latest_token != token || !same_repo {
+    if latest_token != token {
+        return Err(UNVERIFIED.into());
+    }
+    if !same_repo {
         return Err(DENIED.into());
     }
     Ok(())
 }
 
-fn load_checked(
+pub(crate) fn load_checked(
     app: &tauri::AppHandle,
     id: &str,
     revision: &str,
@@ -539,13 +612,14 @@ fn load_checked(
         iid,
         &serde_json::from_str(revision).map_err(|_| CHANGED)?,
         automatic,
-        metadata_only,
+        lookup,
     );
-    if matches!(&diff, Err(reason) if reason == CHANGED) && api.get("/user").map_err(message)?["id"] != scope.user_id {
-        return Err(DENIED.into());
+    if matches!(&diff, Err(reason) if reason == CHANGED) {
+        let user = api.get("/user").map_err(message)?;
+        check_user(&user, &scope)?;
     }
     if let Err(reason) = &diff
-        && matches!(reason.as_str(), DENIED | NOT_REQUESTED)
+        && matches!(reason.as_str(), DENIED | ACCOUNT_CHANGED | NOT_REQUESTED)
     {
         return Err(reason.clone());
     }
@@ -561,11 +635,15 @@ fn load_checked(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tiny_http::{Response, Server};
 
     fn read_case(case: &'static str) -> Result<Value, String> {
+        fixture_diff(case, None).map(|diff| json!(diff))
+    }
+
+    pub(crate) fn fixture_diff(case: &'static str, mode: Option<Lookup<'_>>) -> Result<Diff, String> {
         let server = Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let scope = Scope {
@@ -579,6 +657,7 @@ mod tests {
         std::thread::spawn(move || {
             let mut seen = 0;
             let mut users = 0;
+            let mut versions = 0;
             let root = "/projects/9/merge_requests/42";
             while let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(2)) {
                 assert_eq!(req.method().as_str(), "GET");
@@ -588,7 +667,20 @@ mod tests {
                 let body = match url {
                     "/user" => {
                         users += 1;
-                        json!({"id":if users>1 && matches!(case, "account" | "removed-account"){8}else{7}})
+                        match case {
+                            "auto-account-first" => json!({"id":8}),
+                            "auto-malformed" => json!({}),
+                            "account" | "removed-account" | "auto-account" | "screen-user-detail-503" if users > 1 => {
+                                json!({"id":8})
+                            }
+                            _ => json!({"id":7}),
+                        }
+                    }
+                    "/projects/g%2Frepo" if case.ends_with("project-url-missing") => {
+                        json!({"id":9,"path_with_namespace":"g/repo"})
+                    }
+                    "/projects/g%2Frepo" if case.ends_with("project-url-foreign") => {
+                        json!({"id":9,"path_with_namespace":"g/repo","web_url":"https://other.invalid/g/repo"})
                     }
                     "/projects/g%2Frepo" => {
                         json!({"id":9,"path_with_namespace":"g/repo","web_url":format!("{host}/g/repo")})
@@ -599,6 +691,18 @@ mod tests {
                             "web_url":format!("{host}/g/repo/-/merge_requests/42"),"draft":false,"state":"opened","author":{"id":8,"username":"ana"},
                             "reviewers":[{"id":7}],"source_branch":"feat","target_branch":"main","sha":"a".repeat(40),
                             "diff_refs":{"base_sha":"b".repeat(40),"head_sha":"a".repeat(40),"start_sha":"c".repeat(40)}});
+                        if case.ends_with("missing-user") {
+                            mr["author"]["username"] = Value::Null;
+                        }
+                        if case.ends_with("missing-project") {
+                            mr["project_id"] = Value::Null;
+                        }
+                        if case.ends_with("missing-author") {
+                            mr["author"]["id"] = Value::Null;
+                        }
+                        if case.ends_with("pending-refs") {
+                            mr["diff_refs"] = Value::Null;
+                        }
                         if seen > 1 {
                             match case {
                                 "head" => {
@@ -606,9 +710,11 @@ mod tests {
                                     mr["sha"] = json!("d".repeat(40));
                                 }
                                 "investigation-author" => mr["author"]["username"] = json!("other"),
-                                "title" => mr["title"] = json!("changed"),
+                                "title" | "screen-title-detail-503" => mr["title"] = json!("changed"),
                                 "target" => mr["target_branch"] = json!("other"),
-                                "reviewer" | "removed-account" => mr["reviewers"] = json!([]),
+                                "reviewer" | "removed-account" | "screen-removed-detail-503" => {
+                                    mr["reviewers"] = json!([])
+                                }
                                 "merged" | "closed" => mr["state"] = json!(case),
                                 "draft" => mr["draft"] = json!(true),
                                 "foreign" => mr["project_id"] = json!(10),
@@ -626,8 +732,36 @@ mod tests {
                         "auto-approved" if seen > 1 => json!({"approved_by":[{"user":{"id":7}}]}),
                         _ => json!({"approved_by":[]}),
                     },
-                    "/projects/9/merge_requests/42/versions" => json!([v]),
+                    "/projects/9/merge_requests/42/versions" if case.ends_with("pending-versions") => json!([]),
+                    "/projects/9/merge_requests/42/versions" => {
+                        versions += 1;
+                        if case.ends_with("missing-start") {
+                            v["start_commit_sha"] = Value::Null;
+                        }
+                        if case.ends_with("missing-base") {
+                            v["base_commit_sha"] = json!("partial");
+                        }
+                        if case.ends_with("missing-id") {
+                            v["merge_request_id"] = Value::Null;
+                        }
+                        if case.ends_with("different-sha") {
+                            v["head_commit_sha"] = json!("e".repeat(40));
+                        }
+                        if case.ends_with("missing-sha-list") {
+                            v["head_commit_sha"] = Value::Null;
+                        }
+                        if case == "screen-version-detail-503" && versions > 1 {
+                            v["id"] = json!(92);
+                        }
+                        json!([v])
+                    }
                     "/projects/9/merge_requests/42/versions/91" => {
+                        if case.ends_with("missing-sha") {
+                            v["head_commit_sha"] = Value::Null;
+                        }
+                        if case == "missing-id" {
+                            v["id"] = Value::Null;
+                        }
                         if case == "base" {
                             v["base_commit_sha"] = json!("f".repeat(40));
                         }
@@ -646,7 +780,11 @@ mod tests {
                     }
                     _ => panic!("unexpected {url}"),
                 };
-                let code = if case == "investigation-temporary" {
+                let code = if url.ends_with("/versions/91") && case.contains("detail-") {
+                    case.rsplit("detail-").next().unwrap().parse::<u16>().unwrap()
+                } else if case == "investigation-temporary"
+                    || (case == "second-503" && seen > 2 && url.ends_with("/versions/91"))
+                {
                     503
                 } else if case == "investigation-limited" {
                     429
@@ -655,6 +793,14 @@ mod tests {
                 } else {
                     200
                 };
+                if url.ends_with("/versions/91") && case.ends_with("oversize") {
+                    let _ = req.respond(Response::from_string("x".repeat(8_388_609)));
+                    continue;
+                }
+                if url.ends_with("/versions/91") && case.ends_with("malformed") {
+                    let _ = req.respond(Response::from_string("!"));
+                    continue;
+                }
                 req.respond(Response::from_string(body.to_string()).with_status_code(code))
                     .unwrap();
             }
@@ -672,11 +818,26 @@ mod tests {
         })).unwrap()
         });
         let metadata_only = case.starts_with("investigation");
-        let diff = fetch(&api, &scope, "g/repo", 42, &revision, automatic.as_ref(), metadata_only)?;
+        let lookup = if case.starts_with("investigation-pinned") {
+            Lookup::Pinned(std::path::Path::new("repo"), "g/repo")
+        } else if metadata_only {
+            Lookup::Preview
+        } else if case.starts_with("screen-") {
+            Lookup::Screen
+        } else {
+            Lookup::Open
+        };
+        let lookup = mode.unwrap_or(lookup);
+        let read = || fetch(&api, &scope, "g/repo", 42, &revision, automatic.as_ref(), lookup);
+        if case == "second-503" {
+            let first = read().unwrap();
+            assert!(first.has_lines() && first.version_id == 91);
+        }
+        let diff = read()?;
         if metadata_only {
             assert_eq!(diff.author, Some((8, "ana".into())));
         }
-        Ok(json!(diff))
+        Ok(diff)
     }
 
     fn repo_with_origin(remote: &str) -> std::path::PathBuf {
@@ -727,7 +888,7 @@ mod tests {
             .lock()
             .unwrap()
             .extend([(key, scope.clone()), (other_key, other.clone())]);
-        for mode in [Lookup::Open, Lookup::Diff, Lookup::Preview] {
+        for mode in [Lookup::Open, Lookup::Preview] {
             assert_eq!(select(&other, mode).unwrap().1, "group/other");
             assert_eq!(select(&scope, mode).unwrap_err(), DENIED);
         }
@@ -924,16 +1085,69 @@ mod tests {
         };
         let ids = [json!(1)];
         assert_eq!(check(&token, &ids), UNCONFIRMED);
-        assert_eq!(
-            select_paths(&projects, &ids, &scope, token.clone(), Lookup::Diff, |_| unreachable!()).unwrap_err(),
-            DENIED
-        );
         assert_eq!(check("new", &ids), DENIED);
         assert_eq!(check(&token, &[]), DENIED);
         SCOPES.lock().unwrap().remove(&key);
         assert_eq!(check(&token, &ids), DENIED);
     }
 
+    #[test]
+    fn draft_scope_connection_needs_a_current_owner_and_exact_scope() {
+        for edition in ["me", "personal"] {
+            let scope = Scope {
+                edition: edition.into(),
+                instance: "https://renew.invalid".into(),
+                user_id: 7,
+                project_id: 11,
+            };
+            let key = scope_key(edition, &scope.instance, "original", "g/repo");
+            SCOPES.lock().unwrap().insert(key, scope.clone());
+            let dir = repo_with_origin("https://renew.invalid/g/repo");
+            let projects = [json!({"id":1,"path":dir})];
+            let select = |owner| verified_paths(&projects, &[json!(1)], &scope, owner, Lookup::Open).map(|_| ());
+            assert_eq!(
+                select(Err("credential_unconfirmed".into())).unwrap_err(),
+                "credential_unconfirmed"
+            );
+            assert_eq!(select(Ok(("new".into(), 7))).unwrap_err(), "credential_unconfirmed");
+            assert_eq!(select(Ok(("other".into(), 8))).unwrap_err(), ACCOUNT_CHANGED);
+            assert_eq!(select(Ok(("original".into(), 7))), Ok(()));
+            SCOPES.lock().unwrap().remove(&key);
+            assert_eq!(select(Ok(("original".into(), 7))).unwrap_err(), DENIED);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    #[test]
+    fn draft_scope_explicit_foreign_origin_is_not_an_unreadable_alias() {
+        let scope = Scope {
+            edition: "me".into(),
+            instance: "https://example.invalid".into(),
+            user_id: 7,
+            project_id: 11,
+        };
+        let token = crate::automation_store::new_id().unwrap();
+        let key = scope_key("me", &scope.instance, &token, "g/repo");
+        SCOPES.lock().unwrap().insert(key, scope.clone());
+        for (remote, expected) in [
+            ("https://elsewhere.invalid/g/repo", DENIED),
+            ("https://example.invalid:8443/g/repo", DENIED),
+            ("team:g/repo", UNCONFIRMED),
+        ] {
+            let dir = repo_with_origin(remote);
+            let projects = [json!({"id":1,"path":dir})];
+            let result = select_paths(
+                &projects,
+                &[json!(1)],
+                &scope,
+                token.clone(),
+                Lookup::Open,
+                |_| unreachable!(),
+            );
+            assert_eq!(result.unwrap_err(), expected, "{remote}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        SCOPES.lock().unwrap().remove(&key);
+    }
     #[test]
     fn investigation_scope_revoked_during_origin_lookup_wins() {
         let scope = Scope {
@@ -969,7 +1183,10 @@ mod tests {
         assert!(check("original", "Group/Demo", true).is_ok());
         assert!(check("original", "group/demo", false).is_ok());
         assert_eq!(check("original", "Group/Demo", false).unwrap_err(), DENIED);
-        assert_eq!(check("changed", "group/demo", true).unwrap_err(), DENIED);
+        assert_eq!(
+            check("changed", "group/demo", true).unwrap_err(),
+            "credential_unconfirmed"
+        );
         assert_eq!(check("original", "group/another", true).unwrap_err(), DENIED);
     }
     #[test]
@@ -1001,6 +1218,13 @@ mod tests {
         assert_eq!(read_case("investigation-author").unwrap_err(), "changed");
     }
     #[test]
+    fn draft_scope_account_changed_while_checking_an_automatic_diff() {
+        for case in ["auto-account-first", "auto-account", "account", "removed-account"] {
+            assert_eq!(read_case(case).unwrap_err(), "account_changed", "{case}");
+        }
+        assert_eq!(read_case("auto-malformed").unwrap_err(), "credential_unconfirmed");
+    }
+    #[test]
     fn rechecks_auto_approval_and_filters_before_sending() {
         assert!(read_case("auto").is_ok());
         for case in ["auto-unknown", "auto-server-error"] {
@@ -1027,6 +1251,95 @@ mod tests {
         assert_eq!(result["omitted"].as_array().unwrap().len(), 1);
     }
     #[test]
+    fn draft_scope_screen_can_finish_without_patch_but_actions_stay_strict() {
+        for case in ["screen-detail-503", "screen-oversize", "screen-malformed"] {
+            let d = read_case(case).unwrap();
+            assert_eq!(d["versionId"], 91);
+            assert_eq!(d["files"], json!([]));
+            assert!(!d["omitted"].as_array().unwrap().is_empty());
+        }
+        for (case, expected) in [
+            ("missing-sha", INVALID),
+            ("screen-missing-sha", INVALID),
+            ("screen-missing-sha-list", INVALID),
+            ("investigation-missing-sha-list", "investigation_metadata_unconfirmed"),
+            ("missing-id", INVALID),
+            ("auto-detail-401", ACCOUNT_CHANGED),
+            ("screen-title-detail-503", CHANGED),
+            ("screen-user-detail-503", ACCOUNT_CHANGED),
+            ("screen-version-detail-503", CHANGED),
+            ("screen-removed-detail-503", NOT_REQUESTED),
+            ("screen-detail-403", DENIED),
+            ("screen-detail-404", DENIED),
+            ("screen-detail-401", ACCOUNT_CHANGED),
+            ("screen-detail-429", "limited"),
+            ("screen-detail-302", INVALID),
+            ("oversize", INVALID),
+            ("malformed", INVALID),
+        ] {
+            assert_eq!(read_case(case).unwrap_err(), expected);
+        }
+    }
+    #[test]
+    fn draft_scope_transport_failure_is_not_an_empty_diff() {
+        for (case, reason) in [
+            ("detail-503", INVALID),
+            ("second-503", INVALID),
+            ("detail-429", "limited"),
+            ("detail-403", DENIED),
+        ] {
+            assert_eq!(read_case(case).unwrap_err(), reason, "{case}");
+        }
+    }
+    #[test]
+    fn draft_scope_incomplete_reader_metadata_never_proves_a_new_version() {
+        for case in [
+            "screen-project-url-missing",
+            "missing-project",
+            "screen-missing-project",
+        ] {
+            assert_eq!(read_case(case).unwrap_err(), INVALID, "{case}");
+        }
+        assert_eq!(read_case("investigation-project-url-foreign").unwrap_err(), DENIED);
+        for case in [
+            "investigation-project-url-missing",
+            "investigation-missing-start",
+            "investigation-missing-base",
+            "investigation-missing-id",
+            "investigation-missing-author",
+            "investigation-missing-user",
+            "investigation-missing-project",
+            "investigation-pinned-missing-sha-list",
+            "investigation-pinned-pending-refs",
+            "investigation-pinned-pending-versions",
+        ] {
+            assert_eq!(
+                read_case(case).unwrap_err(),
+                "investigation_metadata_unconfirmed",
+                "{case}"
+            );
+        }
+        for case in ["investigation-different-sha", "investigation-pinned-different-sha"] {
+            assert_eq!(read_case(case).unwrap_err(), CHANGED);
+        }
+    }
+    #[test]
+    fn pending_diff_is_not_a_confirmed_change() {
+        for case in ["pending-refs", "pending-versions"] {
+            assert_eq!(read_case(case).unwrap_err(), INVALID, "{case}");
+            let reader = if case == "pending-refs" {
+                "investigation-pending-refs"
+            } else {
+                "investigation-pending-versions"
+            };
+            assert_eq!(
+                read_case(reader).unwrap_err(),
+                "investigation_metadata_unconfirmed",
+                "{reader}"
+            );
+        }
+    }
+    #[test]
     fn head_changed_during_read() {
         for case in [
             "head",
@@ -1041,7 +1354,9 @@ mod tests {
         ] {
             assert_eq!(
                 read_case(case).unwrap_err(),
-                if matches!(case, "account" | "foreign" | "foreign-closed" | "removed-account") {
+                if matches!(case, "account" | "removed-account") {
+                    ACCOUNT_CHANGED
+                } else if matches!(case, "foreign" | "foreign-closed") {
                     "denied"
                 } else {
                     "changed"

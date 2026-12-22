@@ -193,6 +193,7 @@ struct Summary {
     used: u8,
     baseline: bool,
     manual: usize,
+    uncovered: usize,
     finished: usize,
     failed: usize,
 }
@@ -301,14 +302,30 @@ fn observe(mr: &Incoming) -> Observation {
 
 #[derive(Default)]
 struct Outcomes {
+    account_changed: bool,
     uncertain: HashSet<String>,
     removed: HashSet<String>,
     denied: HashSet<u64>,
+    unconfirmed: HashSet<u64>,
 }
 impl Outcomes {
+    fn stopped(&self, project: u64) -> bool {
+        self.account_changed || self.denied.contains(&project) || self.unconfirmed.contains(&project)
+    }
+    fn invalidate_windows(&self, clock: &mut Clock) {
+        clock.windows.retain(|project, _| !self.stopped(*project));
+    }
     fn record(&mut self, summary: &mut Summary, project: u64, id: &str, outcome: Result<(), String>) {
         match outcome {
             Ok(()) => summary.finished += 1,
+            Err(e) if e == crate::incoming::review_diff::ACCOUNT_CHANGED => {
+                self.account_changed = true;
+                summary.failed += 1;
+            }
+            Err(e) if e == crate::incoming::review_diff::UNCONFIRMED => {
+                self.unconfirmed.insert(project);
+                summary.failed += 1;
+            }
             Err(e) if e == "denied" => {
                 self.denied.insert(project);
                 summary.failed += 1;
@@ -335,6 +352,9 @@ impl Outcomes {
         }
     }
     fn apply(&self, batches: &mut [Batch]) {
+        if self.account_changed {
+            return invalidate_account(batches);
+        }
         for batch in batches {
             if batch
                 .scope
@@ -344,6 +364,16 @@ impl Outcomes {
                 batch.rows.clear();
                 batch.state = "denied";
                 batch.message = Some("O acesso a este projeto mudou. Consulte os pedidos de novo.".into());
+            } else if batch
+                .scope
+                .as_ref()
+                .is_some_and(|s| self.unconfirmed.contains(&s.project_id))
+            {
+                *batch = Batch::failed(
+                    batch.local_project_ids.clone(),
+                    None,
+                    crate::incoming::Failure::LocalOrigin,
+                );
             } else {
                 batch.rows.retain(|mr| !self.removed.contains(&mr.id));
                 for mr in &mut batch.rows {
@@ -356,7 +386,173 @@ impl Outcomes {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Job<'a> {
+    rule: &'a Rule,
+    project: u64,
+    iid: u64,
+    id: &'a str,
+    revision: &'a str,
+}
+
+fn run_jobs<'a>(
+    jobs: impl IntoIterator<Item = Job<'a>>,
+    clock: &Mutex<Clock>,
+    summary: &mut Summary,
+    check: impl Fn(PollCheck<'_>) -> Result<(), String>,
+    mut run: impl FnMut(Job<'a>, &mut Summary, &dyn Fn() -> Result<(), String>) -> Result<(), String>,
+) -> Result<Outcomes, String> {
+    let mut outcomes = Outcomes::default();
+    for job in jobs {
+        if job.rule.remote_ids.iter().any(|&project| outcomes.stopped(project)) {
+            continue;
+        }
+        let allowed = || check(PollCheck::Running(job.rule));
+        let outcome = run(job, summary, &allowed);
+        if outcome.as_ref().err().map(String::as_str) == Some(automation_store::UNVERIFIED) {
+            clock.lock().map_err(|_| BLOCKED)?.windows.clear();
+            return Err(automation_store::UNVERIFIED.into());
+        }
+        outcomes.record(summary, job.project, job.id, outcome);
+    }
+    if outcomes.account_changed || !outcomes.denied.is_empty() || !outcomes.unconfirmed.is_empty() {
+        let mut clock = clock.lock().map_err(|_| BLOCKED)?;
+        outcomes.invalidate_windows(&mut clock);
+    }
+    let final_check = check(PollCheck::Finish);
+    if outcomes.account_changed && final_check.is_err() {
+        return Err(automation_store::ACCOUNT_CHANGED.into());
+    }
+    final_check?;
+    Ok(outcomes)
+}
+
 use automation_store::PollCheck;
+
+fn check_batch_owner(batches: &mut [Batch], user: u64) {
+    if batches
+        .iter()
+        .any(|b| b.loss == Some("account") || b.scope.as_ref().is_some_and(|s| s.user_id != user))
+    {
+        invalidate_account(batches);
+    }
+}
+
+fn invalidate_account(batches: &mut [Batch]) {
+    for batch in batches {
+        *batch = Batch::failed(
+            std::mem::take(&mut batch.local_project_ids),
+            None,
+            crate::incoming::Failure::Account,
+        );
+    }
+}
+
+fn plan_jobs<'a>(
+    batches: &'a [Batch],
+    rules: &'a [Rule],
+    user: u64,
+    base: &str,
+    clock: &mut Clock,
+    ledger: &mut Ledger,
+    summary: &mut Summary,
+) -> Result<Vec<Job<'a>>, String> {
+    let mut jobs = vec![];
+    let mut previous = std::mem::take(&mut clock.windows);
+    let mut confirmed = vec![];
+    let prior_coverage: HashSet<_> = previous.keys().copied().collect();
+    for batch in batches {
+        let Some(scope) = batch.scope.as_ref() else {
+            summary.failed += 1;
+            continue;
+        };
+        let project = scope.project_id;
+        let expected: HashSet<_> = rules
+            .iter()
+            .flat_map(|r| r.project_ids.iter().zip(&r.remote_ids))
+            .filter_map(|(id, p)| (*p == project).then_some(id))
+            .collect();
+        if batch.state != "complete"
+            || batch.history_unavailable
+            || batch.history_warning.is_some()
+            || expected.is_empty()
+            || expected != batch.local_project_ids.iter().collect()
+            || scope.user_id != user
+            || scope.instance != base.trim_end_matches('/')
+            || batch.rows.iter().any(|mr| mr.scope != *scope)
+        {
+            summary.failed += 1;
+            continue;
+        }
+        confirmed.push((project, batch));
+    }
+    // Availability gates dispatch, not the generation of other rules on this project.
+    // Observe eligible versions once, even when they must stay manual.
+    let covered: HashSet<_> = confirmed.iter().map(|(project, _)| *project).collect();
+    for (project, batch) in confirmed {
+        let mut window = previous.remove(&project).unwrap_or_default();
+        let generation = serde_json::to_string(
+            &rules
+                .iter()
+                .filter(|r| r.remote_ids.contains(&project))
+                .map(|r| (&r.id, r.version))
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|_| BLOCKED)?;
+        summary.baseline |= window.generation != generation;
+        let mut rows: Vec<_> = batch.rows.iter().map(observe).collect();
+        rows.extend(batch.drafts.iter().map(|id| Observation {
+            id: id.clone(),
+            revision: None,
+            eligible: false,
+        }));
+        for (index, trigger) in window.reconcile(ledger, &generation, Some(&rows)) {
+            let mr = &batch.rows[index];
+            if let Some(rule) = rules.iter().find(|r| r.trigger == trigger && applies(r, mr))
+                && let Some(v) = &mr.revision
+            {
+                if !rule.remote_ids.iter().all(|p| covered.contains(p)) {
+                    summary.manual += 1;
+                    summary.uncovered += 1;
+                    continue;
+                }
+                // The first complete snapshot of a joint rule, including after a gap,
+                // is a baseline. An independent rule on the same project may already be ready.
+                if !rule.remote_ids.iter().all(|p| prior_coverage.contains(p)) {
+                    summary.manual += 1;
+                    continue;
+                }
+                jobs.push(Job {
+                    project,
+                    rule,
+                    iid: mr.iid,
+                    id: &mr.id,
+                    revision: v,
+                });
+            }
+        }
+        // A request first seen without a revision must not become deferred work
+        // for a rule that could not establish a complete baseline.
+        for mr in batch.rows.iter().filter(|mr| mr.revision.is_none()) {
+            for rule in rules.iter().filter(|r| {
+                applies(r, mr)
+                    && r.remote_ids
+                        .iter()
+                        .any(|p| !covered.contains(p) || !prior_coverage.contains(p))
+            }) {
+                if rule.trigger == "reviewRequested" {
+                    window.pending.remove(&mr.id);
+                }
+                if rule.trigger == "newRevision" {
+                    window.prior.remove(&mr.id);
+                }
+            }
+        }
+        clock.windows.insert(project, window);
+    }
+
+    Ok(jobs)
+}
 
 struct Account {
     started: SystemTime,
@@ -377,9 +573,10 @@ impl Account {
     }
     fn process(&self, mut batches: Vec<Batch>, rules: Vec<Rule>) -> Result<Poll, String> {
         self.rules(PollCheck::Finish)?;
+        check_batch_owner(&mut batches, self.user);
         let dir = self.app.path().app_data_dir().map_err(|_| BLOCKED)?;
         let mut summary = Summary::default();
-        let mut jobs = vec![];
+        let jobs;
         let day = today()?;
         {
             let mut storage = Storage::open(&dir)?;
@@ -390,105 +587,63 @@ impl Account {
                 summary.used = storage.state.used;
             }
             let mut clock = CLOCK.lock().map_err(|_| BLOCKED)?;
-            let mut previous = std::mem::take(&mut clock.windows);
-            for batch in &batches {
-                let Some(scope) = batch.scope.as_ref() else {
-                    summary.failed += 1;
-                    continue;
-                };
-                let project = scope.project_id;
-                let expected: HashSet<_> = rules
-                    .iter()
-                    .flat_map(|r| r.project_ids.iter().zip(&r.remote_ids))
-                    .filter_map(|(id, p)| (*p == project).then_some(id))
-                    .collect();
-                if batch.state != "complete"
-                    || batch.history_unavailable
-                    || batch.history_warning.is_some()
-                    || expected.is_empty()
-                    || expected != batch.local_project_ids.iter().collect()
-                    || scope.user_id != self.user
-                    || scope.instance != self.base.trim_end_matches('/')
-                    || batch.rows.iter().any(|mr| mr.scope != *scope)
-                {
-                    summary.failed += 1;
-                    continue;
-                }
-                let mut window = previous.remove(&project).unwrap_or_default();
-                let generation = serde_json::to_string(
-                    &rules
-                        .iter()
-                        .filter(|r| r.remote_ids.contains(&project))
-                        .map(|r| (&r.id, r.version))
-                        .collect::<Vec<_>>(),
-                )
-                .map_err(|_| BLOCKED)?;
-                summary.baseline |= window.generation != generation;
-                let mut rows: Vec<_> = batch.rows.iter().map(observe).collect();
-                rows.extend(batch.drafts.iter().map(|id| Observation {
-                    id: id.clone(),
-                    revision: None,
-                    eligible: false,
-                }));
-                for (index, trigger) in window.reconcile(&mut storage.state, &generation, Some(&rows)) {
-                    let mr = &batch.rows[index];
-                    if let Some(rule) = rules.iter().find(|r| r.trigger == trigger && applies(r, mr))
-                        && let Some(v) = &mr.revision
-                    {
-                        jobs.push((rule, project, mr.iid, &mr.id, v));
-                    }
-                }
-                clock.windows.insert(project, window);
-            }
+            jobs = plan_jobs(
+                &batches,
+                &rules,
+                self.user,
+                &self.base,
+                &mut clock,
+                &mut storage.state,
+                &mut summary,
+            )?;
             // Always persist all observations, including overflow, before considering work.
             storage.save()?;
         }
-        let mut outcomes = Outcomes::default();
-        for (rule, project, iid, id, revision) in jobs {
-            if outcomes.denied.contains(&project) {
-                continue;
-            }
-            if !timely(self.started) || summary.used >= LIMIT || today()? != day {
-                summary.manual += 1;
-                continue;
-            }
-            let key = version_key(id, revision);
-            let allowed = || self.rules(PollCheck::Running(rule)).is_ok();
-            let reserve = || {
-                let mut storage = Storage::open(&dir)?;
-                if !timely(self.started) || day != today()? || !storage.state.reserve(&key, day) {
+        let outcomes = run_jobs(
+            jobs,
+            &CLOCK,
+            &mut summary,
+            |phase| self.rules(phase).map(|_| ()),
+            |Job {
+                 project,
+                 id,
+                 rule,
+                 iid,
+                 revision,
+             },
+             summary,
+             allowed| {
+                if !timely(self.started) || summary.used >= LIMIT || today()? != day {
                     return Err("manual".into());
                 }
-                storage.save()?;
-                summary.used = storage.state.used;
-                let _ = self.app.emit(
-                    "review://progress",
-                    serde_json::json!({"pollId":self.poll_id,"projectId":project,"iid":iid}),
-                );
-                Ok(())
-            };
-            let outcome = review_runner::run_automatic(
-                &self.app,
-                rule,
-                id,
-                revision,
-                self.linked_cards.get(id).map(String::as_str),
-                allowed,
-                reserve,
-            );
-            outcomes.record(&mut summary, project, id, outcome);
-        }
-        self.rules(PollCheck::Finish)?;
+                let key = version_key(id, revision);
+                let reserve = || {
+                    let mut storage = Storage::open(&dir)?;
+                    if !timely(self.started) || day != today()? || !storage.state.reserve(&key, day) {
+                        return Err("manual".into());
+                    }
+                    storage.save()?;
+                    summary.used = storage.state.used;
+                    let _ = self.app.emit(
+                        "review://progress",
+                        serde_json::json!({"pollId":self.poll_id,"projectId":project,"iid":iid}),
+                    );
+                    Ok(())
+                };
+                review_runner::run_automatic(
+                    &self.app,
+                    rule,
+                    id,
+                    revision,
+                    self.linked_cards.get(id).map(String::as_str),
+                    allowed,
+                    reserve,
+                )
+            },
+        )?;
         outcomes.apply(&mut batches);
         if summary.finished > 0 {
             crate::review_store::mark_ready(&self.app, &dir, &mut batches);
-        }
-        if !outcomes.denied.is_empty() {
-            CLOCK
-                .lock()
-                .map_err(|_| BLOCKED)?
-                .windows
-                .retain(|project, _| !outcomes.denied.contains(project));
         }
         Ok(Poll { batches, summary })
     }
@@ -561,6 +716,406 @@ mod tests {
             .map(|(i, _)| i)
             .collect()
     }
+    fn automatic_rule(remote_ids: &[u64]) -> Rule {
+        let ids: Vec<_> = ["a", "b"].into_iter().take(remote_ids.len()).collect();
+        serde_json::from_value(serde_json::json!({
+            "id":"r","name":"Review","version":1,"mode":"auto","trigger":"reviewRequested","action":"privateReview",
+            "projectIds":ids,"remoteIds":remote_ids,"where":{},"profileId":"review","comparePrevious":false,
+            "instructions":"","localTime":""
+        }))
+        .unwrap()
+    }
+    #[test]
+    fn draft_scope_authorization_during_work_and_before_return() {
+        let rule = automatic_rule(&[9]);
+        let job = Job {
+            project: 9,
+            id: "mr",
+            iid: 42,
+            revision: "v",
+            rule: &rule,
+        };
+        let lost = run_jobs(
+            [job],
+            &Mutex::new(Clock::default()),
+            &mut Summary::default(),
+            |phase| match phase {
+                PollCheck::Running(_) => Err("account_changed".into()),
+                _ => Err("credential_unconfirmed".into()),
+            },
+            |_, _, allowed| allowed(),
+        );
+        assert_eq!(lost.err().as_deref(), Some("account_changed"));
+        for paused in [true, false] {
+            let calls = std::cell::Cell::new(0);
+            let mut summary = Summary::default();
+            let result = run_jobs(
+                [job],
+                &Mutex::new(Clock::default()),
+                &mut summary,
+                |phase| match phase {
+                    PollCheck::Running(current) => {
+                        assert_eq!(current.id, rule.id);
+                        calls.set(calls.get() + 1);
+                        if paused && calls.get() > 1 {
+                            Err("interrupted".into())
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    PollCheck::Finish if !paused => Err("account_changed".into()),
+                    _ => Ok(()),
+                },
+                |_, _, allowed| {
+                    allowed()?;
+                    allowed()
+                },
+            );
+            assert_eq!(calls.get(), 2);
+            if paused {
+                assert!(result.is_ok());
+                assert_eq!((summary.finished, summary.manual), (0, 1));
+            } else {
+                assert_eq!(result.err().as_deref(), Some("account_changed"));
+            }
+        }
+    }
+
+    #[test]
+    fn draft_scope_scheduler_stops_jobs_and_invalidates_their_windows() {
+        for error in [
+            "denied",
+            "investigation_unconfirmed",
+            "account_changed",
+            "credential_unconfirmed",
+        ] {
+            let clock = Mutex::new(Clock::default());
+            for project in [11, 12] {
+                clock.lock().unwrap().windows.insert(project, Window::default());
+            }
+            let mut seen = vec![];
+            let mut summary = Summary::default();
+            let multi = automatic_rule(&[11, 12]);
+            let independent = automatic_rule(&[12]);
+            let job = |project, id, rule| Job {
+                project,
+                id,
+                rule,
+                iid: 42,
+                revision: "v",
+            };
+            let result = run_jobs(
+                [
+                    job(11, "a", &multi),
+                    job(11, "b", &multi),
+                    job(12, "same-rule", &multi),
+                    job(12, "c", &independent),
+                ],
+                &clock,
+                &mut summary,
+                |_| Ok(()),
+                |Job { project, id, .. }, _, _| {
+                    seen.push(id);
+                    if project == 11 { Err(error.into()) } else { Ok(()) }
+                },
+            );
+            let global = matches!(error, "account_changed" | "credential_unconfirmed");
+            assert_eq!(seen, if global { vec!["a"] } else { vec!["a", "c"] }, "{error}");
+            assert_eq!(
+                result.err().as_deref(),
+                (error == "credential_unconfirmed").then_some(error)
+            );
+            let clock = clock.lock().unwrap();
+            assert!(!clock.windows.contains_key(&11), "{error}");
+            assert_eq!(clock.windows.contains_key(&12), !global, "{error}");
+        }
+    }
+
+    #[test]
+    fn draft_scope_rule_coverage_does_not_reset_a_healthy_project() {
+        for (solo, outage, swap, reverse) in [
+            (true, true, false, false),
+            (false, true, false, true),
+            (true, false, false, true),
+            (false, false, false, false),
+            (true, true, true, true),
+            (true, false, true, false),
+        ] {
+            let mut group = automatic_rule(&[9, 10]);
+            group.id = "joint".into();
+            let mut independent = automatic_rule(&[9]);
+            independent.trigger = "newRevision".into();
+            independent.id = "only-a".into();
+            if swap {
+                std::mem::swap(&mut group.trigger, &mut independent.trigger);
+            }
+            assert!(
+                group.valid(true)
+                    && independent.valid(true)
+                    && group.valid(false)
+                    && independent.valid(false)
+                    && !group.overlaps(&independent)
+            );
+            let mut rules = vec![group];
+            if solo {
+                rules.push(independent);
+            }
+            let (mut clock, mut ledger) = (Clock::default(), Ledger::default());
+            let mut batches = crate::incoming::tests::query_raw("other200");
+            if reverse {
+                batches.reverse();
+            }
+            let a = batches.iter().position(|b| b.local_project_ids == ["a"]).unwrap();
+            let b = 1 - a;
+            let scope = batches[a].scope.clone().unwrap();
+            let row = |id: &str| {
+                let mut r = crate::incoming::tests::query_raw("ok").remove(0).rows.remove(0);
+                r.id = id.to_owned();
+                r.my_approval = "absent";
+                r.scope = scope.clone();
+                r.revision = Some("v1".into());
+                r
+            };
+            batches[a].rows = vec![row("m1")];
+            for i in 1..=5 {
+                if i == 3 {
+                    batches[a].rows[0].revision = Some("v2".into());
+                    batches[a].rows.push(row("m2"));
+                }
+                if i == 5 {
+                    batches[a].rows.push(row("m3"));
+                }
+                batches[b].history_unavailable = i == 3 && outage && reverse;
+                batches[b].state = if i == 3 && outage && !reverse {
+                    "error"
+                } else {
+                    "complete"
+                };
+                let mut summary = Summary::default();
+                let jobs = plan_jobs(
+                    &batches,
+                    &rules,
+                    7,
+                    &scope.instance,
+                    &mut clock,
+                    &mut ledger,
+                    &mut summary,
+                )
+                .unwrap();
+                let desc: Vec<_> = jobs.iter().map(|j| (j.rule.id.as_str(), j.id, j.revision)).collect();
+                let mut expected = vec![];
+                if i == 3 {
+                    if swap && !outage {
+                        expected.push(("joint", "m1", "v2"));
+                    }
+                    if !swap && solo {
+                        expected.push(("only-a", "m1", "v2"));
+                    }
+                    if !swap && !outage {
+                        expected.push(("joint", "m2", "v1"));
+                    }
+                    if swap && solo {
+                        expected.push(("only-a", "m2", "v1"));
+                    }
+                }
+                if i == 5 {
+                    expected.push((if swap { "only-a" } else { "joint" }, "m3", "v1"));
+                }
+                assert_eq!(
+                    desc, expected,
+                    "poll {i}, independent={solo}, outage={outage}, swap={swap}"
+                );
+                assert_eq!(summary.manual, usize::from(i == 3 && outage));
+                assert_eq!(summary.used, 0);
+            }
+        }
+    }
+    #[test]
+    fn draft_scope_first_complete_rule_poll_and_pending_work_stay_manual() {
+        for (start, delay) in [(true, false), (false, true), (false, false)] {
+            let mut batches = crate::incoming::tests::query_raw("other200");
+            let a = batches.iter().position(|b| b.local_project_ids == ["a"]).unwrap();
+            let b = 1 - a;
+            let base = batches[a].scope.as_ref().unwrap().instance.clone();
+            let mut copy = automatic_rule(&[9]);
+            copy.project_ids[0] = "copy".into();
+            copy.id = "copy".into();
+            copy.trigger = "newRevision".into();
+            batches[a].local_project_ids.push("copy".into());
+            let rules = [automatic_rule(&[9, 10]), copy];
+            let (mut clock, mut ledger) = (Clock::default(), Ledger::default());
+            let mut count = |items: &[Batch]| {
+                plan_jobs(
+                    items,
+                    &rules,
+                    7,
+                    &base,
+                    &mut clock,
+                    &mut ledger,
+                    &mut Summary::default(),
+                )
+                .unwrap()
+                .len()
+            };
+            let mut new = std::mem::take(&mut batches[a].rows);
+            new[0].my_approval = "absent";
+            let version = new[0].revision.clone();
+            if !start {
+                assert_eq!(count(&batches), 0);
+            }
+            batches[b].history_unavailable = true;
+            if !start {
+                new[0].revision = None;
+                batches[a].rows = std::mem::take(&mut new);
+            }
+            assert_eq!(count(&batches), 0);
+            batches[b].history_unavailable = false;
+            if start {
+                batches[a].rows = new;
+            }
+            if !delay {
+                batches[a].rows[0].revision = version.clone();
+            }
+            assert_eq!(count(&batches), 0, "first full poll start={start}");
+            batches[a].rows[0].revision = version;
+            assert_eq!(count(&batches), 0, "delayed metadata");
+            batches[a].rows[0].id = "new".into();
+            assert_eq!(count(&batches), 1);
+        }
+    }
+
+    #[test]
+    fn draft_scope_delayed_revision_after_recovery_stays_manual() {
+        let mut batches = crate::incoming::tests::query_raw("other200");
+        let a = batches.iter().position(|b| b.local_project_ids == ["a"]).unwrap();
+        let b = 1 - a;
+        let base = batches[a].scope.as_ref().unwrap().instance.clone();
+        let mut rule = automatic_rule(&[9, 10]);
+        rule.trigger = "newRevision".into();
+        let (mut clock, mut ledger) = (Clock::default(), Ledger::default());
+        batches[a].rows[0].my_approval = "absent";
+        for (revision, gap, expected) in [
+            (Some("v1"), false, 0),
+            (None, true, 0),
+            (None, false, 0),
+            (Some("v2"), false, 0),
+            (Some("v3"), false, 1),
+        ] {
+            batches[b].history_unavailable = gap;
+            batches[a].rows[0].revision = revision.map(str::to_owned);
+            let jobs = plan_jobs(
+                &batches,
+                std::slice::from_ref(&rule),
+                7,
+                &base,
+                &mut clock,
+                &mut ledger,
+                &mut Summary::default(),
+            )
+            .unwrap();
+            assert_eq!(jobs.len(), expected, "revision={revision:?}, gap={gap}");
+            assert_eq!(ledger.used, 0);
+            assert!(ledger.reserved.is_empty());
+        }
+    }
+
+    #[test]
+    fn draft_scope_partial_rule_cannot_queue_work_for_a_different_remote() {
+        for failure in ["missing", "wrong", "unavailable", "complete"] {
+            let mut batches = crate::incoming::tests::query_raw("other200");
+            let a = batches.iter().position(|b| b.local_project_ids == ["a"]).unwrap();
+            let b = 1 - a;
+            let base = batches[a].scope.as_ref().unwrap().instance.clone();
+            let rule = automatic_rule(&[9, 10]);
+            let mut rows = std::mem::take(&mut batches[a].rows);
+            rows[0].my_approval = "absent";
+            let rules = [rule];
+            let (mut clock, mut ledger) = (Clock::default(), Ledger::default());
+            let mut count = |items: &[Batch]| {
+                plan_jobs(
+                    items,
+                    &rules,
+                    7,
+                    &base,
+                    &mut clock,
+                    &mut ledger,
+                    &mut Summary::default(),
+                )
+                .unwrap()
+                .len()
+            };
+            assert_eq!(count(&batches), 0);
+            batches[a].rows = rows;
+            match failure {
+                "missing" => batches[b] = Batch::failed(vec!["b".into()], None, crate::incoming::Failure::LocalOrigin),
+                "wrong" => batches[b].scope.as_mut().unwrap().project_id = 14,
+                "unavailable" => batches[b].history_unavailable = true,
+                _ => {}
+            }
+            assert_eq!(count(&batches), usize::from(failure == "complete"), "{failure}");
+        }
+    }
+
+    #[test]
+    fn draft_scope_mixed_accounts_stop_even_jobs_for_other_projects() {
+        let batch = |project, user| {
+            let scope = crate::incoming::Scope {
+                edition: "me".into(),
+                instance: "https://example.invalid".into(),
+                user_id: user,
+                project_id: project,
+            };
+            let mut b = Batch::failed(
+                vec![project.to_string()],
+                Some(scope),
+                crate::incoming::Failure::Temporary,
+            );
+            b.state = "complete";
+            b
+        };
+        let mut after = vec![batch(11, 7), batch(12, 7)];
+        let mut outcomes = Outcomes::default();
+        outcomes.record(&mut Summary::default(), 11, "mr", Err("account_changed".into()));
+        assert!(outcomes.stopped(12));
+        outcomes.apply(&mut after);
+        assert!(after.iter().all(|b| b.loss == Some("account") && b.scope.is_none()));
+        let mut batches = vec![batch(11, 7), batch(12, 8)];
+        check_batch_owner(&mut batches, 7);
+        assert!(
+            batches
+                .iter()
+                .all(|b| b.loss == Some("account") && b.scope.is_none() && b.rows.is_empty())
+        );
+    }
+    #[test]
+    fn draft_scope_unconfirmed_during_analysis_hides_the_batch_without_denial() {
+        let mut outcomes = Outcomes::default();
+        let mut summary = Summary::default();
+        let mut batch = Batch::failed(
+            vec!["a".into()],
+            Some(crate::incoming::Scope {
+                edition: "me".into(),
+                instance: "https://example.invalid".into(),
+                user_id: 7,
+                project_id: 11,
+            }),
+            crate::incoming::Failure::Temporary,
+        );
+        batch.state = "complete";
+        outcomes.record(&mut summary, 11, "mr", Err("investigation_unconfirmed".into()));
+        assert!(outcomes.stopped(11));
+        assert!(!outcomes.stopped(12));
+        let mut clock = Clock::default();
+        clock.windows.insert(11, Window::default());
+        clock.windows.insert(12, Window::default());
+        outcomes.invalidate_windows(&mut clock);
+        assert!(!clock.windows.contains_key(&11));
+        assert!(clock.windows.contains_key(&12));
+        outcomes.apply(std::slice::from_mut(&mut batch));
+        assert_eq!(batch.state, "error");
+        assert!(batch.scope.is_none());
+    }
+
     #[test]
     fn lost_request_or_project_does_not_discard_other_runs() {
         let mut results = Outcomes::default();

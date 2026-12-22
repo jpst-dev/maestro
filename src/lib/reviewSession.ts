@@ -22,6 +22,8 @@ export type ReviewSnapshot = {
   profile: Omit<AgentProfile, "name"> | null; history: ReviewRun[] | null; blocked: string | null;
 };
 const messages:Record<string,string> = {
+  investigation_metadata_unconfirmed: "Não foi possível confirmar os dados da versão no GitLab. Confira o diff novamente para continuar.",
+  review_unconfirmed: "Não foi possível confirmar o acesso a esta revisão. Atualize para tentar novamente.",
   investigation_unconfirmed: "Não foi possível confirmar a origem do projeto. Confira o diff novamente para continuar.",
   changed: "A versão ou o perfil mudou. Consulte os pedidos novamente.",
   denied: "Não foi possível confirmar seu acesso e o pedido de revisão. Consulte a fila novamente.",
@@ -30,6 +32,7 @@ const messages:Record<string,string> = {
   question: "A pergunta está vazia ou excedeu 4.000 bytes.",
   requirement: "Descrição indisponível, vazia ou longa demais. Você pode seguir só com o diff.",
   context_key: "Não foi possível usar a chave local do contexto. Você pode seguir só com o diff.",
+  analysis_changed: "A análise não está mais disponível. Atualize a revisão.",
   context_changed: "O vínculo, o acesso ou o conteúdo mudou. Confira o card antes de incluí-lo novamente.",
   busy: "Outra análise está em andamento. Atualize a leitura quando ela terminar.",
   newer_history: "O histórico foi salvo por um Maestro mais recente. Atualize o Maestro para analisar. O arquivo foi preservado.",

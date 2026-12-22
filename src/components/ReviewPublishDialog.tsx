@@ -11,15 +11,17 @@ type Props = {
   mr:ReviewItem; run:ReviewRun; diff:ReviewSnapshot["diff"]; card:Requirement|null;
   cache?:PublicationDrafts; account?:string|null; canWrite?:boolean;
   onInterrupted?:(rows:Outcome[])=>void;
+  connectionLost?:(reason:unknown)=>boolean;
   simulation:boolean; close:()=>void; onLoss?:(code:string)=>void;
 };
 type Confirmation = {id:string;items:Draft[];prior?:Record<number,number>};
-export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,simulation,close,onLoss,onInterrupted}:Props) {
+export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,simulation,close,onLoss,connectionLost,onInterrupted}:Props) {
   const dialog=useRef<HTMLDialogElement>(null);
   const title=useRef<HTMLHeadingElement>(null);
-  const [items,setItems]=useState(()=>cache?.read(run,diff.versionId) ?? initialDrafts(run));
+  const [pending,setPending]=useState(()=>cache?.reference(run,diff.versionId));
+  const [items,setItems]=useState(()=>initialDrafts(run));
   const update=(drafts:Draft[],sending?:number[])=>{
-    cache?.save(run,diff.versionId,drafts,sending);
+    cache?.save(run,diff.versionId,drafts,mr,sending);
     setItems(drafts);
   };
   const [selected,select]=useState(new Set<number>());
@@ -27,6 +29,7 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
   const [confirmation,confirm]=useState<Confirmation>();
   const [busy,work]=useState("Conferindo envios…");
   const [problem,fail]=useState("");
+  const [suggestionsOnly,showSuggestions]=useState(false);
   const [checked,ready]=useState(false);
   const [copied,copy]=useState<number>();
   const [finished,finish]=useState(false);
@@ -43,20 +46,59 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
     discard(); confirm(undefined); finish(false); fail(""); copy(undefined);
     title.current?.focus();
   };
+  const hideEdit=()=>{
+    const ref=cache?.reference(run,diff.versionId);
+    if(ref){
+      setPending(ref);
+      setItems(initialDrafts(run));
+      showSuggestions(false);
+      select(new Set());
+      ready(false);
+      copy(undefined);
+    }
+  };
   const error=(e:unknown)=>{
     const code=e instanceof ReviewError ? e.code : "";
     fail(publicationError(code));
-    if (["denied","not_requested","changed","context_changed","requirement"].includes(code)) onLoss?.(code);
+    if(!pending && ["permission","limited","incomplete"].includes(code))hideEdit();
+    if (["denied","not_requested","changed","analysis_changed","context_changed","investigation_unconfirmed"].includes(code) ||
+      (!pending && code==="requirement")) onLoss?.(code);
   };
   const check=async (drafts:Draft[])=>{
     if(lock.current || !live.current)return;
     lock.current=true;
+    const ticket=pending ?? cache?.reference(run,diff.versionId);
     work(drafts.length?"Conferindo posições…":"Conferindo envios…"); fail(""); ready(false); copy(undefined);
     try {
-      const result=await prepareDiscussions(run,diff.versionId,card,drafts);
+      showSuggestions(false);
+      let readOnly=!!pending && !canWrite;
+      const result=await prepareDiscussions(run,diff.versionId,card,drafts,readOnly?undefined:pending?.positions)
+        .catch(e=>{
+          if(!live.current || !pending || readOnly || !(e instanceof ReviewError) || e.code!=="permission")throw e;
+          // A missing write scope is not proof of read access. Verify the original suggestions separately.
+          readOnly=true;
+          return prepareDiscussions(run,diff.versionId,card,[]);
+        });
       if(!live.current){
         if(result.previewId)void discardDiscussions(result.previewId).catch(()=>{});
         return;
+      }
+      if(pending){
+        if(result.previewId)void discardDiscussions(result.previewId).catch(()=>{});
+        if(result.scanFailed)throw new ReviewError("scan");
+        if(result.previewId)throw new ReviewError("incomplete");
+        if(cache?.reference(run,diff.versionId)!==pending){close();return;}
+        if(readOnly){
+          report(result.outcomes);
+          showSuggestions(true);
+          fail("Sem permissão de escrita verificada. Você pode copiar as sugestões originais.");
+          return;
+        }
+        if(result.restored!==true)throw new ReviewError("incomplete");
+        const restored=cache?.restore(run,diff.versionId,pending);
+        if(!restored){close();return;}
+        setItems(restored);
+        setPending(undefined);
       }
       report(result.outcomes);
       const unavailable=new Set(result.outcomes.filter(row=>!editable(row)).map(row=>row.index));
@@ -79,9 +121,16 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
       }
       ready(true);
     } catch(e) {
+      if(e instanceof ReviewError && connectionLost?.(e.code))return;
       if(live.current){
-        if(e instanceof ReviewError && e.code==="scan")ready(true);
         error(e);
+      }else if(ticket && cache && e instanceof ReviewError &&
+        ["denied","not_requested","changed","analysis_changed","context_changed"].includes(e.code)){
+        if(cache.reference(run,diff.versionId)===ticket){
+          cache.forget(run,diff.versionId);
+          onLoss?.(e.code);
+        }
+        else cache.rejectAttempt(run,diff.versionId,ticket);
       }
     }
     finally {lock.current=false;if(live.current)work("");}
@@ -106,7 +155,7 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
     work(simulation?"Simulando…":"Publicando…");
     try {
       const results=await publishDiscussions(confirmation.id);
-      if(!live.current){
+      if(results.some(r=>connectionLost?.(r.reason)) || !live.current){
         onInterrupted?.(results);
         return;
       }
@@ -114,7 +163,8 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
       report(prev=>[...prev.filter(r=>!selected.has(r.index)),...results]);
       select(new Set());
       finish(true);
-      const lost=results.find(r=>r.reason && ["changed","denied","not_requested","context_changed","requirement"].includes(r.reason));
+      const lost=results.find(r=>r.reason && ["changed","analysis_changed","denied","not_requested","context_changed","requirement","investigation_unconfirmed"].includes(r.reason));
+      if(results.some(r=>r.reason==="permission"))hideEdit();
       if(lost?.reason){
         onInterrupted?.(results);
         onLoss?.(lost.reason);
@@ -122,7 +172,7 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
     } catch(e) {
       const code=e instanceof ReviewError?e.code:"";
       const interrupted=interruptedOutcomes(chosen,code);
-      if(!live.current){
+      if(connectionLost?.(code) || !live.current){
         onInterrupted?.(interrupted);
         return;
       }
@@ -143,7 +193,7 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
   };
   const count=chosen.length;
   const countLabel=count===1?"1 discussão":count+" discussões";
-  const blocked=!canWrite || !checked || !!busy || !count || count>batchLimit || chosen.some(d=>bodyError(d.body)||!canComment(diff.files,d.position));
+  const blocked=!!pending || !canWrite || !checked || !!busy || !count || count>batchLimit || chosen.some(d=>bodyError(d.body)||!canComment(diff.files,d.position));
   const uncertain=rows.some(r=>r.state==="uncertain" || r.state==="blocked");
   return <dialog className="dialog publish-dialog" ref={dialog} aria-labelledby="publish-title"
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();if(!lock.current || !confirmation)close();}}>
@@ -153,11 +203,12 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
       <div className="review-meta">{mr.scope.instance} · Conta {account && "@"+account+" "}#{mr.scope.userId} · Projeto #{mr.scope.projectId}</div>
       <p>{simulation?"Simulação local. Nada será publicado. ":null}Cada texto selecionado abre uma discussão na linha indicada e pode notificar @{mr.author}.</p>
       {canWrite && items.length>batchLimit && <div className="review-meta">Selecione até {batchLimit} discussões por envio. Cada linha será conferida antes de publicar.</div>}
-      {!canWrite && <div className="review-meta">Sem permissão de escrita verificada. Copie os comentários para usar no GitLab.</div>}
+      {!canWrite && !pending && checked && <div className="review-meta">Sem permissão de escrita verificada. Copie os comentários para usar no GitLab.</div>}
       {run.card && <div className="review-meta">Análise com {run.card.key}. Revise o texto para evitar expor informações internas.</div>}
     </div>
     <div className="publish-items">
-      {(confirmation?.items ?? items).map(d=>{
+      {pending && <p role="status">O rascunho está oculto nesta janela até a confirmação do acesso, da versão e da análise.</p>}
+      {(!pending || suggestionsOnly) && (confirmation?.items ?? items).map(d=>{
         const i=d.index, p=d.position;
         const row=rows.find(r=>r.index===i);
         const valid=canComment(diff.files,p);
@@ -166,7 +217,7 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
         return <section key={i}>
           <div className="publish-line">
             <label className="check">
-              {!confirmation && editable(row) && <input type="checkbox" checked={chosenHere} aria-label={"Selecionar achado "+(i+1)}
+              {!confirmation && !pending && editable(row) && <input type="checkbox" checked={chosenHere} aria-label={"Selecionar achado "+(i+1)}
                 disabled={!canWrite || !!busy || !valid || !checked || (!chosenHere && count>=batchLimit)} onChange={()=>select(prev=>{
                   const next=new Set(prev);
                   if(chosenHere)next.delete(i);else next.add(i);
@@ -184,8 +235,8 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
           {confirmation?.prior?.[i] && <p role="status">Já existe uma discussão sua nesta linha (nota #{confirmation.prior[i]}). Confirme se quer abrir outra.
             {!simulation && <button className="report-link" onClick={()=>visit(confirmation.prior?.[i])}>Abrir nota</button>}</p>}
           {row?.state==="uncertain" && !cache?.submitted(run,diff.versionId,i) && <p>Texto sugerido pela análise. A edição enviada não está disponível nesta sessão.</p>}
-          {confirmation ? <p className="publish-body">{d.body}</p> : row?.state!=="sent" && <>
-            <textarea readOnly={!editable(row)} rows={4} value={d.body} aria-label={"Comentário "+(i+1)} disabled={!!busy} onChange={e=>{
+          {confirmation ? <p className="publish-body">{d.body}</p> : (checked || suggestionsOnly) && row?.state!=="sent" && <>
+            <textarea readOnly={!canWrite || suggestionsOnly || !editable(row)} rows={4} value={d.body} aria-label={"Comentário "+(i+1)} disabled={!!busy} onChange={e=>{
               const body=e.target.value;
               copy(undefined); update(items.map(v=>v.index===i?{...v,body}:v));
             }}/>
@@ -210,7 +261,7 @@ export function ReviewPublishDialog({mr,run,diff,card,cache,account,canWrite,sim
         </> : <>
           <button className="btn btn-ghost" onClick={close}>Fechar</button>
           {(!checked || uncertain) && <button className="btn btn-ghost" disabled={!!busy} onClick={()=>void check([])}>Conferir envios</button>}
-          {canWrite && items.some(d=>editable(rows.find(r=>r.index===d.index))) && <button className="btn btn-accent" disabled={blocked}
+          {!pending && canWrite && items.some(d=>editable(rows.find(r=>r.index===d.index))) && <button className="btn btn-accent" disabled={blocked}
             onClick={()=>void check(chosen)}>Revisar seleção ({count})</button>}
         </>}
       </div>

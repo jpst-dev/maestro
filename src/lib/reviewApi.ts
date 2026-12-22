@@ -1,7 +1,7 @@
 import type { FileContent, Cleanup, LocalEnvironment, Preview, Reader } from "./reviewInvestigation";
 import type { Draft, Outcome, Prepared } from "./reviewPublication";
 import { questionError, type Target, type Requirement } from "./reviewConversation";
-import { ReviewError, type ReviewRun, type ReviewSnapshot } from "./reviewSession";
+import { ReviewError, type Position, type ReviewRun, type ReviewSnapshot } from "./reviewSession";
 import { invoke } from "./diagnostics";
 import type { ReviewBatch } from "./incomingReviews";
 
@@ -55,10 +55,10 @@ export function cancelReviewRun(runId:string) {
   return review<void>("cancel_review_run", { runId });
 }
 
-export function prepareDiscussions(run:ReviewRun,versionId:number,card:Requirement|null,drafts:Draft[]) {
+export function prepareDiscussions(run:ReviewRun,versionId:number,card:Requirement|null,drafts:Draft[],restore?:Position[]) {
   const reference=run.card && card ? { key:card.key, stamp:card.stamp, grant:card.grant } : null;
   const target={id:run.reviewId,revision:run.revision,versionId,runId:run.id,card:reference};
-  return review<Prepared>("prepare_discussions",{target,drafts});
+  return review<Prepared>("prepare_discussions",{target,drafts,restore});
 }
 export const discardDiscussions=(previewId:string)=>review<void>("discard_discussions",{previewId});
 export const publishDiscussions=(previewId:string)=>review<Outcome[]>("publish_discussions",{previewId});

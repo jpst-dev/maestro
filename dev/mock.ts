@@ -67,6 +67,7 @@ const projects = [
 // ?primeiro-uso: app recém-instalado (sem projetos), abre a configuração inicial.
 // ?ambiente=sem-claude | sem-login: como a etapa Ambiente aparece nesses casos.
 const params = new URLSearchParams(location.search);
+const draftQueue=params.get("draft-queue");
 const demoEnvironment=(id:string)=>"Maestro/review-worktrees/"+id+"/view";
 const demoKey=(key:string)=>(key.startsWith("p1/")?"a":"b").repeat(64);
 const investigationMode=params.get("investigate");
@@ -87,13 +88,20 @@ if (params.has("review-auto")) {
     trigger:"reviewRequested",action:"privateReview",projectIds:["p1"],remoteIds:active?[101]:[],where:{},profileId:"review",
     instructions:"Priorize riscos de regressão e indique testes para os casos de borda.",comparePrevious:false,localTime:""}]};
 }
+if(draftQueue && draftQueue!=="manual"){
+  const ask=draftQueue==="ask";
+  demoRules={userId:7,version:1,rules:[{id:"drafts",version:1,name:"Revisão",mode:ask?"ask":"auto",
+    trigger:draftQueue==="revision"?"newRevision":"reviewRequested",action:ask?"notify":"privateReview",
+    projectIds:params.has("single-rule")?["p1"]:["p1","p2"],remoteIds:params.has("single-rule")?[101]:params.has("copies")?[101,101]:[101,102],where:{},profileId:ask?"":"review",instructions:"",comparePrevious:false,localTime:""}]};
+  if(params.has("two-rules"))demoRules.rules.push({...demoRules.rules[0],id:"other",projectIds:["p2"],remoteIds:[102]});
+}
 if (params.has("baseNotice")) {
   demoRules={userId:7,version:1,rules:[{id:"base",version:1,mode:params.has("ask")?"ask":"auto",name:"Base da minha branch",
     trigger:"base",action:"notify",projectIds:["p1"],remoteIds:[101],where:{target:"develop"},profileId:"",
     instructions:"",comparePrevious:false,localTime:""}]};
 }
 const firstRun = params.has("primeiro-uso");
-const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true, ...(params.has("review-auto")?{reviewProjects:["p1"]}:{}) } };
+const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true, ...(draftQueue && !params.has("no-review-projects")?{reviewProjects:["p1","p2"]}:params.has("review-auto")?{reviewProjects:["p1"]}:{}) } };
 // Modelos do primeiro pedido "editados" (Configurações › Prompts): o "arquivo" de cada origem e a versão dele.
 const templates: Record<string, string> = {};
 const templateVersions: Record<string, number> = {};
@@ -354,6 +362,22 @@ mockIPC(
     const calls = ((window as any).__calls ??= {});
     const name = cmd === "plugin:store|set" ? `set:${a.key}` : cmd;
     calls[name] = (calls[name] ?? 0) + 1;
+    const failure=draftQueue && (window as any).__draftFailure;
+    const action=cmd==="automation_rules"?a.request.op:cmd;
+    for(const reason of ["credential_unconfirmed","account_changed","investigation_metadata_unconfirmed"])
+      if(failure===action+":"+reason)throw reason;
+    const poll=cmd==="poll_review_rules" || (cmd==="automation_rules" && a.request.op==="check");
+    if(((poll || cmd==="list_incoming_reviews") && ["hold-credential","hold-account"].includes(failure)) ||
+      (cmd==="list_incoming_reviews" && failure==="hold-list"))
+      return new Promise((_,reject)=>{(window as any).__releaseIdentity=()=>reject(
+        failure==="hold-account"?"account_changed":"credential_unconfirmed");});
+    if(failure==="credential" && (cmd==="poll_review_rules" ||
+      (cmd==="automation_rules" && a.request.op==="check")))throw "credential_unconfirmed";
+    if(failure && (
+      (cmd==="analyze_review" && failure===(a.request?.question?"question":"analysis")) ||
+      (cmd==="clear_review_history" && failure===(a.previous?"previous":"clear")) ||
+      (cmd==="review_requirement" && failure===a.action)
+    ))throw "investigation_unconfirmed";
     switch (cmd) {
       case "plugin:app|version":
         return "0.1.0";
@@ -379,7 +403,7 @@ mockIPC(
       case "automation_rules": {
         const { op, id, draft, expectedVersion } = a.request;
         const remote = (key:string) => params.has("same-origin") && key === "p2" ? 101 : projects.findIndex(p=>p.id===key)+101;
-        const snapshot = () => ({...demoRules, cardRemotes:Object.fromEntries(projects.map(p=>[p.id,remote(p.id)]))});
+        const snapshot = () => ({...demoRules,...params.has("wrong-book")?{userId:8}:{}, cardRemotes:Object.fromEntries(projects.map(p=>[p.id,remote(p.id)]))});
         if (op === "load" && params.has("rules-unreadable")) throw "Arquivo ilegível";
         if (op === "load") return snapshot();
         if (expectedVersion !== demoRules.version) throw "As regras mudaram. Recarregue antes de continuar.";
@@ -397,6 +421,21 @@ mockIPC(
           return (window as any).__baseRead?.(result) ?? result;
         }
         if (op === "check") {
+          if(old?.trigger==="reviewRequested")calls.reviewChecks=(calls.reviewChecks ?? 0)+1;
+          if(failure==="hold-denied")return new Promise(resolve=>{
+            (window as any).__releaseIdentity=()=>resolve({...snapshot(),reviewFailures:[
+              {state:"denied",scope:null,localProjectIds:["p1"],checkedAt:null,rows:[]}]});
+          });
+          if(failure==="hold-user")return new Promise(resolve=>{
+            (window as any).__releaseIdentity=()=>resolve({...snapshot(),userId:8});
+          });
+          if(failure==="hold-rule"){
+            const saved=snapshot();
+            return new Promise(resolve=>{(window as any).__releaseRule=()=>resolve(saved);});
+          }
+          if(failure==="account")return {...snapshot(),reviewFailures:[{state:"denied",loss:"account",scope:null,localProjectIds:["p1"],checkedAt:null,rows:[]}]};
+          if(failure==="check")return {...snapshot(),reviewFailures:["p1","p2"].map(id=>({
+            state:"error",localProjectIds:[id],scope:null,checkedAt:null,rows:[],message:"Origem indisponível."}))};
           if (old?.trigger==="weekday" && params.has("agenda-retry") && !reminderChecks++) throw "offline";
           if (old?.mode !== "ask") throw "Regra inativa";
           if (old.trigger !== "reviewRequested" && old.trigger !== "weekday" && !old.remoteIds.includes(remote(a.request.targetProjectId))) throw "Projeto inválido";
@@ -419,10 +458,16 @@ mockIPC(
           const ex = sample && params.has("investigate") && id==="p2" ? {...sample,iid:4821} : sample;
           const localProjectIds = [id];
           const scope = { edition: EDITION.id, instance: a.gitlabUrl ?? a.base, userId: 7, projectId: projects.findIndex(p => p.id === id) + 101 };
-          if(cmd==="poll_review_rules" && params.has("publish-stale") && calls[cmd]===2)
+          if(failure==="mixed-account" && id==="p2")return {state:"denied",loss:"account",scope:null,localProjectIds,rows:[]};
+          if(failure==="manual-account")scope.userId=8;
+          if(failure==="account")return {state:"complete",scope:{...scope,userId:8},localProjectIds,checkedAt:Date.now(),rows:[]};
+          if((id==="p1" && failure==="stale") ||
+            (cmd==="poll_review_rules" && params.has("publish-stale") && calls[cmd]===2))
             return {state:"error",localProjectIds,scope,checkedAt:null,rows:[]};
+          if(id==="p1" && (failure==="origin" || failure==="denied"))
+            return {state:failure==="origin"?"error":"denied",localProjectIds,scope:null,checkedAt:null,rows:[],message:"Projeto indisponível."};
           const checkedAt = Date.now();
-          const version = { source: ex?.branch, target: "develop", baseSha: "b".repeat(40), startSha: "c".repeat(40), headSha: "a".repeat(40) };
+          const version = { source: ex?.branch, target: "develop", baseSha: "b".repeat(40), startSha: "c".repeat(40), headSha: (failure==="new-sha"?"d":"a").repeat(40) };
           const key = id + "/" + ex?.iid;
           const rows = ex ? [{
             ...ex, id: key, checkedAt, localProjectIds, scope, sourceBranch: ex.branch, targetBranch: "develop",
@@ -433,7 +478,33 @@ mockIPC(
             rows.push({ ...rows[0], id: "p1/4822", iid: 4822, title: "Conferir o limite mensal",
               url: "https://git.example/group/p1/-/merge_requests/4822", done: completed.has("p1/4822") });
           }
+          if(id==="p1" && failure==="removed")rows.shift();
           return { state: "complete", localProjectIds, scope, checkedAt, rows };
+        });
+        if(failure==="hold-listing" || failure==="hold-profile"){
+          batches[0].rows[0].automatic={partial:false,findings:2};
+          batches[0].rows.push({...batches[0].rows[0],id:"p1/4900",iid:4900});
+        }
+        if(failure==="hold-offline")return new Promise((_,reject)=>{
+          (window as any).__releaseIdentity=()=>reject("offline");
+        });
+        if(failure==="hold-scoped")batches[0]={...batches[0],rows:[],state:"error",message:"Projeto indisponível."};
+        if(params.has("copies")){
+          if(failure==="hold-copy"){
+            const first=batches[0];
+            first.rows.push({...first.rows[0],id:"p1/4900",iid:4900});
+            batches[1]={...batches[1],scope:null,rows:[],state:"denied",loss:"binding"};
+          }else{
+            batches[0].localProjectIds.push("p2");
+            batches.pop();
+          }
+        }
+        if(["hold-listing","hold-scoped","hold-copy","hold-batch","hold-success","hold-removed","hold-revision"].includes(failure))return new Promise(resolve=>{
+          if(failure==="hold-removed")batches[1].rows=[];
+          if(failure==="hold-revision")batches[1].rows[0].revision="new";
+          const result=failure==="hold-batch" ? [{...batches[0],loss:"account",rows:[]},...batches.slice(1)] : batches;
+          (window as any).__releaseIdentity=()=>resolve(cmd==="list_incoming_reviews" ? result : {batches:result,
+            summary:{baseline:false,used:0,finished:0,manual:0,failed:0}});
         });
         return cmd==="poll_review_rules" ? {batches,summary:{baseline:true,used:0,finished:0,manual:0,failed:0}} : batches;
       }
@@ -467,8 +538,8 @@ mockIPC(
         return later({investigationId:key,omitted:1,files:["src/ApprovalService.cs","src/Order.cs","tests/ApprovalTests.cs"]});
       }
       case "read_investigation":
-        if(investigationMode==="held-denial" || investigationMode==="held-change" || investigationMode==="held-unconfirmed"){
-          const reason=investigationMode==="held-denial"?"denied":investigationMode==="held-change"?"changed":"investigation_unconfirmed";
+        if(investigationMode==="held-metadata" || investigationMode==="held-denial" || investigationMode==="held-change" || investigationMode==="held-unconfirmed"){
+          const reason=investigationMode==="held-metadata"?"investigation_metadata_unconfirmed":investigationMode==="held-denial"?"denied":investigationMode==="held-change"?"changed":"investigation_unconfirmed";
           return new Promise((_,reject)=>window.addEventListener("preview-release-read",()=>reject(reason),{once:true}));
         }
         if(investigationMode==="unconfirmed")throw "investigation_unconfirmed";
@@ -503,6 +574,8 @@ mockIPC(
         return investigations.delete(id);
       }
       case "prepare_discussions": {
+        if(failure==="limited" || failure==="incomplete")throw failure;
+        if(failure==="read-denied")throw a.restore?"permission":"denied";
         const runId=a.target.runId;
         const outcomes=[...(demoReceipts.get(runId) ?? [])];
         if(params.has("publish-pending") && calls[cmd]>=2) {
@@ -510,11 +583,28 @@ mockIPC(
           if(!a.drafts.length || a.drafts.some((d:Draft)=>d.index===1))
             return later({outcomes,scanFailed:calls[cmd]===3});
         }
+        if(failure==="hold" && a.drafts.length)return new Promise((_,reject)=>{
+          (window as any).__releaseDraft=reject;
+        });
+        if(failure==="permission" && a.drafts.length)throw "permission";
+        if(a.restore){
+          calls.restore=(calls.restore ?? 0)+1;
+          if(a.drafts.length || a.restore.some((p:any)=>"body" in p))throw "invalid";
+          if(failure==="missing-proof")return later({outcomes});
+          if(failure==="hold")return new Promise((resolve,reject)=>{
+            (window as any).__releaseDraft=(error?:string)=>error?reject(error):resolve({outcomes,restored:true});
+          });
+          if(failure==="permission")throw "permission";
+          return later({outcomes,restored:true});
+        }
         if(!a.drafts.length)return later({outcomes});
         if(!params.has("comentarios"))throw "permission";
         if(a.drafts.some((d:Draft)=>outcomes.some(r=>r.index===d.index)))throw "already";
         const previewId=crypto.randomUUID();
         demoPreviews.set(previewId,{runId,drafts:structuredClone(a.drafts)});
+        if(failure==="preview")return new Promise(resolve=>{
+          (window as any).__releasePreview=()=>resolve({previewId,drafts:structuredClone(a.drafts),outcomes});
+        });
         return later({previewId,drafts:structuredClone(a.drafts),outcomes,prior:params.has("publish-prior")?{0:501}:{}});
       }
       case "discard_discussions": return demoPreviews.delete(a.previewId);
@@ -524,17 +614,20 @@ mockIPC(
         demoPreviews.delete(a.previewId);
         if(params.has("publish-expired") && calls[cmd]===1)throw "expired";
         const results=saved.drafts.map<Outcome>(({index},i)=>i===0?{index,state:"sent",noteId:500+index}:
+          failure==="after-first"?{index,state:"failed",reason:"credential_unconfirmed"}:
           params.has("publish-changed")?{index,state:"failed",reason:"changed"}:{index,state:i===1?"uncertain":"notAttempted"});
         demoReceipts.set(saved.runId,[...(demoReceipts.get(saved.runId)??[]),...results.filter(r=>r.state!=="notAttempted")]);
         return later(results);
       }
       case "read_review_diff": {
+        if(failure==="read_review_diff:not_requested")throw "not_requested";
+        if(failure==="read_review_diff:denied")throw "denied";
         if(investigationMode==="unconfirmed" && calls[cmd]===2)throw "limited";
         if(investigationMode==="unconfirmed" && [3,4].includes(calls[cmd]))throw "investigation_unconfirmed";
         const problem = params.get("diff");
         if (problem === "removed" && a.id === "p1/4821") return Promise.reject("not_requested");
         if (problem === "changed" || problem === "denied") return Promise.reject(problem);
-        const approval = a.id.startsWith("p1/");
+        const approval = !!draftQueue || a.id.startsWith("p1/");
         const newPath = approval ? "src/ApprovalService.cs" : "src/BranchPreferences.cs";
         const statements: [number|null,number|null,string][] = approval ? [
           [40,40,"public bool RequiresApproval(Order order)"],
@@ -557,10 +650,16 @@ mockIPC(
             ...(approval ? [{oldPath:"assets/approval.png",newPath:"assets/approval.png",lines:[],reason:"Arquivo binário"}] : []),
           ]},
         };
-        if (problem === "unavailable") data.diff = {versionId:51,files:[],omitted:["Confira os arquivos no GitLab."]};
+        if (problem === "unavailable" || failure==="empty-patch") data.diff = {versionId:51,files:[],omitted:["Confira os arquivos no GitLab."]};
+        if(failure==="hold-diff")return new Promise((resolve,reject)=>{
+          (window as any).__releaseDiff=(reason?:string)=>reason?reject(reason):resolve(data);
+        });
         return later(data);
       }
-      case "clear_review_history": {
+      case "clear_review_history": return (async()=>{
+        if(failure==="hold-clear")await new Promise<void>((resolve,reject)=>{
+          (window as any).__releaseClear=(code?:string)=>code?reject(code):resolve();
+        });
         for(let i=demoRuns.length-1;i>=0;i--) {
           if (demoRuns[i].reviewId===a.id && (demoRuns[i].revision!==a.revision)===a.previous) demoRuns.splice(i,1);
         }
@@ -570,7 +669,7 @@ mockIPC(
           if (id===a.id && (revision!==a.revision)===a.previous) grants.delete(key);
         }
         return null;
-      }
+      })();
       case "reset_review_schedule":
       case "clear_review_link": return;
       case "revoke_review_context":
@@ -583,12 +682,20 @@ mockIPC(
           if (a.stamp!==key+"-preview") return Promise.reject("context_changed");
           grants.set(action==="project" ? id.split("/")[0] : JSON.stringify([id,revision,key]),crypto.randomUUID());
         }
+        if(action==="check" && failure==="card-temporary")throw "rate_limited";
+        if(action==="check" && failure==="new-grant")grants.set(id.split("/")[0],crypto.randomUUID());
         const grant=permission(id,revision,key);
         if (action==="check" && !grant) return null;
+        if (action==="check" && failure==="card-origin")throw "investigation_unconfirmed";
         if (action==="check" && params.get("diff")==="recheckfailed") return later(null,"context_changed");
-        return {id,revision,key,stamp:key+"-preview",grant:grant ?? null,project:grants.has(id.split("/")[0]),
+        calls.mockDescription=(calls.mockDescription ?? 0)+1;
+        const response={id,revision,key,stamp:failure==="new-stamp"?"changed":key+"-preview",grant:grant ?? null,project:grants.has(id.split("/")[0]),
           description:key==="PI-6034" ? "Pedir aprovação adicional somente quando o total ultrapassar o limite do comprador.\n\nCritério de aceite\nUm pedido no valor exato do limite deve seguir direto." : "Conferir as preferências antes de salvar cada filial.",
-          history:demoRuns.filter(r=>r.reviewId===id && r.card && r.card.grant===grant && r.card.key===key)};
+          history:failure==="no-history"?[]:demoRuns.filter(r=>r.reviewId===id && r.card && r.card.grant===grant && r.card.key===key)};
+        if (action==="check" && failure==="hold-context")return new Promise((resolve,reject)=>{
+          (window as any).__releaseDiff=(reason?:string)=>reason?reject(reason):resolve(response);
+        });
+        return response;
       }
       case "analyze_review": {
         // Keep Cancel focused until the delayed read interrupts this simulated run.
@@ -596,7 +703,7 @@ mockIPC(
           return new Promise((_,reject)=>window.addEventListener("preview-cancel-"+a.runId,()=>reject("interrupted"),{once:true}));
         }
         if (params.get("diff")==="policyfailed") return Promise.reject("unsafe_policy_failed");
-        const approval = a.id.startsWith("p1/");
+        const approval = !!draftQueue || a.id.startsWith("p1/");
         const { file:_,side,line,...details } = demoClaude.privateReview.structured_output.findings[0];
         const path = "src/ApprovalService.cs";
         const run: ReviewRun = { id:a.runId,revision:a.revision,reviewId:a.id,origin:"manual",createdAt:Date.now(),
@@ -650,8 +757,13 @@ mockIPC(
         else completed.delete(a.id);
         return null;
       case "gitlab_status":
+        if(failure==="hold-profile")return new Promise(resolve=>{
+          (window as any).__releaseIdentity=()=>resolve({userId:7,username:"renewed",scopes:["api"]});
+        });
+        if(failure==="gitlab_status:no-token")return null;
+        if(failure==="gitlab_status:offline")throw "offline";
         if (params.has("account-error")) throw "Conta indisponível";
-        return vitrine || params.has("disconnected") ? null : { username: "joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
+        return vitrine || params.has("disconnected") ? null : { userId:failure==="other-profile"?8:7, username: failure==="renewed"?"renewed":"joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
       case "gitlab_reply":
         return `Respostas enviadas no MR: ${(a.replies as { thread: string; resolve: boolean }[]).map((r) => r.thread + (r.resolve ? " (resolvido)" : "")).join(", ")}.`;
       case "mepro_report_options": {

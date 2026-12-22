@@ -264,7 +264,7 @@ pub async fn review_requirement(
         if matches!(action, Action::Check) && store.grant(&target, &id, &revision, &key).is_none() {
             return Ok(Value::Null);
         }
-        let diff = review_diff::load(&app, &id, &revision)?;
+        let diff = review_diff::open(&app, &id, &revision)?;
         if diff.title != title {
             return Err(RESET.into());
         }
@@ -335,7 +335,7 @@ pub async fn clear_review_history(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = RunStore::open(&app.path().app_data_dir().map_err(|_| "storage")?)?;
-        review_diff::load(&app, &id, &revision)?;
+        review_diff::open(&app, &id, &revision)?;
         store.forget(&id, &revision, previous)
     })
     .await

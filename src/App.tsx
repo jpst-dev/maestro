@@ -256,7 +256,8 @@ export default function App() {
     teamcity: !!teamcity, jenkins: !!jenkins, teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl,
   }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
   const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
-  const custom = useRules(gitlab, settings.gitlabUrl, gitlabFailed, () => checkGitlab(settings.gitlabUrl));
+  const custom = useRules(gitlab, settings.gitlabUrl, gitlabFailed, () => checkGitlab(settings.gitlabUrl),
+    reason => { incoming.connectionLost(reason); }, projects.some(p=>settings.reviewProjects?.includes(p.id)));
   const taskMoves = useTaskMoves({
     book: custom.book,
     connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards,
@@ -1855,9 +1856,9 @@ export default function App() {
             }}
           />}
           {incoming.current && !pageOpen && <ReviewSession
-            key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale])}
+            key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale,incoming.historyEpoch])}
             destination={typeof reviewRoute === "string" ? null : reviewRoute}
-            gitlab={gitlab} onInterrupted={setPublicationReceipt}
+            gitlab={incoming.reviewAccount} onInterrupted={setPublicationReceipt}
             inbox={incoming} mr={incoming.current} fromBoard={!automationsOpen && baseView==="board"}
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {baseView === "board" && (

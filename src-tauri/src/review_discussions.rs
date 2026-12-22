@@ -55,16 +55,34 @@ fn valid_body(text: &str) -> bool {
         })
 }
 fn valid_line(diff: &review_diff::Diff, p: &Position) -> bool {
+    matches_line(diff, p, true)
+}
+fn matches_line(diff: &review_diff::Diff, p: &Position, changed_only: bool) -> bool {
     diff.files.iter().any(|f| {
         f.old_path == p.old_path
             && f.new_path == p.new_path
             && f.reason.is_none()
             && f.lines.iter().any(|l| match p.side.as_str() {
-                "old" => l.old == Some(p.line) && l.new.is_none(),
-                "new" => l.new == Some(p.line) && l.old.is_none(),
+                "old" => l.old == Some(p.line) && (!changed_only || l.new.is_none()),
+                "new" => l.new == Some(p.line) && (!changed_only || l.old.is_none()),
                 _ => false,
             })
     })
+}
+fn verify_restore(
+    diff: &review_diff::Diff,
+    positions: &[Position],
+    saved: &[Position],
+    require_write: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if saved.is_empty() || positions != saved {
+        return Err("analysis_changed".into());
+    }
+    // Context lines can be read and copied. Actual discussions still require a changed line.
+    if !saved.iter().all(|p| matches_line(diff, p, false)) {
+        return Err("position".into());
+    }
+    require_write()
 }
 fn position(t: &Target, p: &Position) -> Result<Value, String> {
     let v: Value = serde_json::from_str(&t.revision).map_err(|_| "changed")?;
@@ -84,10 +102,45 @@ fn after_context(
 ) -> Result<review_diff::Diff, String> {
     verify(&diff.title)?;
     let fresh = reload()?;
+    if fresh.version_id == diff.version_id
+        && fresh.title == diff.title
+        && (!fresh.has_lines() || !diff.has_lines() || fresh.omitted != diff.omitted)
+    {
+        return Err("incomplete".into());
+    }
     if fresh != diff {
         return Err("changed".into());
     }
     Ok(fresh)
+}
+// Keep the Tauri boundary outside the authorization and receipt workflow.
+trait ReviewSource {
+    fn connection(&self, scope: &Scope) -> Result<(String, String), String>;
+    fn open(&self, target: &Target) -> Result<review_diff::Diff, String>;
+    fn verify(
+        &self,
+        store: &RunStore,
+        target: &Target,
+        title: &str,
+        reference: &Reference,
+    ) -> Result<review_context::Requirement, String>;
+}
+impl ReviewSource for tauri::AppHandle {
+    fn connection(&self, scope: &Scope) -> Result<(String, String), String> {
+        review_diff::connection(self, scope)
+    }
+    fn open(&self, target: &Target) -> Result<review_diff::Diff, String> {
+        review_diff::open(self, &target.id, &target.revision)
+    }
+    fn verify(
+        &self,
+        store: &RunStore,
+        target: &Target,
+        title: &str,
+        reference: &Reference,
+    ) -> Result<review_context::Requirement, String> {
+        review_context::verify(self, store, &target.id, &target.revision, title, reference)
+    }
 }
 impl Target {
     fn key(&self) -> String {
@@ -96,22 +149,31 @@ impl Target {
     fn version(&self) -> String {
         fingerprint(&json!([self.id, self.revision]).to_string())
     }
-    fn check(&self, app: &tauri::AppHandle, dir: &Path, drafts: &[Draft]) -> Result<(Endpoint, Vec<Position>), String> {
+    fn history_store(&self, dir: &Path, drafts: &[Draft], restore: Option<&[Position]>) -> Result<RunStore, String> {
+        if restore.is_some() || (self.card.is_some() && !drafts.is_empty()) {
+            RunStore::open(dir).map_err(|e| if e == "busy" { "history_busy".into() } else { e })
+        } else {
+            RunStore::snapshot(dir)
+        }
+    }
+    fn check(
+        &self,
+        source: &impl ReviewSource,
+        dir: &Path,
+        drafts: &[Draft],
+        restore: Option<&[Position]>,
+    ) -> Result<(Endpoint, Vec<Position>), String> {
         let (scope, iid): (Scope, u64) = serde_json::from_str(&self.id).map_err(|_| "denied")?;
-        let (token, repo) = review_diff::connection(app, &scope)?;
+        let (token, repo) = source.connection(&scope)?;
         let api = Endpoint::new(&scope.instance, token.clone(), scope.project_id, iid, scope.user_id)?;
         if !drafts.is_empty() {
             api.require_write(&scope.instance)?;
         }
-        let diff = review_diff::load(app, &self.id, &self.revision)?;
+        let diff = source.open(self)?;
         if diff.version_id != self.version_id {
             return Err("changed".into());
         }
-        let store = if self.card.is_some() && !drafts.is_empty() {
-            RunStore::open(dir)?
-        } else {
-            RunStore::snapshot(dir)?
-        };
+        let store = self.history_store(dir, drafts, restore)?;
         let run = store
             .history(&self.id, &self.revision)
             .into_iter()
@@ -121,19 +183,19 @@ impl Target {
                     && r.is_analysis()
                     && matches!(r.state.as_str(), "complete" | "partial")
             })
-            .ok_or("changed")?;
+            .ok_or("analysis_changed")?;
         let diff = match (&self.card, &run.card) {
             (None, None) => diff,
             (Some(reference), Some(card)) => after_context(
                 diff,
                 |title| {
-                    let verified = review_context::verify(app, &store, &self.id, &self.revision, title, reference)?;
+                    let verified = source.verify(&store, self, title, reference)?;
                     if &verified.usage != card {
                         return Err("context_changed".into());
                     }
                     Ok(())
                 },
-                || review_diff::load(app, &self.id, &self.revision),
+                || source.open(self),
             )?,
             _ => return Err("context_changed".into()),
         };
@@ -142,11 +204,18 @@ impl Target {
                 return Err("position".into());
             }
         }
-        let current = review_diff::connection(app, &scope)?;
-        if current.0 != token || current.1 != repo {
+        let positions: Vec<_> = run.findings.into_iter().map(|f| f.position).collect();
+        if let Some(saved) = restore {
+            verify_restore(&diff, &positions, saved, || api.require_write(&scope.instance))?;
+        }
+        let current = source.connection(&scope)?;
+        if current.0 != token {
+            return Err(crate::automation_store::UNVERIFIED.into());
+        }
+        if current.1 != repo {
             return Err("denied".into());
         }
-        Ok((api, run.findings.into_iter().map(|f| f.position).collect()))
+        Ok((api, positions))
     }
 }
 
@@ -185,12 +254,15 @@ impl Endpoint {
             .map_err(|_| "incomplete")?;
         match response.status().as_u16() {
             200 => {
-                let token = response.json().map_err(|_| "incomplete")?;
+                let token: Value = response.json().map_err(|_| "incomplete")?;
+                if token["user_id"].as_u64().is_some_and(|id| id > 0 && id != self.user) {
+                    return Err(review_diff::ACCOUNT_CHANGED.into());
+                }
                 gitlab::allows_discussions(&token, self.user)
                     .then_some(())
                     .ok_or_else(|| "permission".into())
             }
-            401 => Err("denied".into()),
+            401 => Err(review_diff::ACCOUNT_CHANGED.into()),
             403 => Err("permission".into()),
             429 => Err("limited".into()),
             300..=399 => Err("redirect".into()),
@@ -429,7 +501,7 @@ impl Journal {
             .and_then(|_| self._lock.sync_all())
             .map_err(|_| "storage".into())
     }
-    fn recover(&mut self, t: &Target, api: &Endpoint) -> Result<(), String> {
+    fn recover(&mut self, t: &Target, api: &Endpoint) -> Result<bool, String> {
         let version = t.version();
         let mut pending = self
             .items
@@ -437,7 +509,7 @@ impl Journal {
             .filter(|i| i.version == version && i.note.is_none())
             .peekable();
         if pending.peek().is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let page = api.recent().ok_or("scan")?;
         let mut changed = false;
@@ -454,7 +526,28 @@ impl Journal {
         if changed {
             self.save()?;
         }
-        Ok(())
+        Ok(true)
+    }
+    fn inspect(
+        mut self,
+        t: &Target,
+        api: &Endpoint,
+        positions: &[Position],
+        verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(Vec<Outcome>, bool), String> {
+        let (scanned, failed) = match self.recover(t, api) {
+            Ok(scanned) => (scanned, false),
+            Err(reason) if reason == "scan" => (false, true),
+            Err(reason) => return Err(reason),
+        };
+        let outcomes = self.outcomes(t, positions)?;
+        drop(self);
+        // A remote scan can outlive the original authorization. Release the journal
+        // before checking the run store again, including for read-only suggestions.
+        if scanned {
+            verify()?;
+        }
+        Ok((outcomes, failed))
     }
     fn outcomes(&self, t: &Target, positions: &[Position]) -> Result<Vec<Outcome>, String> {
         let key = t.key();
@@ -631,30 +724,53 @@ impl Previews {
 }
 
 #[tauri::command]
-pub async fn prepare_discussions(app: tauri::AppHandle, target: Target, drafts: Vec<Draft>) -> Result<Value, String> {
+pub async fn prepare_discussions(
+    app: tauri::AppHandle,
+    target: Target,
+    drafts: Vec<Draft>,
+    restore: Option<Vec<Position>>,
+) -> Result<Value, String> {
     crate::mepro::run(false, move || {
         let dir = app.path().app_data_dir().map_err(|_| "storage")?;
-        let (api, positions) = target.check(&app, &dir, &drafts)?;
-        let mut journal = Journal::open(&dir)?;
-        let scan_failed = match journal.recover(&target, &api) {
-            Ok(()) => false,
-            Err(reason) if reason == "scan" => true,
-            Err(reason) => return Err(reason),
-        };
-        let outcomes = journal.outcomes(&target, &positions)?;
-        if drafts.is_empty() || scan_failed || drafts.iter().any(|d| outcomes.iter().any(|o| o.index == d.index)) {
-            return Ok(json!({"outcomes":outcomes,"scanFailed":scan_failed}));
-        }
-        let prior = journal.check(&target, &drafts)?;
-        drop(journal);
-        let before = api.watermark();
-        let (id, items) = PREVIEWS
-            .lock()
-            .map_err(|_| "busy")?
-            .issue(target, drafts, before, prior.clone())?;
-        Ok(json!({"previewId":id,"drafts":items,"outcomes":outcomes,"prior":prior}))
+        prepare_checked(&app, &dir, target, drafts, restore)
     })
     .await
+}
+fn prepare_checked(
+    source: &impl ReviewSource,
+    dir: &Path,
+    target: Target,
+    drafts: Vec<Draft>,
+    restore: Option<Vec<Position>>,
+) -> Result<Value, String> {
+    if restore.is_some() && !drafts.is_empty() {
+        return Err("invalid".into());
+    }
+    let (api, positions) = target.check(source, dir, &drafts, restore.as_deref())?;
+    let mut journal = Journal::open(dir)?;
+    if drafts.is_empty() {
+        let (outcomes, scan_failed) = journal.inspect(&target, &api, &positions, || {
+            target.check(source, dir, &[], restore.as_deref()).map(|_| ())
+        })?;
+        return Ok(json!({"outcomes":outcomes,"scanFailed":scan_failed,"restored":restore.is_some() && !scan_failed}));
+    }
+    let scan_failed = match journal.recover(&target, &api) {
+        Ok(_) => false,
+        Err(reason) if reason == "scan" => true,
+        Err(reason) => return Err(reason),
+    };
+    let outcomes = journal.outcomes(&target, &positions)?;
+    if scan_failed || drafts.iter().any(|d| outcomes.iter().any(|o| o.index == d.index)) {
+        return Ok(json!({"outcomes":outcomes,"scanFailed":scan_failed}));
+    }
+    let prior = journal.check(&target, &drafts)?;
+    drop(journal);
+    let before = api.watermark();
+    let (id, items) = PREVIEWS
+        .lock()
+        .map_err(|_| "busy")?
+        .issue(target, drafts, before, prior.clone())?;
+    Ok(json!({"previewId":id,"drafts":items,"outcomes":outcomes,"prior":prior}))
 }
 #[tauri::command]
 pub fn discard_discussions(preview_id: String) {
@@ -668,7 +784,7 @@ pub async fn publish_discussions(app: tauri::AppHandle, preview_id: String) -> R
     crate::mepro::run(false, move || {
         let dir = app.path().app_data_dir().map_err(|_| "storage")?;
         batch.publish(&dir, || {
-            batch.target.check(&app, &dir, &batch.drafts).map(|(api, _)| api)
+            batch.target.check(&app, &dir, &batch.drafts, None).map(|(api, _)| api)
         })
     })
     .await
@@ -691,6 +807,109 @@ mod tests {
             run_id: "r".into(),
             version_id: 17,
             card: None,
+        }
+    }
+    #[test]
+    fn restore_requires_the_original_findings_in_order_and_verified_write_access() {
+        let diff = review_diff::project(&json!({"id":17,"real_size":"1","state":"collected","diffs":[
+            {"old_path":"before.rs","new_path":"after.rs","diff":"@@ -7 +7 @@\n-old\n+new"}]}))
+        .unwrap();
+        let old = draft(0, "a").position;
+        let new = draft(1, "b").position;
+        let saved = [old.clone(), new.clone()];
+        assert!(verify_restore(&diff, &saved, &saved, || Ok(())).is_ok());
+        assert_eq!(
+            verify_restore(&diff, &saved, &saved, || Err("permission".into())).unwrap_err(),
+            "permission"
+        );
+        for actual in [vec![new, old], vec![], vec![saved[0].clone()]] {
+            assert_eq!(
+                verify_restore(&diff, &actual, &saved, || Ok(())).unwrap_err(),
+                "analysis_changed"
+            );
+        }
+        let context = review_diff::project(&json!({"id":17,"real_size":"1","state":"collected","diffs":[
+            {"old_path":"before.rs","new_path":"after.rs","diff":"@@ -7,2 +7,2 @@\n-old\n+new\n same"}]}))
+        .unwrap();
+        let mut mixed = saved.clone();
+        mixed[0].line = 8;
+        assert!(!valid_line(&context, &mixed[0]));
+        assert!(verify_restore(&context, &mixed, &mixed, || Ok(())).is_ok());
+        let mut invalid = saved;
+        invalid[0].line += 1;
+        assert_eq!(
+            verify_restore(&diff, &invalid, &invalid, || Ok(())).unwrap_err(),
+            "position"
+        );
+    }
+
+    #[test]
+    fn draft_scope_requires_exclusive_history_only_for_restoration_or_card_writes() {
+        let dir = folder();
+        let writer = RunStore::open(&dir).unwrap();
+        let t = target();
+        let item = draft(0, "test");
+        assert_eq!(
+            t.history_store(&dir, &[], Some(&[item.position])).err().as_deref(),
+            Some("history_busy")
+        );
+        assert!(t.history_store(&dir, &[], None).is_ok());
+        let mut with_card = target();
+        with_card.card = Some(serde_json::from_value(json!({"key":"PI-1","stamp":"s","grant":"g"})).unwrap());
+        assert!(with_card.history_store(&dir, &[], None).is_ok());
+        assert_eq!(
+            with_card
+                .history_store(&dir, &[draft(0, "test")], None)
+                .err()
+                .as_deref(),
+            Some("history_busy")
+        );
+        drop(writer);
+        assert!(t.history_store(&dir, &[], Some(&[])).is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn draft_scope_missing_patch_after_card_check_cannot_prove_a_version_change() {
+        let patch = || {
+            review_diff::project(&json!({"id":17,"real_size":"1","state":"collected","diffs":[
+            {"old_path":"before.rs","new_path":"after.rs","diff":"@@ -7 +7 @@\n-old\n+new"}]}))
+            .unwrap()
+        };
+        for reason in ["incomplete", "limited", "denied"] {
+            assert_eq!(
+                after_context(patch(), |_| Ok(()), || Err(reason.into())).unwrap_err(),
+                reason
+            );
+        }
+        let mut changed = patch();
+        changed.files[0].lines[0].text.push('!');
+        assert_eq!(
+            after_context(patch(), |_| Ok(()), || Ok(changed)).unwrap_err(),
+            "changed"
+        );
+        let mut partial = patch();
+        partial.omitted.push("extra.rs".into());
+        assert_eq!(
+            after_context(patch(), |_| Ok(()), || Ok(partial)).unwrap_err(),
+            "incomplete"
+        );
+        for flag in ["collapsed", "too_large", "binary"] {
+            let omitted = review_diff::project(&json!({"id":17,"state":"collected","real_size":"1",
+                "diffs":[{"old_path":"before.rs","new_path":"after.rs",(flag):true}]}))
+            .unwrap();
+            assert_eq!(
+                after_context(patch(), |_| Ok(()), || Ok(omitted)).unwrap_err(),
+                "incomplete"
+            );
+        }
+        for (version, expected) in [(17, "incomplete"), (18, "changed")] {
+            let mut unavailable = patch();
+            unavailable.version_id = version;
+            unavailable.files.clear();
+            assert_eq!(
+                after_context(patch(), |_| Ok(()), || Ok(unavailable)).unwrap_err(),
+                expected
+            );
         }
     }
     #[test]
@@ -810,7 +1029,99 @@ mod tests {
         assert_eq!(previews.take(&next).unwrap().drafts[0].body, "edited");
         assert!(previews.take(&next).is_err());
     }
+    struct LocalSource(&'static str, std::cell::Cell<bool>);
+    impl ReviewSource for LocalSource {
+        fn connection(&self, _: &Scope) -> Result<(String, String), String> {
+            if self.1.replace(true) {
+                if self.0 == "token" {
+                    return Ok(("renewed".into(), "sample".into()));
+                }
+                if self.0 == "origin" {
+                    return Ok(("fixture".into(), "other".into()));
+                }
+            }
+            Ok(("fixture".into(), "sample".into()))
+        }
+        fn open(&self, _: &Target) -> Result<review_diff::Diff, String> {
+            review_diff::project(&json!({"id":17,"real_size":"1","state":"collected","diffs":[
+                {"old_path":"before.rs","new_path":"after.rs","diff":"@@ -7 +7 @@\n-old\n+new"}]}))
+        }
+        fn verify(
+            &self,
+            _: &RunStore,
+            _: &Target,
+            _: &str,
+            _: &Reference,
+        ) -> Result<review_context::Requirement, String> {
+            panic!("no card")
+        }
+    }
+
+    #[test]
+    fn draft_scope_preparation_checks_write_and_receipts_in_the_command() {
+        for case in [
+            "read", "prepare", "restore", "busy", "changed", "ok", "revoked", "scan", "token", "origin",
+        ] {
+            let dir = folder();
+            let (api, posts) = permission_server(504, case);
+            let base = api.url.split("/api/v4/").next().unwrap();
+            let mut b = batch();
+            b.target.id = json!([{"edition":"me","instance":base,"userId":7,"projectId":9},42]).to_string();
+            let mut saved: Vec<_> = b.drafts.iter().map(|d| d.position.clone()).collect();
+            let findings: Vec<_> = saved
+                .iter()
+                .map(|p| json!({"impact":"i","evidence":"e","suggestion":"s","test":"t","position":p}))
+                .collect();
+            let run = serde_json::from_value(json!({"id":"r","reviewId":b.target.id,"revision":b.target.revision,
+                "origin":"manual","state":"complete","createdAt":1,"omitted":[],"findings":findings}))
+            .unwrap();
+            RunStore::open(&dir).unwrap().save(&run).unwrap();
+            if matches!(case, "revoked" | "scan") {
+                b.publish(&dir, || Ok(api.clone())).unwrap();
+                assert_eq!(posts.load(Ordering::SeqCst), 2);
+            }
+            let writer = (case == "busy").then(|| RunStore::open(&dir).unwrap());
+            if case == "changed" {
+                saved.swap(0, 1);
+            }
+            let restore = (!matches!(case, "read" | "prepare" | "origin" | "token")).then_some(saved);
+            let drafts = if matches!(case, "prepare" | "origin" | "token") {
+                vec![draft(0, "edit")]
+            } else {
+                vec![]
+            };
+            let result = prepare_checked(&LocalSource(case, false.into()), &dir, b.target, drafts, restore);
+            match case {
+                "read" | "ok" | "scan" => {
+                    let value = result.unwrap();
+                    assert_eq!(value["restored"], case == "ok", "{case}");
+                    assert_eq!(value["scanFailed"], case == "scan", "{case}");
+                    assert!(value.get("previewId").is_none());
+                }
+                "token" | "origin" => {
+                    assert_eq!(posts.load(Ordering::SeqCst), 0);
+                    assert_eq!(
+                        result.unwrap_err(),
+                        if case == "token" {
+                            "credential_unconfirmed"
+                        } else {
+                            "denied"
+                        }
+                    );
+                }
+                "busy" => assert_eq!(result.unwrap_err(), "history_busy"),
+                "changed" => assert_eq!(result.unwrap_err(), "analysis_changed"),
+                _ => assert_eq!(result.unwrap_err(), "permission", "{case}"),
+            }
+            drop(writer);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     fn server(status: u16) -> (Endpoint, std::sync::Arc<AtomicUsize>) {
+        permission_server(status, "ok")
+    }
+    fn permission_server(status: u16, case: &'static str) -> (Endpoint, std::sync::Arc<AtomicUsize>) {
         use tiny_http::{Response, Server};
         let server = Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
@@ -818,7 +1129,21 @@ mod tests {
         let seen = posts.clone();
         std::thread::spawn(move || {
             let mut rows = vec![];
+            let mut checks = 0;
             while let Ok(Some(mut req)) = server.recv_timeout(Duration::from_secs(3)) {
+                if req.url() == "/api/v4/personal_access_tokens/self" {
+                    checks += 1;
+                    let allowed = !matches!(case, "read" | "restore" | "prepare") && !(case == "revoked" && checks > 1);
+                    let scope = if allowed { "api" } else { "read_api" };
+                    let _ = req.respond(Response::from_string(
+                        json!({"user_id":7,"active":true,"scopes":[scope]}).to_string(),
+                    ));
+                    continue;
+                }
+                if case == "scan" && req.method() == &tiny_http::Method::Get && seen.load(Ordering::SeqCst) > 0 {
+                    let _ = req.respond(Response::empty(503));
+                    continue;
+                }
                 assert!(
                     req.url()
                         .starts_with("/api/v4/projects/9/merge_requests/42/discussions")
@@ -1032,13 +1357,15 @@ mod tests {
             (500, "incomplete"),
             (503, "incomplete"),
             (302, "redirect"),
-            (401, "denied"),
+            (401, "account_changed"),
             (403, "permission"),
             (200, "permission"),
         ] {
             let (api, base) = reply_once(status, r#"{"user_id":7,"active":true,"scopes":["read_api"]}"#);
             assert_eq!(api.require_write(&base).unwrap_err(), expected, "status {status}");
         }
+        let (api, base) = reply_once(200, r#"{"user_id":8,"active":true,"scopes":["api"]}"#);
+        assert_eq!(api.require_write(&base).unwrap_err(), "account_changed");
         let (api, base) = reply_once(200, "invalid");
         assert_eq!(api.require_write(&base).unwrap_err(), "incomplete");
         let (api, base) = reply_once(200, r#"{"user_id":7,"active":true,"scopes":["api"]}"#);
@@ -1067,6 +1394,22 @@ mod tests {
         b.target.id = "another-mr".into();
         assert!(journal.outcomes(&b.target, &positions).unwrap().is_empty());
         drop(journal);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn restore_checks_again_after_receipt_scan_without_holding_the_journal() {
+        let dir = folder();
+        let (api, posts) = server(504);
+        let b = batch();
+        b.publish(&dir, || Ok(api.clone())).unwrap();
+        let positions: Vec<_> = b.drafts.iter().map(|d| d.position.clone()).collect();
+        let response = Journal::open(&dir).unwrap().inspect(&b.target, &api, &positions, || {
+            // A second window can change the authorization while the request is outstanding.
+            assert_eq!(Journal::open(&dir).unwrap().items[1].note, Some(12));
+            Err("context_changed".into())
+        });
+        assert_eq!(response.err().as_deref(), Some("context_changed"));
+        assert_eq!(posts.load(Ordering::SeqCst), 2);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

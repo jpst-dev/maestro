@@ -77,10 +77,16 @@ try {
   const focused=locator=>locator.evaluate(el=>el===document.activeElement);
   for(const [mode,target] of [
     ["held-change","trigger"],["held-change","tab"],["held-change","analyze"],
-    ["held-unconfirmed","analyze"],["held-unconfirmed","cancel"],
+    ["held-metadata","history"],["held-metadata","analyze"],["held-unconfirmed","analyze"],["held-unconfirmed","cancel"],
   ]){
     await heldRead(mode);
     const tab=page.locator(".review-tabs button").first();
+    if(target==="history"){
+      if(await button("Contexto").isVisible())await button("Contexto").click();
+      await page.getByText("Limpar versões anteriores").click();
+      await enter("Apagar versões anteriores");
+      await page.getByText("Histórico das versões anteriores apagado.").waitFor();
+    }
     if(target==="tab")await tab.focus();
     if(target==="analyze"){
       await page.keyboard.press("Tab");

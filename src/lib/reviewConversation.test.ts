@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { clearDrafts, sameAuthorization, draftKey, currentRequirement, messages, questionError, type Requirement } from "./reviewConversation";
+import { beginReviewListing, confirmRead, questionProtected, questionText, clearDrafts, sameAuthorization, draftKey, currentRequirement, messages, questionError, type Requirement } from "./reviewConversation";
 import { askReview, previewRequirement } from "./reviewApi";
 import { invoke } from "./diagnostics";
 import type { ReviewRun, ReviewSnapshot } from "./reviewSession";
@@ -66,4 +66,85 @@ it("invalidates an active card request on link loss, edited description or grant
   expect(sameAuthorization(card,{...card,stamp:"new"})).toBe(false);
   expect(sameAuthorization(card,{...card,grant:"new"})).toBe(false);
   expect(sameAuthorization(card,{...card})).toBe(true);
+});
+
+it("requires the exact diff and card authorization before revealing a saved question",()=>{
+  const snapshot={...data,diff:{versionId:8}} as ReviewSnapshot;
+  const saved={text:"private",version:8,card};
+  expect(questionText(saved,null,card)).toBe("");
+  expect(questionText(saved,snapshot,null)).toBe("");
+  for(const change of [{grant:"other"},{stamp:"other"},{key:"PI-2"}]){
+    expect(questionText(saved,snapshot,{...card,...change})).toBe("");
+  }
+  expect(questionText({...saved,version:7},snapshot,card)).toBe("");
+  expect(questionText(saved,snapshot,card)).toBe("private");
+  expect(questionText({...saved,card:null},snapshot,null)).toBe("private");
+});
+
+it("protects only hidden card questions, including while the diff or grant is pending",()=>{
+  const saved={text:"question",version:8,card};
+  const snapshot={...data,diff:{versionId:8}} as ReviewSnapshot;
+  expect(questionProtected(saved,null,null,undefined)).toBe(true);
+  expect(questionProtected(saved,snapshot,null,undefined)).toBe(true);
+  expect(questionProtected(saved,snapshot,{...card,stamp:"changed"},undefined)).toBe(true);
+  expect(questionProtected(saved,snapshot,{...card,grant:"other"},undefined)).toBe(true);
+  expect(questionProtected(saved,snapshot,card,undefined)).toBe(false);
+  expect(questionProtected(saved,snapshot,null,saved)).toBe(false);
+  expect(questionProtected({...saved,card:null},null,null,undefined)).toBe(false);
+});
+
+it("a fresh read proves project access but only the same MR proves assignment",()=>{
+  const scope={edition:"me" as const,instance:"https://git.example",userId:7,projectId:1};
+  const old={id:"1",scope,projectConfirmed:false};
+  const sibling={...old,id:"2"};
+  const other={...old,scope:{...scope,projectId:2},id:"3"};
+  const next={...old};
+  const later={...old};
+  const reads=new Set([old,sibling,other,next,later]);
+  confirmRead(reads,next);
+  expect(reads.has(old)).toBe(false);
+  expect(reads.has(sibling)).toBe(true);
+  expect(sibling.projectConfirmed).toBe(true);
+  expect(other.projectConfirmed).toBe(false);
+  expect(later.projectConfirmed).toBe(false);
+});
+
+it("a listing only supersedes earlier reads on a confirmed remote, including across successive rules",()=>{
+  const scope={edition:"me" as const,instance:"https://git.example",userId:7,projectId:17};
+  const old={id:"mr",scope,projectConfirmed:false};
+  const second={...old,scope:{...scope,projectId:18}};
+  const reads=new Set([old,second]);
+  const firstResult=beginReviewListing(reads);
+  const between={...second};
+  reads.add(between);
+  const secondResult=beginReviewListing(reads);
+  const later={...old};
+  reads.add(later);
+  const a={scope,localProjectIds:["a"],state:"complete" as const,rows:[],checkedAt:1};
+  firstResult([a]);
+  expect([...reads]).toEqual([second,between,later]);
+  secondResult([{...a,scope:second.scope}]);
+  expect([...reads]).toEqual([later]);
+  const finish=beginReviewListing(reads);
+  for(const changed of [{edition:"personal" as const},{instance:"https://other"},{userId:8},{projectId:18}]){
+    finish([{...a,scope:{...scope,...changed}}]);
+    expect(reads.has(later)).toBe(true);
+  }
+  finish([a,{...a,state:"denied"}]);
+  expect(reads.has(later)).toBe(true);
+});
+
+it("a success superseded by a listing cannot retire a later refusal",()=>{
+  const scope={edition:"me" as const,instance:"https://git.example",userId:7,projectId:17};
+  const old={id:"mr",scope,projectConfirmed:false};
+  const reads=new Set([old]);
+  const confirm=beginReviewListing(reads);
+  const newer={...old},sibling={...old,id:"other"};
+  reads.add(newer);
+  reads.add(sibling);
+  confirm([{scope,localProjectIds:["a"],state:"complete",rows:[],checkedAt:1}]);
+  expect(reads.has(old)).toBe(false);
+  confirmRead(reads,old);
+  expect(reads.has(newer)).toBe(true);
+  expect(sibling.projectConfirmed).toBe(false);
 });

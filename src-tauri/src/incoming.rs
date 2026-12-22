@@ -63,6 +63,8 @@ pub struct Batch {
     #[serde(skip)]
     pub drafts: HashSet<String>,
     checked_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) loss: Option<&'static str>,
     pub state: &'static str,
     pub message: Option<String>,
     pub history_unavailable: bool,
@@ -72,28 +74,44 @@ pub struct Batch {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Failure {
+    Account,
     Denied,
+    Lookup,
     Invalid,
+    UnexpectedStatus,
     Temporary,
     Limited(u64),
     Origin,
+    Binding,
+    LocalOrigin,
 }
 type Read<T> = Result<T, Failure>;
 
 impl Batch {
-    fn failed(ids: Vec<String>, scope: Option<Scope>, failure: Failure) -> Self {
+    pub(crate) fn failed(ids: Vec<String>, scope: Option<Scope>, failure: Failure) -> Self {
         let (state, message) = match failure {
-            Failure::Denied => (
+            Failure::Account => (
+                "denied",
+                "A conta mudou ou o GitLab recusou o acesso à conta. Confira a conexão e consulte os pedidos novamente.".into(),
+            ),
+            Failure::Denied | Failure::Lookup => (
                 "denied",
                 "Acesso ao projeto não confirmado. Confira a conta e as permissões do GitLab.".into(),
             ),
-            Failure::Origin => (
+            Failure::LocalOrigin => (
+                "error",
+                "Não foi possível confirmar a origem local. Confira a pasta e o origin e consulte os pedidos de novo."
+                    .into(),
+            ),
+            Failure::Binding | Failure::Origin => (
                 "denied",
                 "O origin não identifica um projeto desta instância do GitLab.".into(),
             ),
             Failure::Limited(s) => ("error", format!("Limite do GitLab. Tente novamente em {s} s.")),
             Failure::Temporary => ("error", "Não foi possível consultar todas as páginas do GitLab.".into()),
-            Failure::Invalid => ("error", "O GitLab retornou dados incompletos ou divergentes.".into()),
+            Failure::UnexpectedStatus | Failure::Invalid => {
+                ("error", "O GitLab retornou dados incompletos ou divergentes.".into())
+            }
         };
         Self {
             scope,
@@ -104,6 +122,12 @@ impl Batch {
             state,
             history_unavailable: false,
             history_warning: None,
+            loss: match failure {
+                Failure::Account => Some("account"),
+                Failure::Binding => Some("binding"),
+                Failure::Lookup => Some("lookup"),
+                _ => None,
+            },
             message: Some(message),
         }
     }
@@ -159,7 +183,13 @@ impl Api<'_> {
             .map_err(|_| Failure::Temporary)?;
         match resp.status().as_u16() {
             200 => {}
-            401 | 403 | 404 => return Err(Failure::Denied),
+            // A path lookup can fail before the remote project ID is known.
+            403 | 404 if path.strip_prefix("/projects/").is_some_and(|repo| !repo.contains('/')) => {
+                return Err(Failure::Lookup);
+            }
+            401 => return Err(Failure::Account),
+            403 if path == "/user" => return Err(Failure::Account),
+            403 | 404 => return Err(Failure::Denied),
             429 => {
                 let delay = resp
                     .headers()
@@ -174,6 +204,7 @@ impl Api<'_> {
                     .insert(self.base.into(), Instant::now() + Duration::from_secs(delay));
                 return Err(Failure::Limited(delay));
             }
+            status if path.contains("/versions/") && status < 500 => return Err(Failure::UnexpectedStatus),
             _ => return Err(Failure::Temporary),
         }
         let header = |name: &str| {
@@ -230,6 +261,7 @@ impl Api<'_> {
     fn project(&self, path: &str) -> Read<(u64, String)> {
         let info = self.get(&format!("/projects/{}", gitlab::encode(path)))?;
         let name = field(&info["path_with_namespace"])?;
+        field(&info["web_url"])?;
         if !name.eq_ignore_ascii_case(path) || !same_url(&info["web_url"], &format!("{}/{name}", self.base)) {
             return Err(Failure::Origin);
         }
@@ -250,7 +282,7 @@ impl Api<'_> {
                     Ok("unknown")
                 }
             }
-            Err(e @ Failure::Limited(_)) => Err(e),
+            Err(e @ (Failure::Limited(_) | Failure::Account)) => Err(e),
             // A edição do GitLab pode não expor aprovações. Reconferir o acesso ao MR.
             Err(Failure::Denied) => {
                 self.get(path)?;
@@ -355,6 +387,7 @@ impl Api<'_> {
             rows,
             drafts,
             checked_at: Some(now),
+            loss: None,
             state: "complete",
             history_unavailable: false,
             history_warning: None,
@@ -426,9 +459,22 @@ fn discover(
         grouped.entry(path.to_ascii_lowercase()).or_default().push(id);
     }
     let all = || grouped.values().flatten().cloned().collect::<Vec<_>>();
+    // Keep a mid-query credential failure distinct even if the original
+    // credential returns before the command's final owner check.
+    let inactive = || {
+        let mut batch = Batch::failed(all(), None, Failure::Denied);
+        batch.loss = Some("credential");
+        vec![batch]
+    };
     let failure = |path: &str, ids: &[String], user: Option<u64>, error: Failure| {
         let key = scope_key(edition, base, token, path);
         let mut cache = SCOPES.lock().unwrap();
+        if matches!(error, Failure::Lookup)
+            && let Some(known) = cache.remove(&key)
+            && user == Some(known.user_id)
+        {
+            return Batch::failed(ids.to_vec(), Some(known), Failure::Denied);
+        }
         let prior = match error {
             Failure::Temporary | Failure::Limited(_) => cache
                 .get(&key)
@@ -443,7 +489,7 @@ fn discover(
     };
     let unavailable = |error| {
         if !active() {
-            return vec![Batch::failed(all(), None, Failure::Denied)];
+            return inactive();
         }
         grouped
             .iter()
@@ -462,10 +508,14 @@ fn discover(
         Ok(id) => id,
         Err(e) => return unavailable(e),
     };
+    if crate::automation_store::verified_user(base, token).is_some_and(|expected| user_id != expected) {
+        return unavailable(Failure::Account);
+    }
     let mut batches = vec![];
     for (path, ids) in &grouped {
         let (project_id, canonical) = match api.project(path) {
             Ok(p) => p,
+            Err(Failure::Account) => return unavailable(Failure::Account),
             Err(e) => {
                 batches.push(failure(path, ids, Some(user_id), e));
                 continue;
@@ -480,10 +530,13 @@ fn discover(
         let batch = api
             .requests(&scope, &canonical, ids)
             .unwrap_or_else(|e| Batch::failed(ids.clone(), Some(scope), e));
+        if batch.loss == Some("account") {
+            return unavailable(Failure::Account);
+        }
         batches.push(batch);
     }
     if !active() {
-        return vec![Batch::failed(all(), None, Failure::Denied)];
+        return inactive();
     }
     let mut cache = SCOPES.lock().unwrap();
     for (path, batch) in grouped.keys().zip(&batches) {
@@ -500,6 +553,22 @@ fn discover(
         }
     }
     batches
+}
+
+fn local_project(path: &str, base: &str) -> Read<String> {
+    if path.is_empty() {
+        return Err(Failure::Binding);
+    }
+    let remote = review::origin(path).ok_or(Failure::LocalOrigin)?;
+    // An explicit HTTP(S) origin outside this instance contradicts the saved binding.
+    if let Ok(url) = Url::parse(remote.trim())
+        && matches!(url.scheme(), "http" | "https")
+        && Url::parse(base).is_ok_and(|expected| url.origin() != expected.origin())
+    {
+        return Err(Failure::Binding);
+    }
+    // A missing Git rewrite or an SSH alias cannot prove a change of project.
+    project_path(&remote, base).ok_or(Failure::LocalOrigin)
 }
 
 pub(crate) fn project_path(remote: &str, base: &str) -> Option<String> {
@@ -546,6 +615,37 @@ pub(crate) struct RuleBindings {
 }
 
 pub(crate) fn rule_bindings(base: &str, token: &str, user: u64, paths: &[String]) -> Read<RuleBindings> {
+    review_bindings(base, token, user, paths, None)
+}
+
+fn review_lookup(
+    edition: &str,
+    base: &str,
+    token: &str,
+    user: u64,
+    repo: &str,
+    expected: u64,
+    error: Failure,
+) -> Failure {
+    if matches!(error, Failure::Lookup)
+        && SCOPES
+            .lock()
+            .unwrap()
+            .get(&scope_key(edition, base, token, repo))
+            .is_some_and(|s| s.user_id == user && s.project_id == expected)
+    {
+        return Failure::Denied;
+    }
+    error
+}
+
+pub(crate) fn review_bindings(
+    base: &str,
+    token: &str,
+    user: u64,
+    paths: &[String],
+    review: Option<(&str, &[u64])>,
+) -> Read<RuleBindings> {
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
@@ -553,21 +653,23 @@ pub(crate) fn rule_bindings(base: &str, token: &str, user: u64, paths: &[String]
         .map_err(|_| Failure::Invalid)?;
     let api = Api { base, token, client };
     if number(&api.get("/user")?["id"])? != user {
-        return Err(Failure::Denied);
+        return Err(Failure::Account);
     }
     let mut ids = HashMap::new();
     let selected = paths
         .iter()
-        .map(|path| {
-            if path.is_empty() {
-                return Err(Failure::Origin);
+        .enumerate()
+        .map(|(i, path)| {
+            let repo = local_project(path, base)?.to_lowercase();
+            let result = *ids
+                .entry(repo.clone())
+                .or_insert_with(|| api.project(&repo).map(|p| p.0));
+            if let Some((edition, expected)) = review
+                && let Some(&id) = expected.get(i)
+            {
+                return result.map_err(|e| review_lookup(edition, base, token, user, &repo, id, e));
             }
-            let repo = review::origin(path)
-                .and_then(|r| project_path(&r, base))
-                .ok_or(Failure::Origin)?
-                .to_lowercase();
-            *ids.entry(repo.clone())
-                .or_insert_with(|| api.project(&repo).map(|p| p.0))
+            result
         })
         .collect();
     let by_path = ids
@@ -575,6 +677,26 @@ pub(crate) fn rule_bindings(base: &str, token: &str, user: u64, paths: &[String]
         .filter_map(|(repo, id)| Some((repo, id.ok()?)))
         .collect();
     Ok(RuleBindings { selected, by_path })
+}
+
+fn checked_listing(
+    token: &str,
+    user: u64,
+    list: impl FnOnce() -> Vec<Batch>,
+    current: impl FnOnce() -> Result<(String, u64), String>,
+    history: impl FnOnce(&mut [Batch]),
+) -> Result<Vec<Batch>, String> {
+    let mut out = list();
+    let current = current();
+    if out.iter().any(|batch| batch.loss == Some("account")) {
+        return Err(crate::automation_store::ACCOUNT_CHANGED.into());
+    }
+    crate::automation_store::check_owner(current?, token, user)?;
+    if out.iter().any(|batch| batch.loss == Some("credential")) {
+        return Err(crate::automation_store::UNVERIFIED.into());
+    }
+    history(&mut out);
+    Ok(out)
 }
 
 #[tauri::command]
@@ -615,39 +737,47 @@ pub async fn list_incoming_reviews(
                 .as_array()
                 .and_then(|p| p.iter().find(|v| v["id"] == id))
                 .and_then(|p| p["path"].as_str())
-                .and_then(review::origin)
-                .and_then(|r| project_path(&r, base));
-            if let Some(repo) = path {
-                valid.push((id, repo));
-            } else {
-                out.push(Batch::failed(vec![id], None, Failure::Origin));
+                .ok_or(Failure::Binding)
+                .and_then(|local| local_project(local, base));
+            match path {
+                Ok(repo) => valid.push((id, repo)),
+                Err(reason) => out.push(Batch::failed(vec![id], None, reason)),
             }
         }
-        if !valid.is_empty() {
-            let token = gitlab::stored_token(base)?;
-            out.extend(discover(edition, base, &token, valid, || {
-                gitlab::stored_token(base).is_ok_and(|t| t == token)
-            }));
-        }
-        use tauri::Manager;
-        let dir = app.path().app_data_dir().ok();
-        crate::review_store::apply(dir.as_deref(), &mut out);
-        if let Some(dir) = dir {
-            crate::review_store::mark_ready(&app, &dir, &mut out);
-        }
-        Ok(out)
+        let (token, user) = crate::automation_store::owner(base)?;
+        checked_listing(
+            &token,
+            user,
+            || {
+                if !valid.is_empty() {
+                    out.extend(discover(edition, base, &token, valid, || {
+                        gitlab::stored_token(base).is_ok_and(|t| t == token)
+                    }));
+                }
+                out
+            },
+            || crate::automation_store::owner(base),
+            |rows| {
+                use tauri::Manager;
+                let dir = app.path().app_data_dir().ok();
+                crate::review_store::apply(dir.as_deref(), rows);
+                if let Some(dir) = dir {
+                    crate::review_store::mark_ready(&app, &dir, rows);
+                }
+            },
+        )
     })
     .await
     .map_err(|_| "A consulta ao GitLab foi interrompida")?
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use tiny_http::{Header, Response, Server};
 
-    fn query_raw(case: &'static str) -> Vec<Batch> {
+    pub(crate) fn query_raw(case: &'static str) -> Vec<Batch> {
         let server = Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let host = base.clone();
@@ -682,7 +812,24 @@ mod tests {
                     _ => {}
                 }
                 let body = if url == "/api/v4/user" {
+                    if case == "user401" {
+                        code = 401;
+                    }
+                    if case == "user403" {
+                        code = 403;
+                    }
                     json!({"id":7})
+                } else if url.to_lowercase() == "/api/v4/projects/g%2fother" {
+                    if case == "other401" {
+                        code = 401;
+                    } else if case == "other403" {
+                        code = 403;
+                    } else if case == "other404" {
+                        code = 404;
+                    }
+                    json!({"id":10,"path_with_namespace":"g/other","web_url":format!("{host}/g/other")})
+                } else if url.starts_with("/api/v4/projects/10/merge_requests?") {
+                    json!([])
                 } else if url.to_lowercase() == "/api/v4/projects/g%2frepo" {
                     json!({"id":9,"path_with_namespace":"g/repo","web_url":format!("{host}/g/repo")})
                 } else if url.starts_with("/api/v4/projects/9/merge_requests?") {
@@ -749,13 +896,59 @@ mod tests {
             "me",
             &base,
             "mock",
-            vec![("a".into(), "g/repo".into()), ("b".into(), "g/repo".into())],
+            vec![
+                ("a".into(), "g/repo".into()),
+                (
+                    "b".into(),
+                    if case.starts_with("other") {
+                        "g/other".into()
+                    } else {
+                        "g/repo".into()
+                    },
+                ),
+            ],
             || case != "changed",
         );
         if case == "draft" {
             assert!(!result[0].drafts.is_empty(), "draft remains assigned");
         }
         result
+    }
+
+    #[test]
+    fn draft_scope_authentication_refusal_affects_every_project() {
+        for case in ["user401", "user403", "other401"] {
+            let result = query_raw(case);
+            assert!(result.iter().any(|batch| batch.loss == Some("account")), "{case}");
+        }
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            let req = server.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+            assert_eq!(req.url(), "/api/v4/user");
+            req.respond(tiny_http::Response::empty(401)).unwrap();
+        });
+        assert!(matches!(rule_bindings(&base, "fixture", 7, &[]), Err(Failure::Account)));
+    }
+
+    #[test]
+    fn draft_scope_sibling_lookup_denial_is_not_a_denial_on_the_assigned_mr() {
+        for case in ["other200", "other403", "other404"] {
+            let batches = query_raw(case);
+            let sibling = batches.iter().find(|b| b.local_project_ids == ["b"]).unwrap();
+            let main = batches.iter().find(|b| b.local_project_ids == ["a"]).unwrap();
+            assert_eq!(main.state, "complete");
+            assert_eq!(main.rows[0].iid, 42);
+            if case == "other200" {
+                assert_eq!(sibling.scope.as_ref().unwrap().project_id, 10);
+            } else {
+                assert_eq!(sibling.loss, Some("lookup"));
+                assert!(sibling.scope.is_none());
+            }
+        }
+        let denied = query_raw("denied");
+        assert_eq!(denied[0].state, "denied");
+        assert!(denied[0].loss.is_none());
     }
 
     fn query(case: &'static str) -> Value {
@@ -881,6 +1074,75 @@ mod tests {
     }
 
     #[test]
+    fn draft_scope_reports_authenticated_account_change_to_the_whole_inbox() {
+        use tiny_http::{Response, Server};
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let request = server.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+                assert_eq!(request.url(), "/api/v4/user");
+                request.respond(Response::from_string(r#"{"id":8}"#)).unwrap();
+            }
+        });
+        let error = rule_bindings(&base, "fixture", 7, &[]).err().unwrap();
+        let denied = Batch::failed(vec!["a".into()], None, error);
+        crate::automation_store::remember_verified(&base, "fixture", 7);
+        let rows = discover("me", &base, "fixture", vec![("a".into(), "g/project".into())], || true);
+        worker.join().unwrap();
+        for batch in [&denied, &rows[0]] {
+            assert_eq!(serde_json::to_value(batch).unwrap()["loss"], "account");
+            assert!(batch.scope.is_none() && batch.rows.is_empty());
+        }
+    }
+
+    #[test]
+    fn draft_scope_distinguishes_local_failure_from_remote_denial() {
+        let dir = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
+        let check = || {
+            let base = "https://example.invalid";
+            let result = local_project(dir.to_str().unwrap(), base);
+            let batch = Batch::failed(vec!["a".into()], None, result.unwrap_err());
+            assert_eq!(batch.state, "error");
+            assert!(batch.rows.is_empty() && batch.scope.is_none());
+        };
+        check();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        std::fs::create_dir(&dir).unwrap();
+        git(&["init", "--quiet", "--template="]);
+        check();
+        git(&["remote", "add", "origin", "team:group/repo"]);
+        check();
+        for other in [
+            "https://other.invalid/group/repo.git",
+            "https://example.invalid:8443/group/repo.git",
+        ] {
+            git(&["remote", "set-url", "origin", other]);
+            let result = local_project(dir.to_str().unwrap(), "https://example.invalid");
+            let batch = Batch::failed(vec!["b".into()], None, result.unwrap_err());
+            assert_eq!(batch.loss, Some("binding"));
+        }
+        git(&["remote", "set-url", "origin", "https://example.invalid/group/repo.git"]);
+        assert_eq!(
+            local_project(dir.to_str().unwrap(), "https://example.invalid").unwrap(),
+            "group/repo"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(query("denied")[0]["state"], "denied");
+        assert_eq!(Batch::failed(vec![], None, Failure::Origin).state, "denied");
+    }
+
+    #[test]
     fn reviewer_not_assignee() {
         let batches = query("ok");
         assert_eq!(batches.as_array().unwrap().len(), 1);
@@ -932,6 +1194,8 @@ mod tests {
                         4 => (403, Value::Null),
                         _ => (200, json!({"id":7})),
                     }
+                } else if matches!(n, 403 | 404) {
+                    (n as u16, Value::Null)
                 } else if n != 0 {
                     (503, Value::Null)
                 } else if req.url().contains("merge_requests") {
@@ -949,8 +1213,49 @@ mod tests {
             step.store(n, SeqCst);
             discover("me", &base, token, vec![("a".into(), repo.to_string())], || active).remove(0)
         };
+        for status in [403, 404] {
+            let prior = read(0, "t", "g/repo", true);
+            let refused = read(status, "t", "g/repo", true);
+            assert!(prior.scope.is_some());
+            assert_eq!(refused.scope, prior.scope);
+            assert_eq!(refused.state, "denied");
+            assert_eq!(refused.loss, None);
+            assert_eq!(read(status, "t", "g/repo", true).loss, Some("lookup"));
+        }
+        let dir = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "--quiet", "--template="]);
+        git(&["remote", "add", "origin", &format!("{base}/g/repo.git")]);
+        let paths = [dir.to_str().unwrap().to_owned()];
         let confirmed = read(0, "t", "g/repo", true);
+        for status in [403, 404] {
+            step.store(status, SeqCst);
+            let check = |expected| {
+                review_bindings(&base, "t", 7, &paths, Some(("me", &[expected])))
+                    .unwrap()
+                    .selected[0]
+            };
+            assert!(matches!(check(9), Err(Failure::Denied)));
+            assert!(matches!(check(10), Err(Failure::Lookup)));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
         assert!(confirmed.scope.is_some());
+        let check = |edition, repo, project| review_lookup(edition, &base, "t", 7, repo, project, Failure::Lookup);
+        assert!(matches!(check("me", "g/repo", 9), Failure::Denied));
+        assert!(matches!(check("me", "g/other", 9), Failure::Lookup));
+        assert!(matches!(check("personal", "g/repo", 9), Failure::Lookup));
+        assert!(matches!(check("me", "g/repo", 10), Failure::Lookup));
         for n in [1, 2] {
             let failed = read(n, "t", "g/repo", true);
             assert_eq!(failed.state, "error");
@@ -973,8 +1278,52 @@ mod tests {
 
     #[test]
     fn account_changed_in_flight() {
+        for (case, token, user, reason) in [
+            ("ok", "fixture", 8, "account_changed"),
+            ("ok", "new", 7, "credential_unconfirmed"),
+            ("changed", "fixture", 7, "credential_unconfirmed"),
+        ] {
+            assert_eq!(
+                checked_listing(
+                    "fixture",
+                    7,
+                    || query_raw(case),
+                    || Ok((token.into(), user)),
+                    |_| panic!("unverified history")
+                )
+                .err()
+                .as_deref(),
+                Some(reason)
+            );
+        }
+        let mut enriched = false;
+        assert!(
+            checked_listing(
+                "fixture",
+                7,
+                || query_raw("ok"),
+                || Ok(("fixture".into(), 7)),
+                |_| enriched = true
+            )
+            .is_ok()
+        );
+        assert!(enriched);
+        let refusal = Batch::failed(vec!["a".into()], None, Failure::Account);
+        assert_eq!(
+            checked_listing(
+                "fixture",
+                7,
+                || vec![refusal],
+                || Err("credential_unconfirmed".into()),
+                |_| panic!("refused history")
+            )
+            .err()
+            .as_deref(),
+            Some("account_changed")
+        );
         let b = &query("changed")[0];
         assert_eq!(b["state"], "denied");
+        assert_eq!(b["loss"], "credential");
         assert_eq!(b["rows"], json!([]));
     }
 
