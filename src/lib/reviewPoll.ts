@@ -220,7 +220,7 @@ export function createReviewPoll(
       minute++;
       return run([...entries.values()].filter(entry => !entry.pending), true);
     },
-    refresh: () => run([...entries.values()]),
+    refresh: (id?: string) => run([...entries.values()].filter(entry => id === undefined || entry.target.id === id)),
     cancel() {
       for (const entry of entries.values()) entry.pending?.();
       entries.clear();

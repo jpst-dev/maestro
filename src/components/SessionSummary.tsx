@@ -1,3 +1,5 @@
+import type { BaseDetails } from "../lib/useBaseNotices";
+import { explicitBase, unknownBase } from "../lib/baseNotice";
 import type { FeedbackOverride } from "../lib/useFeedback";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { OverlapState } from "../lib/useOverlap";
@@ -31,6 +33,9 @@ type Props = {
   sessions: Session[];
   onPeer: (id: string) => void;
   reveal?: SummaryTarget;
+  baseDetails?: BaseDetails;
+  showSummary?: (id:string|null) => void;
+  retryBase?: (localChange?:boolean) => void;
   onRevealed?: () => void;
   session: Session;
   project: Project;
@@ -131,8 +136,8 @@ const FILES_SHOWN = 8;
 const HISTORY_SHOWN = 6;
 
 /** Branch comparada com a base, relida quando o Claude mexe e a cada 30 s. */
-function useBranchSummary(cwd: string, base: string | null, enabled: boolean, tick: unknown): BranchSummary | null {
-  const [sum, setSum] = useState<BranchSummary | null>(null);
+function useBranchSummary(cwd: string, base: string | null, enabled: boolean, tick: unknown): BranchSummary | null | undefined {
+  const [sum, setSum] = useState<{cwd:string; base:string|null; value:BranchSummary|null}>();
   const [beat, setBeat] = useState(0);
   useEffect(() => {
     if (!enabled) return;
@@ -140,16 +145,16 @@ function useBranchSummary(cwd: string, base: string | null, enabled: boolean, ti
     return () => window.clearInterval(t);
   }, [enabled]);
   useEffect(() => {
-    if (!enabled) return setSum(null);
+    if (!enabled) return setSum(undefined);
     let alive = true;
     invoke<BranchSummary>("git_summary", { root: cwd, base })
-      .then((s) => alive && setSum(s))
-      .catch(() => alive && setSum(null));
+      .then((value) => alive && setSum({cwd,base,value}))
+      .catch(() => alive && setSum({cwd,base,value:null}));
     return () => {
       alive = false;
     };
   }, [cwd, base, enabled, tick, beat]);
-  return sum;
+  return !enabled ? null : sum?.cwd === cwd && sum.base === base ? sum.value : undefined;
 }
 
 const GENERIC = new Set(["Trabalhando", "Precisa de você", "Erro", "Terminou", "Parada"]);
@@ -214,7 +219,11 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
  * seção recolhe pelo título.
  */
-export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
+export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
+  useEffect(() => {
+    showSummary?.(session.id);
+    return () => showSummary?.(null);
+  }, [showSummary, session.id]);
   const cr = observedCr(state);
   const own = crOf(state);
   const builds = buildsOf(buildState);
@@ -232,6 +241,8 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
     if (!reveal || !revealFold || !isFoldOpen(folds, revealFold)) return;
     const selector = reveal === "feedback" ? ".feedback-controls" : `[data-fold="${reveal}"]`;
     const section = root.current?.querySelector<HTMLElement>(selector);
+    // TerminalView focuses the tab on the next frame when switching sessions.
+    if (reveal === "base") requestAnimationFrame(() => section?.focus({preventScroll:true}));
     section?.scrollIntoView({ block: "start" });
     onRevealed?.();
   }, [reveal, folds, onRevealed]);
@@ -256,7 +267,23 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
   const bg = useMemo(() => backgroundShells(entries), [entries]);
   const running = shells > 0 ? bg.filter((s) => s.status === "running").slice(-shells) : [];
   const failed = bg.filter((s) => s.status === "failed" && s.endedAt != null && now - s.endedAt < FAILED_FOR);
-  const branchSum = useBranchSummary(session.cwd, cr?.targetBranch ?? null, !maestro && !!session.branch, `${session.status}:${session.tool ?? ""}:${session.statusAt ?? 0}`);
+  const [baseRetry, retry] = useState(0);
+  const branchSum = useBranchSummary(session.cwd, cr?.targetBranch ?? explicitBase(session) ?? null, !maestro && !!session.branch, `${session.status}:${session.tool ?? ""}:${session.statusAt ?? 0}:${baseRetry}`);
+  const notice = baseDetails?.notice;
+  const baseReading = baseDetails?.comparison;
+  const changed = baseReading && (!branchSum?.counted || branchSum.branch !== baseReading.branch ||
+    branchSum.headSha !== baseReading.headSha || branchSum.baseSha !== baseReading.baseSha || branchSum.baseRef !== baseReading.baseRef);
+  const showCounts = branchSum?.counted && (!baseDetails || (notice?.kind !== "unknown" && !changed && !baseDetails.temporary));
+  const pair = branchSum?.counted && branchSum.branch === session.branch && branchSum.base === notice?.target
+    ? JSON.stringify([session.id,branchSum.branch,branchSum.baseRef,branchSum.headSha,branchSum.baseSha]) : null;
+  const requested = useRef<string | null>(null);
+  const recheck = !!(changed && pair && requested.current !== pair);
+  useEffect(() => {
+    if (recheck) {
+      requested.current = pair;
+      retryBase?.(true);
+    } else if (!changed && baseReading) requested.current = null;
+  },[recheck,pair,retryBase,changed,baseReading]);
   const totals = branchSum ? diffTotals(branchSum.files) : u?.linesAdded != null ? { added: u.linesAdded, removed: u.linesRemoved ?? 0 } : null;
   const ctx = u?.contextPercent ?? null;
   const level = ctx == null ? undefined : contextLevel(ctx);
@@ -297,12 +324,12 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
             value={totals ? <Diff {...totals} /> : "—"}
             sub={
               branchSum
-                ? `${branchSum.files.length} arquivo${branchSum.files.length === 1 ? "" : "s"}${branchSum.base ? ` · ↑${branchSum.ahead} ↓${branchSum.behind}` : ""}`
+                ? `${branchSum.files.length} arquivo${branchSum.files.length === 1 ? "" : "s"}${showCounts ? ` · ↑${branchSum.ahead} ↓${branchSum.behind}` : ""}`
                 : totals
                   ? "nesta conversa"
                   : "Nada alterado"
             }
-            tip={branchSum?.base ? `${branchSum.ahead} commit(s) à frente e ${branchSum.behind} atrás de ${branchSum.base}` : undefined}
+            tip={showCounts && branchSum?.base ? `${branchSum.ahead} commit(s) à frente e ${branchSum.behind} atrás de ${branchSum.base}` : undefined}
           />
           <Tile
             label="Tempo do Claude"
@@ -324,6 +351,26 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
           </div>
         )}
       </Fold>
+
+      {baseDetails && notice && (
+        <section className="summary-box base-notice" data-fold="base" tabIndex={-1} aria-label="Base da minha branch">
+          <h3 className="summary-h">Base da minha branch</h3>
+          {baseDetails.noBase ? <span className="summary-sub">Sem MR e sem base definida</span>
+            : baseDetails.loading || recheck || (baseReading && branchSum === undefined) ? <span className="summary-sub">Conferindo a base…</span>
+            : changed || baseDetails.temporary || notice.kind === "unknown" ? <>
+              <span className="summary-sub summary-warn">{unknownBase}</span>
+              <span className="summary-sub">{baseDetails.temporary ? "Falha temporária ao consultar o GitLab."
+                : notice.stale && !changed ? `A ${notice.target} avançou no GitLab. Rode git fetch para contar os commits`
+                : "Confira a branch, o destino e a referência local do GitLab."}</span>
+              {notice.stale && notice.key && !changed && <span className="summary-sub">{notice.label}</span>}
+              <button className="btn btn-small" onClick={() => { retry(n=>n+1); retryBase?.(); }}>Conferir novamente</button>
+            </> : <>
+              <span className={notice.kind === "current" ? "summary-sub" : "summary-sub summary-warn"}>{notice.kind === "current" ? "Em dia com " + notice.target : notice.label}</span>
+              {notice.kind !== "current" && <span className="summary-sub">Revise as alterações antes de atualizar sua branch.</span>}
+            </>}
+          {baseDetails.automatic && <span className="summary-sub">O retorno de conflitos está em Automático e pode gerar push. Este aviso só abre o Resumo.</span>}
+        </section>
+      )}
 
       <Fold id="task" title={maestro ? "PDD" : "Tarefa"} meta={todos?.length ? `${todoDone} de ${todos.length}` : undefined} folds={folds} onToggle={toggle}>
         <div className="summary-box">
@@ -381,7 +428,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
             {cr.provider === "gitlab" && !own && prStatus !== "Autoria não confirmada" && (
               <div className="summary-sub">{cr.gitlab?.role === "other" ? "MR de outra pessoa" : "Autoria não confirmada"} · só leitura</div>
             )}
-            {prStatus && (
+            {prStatus && !(prStatus === "Conflito" && notice?.kind === "conflict" && !changed) && (
               <div className="summary-status" data-tone={status.tone}>
                 {status.label}
               </div>
@@ -389,7 +436,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
             {cr.state === "open" && (
               <>
                 {!REVIEW_LABELS.has(prStatus ?? "") && <div className="summary-sub">{cr.draft ? "Rascunho" : review}</div>}
-                {cr.conflict && <div className="summary-sub summary-warn">Conflito com {cr.targetBranch}</div>}
+                {cr.conflict && (notice?.kind !== "conflict" || changed) && <div className="summary-sub summary-warn">Conflito com {cr.targetBranch}</div>}
                 {!!cr.threads?.length && <ThreadList threads={cr.threads} max={5} />}
                 {cr.ci !== "none" && prStatus !== CI_TEXT[cr.ci] && <CiLine ci={cr.ci} text={CI_TEXT[cr.ci]} />}
               </>
@@ -434,7 +481,7 @@ export function SessionSummary({ history, onHistory, onMarkRead, overlap, sessio
         <Fold id="changes" title="Alterações" meta={totals && branchSum.files.length > 0 ? <Diff {...totals} /> : undefined} folds={folds} onToggle={toggle}>
           <div className="summary-branch mono" title={session.branch ?? undefined}>
             <span className="summary-branch-name">{session.branch}</span>
-            {branchSum.base && (
+            {showCounts && branchSum.base && (
               <span className="summary-branch-ab">
                 ↑{branchSum.ahead} ↓{branchSum.behind} → {branchSum.base}
               </span>

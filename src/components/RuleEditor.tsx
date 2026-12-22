@@ -48,7 +48,7 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
   const available=fieldsFor(rule.trigger,caps.me);
   const filters=Object.keys(rule.where) as Field[];
   const unused=available.filter(f=>!filters.includes(f));
-  const possible:readonly Action[]=triggers[rule.trigger][1];
+  const possible:readonly Action[]=rule.trigger==="base" && rule.action==="notify" ? ["notify"] : triggers[rule.trigger][1];
   const sample=examples(rule,projects);
   const results=previewRule(rule,sample,caps);
   const save=async()=>{
@@ -165,6 +165,7 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
         </div>}
         <p aria-live="polite">{failure || invalid || issue || (rule.action==="privateReview" ? "Automático após ativação. Até 3 análises privadas por dia, somadas todas as regras. Nenhuma publicação."
           : rule.trigger==="reviewRequested" ? "Em Perguntar, consulta a cada 5 min. A análise depende do seu clique."
+          : rule.trigger==="base" ? "Escolha o modo ao ativar. Perguntar sugere a atualização no Resumo. Automático também avisa no Quadro e em Precisa de você."
           : rule.trigger==="merged" ? "Mostra o aviso no cartão. A limpeza exige seu clique e confirmação."
           : "Em Perguntar, a regra substitui a preferência global para estes itens. Nenhum envio automático.")}</p>
         {!caps.gitlab && <p>Conecte o GitLab para salvar na sua conta.</p>}

@@ -6,10 +6,11 @@ import type { Rule } from "./rulePolicy";
 type Snapshot = {
   userId:number; version:number; rules:Rule[];
   /** Local origin matched to a selected remote ID, 0 if distinct, null if unconfirmed. */
+  baseRemotes?: Record<string, number | null>;
   cardRemotes?: Record<string, number | null>;
 };
 export type RuleBook = Snapshot & { base:string };
-type Change = {op:"activateAuto"; id:string; profile:NonNullable<ReturnType<typeof import("./reviewSchedule").reviewProfile>>} | { op:"save"; draft:Rule } | { op:"pause" | "delete" | "activate"; id:string } | {op:"check"; id:string; targetProjectId?:string};
+type Change = {op:"activateBaseAuto"; id:string} | {op:"activateAuto"; id:string; profile:NonNullable<ReturnType<typeof import("./reviewSchedule").reviewProfile>>} | { op:"save"; draft:Rule } | { op:"pause" | "delete" | "activate"; id:string } | {op:"check"; id:string; targetProjectId?:string};
 const empty: Snapshot = { userId:0, version:0, rules:[] };
 const read = (base:string) => invoke<Snapshot>("automation_rules", { request:{ base, op:"load" } });
 function change(book:RuleBook, operation:Change) {

@@ -71,6 +71,11 @@ if (params.has("review-auto")) {
     trigger:"reviewRequested",action:"privateReview",projectIds:["p1"],remoteIds:active?[101]:[],where:{},profileId:"review",
     instructions:"Priorize riscos de regressão e indique testes para os casos de borda.",comparePrevious:false,localTime:""}]};
 }
+if (params.has("baseNotice")) {
+  demoRules={userId:7,version:1,rules:[{id:"base",version:1,mode:params.has("ask")?"ask":"auto",name:"Base da minha branch",
+    trigger:"base",action:"notify",projectIds:["p1"],remoteIds:[101],where:{target:"develop"},profileId:"",
+    instructions:"",comparePrevious:false,localTime:""}]};
+}
 const firstRun = params.has("primeiro-uso");
 const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true, ...(params.has("review-auto")?{reviewProjects:["p1"]}:{}) } };
 // Modelos do primeiro pedido "editados" (Configurações › Prompts): o "arquivo" de cada origem e a versão dele.
@@ -130,8 +135,21 @@ if (new URLSearchParams(location.search).has("comentarios")) {
   };
   (window as any).__review = (branch: string) => reviews[branch] ?? null;
 }
+if (params.has("baseNotice")) {
+  const previous = (window as any).__review;
+  (window as any).__review = (branch:string) => params.has("two-tasks") && branch === "feature/PI-6034"
+    ? {...(window as any).__review("feature/PI-6037"),number:423} : branch === "feature/PI-6037" ? params.has("no-base") ? null : {
+    provider:"gitlab", number:422, title:"Tela de níveis", state:params.has("merged-base")?"merged":"open", draft:false,
+    webUrl:"https://gitlab.com/g/r/-/merge_requests/422", targetBranch:"develop",
+    conflict:!params.has("behind-only"), conflictChecked:true, blocker:null, review:"pending", approvedBy:[], comments:0, ci:"none", threads:[],
+  } : previous?.(branch);
+}
 /** SHA de exemplo do PR (o histórico só aceita SHA de verdade). */
 const MOCK_SHA = "abc123".padEnd(40, "0");
+if (params.has("handling-base") && Array.isArray(store.sessions)) {
+  const task = store.sessions.find(s=>s.id==="r7");
+  if (task) task.feedback = {key:"conflict:422:" + MOCK_SHA,at:Date.now()};
+}
 // ?vitrine na URL: dados de exemplo neutros (sem nomes da empresa) para os
 // prints do README. Os prints saem de `node scripts/screenshots.mjs`.
 if (params.has("automacoes") && params.has("retomar")) {
@@ -267,6 +285,7 @@ const PEDIDO_NOVO = PEDIDO_HEAD.replace(
 /** Chave do card nos exemplos de chat e aprovação. */
 const KEY = vitrine ? "LOJA-142" : "PF-123";
 let mcpRequest = 0;
+let lastBranch: string | undefined;
 let lastWorktree = vitrine ? "C:/wt/LOJA-142/loja-web" : "C:/repos/meweb";
 const usageById: Record<string, Record<string, unknown>> = {};
 // Ids previsíveis (s1, s2…) para simular eventos de cada sessão.
@@ -350,6 +369,17 @@ mockIPC(
         if (expectedVersion !== demoRules.version) throw "As regras mudaram. Recarregue antes de continuar.";
         const version = demoRules.version + 1;
         const old = demoRules.rules.find(r=>r.id===id);
+        if (op === "checkBase") {
+          calls.checkBase = (calls.checkBase ?? 0) + 1;
+          if (old?.trigger !== "base" || old.mode === "off") throw "Regra inativa";
+          const comparisons = Object.fromEntries(a.request.probes.map((probe:any) => [probe.id, {
+            base:probe.target, branch:probe.branch, baseRef:"refs/remotes/origin/" + probe.target,
+            headSha:MOCK_SHA, baseSha:"b".repeat(40), remoteSha:params.has("stale-base") ? MOCK_SHA : "b".repeat(40),
+            counted:true, ahead:3, behind:2, files:[],
+          }]));
+          const result = {...snapshot(),comparisons};
+          return (window as any).__baseRead?.(result) ?? result;
+        }
         if (op === "check") {
           if (old?.trigger==="weekday" && params.has("agenda-retry") && !reminderChecks++) throw "offline";
           if (old?.mode !== "ask") throw "Regra inativa";
@@ -358,8 +388,8 @@ mockIPC(
         }
         const row = draft ?? old;
         if (!row) throw "Regra ausente";
-        const updated = { ...row, id:row.id || crypto.randomUUID(), version, mode:op==="activateAuto"?"auto":op==="activate"?"ask":"off",
-          remoteIds:op==="activate" || op==="activateAuto"?row.projectIds.map(remote):[] };
+        const updated = { ...row, id:row.id || crypto.randomUUID(), version, mode:op==="activateAuto" || op==="activateBaseAuto"?"auto":op==="activate"?"ask":"off",
+          remoteIds:op==="activate" || op==="activateAuto" || op==="activateBaseAuto"?row.projectIds.map(remote):[] };
         const rules=demoRules.rules.filter(r=>r.id!==updated.id);
         if (op!=="delete") rules.push(updated);
         demoRules={userId:7,version,rules};
@@ -367,7 +397,7 @@ mockIPC(
       }
       case "poll_review_rules":
       case "list_incoming_reviews": {
-        const ids=a.projectIds ?? [...new Set(demoRules.rules.filter(r=>r.mode==="auto").flatMap(r=>r.projectIds))];
+        const ids=a.projectIds ?? [...new Set(demoRules.rules.filter(r=>r.mode==="auto" && r.action==="privateReview").flatMap(r=>r.projectIds))];
         const batches=ids.map((id: string) => {
           const ex = examples.find(e => e.project === id);
           const localProjectIds = [id];
@@ -655,15 +685,22 @@ mockIPC(
       case "repo_issue":
         return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
-        return ((r: any) => r && {
+        if (params.has("failed-lookup") && a.branch === "feature/PI-6037" && !calls.failedLookup) {
+          calls.failedLookup = 1;
+          throw "Leitura interrompida";
+        }
+        const review = ((r: any) => r && {
           headSha: MOCK_SHA,
           gitlab: r.provider === "gitlab" ? {
             role: "self", accountId: 7, project: "g/r",
-            projectId: params.has("automacoes") ? 101 + projects.findIndex(p => p.id === (store.sessions as any[])?.find(s => s.cwd === a.path)?.projectId) : 17,
-            instance: params.has("automacoes") ? a.gitlabUrl : "https://gitlab.com",
-            iid: r.number, branch: a.branch, targetBranch: r.targetBranch, headSha: MOCK_SHA, mergeCommitSha: null,
+            projectId: params.has("automacoes") || params.has("baseNotice") ? 101 + projects.findIndex(p => p.id === (store.sessions as any[])?.find(s => s.cwd === a.path)?.projectId) : 17,
+            instance: params.has("automacoes") || params.has("baseNotice") ? a.gitlabUrl : "https://gitlab.com",
+            iid: r.number, branch: a.branch, targetBranch: r.targetBranch, headSha: r.headSha ?? MOCK_SHA, mergeCommitSha: null,
           } : undefined, ...r,
         })((window as any).__review?.(a.branch) ?? null);
+        if (params.has("pending-lookup") && a.branch === "feature/PI-6037" && !(window as any).__releaseLookup)
+          return new Promise(resolve=>{ (window as any).__releaseLookup = () => resolve(review); });
+        return review;
       case "review_details":
       case "mepro_return_details":
         return "";
@@ -679,12 +716,13 @@ mockIPC(
         return ["main", "develop"];
       // A branch da sessão salva (o quadro relê a cada atualização); senão develop.
       case "git_branch":
+        if (a.path === lastWorktree && lastBranch) return lastBranch;
         return (store.sessions as any[] | undefined)?.find((x) => x.cwd === a.path)?.branch ?? "develop";
       case "repo_config_read":
         return null;
       case "orca_config_read":
         // O meweb de exemplo tem orca.yaml e .worktreeinclude.
-        return a.repo.includes("meweb")
+        return !params.has("new-worktree") && a.repo.includes("meweb")
           ? { found: true, setup: "dotnet restore", archive: "docker compose down", waitForSetup: false, sharedDirectories: ["dotNET/packages"], include: [".env", ".vscode/settings.json"], warnings: [] }
           : { found: false, setup: null, archive: null, waitForSetup: false, sharedDirectories: [], include: [], warnings: [] };
       case "worktree_safety":
@@ -712,7 +750,9 @@ mockIPC(
       case "worktree_create":
         if ((window as any).__failWorktree) return later(null, (window as any).__failWorktree);
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
-        return later({ path: lastWorktree, branch: a.branch, main: false });
+        if (params.has("new-worktree")) lastBranch = a.branch;
+        return later({ path: lastWorktree, branch: a.branch, main: false,
+          base:a.existing ? undefined : (a.base ?? "develop").replace(/^origin\//,"") });
       case "pty_spawn": {
         ((window as any).__spawns ??= []).push(a);
         if (a.shell) {
@@ -796,10 +836,13 @@ mockIPC(
           ignoreCase: true, paths: common ? ["src/Services/PedidoService.cs"] : [] });
       }
       case "git_summary":
+        if (params.has("failed-summary")) throw "Git indisponível";
         return (window as any).__gitSummary ?? {
-          base: a.base ?? "develop",
+          base: a.base ?? "develop", counted:true,
+          branch:a.root === lastWorktree && lastBranch ? lastBranch : (store.sessions as any[] | undefined)?.find(s=>s.cwd===a.root)?.branch ?? "develop",
+          headSha:MOCK_SHA,baseSha:"b".repeat(40),baseRef:"refs/remotes/origin/" + (a.base ?? "develop"),
           ahead: 3,
-          behind: 1,
+          behind: params.has("baseNotice") ? 2 : 1,
           files: vitrine ? [
             { path: "src/Controllers/PedidoController.cs", added: 64, removed: 21 },
             { path: "src/Models/Cliente.cs", added: 18, removed: 6 },

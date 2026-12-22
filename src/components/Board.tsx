@@ -4,7 +4,7 @@ import type { FeedbackOverride } from "../lib/useFeedback";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
-import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, crFooter, crOf, crRef, observedCr, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
+import { pendingBase, BUILD_NAME, buildHint, buildsOf, reviewCardStatus, crFooter, crOf, crRef, observedCr, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
 import { EDITION } from "../lib/edition";
 import { IncomingReviews } from "./IncomingReviews";
 import type { BoardReviews } from "../lib/useIncomingReviews";
@@ -47,6 +47,7 @@ type Props = {
   refreshing: boolean;
   onRefresh: () => void;
   onOpen: (id: string) => void;
+  onBase?: (id:string, key:string) => void;
   /** Abre a sessão já na aba Alterações (cartão "Terminou"). */
   onReview?: (id: string) => void;
   onConnect: () => void;
@@ -187,6 +188,7 @@ export function Board(p: Props) {
         feedbackMode={p.feedbackMode}
         onFeedbackAction={p.onFeedbackAction}
         onOpen={() => p.onOpen(s.id)}
+        onBase={p.onBase}
         onReview={p.onReview ? () => p.onReview!(s.id) : undefined}
         onFeedback={(fb) => p.onFeedback(s.id, fb)}
         unconfirmedDeployments={p.unconfirmedDeployments}
@@ -690,6 +692,7 @@ type CardProps = {
   feedbackMode: FeedbackMode;
   onFeedbackAction: FeedbackHandler;
   onOpen: () => void;
+  onBase?: (id:string, key:string) => void;
   onReview?: () => void;
   onFeedback: (fb: Feedback) => void;
   unconfirmedDeployments?: Record<string, string>;
@@ -715,7 +718,7 @@ function waitingReason(requests: OpenRequest[]): string {
  * Em "Precisa de você" uma faixa no topo diz o motivo. Cada informação
  * aparece uma vez; branch, responsável e aprovadores ficam na dica.
  */
-function BoardCard({ book, session, unconfirmedDeployments, project, state, checkedAt, builds: buildState, card, feedbackMode, feedbackOverride, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
+function BoardCard({ book, onBase, session, unconfirmedDeployments, project, state, checkedAt, builds: buildState, card, feedbackMode, feedbackOverride, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
   const requests = useRequests(session.id);
   const cr = crOf(state);
   const observed = observedCr(state);
@@ -725,6 +728,8 @@ function BoardCard({ book, session, unconfirmedDeployments, project, state, chec
   const checkMove = book && card && taskPolicy(book, session, cr?.gitlab, card.status ?? undefined).kind === "check";
   const fb = feedbackMode === "off" && !feedbackOverride ? null : feedbackFor(cr, builds, session.mepro);
   const status = reviewCardStatus(session, state, buildState);
+  const base = pendingBase(session, state);
+  const openBase = base && onBase ? () => onBase(session.id,base.key) : undefined;
   const doing = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const todos = session.todos && session.todos.total > 0 ? `${session.todos.done}/${session.todos.total}` : null;
   const activity = [todos, doing].filter(Boolean).join(" · ");
@@ -770,11 +775,13 @@ function BoardCard({ book, session, unconfirmedDeployments, project, state, chec
       {reason && (
         <div className="board-reason" data-tone={status.tone}>
           <ReasonIcon />
-          <span className="board-reason-text">{reason}</span>
+          {openBase && reason === base?.label
+            ? <button className="board-reason-text summary-link" title={reason} onClick={openBase} aria-label={"Abrir Resumo · " + reason}>{reason}</button>
+            : <span className="board-reason-text">{reason}</span>}
           {age && <span className="board-age">{age}</span>}
         </div>
       )}
-      <button type="button" className="board-card-main" onClick={onOpen} title={context}>
+      <button type="button" className="board-card-main" onClick={openBase && reason === base?.label ? openBase : onOpen} title={context}>
         <span className="board-card-ctx" data-bare={hideProject || undefined}>
           {!hideProject && (
             <span className="board-proj">
@@ -810,6 +817,11 @@ function BoardCard({ book, session, unconfirmedDeployments, project, state, chec
         {sameAsLane && <span className="sr-only">{status.label}</span>}
       </button>
       {awaitingInput && <BoardAsk session={session} onOpen={onOpen} />}
+      {openBase && base && reason !== base.label && (
+        <button className="btn btn-ghost btn-xs" onClick={openBase} aria-label={"Abrir Resumo · " + base.label}>
+          <span className="board-reason-text" title={base.label}>{base.label}</span>
+        </button>
+      )}
       {threads && <ThreadList threads={threads} max={2} />}
       <footer className="board-card-foot small">
         {footLabel && (

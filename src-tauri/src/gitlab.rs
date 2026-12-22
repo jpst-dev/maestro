@@ -449,6 +449,14 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str, p
         .map(|a| a.iter().filter_map(|x| x.pointer("/user/name").and_then(Value::as_str).map(String::from)).collect())
         .unwrap_or_default();
     let status = s("detailed_merge_status");
+    // A negative has_conflicts is provisional during a mergeability recheck.
+    let conflict_checked = mr["has_conflicts"].is_boolean()
+        && !matches!(status.as_str(), "checking" | "unchecked" | "preparing")
+        && match mr.get("merge_status").and_then(Value::as_str) {
+            Some("can_be_merged" | "cannot_be_merged") => true,
+            None => matches!(status.as_str(), "mergeable" | "conflict"),
+            _ => false,
+        };
     let state = match s("state").as_str() {
         "opened" => "open",
         "merged" => "merged",
@@ -472,6 +480,7 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str, p
         target_branch: s("target_branch"),
         head_sha: s("sha"),
         conflict: mr.get("has_conflicts").and_then(Value::as_bool).unwrap_or(false) || status == "conflict",
+        conflict_checked: Some(conflict_checked),
         blocker: match status.as_str() {
             "discussions_not_resolved" => Some("discussions".into()),
             "need_rebase" => Some("rebase".into()),
@@ -599,7 +608,7 @@ mod tests {
                     (200, r#"{"id":7,"username":"joao"}"#.into())
                 } else if url == "/api/v4/personal_access_tokens/self" {
                     (200, r#"{"name":"claude-workspace","scopes":["read_api"],"expires_at":"2027-01-10"}"#.into())
-                } else if let Some((n, iid)) = (1..=13).map(|n| (n, 41 + n)).find(|(n, iid)| {
+                } else if let Some((n, iid)) = (1..=20).map(|n| (n, 41 + n)).find(|(n, iid)| {
                     url.contains(&format!("source_branch=feature%2FPF-{n}&")) || url == format!("/api/v4/projects/meweb%2Fmeweb/merge_requests/{iid}")
                 }) {
                     let mut mr = serde_json::json!({
@@ -617,6 +626,20 @@ mod tests {
                         13 => {
                             mr["state"] = "merged".into();
                             mr["squash_commit_sha"] = "b".repeat(40).into();
+                        }
+                        14..=20 => {
+                            let (details, status) = match n {
+                                14 => ("checking", "can_be_merged"),
+                                15 => ("unchecked", "unchecked"),
+                                16 => ("preparing", "checking"),
+                                17 => ("mergeable", "can_be_merged"),
+                                18 => ("ci_still_running", "cannot_be_merged_recheck"),
+                                19 => ("ci_still_running", "can_be_merged"),
+                                _ => ("mergeable", ""),
+                            };
+                            mr["has_conflicts"] = false.into();
+                            mr["detailed_merge_status"] = details.into();
+                            if !status.is_empty() { mr["merge_status"] = status.into(); }
                         }
                         _ => {}
                     }
@@ -659,6 +682,17 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn gitlab_conflict_check_distinguishes_recalculation_from_a_clean_result() {
+        let base = fake_gitlab();
+        for (n, checked) in [(14, false), (15, false), (16, false), (17, true), (18, false), (19, true), (20, true)] {
+            let branch = format!("feature/PF-{n}");
+            let mr = merge_request(&base, "tok", "meweb/meweb", &branch, true).unwrap().unwrap();
+            assert!(!mr.conflict);
+            assert_eq!(serde_json::to_value(mr).unwrap()["conflictChecked"], checked, "{branch}");
+        }
     }
 
     #[test]

@@ -144,6 +144,17 @@ pub struct Request {
     id: Option<String>,
     target_project_id: Option<String>,
     profile: Option<Value>,
+    probes: Option<Vec<BaseProbe>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BaseProbe {
+    id: String,
+    project_id: String,
+    remote_id: u64,
+    root: String,
+    branch: String,
+    target: String,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +163,9 @@ pub struct Snapshot {
     version: u64,
     rules: Vec<Rule>,
     card_remotes: HashMap<String, Option<u64>>,
+    base_remotes: HashMap<String, Option<u64>>,
+    #[serde(flatten)]
+    readings: BaseReadings,
 }
 
 // Only a local routing hint for cards without an MR. A positive ID is a candidate
@@ -166,6 +180,15 @@ fn card_remotes(
         .iter()
         .filter(|r| r.mode == "ask" && matches!(r.trigger.as_str(), "qa" | "taskFlow"))
         .collect();
+    remote_hints(base, projects, active, origin)
+}
+
+fn remote_hints(
+    base: &str,
+    projects: &Value,
+    active: Vec<&Rule>,
+    origin: impl Fn(&str) -> Option<String>,
+) -> HashMap<String, Option<u64>> {
     if active.is_empty() {
         return HashMap::new();
     }
@@ -248,7 +271,11 @@ pub(crate) fn automatic_rules(
     let data = read(&file, me)?;
     data.check_poll(&check)?;
     let mut rules = vec![];
-    for rule in data.rules.into_iter().filter(|r| r.mode == "auto") {
+    for rule in data
+        .rules
+        .into_iter()
+        .filter(|r| r.mode == "auto" && r.action == "privateReview")
+    {
         if let PollCheck::Running(active) = check
             && active.id != rule.id
         {
@@ -269,6 +296,100 @@ pub(crate) fn automatic_rules(
         rules.push(rule);
     }
     Ok(rules)
+}
+
+// The rule's projects are authenticated together. A missing task folder only
+// invalidates that comparison, never the other tasks in the same PDD.
+fn same_base_project(
+    base: &str,
+    bindings: &HashMap<String, u64>,
+    expected: u64,
+    project: &str,
+    root: &str,
+    origin: impl Fn(&str) -> Option<String>,
+) -> bool {
+    [project, root].into_iter().all(|folder| {
+        origin(folder)
+            .and_then(|url| incoming::project_path(&url, base))
+            .and_then(|name| bindings.get(&name.to_lowercase()))
+            == Some(&expected)
+    })
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BaseReadings {
+    comparisons: HashMap<String, crate::files::BranchSummary>,
+    temporary: Vec<String>,
+}
+
+fn check_base(
+    base: &str,
+    token: &str,
+    user: u64,
+    rule: &Rule,
+    probes: &[BaseProbe],
+    path: impl Fn(&String) -> Result<String, &'static str>,
+    confirm: impl FnOnce() -> Result<(), String>,
+) -> Result<BaseReadings, String> {
+    use incoming::Failure::{Limited, Temporary};
+    let mut readings = BaseReadings::default();
+    let paths: Vec<_> = rule.project_ids.iter().map(|id| path(id).unwrap_or_default()).collect();
+    let bindings = match incoming::rule_bindings(base, token, user, &paths) {
+        Ok(value) => value,
+        Err(Temporary | Limited(_)) => {
+            readings.temporary.extend(probes.iter().map(|p| p.id.clone()));
+            confirm()?;
+            return Ok(readings);
+        }
+        Err(_) => return Err(SCOPE.into()),
+    };
+    let mut tips = HashMap::new();
+    for probe in probes {
+        let id = probe.remote_id;
+        if !rule.remote_ids.contains(&id) {
+            return Err(SCOPE.into());
+        }
+        if rule.filters.get("target").is_some_and(|t| *t != probe.target) {
+            return Err(SCOPE.into());
+        }
+        let Ok(project) = path(&probe.project_id) else { continue };
+        let mut matches = rule
+            .remote_ids
+            .iter()
+            .zip(&bindings.selected)
+            .filter_map(|(expected, actual)| (*expected == id).then_some(actual));
+        if !matches.clone().any(|actual| matches!(actual,Ok(value) if *value == id)) {
+            if matches.any(|actual| matches!(actual, Err(Temporary | Limited(_)))) {
+                readings.temporary.push(probe.id.clone());
+            }
+            continue;
+        }
+        if !same_base_project(
+            base,
+            &bindings.by_path,
+            id,
+            &project,
+            &probe.root,
+            crate::review::origin,
+        ) {
+            continue;
+        }
+        let tip = tips
+            .entry((id, &probe.target))
+            .or_insert_with(|| incoming::base_tip(base, token, id, &probe.target));
+        match tip {
+            Ok(sha) => {
+                if let Some(sum) = crate::files::verified_base(&probe.root, &probe.branch, &probe.target, sha) {
+                    readings.comparisons.insert(probe.id.clone(), sum);
+                }
+            }
+            Err(Temporary | Limited(_)) => readings.temporary.push(probe.id.clone()),
+            Err(_) => {}
+        }
+    }
+    confirm()?;
+    Ok(readings)
 }
 
 fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> {
@@ -293,7 +414,18 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
     let file = dir.join(format!("automation-{key}.json"));
     let projects = store.get("projects").unwrap_or(Value::Null);
     let snapshot = |data: Data| Snapshot {
-        card_remotes: if request.op == "check" {
+        readings: BaseReadings::default(),
+        base_remotes: if matches!(request.op.as_str(), "check" | "checkBase") {
+            HashMap::new()
+        } else {
+            let active = data
+                .rules
+                .iter()
+                .filter(|r| r.trigger == "base" && r.mode != "off")
+                .collect();
+            remote_hints(base, &projects, active, crate::review::origin)
+        },
+        card_remotes: if matches!(request.op.as_str(), "check" | "checkBase") {
             HashMap::new()
         } else {
             card_remotes(base, &projects, &data.rules, crate::review::origin)
@@ -358,8 +490,36 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
                 rule.remote_ids.clear();
                 rule.version = next;
             }
-            "activate" | "activateAuto" | "check" => {
+            "checkBase" => {
+                let probes = request.probes.ok_or(INVALID)?;
+                if rule.trigger != "base"
+                    || rule.mode == "off"
+                    || probes.is_empty()
+                    || probes.len() > 100
+                    || settings["gitlabUrl"].as_str().map(|s| s.trim_end_matches('/')) != Some(base)
+                {
+                    return Err(INVALID.into());
+                }
+                let readings = check_base(base, &token, user, rule, &probes, path, || {
+                    if owner(base)? != (token.clone(), user)
+                        || projects != store.get("projects").unwrap_or(Value::Null)
+                        || settings["gitlabUrl"] != store.get("settings").unwrap_or(Value::Null)["gitlabUrl"]
+                    {
+                        return Err(SCOPE.into());
+                    }
+                    read(&file, me)?.check_version(expected)
+                })?;
+                return Ok(Snapshot {
+                    readings,
+                    ..snapshot(data)
+                });
+            }
+            "activate" | "activateAuto" | "activateBaseAuto" | "check" => {
                 let automatic = request.op == "activateAuto";
+                let base_auto = request.op == "activateBaseAuto";
+                if (base_auto && rule.trigger != "base") || (automatic && rule.action != "privateReview") {
+                    return Err(INVALID.into());
+                }
                 let verify = request.op == "check";
                 if (verify && rule.mode != "ask") || (!verify && rule.mode != "off") {
                     return Err(INVALID.into());
@@ -390,7 +550,7 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
                     return Err(SCOPE.into());
                 }
                 rule.remote_ids = ids;
-                rule.mode = if automatic { "auto" } else { "ask" }.into();
+                rule.mode = if automatic || base_auto { "auto" } else { "ask" }.into();
                 if !rule.valid(me) {
                     return Err(INVALID.into());
                 }
@@ -490,6 +650,156 @@ pub async fn automation_rules(app: tauri::AppHandle, request: Request) -> Result
 mod tests {
     use super::*;
     #[test]
+    fn base_binding_isolates_a_missing_worktree() {
+        let binding = HashMap::from([("g/api".into(), 17)]);
+        let probe = |root: &str| {
+            same_base_project("https://gl", &binding, 17, "project", root, |path| match path {
+                "missing" => None,
+                "other" => Some("https://gl/g/web.git".into()),
+                "foreign" => Some("https://elsewhere/g/api.git".into()),
+                _ => Some("git@gl:g/API.git".into()),
+            })
+        };
+        assert!(!probe("missing"));
+        assert!(!probe("other"));
+        assert!(!probe("foreign"));
+        assert!(probe("ok"));
+    }
+
+    #[test]
+    fn base_batch_isolates_an_unavailable_project() {
+        use std::{io::Read, net::TcpListener};
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let dir = std::env::temp_dir().join(format!("base-check-{}", new_id().unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::hidden_command("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "topic"]);
+        git(&["remote", "add", "origin", &format!("{base}/g/api.git")]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "test",
+        ]);
+        let sha = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/develop", &sha]);
+        let path = dir.to_string_lossy().into_owned();
+        let missing = dir.join("missing").to_string_lossy().into_owned();
+        let url = format!("{base}/g/api");
+        let server = std::thread::spawn(move || {
+            for status in [200, 200, 503, 403] {
+                for (endpoint, body) in [
+                    ("/user", serde_json::json!({"id":7})),
+                    (
+                        "/projects/g%2Fapi",
+                        serde_json::json!({"id":17,"path_with_namespace":"g/api","web_url":url}),
+                    ),
+                    (
+                        "/projects/17/repository/branches/develop",
+                        serde_json::json!({"name":"develop","commit":{"id":sha}}),
+                    ),
+                ] {
+                    let (mut stream, _) = socket.accept().unwrap();
+                    let mut buf = [0; 2048];
+                    let n = stream.read(&mut buf).unwrap();
+                    assert!(String::from_utf8_lossy(&buf[..n]).starts_with(&format!("GET /api/v4{endpoint} ")));
+                    let data = body.to_string();
+                    let code = if endpoint.ends_with("develop") { status } else { 200 };
+                    write!(
+                        stream,
+                        "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        data.len(),
+                        data
+                    )
+                    .unwrap();
+                }
+            }
+        });
+        let rule: Rule = serde_json::from_value(serde_json::json!({
+            "id":"b", "name":"Base", "version":1, "mode":"auto", "trigger":"base", "action":"notify",
+            "projectIds":["lost","p"],"remoteIds":[18,17],"where":{},"profileId":"","instructions":"","comparePrevious":false,"localTime":""
+        })).unwrap();
+        let probe = |id: &str, remote_id| BaseProbe {
+            id: id.into(),
+            project_id: id.into(),
+            remote_id,
+            root: path.clone(),
+            branch: "topic".into(),
+            target: "develop".into(),
+        };
+        let probes = [probe("lost", 18), probe("p", 17), probe("alias", 17)];
+        let run = |revoked| {
+            check_base(
+                &base,
+                "test",
+                7,
+                &rule,
+                &probes,
+                |id| Ok(if id == "lost" { missing.clone() } else { path.clone() }),
+                || if revoked { Err(STALE.into()) } else { Ok(()) },
+            )
+        };
+        let result = run(false).unwrap();
+        assert_eq!(result.comparisons.len(), 2);
+        assert!(result.comparisons["p"].counted && result.comparisons["alias"].counted);
+        assert!(result.temporary.is_empty());
+        assert!(matches!(run(true),Err(e) if e == STALE));
+        assert_eq!(run(false).unwrap().temporary, ["p", "alias"]);
+        let denied = run(false).unwrap();
+        assert!(denied.temporary.is_empty() && denied.comparisons.is_empty());
+        server.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn base_tip_checks_exact_branch_and_sha() {
+        use std::{io::Read, net::TcpListener};
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (name, sha) in [
+                ("release/v1", "a".repeat(40)),
+                ("main", "b".repeat(40)),
+                ("release/v1", "bad".into()),
+            ] {
+                let (mut stream, _) = socket.accept().unwrap();
+                let mut buf = [0; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(
+                    String::from_utf8_lossy(&buf[..n])
+                        .starts_with("GET /api/v4/projects/17/repository/branches/release%2Fv1 ")
+                );
+                let data = serde_json::json!({"name":name, "commit":{"id":sha}}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    data.len(),
+                    data
+                )
+                .unwrap();
+            }
+        });
+        let tip = || incoming::base_tip(&base, "test", 17, "release/v1").ok();
+        assert_eq!(tip(), Some("a".repeat(40)));
+        assert_eq!(tip(), None);
+        assert_eq!(tip(), None);
+        server.join().unwrap();
+    }
+    #[test]
     fn in_flight_checks_only_its_own_rule_version() {
         let rule:Rule=serde_json::from_value(serde_json::json!({
             "id":"a","name":"Review","version":1,"mode":"auto","trigger":"reviewRequested","action":"privateReview",
@@ -580,6 +890,9 @@ mod tests {
         rule.mode = "ask".into();
         rule.remote_ids = vec![17];
         data.rules[0] = rule;
+        write(&other, &data).unwrap();
+        assert!(!all_inactive(&dir, true).unwrap());
+        data.rules[0].trigger = "base".into();
         write(&other, &data).unwrap();
         assert!(!all_inactive(&dir, true).unwrap());
         std::fs::write(&other, b"broken").unwrap();

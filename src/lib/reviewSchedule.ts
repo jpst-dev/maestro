@@ -24,7 +24,7 @@ export function liveReviewCards(rows:Pick<ReviewItem,"id"|"cardMatch"|"stale">[]
     .map(r=>[r.id,r.cardMatch.keys[0]]));
 }
 export function reviewGeneration(book:RuleBook|undefined) {
-  return JSON.stringify([book?.base,book?.userId,book?.rules.filter(r=>r.mode==="auto").map(r=>[r.id,r.version])]);
+  return JSON.stringify([book?.base,book?.userId,book?.rules.filter(r=>r.mode==="auto" && r.action==="privateReview").map(r=>[r.id,r.version])]);
 }
 
 export function preservesReviewQueue(reason: unknown) {

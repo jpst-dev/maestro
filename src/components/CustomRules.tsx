@@ -18,12 +18,16 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
   const [error,fail]=useState("");
   const [busy,setBusy]=useState(false);
   useEffect(()=>{ref.current?.showModal();},[]);
+  const base=rule.trigger==="base";
+  const [baseAuto,setBaseAuto]=useState(false);
   const automatic=rule.action==="privateReview";
   const profile=reviewProfile(settings);
   const apply=async()=>{
     setBusy(true);
     try {
-      if (op==="activate" && automatic) {
+      if (op==="activate" && base && baseAuto) {
+        await controller.mutate({op:"activateBaseAuto",id:rule.id});
+      } else if (op==="activate" && automatic) {
         if (!profile) throw "Confira o perfil Revisar em Configurações.";
         await controller.mutate({op:"activateAuto",id:rule.id,profile});
       } else await controller.mutate({op,id:rule.id});
@@ -41,6 +45,16 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
     <p>{rule.projectIds.map(id=>projects.find(p=>p.id===id)?.name ?? "Projeto removido").join(", ")} · {triggers[rule.trigger][0]}</p>
     <p>{Object.entries(rule.where).map(([key,value])=>fields[key as Field]+" = "+value).join(" e ") || "Sem condições adicionais"}</p>
     {op==="delete" ? <p>Remove esta regra local. O histórico das sessões será preservado.</p>
+      : base ? op==="activate" ? <>
+        <label>Modo de execução
+          <select aria-label="Modo de execução" disabled={busy} value={baseAuto?"auto":"ask"} onChange={e=>setBaseAuto(e.target.value==="auto")}>
+            <option value="ask">Perguntar</option><option value="auto">Automático</option>
+          </select>
+        </label>
+        <p>O GitLab confirma a conta e as pastas do mesmo projeto remoto. Vale o destino do seu MR aberto ou a base explícita da tarefa sem MR.</p>
+        <p>{baseAuto ? "Com o app aberto, confere a cada 5 minutos. Avisa no Quadro e em Precisa de você quando a base mudar ou surgir conflito. Um commit seu não repete o aviso." : "Ao abrir o Resumo, sugere atualizar a branch se houver atraso ou conflito."}</p>
+        <p>A decisão fica no Resumo. Sem modelo, comandos ou push por esta regra. O tratamento de conflitos já configurado continua valendo.</p>
+      </> : <p>Remove os avisos desta regra. O tratamento de conflitos já configurado continua valendo.</p>
       : rule.trigger==="weekday" ? <p>{op==="activate" ? "Lembrar no Precisa de você em dias úteis às "+rule.localTime+" · "+rule.zone+". O app precisa estar aberto. O GitLab confirma os projetos. Sem modelo ou envio à sessão." : "Remove o lembrete e interrompe novos avisos."}</p>
       : op==="activate" && automatic ? <>
         <div className="review-limit">
@@ -69,7 +83,7 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
       </> : <p>{automatic ? "Interrompe novas análises e pede o cancelamento da atual. Tokens já consumidos continuam contando." : review ? "Interrompe a consulta desta regra. A consulta pelo Quadro continua disponível."
         : merged ? "Remove a sugestão do cartão. A ação de arquivar continua disponível." : "Volta a valer o modo global " + (mode==="off"?"Desligado.":mode==="auto" ?
           rule.trigger==="taskFlow"?"Automático. Cards podem mudar de status sem confirmação.":"Automático. Pendências podem ir ao Claude e gerar push." : "Perguntar.")}</p>}
-    {op==="pause" && !review && rule.trigger!=="weekday" && rule.trigger!=="taskFlow" && caps.me &&
+    {op==="pause" && !base && !review && rule.trigger!=="weekday" && rule.trigger!=="taskFlow" && caps.me &&
       <p>O coordenador do PDD não recebe de novo os eventos já filtrados por esta regra.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="dialog-actions">
@@ -134,7 +148,7 @@ export function CustomRules(props:CustomProps & {onRoutine?:(schedule?:boolean)=
       const active=rule.mode!=="off";
       const summary=rule.projectIds.map(id=>projects.find(p=>p.id===id)?.name ?? "Projeto removido").join(", ");
       return <div key={rule.id} className="custom-rule">
-        <div><strong>{rule.name}</strong><small>{summary} · {triggers[rule.trigger][0]} · {rule.trigger==="weekday"?nextLabel(weekdays,rule.localTime,rule.zone??""):actions[rule.action]}</small></div>
+        <div><strong>{rule.name}</strong><small>{summary} · {triggers[rule.trigger][0]} · {rule.trigger==="weekday"?nextLabel(weekdays,rule.localTime,rule.zone??""):rule.trigger==="base" && rule.mode==="ask"?"Sugerir no Resumo":actions[rule.action]}</small></div>
         <span className="auto-mode" data-mode={rule.mode}>{rule.mode==="auto"?"Automático":active?"Perguntar":"Desligado"}</span>
         <div className="rule-tools">
           <button className="icon-btn" data-tip="Duplicar desligada" aria-label={"Duplicar "+rule.name} onClick={()=>{remember();edit(duplicateRule(rule));}}><CopyIcon /></button>

@@ -56,6 +56,8 @@ export type ChangeRequest = {
   /** Último commit da branch. */
   headSha: string;
   conflict: boolean;
+  /** GitLab has finished checking this version for conflicts. */
+  conflictChecked?: boolean;
   /** O que mais segura o merge: "discussions" ou "rebase". */
   blocker: string | null;
   review: Review;
@@ -74,7 +76,7 @@ export type TokenInfo = { username: string | null; name: string | null; scopes: 
 
 /** Uma origem sem integração não equivale a uma consulta que não encontrou MR. */
 export type ReviewLookup = ChangeRequest | null | { unsupported: true };
-export type ChangeState = { unsupported: true } | { loading: true } | { cr: ChangeRequest | null; readOnly?: boolean } | { error: string };
+export type ChangeState = { unsupported: true } | { loading: true } | { cr: ChangeRequest | null; readOnly?: boolean; baseNotice?: {key:string; label:string} } | { error: string };
 
 /** O MR de outra pessoa continua visível como referência, sem efeitos de autoria. */
 export const observedCr = (state: ChangeState | undefined) => state && "cr" in state ? state.cr : null;
@@ -130,7 +132,7 @@ export const BUILD_NAME: Record<BuildProvider, string> = { teamcity: "TeamCity",
 const WAITING_BUILD = "Aguardando build atual";
 const UNKNOWN_REVISION = "Revisão não confirmada";
 
-function fullSha(value: string | null): string | null {
+export function fullSha(value: string | null): string | null {
   const sha = value?.trim().toLowerCase();
   return sha && /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(sha) && !/^0+$/.test(sha) ? sha : null;
 }
@@ -288,10 +290,20 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   return { lane: "review", label: "Esperando review", tone: "neutral" };
 }
 
+/** Only the Quadro and the decision queue receive this projection. */
+export function pendingBase(session: Session, state: ChangeState | undefined) {
+  if (session.status === "working") return;
+  if (!state || !("cr" in state) || state.readOnly || (state.cr && crOf(state)?.state !== "open")) return;
+  return state.baseNotice;
+}
+
 /** MR visível com autoria pendente não vira uma decisão de CI, conflito ou revisão. */
 export function reviewCardStatus(session: Session, state: ChangeState | undefined, builds?: BuildState): CardStatus {
   const status = cardStatus(session, crOf(state), builds);
   const cr = observedCr(state);
+  const base = pendingBase(session, state);
+  if (base && (status.lane === "review" || status.lane === "idle" || status.label === "Conflito" || status.label === "Precisa de rebase"))
+    return {lane:"action", label:base.label, tone:"attention"};
   if (status.lane === "idle" && cr?.state === "open" && cr.provider === "gitlab" && (cr.gitlab?.role ?? "unknown") === "unknown") {
     return { lane: "review", label: "Autoria não confirmada", tone: "neutral" };
   }

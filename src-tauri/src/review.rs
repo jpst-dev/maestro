@@ -47,6 +47,9 @@ pub struct ChangeRequest {
     /// Último commit da branch, para não repetir o mesmo aviso ao Claude.
     pub head_sha: String,
     pub conflict: bool,
+    /// GitLab can report no conflict while it is still checking the merge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict_checked: Option<bool>,
     /// O que mais segura o merge, se houver: "discussions", "rebase", "blocked".
     pub blocker: Option<String>,
     pub review: Review,

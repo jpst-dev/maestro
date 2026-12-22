@@ -21,6 +21,14 @@ function harness() {
 }
 
 describe("consultas independentes por sessão", () => {
+  it("retries a base lookup only in the requested session", async () => {
+    const { sync, read, poll } = harness();
+    await sync([a,b]);
+    read.mockClear();
+    await poll.refresh("b");
+    await poll.refresh("removed");
+    expect(read.mock.calls.flat()).toEqual(["b"]);
+  });
   it("does not inspect the main checkout while a task is opening or failed to open", async () => {
     const { sync, branch, rows } = harness();
     await sync([{ ...a, branch: null, opening: { steps: [], error: "failed" } }]);

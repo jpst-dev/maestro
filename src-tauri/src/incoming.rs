@@ -71,7 +71,7 @@ pub struct Batch {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Failure {
+pub(crate) enum Failure {
     Denied,
     Invalid,
     Temporary,
@@ -508,33 +508,65 @@ pub(crate) fn project_path(remote: &str, base: &str) -> Option<String> {
         .then_some(path)
 }
 
-pub(crate) fn rule_projects(base: &str, token: &str, user: u64, paths: &[String]) -> Result<Vec<u64>, String> {
-    let error = "Não foi possível confirmar conta e projetos no GitLab.";
+pub(crate) fn base_tip(base: &str, token: &str, project: u64, target: &str) -> Read<String> {
+    if target.is_empty() || matches!(target, "." | ".." | "HEAD") {
+        return Err(Failure::Invalid);
+    }
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|_| error)?;
+        .map_err(|_| Failure::Invalid)?;
     let api = Api { base, token, client };
-    if api.get("/user").and_then(|v| number(&v["id"])).ok() != Some(user) {
-        return Err(error.into());
+    let path = format!("/projects/{project}/repository/branches/{}", gitlab::encode(target));
+    let data = api.get(&path)?;
+    let sha = field(&data["commit"]["id"])?;
+    (data["name"] == target && gitlab::full_sha(sha))
+        .then(|| sha.to_owned())
+        .ok_or(Failure::Invalid)
+}
+
+pub(crate) fn rule_projects(base: &str, token: &str, user: u64, paths: &[String]) -> Result<Vec<u64>, String> {
+    rule_bindings(base, token, user, paths)
+        .and_then(|bindings| bindings.selected.into_iter().collect())
+        .map_err(|_| "Não foi possível confirmar conta e projetos no GitLab.".into())
+}
+
+pub(crate) struct RuleBindings {
+    pub selected: Vec<Read<u64>>,
+    pub by_path: HashMap<String, u64>,
+}
+
+pub(crate) fn rule_bindings(base: &str, token: &str, user: u64, paths: &[String]) -> Read<RuleBindings> {
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| Failure::Invalid)?;
+    let api = Api { base, token, client };
+    if number(&api.get("/user")?["id"])? != user {
+        return Err(Failure::Denied);
     }
     let mut ids = HashMap::new();
-    paths
+    let selected = paths
         .iter()
         .map(|path| {
+            if path.is_empty() {
+                return Err(Failure::Origin);
+            }
             let repo = review::origin(path)
                 .and_then(|r| project_path(&r, base))
-                .ok_or(error)?
+                .ok_or(Failure::Origin)?
                 .to_lowercase();
-            if let Some(id) = ids.get(&repo) {
-                return Ok(*id);
-            }
-            let (id, _) = api.project(&repo).map_err(|_| error)?;
-            ids.insert(repo, id);
-            Ok(id)
+            *ids.entry(repo.clone())
+                .or_insert_with(|| api.project(&repo).map(|p| p.0))
         })
-        .collect()
+        .collect();
+    let by_path = ids
+        .into_iter()
+        .filter_map(|(repo, id)| Some((repo, id.ok()?)))
+        .collect();
+    Ok(RuleBindings { selected, by_path })
 }
 
 #[tauri::command]

@@ -82,6 +82,11 @@ impl Rule {
                     && !self.instructions.contains(['\u{2028}', '\u{2029}'])))
             && match self.mode.as_str() {
                 "off" => self.remote_ids.is_empty(),
+                "ask" | "auto" if self.trigger == "base" => {
+                    self.action == "notify"
+                        && self.remote_ids.len() == self.project_ids.len()
+                        && self.remote_ids.iter().all(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+                }
                 "auto" => {
                     review
                         && self.profile_id == "review"
@@ -143,6 +148,25 @@ mod tests {
             "id":"", "name":"My rule", "version":0,"mode":"off","trigger":"comment","action":"sessionRequest",
             "projectIds":["p"],"remoteIds":[],"where":{},"instructions":"Check comments","profileId":"","comparePrevious":false,"localTime":""
         })).unwrap()
+    }
+    #[test]
+    fn base_allows_only_bound_notifications_in_both_editions() {
+        let mut rule = draft();
+        rule.trigger = "base".into();
+        assert!(rule.valid(false)); // Existing drafts remain editable.
+        for mode in ["ask", "auto"] {
+            rule.mode = mode.into();
+            rule.remote_ids = vec![17];
+            rule.action = "sessionRequest".into();
+            rule.instructions = "Check".into();
+            assert!(!rule.valid(true));
+            rule.action = "notify".into();
+            rule.instructions.clear();
+            rule.filters.insert("target".into(), "develop".into());
+            assert!(rule.valid(true) && rule.valid(false));
+            rule.remote_ids.clear();
+            assert!(!rule.valid(true));
+        }
     }
     #[test]
     fn automation_disallows_automatic_requests_and_incompatible_actions() {

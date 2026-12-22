@@ -32,6 +32,7 @@ import type { Outcome as PublicationOutcome } from "./lib/reviewPublication";
 import { ReviewSession } from "./components/ReviewSession";
 import { useIncomingReviews } from "./lib/useIncomingReviews";
 import { composeInbox, filterReviews, needsReview, nextItem, type InboxItem } from "./lib/reviewInbox";
+import { useBaseNotices } from "./lib/useBaseNotices";
 import { decisionQueue, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
 import { matchesSearch } from "./lib/search";
 import { useOverlap } from "./lib/useOverlap";
@@ -584,6 +585,7 @@ export default function App() {
     let worktreePath: string | undefined;
     let root: string | undefined;
     let wtWarning: string | undefined;
+    let taskBase: Session["taskBase"];
     // Receita do repositório (.claude-workspace.json) vale mais que a do app.
     const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
     const fromRepo = recipeFromRepo(repoConfig);
@@ -611,6 +613,7 @@ export default function App() {
       branch = wt.branch;
       root = wt.root;
       wtWarning = wt.warning;
+      if (!target.existing && branch && wt.base) taskBase = {branch, target:wt.base};
       opening?.step("worktree", { state: "done", label: "Worktree criada", detail: wt.branch ?? target.branch });
     } else if (target.kind === "existing") {
       cwd = worktreePath = target.path;
@@ -660,7 +663,7 @@ export default function App() {
     const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView, launch, permissionMode: launch?.mode ?? undefined, ...(plan.investigation && { kind: "investigation" as const }) };
+    const session: Session = { id, projectId, title, branch, taskBase, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: settings.defaultView, launch, permissionMode: launch?.mode ?? undefined, ...(plan.investigation && { kind: "investigation" as const }) };
     // A aba provisória vira a de verdade (mesmo id); se ela foi fechada no meio, nada abre.
     if (opening) {
       if (!sessionsRef.current.some((s) => s.id === id)) return session;
@@ -1291,17 +1294,18 @@ export default function App() {
     }).catch(() => false);
     if (ok) clearHistory();
   };
+  const bases = useBaseNotices(custom.book, sessions, mrs, checkedAt, settings.feedbackMode, view === "sessions" && !pageOpen ? selectedId : null);
   const previousRows = useRef<DecisionRow[]>([]);
   const decisions = useMemo(() =>
-    decisionQueue({ sessions, mrs, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
-    [sessions, mrs, builds, checkedAt, requests, overlap.comparison]);
+    decisionQueue({ sessions, mrs: bases.board, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
+    [sessions, bases.board, builds, checkedAt, requests, overlap.comparison]);
   useEffect(() => { previousRows.current = decisions; }, [decisions]);
   const visibleDecisions = filter === "attention" && query.trim()
     ? decisions.filter(({ session }) => matchesSearch(session, allProjects.find(p => p.id === session.projectId), query))
     : decisions;
 
   const openDecision = (id: string, key: string) => {
-    const row = visibleDecisions.find(item => item.sessionId === id);
+    const row = decisions.find(item => item.sessionId === id);
     const reason = row?.reasons.find(r => r.key === key);
     if (!reason || !sessionsRef.current.some(s => s.id === id)) return;
     const go = () => {
@@ -1311,7 +1315,8 @@ export default function App() {
       setView("sessions");
       selectTab(id, "claude");
       const { target } = reason;
-      if (target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
+      if (target === "base") bases.acknowledge(reason.key);
+      if (target === "base" || target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
       else if (target === "terminal" || target === "chat") setSessionView(id, target);
     };
     // Configurações abertas com um modelo de prompt não salvo: pergunta antes de sair de lá.
@@ -1865,7 +1870,8 @@ export default function App() {
               projects={projects}
               sessions={sessions.filter((s) => s.kind !== "maestro")}
               trees={trees}
-              states={mrs}
+              states={bases.board}
+              onBase={(id,key) => openDecision(id,key)}
               builds={builds}
               connected={connected}
               checkedAt={checkedAt}
@@ -2158,6 +2164,13 @@ export default function App() {
                   summary={
                     currentProject && (
                       <SessionSummary
+                        baseDetails={bases.details.get(current.id)}
+                        showSummary={bases.showSummary}
+                        retryBase={localChange => {
+                          const state = mrs[current.id];
+                          if (!state || !("cr" in state)) void refreshMrs(current.id);
+                          else bases.retry(localChange);
+                        }}
                         history={history.sessions[current.id]}
                         onHistory={() => setHistoryOf({ id: current.id })}
                         onMarkRead={(through) => markHistoryRead(current.id, through)}
