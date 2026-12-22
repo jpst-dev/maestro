@@ -27,6 +27,7 @@ mod pty;
 mod repos;
 mod review;
 mod review_store;
+mod review_discussions;
 mod review_scheduler;
 mod automation_scheduler;
 mod review_runner;
@@ -170,6 +171,9 @@ pub fn run() {
             automation_store::automation_rules,
             automation_store::automation_rules_inactive,
             review_runner::read_review_diff,
+            review_discussions::prepare_discussions,
+            review_discussions::publish_discussions,
+            review_discussions::discard_discussions,
             review_runner::analyze_review,
             review_context::clear_review_link,
             review_context::review_requirement,

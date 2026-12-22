@@ -277,7 +277,7 @@ pub(crate) struct RunStore {
     pub recovered: bool,
 }
 
-fn private_file(path: &Path, create: bool) -> std::io::Result<fs::File> {
+pub(crate) fn private_file(path: &Path, create: bool) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true);
     if create {

@@ -172,6 +172,11 @@ pub struct TokenInfo {
     pub expires_at: Option<String>,
 }
 
+pub(crate) fn allows_discussions(token: &Value, user: u64) -> bool {
+    token["user_id"] == user && token["active"] == true && token["revoked"] != true
+        && token["scopes"].as_array().is_some_and(|scopes| scopes.iter().any(|scope| scope == "api"))
+}
+
 pub fn token_info(base_url: &str, token: &str) -> Result<TokenInfo, String> {
     let me = get(base_url, token, "/user")?;
     if let Some(id) = me["id"].as_u64().filter(|id| *id > 0) {

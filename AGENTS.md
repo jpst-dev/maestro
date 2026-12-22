@@ -1,5 +1,19 @@
 # Maestro
 
+## Organização do trabalho e continuidade
+
+- Use uma conversa por PR ou funcionalidade independente. Mantenha implementação, pareceres, correções e aprovação na mesma conversa. Sugira outra para o próximo PR, um bug independente ou uma mudança importante de arquitetura. Responda dúvidas breves aqui e sugira uma conversa lateral se o assunto for desviar o trabalho.
+- Ao retomar, confira a worktree, a branch, o último commit e as alterações locais. Leia `docs/plans/STATUS.md` e o trecho pertinente do plano, se disponíveis. Reconcilie divergências com o Git e as decisões do usuário. Preserve o trabalho local, inclusive em outras worktrees.
+- Atualize `docs/plans/STATUS.md` nos marcos da entrega. Registre o último PR aprovado e publicado, o trabalho em andamento, decisões, testes, limitações, validações externas pendentes e a próxima ação. Mantenha este guia para preferências duradouras, o design e os planos em `docs/plans/` e as convenções visuais em [docs/UI.md](docs/UI.md).
+- Após a aprovação do usuário, entregue um prompt curto para a próxima conversa com o objetivo, a base confirmada, a worktree correta, os critérios de aceite e as pendências relevantes. Os planos locais não acompanham o push. Inclua no prompt o contexto necessário para outra máquina sem expor dados internos. Diferencie aprovação, commit, push e abertura de PR. Respeite as autorizações para cada ação.
+- Antecipe recomendações quando houver excesso de contexto, esforço desproporcional, duplicação, crescimento de escopo, risco ou teste pendente. Explique o impacto e proponha a solução mais simples que preserve o fluxo. Reavalie também decisões anteriores diante de novas evidências.
+
+## Revisão e validação
+
+- O Codex conduz o desenho, a implementação, os testes e a análise dos pareceres. Para a revisão independente com Claude Code, prepare um patch reproduzível e um roteiro com a base exata, riscos e verificações. Após ajustes pequenos e isolados, prefira revisão incremental. Recomende nova revisão completa quando as mudanças afetarem autorização, concorrência, persistência ou efeitos externos.
+- Reproduza os achados antes de corrigir e explique a causa. Se discordar de um parecer, apresente evidências. A aprovação final cabe ao usuário.
+- Separe simulações locais das validações no ambiente da empresa. Quando necessário, prepare um roteiro para o Claude da empresa com a branch ou o build disponível lá, os critérios e o retorno esperado. Nunca solicite credenciais no chat.
+
 ## Escolha do modelo e do esforço
 
 - Use o modelo selecionado pelo usuário. Recomende o menor esforço que atenda à tarefa e respeite escolhas explícitas.
@@ -14,14 +28,14 @@
 - Reserve subagentes para uma revisão independente crítica, uma investigação isolada ou frentes independentes com ganho concreto. Respeite os limites de delegação da sessão e as preferências do usuário.
 - Quando houver delegação, forneça apenas o objetivo, os arquivos relevantes, as restrições e os critérios de aceite. Peça um retorno curto com achados, evidências e riscos.
 - Evite repetir leituras extensas, enviar o histórico inteiro ou rodar a mesma suíte por agente. Faça as validações completas na sessão principal antes da entrega.
-- Registre o progresso em `docs/plans/` para facilitar a retomada. A pasta fica só na sua máquina (está no `.gitignore`). Se uma cota interromper a delegação, continue localmente quando possível e informe quais revisões ficaram pendentes.
+- Se uma cota interromper a delegação, continue localmente quando possível e informe quais revisões ficaram pendentes.
 
 Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação e autorizações definido nas preferências gerais do usuário.
 
 ## GitLab e ME.PRO
 
 - A autoria do MR, por si só, não comprova o vínculo com a tarefa. Antes de mover um card automaticamente, confirme a conta, o projeto, o MR e a tarefa. Se a sessão encontrar o MR já mergeado em uma branch reutilizada, peça confirmação mesmo no modo automático.
-- Mantenha pedidos de revisão de colegas em modo de leitura. Só avance um card por deploy quando houver prova de que a versão integrada do MR chegou ao trunk do mesmo repositório.
+- Abra os pedidos de revisão de colegas em modo de leitura. A publicação de achados exige confirmação manual conforme as regras abaixo. Só avance um card por deploy quando houver prova de que a versão integrada do MR chegou ao trunk do mesmo repositório.
 - Em “Para revisar”, identifique o pedido por edição, instância, conta, projeto e IID. Confira a versão do diff antes de concluir. Uma leitura parcial preserva o último resultado do mesmo escopo como desatualizado. Uma recusa de acesso oculta os dados. Uma conclusão incerta continua visível no Quadro, fora da contagem de pendências.
 - Toda leitura do ME.PRO usa o orçamento compartilhado de `mepro_budget`. Dê prioridade aos cliques. Se uma leitura de fundo retornar `MEPRO_READ_DEFERRED`, aguarde o próximo ciclo e revalide o contexto antes de tentar de novo. Não reserve o terminal, envie Enter nem repita transições ou confirmações por causa desse adiamento.
 - Nos relatórios do ME.PRO, confira a paginação, os totais e os grupos do mesmo recorte antes de exibir os números. Só atribua um card sem `macro` quando o projeto for inequívoco. Confirme campos omitidos pelo grupo vazio. Nomes de times podem conter vírgulas. Em caso de ambiguidade, mantenha o critério como não verificável.
@@ -53,6 +67,13 @@ Essas escolhas preservam o fluxo de planejamento, TDD, diagnóstico, validação
 - Ao limpar o histórico, respeite o recorte escolhido e preserve a conclusão do Quadro. Revalide a autorização que puder continuar vigente e mantenha a confirmação e eventuais falhas visíveis por teclado. Preserve a chave local danificada e permita continuar só com o diff. Consulte a [recuperação no Windows](docs/RECURSOS.md#recuperar-a-chave-de-revisão-no-memaestro-para-windows). Não compartilhe a chave ou o histórico.
 - Confira conta, projeto, atribuição e versão antes e depois de cada execução. Se o pedido sair da fila, retire apenas aquele MR e descarte o resultado. Se perder o acesso, oculte o escopo. Só guarde achados de uma versão anterior com acesso confirmado. Preserve o histórico ilegível antes de recuperar registros e deixe versões futuras intactas.
 - Use o executor isolado e valide a compilação e os controles no mesmo processo antes de enviar conteúdo. Sem isolamento comprovado, mantenha o diff disponível e bloqueie o envio. Nunca repita automaticamente uma execução interrompida. Teste cancelamento, troca de revisão, foco e decisões urgentes em 900 × 600 com `scripts/review-preview.mjs`. O pré-teste local não comprova a compatibilidade com a política e a rede da empresa.
+
+## Publicação de achados no GitLab
+
+- Mantenha os achados privados até a pessoa selecionar, editar e confirmar até cinco discussões. Mostre a conta, o projeto, o MR, a versão, as linhas e o texto exato que será enviado. A confirmação vale uma vez por até cinco minutos. Não exponha a publicação a automações, MCP ou terminal. Preserve o fluxo separado de resposta e resolução do autor.
+- Antes de cada envio, revalide no Rust a conta, o escopo de escrita, a atribuição, o MR aberto, a versão, a análise e a autorização do card quando aplicável. Aceite apenas posições verificadas no diff. Recuse comandos rápidos. Se a linha mudou, interrompa o lote sem converter o achado em comentário geral.
+- Registre a intenção antes de enviar e preserve o resultado por item. Não grave o texto editado nos recibos. Uma tentativa incerta bloqueia a mesma posição naquela versão, inclusive em outra análise, até haver prova de publicação. Uma leitura incompleta não libera reenvio. Preserve arquivos incompatíveis e siga o [procedimento de recuperação](docs/RECURSOS.md#recuperar-recibos-locais).
+- Teste com GitLab simulado e `scripts/publication-preview.mjs` nas duas edições (`--personal` na pessoal). Confira edição, teclado, expiração, concorrência, envio parcial e recuperação sem repetição. Uma publicação em MR real exige autorização explícita.
 
 ## Análise automática de MRs
 

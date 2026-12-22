@@ -267,7 +267,7 @@ fn fetch(
 }
 
 // O identificador da UI só seleciona um escopo que o PR 1 já conferiu com a mesma credencial.
-fn connection(app: &tauri::AppHandle, scope: &Scope) -> Result<(String, String), String> {
+pub(crate) fn connection(app: &tauri::AppHandle, scope: &Scope) -> Result<(String, String), String> {
     let store = app.store("workspace.json").map_err(|_| DENIED)?;
     let settings = store.get("settings").ok_or(DENIED)?;
     let edition = if app.config().identifier == "com.maestro.me" {

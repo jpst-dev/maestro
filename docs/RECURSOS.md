@@ -44,6 +44,21 @@ Visão completa do que o Maestro faz. Para um resumo com prints, veja o [README]
 - **Terminal ou chat em cada aba** (botões no cabeçalho, ⌘/Ctrl+Shift+M): a mesma conversa em formato de chat, por cima do terminal, com o mesmo Claude rodando por baixo, então nada se perde ao trocar. O chat lê o histórico que o Claude Code grava e digita suas mensagens no terminal. Mostra as mensagens com markdown, as ferramentas resumidas (abrir para ver comando, diff e resultado; "ver diferença" abre no editor do app), a lista de tarefas do Claude e um cartão quando ele pede aprovação ou faz uma pergunta, com as opções lidas da própria tela do terminal. A caixa de mensagem tem "/" com os comandos do Claude Code e as skills e comandos do projeto, "@" para citar arquivos, Shift+Tab para trocar o modo e Esc para parar. Comandos com tela própria (como `/mcp`) abrem o terminal. Em Configurações dá para escolher se as sessões novas abrem no terminal ou no chat.
 - **Personalizável**: edite nome, sigla e cor de cada projeto (menu "…" do projeto, que aparece ao passar o mouse junto com o "+" que abre a nova tarefa já naquele projeto; clicar no nome recolhe as sessões dele), escolha o modelo e o esforço das sessões novas e defina argumentos extras para o `claude` e use atalhos de teclado: ⌘/Ctrl+Shift + T (nova tarefa), W (fechar), 1…9 (abas), U (próxima que precisa de você), E (só o que precisa de você), B (quadro), O (código), M (terminal/chat), P (buscar arquivo). No macOS os atalhos usam ⌘; no Windows/Linux, Ctrl+Shift, para não brigar com o terminal.
 
+## Publicar achados de uma revisão no GitLab
+
+Em **Quadro › Para revisar**, abra o MR e escolha **Achados › Preparar discussões**. Selecione até cinco comentários, edite os textos e confira cada linha, a conta e a versão antes de confirmar. A publicação requer acesso de escrita com escopo `api` e pode notificar o autor. Você também pode copiar o texto. Os rascunhos ficam na memória desta janela enquanto o pedido e a autorização continuarem válidos. Ao reabrir o diálogo, marque novamente os itens desejados.
+
+Se aparecer **Conferir no GitLab**, abra o MR e procure a discussão antes de copiar ou enviar qualquer coisa. **Conferir envios** procura uma nota compatível da mesma conta. Sem confirmação, o Maestro bloqueia outro envio naquela posição e versão, inclusive depois de uma nova análise. Após reiniciar o aplicativo, a sugestão da análise pode ser diferente do texto que você enviou.
+
+### Recuperar recibos locais
+
+O arquivo `review-publications.json` guarda identificadores e resumos criptográficos dos envios, sem o texto editado. O Maestro usa `review-publications.lock` para detectar uso simultâneo e perda do arquivo. Se os recibos estiverem ilegíveis ou incompatíveis, a publicação fica bloqueada.
+
+1. Feche todas as janelas do Maestro. Preserve uma cópia dos dois arquivos disponíveis na pasta de dados da edição. No Windows, ela fica em `%APPDATA%\com.maestro.me` para ME.Maestro e `%APPDATA%\com.claudeworkspace.app` para a edição pessoal.
+2. Confira as permissões da pasta e use uma versão do Maestro compatível com os recibos. Não apague, esvazie ou edite os arquivos para desbloquear o envio.
+3. Só restaure uma cópia íntegra do mesmo perfil que inclua a última tentativa de publicação. Uma cópia anterior pode liberar envios duplicados. Se não for possível garantir isso, mantenha os arquivos preservados e procure suporte.
+4. Após a recuperação, abra a revisão e confira os envios no Maestro e no GitLab antes de publicar novamente.
+
 ## Recuperar a chave de revisão no ME.Maestro para Windows
 
 Se aparecer **“Não foi possível usar a chave local do contexto”**, você pode continuar a revisão só com o diff. O aviso também pode indicar falta de acesso à pasta. No Explorador de Arquivos, abra `%APPDATA%\com.maestro.me` e confira o tamanho de `review-context.key` nas propriedades, sem abrir o arquivo. Se não conseguir verificar ou se o tamanho for de 32 bytes ou mais, procure o suporte.

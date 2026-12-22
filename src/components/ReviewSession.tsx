@@ -4,6 +4,8 @@ import type { Project } from "../types";
 import type { ReviewInbox } from "../lib/useIncomingReviews";
 import type { ReviewItem } from "../lib/reviewInbox";
 import { ReviewContext, useReviewContext } from "./ReviewContext";
+import type { Outcome } from "../lib/reviewPublication";
+import { ReviewPublishDialog } from "./ReviewPublishDialog";
 import { ReviewConversation } from "./ReviewConversation";
 import { clearDrafts, draftKey, messages, sameAuthorization, type Requirement } from "../lib/reviewConversation";
 import { analyzeReview, askReview, clearHistory, cancelReviewRun, readReviewDiff } from "../lib/reviewApi";
@@ -14,7 +16,7 @@ import { AgentIcon, BackIcon, FileIcon, PrivateIcon, RefreshIcon } from "./Icons
 import { Monogram } from "./Monogram";
 import { ReviewDetails } from "./IncomingReviews";
 
-type Props = { mr: ReviewItem; inbox: ReviewInbox; project?: Project; fromBoard: boolean; destination?: ReviewTarget | null };
+type Props = { onInterrupted:(rows:Outcome[])=>void; gitlab?:{username?:string|null;scopes:string[]}|null; mr: ReviewItem; inbox: ReviewInbox; project?: Project; fromBoard: boolean; destination?: ReviewTarget | null };
 type Panel = "diff" | "findings" | "context" | "confirm" | "conversation";
 
 export function DiffFile({ file, target }: { file: Patch; target?: Position }) {
@@ -43,11 +45,12 @@ export function DiffFile({ file, target }: { file: Patch; target?: Position }) {
 const labels = { complete:"Análise concluída", partial:"Cobertura parcial", stale:"Versão anterior",
   not_requested:"Pedido saiu da fila durante a análise",
   interrupted:"Análise interrompida", failed:"Análise incompleta", running:"Análise em andamento" };
-export function ReviewFindings({ run, jump }: { run: ReviewRun; jump: (target:Position) => void }) {
+export function ReviewFindings({ run, jump, publish }: { run: ReviewRun; publish?:()=>void; jump: (target:Position) => void }) {
   const historical = run.state === "stale";
   return <section className="review-findings">
     <div className="review-meta">{labels[run.state]} {run.card && "· " + run.card.key} · {new Date(run.createdAt).toLocaleString("pt-BR")}</div>
     {run.origin==="auto" && <p className="review-meta">Análise automática privada · {run.card ? "Com descrição do card" : "Só o diff"}{!run.card && EDITION.mepro && " · Sem card confirmado, autorizado e disponível"}</p>}
+    {publish && <button className="btn btn-small btn-ghost" onClick={publish}>Preparar discussões</button>}
     {run.findings.map((f,i) => <article key={i}>
       <h3>{i+1}. {f.impact}</h3>
       <button type="button" className="report-link mono" disabled={historical} onClick={() => jump(f.position)}>
@@ -68,13 +71,14 @@ export function ReviewFindings({ run, jump }: { run: ReviewRun; jump: (target:Po
   </section>;
 }
 
-export function ReviewSession({ mr, inbox, project, fromBoard, destination }: Props) {
+export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromBoard, destination }: Props) {
   const initialPanel = destination && !mr.stale && destination.review === mr.id && destination.revision === mr.revision
     ? destination.panel : "diff";
   const [panel, setPanel] = useState<Panel>(initialPanel);
   const [data, setData] = useState<ReviewSnapshot | null>(null);
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState<Position>();
+  const [publishing,setPublishing]=useState("");
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState<ReviewError | null>(null);
   const draftId = draftKey(mr);
@@ -142,6 +146,10 @@ export function ReviewSession({ mr, inbox, project, fromBoard, destination }: Pr
     });
   };
   const obsolete = error?.code === "changed" || mr.stale;
+  useLayoutEffect(()=>{
+    if(error && ["changed","denied","not_requested","context_changed","requirement"].includes(error.code))
+      inbox.publications.remove(mr.id);
+  },[error,inbox.publications,mr.id]);
   const unavailable = obsolete || error?.code === "denied";
   const context=useReviewContext(mr,inbox,!!data && !unavailable);
   const card=context.included;
@@ -231,6 +239,11 @@ export function ReviewSession({ mr, inbox, project, fromBoard, destination }: Pr
   const older = all.filter(r=>r.turn && r.state==="stale");
   const scope = (card ? card.key : "Só diff") + " · " + covered.length + "/" + files.length + " arquivos";
   const latest = history.find(r=>r.state==="complete" || r.state==="partial");
+  const publishable=(r:ReviewRun)=>!!data && !unavailable && !mr.stale && r.reviewId===mr.id && r.revision===mr.revision &&
+    !!r.findings.length && (r.state==="complete" || r.state==="partial") && (!r.card || r.card.grant===card?.grant);
+  const selectedRun=history.find(r=>r.id===publishing && publishable(r));
+  const findings=(r:ReviewRun)=><ReviewFindings key={r.id} run={r} jump={jump}
+    publish={publishable(r) && !running && !clearing ? ()=>setPublishing(r.id) : undefined}/>;
   const warning = data && analysisBlock(mr,data);
   const disabled = !data || !!warning || unavailable || locked || error?.code?.startsWith("unsafe_") ||
     ["unsafe","unsupported","storage","newer_history"].includes(error?.code ?? "");
@@ -320,9 +333,9 @@ export function ReviewSession({ mr, inbox, project, fromBoard, destination }: Pr
         </section>}
         {panel==="findings" && <>
           {!history.length && <p>Nenhuma análise nesta revisão. Use Analisar para conferir o que será enviado.</p>}
-          {history.map((r) => r===latest || (!latest && r===history[0] && r.state!=="stale") ? <ReviewFindings run={r} key={r.id} jump={jump}/> :
+          {history.map((r) => r===latest || (!latest && r===history[0] && r.state!=="stale") ? findings(r) :
             <details key={r.id}><summary>{labels[r.state]} · {new Date(r.createdAt).toLocaleString("pt-BR")}</summary>
-              <ReviewFindings run={r} jump={jump}/></details>)}
+              {findings(r)}</details>)}
         </>}
         {(panel==="diff" || panel==="context") && <>
           {!data && !error && !mr.stale && mr.revision && <p role="status">Conferindo a versão no GitLab…</p>}
@@ -365,6 +378,16 @@ export function ReviewSession({ mr, inbox, project, fromBoard, destination }: Pr
             onClick={()=>show(i)}><FileIcon />{f.newPath}</button>)}</>}
       </aside>
     </div>
-    <footer className="review-meta">{preview ? "Dados fictícios · Sem custo" : panel==="conversation" ? "Perguntas podem consumir tokens" : card ? "Leitura · Diff e descrição" : "Somente leitura · Diff do GitLab"}<span>Nada publicado</span></footer>
+    <footer className="review-meta">{preview ? "Dados fictícios · Sem custo" : panel==="conversation" ? "Perguntas podem consumir tokens" : card ? "Leitura · Diff e descrição" : "Diff do GitLab"}<span>Publicação só com confirmação</span></footer>
+    {selectedRun && data && panel==="findings" && <ReviewPublishDialog key={selectedRun.id} mr={mr} run={selectedRun}
+      cache={inbox.publications} diff={data.diff} card={card} onInterrupted={onInterrupted} simulation={preview} account={gitlab?.username} canWrite={!!gitlab?.scopes.includes("api")} close={()=>setPublishing("")} onLoss={code=>{
+        inbox.publications.remove(mr.id);
+        setPublishing("");
+        if(code==="denied" || code==="not_requested")inbox.remove(mr.id,code);
+        else {
+          if(code==="context_changed" || code==="requirement")context.reset();
+          setError(new ReviewError(code));
+        }
+      }}/>}
   </section>;
 }

@@ -27,6 +27,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
+import { PublicationReceipt } from "./components/ReviewPublishDialog";
+import type { Outcome as PublicationOutcome } from "./lib/reviewPublication";
 import { ReviewSession } from "./components/ReviewSession";
 import { useIncomingReviews } from "./lib/useIncomingReviews";
 import { composeInbox, filterReviews, needsReview, nextItem, type InboxItem } from "./lib/reviewInbox";
@@ -211,6 +213,7 @@ export default function App() {
   }, [openedReview]);
 
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
+  const [publicationReceipt,setPublicationReceipt]=useState<PublicationOutcome[]>();
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
   const [gitlabFailed, setGitlabFailed] = useState(false);
   const gitlabAttempt = useRef(0);
@@ -1849,6 +1852,7 @@ export default function App() {
           {incoming.current && !pageOpen && <ReviewSession
             key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale])}
             destination={typeof reviewRoute === "string" ? null : reviewRoute}
+            gitlab={gitlab} onInterrupted={setPublicationReceipt}
             inbox={incoming} mr={incoming.current} fromBoard={!automationsOpen && baseView==="board"}
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {baseView === "board" && (
@@ -2199,6 +2203,7 @@ export default function App() {
         </main>
       </div>
 
+      {publicationReceipt && <PublicationReceipt rows={publicationReceipt} close={()=>setPublicationReceipt(undefined)} />}
       {importRoot && <ImportReposDialog root={importRoot} projects={projects} onAdd={addProjects} onCancel={() => setImportRoot(null)} />}
       {dialogOpen && (
         <NewTaskDialog

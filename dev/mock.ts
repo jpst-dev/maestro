@@ -1,3 +1,4 @@
+import type { Draft, Outcome } from "../src/lib/reviewPublication";
 import type { Scheduled } from "../src/lib/routineSchedule";
 // Prévia da interface no navegador, sem o Tauri: simula o backend com dados
 // de exemplo. Uso: `npm run dev` e abrir http://localhost:1420/dev/preview.html
@@ -50,6 +51,8 @@ function reportGroups(q: OptionQuery): OptionGroup[] {
 
 const completed = new Set<string>();
 const demoRuns: ReviewRun[] = [];
+const demoPreviews=new Map<string,{runId:string;drafts:Draft[]}>();
+const demoReceipts=new Map<string,Outcome[]>();
 let demoRules: { version:number; userId:number; rules:import("../src/lib/rulePolicy").Rule[] } = {version:0,userId:7,rules:[]};
 const grants = new Map<string,string>();
 const permission = (id:string,revision:string,key:string) => grants.get(id.split("/")[0]) ?? grants.get(JSON.stringify([id,revision,key]));
@@ -63,8 +66,9 @@ const projects = [
 // ?ambiente=sem-claude | sem-login: como a etapa Ambiente aparece nesses casos.
 const params = new URLSearchParams(location.search);
 if (params.has("review-auto")) {
-  demoRules={userId:7,version:1,rules:[{id:"demo",version:1,mode:"off",name:"Revisão privada do meweb",
-    trigger:"reviewRequested",action:"privateReview",projectIds:["p1"],remoteIds:[],where:{},profileId:"review",
+  const active=params.has("publish-stale");
+  demoRules={userId:7,version:1,rules:[{id:"demo",version:1,mode:active?"auto":"off",name:"Revisão privada do meweb",
+    trigger:"reviewRequested",action:"privateReview",projectIds:["p1"],remoteIds:active?[101]:[],where:{},profileId:"review",
     instructions:"Priorize riscos de regressão e indique testes para os casos de borda.",comparePrevious:false,localTime:""}]};
 }
 const firstRun = params.has("primeiro-uso");
@@ -368,6 +372,8 @@ mockIPC(
           const ex = examples.find(e => e.project === id);
           const localProjectIds = [id];
           const scope = { edition: EDITION.id, instance: a.gitlabUrl ?? a.base, userId: 7, projectId: projects.findIndex(p => p.id === id) + 101 };
+          if(cmd==="poll_review_rules" && params.has("publish-stale") && calls[cmd]===2)
+            return {state:"error",localProjectIds,scope,checkedAt:null,rows:[]};
           const checkedAt = Date.now();
           const version = { source: ex?.branch, target: "develop", baseSha: "b".repeat(40), startSha: "c".repeat(40), headSha: "a".repeat(40) };
           const key = id + "/" + ex?.iid;
@@ -383,6 +389,32 @@ mockIPC(
           return { state: "complete", localProjectIds, scope, checkedAt, rows };
         });
         return cmd==="poll_review_rules" ? {batches,summary:{baseline:true,used:0,finished:0,manual:0,failed:0}} : batches;
+      }
+      case "prepare_discussions": {
+        const runId=a.target.runId;
+        const outcomes=[...(demoReceipts.get(runId) ?? [])];
+        if(params.has("publish-pending") && calls[cmd]>=2) {
+          outcomes.push({index:1,state:"blocked"});
+          if(!a.drafts.length || a.drafts.some((d:Draft)=>d.index===1))
+            return later({outcomes,scanFailed:calls[cmd]===3});
+        }
+        if(!a.drafts.length)return later({outcomes});
+        if(!params.has("comentarios"))throw "permission";
+        if(a.drafts.some((d:Draft)=>outcomes.some(r=>r.index===d.index)))throw "already";
+        const previewId=crypto.randomUUID();
+        demoPreviews.set(previewId,{runId,drafts:structuredClone(a.drafts)});
+        return later({previewId,drafts:structuredClone(a.drafts),outcomes,prior:params.has("publish-prior")?{0:501}:{}});
+      }
+      case "discard_discussions": return demoPreviews.delete(a.previewId);
+      case "publish_discussions": {
+        const saved=demoPreviews.get(a.previewId);
+        if(!saved)throw "expired";
+        demoPreviews.delete(a.previewId);
+        if(params.has("publish-expired") && calls[cmd]===1)throw "expired";
+        const results=saved.drafts.map<Outcome>(({index},i)=>i===0?{index,state:"sent",noteId:500+index}:
+          params.has("publish-changed")?{index,state:"failed",reason:"changed"}:{index,state:i===1?"uncertain":"notAttempted"});
+        demoReceipts.set(saved.runId,[...(demoReceipts.get(saved.runId)??[]),...results.filter(r=>r.state!=="notAttempted")]);
+        return later(results);
       }
       case "read_review_diff": {
         const problem = params.get("diff");
@@ -452,6 +484,13 @@ mockIPC(
         const run: ReviewRun = { id:a.runId,revision:a.revision,reviewId:a.id,origin:"manual",createdAt:Date.now(),
           state:approval ? "partial":"complete", omitted:approval ? ["assets/approval.png · Arquivo binário"] : [],
           inputTokens:750,outputTokens:110,findings:approval ? [{...details,position:{oldPath:path,newPath:path,side:side as "new",line}}] : [] };
+        if(approval && params.has("publish"))run.findings.push({
+          impact:"A comparação anterior dispensava aprovação no valor exato.",
+          evidence:"A remoção altera o comportamento no limite.",
+          suggestion:"Podemos cobrir esse caso com um teste de regressão?",
+          test:"Compare um pedido no limite antes e depois da alteração.",
+          position:{oldPath:path,newPath:path,side:"old",line:43}
+        });
         const {question,card}=a.request ?? {};
         if (card) {
           if (params.get("diff")==="badkey") return Promise.reject("context_key");

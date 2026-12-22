@@ -1,3 +1,4 @@
+import { PublicationDrafts } from "./reviewPublication";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Project, Session } from "../types";
 import type { ChangeState, TokenInfo } from "./board";
@@ -36,6 +37,12 @@ export function useIncomingReviews(ctx: Context) {
   const source = useMemo(() => ({}), [gitlab, gitlabUrl, projectPaths, meproUrl, meproAccount, jiraUrl, keySource]);
   const activity = useMemo(() => new Map<string, Activity[]>(), [source]);
   const drafts = useMemo(() => new Map<string,string>(), [source]);
+  const publications = useMemo(() => new PublicationDrafts(), [source]);
+  useEffect(()=>{
+    const revoke=(event:Event)=>publications.revoke((event as CustomEvent<string>).detail);
+    window.addEventListener("review-context-revoked",revoke);
+    return ()=>window.removeEventListener("review-context-revoked",revoke);
+  },[publications]);
   const active = useRef(source);
   active.current = source;
   const request = useRef(0);
@@ -214,6 +221,7 @@ export function useIncomingReviews(ctx: Context) {
     const projectName = projects.filter(p => mr.localProjectIds.includes(p.id)).map(p => p.name).join(" / ");
     return { ...mr, cardMatch, projectName, works, stale, historyUnavailable };
   });
+  useEffect(()=>publications.prune(items),[publications,batches]);
   const remove = (id: string, reason: "denied" | "not_requested") => {
     if (active.current !== source) return;
     ++request.current;
@@ -238,12 +246,14 @@ export function useIncomingReviews(ctx: Context) {
     if (opened && !current) open(null);
   }, [opened, current, open]);
   const link = (id: string, key: string | null) => {
+    publications.remove(id);
     void invoke("clear_review_link",{id}).catch(()=>{});
     setLinks(prev => ({ ...prev, [id]: { key, evidence: evidence(id) } }));
   };
   const historyCleared = (mr: ReviewItem, previous: boolean) => {
     const revision = mr.revision;
     if (previous || !revision || active.current !== source) return;
+    publications.remove(mr.id,revision);
     completed.current++;
     setSnapshot(prev => prev.source === source
       ? { ...prev, batches: clearReviewStatus(prev.batches, mr.id, revision) }
@@ -258,7 +268,7 @@ export function useIncomingReviews(ctx: Context) {
       r.id === mr.id && r.revision === mr.revision ? { ...r, done: !mr.done, attention: null } : r) })) }));
     if (currentId.current === mr.id) open(null);
   };
-  return { schedule, items, activity, drafts, selected, batches, loading, consult, remove, open, current, link, complete, historyCleared, options, online, metadata, errors: details.errors };
+  return { schedule, items, activity, drafts, publications, selected, batches, loading, consult, remove, open, current, link, complete, historyCleared, options, online, metadata, errors: details.errors };
 }
 
 export type ReviewInbox = ReturnType<typeof useIncomingReviews>;

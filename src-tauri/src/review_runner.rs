@@ -38,13 +38,13 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Position {
-    old_path: String,
-    new_path: String,
-    side: String,
-    line: u32,
+    pub(crate) old_path: String,
+    pub(crate) new_path: String,
+    pub(crate) side: String,
+    pub(crate) line: u32,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Finding {
@@ -52,7 +52,7 @@ pub struct Finding {
     evidence: String,
     suggestion: String,
     test: String,
-    position: Position,
+    pub(crate) position: Position,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +68,7 @@ pub struct Run {
     pub state: String,
     created_at: u64,
     omitted: Vec<String>,
-    findings: Vec<Finding>,
+    pub(crate) findings: Vec<Finding>,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
 }

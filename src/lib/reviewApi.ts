@@ -1,3 +1,4 @@
+import type { Draft, Outcome, Prepared } from "./reviewPublication";
 import { questionError, type Target, type Requirement } from "./reviewConversation";
 import { ReviewError, type ReviewRun, type ReviewSnapshot } from "./reviewSession";
 import { invoke } from "./diagnostics";
@@ -28,7 +29,10 @@ export function previewRequirement(mr:Target & {title:string}, key:string, actio
     return card;
   });
 }
-export const revokeContext = (grantId:string) => review<void>("revoke_review_context",{grantId});
+export async function revokeContext(grantId:string) {
+  await review<void>("revoke_review_context",{grantId});
+  window.dispatchEvent(new CustomEvent("review-context-revoked",{detail:grantId}));
+}
 export const clearHistory = ({id,revision}:Target,previous:boolean) => review<void>("clear_review_history",{id,revision,previous});
 
 export function askReview(data:ReviewSnapshot,runId:string,question:string,card:Requirement | null) {
@@ -49,3 +53,11 @@ export async function analyzeReview(data:ReviewSnapshot, runId:string, card:Requ
 export function cancelReviewRun(runId:string) {
   return review<void>("cancel_review_run", { runId });
 }
+
+export function prepareDiscussions(run:ReviewRun,versionId:number,card:Requirement|null,drafts:Draft[]) {
+  const reference=run.card && card ? { key:card.key, stamp:card.stamp, grant:card.grant } : null;
+  const target={id:run.reviewId,revision:run.revision,versionId,runId:run.id,card:reference};
+  return review<Prepared>("prepare_discussions",{target,drafts});
+}
+export const discardDiscussions=(previewId:string)=>review<void>("discard_discussions",{previewId});
+export const publishDiscussions=(previewId:string)=>review<Outcome[]>("publish_discussions",{previewId});
