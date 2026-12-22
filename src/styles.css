@@ -2083,6 +2083,15 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .dialog .reply-item textarea { width: 100%; min-height: 64px; font-family: var(--font-ui); line-height: 1.45; }
 .dialog .reply-item label.check { margin: 0; }
 
+/* Leitura local na revisão */
+.review-heading > div:first-child { flex: 1; }
+.dialog.investigation-dialog:has(.investigation-files) { width: min(960px, 94vw); }
+.investigation-dialog fieldset { border: 0; padding: 0; margin: var(--space-3) 0 0; }
+.investigation-files { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: var(--space-2); align-items: center; }
+.investigation-files > * { min-width: 0; }
+.investigation-dialog pre { margin: var(--space-3) 0 0; padding: var(--space-3); background: var(--bg-deep); font: var(--text-sm)/1.6 var(--font-mono); overflow: auto; max-height: 50vh; }
+.investigation-dialog .publish-items { overflow-wrap: anywhere; }
+
 /* Publicação seletiva de achados */
 .dialog.publish-dialog { width: min(680px, 94vw); max-width: none; max-height: 90vh; padding: 0; overflow: hidden; }
 .publish-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }

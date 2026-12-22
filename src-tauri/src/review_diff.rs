@@ -5,6 +5,7 @@ use serde_json::json;
 const INVALID: &str = "incomplete";
 const CHANGED: &str = "changed";
 const DENIED: &str = "denied";
+pub(crate) const UNCONFIRMED: &str = "investigation_unconfirmed";
 pub(crate) const APPROVAL_UNKNOWN: &str = "approval_unknown";
 pub(crate) const NOT_REQUESTED: &str = "not_requested";
 
@@ -13,6 +14,8 @@ pub(crate) const NOT_REQUESTED: &str = "not_requested";
 pub struct Diff {
     #[serde(skip)]
     pub title: String,
+    #[serde(skip)]
+    pub author: Option<(u64, String)>,
     pub version_id: u64,
     pub files: Vec<Patch>,
     pub omitted: Vec<String>,
@@ -137,6 +140,7 @@ pub(crate) fn project(data: &Value) -> Result<Diff, String> {
         });
     }
     Ok(Diff {
+        author: None,
         title: String::new(),
         version_id,
         files,
@@ -160,8 +164,13 @@ fn fetch(
     iid: u64,
     revision: &Value,
     automatic: Option<&crate::automation_policy::Rule>,
+    metadata_only: bool,
 ) -> Result<Diff, String> {
-    let get = |path: &str| api.get(path).map_err(message);
+    let api_error = |failure| match failure {
+        Failure::Temporary if metadata_only => "investigation_temporary".to_owned(),
+        other => message(other),
+    };
+    let get = |path: &str| api.get(path).map_err(api_error);
     let user = || -> Result<(), String> {
         if get("/user")?["id"] != scope.user_id {
             return Err(DENIED.into());
@@ -169,12 +178,12 @@ fn fetch(
         Ok(())
     };
     user()?;
-    let (project_id, name) = api.project(repo).map_err(message)?;
+    let (project_id, name) = api.project(repo).map_err(api_error)?;
     if project_id != scope.project_id {
         return Err(DENIED.into());
     }
     let root = format!("/projects/{project_id}/merge_requests/{iid}");
-    let current = || -> Result<(u64, u64, String), String> {
+    let current = || -> Result<(u64, u64, String, String), String> {
         let mr = get(&root)?;
         if mr["iid"] != iid
             || mr["project_id"] != project_id
@@ -220,6 +229,7 @@ fn fetch(
             number(&mr["id"]).map_err(message)?,
             number(&mr["author"]["id"]).map_err(message)?,
             field(&mr["title"]).map_err(message)?.to_owned(),
+            mr["author"]["username"].as_str().unwrap_or_default().to_owned(),
         ))
     };
     let identity = current()?;
@@ -236,6 +246,19 @@ fn fetch(
         .filter(|v| matches(v))
         .ok_or(CHANGED)?;
     let id = number(&version["id"]).map_err(message)?;
+    if metadata_only {
+        if identity.3.trim().is_empty() || current()? != identity {
+            return Err(CHANGED.into());
+        }
+        user()?;
+        return Ok(Diff {
+            title: identity.2,
+            author: Some((identity.1, identity.3)),
+            version_id: id,
+            files: vec![],
+            omitted: vec![],
+        });
+    }
     // Um patch grande ou ilegível não impede a conclusão local após conferir
     // a versão e o acesso. Nenhum trecho fica habilitado para análise.
     let detail = get(&format!("{root}/versions/{id}")).and_then(|data| {
@@ -247,6 +270,7 @@ fn fetch(
     let mut diff = match detail {
         Ok(diff) => diff,
         Err(e) if e == INVALID => Diff {
+            author: None,
             title: String::new(),
             version_id: id,
             files: vec![],
@@ -268,6 +292,29 @@ fn fetch(
 
 // O identificador da UI só seleciona um escopo que o PR 1 já conferiu com a mesma credencial.
 pub(crate) fn connection(app: &tauri::AppHandle, scope: &Scope) -> Result<(String, String), String> {
+    connection_paths(app, scope, Lookup::Diff).map(|(token, repo, _)| (token, repo))
+}
+
+type LocalPaths = Vec<std::path::PathBuf>;
+#[derive(Clone, Copy)]
+enum Lookup<'a> {
+    Diff,
+    Open,
+    Preview,
+    Pinned(&'a std::path::Path, &'a str),
+}
+
+impl Lookup<'_> {
+    fn metadata_only(self) -> bool {
+        matches!(self, Self::Preview | Self::Pinned(..))
+    }
+}
+
+fn connection_paths(
+    app: &tauri::AppHandle,
+    scope: &Scope,
+    lookup: Lookup<'_>,
+) -> Result<(String, String, LocalPaths), String> {
     let store = app.store("workspace.json").map_err(|_| DENIED)?;
     let settings = store.get("settings").ok_or(DENIED)?;
     let edition = if app.config().identifier == "com.maestro.me" {
@@ -292,23 +339,127 @@ pub(crate) fn connection(app: &tauri::AppHandle, scope: &Scope) -> Result<(Strin
     let token = gitlab::stored_token(base).map_err(|_| DENIED)?;
     let ids = settings["reviewProjects"].as_array().ok_or(DENIED)?;
     let projects = store.get("projects").ok_or(DENIED)?;
-    for project in projects.as_array().ok_or(DENIED)? {
-        if !ids.contains(&project["id"]) {
-            continue;
+    select_paths(
+        projects.as_array().ok_or(DENIED)?,
+        ids,
+        scope,
+        token,
+        lookup,
+        crate::review_investigation::origin,
+    )
+}
+
+fn select_paths(
+    projects: &[Value],
+    ids: &[Value],
+    scope: &Scope,
+    token: String,
+    lookup: Lookup<'_>,
+    isolated_origin: impl Fn(&str) -> Result<String, String>,
+) -> Result<(String, String, LocalPaths), String> {
+    let base = &scope.instance;
+    let edition = &scope.edition;
+    let investigating = lookup.metadata_only();
+    let selected = projects
+        .iter()
+        .filter(|p| ids.contains(&p["id"]))
+        .filter_map(|p| p["path"].as_str());
+    if let Lookup::Pinned(source, expected) = lookup {
+        let key = scope_key(edition, base, &token, &expected.to_ascii_lowercase());
+        let authorized = || -> Result<(), String> {
+            if SCOPES.lock().map_err(|_| DENIED)?.get(&key) != Some(scope) {
+                return Err(DENIED.into());
+            }
+            Ok(())
+        };
+        authorized()?;
+        let is_source = |local: &&str| std::path::Path::new(local) == source;
+        let mut reason = DENIED;
+        if let Some(local) = selected.clone().find(is_source) {
+            let path = isolated_origin(local)
+                .ok()
+                .and_then(|remote| project_path(&remote, base));
+            authorized()?;
+            match path {
+                Some(path) if path.eq_ignore_ascii_case(expected) => {
+                    return Ok((token, expected.to_owned(), vec![local.into()]));
+                }
+                None => reason = UNCONFIRMED,
+                Some(_) => {}
+            }
         }
-        let Some(path) = project["path"]
-            .as_str()
-            .and_then(review::origin)
-            .and_then(|r| project_path(&r, base))
-        else {
+        // A sibling can confirm the diff but must never become this reader's source.
+        for local in selected.filter(|p| !is_source(p)) {
+            match isolated_origin(local)
+                .ok()
+                .and_then(|remote| project_path(&remote, base))
+            {
+                Some(path) if path.eq_ignore_ascii_case(expected) => {
+                    reason = "investigation_source";
+                    break;
+                }
+                // An unrecognized alias or unreadable origin cannot prove revocation.
+                None => reason = UNCONFIRMED,
+                Some(_) => {}
+            }
+        }
+        authorized()?;
+        return Err(reason.into());
+    }
+    let mut matched = None;
+    let mut paths = Vec::new();
+    let mut failure = DENIED.to_owned();
+    for local in selected {
+        // Local URL rewrites may disappear under isolated Git. This blocks the
+        // reader without revoking a still-valid remote diff.
+        let origin = if investigating {
+            match isolated_origin(local) {
+                Ok(remote) => Some(remote),
+                Err(e) => {
+                    if failure == DENIED || matches!(e.as_str(), "investigation_git" | "investigation_owner") {
+                        failure = e;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            review::origin(local)
+        };
+        let Some(path) = origin.and_then(|r| project_path(&r, base)) else {
+            if matches!(lookup, Lookup::Open) {
+                failure = UNCONFIRMED.into();
+            } else if investigating && failure == DENIED {
+                failure = "investigation_unsafe".into();
+            }
             continue;
         };
         let key = scope_key(edition, base, &token, &path.to_ascii_lowercase());
         if SCOPES.lock().map_err(|_| DENIED)?.get(&key) == Some(scope) {
-            return Ok((token, path));
+            if !investigating {
+                return Ok((token, path, vec![local.into()]));
+            }
+            matched.get_or_insert(path);
+            paths.push(local.into());
         }
     }
-    Err(DENIED.into())
+    // This check only distinguishes an inconclusive local failure from lost
+    // access. Returning a diff still requires the full key and GitLab checks.
+    if failure == UNCONFIRMED {
+        let credential = credential_key(edition, base, &token);
+        if !SCOPES
+            .lock()
+            .map_err(|_| DENIED)?
+            .iter()
+            .any(|((key, _), cached)| *key == credential && cached == scope)
+        {
+            return Err(DENIED.into());
+        }
+    }
+    Ok((token, matched.ok_or(failure)?, paths))
+}
+
+pub(crate) fn open(app: &tauri::AppHandle, id: &str, revision: &str) -> Result<Diff, String> {
+    load_checked(app, id, revision, None, Lookup::Open).map(|(diff, _, _)| diff)
 }
 
 pub fn load(app: &tauri::AppHandle, id: &str, revision: &str) -> Result<Diff, String> {
@@ -321,11 +472,56 @@ pub(crate) fn load_for(
     revision: &str,
     automatic: Option<&crate::automation_policy::Rule>,
 ) -> Result<Diff, String> {
+    load_checked(app, id, revision, automatic, Lookup::Diff).map(|(diff, _, _)| diff)
+}
+
+pub(crate) fn investigation_target(
+    app: &tauri::AppHandle,
+    id: &str,
+    revision: &str,
+    expected: Option<(&std::path::Path, &str)>,
+) -> Result<(Diff, String, LocalPaths), String> {
+    let lookup = expected.map_or(Lookup::Preview, |(source, project)| Lookup::Pinned(source, project));
+    load_checked(app, id, revision, None, lookup)
+}
+
+fn common_sources(mut before: LocalPaths, after: &LocalPaths) -> Result<LocalPaths, String> {
+    before.retain(|p| after.contains(p));
+    if before.is_empty() {
+        return Err("investigation_source".into());
+    }
+    Ok(before)
+}
+
+fn confirm_connection(
+    token: &str,
+    repo: &str,
+    latest_token: &str,
+    latest_repo: &str,
+    metadata_only: bool,
+) -> Result<(), String> {
+    // GitLab verifies path_with_namespace case-insensitively. Reordering
+    // selected copies may change the spelling during a preview.
+    let same_repo = latest_repo == repo || (metadata_only && latest_repo.eq_ignore_ascii_case(repo));
+    if latest_token != token || !same_repo {
+        return Err(DENIED.into());
+    }
+    Ok(())
+}
+
+fn load_checked(
+    app: &tauri::AppHandle,
+    id: &str,
+    revision: &str,
+    automatic: Option<&crate::automation_policy::Rule>,
+    lookup: Lookup<'_>,
+) -> Result<(Diff, String, LocalPaths), String> {
+    let metadata_only = lookup.metadata_only();
     let (scope, iid): (Scope, u64) = serde_json::from_str(id).map_err(|_| DENIED)?;
     if iid == 0 || serde_json::to_string(&(&scope, iid)).map_err(|_| DENIED)? != id {
         return Err(DENIED.into());
     }
-    let (token, repo) = connection(app, &scope)?;
+    let (token, repo, local) = connection_paths(app, &scope, lookup)?;
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
@@ -343,14 +539,25 @@ pub(crate) fn load_for(
         iid,
         &serde_json::from_str(revision).map_err(|_| CHANGED)?,
         automatic,
+        metadata_only,
     );
     if matches!(&diff, Err(reason) if reason == CHANGED) && api.get("/user").map_err(message)?["id"] != scope.user_id {
         return Err(DENIED.into());
     }
-    if connection(app, &scope)? != (token, repo) {
-        return Err(DENIED.into());
+    if let Err(reason) = &diff
+        && matches!(reason.as_str(), DENIED | NOT_REQUESTED)
+    {
+        return Err(reason.clone());
     }
-    diff
+    let latest = connection_paths(app, &scope, lookup)?;
+    confirm_connection(&token, &repo, &latest.0, &latest.1, metadata_only)?;
+    let diff = diff?;
+    let local = if metadata_only {
+        common_sources(local, &latest.2)?
+    } else {
+        local
+    };
+    Ok((diff, repo, local))
 }
 
 #[cfg(test)]
@@ -389,7 +596,7 @@ mod tests {
                     path if path == root => {
                         seen += 1;
                         let mut mr = json!({"id":30,"iid":42,"title":"Test MR","project_id":9,"source_project_id":9,"target_project_id":9,
-                            "web_url":format!("{host}/g/repo/-/merge_requests/42"),"draft":false,"state":"opened","author":{"id":8},
+                            "web_url":format!("{host}/g/repo/-/merge_requests/42"),"draft":false,"state":"opened","author":{"id":8,"username":"ana"},
                             "reviewers":[{"id":7}],"source_branch":"feat","target_branch":"main","sha":"a".repeat(40),
                             "diff_refs":{"base_sha":"b".repeat(40),"head_sha":"a".repeat(40),"start_sha":"c".repeat(40)}});
                         if seen > 1 {
@@ -398,6 +605,7 @@ mod tests {
                                     mr["diff_refs"]["head_sha"] = json!("d".repeat(40));
                                     mr["sha"] = json!("d".repeat(40));
                                 }
+                                "investigation-author" => mr["author"]["username"] = json!("other"),
                                 "title" => mr["title"] = json!("changed"),
                                 "target" => mr["target_branch"] = json!("other"),
                                 "reviewer" | "removed-account" => mr["reviewers"] = json!([]),
@@ -438,7 +646,11 @@ mod tests {
                     }
                     _ => panic!("unexpected {url}"),
                 };
-                let code = if url.ends_with("/approvals") && case == "auto-server-error" && seen > 1 {
+                let code = if case == "investigation-temporary" {
+                    503
+                } else if case == "investigation-limited" {
+                    429
+                } else if url.ends_with("/approvals") && case == "auto-server-error" && seen > 1 {
                     500
                 } else {
                     200
@@ -450,7 +662,7 @@ mod tests {
         let api = Api {
             base: &base,
             token: "test",
-            client: Client::new(),
+            client: Client::builder().timeout(Duration::from_secs(3)).build().unwrap(),
         };
         let automatic = case.starts_with("auto").then(|| {
             serde_json::from_value(json!({
@@ -459,10 +671,335 @@ mod tests {
             "profileId":"review","comparePrevious":false,"instructions":"","localTime":""
         })).unwrap()
         });
-        let diff = fetch(&api, &scope, "g/repo", 42, &revision, automatic.as_ref())?;
+        let metadata_only = case.starts_with("investigation");
+        let diff = fetch(&api, &scope, "g/repo", 42, &revision, automatic.as_ref(), metadata_only)?;
+        if metadata_only {
+            assert_eq!(diff.author, Some((8, "ana".into())));
+        }
         Ok(json!(diff))
     }
 
+    fn repo_with_origin(remote: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        for args in [vec!["init", "--template="], vec!["remote", "add", "origin", remote]] {
+            assert!(
+                crate::hidden_command("git")
+                    .args(args)
+                    .current_dir(&dir)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        dir
+    }
+
+    #[test]
+    fn investigation_shared_credential_does_not_substitute_another_project() {
+        let scope = Scope {
+            edition: "me".into(),
+            instance: "https://example.invalid".into(),
+            user_id: 11,
+            project_id: 2,
+        };
+        let other = Scope {
+            project_id: 3,
+            ..scope.clone()
+        };
+        let token = crate::automation_store::new_id().unwrap();
+        let key = scope_key("me", &scope.instance, &token, "group/demo");
+        let other_key = scope_key("me", &scope.instance, &token, "group/other");
+        let dir = repo_with_origin("https://example.invalid/group/other.git");
+        let projects = [json!({"id":1,"path":dir})];
+        let select = |target, mode| {
+            select_paths(
+                &projects,
+                &[json!(1)],
+                target,
+                token.clone(),
+                mode,
+                crate::review_investigation::origin,
+            )
+        };
+        SCOPES
+            .lock()
+            .unwrap()
+            .extend([(key, scope.clone()), (other_key, other.clone())]);
+        for mode in [Lookup::Open, Lookup::Diff, Lookup::Preview] {
+            assert_eq!(select(&other, mode).unwrap().1, "group/other");
+            assert_eq!(select(&scope, mode).unwrap_err(), DENIED);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // With an unreadable origin, only the still-authorized project can be inconclusive.
+        SCOPES.lock().unwrap().remove(&key);
+        assert_eq!(select(&scope, Lookup::Open).unwrap_err(), DENIED);
+        assert_eq!(select(&other, Lookup::Open).unwrap_err(), UNCONFIRMED);
+        SCOPES.lock().unwrap().remove(&other_key);
+    }
+
+    #[test]
+    fn investigation_unrecognized_local_origin_is_not_a_gitlab_revocation() {
+        let scope = Scope {
+            edition: "me".into(),
+            instance: "https://example.invalid".into(),
+            user_id: 1,
+            project_id: 2,
+        };
+        let dir = repo_with_origin("team:demo/repo");
+        let projects = [json!({"id":"p1","path":dir})];
+        let result = select_paths(
+            &projects,
+            &[json!("p1")],
+            &scope,
+            "dummy".into(),
+            Lookup::Preview,
+            crate::review_investigation::origin,
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(result.unwrap_err(), "investigation_unsafe");
+        assert_eq!(
+            select_paths(
+                &projects,
+                &[],
+                &scope,
+                "dummy".into(),
+                Lookup::Preview,
+                crate::review_investigation::origin
+            )
+            .unwrap_err(),
+            DENIED
+        );
+    }
+    #[test]
+    fn investigation_pinned_origin_is_the_only_lookup_and_never_falls_back() {
+        let scope = Scope {
+            edition: "me".into(),
+            instance: "https://example.invalid".into(),
+            user_id: 42,
+            project_id: 7,
+        };
+        let token = crate::automation_store::new_id().unwrap();
+        let key = scope_key("me", &scope.instance, &token, "group/demo");
+        SCOPES.lock().unwrap().insert(key, scope.clone());
+        let projects = (0..10)
+            .map(|id| json!({"id":id,"path":format!("repo{id}")}))
+            .collect::<Vec<_>>();
+        let ids = (0..10).map(|id| json!(id)).collect::<Vec<_>>();
+        let mode = Lookup::Pinned(std::path::Path::new("repo8"), "group/demo");
+        let calls = std::cell::RefCell::new(vec![]);
+        let run = |ids: &[Value], token: &str, missing: bool| {
+            select_paths(&projects, ids, &scope, token.into(), mode, |p| {
+                calls.borrow_mut().push(p.to_owned());
+                if missing && p == "repo8" {
+                    Err("investigation_unsafe".into())
+                } else {
+                    Ok("https://example.invalid/group/demo.git".into())
+                }
+            })
+        };
+        assert_eq!(run(&ids, &token, false).unwrap().2, LocalPaths::from(["repo8".into()]));
+        assert_eq!(calls.take(), ["repo8"]);
+        let case = select_paths(&projects, &ids, &scope, token.clone(), mode, |_| {
+            Ok("https://example.invalid/Group/Demo.git".into())
+        })
+        .unwrap();
+        assert_eq!(case.1, "group/demo");
+        let other = select_paths(&projects, &ids, &scope, token.clone(), mode, |_| {
+            Ok("https://example.invalid/group/another.git".into())
+        });
+        assert_eq!(other.unwrap_err(), DENIED);
+        let redirected = select_paths(&projects, &ids, &scope, token.clone(), mode, |p| {
+            Ok(if p == "repo8" {
+                "https://example.invalid/group/another.git"
+            } else {
+                "https://example.invalid/group/demo.git"
+            }
+            .into())
+        });
+        assert_eq!(redirected.unwrap_err(), "investigation_source");
+        assert_eq!(run(&ids, &token, true).unwrap_err(), "investigation_source");
+        assert_eq!(calls.take(), ["repo8", "repo0"]);
+        assert_eq!(run(&ids, "changed", true).unwrap_err(), DENIED);
+        assert_eq!(run(&[], &token, false).unwrap_err(), DENIED);
+        assert_eq!(run(&ids[..1], &token, false).unwrap_err(), "investigation_source");
+        SCOPES.lock().unwrap().remove(&key);
+        assert_eq!(run(&ids, &token, false).unwrap_err(), DENIED);
+    }
+    #[test]
+    fn investigation_unconfirmed_sibling_is_neither_access_nor_revocation() {
+        let scope = Scope {
+            edition: "me".into(),
+            instance: "https://example.invalid".into(),
+            user_id: 11,
+            project_id: 2,
+        };
+        let token = crate::automation_store::new_id().unwrap();
+        let key = scope_key("me", &scope.instance, &token, "group/demo");
+        SCOPES.lock().unwrap().insert(key, scope.clone());
+        let projects = [
+            json!({"id":1,"path":"fixed"}),
+            json!({"id":2,"path":"sibling"}),
+            json!({"id":3,"path":"other"}),
+        ];
+        let mode = Lookup::Pinned(std::path::Path::new("fixed"), "group/demo");
+        let check = |ids: &[Value], candidate: Result<&str, &str>| {
+            select_paths(&projects, ids, &scope, token.clone(), mode, |p| {
+                if p == "sibling" {
+                    candidate.map(String::from).map_err(String::from)
+                } else {
+                    Ok("https://example.invalid/team/other.git".into())
+                }
+            })
+            .unwrap_err()
+        };
+        for candidate in [
+            Err("investigation_owner"),
+            Err("investigation_unsafe"),
+            Ok("alias:group/demo.git"),
+        ] {
+            assert_eq!(check(&[json!(2), json!(3)], candidate), "investigation_unconfirmed");
+            assert_eq!(check(&[json!(1), json!(2)], candidate), "investigation_unconfirmed");
+        }
+        assert_eq!(
+            check(&[json!(2)], Ok("https://example.invalid/group/demo.git")),
+            "investigation_source"
+        );
+        assert_eq!(check(&[json!(2)], Ok("https://example.invalid/team/other.git")), DENIED);
+        assert_eq!(check(&[], Err("investigation_owner")), DENIED);
+        SCOPES.lock().unwrap().remove(&key);
+        assert_eq!(check(&[json!(2)], Err("investigation_owner")), DENIED);
+    }
+    #[test]
+    fn investigation_unreadable_fixed_origin_needs_a_verified_sibling() {
+        let scope = Scope {
+            edition: "me".into(),
+            instance: "https://example.invalid".into(),
+            user_id: 11,
+            project_id: 2,
+        };
+        let token = crate::automation_store::new_id().unwrap();
+        let key = scope_key("me", &scope.instance, &token, "group/demo");
+        SCOPES.lock().unwrap().insert(key, scope.clone());
+        let projects = [json!({"id":1,"path":"fixed"}), json!({"id":2,"path":"sibling"})];
+        let mode = Lookup::Pinned(std::path::Path::new("fixed"), "group/demo");
+        for fixed in [
+            Err("investigation_owner"),
+            Err("investigation_unsafe"),
+            Ok("alias:group/demo.git"),
+        ] {
+            let check = |ids: &[Value]| {
+                select_paths(&projects, ids, &scope, token.clone(), mode, |p| {
+                    if p == "fixed" {
+                        fixed.map(String::from).map_err(String::from)
+                    } else {
+                        Ok("https://example.invalid/group/demo.git".into())
+                    }
+                })
+                .unwrap_err()
+            };
+            assert_eq!(check(&[json!(1)]), UNCONFIRMED);
+            assert_eq!(check(&[json!(1), json!(2)]), "investigation_source");
+        }
+        SCOPES.lock().unwrap().remove(&key);
+    }
+
+    #[test]
+    fn investigation_rechecking_an_unreadable_origin_preserves_only_a_valid_scope() {
+        let scope = Scope {
+            edition: "me".into(),
+            instance: "https://example.invalid".into(),
+            user_id: 11,
+            project_id: 2,
+        };
+        let token = crate::automation_store::new_id().unwrap();
+        let key = scope_key("me", &scope.instance, &token, "group/demo");
+        SCOPES.lock().unwrap().insert(key, scope.clone());
+        let missing = std::env::temp_dir().join(crate::automation_store::new_id().unwrap());
+        let projects = [json!({"id":1,"path":missing})];
+        let check = |token: &str, ids: &[Value]| {
+            select_paths(&projects, ids, &scope, token.into(), Lookup::Open, |_| unreachable!()).unwrap_err()
+        };
+        let ids = [json!(1)];
+        assert_eq!(check(&token, &ids), UNCONFIRMED);
+        assert_eq!(
+            select_paths(&projects, &ids, &scope, token.clone(), Lookup::Diff, |_| unreachable!()).unwrap_err(),
+            DENIED
+        );
+        assert_eq!(check("new", &ids), DENIED);
+        assert_eq!(check(&token, &[]), DENIED);
+        SCOPES.lock().unwrap().remove(&key);
+        assert_eq!(check(&token, &ids), DENIED);
+    }
+
+    #[test]
+    fn investigation_scope_revoked_during_origin_lookup_wins() {
+        let scope = Scope {
+            edition: "me".into(),
+            instance: "https://example.invalid".into(),
+            user_id: 11,
+            project_id: 2,
+        };
+        let token = crate::automation_store::new_id().unwrap();
+        let key = scope_key("me", &scope.instance, &token, "group/demo");
+        let projects = [json!({"id":1,"path":"fixed"}), json!({"id":2,"path":"sibling"})];
+        let mode = Lookup::Pinned(std::path::Path::new("fixed"), "group/demo");
+        for id in [1, 2] {
+            for failure in [false, true] {
+                SCOPES.lock().unwrap().insert(key, scope.clone());
+                let result = select_paths(&projects, &[json!(id)], &scope, token.clone(), mode, |_| {
+                    SCOPES.lock().unwrap().remove(&key);
+                    if failure {
+                        Err("investigation_owner".into())
+                    } else {
+                        Ok("https://example.invalid/group/demo.git".into())
+                    }
+                });
+                assert_eq!(result.unwrap_err(), DENIED);
+            }
+        }
+    }
+    #[test]
+    fn investigation_checks_credentials_and_project_after_the_remote_call() {
+        let check = |token: &str, repo: &str, investigating| {
+            confirm_connection("original", "group/demo", token, repo, investigating)
+        };
+        assert!(check("original", "Group/Demo", true).is_ok());
+        assert!(check("original", "group/demo", false).is_ok());
+        assert_eq!(check("original", "Group/Demo", false).unwrap_err(), DENIED);
+        assert_eq!(check("changed", "group/demo", true).unwrap_err(), DENIED);
+        assert_eq!(check("original", "group/another", true).unwrap_err(), DENIED);
+    }
+    #[test]
+    fn investigation_preview_retains_only_common_sources_in_original_order() {
+        let paths = |names: &[&str]| names.iter().map(std::path::PathBuf::from).collect::<LocalPaths>();
+        assert_eq!(
+            common_sources(paths(&["a", "b", "c"]), &paths(&["c", "a", "d"])).unwrap(),
+            paths(&["a", "c"])
+        );
+        assert_eq!(
+            common_sources(paths(&["a"]), &paths(&["b"])).unwrap_err(),
+            "investigation_source"
+        );
+    }
+    #[test]
+    fn investigation_network_errors_are_distinct_from_malformed_metadata() {
+        assert_eq!(
+            read_case("investigation-temporary").unwrap_err(),
+            "investigation_temporary"
+        );
+        assert_eq!(read_case("investigation-limited").unwrap_err(), "limited");
+        assert_eq!(message(Failure::Invalid), "incomplete");
+    }
+    #[test]
+    fn investigation_confirms_author_without_downloading_patch() {
+        let result = read_case("investigation").unwrap();
+        assert_eq!(result["versionId"], 91);
+        assert_eq!(result["files"], json!([]));
+        assert_eq!(read_case("investigation-author").unwrap_err(), "changed");
+    }
     #[test]
     fn rechecks_auto_approval_and_filters_before_sending() {
         assert!(read_case("auto").is_ok());

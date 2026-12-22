@@ -6,6 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
 import { pendingBase, BUILD_NAME, buildHint, buildsOf, reviewCardStatus, crFooter, crOf, crRef, observedCr, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
 import { EDITION } from "../lib/edition";
+import { LocalInvestigations } from "./ReviewInvestigationDialog";
 import { IncomingReviews } from "./IncomingReviews";
 import type { BoardReviews } from "../lib/useIncomingReviews";
 import { filterReviews } from "../lib/reviewInbox";
@@ -28,6 +29,7 @@ import { NoteField } from "./PermissionCard";
 
 type Props = {
   incoming?: BoardReviews;
+  reviewOpen?: boolean;
   hidden?: boolean;
   reportsOpen?: boolean;
   onReports?: () => void;
@@ -141,6 +143,7 @@ export function Board(p: Props) {
     projectId && (withSessions.some((x) => x.id === projectId) || chips.some((c) => `w:${c.key}` === projectId)) ? projectId : null;
   // "Filtrar" (atalho /): mesmas regras da busca da barra lateral (título, chave, branch, projeto…), sem acento.
   const [query, setQuery] = useState("");
+  const backRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (p.hidden) return;
@@ -223,7 +226,7 @@ export function Board(p: Props) {
       <div className="board-content" inert={p.reportsOpen}>
       <div className="board-bar">
         {/* Volta para a sessão aberta antes do Quadro (Esc); o destino fica na dica. */}
-        <button type="button" className="icon-btn board-back" aria-label={backLabel} data-tip={`${backLabel} (Esc)`} data-tip-side="below-start" onClick={p.onBack}>
+        <button ref={backRef} type="button" className="icon-btn board-back" aria-label={backLabel} data-tip={`${backLabel} (Esc)`} data-tip-side="below-start" onClick={p.onBack}>
           <BackIcon />
         </button>
         <h1>Quadro</h1>
@@ -358,6 +361,7 @@ export function Board(p: Props) {
         </div>
       )}
       {p.readNotice}
+      {!p.hidden && !p.reviewOpen && <LocalInvestigations backRef={backRef}/>}
       {p.incoming && <IncomingReviews inbox={p.incoming} projects={p.projects} query={query} filter={filter} />}
       {sessions.length === 0 && matchingReviews.length ? null : sessions.length === 0 && query ? (
         <div className="empty">

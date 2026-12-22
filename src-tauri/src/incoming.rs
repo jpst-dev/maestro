@@ -121,10 +121,18 @@ fn field(v: &Value) -> Read<&str> {
 static PAUSED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
 // Só para exibir o último retrato como desatualizado. A chave é local ao processo.
 // Nunca inferir a conta ou o repositório a partir do id da pasta.
-static SCOPES: LazyLock<Mutex<HashMap<u64, Scope>>> = LazyLock::new(Default::default);
-fn scope_key(edition: &str, base: &str, token: &str, path: &str) -> u64 {
+type ScopeKey = (u64, u64);
+static SCOPES: LazyLock<Mutex<HashMap<ScopeKey, Scope>>> = LazyLock::new(Default::default);
+fn credential_key(edition: &str, base: &str, token: &str) -> u64 {
     static HASH: LazyLock<std::collections::hash_map::RandomState> = LazyLock::new(Default::default);
-    HASH.hash_one((edition, base, token, path))
+    HASH.hash_one((edition, base, token))
+}
+fn scope_key(edition: &str, base: &str, token: &str, path: &str) -> ScopeKey {
+    static HASH: LazyLock<std::collections::hash_map::RandomState> = LazyLock::new(Default::default);
+    (
+        credential_key(edition, base, token),
+        HASH.hash_one((edition, base, token, path)),
+    )
 }
 
 struct Api<'a> {

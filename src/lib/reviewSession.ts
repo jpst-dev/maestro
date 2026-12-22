@@ -22,6 +22,7 @@ export type ReviewSnapshot = {
   profile: Omit<AgentProfile, "name"> | null; history: ReviewRun[] | null; blocked: string | null;
 };
 const messages:Record<string,string> = {
+  investigation_unconfirmed: "Não foi possível confirmar a origem do projeto. Confira o diff novamente para continuar.",
   changed: "A versão ou o perfil mudou. Consulte os pedidos novamente.",
   denied: "Não foi possível confirmar seu acesso e o pedido de revisão. Consulte a fila novamente.",
   limited: "Limite de consultas ao GitLab atingido. Aguarde antes de tentar de novo.",

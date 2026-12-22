@@ -1,3 +1,4 @@
+import type { FileContent, Cleanup, LocalEnvironment, Preview, Reader } from "./reviewInvestigation";
 import type { Draft, Outcome, Prepared } from "./reviewPublication";
 import { questionError, type Target, type Requirement } from "./reviewConversation";
 import { ReviewError, type ReviewRun, type ReviewSnapshot } from "./reviewSession";
@@ -61,3 +62,11 @@ export function prepareDiscussions(run:ReviewRun,versionId:number,card:Requireme
 }
 export const discardDiscussions=(previewId:string)=>review<void>("discard_discussions",{previewId});
 export const publishDiscussions=(previewId:string)=>review<Outcome[]>("publish_discussions",{previewId});
+
+export const prepareInvestigation=(id:string,revision:string)=>review<Preview | {missingSource:string}>("prepare_investigation",{id,revision});
+export const startInvestigation=(previewId:string)=>review<Reader>("start_investigation",{previewId});
+export const readInvestigation=(investigationId:string,path:string)=>review<FileContent>("read_investigation",{investigationId,path});
+export const discardInvestigation=(token:string)=>review<void>("discard_investigation",{token});
+export const localInvestigations=()=>review<LocalEnvironment[]>("local_investigations",{});
+export const requestCleanup=(investigationId:string)=>review<Cleanup>("request_cleanup",{investigationId});
+export const confirmCleanup=(token:string)=>review<void>("confirm_cleanup",{token});

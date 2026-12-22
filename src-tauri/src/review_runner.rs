@@ -821,7 +821,7 @@ fn receipt(id: &str, revision: &str, diff: &Diff, profile: &Option<Profile>) -> 
 #[tauri::command]
 pub async fn read_review_diff(app: tauri::AppHandle, id: String, revision: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let diff = review_diff::load(&app, &id, &revision)?;
+        let diff = review_diff::open(&app, &id, &revision)?;
         let profile = configured_profile(&app);
         let stamp = receipt(&id, &revision, &diff, &profile);
         let history = app

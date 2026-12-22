@@ -5,6 +5,7 @@ import type { ReviewInbox } from "../lib/useIncomingReviews";
 import type { ReviewItem } from "../lib/reviewInbox";
 import { ReviewContext, useReviewContext } from "./ReviewContext";
 import type { Outcome } from "../lib/reviewPublication";
+import { ReviewInvestigationDialog } from "./ReviewInvestigationDialog";
 import { ReviewPublishDialog } from "./ReviewPublishDialog";
 import { ReviewConversation } from "./ReviewConversation";
 import { clearDrafts, draftKey, messages, sameAuthorization, type Requirement } from "../lib/reviewConversation";
@@ -78,6 +79,13 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
   const [data, setData] = useState<ReviewSnapshot | null>(null);
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState<Position>();
+  const [investigating,investigate]=useState(false);
+  const [originPending,setOriginPending]=useState(false);
+  const currentSnapshot=useRef<ReviewSnapshot|null>(null);
+  useLayoutEffect(()=>{
+    currentSnapshot.current=data;
+    return ()=>{currentSnapshot.current=null;};
+  },[data]);
   const [publishing,setPublishing]=useState("");
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState<ReviewError | null>(null);
@@ -101,6 +109,7 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
   const cancelling = useRef<string | null>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const back = useRef<HTMLButtonElement>(null);
+  const session=useRef<HTMLElement>(null);
   const main = useRef<HTMLDivElement>(null);
   const close = () => inbox.open(null);
   const preview = import.meta.env.DEV && typeof location !== "undefined" && location.pathname === "/dev/preview.html";
@@ -118,11 +127,14 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
     const revision = mr.revision;
     if (revision && !mr.stale) queueMicrotask(() => {
       if (live) void readReviewDiff(mr.id,revision).then(result => {
-        if (live) setData(result);
+        if (live) { setData(result); setOriginPending(false); }
       }).catch(e => {
         if (!live) return;
         if (e instanceof ReviewError && (e.code === "denied" || e.code === "not_requested")) inbox.remove(mr.id, e.code);
-        else setError(e);
+        else {
+          if (e instanceof ReviewError && e.code === "investigation_unconfirmed") setOriginPending(true);
+          setError(e);
+        }
       });
     });
     return () => {
@@ -145,12 +157,18 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
       }
     });
   };
+  useLayoutEffect(()=>{
+    if(error?.code!=="changed" && !originPending)return;
+    // Chromium may still report a disabled button. Cancel disappears on the next render.
+    const focus=document.activeElement;
+    if(focus===document.body || (focus?.matches(":disabled") && session.current?.contains(focus)))back.current?.focus();
+  },[error,originPending,running]);
   const obsolete = error?.code === "changed" || mr.stale;
   useLayoutEffect(()=>{
     if(error && ["changed","denied","not_requested","context_changed","requirement"].includes(error.code))
       inbox.publications.remove(mr.id);
   },[error,inbox.publications,mr.id]);
-  const unavailable = obsolete || error?.code === "denied";
+  const unavailable = obsolete || error?.code === "denied" || originPending;
   const context=useReviewContext(mr,inbox,!!data && !unavailable);
   const card=context.included;
   // A autorização revalidada muda a altura da lateral. Respeitar quem já moveu o foco.
@@ -160,16 +178,16 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
   },[card,context.busy,context.error]);
   const locked = running || clearing || context.busy || inbox.loading;
   useLayoutEffect(()=>{
-    if (running && sending.current && !sameAuthorization(sending.current,card)) {
+    if (running && (originPending || (sending.current && !sameAuthorization(sending.current,card)))) {
       cancel();
       active.current=null;
       sending.current=null;
       cancelling.current=null;
       setStopping(false);
       setRunning(false);
-      setError(new ReviewError("context_changed"));
+      if (!originPending) setError(new ReviewError("context_changed"));
     }
-  },[card,running]);
+  },[card,running,originPending]);
   const clear = async (previous:boolean) => {
     if (locked || !data || unavailable) return;
     const confirmed=new Map(inbox.drafts);
@@ -259,10 +277,10 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
   const title = mr.title.replace(/^ME\.PRO\s+\S+\s+-\s+/i, "");
   const effort = EFFORTS.find(e=>e.level === profile?.effort)?.label ?? "Padrão";
   const refresh = async () => {
-    if (unavailable || !mr.revision) await inbox.consult(inbox.selected);
+    if (obsolete || error?.code==="denied" || !mr.revision) await inbox.consult(inbox.selected);
     setRetry(n=>n+1);
   };
-  return <section className="review-session" aria-label={"Revisão !"+mr.iid} onKeyDown={e=>{
+  return <section ref={session} className="review-session" aria-label={"Revisão !"+mr.iid} onKeyDown={e=>{
     if (e.key !== "Escape" || e.defaultPrevented) return;
     e.preventDefault(); e.stopPropagation();
     if (running) cancel();
@@ -280,18 +298,20 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
       <div><h1 title={mr.title}>{title}</h1>
         <p title={mr.sourceBranch+" → "+mr.targetBranch}>@{mr.author} · {mr.sourceBranch} → {mr.targetBranch}</p>
       </div>
+      <button className="btn btn-ghost" disabled={!data || unavailable || locked || panel==="confirm" || !mr.version}
+        onClick={()=>investigate(true)}>Investigar no projeto</button>
       {running ? <button className="btn btn-ghost" ref={cancelButton} aria-disabled={stopping} onClick={cancel}>{stopping ? "Cancelando…" : "Cancelar"}</button> :
         <button className="btn btn-accent" disabled={disabled || panel==="confirm"} onClick={() => change("confirm")}><AgentIcon />Analisar</button>}
     </div>
-    <nav aria-label="Seções da revisão" className="report-tabs review-tabs">
+    {!originPending && <nav aria-label="Seções da revisão" className="report-tabs review-tabs">
       <button aria-pressed={panel==="diff"} onClick={()=>change("diff")}>Alterações {files.length || ""}</button>
       <button aria-pressed={panel==="findings"} onClick={()=>change("findings")}>Achados {latest?.findings.length || (latest?.state==="complete" ? "0" : "")}</button>
       <button aria-pressed={panel==="conversation"} onClick={()=>change("conversation")}>Conversa{turns.length ? " "+turns.length : ""}</button>
       <button className="review-context-toggle" aria-pressed={panel==="context"} onClick={()=>change("context")}>Contexto</button>
       <span className="spacer" />
       {mr.version && <span className="mono">{mr.version.headSha.slice(0,8)}</span>}
-    </nav>
-    {card && <div className="review-note review-included">
+    </nav>}
+    {!originPending && card && <div className="review-note review-included">
       <span>{card.key} · Incluído</span>
       <button className="report-link" onClick={()=>{
         if (document.querySelector<HTMLElement>(".review-context-toggle")?.offsetWidth) change("context");
@@ -309,7 +329,8 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
       {error?.message || warning || (mr.stale ? "Pedido desatualizado." : "O GitLab ainda está preparando o diff.")}
       <button className="report-link" disabled={locked} onClick={refresh}><RefreshIcon />Atualizar</button>
     </div>}
-    <div className="review-body" data-context={panel==="context"}>
+    {originPending && !error && <p className="review-note" role="status">Conferindo a versão no GitLab…</p>}
+    {!originPending && <div className="review-body" data-context={panel==="context"}>
       <div className="review-main" tabIndex={-1} aria-label="Conteúdo da revisão" ref={main}>
         {panel==="conversation" && <ReviewConversation turns={turns} older={older} draft={draft} write={write}
           disabled={disabled} running={running || clearing} preview={preview} ask={()=>void run(draft.trim())} scope={scope}
@@ -377,8 +398,25 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
           {files.map((f,i)=><button key={i} className="report-link" aria-pressed={index===i}
             onClick={()=>show(i)}><FileIcon />{f.newPath}</button>)}</>}
       </aside>
-    </div>
+    </div>}
     <footer className="review-meta">{preview ? "Dados fictícios · Sem custo" : panel==="conversation" ? "Perguntas podem consumir tokens" : card ? "Leitura · Diff e descrição" : "Diff do GitLab"}<span>Publicação só com confirmação</span></footer>
+    {investigating && data && !unavailable && <ReviewInvestigationDialog key={data.diff.versionId}
+      review={{mr,versionId:data.diff.versionId,run:history.find(r=>!r.card && !r.turn && publishable(r)),latestId:latest?.id,onLoss:code=>{
+        if(currentSnapshot.current!==data)return;
+        investigate(false);
+        if(code==="investigation_unconfirmed"){
+          // Keep drafts in memory. Only an explicit reload of the normal diff can restore the snapshot.
+          setOriginPending(true);
+          setData(null);
+          setPanel("diff");
+          setPublishing("");
+          setError(new ReviewError(code));
+          return;
+        }
+        inbox.publications.remove(mr.id);
+        if(code==="denied" || code==="not_requested")inbox.remove(mr.id,code);
+        else setError(new ReviewError(code));
+      }}} close={()=>investigate(false)}/>}
     {selectedRun && data && panel==="findings" && <ReviewPublishDialog key={selectedRun.id} mr={mr} run={selectedRun}
       cache={inbox.publications} diff={data.diff} card={card} onInterrupted={onInterrupted} simulation={preview} account={gitlab?.username} canWrite={!!gitlab?.scopes.includes("api")} close={()=>setPublishing("")} onLoss={code=>{
         inbox.publications.remove(mr.id);

@@ -1537,7 +1537,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e, isMac);
-      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
+      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
       e.preventDefault();
       if (view === "review" || view === "automations" || reportsOpen) {
         if (action.type === "close-session") {
@@ -1866,6 +1866,7 @@ export default function App() {
               readNotice={readNotice}
               reportsOpen={reportsOpen}
               onReports={() => openReports()}
+              reviewOpen={!!incoming.current}
               incoming={gitlab ? incoming : undefined}
               projects={projects}
               sessions={sessions.filter((s) => s.kind !== "maestro")}

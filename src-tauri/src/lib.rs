@@ -28,6 +28,7 @@ mod repos;
 mod review;
 mod review_store;
 mod review_discussions;
+mod review_investigation;
 mod review_scheduler;
 mod automation_scheduler;
 mod review_runner;
@@ -42,6 +43,16 @@ mod workspace;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                review_investigation::invalidate_page(webview.label());
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                review_investigation::invalidate_page(window.label());
+            }
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -171,6 +182,13 @@ pub fn run() {
             automation_store::automation_rules,
             automation_store::automation_rules_inactive,
             review_runner::read_review_diff,
+            review_investigation::prepare_investigation,
+            review_investigation::start_investigation,
+            review_investigation::read_investigation,
+            review_investigation::discard_investigation,
+            review_investigation::local_investigations,
+            review_investigation::request_cleanup,
+            review_investigation::confirm_cleanup,
             review_discussions::prepare_discussions,
             review_discussions::publish_discussions,
             review_discussions::discard_discussions,

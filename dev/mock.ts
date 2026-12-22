@@ -51,6 +51,8 @@ function reportGroups(q: OptionQuery): OptionGroup[] {
 
 const completed = new Set<string>();
 const demoRuns: ReviewRun[] = [];
+const investigations=new Map<string,string>();
+const investigationTickets=new Map<string,string>();
 const demoPreviews=new Map<string,{runId:string;drafts:Draft[]}>();
 const demoReceipts=new Map<string,Outcome[]>();
 let demoRules: { version:number; userId:number; rules:import("../src/lib/rulePolicy").Rule[] } = {version:0,userId:7,rules:[]};
@@ -65,6 +67,20 @@ const projects = [
 // ?primeiro-uso: app recém-instalado (sem projetos), abre a configuração inicial.
 // ?ambiente=sem-claude | sem-login: como a etapa Ambiente aparece nesses casos.
 const params = new URLSearchParams(location.search);
+const demoEnvironment=(id:string)=>"Maestro/review-worktrees/"+id+"/view";
+const demoKey=(key:string)=>(key.startsWith("p1/")?"a":"b").repeat(64);
+const investigationMode=params.get("investigate");
+let cleanupInterrupted=false;
+if(["residue","blocked","read-lock","removed"].includes(investigationMode ?? "")){
+  const id=demoKey("p1/4821");
+  investigations.set(id,investigationMode==="residue"?demoEnvironment(id).replace("/view",".creating"):demoEnvironment(id));
+}
+if(investigationMode==="offline"){
+  for(const key of ["p1/4821","p2/4821"]){
+    const id=demoKey(key);
+    investigations.set(id,demoEnvironment(id));
+  }
+}
 if (params.has("review-auto")) {
   const active=params.has("publish-stale");
   demoRules={userId:7,version:1,rules:[{id:"demo",version:1,mode:active?"auto":"off",name:"Revisão privada do meweb",
@@ -399,7 +415,8 @@ mockIPC(
       case "list_incoming_reviews": {
         const ids=a.projectIds ?? [...new Set(demoRules.rules.filter(r=>r.mode==="auto" && r.action==="privateReview").flatMap(r=>r.projectIds))];
         const batches=ids.map((id: string) => {
-          const ex = examples.find(e => e.project === id);
+          const sample = examples.find(e => e.project === id);
+          const ex = sample && params.has("investigate") && id==="p2" ? {...sample,iid:4821} : sample;
           const localProjectIds = [id];
           const scope = { edition: EDITION.id, instance: a.gitlabUrl ?? a.base, userId: 7, projectId: projects.findIndex(p => p.id === id) + 101 };
           if(cmd==="poll_review_rules" && params.has("publish-stale") && calls[cmd]===2)
@@ -419,6 +436,71 @@ mockIPC(
           return { state: "complete", localProjectIds, scope, checkedAt, rows };
         });
         return cmd==="poll_review_rules" ? {batches,summary:{baseline:true,used:0,finished:0,manual:0,failed:0}} : batches;
+      }
+      case "prepare_investigation": {
+        if(investigationMode==="missing")return later({missingSource:"Projetos/meweb"});
+        if(params.get("investigate")==="unsafe")throw "investigation_unsafe";
+        const key=a.id, previewId=crypto.randomUUID();
+        investigationTickets.set(previewId,demoKey(key));
+        return later({previewId,id:key,revision:a.revision,versionId:51,sha:"a".repeat(40),
+          project:key.startsWith("p1/")?"group/meweb":"group/service-sheet-api",authorId:11,author:key.startsWith("p1/")?"ana.silva":"bruno.lima",
+          source:"Projetos/"+(key.startsWith("p1/")?"meweb":"service-sheet-api"),recovered:false,
+          path:demoEnvironment(demoKey(key)),resume:investigations.has(demoKey(key))});
+      }
+      case "start_investigation": {
+        const key=investigationTickets.get(a.previewId);
+        if(!key)throw "expired";
+        investigationTickets.delete(a.previewId);
+        if(investigationMode==="late-start")return later(null,"denied");
+        if(investigationMode==="busy" && calls[cmd]===1)throw "investigation_busy";
+        if(investigationMode==="removed" && calls[cmd]===1){
+          investigations.delete(key);
+          throw "expired";
+        }
+        if(investigationMode==="expired" && calls[cmd]===1){
+          investigations.set(key,demoEnvironment(key));
+          throw "expired";
+        }
+        if(params.get("investigate")==="changed")throw "changed";
+        if(params.get("investigate")==="retry-start" && calls[cmd]===1)throw "investigation_temporary";
+        investigations.set(key,demoEnvironment(key));
+        return later({investigationId:key,omitted:1,files:["src/ApprovalService.cs","src/Order.cs","tests/ApprovalTests.cs"]});
+      }
+      case "read_investigation":
+        if(investigationMode==="held-denial" || investigationMode==="held-change" || investigationMode==="held-unconfirmed"){
+          const reason=investigationMode==="held-denial"?"denied":investigationMode==="held-change"?"changed":"investigation_unconfirmed";
+          return new Promise((_,reject)=>window.addEventListener("preview-release-read",()=>reject(reason),{once:true}));
+        }
+        if(investigationMode==="unconfirmed")throw "investigation_unconfirmed";
+        if(investigationMode==="late-read")return later(null,"denied");
+        if(investigationMode==="source" && calls[cmd]===2)throw "investigation_source";
+        if(params.get("investigate")==="denied")throw "denied";
+        if(calls[cmd]===2 && params.get("investigate")==="limited")throw "limited";
+        if(calls[cmd]===2 && params.get("investigate")==="temporary")throw "investigation_temporary";
+        return later({legacy:a.path==="src/Order.cs",text:a.path==="src/Order.cs"?"public record Order(decimal Total, Buyer Buyer);":
+          a.path.startsWith("tests/")?"Assert.True(service.RequiresApproval(order));":
+          "public bool RequiresApproval(Order order)\n{\n    var limit = order.Buyer.ApprovalLimit;\n    return order.Total >= limit;\n}"});
+      case "local_investigations": return [...investigations].map(([investigationId,path])=>({
+        investigationId,path,created:Date.UTC(2026,11,22),sha:cleanupInterrupted || investigationMode==="read-lock" || investigationMode==="residue"?null:investigationId.slice(0,8),
+        state:cleanupInterrupted?"removing":investigationMode==="read-lock"?"in_use":investigationMode==="residue"?"unverified":"ready"
+      }));
+      case "discard_investigation": return investigationTickets.delete(a.token);
+      case "request_cleanup": {
+        if(params.get("investigate")==="dirty")throw "investigation_extra";
+        const token=crypto.randomUUID();
+        investigationTickets.set(token,a.investigationId);
+        return later({token,environmentId:a.investigationId,path:investigations.get(a.investigationId),interrupted:cleanupInterrupted});
+      }
+      case "confirm_cleanup": {
+        const id=investigationTickets.get(a.token);
+        if(!id)throw "expired";
+        investigationTickets.delete(a.token);
+        if((investigationMode==="blocked" || investigationMode==="blocked-reader") && !cleanupInterrupted){
+          cleanupInterrupted=true;
+          investigations.set(id,demoEnvironment(id).replace("/view",investigationMode==="blocked-reader"?".removing":""));
+          throw "investigation_in_use";
+        }
+        return investigations.delete(id);
       }
       case "prepare_discussions": {
         const runId=a.target.runId;
@@ -447,6 +529,8 @@ mockIPC(
         return later(results);
       }
       case "read_review_diff": {
+        if(investigationMode==="unconfirmed" && calls[cmd]===2)throw "limited";
+        if(investigationMode==="unconfirmed" && [3,4].includes(calls[cmd]))throw "investigation_unconfirmed";
         const problem = params.get("diff");
         if (problem === "removed" && a.id === "p1/4821") return Promise.reject("not_requested");
         if (problem === "changed" || problem === "denied") return Promise.reject(problem);
@@ -507,6 +591,10 @@ mockIPC(
           history:demoRuns.filter(r=>r.reviewId===id && r.card && r.card.grant===grant && r.card.key===key)};
       }
       case "analyze_review": {
+        // Keep Cancel focused until the delayed read interrupts this simulated run.
+        if(investigationMode==="held-unconfirmed"){
+          return new Promise((_,reject)=>window.addEventListener("preview-cancel-"+a.runId,()=>reject("interrupted"),{once:true}));
+        }
         if (params.get("diff")==="policyfailed") return Promise.reject("unsafe_policy_failed");
         const approval = a.id.startsWith("p1/");
         const { file:_,side,line,...details } = demoClaude.privateReview.structured_output.findings[0];
@@ -551,6 +639,10 @@ mockIPC(
         },900));
       }
       case "cancel_review_run":
+        if(investigationMode==="held-unconfirmed"){
+          window.dispatchEvent(new Event("preview-cancel-"+a.runId));
+          return null;
+        }
         cancelledRuns.add(a.runId);
         return null;
       case "set_review_done":
