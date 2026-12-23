@@ -765,6 +765,10 @@ mockIPC(
         if (params.has("account-error")) throw "Conta indisponível";
         return vitrine || params.has("disconnected") ? null : { userId:failure==="other-profile"?8:7, username: failure==="renewed"?"renewed":"joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
       case "gitlab_reply":
+        if (params.has("hold-reply")) return new Promise((resolve, reject) => {
+          (window as any).__resolveReply = resolve;
+          (window as any).__rejectReply = reject;
+        });
         return `Respostas enviadas no MR: ${(a.replies as { thread: string; resolve: boolean }[]).map((r) => r.thread + (r.resolve ? " (resolvido)" : "")).join(", ")}.`;
       case "mepro_report_options": {
         const q = a.query as OptionQuery;
@@ -875,7 +879,7 @@ mockIPC(
         return (a.paths as string[]).map((p) => `anexos/${p.split(/[\\/]/).pop()}`);
       // Resposta das ferramentas do MCP do app (ex.: create_task): fica em window.__mcpReplies.
       case "mcp_respond":
-        ((window as any).__mcpReplies ??= []).push({ ok: a.ok, text: a.text });
+        ((window as any).__mcpReplies ??= []).push({ requestId: a.requestId, ok: a.ok, text: a.text });
         return null;
       case "pdd_prepare":
         return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
@@ -889,6 +893,8 @@ mockIPC(
       case "repo_issue":
         return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
+        if (params.has("redirect-lookup") && a.branch === "feature/PI-6037")
+          throw "GitLab respondeu 301. Confira o endereço do GitLab em Configurações e o origin do projeto.";
         if (params.has("failed-lookup") && a.branch === "feature/PI-6037" && !calls.failedLookup) {
           calls.failedLookup = 1;
           throw "Leitura interrompida";

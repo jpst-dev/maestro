@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Project, Session } from "../types";
-import { findProject, runTool, type McpContext } from "./mcpTools";
+import { findProject, handleThreadReplyError, runTool, type McpContext } from "./mcpTools";
 import { grantFor, grantStamp } from "./grant";
 import { MEWEB_DRAFT, type RepoConfig } from "./recipe";
 import { MAESTRO_PROJECT, MAESTRO_PROJECT_ID } from "./maestro";
@@ -366,6 +366,40 @@ describe("mr_reply", () => {
       expect((await runTool("mr_reply", { replies: [{ thread: "d1", body: "x" }] }, c)).ok).toBe(false);
     }
     expect(replyThreads).not.toHaveBeenCalled();
+  });
+
+  const effects = () => ({ close: vi.fn(), refresh: vi.fn(), warn: vi.fn() });
+
+  it.each(["Nenhuma resposta confirmada.", "Já saíram: d1."])("rejects an uncertain write once and refreshes the board (%s)", async (sent) => {
+    const warning = "Confira o MR antes de tentar novamente. " + sent;
+    const ui = effects();
+    let result: string | null | undefined;
+    const replyThreads = vi.fn(() => new Promise<string>((resolve, reject) => {
+      result = handleThreadReplyError(new Error("gitlab_write_uncertain:" + warning), { resolve, reject }, ui);
+    }));
+    const c = ctx({ sessionId: "c", sessions: [tab], changes: { c: { cr } }, replyThreads });
+    await expect(runTool("mr_reply", { replies: [{ thread: "d1", body: "x" }] }, c)).rejects.toBe(warning);
+    expect(result).toBeNull();
+    expect(replyThreads).toHaveBeenCalledTimes(1);
+    expect(ui.warn).toHaveBeenCalledExactlyOnceWith(warning);
+    expect(ui.close).toHaveBeenCalledTimes(1);
+    expect(ui.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an explicit refusal editable and settles only a confirmed partial batch", () => {
+    const request = { resolve: vi.fn(), reject: vi.fn() };
+    const ui = effects();
+    expect(handleThreadReplyError("GitLab respondeu 429", request, ui)).toBe("GitLab respondeu 429");
+    expect(request.resolve).not.toHaveBeenCalled();
+    expect(ui.refresh).not.toHaveBeenCalled();
+    expect(ui.close).not.toHaveBeenCalled();
+    const partial = "GitLab respondeu 429. Já saíram: d1.";
+    expect(handleThreadReplyError(partial, request, ui)).toBeNull();
+    expect(request.resolve).toHaveBeenCalledExactlyOnceWith("Envio parcial: " + partial);
+    expect(request.reject).not.toHaveBeenCalled();
+    expect(ui.warn).not.toHaveBeenCalled();
+    expect(ui.close).toHaveBeenCalledTimes(1);
+    expect(ui.refresh).toHaveBeenCalledTimes(1);
   });
 
   it("manda as respostas da sessão para a janela de confirmação", async () => {

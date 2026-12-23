@@ -64,7 +64,7 @@ fn cut(s: String) -> String {
 }
 
 fn text_get(url: &str, header: (&str, String)) -> Option<String> {
-    let resp = reqwest::blocking::Client::builder()
+    let resp = gitlab::client_builder()
         .timeout(Duration::from_secs(20))
         .build()
         .ok()?
@@ -229,6 +229,18 @@ pub fn session_note(id: String, name: String, text: String) -> Result<String, St
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn gitlab_trace_redirect_does_not_read_the_destination() {
+        for code in [301, 302, 303, 307, 308] {
+            for other_origin in [false, true] {
+                let text = gitlab::redirect_probe(code, other_origin, "GET", |base| {
+                    text_get(&format!("{base}/jobs/1/trace"), ("PRIVATE-TOKEN", "tok".into()))
+                });
+                assert!(text.is_none());
+            }
+        }
+    }
 
     #[test]
     fn fim_do_log_sem_cor_nem_hora() {

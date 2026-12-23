@@ -8,7 +8,7 @@ import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage,
 import { cardUrl, firstMessage, reuseTarget, type TaskPlan } from "./lib/source";
 import { backgroundMeproApi, bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, restoreWork, whereOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
-import { runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
+import { handleThreadReplyError, runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
 import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -786,7 +786,9 @@ export default function App() {
 
   // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
   // é registrado uma vez; o estado atual vem por esta ref.
-  const [replying, setReplying] = useState<{ sessionId: string; cr: ChangeRequest; source: typeof reviewSource; replies: ThreadReplyInput[]; resolve: (text: string) => void } | null>(null);
+  const nextReplyId = useRef(0);
+  const activeReplyId = useRef<number | null>(null);
+  const [replying, setReplying] = useState<{ id: number; sessionId: string; cr: ChangeRequest; source: typeof reviewSource; replies: ThreadReplyInput[]; resolve: (text: string) => void; reject: (text: string) => void } | null>(null);
   const mcpRef = useRef<Omit<McpContext, "sessionId">>(null!);
   mcpRef.current = {
     projects: allProjects,
@@ -861,7 +863,16 @@ export default function App() {
     // Resposta aos fios do MR: sempre passa pela janela, com o texto editável.
     replyThreads: gitlab
       ? (sessionId, replies) =>
-          new Promise<string>((resolve) => setReplying({ sessionId, cr: crOf(mrs[sessionId])!, source: reviewSource, replies, resolve }))
+          new Promise<string>((resolve, reject) => {
+            // Dois eventos MCP podem chegar antes da próxima renderização.
+            if (activeReplyId.current !== null) {
+              reject("Já há uma resposta de MR pendente. Este pedido não foi aberto. Aguarde a conclusão e confira o MR antes de solicitar de novo.");
+              return;
+            }
+            const id = ++nextReplyId.current;
+            activeReplyId.current = id;
+            setReplying({ id, sessionId, cr: crOf(mrs[sessionId])!, source: reviewSource, replies, resolve, reject });
+          })
       : undefined,
     // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
     // (confere o que se perderia); sem, uma pergunta simples.
@@ -2266,17 +2277,24 @@ export default function App() {
       {replying && (() => {
         const s = sessions.find((x) => x.id === replying.sessionId);
         const cr = crOf(mrs[replying.sessionId]);
+        const closeReply = () => {
+          if (activeReplyId.current !== replying.id) return;
+          activeReplyId.current = null;
+          setReplying(current => current === replying ? null : current);
+        };
         const finish = (text: string) => {
           replying.resolve(text);
-          setReplying(null);
+          closeReply();
         };
         return (
           <ThreadReplyDialog
+            key={replying.id}
             title={`MR ${crRef(replying.cr)}${s ? ` · ${s.title}` : ""}`}
             replies={replying.replies}
             threads={replying.cr.threads ?? []}
             onCancel={() => finish("Respostas não enviadas. Confira o estado dos fios antes de tentar de novo.")}
             onSend={async (replies) => {
+              if (activeReplyId.current !== replying.id) return null;
               if (!s?.branch || !cr?.gitlab || replying.source !== reviewSource || !sameReplyTarget(replying.cr, cr) ||
                   cr.gitlab.branch !== s.branch || !gitlab?.scopes.includes("api")) {
                 return "A conta, a permissão ou o MR mudou. Cancele e atualize o quadro.";
@@ -2290,14 +2308,13 @@ export default function App() {
                 refreshMrs();
                 return null;
               } catch (e) {
-                const msg = String(e).replace(/^Error: /, "");
-                // Parte já saiu: repetir duplicaria. Fecha e conta ao Claude o que aconteceu.
-                if (msg.includes("Já saíram")) {
-                  finish(`Envio parcial: ${msg}`);
-                  refreshMrs();
-                  return null;
-                }
-                return msg;
+                return handleThreadReplyError(e, replying, {
+                  close: closeReply,
+                  refresh: refreshMrs,
+                  warn: (text) => {
+                    void message(text, { title: "Envio não confirmado no GitLab", kind: "warning" }).catch(() => {});
+                  },
+                });
               }
             }}
           />

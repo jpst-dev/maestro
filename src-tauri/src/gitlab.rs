@@ -57,8 +57,13 @@ pub(crate) fn api(base_url: &str) -> String {
     format!("{}/api/v4", base_url.trim_end_matches('/'))
 }
 
+/// Nunca encaminhar PRIVATE-TOKEN ou o corpo de uma escrita para um Location.
+pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
+    reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none())
+}
+
 fn client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())
+    client_builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())
 }
 
 pub(crate) fn get(base_url: &str, token: &str, path: &str) -> Result<Value, String> {
@@ -69,6 +74,10 @@ pub(crate) fn get(base_url: &str, token: &str, path: &str) -> Result<Value, Stri
         .map_err(|e| format!("Não foi possível falar com o GitLab: {e}"))?;
     match resp.status().as_u16() {
         200 => resp.json().map_err(|e| e.to_string()),
+        code @ 300..=399 => {
+            let project = if path.starts_with("/projects/") { " e o origin do projeto" } else { "" };
+            Err(format!("GitLab respondeu {code}. Confira o endereço do GitLab em Configurações{project}."))
+        }
         401 => Err("Token do GitLab inválido ou vencido".into()),
         403 => Err("O token não tem permissão (precisa de read_api)".into()),
         404 => Err("Não encontrado no GitLab".into()),
@@ -76,20 +85,81 @@ pub(crate) fn get(base_url: &str, token: &str, path: &str) -> Result<Value, Stri
     }
 }
 
+enum ThreadWrite<'a> {
+    Reply { reply: &'a ThreadReply, account_id: u64 },
+    Resolve(&'a str),
+}
+
+impl ThreadWrite<'_> {
+    fn confirmed(&self, data: &Value) -> bool {
+        match self {
+            Self::Reply { reply, account_id } => {
+                data["id"].as_u64().is_some_and(|id| id > 0 && id != reply.last_note)
+                    // Só a confirmação admite CRLF ou LF. Preserve espaços e quebras de Markdown.
+                    && data["body"].as_str().is_some_and(|body| {
+                        body == reply.body || body.replace("\r\n", "\n") == reply.body.replace("\r\n", "\n")
+                    })
+                    && data["author"]["id"].as_u64() == Some(*account_id)
+                    && data["system"] == false
+            }
+            Self::Resolve(thread) => {
+                // O GitLab informa a resolução nas notas da discussão.
+                let Some(notes) = data["notes"].as_array() else { return false };
+                data["id"].as_str() == Some(*thread)
+                    && data.get("resolved").is_none_or(|value| value == true)
+                    && notes.iter().any(|n| n["resolvable"] == true)
+                    && notes.iter().all(|n| {
+                        n["id"].as_u64().is_some_and(|id| id > 0)
+                            && (n["resolvable"] == false || (n["resolvable"] == true && n["resolved"] == true))
+                    })
+            }
+        }
+    }
+
+    fn uncertain(&self, reason: &str) -> String {
+        let action = match self {
+            Self::Reply { reply, .. } => format!("Resposta no fio {}", reply.thread),
+            Self::Resolve(thread) => format!("Resolução do fio {thread}"),
+        };
+        format!("gitlab_write_uncertain:{action} não confirmada. {reason}. Confira o MR antes de tentar novamente")
+    }
+}
+
+fn write_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    client_builder()
+        .retry(reqwest::retry::never())
+        // O servidor pode fechar a conexão ociosa entre a resposta e a resolução.
+        .pool_max_idle_per_host(0)
+        .timeout(timeout)
+        .build()
+        .map_err(|_| "Não foi possível preparar o envio ao GitLab".into())
+}
+
 /// Escrita na API (responder e resolver fios). Precisa de token com `api`.
-fn write(base_url: &str, token: &str, method: reqwest::Method, path: &str, form: &[(&str, &str)]) -> Result<Value, String> {
-    let resp = client()?
-        .request(method, format!("{}{path}", api(base_url)))
-        .header("PRIVATE-TOKEN", token)
-        .form(form)
-        .send()
-        .map_err(|e| format!("Não foi possível falar com o GitLab: {e}"))?;
-    match resp.status().as_u16() {
-        200 | 201 => resp.json().map_err(|e| e.to_string()),
+fn write(client: &reqwest::blocking::Client, base_url: &str, token: &str, path: &str, action: ThreadWrite<'_>) -> Result<(), String> {
+    let url = format!("{}{path}", api(base_url));
+    let request = match &action {
+        ThreadWrite::Reply { reply, .. } => client.post(format!("{url}/notes")).form(&[("body", &reply.body)]),
+        ThreadWrite::Resolve(_) => client.put(url).form(&[("resolved", "true")]),
+    };
+    let resp = request.header("PRIVATE-TOKEN", token).send().map_err(|e| {
+        if e.is_builder() {
+            "Não foi possível preparar o envio ao GitLab".to_string()
+        } else {
+            action.uncertain("Falha de comunicação com o GitLab")
+        }
+    })?;
+    let code = resp.status().as_u16();
+    match code {
+        200 | 201 => match resp.json::<Value>() {
+            Ok(data) if action.confirmed(&data) => Ok(()),
+            _ => Err(action.uncertain(&format!("GitLab respondeu {code} sem confirmação válida"))),
+        },
         401 => Err("Token do GitLab inválido ou vencido".into()),
         403 => Err("O token do GitLab só lê. Para o Claude responder os comentários, conecte um token com o escopo api (Configurações › Integrações).".into()),
         404 => Err("Fio ou MR não encontrado no GitLab".into()),
-        code => Err(format!("GitLab respondeu {code}")),
+        400 | 409 | 413 | 422 | 429 => Err(format!("GitLab respondeu {code}")),
+        _ => Err(action.uncertain(&format!("GitLab respondeu {code}"))),
     }
 }
 
@@ -123,21 +193,22 @@ fn reply_threads(
             return Err("O fio mudou, foi resolvido ou não pôde ser conferido. Atualize o quadro antes de responder.".into());
         }
     }
+    let client = write_client(Duration::from_secs(15))?;
     let mut done = Vec::new();
-    for r in replies {
+    for (index, r) in replies.iter().enumerate() {
         let base = format!("/projects/{}/merge_requests/{iid}/discussions/{}", expected.project_id, encode(&r.thread));
         let changed = "A conta ou a branch mudou durante o envio";
         let step = (|| {
             if !active() {
                 return Err(changed.to_string());
             }
-            write(base_url, token, reqwest::Method::POST, &format!("{base}/notes"), &[("body", r.body.as_str())])?;
+            write(&client, base_url, token, &base, ThreadWrite::Reply { reply: r, account_id: expected.account_id })?;
             done.push(r.thread.clone());
             if r.resolve {
                 if !active() {
                     return Err(changed.to_string());
                 }
-                write(base_url, token, reqwest::Method::PUT, &base, &[("resolved", "true")])?;
+                write(&client, base_url, token, &base, ThreadWrite::Resolve(&r.thread))?;
                 if let Some(last) = done.last_mut() {
                     last.push_str(" (resolvido)");
                 }
@@ -145,8 +216,10 @@ fn reply_threads(
             Ok(())
         })();
         if let Err(e) = step {
-            let sent = if done.is_empty() { "Nenhuma resposta saiu".to_string() } else { format!("Já saíram: {}", done.join(", ")) };
-            return Err(format!("{e}. {sent}."));
+            let sent = if done.is_empty() { "Nenhuma resposta confirmada".to_string() } else { format!("Já saíram: {}", done.join(", ")) };
+            let remaining = replies[index + 1..].iter().map(|r| r.thread.as_str()).collect::<Vec<_>>();
+            let skipped = if remaining.is_empty() { String::new() } else { format!(" Não tentados: {}.", remaining.join(", ")) };
+            return Err(format!("{e}.{skipped} {sent}."));
         }
     }
     Ok(format!("Respostas enviadas no MR !{iid}: {}.", done.join(", ")))
@@ -186,10 +259,7 @@ pub struct GitlabAccount {
 }
 
 fn review_profile(base_url: &str, token: &str) -> Result<GitlabAccount, String> {
-    let response = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
+    let response = client()
         .map_err(|_| crate::automation_store::UNVERIFIED)?
         .get(format!("{}/user", api(base_url)))
         .header("PRIVATE-TOKEN", token)
@@ -607,6 +677,34 @@ pub async fn gitlab_reply(gitlab_url: String, path: String, branch: String, expe
     .map_err(|e| e.to_string())?
 }
 
+/// A direct response at the destination must never turn a redirect into success.
+#[cfg(test)]
+pub(crate) fn redirect_probe<T: Send>(
+    code: u16, other_origin: bool, method: &str, call: impl FnOnce(&str) -> T + Send,
+) -> T {
+    use tiny_http::{Header, Response, Server};
+    let origin = Server::http("127.0.0.1:0").unwrap();
+    let other = Server::http("127.0.0.1:0").unwrap();
+    let target = if other_origin { &other } else { &origin };
+    let base = format!("http://{}", origin.server_addr());
+    let location = format!("http://{}/landing", target.server_addr());
+    std::thread::scope(|scope| {
+        let request = scope.spawn(|| call(&base));
+        let first = origin.recv_timeout(Duration::from_secs(5)).unwrap().expect("authenticated request");
+        assert_eq!(first.method().as_str(), method);
+        assert!(first.headers().iter().any(|h| h.field.equiv("PRIVATE-TOKEN") && h.value.as_str() == "tok"));
+        let header = Header::from_bytes("Location", location).unwrap();
+        first.respond(Response::empty(code).with_header(header)).unwrap();
+        while !request.is_finished() {
+            if let Some(next) = target.recv_timeout(Duration::from_millis(10)).unwrap() {
+                next.respond(Response::from_string("{}")).unwrap();
+                panic!("followed {method} {code}, other_origin={other_origin}");
+            }
+        }
+        request.join().unwrap()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -626,12 +724,56 @@ mod tests {
         assert_eq!(encode("feature/PF-1-login"), "feature%2FPF-1-login");
     }
 
+    #[test]
+    fn gitlab_redirect_stops_authenticated_reads_and_writes() {
+        for code in [301, 302, 303, 307, 308] {
+            for other_origin in [false, true] {
+                for method in [reqwest::Method::GET, reqwest::Method::POST, reqwest::Method::PUT] {
+                    let result = redirect_probe(code, other_origin, method.as_str(), |base| {
+                        if method == reqwest::Method::GET {
+                            get(base, "tok", "/user").map(|_| ())
+                        } else {
+                            let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "fixture".into(), resolve: true };
+                            let action = if method == reqwest::Method::POST {
+                                ThreadWrite::Reply { reply: &reply, account_id: 7 }
+                            } else {
+                                ThreadWrite::Resolve("d1")
+                            };
+                            write(&write_client(Duration::from_secs(3)).unwrap(), base, "tok", "/private", action)
+                        }
+                    });
+                    let message = result.unwrap_err();
+                    assert!(message.contains(&code.to_string()), "{message}");
+                    assert!(!message.contains("fixture") && !message.contains("/landing"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gitlab_redirect_guidance_is_specific_to_the_query() {
+        for path in ["/projects/old/merge_requests", "/user"] {
+            let error = redirect_probe(301, true, "GET", |base| get(base, "tok", path)).unwrap_err();
+            assert!(error.contains("301") && error.contains("endereço do GitLab em Configurações"), "{error}");
+            assert_eq!(error.contains("origin"), path.starts_with("/projects/"));
+            assert!(!error.contains("/landing") && !error.contains("http") && !error.contains("old"));
+        }
+        assert_eq!(get(&fake_gitlab(), "tok", "/missing").unwrap_err(), "Não encontrado no GitLab");
+    }
+
+    #[test]
+    fn gitlab_redirect_is_not_a_revocation() {
+        let result = redirect_probe(302, true, "GET", |base| review_profile(base, "tok"));
+        assert_eq!(result.err().as_deref(), Some(crate::automation_store::UNVERIFIED));
+    }
+
     /// GitLab simulado: responde conforme o caminho e confere o token.
     fn fake_gitlab() -> String {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         std::thread::spawn(move || {
             let mut fail_user = false;
+            let mut redirect_resolution = false;
             for mut req in server.incoming_requests() {
                 let method = req.method().as_str().to_string();
                 let mut body = String::new();
@@ -702,13 +844,30 @@ mod tests {
                 } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42/discussions?per_page=100&page=1" {
                     (200, r#"[{"id":"d1","notes":[{"id":7,"body":"Trate o nulo","author":{"name":"Marina","username":"marina"},"resolvable":true,"resolved":false,"position":{"new_path":"a.cs","new_line":12}}]}]"#.into())
                 } else if url.contains("/merge_requests/43/discussions?") {
-                    (200, r#"[{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":false}]},{"id":"d2","notes":[{"id":7,"resolvable":true,"resolved":false}]}]"#.into())
+                    (200, r#"[{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":false}]},{"id":"d2","notes":[{"id":7,"resolvable":true,"resolved":false}]},{"id":"d3","notes":[{"id":7,"resolvable":true,"resolved":false}]}]"#.into())
                 } else if url == "/api/v4/projects/17/merge_requests/43/discussions/d1/notes" && method == "POST" {
-                    (if body == "body=Feito%2C+tratei+o+nulo" { 201 } else { 400 }, "{}".into())
+                    redirect_resolution = body == "body=partial";
+                    if body == "body=redirect" {
+                        let location = tiny_http::Header::from_bytes("Location", "/landing").unwrap();
+                        req.respond(tiny_http::Response::empty(307).with_header(location)).unwrap();
+                        continue;
+                    }
+                    match body.as_str() {
+                        "body=one%0D%0Atwo" => (201, r#"{"id":8,"body":"one\ntwo","author":{"id":7},"system":false}"#.into()),
+                        "body=ambiguous" => (201, r#"{"id":8,"state":"opened"}"#.into()),
+                        "body=partial" => (201, r#"{"id":8,"body":"partial","author":{"id":7},"system":false}"#.into()),
+                        "body=Feito%2C+tratei+o+nulo" => (201, r#"{"id":8,"body":"Feito, tratei o nulo","author":{"id":7},"system":false}"#.into()),
+                        _ => (400, "{}".into()),
+                    }
                 } else if url == "/api/v4/projects/17/merge_requests/43/discussions/d1" && method == "PUT" {
-                    (if body == "resolved=true" { 200 } else { 400 }, "{}".into())
+                    if redirect_resolution {
+                        let location = tiny_http::Header::from_bytes("Location", "/landing").unwrap();
+                        req.respond(tiny_http::Response::empty(307).with_header(location)).unwrap();
+                        continue;
+                    }
+                    (if body == "resolved=true" { 200 } else { 400 }, r#"{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":true}]}"#.into())
                 } else if url == "/api/v4/projects/17/merge_requests/43/discussions/d2/notes" {
-                    (403, "{}".into())
+                    (if body == "body=gateway" { 502 } else { 403 }, "{}".into())
                 } else if url.contains("source_branch=ambiguous&") {
                     (200, r#"[{"iid":42},{"iid":43}]"#.into())
                 } else if url.contains("source_branch=broken&") {
@@ -909,6 +1068,219 @@ mod tests {
         let base = fake_gitlab();
         let mr = merge_request(&base, "tok", "meweb/meweb", "feature/PF-11", false).unwrap().unwrap();
         assert_eq!(mr.gitlab.unwrap().role, MrRole::Unknown);
+    }
+
+    // Simula a falha somente depois de receber o corpo completo.
+    fn probe_write(resolve: bool, response: Option<(u16, &str, usize)>) -> Result<(), String> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let (method, form) = if resolve { ("PUT", "resolved=true") } else { ("POST", "body=fixture") };
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "fixture".into(), resolve: true };
+                let action = if resolve { ThreadWrite::Resolve("d1") } else { ThreadWrite::Reply { reply: &reply, account_id: 7 } };
+                write(&write_client(Duration::from_secs(1)).unwrap(), &base, "tok", "/private", action)
+            });
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !task.is_finished() => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(e) => panic!("expected a local {method}: {e}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.ends_with(form.as_bytes()) {
+                let n = socket.read(&mut buffer).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+            }
+            assert!(request.starts_with(method.as_bytes()));
+            if let Some((status, body, missing)) = response {
+                if status == 0 {
+                    return task.join().unwrap(); // Mantém a conexão aberta até o timeout.
+                }
+                let length = body.len() + missing;
+                write!(socket, "HTTP/1.1 {status} Test\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").unwrap();
+            }
+            drop(socket);
+            task.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn gitlab_write_does_not_reuse_an_idle_connection_for_resolution() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                let client = write_client(timeout).unwrap();
+                let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "fixture".into(), resolve: true };
+                write(&client, &base, "tok", "/d1", ThreadWrite::Reply { reply: &reply, account_id: 7 }).unwrap();
+                write(&client, &base, "tok", "/d1", ThreadWrite::Resolve("d1")).unwrap();
+            });
+            // O servidor permite keep-alive. As duas escritas devem usar conexões distintas
+            // mesmo sem uma corrida entre o fechamento pelo servidor e o próximo envio.
+            let respond = |method: &str, code, body: &str| {
+                let request = server.recv_timeout(timeout).unwrap().expect("expected write");
+                assert_eq!(request.method().as_str(), method);
+                let peer = *request.remote_addr().unwrap();
+                request.respond(tiny_http::Response::from_string(body).with_status_code(code)).unwrap();
+                peer
+            };
+            let post = respond("POST", 201, r#"{"id":8,"body":"fixture","author":{"id":7},"system":false}"#);
+            let put = respond("PUT", 200, r#"{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":true}]}"#);
+            client.join().unwrap();
+            assert_ne!(post, put);
+            assert!(server.try_recv().unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn gitlab_write_rejects_invalid_headers_before_sending() {
+        let client = write_client(Duration::from_secs(1)).unwrap();
+        let result = write(&client, "http://127.0.0.1:0", "invalid\nfixture", "/private", ThreadWrite::Resolve("d1"));
+        assert_eq!(result.unwrap_err(), "Não foi possível preparar o envio ao GitLab");
+    }
+
+    #[test]
+    fn gitlab_write_unconfirmed_transport_and_server_failures() {
+        for resolve in [false, true] {
+            for response in [None, Some((0, "", 0)), Some((201, "{", 20)), Some((500, "fixture", 0)), Some((502, "fixture", 0)), Some((204, "", 0))] {
+                let error = probe_write(resolve, response).unwrap_err();
+                assert!(error.starts_with("gitlab_write_uncertain:"), "{response:?}: {error}");
+                for private in ["tok", "fixture", "/private", "127.0.0.1"] {
+                    assert!(!error.contains(private), "{error}");
+                }
+            }
+            for code in [401, 403, 404, 429] {
+                let error = probe_write(resolve, Some((code, "fixture", 0))).unwrap_err();
+                assert!(!error.starts_with("gitlab_write_uncertain:") && !error.contains("fixture"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn gitlab_write_requires_confirmation_for_the_expected_operation() {
+        let note = r#"{"id":8,"body":"fixture","author":{"id":7},"system":false}"#;
+        let resolved = r#"{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":true},{"id":8,"resolvable":false}]}"#;
+        for code in [200, 201] {
+            for resolve in [false, true] {
+                let valid = if resolve { resolved } else { note };
+                probe_write(resolve, Some((code, valid, 0))).unwrap();
+                for body in ["null", "{}", "", "{", "[]", r#"{"id":0}"#, r#"{"id":-1}"#, r#"{"id":"8"}"#,
+                    r#"{"id":8}"#, r#"{"id":8,"message":"error"}"#,
+                    r#"{"id":7,"body":"fixture","author":{"id":7},"system":false}"#,
+                    r#"{"id":8,"body":"other","author":{"id":7},"system":false}"#,
+                    r#"{"id":8,"body":"fixture","author":{"id":7},"system":true}"#,
+                    r#"{"id":8,"body":"fixture","author":{"id":9},"system":false}"#,
+                    r#"{"id":"d2","notes":[{"id":7,"resolvable":true,"resolved":true}]}"#,
+                    r#"{"id":"d1","notes":[]}"#, r#"{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":false}]}"#,
+                    r#"{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":true},{"id":8,"resolvable":true}]}"#,
+                    if resolve { note } else { resolved },
+                ] {
+                    let result = probe_write(resolve, Some((code, body, 0)));
+                    assert!(result.is_err_and(|e| e.starts_with("gitlab_write_uncertain:")), "{resolve} {code} {body}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gitlab_write_confirmation_only_equates_crlf_and_lf() {
+        let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "one  \n  two\nthree".into(), resolve: true };
+        let action = ThreadWrite::Reply { reply: &reply, account_id: 7 };
+        let note = |body: &str| serde_json::json!({"id":8,"body":body,"author":{"id":7},"system":false});
+        assert!(action.confirmed(&note("one  \r\n  two\r\nthree")));
+        for body in ["one\n  two\nthree", "one  \ntwo\nthree", "one  \n  two\nthree ", "one  \n  two\nthree\r",
+                     "one  \r  two\nthree", "one  \r\r\n  two\nthree", "one  \n  two\nother"] {
+            assert!(!action.confirmed(&note(body)), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn gitlab_write_crlf_sent_intact_allows_resolution_after_lf_confirmation() {
+        let base = fake_gitlab();
+        let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
+        let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "one\r\ntwo".into(), resolve: true };
+        let result = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[reply], || true);
+        assert_eq!(result.unwrap(), "Respostas enviadas no MR !43: d1 (resolvido).");
+    }
+
+    #[test]
+    fn gitlab_write_requires_well_formed_resolution_evidence() {
+        for body in [
+            r#"{"id":"d1","resolved":"false","notes":[{"id":7,"resolvable":true,"resolved":true}]}"#,
+            r#"{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":true},null]}"#,
+            r#"{"id":"d1","notes":[{"resolvable":true,"resolved":true}]}"#,
+            r#"{"id":"d1","notes":[{"id":7,"resolvable":false}]}"#,
+        ] {
+            let result = probe_write(true, Some((200, body, 0)));
+            assert!(result.is_err_and(|e| e.starts_with("gitlab_write_uncertain:")), "{body}");
+        }
+    }
+
+    #[test]
+    fn gitlab_write_ambiguous_note_stops_before_resolution_or_another_reply() {
+        let base = fake_gitlab();
+        let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
+        let replies = ["d1", "d2"].map(|thread| ThreadReply {
+            thread: thread.into(), last_note: 7, resolve: true, body: "ambiguous".into(),
+        });
+        let mut calls = 0;
+        let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &replies, || { calls += 1; true }).unwrap_err();
+        assert_eq!(calls, 1);
+        assert!(error.starts_with("gitlab_write_uncertain:") && error.contains("Nenhuma resposta confirmada"), "{error}");
+        assert!(error.contains("Não tentados: d2.") && !error.contains("Já saíram"), "{error}");
+    }
+
+    #[test]
+    fn gitlab_write_reports_confirmed_uncertain_and_untouched_threads() {
+        let base = fake_gitlab();
+        let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
+        let batch = ["d1", "d2", "d3"].map(|id| ThreadReply {
+            thread: id.into(), last_note: 7, resolve: false,
+            body: if id == "d2" { "gateway" } else { "Feito, tratei o nulo" }.into(),
+        });
+        let mut calls = 0;
+        let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &batch, || { calls += 1; true }).unwrap_err();
+        assert_eq!(calls, 2);
+        assert!(error.starts_with("gitlab_write_uncertain:") && error.contains("502"), "{error}");
+        assert!(error.contains("Resposta no fio d2") && error.contains("Não tentados: d3.") && error.ends_with("Já saíram: d1."), "{error}");
+    }
+
+    #[test]
+    fn gitlab_redirect_does_not_claim_that_nothing_was_sent() {
+        let base = fake_gitlab();
+        let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
+        let reply = ThreadReply { last_note: 7, thread: "d1".into(), body: "redirect".into(), resolve: true };
+        let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[reply], || true).unwrap_err();
+        assert!(error.starts_with("gitlab_write_uncertain:") && error.contains("307") && error.contains("Confira o MR"), "{error}");
+        assert!(!error.contains("Nenhuma resposta saiu") && !error.contains("Já saíram"));
+    }
+
+    #[test]
+    fn gitlab_redirect_after_a_confirmed_reply_does_not_confirm_resolution() {
+        let base = fake_gitlab();
+        let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
+        let reply = ThreadReply { last_note: 7, thread: "d1".into(), body: "partial".into(), resolve: true };
+        let next = ThreadReply { last_note: 7, thread: "d2".into(), body: "not sent".into(), resolve: false };
+        let mut calls = 0;
+        let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[reply, next], || {
+            calls += 1;
+            true
+        }).unwrap_err();
+        assert!(error.starts_with("gitlab_write_uncertain:") && error.contains("307"), "{error}");
+        assert!(error.ends_with("Já saíram: d1.") && !error.contains("(resolvido)"));
+        assert!(error.contains("Resolução do fio d1") && error.contains("Não tentados: d2."), "{error}");
+        assert_eq!(calls, 2);
     }
 
     #[test]
