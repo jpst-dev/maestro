@@ -171,10 +171,7 @@ fn commit_all(root: &str, message: &str, expected: Option<&[String]>, tree: Opti
     // A pessoa conferiu uma lista de arquivos: se o conjunto mudou desde
     // então (o Claude criou ou apagou algo), não commita às cegas.
     if let Some(expected) = expected {
-        let status = run(root, &["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
-        if !same_files(&crate::files::parse_status(&status), expected) {
-            return Err(FILES_CHANGED.into());
-        }
+        check_files(&crate::files::status_output(root)?, expected)?;
     }
     // Prepara num índice à parte: se o conteúdo mudou desde a conferência,
     // nada é commitado e o índice da pessoa fica como estava.
@@ -192,12 +189,19 @@ fn commit_all(root: &str, message: &str, expected: Option<&[String]>, tree: Opti
 /// Começo do erro quando os arquivos mudaram depois da conferência (a tela relê a lista).
 pub const FILES_CHANGED: &str = "Os arquivos mudaram desde que você conferiu. Confira de novo antes de commitar.";
 
-fn same_files(now: &[crate::files::Change], expected: &[String]) -> bool {
+fn check_files(status: &std::process::Output, expected: &[String]) -> Result<(), String> {
+    if !status.status.success() {
+        return Err("Não foi possível conferir as alterações antes do commit.".into());
+    }
+    let now = crate::files::parse_status(&status.stdout)?;
     let mut a: Vec<&str> = now.iter().map(|c| c.path.as_str()).collect();
     let mut b: Vec<&str> = expected.iter().map(String::as_str).collect();
     a.sort_unstable();
     b.sort_unstable();
-    a == b
+    if a != b {
+        return Err(FILES_CHANGED.into());
+    }
+    Ok(())
 }
 
 /// Envia a branch atual ao `origin` (cria a branch remota se precisar).
@@ -497,6 +501,90 @@ mod tests {
         sh(&work, &["add", "-A"]);
         sh(&work, &["commit", "-q", "-m", "um"]);
         (work.to_string_lossy().to_string(), remote.to_string_lossy().to_string())
+    }
+
+    #[test]
+    fn status_keeps_both_renames_and_the_readded_file() {
+        let (work, _) = sandbox("rename-twice");
+        let dir = std::path::Path::new(&work);
+        run(&work, &["config", "status.renames", "true"]).unwrap();
+        run(&work, &["rm", "--cached", "a.txt"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "changed").unwrap();
+        run(&work, &["add", "-N", "a.txt"]).unwrap();
+        let read = || tauri::async_runtime::block_on(crate::files::git_changes(work.clone())).unwrap();
+        assert_eq!(read(), vec![crate::files::Change { path: "a.txt".into(), status: "M".into() }]);
+
+        run(&work, &["add", "a.txt"]).unwrap();
+        run(&work, &["commit", "-q", "-m", "fixture"]).unwrap();
+        run(&work, &["mv", "a.txt", "b.txt"]).unwrap();
+        std::fs::rename(dir.join("b.txt"), dir.join("c.txt")).unwrap();
+        run(&work, &["add", "-N", "c.txt"]).unwrap();
+        let changes = read();
+        let paths: Vec<_> = changes.iter().map(|c| (c.path.as_str(), c.status.as_str())).collect();
+        assert_eq!(paths, [("b.txt", "R"), ("c.txt", "R")]);
+    }
+
+    #[test]
+    fn status_warnings_do_not_change_the_reviewed_list() {
+        let status = std::process::Output {
+            status: Default::default(),
+            stdout: b" M a.txt\0".to_vec(),
+            stderr: b"warning: unable to access attributes\n".to_vec(),
+        };
+        assert_eq!(check_files(&status, &["a.txt".into()]), Ok(()));
+        assert_eq!(check_files(&status, &["b.txt".into()]), Err(FILES_CHANGED.into()));
+    }
+
+    #[test]
+    fn status_error_cannot_be_mistaken_for_a_clean_worktree() {
+        let (work, _) = sandbox("status-error");
+        let dir = std::path::Path::new(&work);
+        std::fs::write(dir.join(".git/index"), "invalid").unwrap();
+        assert!(tauri::async_runtime::block_on(crate::files::git_changes(work.clone())).is_err());
+        let err = commit_all(&work, "must stop", Some(&[]), None).unwrap_err();
+        assert!(err.contains("antes do commit"), "{err}");
+        assert_eq!(run(&work, &["rev-list", "--count", "HEAD"]).unwrap().trim(), "1");
+    }
+
+    #[test]
+    fn status_reports_a_broken_index_through_worktree_subfolders_and_links() {
+        let (work, _) = sandbox("linked-status");
+        let base = std::path::Path::new(&work).parent().unwrap();
+        let linked = base.join("linked");
+        run(&work, &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]).unwrap();
+        std::fs::create_dir(linked.join("sub")).unwrap();
+        let recipe = crate::prepare::Recipe { link: vec!["sub".into()], ..Default::default() };
+        assert!(crate::prepare::apply(&linked, base, &recipe, |_| {}).is_empty());
+
+        let read = |path: &std::path::Path| tauri::async_runtime::block_on(crate::files::git_changes(path.to_str().unwrap().into()));
+        let alias = base.join("sub");
+        std::fs::write(linked.join("sub/new.txt"), "fixture").unwrap();
+        assert_eq!(read(&alias).unwrap()[0].path, "sub/new.txt");
+        std::fs::write(git_path(linked.to_str().unwrap(), "index").unwrap(), "invalid").unwrap();
+        for path in [&linked, &linked.join("sub"), &alias] {
+            assert!(read(path).is_err(), "{}", path.display());
+        }
+        crate::prepare::remove_links(base, &recipe.link);
+    }
+
+    #[test]
+    fn status_rename_is_the_same_in_the_panel_and_commit_check() {
+        let (work, _) = sandbox("rename");
+        let dir = std::path::Path::new(&work);
+        run(&work, &["config", "status.renames", "true"]).unwrap();
+        run(&work, &["mv", "a.txt", "faço.cs"]).unwrap();
+        run(&work, &["commit", "-q", "-m", "fixture"]).unwrap();
+        std::fs::rename(dir.join("faço.cs"), dir.join("novo.cs")).unwrap();
+        run(&work, &["add", "-N", "novo.cs"]).unwrap();
+        let changes = tauri::async_runtime::block_on(crate::files::git_changes(work.clone())).unwrap();
+        assert_eq!(changes, vec![crate::files::Change { path: "novo.cs".into(), status: "R".into() }]);
+
+        let tree = stage_all(&work).unwrap().tree.clone();
+        let err = commit_all(&work, "stale", Some(&["faço.cs".into()]), Some(&tree)).unwrap_err();
+        assert_eq!(err, FILES_CHANGED);
+        assert_eq!(run(&work, &["rev-list", "--count", "HEAD"]).unwrap().trim(), "2");
+        commit_all(&work, "rename", Some(&["novo.cs".into()]), Some(&tree)).unwrap();
+        assert_eq!(run(&work, &["rev-parse", "HEAD^{tree}"]).unwrap().trim(), tree);
     }
 
     #[test]

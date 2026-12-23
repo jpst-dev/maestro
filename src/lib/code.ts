@@ -34,6 +34,13 @@ export function flattenTree(
   return out;
 }
 
+export function changesNotice(count: number, unavailable: boolean | undefined): string | null {
+  if (unavailable) {
+    return count ? "Não foi possível consultar o Git. A lista está desatualizada." : "Não foi possível consultar o Git.";
+  }
+  return unavailable === false && count === 0 ? "Nenhuma alteração desde o último commit." : null;
+}
+
 /** Pastas que contêm alguma alteração, para marcar na árvore. */
 export function changedDirs(changes: Change[]): Set<string> {
   const dirs = new Set<string>();
