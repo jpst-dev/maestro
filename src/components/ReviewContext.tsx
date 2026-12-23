@@ -130,7 +130,7 @@ export function ReviewPrivacySettings() {
   };
   return <details className="hint-more">
     <summary>Privacidade das revisões</summary>
-    <p>Em Contexto da revisão, vincule um card e escolha Comparar com o card para autorizar a descrição por versão ou projeto.</p>
+    <p>Nos Detalhes da revisão, vincule um card e escolha Comparar com o card para autorizar a descrição por versão ou projeto.</p>
     <p>Revogar impede novos envios e o reuso das respostas com card em todas as contas do ME.Maestro neste computador. O histórico local é mantido. Perguntas e rascunhos vinculados às autorizações serão descartados.</p>
     <button type="button" className="btn btn-small btn-ghost" disabled={pending} onClick={()=>void revoke()}>Revogar todas as autorizações de revisão</button>
     {status && <p role="status">{status}</p>}

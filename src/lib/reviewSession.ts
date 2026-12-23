@@ -95,3 +95,15 @@ export function historyFor(mr:Target, history:ReviewRun[]):ReviewRun[] {
   return history.filter(r => r.reviewId === mr.id).map(r =>
     mr.stale || r.revision !== mr.revision ? { ...r, state:"stale" } : r);
 }
+
+export type FileChange = { letter: "M" | "A" | "D" | "R"; label: string; added: number; removed: number };
+/** O que aconteceu com o arquivo. O GitLab manda só as linhas: arquivo novo não tem linha antiga, removido não tem nova. */
+export function fileChange(file: Patch): FileChange | null {
+  if (file.reason || !file.lines.length) return null;
+  const added = file.lines.filter(l => l.old === null).length;
+  const removed = file.lines.filter(l => l.new === null).length;
+  const [letter, label] = file.oldPath !== file.newPath ? ["R", "Renomeado"] as const
+    : added === file.lines.length ? ["A", "Novo"] as const
+    : removed === file.lines.length ? ["D", "Removido"] as const : ["M", "Modificado"] as const;
+  return { letter, label, added, removed };
+}

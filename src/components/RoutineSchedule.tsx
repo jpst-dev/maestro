@@ -54,7 +54,7 @@ function ScheduleDialog({agenda,revision,request,model,effort,reads,scope,close:
           <select value={trigger} onChange={e=>when(e.target.value as Plan["trigger"])}>
             <option value="time">Em dias e horário definidos</option>
             <option value="status">Quando mudar o status de um card aberto comigo</option>
-            <option value="review" disabled={!agenda.sources.length}>Ao receber um pedido de revisão{!agenda.sources.length?" · consulte Para revisar":""}</option>
+            <option value="review" disabled={!agenda.sources.length}>Ao receber um pedido de revisão{!agenda.sources.length?" · consulte Para você revisar":""}</option>
           </select>
         </label>
         {trigger==="time"?<>

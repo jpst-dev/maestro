@@ -74,6 +74,8 @@ import { launchArgs } from "./lib/model";
 import { agentName, codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
 import { Inbox } from "./components/Inbox";
+import { MergeRequests } from "./components/MergeRequests";
+import { changeRows, countOpen } from "./lib/mrList";
 import { Board } from "./components/Board";
 import { useTaskMoves } from "./lib/useTaskMoves";
 import { useRules } from "./lib/automationApi";
@@ -149,7 +151,7 @@ export default function App() {
   useEffect(() => {
     if (loaded) setUpdateChannel(settings.updateChannel);
   }, [loaded, settings.updateChannel]);
-  const [baseView, setBaseView] = useState<"sessions" | "board" | "inbox">("sessions");
+  const [baseView, setBaseView] = useState<"sessions" | "board" | "inbox" | "mrs">("sessions");
   /** Pendência escolhida em Precisa de você (`inboxKey`). */
   const [inboxItem, setInboxItem] = useState<string | null>(null);
   const [reviewRoute, setReviewRoute] = useState<string | ReviewTarget | null>(null);
@@ -200,7 +202,7 @@ export default function App() {
     const trigger = reviewTrigger.current;
     const frame = requestAnimationFrame(() => {
       if (trigger?.isConnected && !trigger.matches(":disabled") && trigger.getClientRects().length) trigger.focus();
-      else document.querySelector<HTMLElement>(".inbox-item[aria-current='true'], .incoming-toggle:not(:disabled), .incoming header .incoming-text, .nav-row[aria-pressed='true']")?.focus();
+      else document.querySelector<HTMLElement>(".inbox-item[aria-current='true'], .incoming header .incoming-text, .nav-row[aria-pressed='true']")?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [openedReview]);
@@ -1355,7 +1357,7 @@ export default function App() {
     sessions, projects, settings, states: mrs, gitlab, mepro, meproAccount, cards: meproCards, trees, cardsAt,
     save: reviewProjects => patchSettings({ reviewProjects }),
     opened: openedReview, open: focusReview, onDenied: () => {
-      setView("board");
+      setView("mrs");
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".incoming header .btn")?.focus());
     },
   });
@@ -1409,16 +1411,20 @@ export default function App() {
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
     else go();
   };
-  /** Abre Precisa de você, numa pendência se vier uma. As Configurações perguntam antes de sair. */
-  const showInbox = (key?: string) => {
+  /** Abre uma página no lugar da tarefa. As Configurações perguntam antes de sair. */
+  const showPage = (page: "inbox" | "mrs") => {
     const go = () => {
       setSettingsOpen(false);
       setOnboardingOpen(false);
-      setView("inbox");
-      if (key) setInboxItem(key);
+      setView(page);
     };
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
     else go();
+  };
+  /** Precisa de você, numa pendência se vier uma. */
+  const showInbox = (key?: string) => {
+    showPage("inbox");
+    if (key) setInboxItem(key);
   };
   const toggleInbox = () => (view === "inbox" && !pageOpen ? setView("sessions") : showInbox());
   const openInboxItem = (item: InboxItem) => {
@@ -1473,6 +1479,7 @@ export default function App() {
   };
   /** Abre ou recolhe os Detalhes da tarefa. */
   const toggleDetails = () => {
+    if (view === "review") return showDetails(!detailsOpen);
     setView("sessions");
     showDetails(view !== "sessions" || !detailsOpen);
   };
@@ -1603,12 +1610,13 @@ export default function App() {
           return;
         }
         if (action.type === "toggle-board") { setView("board"); return; }
+        if (action.type === "toggle-code" && view === "review") { toggleDetails(); return; }
         if (["new-terminal","cycle-tab","toggle-code","toggle-chat","find-file"].includes(action.type)) return;
       }
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
       if (action.type === "close-session" && selectedId) {
         if (view === "sessions") closeCurrent(selectedId);
-        else if (view === "inbox") setView("sessions");
+        else if (view === "inbox" || view === "mrs") setView("sessions");
         else closeSession(selectedId);
       }
       if (action.type === "new-terminal" && selectedId) newTerminal(selectedId);
@@ -1693,6 +1701,12 @@ export default function App() {
   };
   const taskPage = view === "sessions" && !pageOpen && !!current;
   const inboxPage = view === "inbox" && !pageOpen;
+  const mrsPage = view === "mrs" && !pageOpen;
+  const reviewPage = !!incoming.current && !pageOpen;
+  const deliverable = sessions.filter((s) => s.kind !== "maestro");
+  const mrRows = changeRows({ sessions: deliverable, states: mrs, builds, stepsOf, decisions });
+  const mrsMark = EDITION.id === "me" || (gitlab && !github) ? "gitlab" as const : "github" as const;
+  const mrsTitle = mrsMark === "gitlab" ? "MRs no GitLab" : gitlab ? "PRs e MRs" : "PRs no GitHub";
   // MCPs de serviço dados ao Claude das sessões novas (o backend filtra GitHub/GitLab pelo remoto).
   const externalMcp = [
     settings.mcp.github && github ? { kind: "github", baseUrl: settings.githubUrl } : null,
@@ -1701,9 +1715,9 @@ export default function App() {
   ].filter((x): x is { kind: string; baseUrl: string } => !!x);
   const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null, teamcity ? "TeamCity" : null, jenkins ? "Jenkins" : null].filter((x): x is string => !!x);
 
-  // Esc sai do Quadro e de Precisa de você, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
+  // Esc sai do Quadro e das outras páginas, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
-    if ((view !== "board" && view !== "automations" && view !== "inbox") || pageOpen || reportsOpen) return;
+    if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs") || pageOpen || reportsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
@@ -1796,6 +1810,11 @@ export default function App() {
           if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
           else go();
         }}
+        mrsTitle={mrsTitle}
+        mrsMark={mrsMark}
+        mrsCount={countOpen(mrRows, gitlab ? incoming.items : [])}
+        mrsOpen={mrsPage}
+        onMrs={() => (mrsPage ? setView("sessions") : showPage("mrs"))}
         boardOpen={view === "board"}
         onBoard={() => setView(view === "board" ? "sessions" : "board")}
         onToggle={toggleSidebar}
@@ -1826,8 +1845,8 @@ export default function App() {
       />
 
       <div className="main-column">
-        {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e em Precisa de você, quem faz isso é o cabeçalho delas. */}
-        {!taskPage && !inboxPage && <div className="topbar" data-tauri-drag-region>
+        {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e nas páginas novas, quem faz isso é o cabeçalho delas. */}
+        {!taskPage && !inboxPage && !mrsPage && !reviewPage && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
           {tokenWarning && (
             <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
@@ -1852,7 +1871,7 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel" data-flush={taskPage || inboxPage || undefined}>
+        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || reviewPage || undefined}>
           {settingsOpen && (
             <SettingsDialog
               leaveRef={settingsLeave}
@@ -1937,11 +1956,12 @@ export default function App() {
               setSettings(previous => ({ ...previous, ...patch }));
             }}
           />}
-          {incoming.current && !pageOpen && <ReviewSession
+          {incoming.current && reviewPage && <ReviewSession
             key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale,incoming.historyEpoch])}
             destination={typeof reviewRoute === "string" ? null : reviewRoute}
+            detailsOpen={detailsOpen} onDetails={showDetails} railOnly={sidebarCollapsed}
             gitlab={incoming.reviewAccount} onInterrupted={setPublicationReceipt}
-            inbox={incoming} mr={incoming.current} from={automationsOpen ? undefined : baseView === "board" ? "Quadro" : baseView === "inbox" ? "Precisa de você" : undefined}
+            inbox={incoming} mr={incoming.current} from={automationsOpen ? undefined : baseView === "board" ? "Quadro" : baseView === "inbox" ? "Precisa de você" : baseView === "mrs" ? mrsTitle : undefined}
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {inboxPage && (
             <Inbox
@@ -1984,6 +2004,32 @@ export default function App() {
               onBoard={() => setView("board")}
             />
           )}
+          {/* Continua montada por baixo da revisão: ao voltar, a linha, o filtro e a rolagem estão onde ficaram. */}
+          {baseView === "mrs" && (
+            <MergeRequests
+              hidden={!mrsPage}
+              rows={mrRows}
+              incoming={gitlab ? incoming : undefined}
+              projects={projects}
+              cards={meproCards}
+              request={mrsMark === "gitlab" ? "MR" : "PR"}
+              title={mrsTitle}
+              connected={!!github || !!gitlab}
+              loading={deliverable.filter((s) => { const x = mrs[s.id]; return !!x && "loading" in x; }).length}
+              failed={deliverable.filter((s) => { const x = mrs[s.id]; return !!x && "error" in x; }).length}
+              checkedAt={Math.max(0, ...deliverable.map((s) => checkedAt[s.id] ?? 0)) || null}
+              refreshing={refreshing}
+              onRefresh={() => void refreshMrs()}
+              onConnect={() => setSettingsOpen(true)}
+              railOnly={sidebarCollapsed}
+              readNotice={readNotice}
+              onOpen={(id) => openTask(id)}
+              onAction={(s, action) => {
+                if (action.id === "merge") return void openUrl(observedCr(mrs[s.id])!.webUrl);
+                openTask(s.id, action.id === "agent" ? showAgent : revealReview);
+              }}
+            />
+          )}
           {baseView === "board" && (
             <Board
               hidden={pageOpen}
@@ -1991,9 +2037,8 @@ export default function App() {
               reportsOpen={reportsOpen}
               onReports={() => openReports()}
               reviewOpen={!!incoming.current}
-              incoming={gitlab ? incoming : undefined}
               projects={projects}
-              sessions={sessions.filter((s) => s.kind !== "maestro")}
+              sessions={deliverable}
               trees={trees}
               states={bases.board}
               onBase={(id,key) => openDecision(id,key)}

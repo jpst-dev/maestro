@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { analyzeReview, cancelReviewRun, readReviewDiff } from "./reviewApi";
 import { invoke } from "./diagnostics";
-import { analysisBlock, historyFor, ReviewError, type ReviewSnapshot, type ReviewRun } from "./reviewSession";
+import { analysisBlock, fileChange, historyFor, ReviewError, type ReviewSnapshot, type ReviewRun } from "./reviewSession";
 
 vi.mock("./diagnostics", () => ({ invoke: vi.fn() }));
 const mr = { id:"project/42", revision:"r1", stale:false };
@@ -57,4 +57,14 @@ it("explains isolation failures using only fixed, non-sensitive criteria", () =>
   expect(new ReviewError("unsafe_policy_failed").message).toContain("política");
   expect(new ReviewError("unsafe_context_tools").message).toContain("ferramentas");
   expect(new ReviewError("unsafe_private-value").message).not.toContain("private-value");
+});
+
+it("diz o que aconteceu com o arquivo pelas linhas do diff", () => {
+  const patch = (lines: [number | null, number | null][], over = {}) => ({ oldPath: "a.cs", newPath: "a.cs", reason: null, lines: lines.map(([o, n]) => ({ old: o, new: n, text: "" })), ...over });
+  expect(fileChange(patch([[1, 1], [2, null], [null, 2], [null, 3]]))).toEqual({ letter: "M", label: "Modificado", added: 2, removed: 1 });
+  expect(fileChange(patch([[null, 1], [null, 2]]))).toMatchObject({ letter: "A", added: 2, removed: 0 });
+  expect(fileChange(patch([[1, null]]))).toMatchObject({ letter: "D", removed: 1 });
+  expect(fileChange(patch([[1, 1]], { newPath: "b.cs" }))).toMatchObject({ letter: "R", label: "Renomeado" });
+  // Sem as linhas, o app não sabe o que mudou.
+  expect(fileChange(patch([], { reason: "Arquivo binário" }))).toBeNull();
 });

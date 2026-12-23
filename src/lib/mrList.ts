@@ -1,0 +1,125 @@
+/**
+ * Página de MRs: os MRs das tarefas abertas e os pedidos de revisão de colegas,
+ * separados por quem precisa agir. Só projeta o que o app já lê, com as regras
+ * da linha do tempo (`deliverySteps`) e do próximo passo (`nextAction`).
+ */
+import type { Session } from "../types";
+import { crOf, crRef, currentBuilds, buildsOf, observedCr, worstCi, type BuildState, type ChangeRequest, type ChangeState } from "./board";
+import type { DecisionRow } from "./decisionQueue";
+import type { Step } from "./deliverySteps";
+import { nextAction, type NextAction } from "./nextAction";
+import { needsReview, reviewLabel, type ReviewItem } from "./reviewInbox";
+
+export type MrGroup = "you" | "review" | "others" | "merged";
+export const MR_GROUPS: [MrGroup, string][] = [["you", "Precisam de você"], ["review", "Para você revisar"], ["others", "Esperando os outros"], ["merged", "Mergeados"]];
+
+export type CellTone = "success" | "danger" | "attention" | "talk" | "working" | "calm";
+export type Cell = { tone: CellTone; icon: "passed" | "failed" | "running" | "waiting" | "comments" | "review" | "merged"; text: string };
+
+/** MR de uma tarefa aberta. Os pedidos de colegas vêm de `useIncomingReviews`. */
+export type MrRow = {
+  id: string; session: Session; cr: ChangeRequest; ref: string;
+  group: Exclude<MrGroup, "review">;
+  build: Cell; review: Cell; said: string; since?: number;
+  action: NextAction | null;
+};
+
+type Input = {
+  sessions: Session[];
+  states: Record<string, ChangeState>;
+  builds: Record<string, BuildState>;
+  stepsOf: (s: Session) => Step[];
+  /** A fila de Precisa de você: dá a ordem e o tempo de espera. */
+  decisions?: Pick<DecisionRow, "sessionId" | "since">[];
+};
+
+/** "ME.PRO PI-1 - Título" vira "Título": a chave tem coluna própria. */
+export const requestTitle = (title: string) => title.replace(/^ME\.PRO\s+\S+\s+-\s+/i, "");
+
+const line = (text: string) => text.replace(/\s+/g, " ").trim();
+
+function buildCell(cr: ChangeRequest, step: Step | undefined, builds: BuildState | undefined): Cell {
+  const worst = worstCi(cr.ci, ...currentBuilds(cr, buildsOf(builds)).map((b) => b.ci));
+  if (worst === "failed") return step?.state === "run" ? { tone: "working", icon: "running", text: "Corrigindo" } : { tone: "danger", icon: "failed", text: "Falhou" };
+  if (step?.state === "run") return { tone: "working", icon: "running", text: "Rodando" };
+  if (step?.state === "done" && worst === "passed") return { tone: "success", icon: "passed", text: "Passou" };
+  if (step?.state === "now" || step?.state === "you") return { tone: "calm", icon: "waiting", text: "Aguardando" };
+  return { tone: "calm", icon: "waiting", text: "Sem CI" };
+}
+
+function reviewCell(cr: ChangeRequest, step: Step | undefined): Cell {
+  if (cr.state === "merged") return { tone: "success", icon: "merged", text: "Mergeado" };
+  if (step?.state === "run") return { tone: "working", icon: "running", text: "Ajustando" };
+  const n = cr.threads?.length;
+  if (n) return { tone: "talk", icon: "comments", text: n === 1 ? "1 comentário" : `${n} comentários` };
+  if (cr.review === "changes") return { tone: "talk", icon: "comments", text: "Mudanças pedidas" };
+  if (cr.blocker === "discussions" && !cr.threads) return { tone: "talk", icon: "comments", text: "Discussões" };
+  if (cr.review === "approved") return { tone: "success", icon: "passed", text: "Aprovado" };
+  return { tone: "calm", icon: "waiting", text: cr.draft ? "Rascunho" : "Esperando" };
+}
+
+/** O que aconteceu por último no MR, em uma frase. */
+function saidOf(cr: ChangeRequest, action: NextAction | null, builds: BuildState | undefined): string {
+  if (cr.state !== "open") return "";
+  const [thread] = cr.threads ?? [];
+  if (thread) return line(`${thread.author || "Alguém"}: ${thread.body}`);
+  const failed = currentBuilds(cr, buildsOf(builds)).find((b) => b.ci === "failed");
+  if (failed) return line(`${failed.name} #${failed.number}${failed.statusText ? `: ${failed.statusText}` : ""}`);
+  if (cr.conflict) return `Conflito com ${cr.targetBranch}`;
+  if (cr.blocker === "rebase") return `Precisa de rebase com ${cr.targetBranch}`;
+  if (action?.id === "merge") return cr.approvedBy.length ? `Aprovado por ${cr.approvedBy.join(", ")}` : "Aprovado";
+  return "";
+}
+
+function taskRow(s: Session, state: ChangeState | undefined, builds: BuildState | undefined, steps: Step[], since?: number): MrRow | null {
+  const cr = observedCr(state);
+  if (!cr || cr.state === "closed") return null;
+  const mine = crOf(state);
+  const step = (id: Step["id"]) => steps.find((x) => x.id === id);
+  const open = cr.state === "open";
+  // Um motivo novo pede a pessoa mesmo com o agente ocupado em outra coisa.
+  const asks = steps.some((x) => x.state === "you");
+  const action = open && mine
+    ? nextAction({ status: asks && s.status === "working" ? "idle" : s.status, tab: "changes", steps, provider: cr.provider, changes: 0, canShip: false, canArchive: false, request: cr.provider === "gitlab" ? "MR" : "PR" })
+    : null;
+  return {
+    id: s.id, session: s, cr, ref: crRef(cr), group: !open ? "merged" : action ? "you" : "others",
+    build: buildCell(cr, step("ci"), builds), review: reviewCell(cr, step("review")), said: saidOf(cr, action, builds), action,
+    since: action ? since : undefined,
+  };
+}
+
+/** As linhas na ordem da página: por grupo e, no seu, pela fila de Precisa de você. */
+export function changeRows({ sessions, states, builds, stepsOf, decisions = [] }: Input): MrRow[] {
+  const at = new Map(decisions.map((d, i) => [d.sessionId, i]));
+  const rows = sessions.flatMap((s) => taskRow(s, states[s.id], builds[s.id], stepsOf(s), decisions[at.get(s.id) ?? -1]?.since) ?? []);
+  const of = (group: MrGroup) => rows.filter((r) => r.group === group);
+  return [...of("you").sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity) || 0), ...of("others"), ...of("merged")];
+}
+
+/** Situação do pedido de um colega. O app não lê o CI dele. */
+export function requestCell(mr: ReviewItem): Cell {
+  const label = reviewLabel(mr);
+  return { tone: mr.done ? "success" : "talk", icon: mr.done ? "passed" : "review", text: label === "Revisar" ? "Com você" : label };
+}
+
+/** MRs em aberto, seus e para revisar: a contagem da barra lateral. */
+export const countOpen = (rows: MrRow[], reviews: ReviewItem[]) => rows.filter((r) => r.group !== "merged").length + reviews.filter(needsReview).length;
+
+/**
+ * Linha do tempo do MR de um colega. Sem CI: o app não lê o dele, e uma etapa
+ * parada diria o contrário. `qa` quando o MR tem card do ME.PRO.
+ */
+export function requestSteps(mr: ReviewItem, qa: boolean): Step[] {
+  const reviewed = mr.done || mr.myApproval === "present";
+  const hint = mr.myApproval === "present" ? "Aprovado por você" : mr.done ? "Concluído aqui" : requestCell(mr).text;
+  return [
+    { id: "code", label: "Código", state: "done" },
+    { id: "mr", label: `MR !${mr.iid}`, state: "done" },
+    reviewed ? { id: "review", label: "Revisão", state: "done", hint }
+      : needsReview(mr) && !mr.stale ? { id: "review", label: "Revisão", state: "you", tone: "talk", hint }
+      : { id: "review", label: "Revisão", state: "now", hint },
+    { id: "merge", label: "Merge", state: reviewed ? "now" : "todo" },
+    ...(qa ? [{ id: "qa", label: "QA", state: "todo" } as Step] : []),
+  ];
+}

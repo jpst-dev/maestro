@@ -12,6 +12,7 @@ import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
+import { Brand } from "./Brand";
 import { AutomationIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, InboxNavIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
@@ -29,6 +30,13 @@ type Props = {
   inboxOpen: boolean;
   pending: number;
   onInbox: () => void;
+  /** "MRs no GitLab" ou "PRs no GitHub". */
+  mrsTitle: string;
+  mrsMark: "gitlab" | "github";
+  /** MRs em aberto, sem os mergeados. */
+  mrsCount: number;
+  mrsOpen: boolean;
+  onMrs: () => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
   /** Opções da sessão (as mesmas do "…" do cabeçalho). */
@@ -370,6 +378,10 @@ export function Sidebar(p: Props) {
         >
           <BoardIcon /> Quadro
         </button>
+        <button type="button" className="nav-row nav-mrs" aria-pressed={p.mrsOpen} data-tip="Quem precisa agir em cada um" data-tip-side="right" onClick={p.onMrs}>
+          <Brand of={p.mrsMark} /> {p.mrsTitle}
+          {p.mrsCount > 0 && <span className="nav-count" data-calm>{p.mrsCount}</span>}
+        </button>
         <button type="button" className="nav-row nav-automations" aria-pressed={p.automationsOpen} onClick={p.onAutomations}>
           <AutomationIcon /> Automações
         </button>
@@ -495,6 +507,9 @@ function SidebarRail(p: Props) {
       </button>
       <button type="button" className="icon-btn" aria-label="Quadro" aria-pressed={p.boardOpen} data-tip={`Quadro (${shortcutLabel("B")})`} data-tip-side="right" onClick={p.onBoard}>
         <BoardIcon />
+      </button>
+      <button type="button" className="icon-btn nav-mrs" aria-label={p.mrsTitle} aria-pressed={p.mrsOpen} data-tip={p.mrsTitle} data-tip-side="right" onClick={p.onMrs}>
+        <Brand of={p.mrsMark} />
       </button>
       <button type="button" className="icon-btn nav-automations" aria-label="Automações" aria-pressed={p.automationsOpen}
         data-tip="Automações" data-tip-side="right" onClick={p.onAutomations}>

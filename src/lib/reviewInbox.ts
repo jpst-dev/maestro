@@ -31,10 +31,9 @@ export function nextItem(items: InboxItem[], sessionId: string | null, reviewId?
   return items[(index + 1) % items.length];
 }
 
-export function filterReviews(items: ReviewItem[], query: string, filter?: string | null) {
+export function filterReviews(items: ReviewItem[], query: string) {
   const words = fold(query).split(/\s+/).filter(Boolean);
   return items.filter(mr => {
-    if (filter && !(filter.startsWith("w:") ? mr.works.includes(filter.slice(2)) : mr.localProjectIds.includes(filter))) return false;
     const text = fold([mr.projectName, "!" + mr.iid, "@" + mr.author, mr.title, mr.sourceBranch, ...mr.cardMatch.keys].join(" "));
     return words.every(word => text.includes(word));
   });

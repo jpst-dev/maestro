@@ -249,13 +249,13 @@ try {
   console.log("Editor, pause, overlap, preview and single confirmed delivery OK");
   await page.clock.install();
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await button("Consultar pedidos").click();
   const projects = page.getByRole("dialog", { name:"Projetos para revisar" });
   await projects.getByLabel(/meweb/).check();
   await projects.getByLabel(/service-sheet-api/).check();
   await projects.getByText("Consultar pedidos").press("Enter");
-  const rows = page.locator(".incoming-row");
+  const rows = page.locator(".incoming .mr-open");
   await rows.filter({hasText:"!4825"}).waitFor();
   await nav.click();
   await button("Nova automação").click();

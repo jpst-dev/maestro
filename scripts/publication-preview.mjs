@@ -22,13 +22,16 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(5000);
   const button = name => page.getByRole("button", { name, exact: true });
-  const row = iid => page.locator(".incoming-row").filter({ hasText: "!" + iid });
+  const tab = name => page.getByRole("tab", { name, exact: true });
+  // Em janelas estreitas os Detalhes começam recolhidos e abrem por cima do diff.
+  const details = async () => { if (await button("Detalhes").getAttribute("aria-pressed") === "false") await button("Detalhes").click(); };
+  const row = iid => page.locator(".incoming .mr-open").filter({ hasText: "!" + iid });
   const calls = k => page.evaluate(name => window.__calls[name] ?? 0,k);
 
   async function open(write=true,changed=false,extra="") {
     url.search = "?retomar&sibling&publish" + (write?"&comentarios":"")+(changed?"&publish-changed":"")+extra;
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await button("Consultar pedidos").click();
     const dialog = page.getByRole("dialog", { name: "Projetos para revisar" });
     await dialog.getByLabel(/meweb/).check();
@@ -38,7 +41,7 @@ try {
     await row(4821).press("Enter");
   }
   async function analyze() {
-    await page.getByLabel("Arquivo do diff").waitFor();
+    await page.locator(".review-stack").waitFor();
     await button("Analisar").press("Enter");
     await button("Simular análise").press("Enter");
     await button("Cancelar").waitFor();
@@ -160,7 +163,7 @@ try {
   await page.clock.install();
   url.search="?retomar&comentarios&automacoes&review-auto&publish&publish-stale";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await row(4821).press("Enter");
   await analyze();
   await start.press("Enter");
@@ -171,7 +174,7 @@ try {
   await dialog.waitFor({state:"detached"});
   await page.getByText(/Pedido desatualizado/).first().waitFor();
   await page.clock.fastForward(300_001);
-  await button("Achados 2").click();
+  await tab("Achados 2").click();
   await start.press("Enter");
   await draft.waitFor();
   assert.equal(await draft.inputValue(),"Rascunho após falha da consulta");
@@ -190,17 +193,17 @@ try {
     await dialog.waitFor({state:"detached"});
   };
   const openTarget = async target => {
-    const label=await target.getAttribute("aria-label");
+    const label=await target.textContent();
     await target.press("Enter");
-    const project=await page.locator(".review-top strong").innerText();
-    const iid=await page.locator(".review-top .mono").innerText();
+    const project=await page.locator(".review-top .task-header-project").innerText();
+    const iid=(await page.locator(".review-session").getAttribute("aria-label")).replace("Revisão ","");
     assert(label.startsWith(project+" "+iid+" · "),label+" opened "+project+" "+iid);
   };
   const editDraft = async (target,text,card=false) => {
     await openTarget(target);
-    await page.getByLabel("Arquivo do diff").waitFor();
+    await page.locator(".review-stack").waitFor();
     if(card){
-      if(await button("Contexto").isVisible())await button("Contexto").click();
+      await details();
       await button("Vincular PI-6034").click();
       await button("Comparar com o card").waitFor();
       if(card==="link")await page.locator(".review-tabs button").first().click();
@@ -219,7 +222,7 @@ try {
   };
   const reopen = async target => {
     await openTarget(target);
-    await button("Achados 2").click();
+    await tab("Achados 2").click();
     await start.click();
     await dialog.waitFor();
   };
@@ -246,7 +249,7 @@ try {
   for(const via of ["auto","ask"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue="+via+"&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     if(via==="auto")await main.waitFor();
     await query();
     await editDraft(sibling,"private edit");
@@ -276,7 +279,7 @@ try {
   ]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     const edits=[[sibling,"edit B"],[row(4822),"edit A2"],[main,"edit A1"]];
     for(const [target,text] of edits){
@@ -290,13 +293,13 @@ try {
     await failWith(command+":"+reason);
     if(command==="read_review_diff")await main.press("Enter");
     if(command==="prepare_discussions")await start.click();
-    if(command==="prepare_investigation")await button("Investigar no projeto").click();
+    if(command==="prepare_investigation"){await details();await button("Investigar no projeto").click();}
     if(command==="analyze_review"){
       await button("Analisar").click();
       await button("Simular análise").click();
     }
     if(command==="clear_review_history" || command==="review_requirement"){
-      if(await button("Contexto").isVisible())await button("Contexto").click();
+      await details();
       if(command==="clear_review_history"){
         await page.getByText("Limpar histórico desta versão").click();
         await button("Apagar histórico local").click();
@@ -327,7 +330,7 @@ try {
     const configured=reason!=="no-projects";
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule"+(configured?"":"&no-review-projects");
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     if(configured)await query();
     await page.locator(".nav-automations").click();
     await failWith(op+":"+(configured?reason:"credential_unconfirmed"));
@@ -343,12 +346,12 @@ try {
     await modal.getByText(/Alteração não confirmada/).waitFor();
     assert(!(await modal.innerText()).includes(reason));
     const recovery=reason==="account_changed"?"A conta mudou ou o GitLab recusou o acesso. Reabra Automações."
-      :configured?"Confira a conexão com o GitLab. No Quadro, em Para revisar, escolha Tentar novamente."
+      :configured?"Confira a conexão com o GitLab. Na página de MRs, em Para você revisar, escolha Tentar novamente."
       :"Confira a conexão com o GitLab e tente novamente.";
     assert((await modal.innerText()).includes("Alteração não confirmada. "+recovery));
     await page.keyboard.press("Escape");
     await modal.waitFor({state:"detached"});
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     if(!configured)continue;
     await page.locator(".incoming header button.btn").waitFor();
     assert.equal(await main.count()+await sibling.count(),0);
@@ -364,7 +367,7 @@ try {
   // A connection loss reported between two simulated posts must preserve the receipt.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   await editDraft(main,"private edit");
   await dialog.getByLabel("Selecionar achado 2").check();
@@ -383,7 +386,7 @@ try {
   // A mismatched configured account must stop the timer before the rule check.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule&wrong-book";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   await main.waitFor();
   await tick();
@@ -394,7 +397,7 @@ try {
   for(const response of ["account_changed","no-token","offline"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(sibling,"before recovery");
     await failWith("credential");
@@ -415,7 +418,7 @@ try {
   for(const recoverFirst of [false,true]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(sibling,"closed B");
     await escape();
@@ -444,17 +447,17 @@ try {
 
   // A queued question is private until the exact diff has opened again.
   const questionField=page.getByLabel("Pergunta sobre a revisão");
-  const conversationTab=page.getByRole("button",{name:/^Conversa/});
+  const conversationTab=page.getByRole("tab",{name:/^Conversa/});
   for(const [failure,action] of [
     ["stale","recover"],["origin","recover"],["credential_unconfirmed","recover"],["origin","replace"],
     ["origin","deny"],["account_changed","discard"],["denied","discard"],["removed","discard"],
   ]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await openTarget(main);
-    await page.getByLabel("Arquivo do diff").waitFor();
+    await page.locator(".review-stack").waitFor();
     await conversationTab.click();
     await questionField.fill("private question");
     await back();
@@ -484,7 +487,7 @@ try {
     if(action==="deny")await page.locator(".review-session").waitFor({state:"detached"});
     else{
       await page.locator(".review-tabs button").first().click();
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
       await conversationTab.click();
       assert.equal(await questionField.inputValue(),action==="recover"?"private question":action==="replace"?"new question":"");
       if(action==="recover"){
@@ -501,7 +504,7 @@ try {
   if(!personal)for(const mode of ["hold-context","card-temporary","new-grant","new-stamp","discard"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(main,"card edit",true);
     await escape();
@@ -539,7 +542,7 @@ try {
       await button("Conferir novamente").press("Enter");
       await page.waitForFunction(()=>document.querySelector(".review-compose textarea")?.value==="hidden card question");
       assert(await questionField.evaluate(node=>node===document.activeElement));
-      await button("Contexto").click();
+      await details();
       assert.match(await page.locator(".review-requirement").innerText(),/descarta.*perguntas.*rascunhos.*projeto/i);
       await button("Revogar no projeto").click();
       await page.getByText(/pergunta.*descartada/i).waitFor();
@@ -557,7 +560,7 @@ try {
   for(const mode of ["manual","ask","auto","revision"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue="+mode+"&copies";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     if(mode==="auto" || mode==="revision")await main.waitFor();
     await query();
     await editDraft(main,"copy edit");
@@ -599,7 +602,7 @@ try {
   ]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue="+mode+"&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     if(mode==="auto" || mode==="revision")await main.waitFor();
     await query();
     const second=row(4822);
@@ -628,8 +631,8 @@ try {
     const target=order==="outside"?sibling:main;
     await openTarget(target);
     if(operation==="clear"){
-      await page.getByLabel("Arquivo do diff").waitFor();
-      await button("Contexto").click();
+      await page.locator(".review-stack").waitFor();
+      await details();
       await page.getByText("Limpar histórico desta versão").click();
       await button("Apagar histórico local").click();
     }
@@ -650,13 +653,13 @@ try {
       await alert.waitFor();
       assert.match(await alert.innerText(),/confirmar o acesso.*Atualizar/s,operation);
       assert.equal(await page.locator(".review-body").count(),0);
-      assert.equal(await page.getByLabel("Arquivo do diff").count(),0);
+      assert.equal(await page.locator(".review-stack").count(),0);
       assert.equal(await dialog.count(),0);
       const reads=await calls("read_review_diff");
       await button("Atualizar").press("Enter");
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
       assert.equal(await calls("read_review_diff"),reads+1);
-      await button("Achados 2").click();
+      await tab("Achados 2").click();
       await start.click();
       await checkDraft("first");
       await escape();
@@ -694,13 +697,13 @@ try {
   ]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(main,"old analysis");
     await escape();
     await conversationTab.click();
     await questionField.fill("original");
-    await button("Contexto").click();
+    await details();
     await failWith("hold-clear");
     await page.getByText("Limpar histórico desta versão").click();
     await button("Apagar histórico local").click();
@@ -743,7 +746,7 @@ try {
       else if(proof==="scoped")await page.getByText(/Desatualizado desde/).first().waitFor();
       else{
         await row(4900).waitFor();
-        assert.match(await main.getAttribute("aria-label"),/ · Revisar$/);
+        assert.match(await main.textContent(),/ · Com você$/);
       }
     }else if(proof==="query"){
       await query();
@@ -753,16 +756,16 @@ try {
       await checkDraft("old analysis");
     }else{
       await openTarget(proof==="other"?sibling:proof==="project"?row(4822):main);
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
       await conversationTab.click();
       await questionField.fill("fresh question");
       await release();
       await page.clock.fastForward(100);
       if(reason==="success"){
         await page.waitForFunction(()=>window.__calls.read_review_diff>=3);
-        await page.getByLabel("Arquivo do diff").waitFor();
+        await page.locator(".review-stack").waitFor();
         await conversationTab.click();
-        assert.equal(await button("Achados 2").count(),0);
+        assert.equal(await tab("Achados 2").count(),0);
       }
       assert.equal(await questionField.inputValue({timeout:1500}),"fresh question");
       await back();
@@ -784,11 +787,11 @@ try {
   if(!personal)for(const grant of ["project","review","none"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=revision&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await main.waitFor();
     await openTarget(main);
-    await page.getByLabel("Arquivo do diff").waitFor();
-    await button("Contexto").click();
+    await page.locator(".review-stack").waitFor();
+    await details();
     if(grant==="none"){
       await button("Informar card").click();
       await button("Sem card").click();
@@ -806,9 +809,9 @@ try {
     await failWith("new-sha");
     await tick();
     await openTarget(main);
-    await page.getByLabel("Arquivo do diff").waitFor();
-    await button("Contexto").click();
-    await page.getByText(/Versão dddddddd/).waitFor();
+    await page.locator(".review-stack").waitFor();
+    await details();
+    await page.locator(".review-side summary").filter({hasText:"dddddddd"}).waitFor();
     if(grant==="none"){
       await button("Informar card").waitFor();
       assert.equal(await button("Vincular PI-6034").count(),0);
@@ -827,7 +830,7 @@ try {
   if(!personal)for(const mode of ["same","new-grant","no-history"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(main,"private card edit",true);
     await failWith("credential");
@@ -839,11 +842,11 @@ try {
     await openTarget(main);
     await page.getByText("PI-6034 · Incluído",{exact:true}).first().waitFor();
     if(mode==="same"){
-      await button("Achados 2").click();
+      await tab("Achados 2").click();
       await start.click();
       await checkDraft("private card edit");
     }else{
-      assert.equal(await button("Achados 2").count(),0);
+      assert.equal(await tab("Achados 2").count(),0);
       assert.equal(await calls("restore"),0);
       assert.doesNotMatch(await page.content(),/private card edit/);
     }
@@ -863,7 +866,7 @@ try {
     const withdrawn=["hold-removed","hold-revision"].includes(failure);
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue="+mode+(withdrawn?"":"&single-rule");
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     if(mode==="auto")await main.waitFor();
     await query();
     await editDraft(sibling,"private B");
@@ -922,7 +925,7 @@ try {
   for(const card of personal?[false]:[false,true]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(main,"private suspended",card);
     await escape();
@@ -940,12 +943,12 @@ try {
     await failWith(null);
     await query();
     await openTarget(main);
-    await page.getByLabel("Arquivo do diff").waitFor();
+    await page.locator(".review-stack").waitFor();
     if(card){
-      await button("Contexto").click();
+      await details();
       await button("Vincular PI-6034").waitFor();
     }else{
-      await button("Achados 2").click();
+      await tab("Achados 2").click();
       await start.click();
       await draft.waitFor();
       assert.notEqual(await draft.inputValue(),"private suspended");
@@ -957,7 +960,7 @@ try {
   for(const reason of ["not_requested","denied","superseded"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(main,"old A");
     await escape();
@@ -974,13 +977,13 @@ try {
       await checkDraft("old A");
     }else{
       await openTarget(sibling);
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
     }
     await page.evaluate(code=>window.__releaseDiff(code),reason==="superseded"?"denied":reason);
     await page.clock.fastForward(100);
     if(reason==="superseded")await checkDraft("old A");
     else{
-      assert(await page.getByLabel("Arquivo do diff").isVisible());
+      assert(await page.locator(".review-stack").isVisible());
       await back();
       await sibling.waitFor();
       assert.equal(await main.count(),0);
@@ -996,7 +999,7 @@ try {
   for(const recovered of [false,true]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await failWith("hold-diff");
     await openTarget(main);
@@ -1018,16 +1021,16 @@ try {
   // A successful listing started before completion cannot put A back in the queue.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   await failWith("hold-success");
   await tick();
   await page.waitForFunction(()=>typeof window.__releaseIdentity==="function");
   await failWith(null);
   await openTarget(main);
-  await page.getByLabel("Arquivo do diff").waitFor();
-  if(await button("Contexto").isVisible())await button("Contexto").click();
-  await button("Concluir no Maestro").click();
+  await page.locator(".review-stack").waitFor();
+  await details();
+  await button("Concluir revisão").click();
   await button("Concluídos (1)").waitFor();
   await page.evaluate(()=>window.__releaseIdentity());
   await page.clock.fastForward(100);
@@ -1038,15 +1041,15 @@ try {
   // Completing B must not conceal a pending project refusal for A.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   await failWith("hold-denied");
   await tick();
   await page.waitForFunction(()=>typeof window.__releaseIdentity==="function");
   await openTarget(sibling);
-  await page.getByLabel("Arquivo do diff").waitFor();
-  if(await button("Contexto").isVisible())await button("Contexto").click();
-  await button("Concluir no Maestro").click();
+  await page.locator(".review-stack").waitFor();
+  await details();
+  await button("Concluir revisão").click();
   await page.locator(".review-session").waitFor({state:"detached"});
   await main.waitFor();
   await page.clock.fastForward(100);
@@ -1065,7 +1068,7 @@ try {
   ]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue="+mode+"&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     if(mode==="auto")await main.waitFor();
     await query();
     await editDraft(sibling,"private edit B");
@@ -1079,14 +1082,14 @@ try {
     if(action==="query")await query();
     else{
       await openTarget(main);
-      await page.getByLabel("Arquivo do diff").waitFor();
-      if(await button("Contexto").isVisible())await button("Contexto").click();
+      await page.locator(".review-stack").waitFor();
+      await details();
       if(action==="clear"){
         await page.getByText("Limpar histórico desta versão").click();
         await button("Apagar histórico local").click();
         await page.getByText("Histórico desta versão apagado.").waitFor();
         await back();
-      }else await button("Concluir no Maestro").click();
+      }else await button("Concluir revisão").click();
       await page.locator(".review-session").waitFor({state:"detached"});
     }
     await sibling.waitFor();
@@ -1121,7 +1124,7 @@ try {
   for(const mode of ["ask","auto","revision"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue="+mode+"&single-rule";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     if(mode!=="ask")await main.waitFor();
     await query();
     await editDraft(sibling,"edit B");
@@ -1165,7 +1168,7 @@ try {
   // Opening without available lines still allows local completion.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   await editDraft(main,"private edit");
   await escape();
@@ -1173,11 +1176,11 @@ try {
   await main.and(page.locator(":focus")).waitFor();
   await failWith("empty-patch");
   await openTarget(main);
-  await button("Achados 2").click();
+  await tab("Achados 2").click();
   assert.equal(await start.count(),0);
   assert(await button("Analisar").isDisabled());
-  if(await button("Contexto").isVisible())await button("Contexto").click();
-  await button("Concluir no Maestro").click();
+  await details();
+  await button("Concluir revisão").click();
   await page.locator(".review-session").waitFor({state:"detached"});
   assert.equal(await calls("set_review_done"),1);
   assert.equal(await calls("publish_discussions"),0);
@@ -1188,11 +1191,11 @@ try {
   for(const phase of ["initial","edited","denied"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     if(phase==="initial"){
       await openTarget(main);
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
       await analyze();
       await button("Cancelar").waitFor({state:"detached"});
       await failWith("limited");
@@ -1229,11 +1232,11 @@ try {
   // The first rule detects the switch before the second rule can start.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask&single-rule&two-rules";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   await editDraft(sibling,"edit B");
   await escape();
-  await page.getByRole("button",{name:/^Conversa/}).click();
+  await page.getByRole("tab",{name:/^Conversa/}).click();
   const question=page.getByLabel("Pergunta sobre a revisão");
   await question.fill("private question");
   await back();
@@ -1256,7 +1259,7 @@ try {
   assert.equal(await recent.count(),0);
   await page.locator(".automations header button").click();
   await openTarget(sibling);
-  await page.getByRole("button",{name:/^Conversa/}).click();
+  await page.getByRole("tab",{name:/^Conversa/}).click();
   assert.equal(await question.inputValue(),"");
   console.log("Account switch clears private activity and questions and stops next rule OK");
 
@@ -1264,7 +1267,7 @@ try {
   for(const phase of ["closed","same","edited","pending","preview"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(main,"original edit");
     if(phase==="preview"){
@@ -1316,7 +1319,7 @@ try {
   for(const phase of ["restore","prepare","queue-only"]){
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await query();
     await editDraft(main,"private edit");
     await failWith("hold");
@@ -1349,7 +1352,7 @@ try {
   // A closed editor cannot invalidate a newer analysis in the same session.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   await editDraft(main,"previous analysis");
   await escape();
@@ -1375,7 +1378,7 @@ try {
   // Manual actions must suspend the review even before a queue refresh.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=manual";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   if(!await page.locator(".sidebar[data-collapsed]").count())await page.keyboard.press("Control+Shift+l");
   await page.locator(".sidebar[data-collapsed]").waitFor();
@@ -1384,14 +1387,14 @@ try {
     await back();
     await target.and(page.locator(":focus")).waitFor();
   };
-  const context=async()=>{if(await button("Contexto").isVisible())await button("Contexto").click();};
+  const context=async()=>{await details();};
   const otherMr=row(4822);
   for(const [target,text] of [[sibling,"other project"],[otherMr,"other request"]]){
     await editDraft(target,text);
     await leaveEditor(target);
   }
   await main.press("Enter");
-  await page.getByLabel("Arquivo do diff").waitFor();
+  await page.locator(".review-stack").waitFor();
   if(!personal){
     await context();
     await button("Vincular PI-6034").click();
@@ -1408,7 +1411,7 @@ try {
       await button("Analisar").click();
       await button("Simular análise").click();
     }else if(action==="question"){
-      await page.getByRole("button",{name:/^Conversa/}).click();
+      await page.getByRole("tab",{name:/^Conversa/}).click();
       await page.getByLabel("Pergunta sobre a revisão").fill("Conferir o limite?");
       await button("Simular pergunta").click();
     }else if(action==="clear" || action==="previous"){
@@ -1425,7 +1428,7 @@ try {
     assert.equal(await page.locator(".review-body").count(),0,action);
     await failWith(null);
     await button("Atualizar").click();
-    await button("Achados 2").click();
+    await tab("Achados 2").click();
     await start.click();
     await checkDraft("private edit");
     await escape();
@@ -1443,14 +1446,15 @@ try {
 
   // Missing metadata is not a confirmed version change.
   await openTarget(main);
-  await page.getByLabel("Arquivo do diff").waitFor();
+  await page.locator(".review-stack").waitFor();
   await failWith("prepare_investigation:investigation_metadata_unconfirmed");
+  await details();
   await button("Investigar no projeto").click();
   await page.getByText(/Não foi possível confirmar os dados da versão/).waitFor();
   assert.equal(await page.locator(".investigation-dialog,.review-body,.publish-dialog").count(),0);
   await failWith(null);
   await button("Atualizar").click();
-  await button("Achados 2").click();
+  await tab("Achados 2").click();
   await start.click();
   await checkDraft("private edit");
   await leaveEditor(main);
@@ -1466,18 +1470,19 @@ try {
   await leaveEditor(main);
 
   if(!personal){
-    const pdd=page.locator(".board-chip-work").filter({hasText:"PI-5877"});
-    await pdd.click();
+    // O filtro da página atravessa a perda e a volta do acesso.
+    const filter=page.locator(".list-page .board-search input");
+    await filter.fill("!4821");
     await main.waitFor();
     const moves=await calls("mepro_transition");
     await failWith("origin");
     await query();
     await main.waitFor({state:"detached"});
-    assert.equal(await pdd.getAttribute("aria-pressed"),"true");
+    assert.equal(await filter.inputValue(),"!4821");
     await failWith(null);
     await query();
     await main.waitFor();
-    assert.equal(await pdd.getAttribute("aria-pressed"),"true");
+    assert.equal(await filter.inputValue(),"!4821");
     await reopen(main);
     await checkDraft("private edit");
     assert.equal(await calls("mepro_transition"),moves);
@@ -1488,7 +1493,7 @@ try {
   // A newer manual query takes precedence over an unfinished rule.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   await failWith("hold-rule");
   await tick();
@@ -1505,7 +1510,7 @@ try {
   // A delayed check cannot list requests after its rule has been switched off.
   url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue=ask";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await page.locator(".nav-mrs").click();
   await query();
   const before=await calls("list_incoming_reviews");
   await failWith("hold-rule");
@@ -1529,7 +1534,7 @@ try {
     const manual=mode==="manual", both=failure==="check", lost=["denied","removed"].includes(failure);
     url.search="?retomar&comentarios&sibling&investigate&automacoes&publish&draft-queue="+mode;
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     // Resuming author tasks can advance their own cards before the review opens.
     if(!personal)await page.waitForFunction(()=>window.__calls.mepro_transition===2);
     const moves=await calls("mepro_transition");
@@ -1622,11 +1627,11 @@ try {
       await failWith("card-origin");
       await main.press("Enter");
       await page.locator(".review-session > [role=alert]").getByText(/Atualizar/).waitFor();
-      assert.equal(await page.getByLabel("Arquivo do diff").count(),0);
+      assert.equal(await page.locator(".review-stack").count(),0);
       assert.equal(await start.count(),0);
       await failWith(null);
       await button("Atualizar").click();
-      await button("Achados 2").click();
+      await tab("Achados 2").click();
       await start.click();
       await checkDraft("private edit");
     }

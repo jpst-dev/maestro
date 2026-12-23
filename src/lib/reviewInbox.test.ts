@@ -20,9 +20,6 @@ it("one_target_two_views", () => {
 });
 it("pdd_scope and search", () => {
   for (const q of ["loja", "!42", "Ana", "cobranca", "PF-123"]) expect(filterReviews([mr], q)).toHaveLength(1);
-  expect(filterReviews([mr], "", "p")).toHaveLength(1);
-  expect(filterReviews([mr], "", "w:PI-1")).toHaveLength(0);
-  expect(filterReviews([{ ...mr, works: ["PI-1"] }], "Ana", "w:PI-1")).toHaveLength(1);
 });
 
 it("does not add an unconfirmed completion to the action queue", () => {
