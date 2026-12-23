@@ -278,7 +278,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             session={session}
             active={active}
             slash={slash}
-            locked={asking}
+            asking={asking}
             working={working}
             suggestion={suggestion}
             onSend={onSend}
@@ -616,7 +616,7 @@ function Composer({
   session,
   active,
   slash,
-  locked,
+  asking,
   working,
   suggestion,
   onSend,
@@ -626,13 +626,16 @@ function Composer({
   session: Session;
   active: boolean;
   slash: SlashItem[];
-  locked: boolean;
+  asking: boolean;
   working: boolean;
   suggestion: string | null;
   onSend: Props["onSend"];
   onKeys: Props["onKeys"];
   onCommand: Props["onCommand"];
 }) {
+  // Sem o Claude, o terminal é um shell e o texto rodaria como comando. O rascunho fica no campo.
+  const exited = session.status === "exited";
+  const locked = asking || exited;
   const [text, setTextState] = useState(() => drafts.get(session.id) ?? "");
   const setText = (t: string) => {
     drafts.set(session.id, t);
@@ -827,10 +830,12 @@ function Composer({
     ref.current?.focus();
   };
   const modeBlocked =
-    session.status === "exited" ? "O Claude não está rodando nesta sessão" : locked ? "Responda ao pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
+    exited ? "O Claude não está rodando nesta sessão" : asking ? "Responda ao pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
 
   const offer = !locked && !working && !text && !files.length ? suggestion : null;
-  const placeholder = locked
+  const placeholder = exited
+    ? "O Claude não está rodando nesta sessão"
+    : asking
     ? "Responda ao pedido acima ou abra o terminal"
     : offer
       ? `${offer}   (→ para usar)`
@@ -900,7 +905,7 @@ function Composer({
           </button>
           <ModeMenu mode={session.permissionMode ?? null} disabled={modeBlocked} onPick={pickMode} />
           <span className="spacer" />
-          {session.status !== "exited" && <ModelMenu up session={session} onCommand={onCommand} />}
+          {!exited && <ModelMenu up session={session} onCommand={onCommand} />}
           {working && !text.trim() && !files.length ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
               <StopIcon />

@@ -6,9 +6,11 @@ import { invoke } from "./diagnostics";
 import { canResumeWith, commentsTail, decideFeedback, feedbackFor, type Feedback } from "./feedback";
 import { feedbackTransaction, observeNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
 import { currentReturn, deferredMeproRead, type MeproCard } from "./mepro";
+import { DRAFT_MESSAGE } from "./feedbackDelivery";
 import { openRequests } from "./permissions";
 import { resumeWithFollowup } from "./restore";
 import { saveSessions, type Settings } from "./storage";
+import { terminalDraft } from "./terminals";
 
 import { message } from "@tauri-apps/plugin-dialog";
 import { confirmScope, type RuleBook } from "./automationApi";
@@ -175,7 +177,12 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
       },
       write: (data) => invoke("pty_write", { id, data }),
       enter: () => invoke("pty_write", { id, data: "\r" }),
+      screenDraft: () => terminalDraft(id),
     }).then(result => {
+      if (result === "draft") {
+        if (notice.origin === "manual") void message(DRAFT_MESSAGE, { title: "Maestro" });
+        return;
+      }
       if (custom && (result === "cancelled" || result === "busy")) void message("Não foi possível confirmar o destino ou a regra. Confira a sessão antes de tentar de novo.", { title:"Automações" });
     });
   }, [setSessions, deferred]);
