@@ -1,12 +1,12 @@
 import type { Overlap } from "./overlap";
 import type { Session } from "../types";
-import { buildsOf, ciKey, crOf, feedbackKey, threadsKey, threadsLabel, type BuildState, type ChangeState } from "./board";
+import { pendingBase, buildsOf, ciKey, crOf, feedbackKey, threadsKey, threadsLabel, type BuildState, type ChangeState } from "./board";
 import { BACK_LABEL, backKey } from "./mepro";
 
 export const decisionGroups = ["Decidir agora", "Revisar", "Resultados novos"] as const;
-export type SummaryTarget = "task" | "pr" | "feedback" | "overlap";
+export type SummaryTarget = "task" | "pr" | "feedback" | "overlap" | "base";
 type Target = "terminal" | "chat" | "session" | SummaryTarget;
-type Kind = "input" | "uncertain" | "opening" | "error" | "failed" | "qa" | "review" | "conflict" | "ci" | "overlap" | "result";
+type Kind = "input" | "uncertain" | "opening" | "error" | "failed" | "qa" | "review" | "base" | "conflict" | "ci" | "overlap" | "result";
 type Reason = {
   kind: Kind;
   key: string;
@@ -36,7 +36,7 @@ export type DecisionInput = {
 
 const priority: Record<Kind, number> = {
   input: 0, uncertain: 1, opening: 2, error: 2, failed: 2,
-  qa: 3, review: 4, conflict: 5, ci: 6, overlap: 7, result: 8,
+  qa: 3, review: 4, base: 5, conflict: 5, ci: 6, overlap: 7, result: 8,
 };
 
 /** Só projeta sinais já disponíveis. O horário acompanha a causa, não a linha ou o último refresh. */
@@ -72,6 +72,8 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comp
       add("qa", BACK_LABEL[mepro.back], "Ver retorno", "task", backKey(mepro), session.attentionAt);
 
     const cr = crOf(mrs?.[id]);
+    const base = pendingBase(session, mrs?.[id]);
+    if (base && !cr) add("base", base.label, "Abrir Resumo", "base", base.key);
     if (cr?.state === "open") {
       const checked = checkedAt?.[id];
       const review = feedbackKey("changes", cr);
@@ -84,7 +86,8 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comp
         add("review", "Mudanças pedidas", "Ver revisão", "pr", review, checked);
       else if (cr.blocker === "discussions" && !cr.threads)
         add("review", "Discussões abertas", "Ver revisão", "pr", review + ":discussions", checked);
-      if (cr.conflict && !handling(conflict))
+      if (base) add("base", base.label, "Abrir Resumo", "base", base.key);
+      else if (cr.conflict && !handling(conflict))
         add("conflict", "Conflito de merge", "Ver conflito", "pr", conflict, checked);
       else if (cr.blocker === "rebase")
         add("conflict", "Precisa de rebase", "Ver revisão", "pr", conflict + ":rebase", checked);

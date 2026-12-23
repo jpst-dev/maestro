@@ -4,11 +4,12 @@
 //! do sistema, nunca em arquivo.
 
 use std::time::Duration;
+use crate::{mepro_budget as budget, mepro_pages as pages};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const API: &str = "https://mepro-api.mercadoe.rocks/v1";
+pub(crate) const API: &str = "https://mepro-api.mercadoe.rocks/v1";
 const KEYRING_SERVICE: &str = "claude-workspace-mepro";
 const FIELDS: [&str; 10] = ["key", "titulo", "macro", "tipo", "profundidade", "status", "status_categoria", "responsavel_nome", "pai_key", "raiz_key"];
 
@@ -37,7 +38,7 @@ pub struct Card {
 }
 
 /// Chave segura para pôr na URL e no filtro (só letras, números e `-`).
-fn valid_key(key: &str) -> Result<&str, String> {
+pub(crate) fn valid_key(key: &str) -> Result<&str, String> {
     if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         Ok(key)
     } else {
@@ -61,15 +62,61 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
-fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+thread_local! {
+    static POLLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REPORT_CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn with_report_cancel<T>(flag: std::sync::Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { REPORT_CANCEL.set(None); }
+    }
+    REPORT_CANCEL.set(Some(flag));
+    let _reset = Reset;
+    f()
+}
+
+pub(crate) fn report_active() -> bool {
+    REPORT_CANCEL.with_borrow(|flag| !flag.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+pub(crate) fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let read = budget::is_read(method.as_str(), path);
+    let generation = GENERATION.get();
+    let key = budget::operation(token, generation, method.as_str(), path, &body);
+    let send = || {
+        let mut status = 0;
+        let mut retry = None;
+        let answer = request(base, token, method, path, body, &mut status, &mut retry);
+        (status, retry, answer)
+    };
+    let current = || generation == 0 || connection().is_ok_and(|c| *c == generation);
+    if !read {
+        if !current() { return Err("A conexão com o ME.PRO mudou. Atualize o quadro.".into()); }
+        return send().2;
+    }
+    let result = budget::read(base, key, POLLING.get(), || current() && report_active(), send);
+    if !report_active() { return Err("cancelled".into()); }
+    result
+}
+
+fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>,
+           status: &mut u16, retry_after: &mut Option<u64>) -> Result<Value, String> {
+    let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
     let mut req = client.request(method, format!("{base}{path}")).bearer_auth(token);
     if let Some(b) = body {
         req = req.json(&b);
     }
-    let resp = req.send().map_err(|e| format!("Não foi possível falar com o ME.PRO: {e}"))?;
+    let resp = req.send().map_err(|e| {
+        if e.is_timeout() { *status = 504; return "ME.PRO respondeu 504"; }
+        "Não foi possível falar com o ME.PRO"
+    })?;
     let code = resp.status().as_u16();
     let retry = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(String::from);
+    *status = code;
+    *retry_after = retry.as_deref().and_then(|s| s.parse().ok());
     let v: Value = resp.json().unwrap_or(Value::Null);
     if code < 300 {
         return Ok(v);
@@ -78,14 +125,16 @@ fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Opti
     let title = v.get("title").and_then(Value::as_str).unwrap_or("");
     Err(match code {
         401 => "Token do ME.PRO inválido ou vencido".into(),
+        403 => "Sem acesso ao ME.PRO (403)".into(),
+        504 => "ME.PRO respondeu 504".into(),
         429 => format!("Muitas chamadas ao ME.PRO; tente em {}s", retry.as_deref().unwrap_or("60")),
         _ if !title.is_empty() => format!("ME.PRO: {title}"),
         _ => format!("ME.PRO respondeu {code}"),
     })
 }
 
-fn items(v: Value) -> Vec<Card> {
-    v.get("items").cloned().and_then(|i| serde_json::from_value(i).ok()).unwrap_or_default()
+fn items(rows: Vec<Value>) -> Result<Vec<Card>, String> {
+    serde_json::from_value(Value::Array(rows)).map_err(|_| pages::INVALID.into())
 }
 
 /// Confere o token (qualquer token válido lê as próprias permissões).
@@ -93,21 +142,35 @@ pub fn check(base: &str, token: &str) -> Result<(), String> {
     call(base, token, reqwest::Method::GET, "/me/permissions", None).map(|_| ())
 }
 
-/// Vários cards numa chamada só (o limite é de 60 leituras por minuto).
+/// Cada lote de chaves e cada cursor passam pela mesma cota.
 pub fn cards(base: &str, token: &str, keys: &[String]) -> Result<Vec<Card>, String> {
-    let keys: Vec<&String> = keys.iter().filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).take(100).collect();
-    if keys.is_empty() {
-        return Ok(vec![]);
+    let mut seen = std::collections::HashSet::new();
+    let keys: Vec<&String> = keys.iter().filter(|k| valid_key(k).is_ok() && seen.insert(k.as_str())).collect();
+    let mut out = vec![];
+    for batch in keys.chunks(100) {
+        let filtro = format!("key in ({})", batch.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "));
+        let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
+        out.extend(card_batch(|cursor| pages::post(base, token, &body, cursor), batch)?);
     }
-    let filtro = format!("key in ({})", keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "));
-    let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
-    call(base, token, reqwest::Method::POST, "/search", Some(body)).map(items)
+    Ok(out)
+}
+
+fn card_batch(read: impl FnMut(Option<&str>) -> Result<Value, String>, keys: &[&String]) -> Result<Vec<Card>, String> {
+    let cards = items(pages::collect(read, None, false)?)?;
+    let selected: Vec<_> = cards.into_iter().filter(|c| keys.iter().any(|key| key.as_str() == c.key)).collect();
+    if selected.iter().any(|c| c.status.as_deref().is_none_or(|s| s.trim().is_empty())) {
+        return Err(pages::INVALID.into());
+    }
+    Ok(selected)
 }
 
 /// Cards do usuário que ainda não foram concluídos, os mexidos por último primeiro.
 pub fn my_cards(base: &str, token: &str) -> Result<Vec<Card>, String> {
     let path = format!("/issues?responsavel=eu&atualizado_desde=-60d&limit=100&fields={}", FIELDS.join(","));
-    let mut list = items(call(base, token, reqwest::Method::GET, &path, None)?);
+    let mut list = items(pages::collect(|cursor| pages::get(base, token, &path, cursor), None, true)?)?;
+    if list.iter().any(|c| !matches!(c.status_categoria.as_deref(), Some("done" | "todo" | "in_progress"))) {
+        return Err(pages::INVALID.into());
+    }
     list.retain(|c| c.status_categoria.as_deref() != Some("done"));
     Ok(list)
 }
@@ -120,21 +183,36 @@ pub fn issue(base: &str, token: &str, key: &str) -> Result<Card, String> {
 
 fn search(base: &str, token: &str, filtro: String) -> Result<Vec<Card>, String> {
     let body = json!({ "filtro": filtro, "fields": FIELDS, "limit": 100 });
-    call(base, token, reqwest::Method::POST, "/search", Some(body)).map(items)
+    items(pages::collect(|cursor| pages::post(base, token, &body, cursor), None, false)?)
 }
 
-/// Filhos diretos do card.
+fn children_for_transition(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
+    let list = children(base, token, key)?;
+    if list.iter().any(|c| c.status.as_deref().is_none_or(|s| s.trim().is_empty())) {
+        return Err("Lista de tarefas incompleta. O status do pai foi mantido.".into());
+    }
+    Ok(list)
+}
+
 pub fn children(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
-    search(base, token, format!("parent = {}", valid_key(key)?))
+    let list = search(base, token, format!("parent = {}", valid_key(key)?))?;
+    if list.iter().any(|c| c.pai_key.as_deref() != Some(key) || c.key == key) {
+        return Err(pages::INVALID.into());
+    }
+    Ok(list)
 }
 
-/// Filhos e netos numa lista plana (cada um com o `pai_key`), em duas buscas no máximo.
-// ponytail: uma página de 100 por nível; PDD com mais de 100 tarefas pede paginação.
+/// Dois níveis. Uma página ausente invalida a árvore toda.
 pub fn tree(base: &str, token: &str, key: &str) -> Result<Vec<Card>, String> {
     let mut list = children(base, token, key)?;
-    if !list.is_empty() {
-        let keys = list.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join(", ");
-        let grand = search(base, token, format!("parent in ({keys})"))?;
+    let parents: Vec<_> = list.iter().map(|c| c.key.clone()).collect();
+    let mut seen: std::collections::HashSet<_> = parents.iter().cloned().collect();
+    seen.insert(key.to_owned());
+    for batch in parents.chunks(100) {
+        let grand = search(base, token, format!("parent in ({})", batch.join(", ")))?;
+        if grand.iter().any(|c| c.pai_key.as_ref().is_none_or(|p| !batch.contains(p)) || !seen.insert(c.key.clone())) {
+            return Err(pages::INVALID.into());
+        }
         list.extend(grand);
     }
     Ok(list)
@@ -159,13 +237,13 @@ fn task_name(project: &str, title: &str) -> String {
 /// uma (tipo Tarefa, subtipo Desenvolvimento). O responsável é quem cria.
 pub fn bug_task(base: &str, token: &str, bug: &str, project: &str, title: &str) -> Result<Card, String> {
     let prefix = fold(&format!("[{project}]"));
-    if let Some(found) = children(base, token, bug)?.into_iter().find(|c| c.titulo.as_deref().is_some_and(|t| fold(t).starts_with(&prefix))) {
+    if let Some(found) = children_for_transition(base, token, bug)?.into_iter().find(|c| c.titulo.as_deref().is_some_and(|t| fold(t).starts_with(&prefix))) {
         return Ok(found);
     }
     let name = task_name(project, title);
     // Sem Time o ME.PRO não deixa mudar o status: a tarefa nasce com o do Bug.
     let mut dados = json!({ "tipo": "Tarefa", "subtipo": "pf_desenvolvimento" });
-    if let Ok(Some(team)) = team_of(base, token, bug) {
+    if let Some(team) = team_of(base, token, bug)? {
         dados["campos"] = json!({ "time": team });
     }
     let body = json!({
@@ -186,7 +264,8 @@ fn team_of(base: &str, token: &str, key: &str) -> Result<Option<String>, String>
     let mut key = valid_key(key)?.to_string();
     for _ in 0..6 {
         let v = call(base, token, reqwest::Method::GET, &format!("/issues/{key}?abas=campos"), None)?;
-        let team = v.get("campos").and_then(Value::as_array).and_then(|a| a.iter().find(|c| c.get("field_id").and_then(Value::as_str) == Some("team_id")));
+        let fields = v.get("campos").and_then(Value::as_array).ok_or("O ME.PRO não confirmou os campos do card")?;
+        let team = fields.iter().find(|c| c.get("field_id").and_then(Value::as_str) == Some("team_id"));
         if let Some(t) = team.and_then(|c| c.get("valor")).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
             return Ok(Some(t.to_string()));
         }
@@ -200,15 +279,22 @@ fn team_of(base: &str, token: &str, key: &str) -> Result<Option<String>, String>
 
 fn move_card(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
     let body = json!({ "new_status": status, "idempotency_key": uuid_v4() });
-    let v = call(base, token, reqwest::Method::POST, &format!("/issues/{key}/transition"), Some(body))?;
-    Ok(v.get("status").and_then(Value::as_str).unwrap_or(status).to_string())
+    // A poll can see the server-side change before the POST returns.
+    crate::automation_scheduler::own_transition(key);
+    let response = call(base, token, reqwest::Method::POST, &format!("/issues/{key}/transition"), Some(body));
+    crate::automation_scheduler::own_transition(key);
+    let v = response?;
+    if v["key"] != key || v["status"] != status {
+        return Err("O ME.PRO não confirmou a mudança. Atualize o quadro antes de tentar de novo.".into());
+    }
+    Ok(status.to_string())
 }
 
 /// Move o card; devolve o status novo. Card sem Time (o ME.PRO recusa mudar o
 /// status) recebe o Time do pai e o app tenta de novo.
 pub fn transition(base: &str, token: &str, key: &str, status: &str) -> Result<String, String> {
     match move_card(base, token, key, status) {
-        Err(e) if e.contains("campo Time") => {
+        Err(e) if status != "Ready for Testing" && e.contains("campo Time") => {
             let Some(team) = team_of(base, token, key)? else { return Err(e) };
             let body = json!({ "fields": { "team": team }, "idempotency_key": uuid_v4() });
             call(base, token, reqwest::Method::PATCH, &format!("/issues/{}", valid_key(key)?), Some(body))
@@ -221,8 +307,13 @@ pub fn transition(base: &str, token: &str, key: &str, status: &str) -> Result<St
 
 /// Status para onde o card pode ir (`destinos`). Sem par no Jira, é o
 /// conjunto inteiro de status do projeto do card.
-pub fn transitions(base: &str, token: &str, key: &str) -> Result<Vec<String>, String> {
+pub fn transitions(base: &str, token: &str, key: &str, expected_status: Option<&str>) -> Result<Vec<String>, String> {
     let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/transitions", valid_key(key)?), None)?;
+    if let Some(status) = expected_status
+        && (v["key"] != key || v["status_atual"] != status || !v["destinos"].as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+    {
+        return Err("O status ou os destinos do card não foram confirmados".into());
+    }
     Ok(v.get("destinos").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default())
 }
 
@@ -241,7 +332,11 @@ pub fn return_details(base: &str, token: &str, key: &str) -> Result<String, Stri
         out += "\nSem comentários.\n";
     }
     // Anexos (vídeo e prints do QA): só os nomes; baixar pede o link do ME.PRO.
-    if let Ok(a) = call(base, token, reqwest::Method::GET, &format!("/issues/{key}/attachments?limit=20"), None) {
+    let attachments = call(base, token, reqwest::Method::GET, &format!("/issues/{key}/attachments?limit=20"), None);
+    if attachments.as_ref().is_err_and(|e| e == budget::DEFERRED) {
+        return Err(budget::DEFERRED.into());
+    }
+    if let Ok(a) = attachments {
         let list = a.pointer("/anexos/itens").or_else(|| a.get("items")).and_then(Value::as_array).cloned().unwrap_or_default();
         if !list.is_empty() {
             out += "\n## Anexos (mais recentes primeiro)\n\n";
@@ -263,41 +358,50 @@ pub fn comment(base: &str, token: &str, key: &str, body: &str) -> Result<(), Str
     call(base, token, reqwest::Method::POST, &format!("/issues/{}/comments", valid_key(key)?), Some(req)).map(|_| ())
 }
 
-/// Primeira lista de objetos da resposta (a aba Desenvolvimento vem em
-/// `itens`, `items` ou dentro de um objeto, conforme a rota).
-fn first_list(v: &Value) -> Vec<Value> {
-    match v {
-        Value::Array(a) => a.clone(),
-        Value::Object(o) => ["itens", "items"]
-            .iter()
-            .find_map(|k| o.get(*k).and_then(Value::as_array).cloned())
-            .or_else(|| o.values().map(first_list).find(|l| !l.is_empty()))
-            .unwrap_or_default(),
-        _ => vec![],
-    }
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Deployment {
+    Confirmed,
+    Unconfirmed,
+    Unknown,
 }
 
-/// O código do card chegou ao trunk depois do último merge? Lê a aba
-/// Desenvolvimento: um deploy com sucesso no ambiente trunk mais novo que o
-/// último MR mergeado. Sem MR mergeado, não conta (o deploy pode ser antigo).
-pub fn deployed(base: &str, token: &str, key: &str) -> Result<bool, String> {
+/// Um horário posterior não prova inclusão. A aba observada pode não trazer
+/// o SHA implantado ou o caminho canônico. Nesse caso não há autorização.
+fn check_deployment(v: &Value, key: &str, expected: &crate::gitlab::MrIdentity) -> Deployment {
+    let tab = &v["desenvolvimento"];
+    let Some(items) = tab["itens"].as_array() else { return Deployment::Unknown };
+    let Some(sha) = expected.merge_commit_sha.as_deref().filter(|s| crate::gitlab::full_sha(s)) else {
+        return Deployment::Unknown;
+    };
+    if expected.role != crate::gitlab::MrRole::Own || expected.account_id == 0 || expected.project_id == 0 || expected.iid == 0
+        || v["key"] != key || tab["mais"] != false || !v["next_cursor"].is_null() || !tab["next_cursor"].is_null()
+        || v["mais"] == true || items.iter().any(|i| !i.is_object()) {
+        return Deployment::Unknown;
+    }
+    let repo = format!("{}/{}/-", expected.instance, expected.project);
+    let url = format!("{repo}/merge_requests/{}", expected.iid);
+    let linked = items.iter().any(|i| {
+        let d = &i["detalhe"];
+        i["tipo"] == "mr" && i["estado"] == "merged" && i["projeto"] == expected.project && i["url"] == url
+            && d["iid"] == expected.iid && d["so_citado_na_descricao"] == false
+            && d["origem"] == expected.branch && d["destino"] == expected.target_branch
+    });
+    if !linked {
+        return Deployment::Unconfirmed;
+    }
+    let prefix = format!("{repo}/deployments/");
+    let deployed = items.iter().any(|i| {
+        let id = i["url"].as_str().and_then(|s| s.strip_prefix(&prefix)).and_then(|s| s.parse::<u64>().ok());
+        i["tipo"] == "deploy" && i["estado"] == "successful" && i["projeto"] == expected.project
+            && id.is_some_and(|id| id > 0) && i["detalhe"]["ambiente"] == "trunk" && i["detalhe"]["sha"] == sha
+    });
+    if deployed { Deployment::Confirmed } else { Deployment::Unconfirmed }
+}
+
+fn deployed(base: &str, token: &str, key: &str, expected: &crate::gitlab::MrIdentity) -> Result<Deployment, String> {
     let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/development", valid_key(key)?), None)?;
-    let items = first_list(&v);
-    let text = |i: &Value, f: &str| i.get(f).and_then(Value::as_str).unwrap_or("").to_lowercase();
-    let detail = |i: &Value, f: &str| i.pointer(&format!("/detalhe/{f}")).and_then(Value::as_str).unwrap_or("").to_string();
-    // Datas ISO em UTC ("2026-12-14T13:07:29Z") comparam como texto.
-    let merged = items
-        .iter()
-        .filter(|i| text(i, "tipo") == "mr" && text(i, "estado") == "merged")
-        .map(|i| Some(detail(i, "mergeado_em")).filter(|d| !d.is_empty()).unwrap_or_else(|| i.get("quando").and_then(Value::as_str).unwrap_or("").to_string()))
-        .max();
-    let Some(merged) = merged else { return Ok(false) };
-    Ok(items.iter().any(|i| {
-        text(i, "tipo") == "deploy"
-            && text(i, "estado") == "successful"
-            && detail(i, "ambiente").eq_ignore_ascii_case("trunk")
-            && i.get("quando").and_then(Value::as_str).unwrap_or("") > merged.as_str()
-    }))
+    Ok(check_deployment(&v, key, expected))
 }
 
 /// UUID v4 (a API exige um na `idempotency_key`). Os bits aleatórios vêm do
@@ -314,26 +418,69 @@ fn entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, "token").map_err(|e| e.to_string())
 }
 
-fn stored() -> Result<String, String> {
+pub(crate) fn stored() -> Result<String, String> {
     entry()?.get_password().map_err(|_| "Conecte o ME.PRO nas Configurações".to_string())
+}
+
+// A leitura dos cards e cada ação derivada precisam usar a mesma conexão.
+// O identificador só vale nesta execução e não contém dados da credencial.
+static CONNECTION: std::sync::Mutex<u64> = std::sync::Mutex::new(1);
+
+fn connection() -> Result<std::sync::MutexGuard<'static, u64>, String> {
+    CONNECTION.lock().map_err(|_| "Conexão com o ME.PRO indisponível".into())
+}
+
+pub(crate) fn report_connection() -> u64 {
+    GENERATION.get()
+}
+
+pub(crate) fn token_for(expected: u64) -> Result<String, String> {
+    let current = connection()?;
+    if *current != expected {
+        return Err("A conexão com o ME.PRO mudou. Atualize o quadro.".into());
+    }
+    stored()
+}
+
+#[derive(Serialize)]
+pub struct CardBatch {
+    connection: u64,
+    cards: Vec<Card>,
 }
 
 /// Roda fora da thread da interface (as chamadas são bloqueantes).
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+    run(false, f).await
+}
+
+pub(crate) async fn run<T: Send + 'static>(polling: bool, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let generation = *connection()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        POLLING.set(polling);
+        GENERATION.set(generation);
+        let result = f();
+        GENERATION.set(0);
+        POLLING.set(false);
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn mepro_connect(token: String) -> Result<(), String> {
     blocking(move || {
         check(API, token.trim())?;
-        entry()?.set_password(token.trim()).map_err(|e| e.to_string())
+        let mut current = connection()?;
+        entry()?.set_password(token.trim()).map_err(|e| e.to_string())?;
+        *current += 1;
+        Ok(())
     })
     .await
 }
 
 #[tauri::command]
 pub fn mepro_disconnect() -> Result<(), String> {
+    let mut current = connection()?;
+    *current += 1;
     match entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -347,8 +494,12 @@ pub fn mepro_status() -> bool {
 }
 
 #[tauri::command]
-pub async fn mepro_cards(keys: Vec<String>) -> Result<Vec<Card>, String> {
-    blocking(move || cards(API, &stored()?, &keys)).await
+pub async fn mepro_cards(keys: Vec<String>, polling: Option<bool>) -> Result<CardBatch, String> {
+    run(polling.unwrap_or(false), move || {
+        let connection = *connection()?;
+        let cards = cards(API, &token_for(connection)?, &keys)?;
+        Ok(CardBatch { connection, cards })
+    }).await
 }
 
 #[tauri::command]
@@ -357,18 +508,21 @@ pub async fn mepro_my_cards() -> Result<Vec<Card>, String> {
 }
 
 #[tauri::command]
-pub async fn mepro_issue(key: String) -> Result<Card, String> {
-    blocking(move || issue(API, &stored()?, &key)).await
+pub async fn mepro_issue(key: String, connection: Option<u64>, polling: Option<bool>) -> Result<Card, String> {
+    run(polling.unwrap_or(false), move || issue(API, &connection.map_or_else(stored, token_for)?, &key)).await
 }
 
 #[tauri::command]
-pub async fn mepro_children(key: String) -> Result<Vec<Card>, String> {
-    blocking(move || children(API, &stored()?, &key)).await
+pub async fn mepro_children(key: String, connection: Option<u64>, polling: Option<bool>) -> Result<Vec<Card>, String> {
+    run(polling.unwrap_or(false), move || match connection {
+        Some(id) => children_for_transition(API, &token_for(id)?, &key),
+        None => children(API, &stored()?, &key),
+    }).await
 }
 
 #[tauri::command]
-pub async fn mepro_tree(key: String) -> Result<Vec<Card>, String> {
-    blocking(move || tree(API, &stored()?, &key)).await
+pub async fn mepro_tree(key: String, polling: Option<bool>) -> Result<Vec<Card>, String> {
+    run(polling.unwrap_or(false), move || tree(API, &stored()?, &key)).await
 }
 
 #[tauri::command]
@@ -382,23 +536,25 @@ pub async fn mepro_bug_task(bug: String, project: String, title: String) -> Resu
 }
 
 #[tauri::command]
-pub async fn mepro_transition(key: String, status: String) -> Result<String, String> {
-    blocking(move || transition(API, &stored()?, &key, &status)).await
+pub async fn mepro_transition(key: String, status: String, connection: u64) -> Result<String, String> {
+    blocking(move || {
+        transition(API, &token_for(connection)?, valid_key(&key)?, &status)
+    }).await
 }
 
 #[tauri::command]
-pub async fn mepro_transitions(key: String) -> Result<Vec<String>, String> {
-    blocking(move || transitions(API, &stored()?, &key)).await
+pub async fn mepro_transitions(key: String, expected_status: String, connection: u64, polling: Option<bool>) -> Result<Vec<String>, String> {
+    run(polling.unwrap_or(false), move || transitions(API, &token_for(connection)?, &key, Some(&expected_status))).await
 }
 
 #[tauri::command]
-pub async fn mepro_return_details(key: String) -> Result<String, String> {
-    blocking(move || return_details(API, &stored()?, &key)).await
+pub async fn mepro_return_details(key: String, polling: Option<bool>) -> Result<String, String> {
+    run(polling.unwrap_or(false), move || return_details(API, &stored()?, &key)).await
 }
 
 #[tauri::command]
-pub async fn mepro_deployed(key: String) -> Result<bool, String> {
-    blocking(move || deployed(API, &stored()?, &key)).await
+pub async fn mepro_deployed(key: String, expected: crate::gitlab::MrIdentity, connection: u64) -> Result<Deployment, String> {
+    run(true, move || deployed(API, &token_for(connection)?, &key, &expected)).await
 }
 
 #[tauri::command]
@@ -433,6 +589,8 @@ mod tests {
                     (200, r#"{"key":"PI-5877","titulo":"Obrigatoriedade","macro":"PI","tipo":"Iniciativa","profundidade":"iniciativa","raiz_key":"PI-5302","descricao":"d"}"#.into())
                 } else if url == "/issues/PI-5877/docs" {
                     (200, r#"{"docs":[{"texto":"a"},{"texto":"b"}]}"#.into())
+                } else if url == "/issues/PF-69?abas=campos" {
+                    (504, "{}".into())
                 } else if url == "/issues/PF-9?abas=campos" || url == "/issues/PI-8?abas=campos" {
                     (200, r#"{"key":"x","campos":[{"field_id":"team_id","nome":"Time","valor":"Time APIA"}]}"#.into())
                 } else if url == "/issues/PI-7?abas=campos" {
@@ -449,10 +607,16 @@ mod tests {
                 } else if url == "/issues" && req.method().as_str() == "POST" {
                     (201, r#"{"key":"PF-10","name":"[meweb] Correção"}"#.into())
                 } else if url == "/search" && body.contains("parent = PF-1\"") {
-                    (200, r#"{"items":[{"key":"PF-2","titulo":"[Meweb] Correção","pai_key":"PF-1"}]}"#.into())
+                    (200, r#"{"items":[{"key":"PF-2","titulo":"[Meweb] Correção","status":"In Development","pai_key":"PF-1"}]}"#.into())
+                } else if url == "/search" && body.contains("parent = PF-68") {
+                    (200, "[]".into())
+                } else if url == "/search" && body.contains("parent = PF-66") {
+                    (200, r#"{"items":[{"key":"PF-2","status":"In Development","pai_key":"PF-66"}],"next_cursor":"page2"}"#.into())
+                } else if url == "/search" && body.contains("parent = PF-67") {
+                    (200, r#"{"items":[{"key":"PF-2","status":"In Development","pai_key":"PF-67"}],"total":2}"#.into())
                 } else if url == "/search" && body.contains("parent in (PF-2)") {
                     (200, r#"{"items":[{"key":"PF-3","titulo":"neto","pai_key":"PF-2"}]}"#.into())
-                } else if url == "/search" && body.contains("parent = PF-9") {
+                } else if url == "/search" && (body.contains("parent = PF-9") || body.contains("parent = PF-69")) {
                     (200, r#"{"items":[]}"#.into())
                 } else if url == "/search" {
                     (200, format!(r#"{{"items":[{}]}}"#, card("PI-2", "todo")))
@@ -460,6 +624,10 @@ mod tests {
                     (200, format!(r#"{{"items":[{},{}]}}"#, card("PI-3", "in_progress"), card("PI-4", "done")))
                 } else if url == "/issues/PF-2/comments" && req.method().as_str() == "POST" {
                     (201, r#"{"id":"c1"}"#.into())
+                } else if url == "/issues/PF-71/comments?limit=10" {
+                    (200, r#"{"comentarios":{"itens":[{"corpo":"QA"}]}}"#.into())
+                } else if url == "/issues/PF-71/attachments?limit=20" {
+                    (429, "{}".into())
                 } else if url == "/issues/PF-2/comments?limit=10" {
                     (200, r#"{"key":"PF-2","comentarios":{"itens":[{"autor":"Otavio","corpo":"Retorno QA - 14/12/2026\nNão calcula.","criado_em":"2026-12-14T18:35:36Z"}],"next_cursor":null}}"#.into())
                 } else if url == "/issues/PF-2/attachments?limit=20" {
@@ -472,9 +640,11 @@ mod tests {
                         "/issues/PF-6/development" => format!("{mr},{},{}", deploy("2026-12-13T10:00:00Z", "trunk"), deploy("2026-12-14T15:00:00Z", "qa")),
                         _ => deploy("2026-12-14T15:00:00Z", "trunk"),
                     };
-                    (200, format!(r#"{{"key":"x","desenvolvimento":{{"itens":[{items}]}}}}"#))
+                    (200, format!(r#"{{"key":"{}","desenvolvimento":{{"mais":false,"itens":[{items}]}}}}"#, url.split('/').nth(2).unwrap()))
                 } else if url == "/issues/PF-2/transitions" {
                     (200, r#"{"key":"PF-2","status_atual":"In Development","destinos":["In Development","Code Review","Return QA"],"fonte":"me_pro"}"#.into())
+                } else if url == "/issues/PI-3/transition" {
+                    (200, r#"{"key":"PI-3"}"#.into())
                 } else if url == "/issues/PI-2/transition" {
                     (200, r#"{"key":"PI-2","status":"In Development","version":4}"#.into())
                 } else {
@@ -487,6 +657,160 @@ mod tests {
     }
 
     #[test]
+    fn my_cards_reads_all_pages_before_excluding_done() {
+        for count in [101, 201] {
+            let (base, log) = page_server(move |n| {
+                let end = (n * 100).min(count);
+                let items: Vec<_> = ((n - 1) * 100..end)
+                    .map(|i| {
+                        json!({
+                            "key":format!("PI-{i}"), "status_categoria":if i<100 {"done"} else {"todo"}
+                        })
+                    })
+                    .collect();
+                (
+                    200,
+                    json!({"items":items,"total":count,"next_cursor":(end<count).then(||format!("a /&+{n}"))}),
+                )
+            });
+            assert_eq!(my_cards(&base, "tok").unwrap().len(), count - 100);
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), count.div_ceil(100));
+            assert!(log[1].contains("cursor=a%20%2F%26%2B1") || log[1].contains("cursor=a+%2F%26%2B1"));
+            assert!(log.iter().all(|l| l.contains("responsavel=eu&atualizado_desde=-60d")));
+        }
+    }
+
+    fn page_server(reply: impl Fn(usize) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr());
+        let log = Arc::new(Mutex::new(vec![]));
+        let calls = log.clone();
+        std::thread::spawn(move || {
+            while let Ok(Some(mut req)) = server.recv_timeout(Duration::from_secs(3)) {
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let n = {
+                    let mut l = calls.lock().unwrap();
+                    l.push(format!("{} {body}", req.url()));
+                    l.len()
+                };
+                let (code, answer) = reply(n);
+                let _ = req.respond(tiny_http::Response::from_string(answer.to_string()).with_status_code(code));
+            }
+        });
+        (url, log)
+    }
+
+    #[test]
+    fn my_cards_missing_items_never_means_empty() {
+        for bad in [
+            json!({}),
+            json!({"items":null}),
+            json!({"items":{}}),
+            json!({"items":[{}]}),
+            json!({"items":[{"key":""}]}),
+        ] {
+            let (base, _) = page_server(move |_| (200, bad.clone()));
+            assert!(my_cards(&base, "tok").is_err());
+        }
+        let (base, _) = page_server(|_| (200, json!({"items":[]})));
+        assert!(my_cards(&base, "tok").unwrap().is_empty());
+    }
+
+    #[test]
+    fn short_page_repeated_cursor_and_page_two_failure() {
+        for kind in ["repeat", "failed", "duplicate", "ok"] {
+            let (base, _) = page_server(move |n| {
+                if n == 1 {
+                    (
+                        200,
+                        json!({"items":[{"key":"PI-1","status_categoria":"todo"}],"next_cursor":"abc"}),
+                    )
+                } else {
+                    match kind {
+                        "repeat" => (
+                            200,
+                            json!({"items":[{"key":"PI-2","status_categoria":"todo"}],"next_cursor":"abc"}),
+                        ),
+                        "duplicate" => (200, json!({"items":[{"key":"PI-1","version":3}]})),
+                        "failed" => (504, json!({})),
+                        _ => (200, json!({"items":[{"key":"PI-2","status_categoria":"todo"}]})),
+                    }
+                }
+            });
+            let result = my_cards(&base, "tok");
+            if kind == "ok" {
+                assert_eq!(result.unwrap().len(), 2)
+            } else {
+                assert!(result.is_err(), "{kind}")
+            }
+        }
+    }
+
+    #[test]
+    fn notice_blocks_parent_move_and_duplicate_bug_task_before_writes() {
+        let (base, log) = page_server(|n| match n {
+            1 | 2 => (200, json!({
+                "items":[{"key":"PF-2","status":"To Do","pai_key":"PF-1","titulo":"[Other] Test"}],
+                "next_cursor":null, "avisos":["Esta página traz 1 de 2."]
+            })),
+            _ => (200, json!({"key":"PF-3","campos":[]})),
+        });
+        let children = children_for_transition(&base, "tok", "PF-1");
+        let task = bug_task(&base, "tok", "PF-1", "meweb", "Test");
+        let requests = log.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|s| s.starts_with("/search ")));
+        assert!(children.is_err() && task.is_err());
+    }
+
+    #[test]
+    fn parent_transition_rejects_a_full_page_without_end_evidence() {
+        let (base, _) = page_server(|_| {
+            let items: Vec<_> = (0..100)
+                .map(|n| {
+                    json!({
+                        "key": format!("PI-{n}"), "pai_key": "PI-200", "status": "To Do"
+                    })
+                })
+                .collect();
+            (200, json!({"items":items}))
+        });
+        assert!(children_for_transition(&base, "test", "PI-200").is_err());
+    }
+
+    #[test]
+    fn incomplete_status_cannot_feed_track_card() {
+        let key = "PI-1".to_string();
+        assert!(card_batch(|_| Ok(json!({"items":[{"key":"PI-1"}]})), &[&key]).is_err());
+        let (base, _) = page_server(|_| (200, json!({"items":[{"key":"PI-1"}]})));
+        assert!(my_cards(&base, "test").is_err());
+    }
+
+    #[test]
+    fn batches_and_two_level_tree_follow_cursors() {
+        let (base, log) = page_server(|n| {
+            (
+                200,
+                json!({"items":[{"key":if n==1 {"PF-1"} else {"PF-101"},"status":"To Do"}]}),
+            )
+        });
+        let keys = (1..=101).map(|n| format!("PF-{n}")).collect::<Vec<_>>();
+        assert_eq!(cards(&base, "tok", &keys).unwrap().len(), 2);
+        assert_eq!(log.lock().unwrap().len(), 2);
+        let (base, log) = page_server(|n| {
+            (
+                200,
+                json!({"items":[{"key":format!("PI-{n}"),"pai_key":if n<=2 {"PI-0"} else {"PI-1"},"status":"To Do"}],"next_cursor":(n==1 || n==3).then_some("next")}),
+            )
+        });
+        assert_eq!(tree(&base, "tok", "PI-0").unwrap().len(), 4);
+        assert!(log.lock().unwrap()[1].contains(r#""cursor":"next""#));
+        assert!(log.lock().unwrap()[2].contains("parent in (PI-1, PI-2)"));
+    }
+
+    #[test]
     fn idempotency_key_e_uuid_v4() {
         let (a, b) = (uuid_v4(), uuid_v4());
         assert_ne!(a, b);
@@ -495,6 +819,111 @@ mod tests {
         assert!(parts[2].starts_with('4'), "{a}");
         assert!("89ab".contains(&parts[3][..1]), "{a}");
         assert!(a.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+    }
+
+    fn expected_mr() -> crate::gitlab::MrIdentity {
+        crate::gitlab::MrIdentity {
+            role: crate::gitlab::MrRole::Own, account_id: 7, project_id: 17, project: "group/app".into(),
+            instance: "https://gitlab.test".into(), iid: 42, branch: "feature/PF-5".into(),
+            target_branch: "develop".into(), head_sha: "a".repeat(40), merge_commit_sha: Some("b".repeat(40)),
+        }
+    }
+
+    #[test]
+    fn parent_move_needs_every_child_from_the_same_read() {
+        let (base, _) = fake();
+        assert!(children_for_transition(&base, "tok", "PF-66").is_err());
+        assert!(children_for_transition(&base, "tok", "PF-67").is_err());
+        assert!(children_for_transition(&base, "tok", "PF-68").is_err());
+        assert_eq!(children_for_transition(&base, "tok", "PF-1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stale_connection_cannot_read_a_replacement_credential() {
+        assert!(token_for(0).unwrap_err().contains("mudou"));
+    }
+
+    #[test]
+    fn deployment_requires_direct_link_and_exact_integrated_version() {
+        let expected = expected_mr();
+        // Evidência sintética. O contrato observado não garante um SHA no deploy.
+        let proof = json!({"key":"PF-5","desenvolvimento":{"mais":false,"itens":[
+            {"tipo":"mr","estado":"merged","projeto":"group/app","url":"https://gitlab.test/group/app/-/merge_requests/42",
+                "detalhe":{"iid":42,"so_citado_na_descricao":false,"origem":"feature/PF-5","destino":"develop"}},
+            {"tipo":"deploy","estado":"successful","projeto":"group/app","url":"https://gitlab.test/group/app/-/deployments/9",
+                "detalhe":{"ambiente":"trunk","sha":"b".repeat(40)}}
+        ]}});
+        let check = |v: &Value| check_deployment(v, "PF-5", &expected);
+        assert_eq!(check(&proof), Deployment::Confirmed);
+        assert_eq!(check_deployment(&proof, "PF-6", &expected), Deployment::Unknown);
+        for (field, change) in [
+            ("/0/detalhe/so_citado_na_descricao", json!(true)), ("/0/detalhe/so_citado_na_descricao", Value::Null),
+            ("/0/projeto", json!("other/app")), ("/0/detalhe/iid", json!(43)),
+            ("/0/url", json!("https://other/group/app/-/merge_requests/42")),
+            ("/1/url", json!("https://gitlab.test/other/app/-/deployments/9")), ("/1/projeto", json!("other/app")),
+            ("/1/detalhe/sha", json!("a".repeat(40))), ("/1/detalhe/sha", Value::Null),
+            ("/1/detalhe/ambiente", json!("qa")), ("/1/estado", json!("failed")),
+        ] {
+            let mut v = proof.clone();
+            *v["desenvolvimento"]["itens"].pointer_mut(field).unwrap() = change;
+            assert_ne!(check(&v), Deployment::Confirmed, "{field}");
+        }
+        for (field, value) in [("mais", json!(true)), ("next_cursor", json!("2")), ("itens", Value::Null)] {
+            let mut v = proof.clone();
+            v["desenvolvimento"][field] = value;
+            assert_eq!(check(&v), Deployment::Unknown);
+        }
+        let mut nul = expected.clone();
+        nul.merge_commit_sha = Some("0".repeat(40));
+        let mut empty = proof.clone();
+        empty["desenvolvimento"]["itens"][1]["detalhe"]["sha"] = json!("0".repeat(40));
+        assert_ne!(check_deployment(&empty, "PF-5", &nul), Deployment::Confirmed);
+        let mut stale = expected.clone();
+        stale.role = crate::gitlab::MrRole::Other;
+        assert_eq!(check_deployment(&proof, "PF-5", &stale), Deployment::Unknown);
+    }
+
+    #[test]
+    fn no_creation_after_incomplete_read_or_team_timeout() {
+        for key in ["PF-69", "PF-66", "PF-68"] {
+            let (base, seen) = fake();
+            assert!(bug_task(&base, "tok", key, "meweb", "Test").is_err());
+            assert!(!seen.lock().unwrap().iter().any(|l| l.starts_with("POST /issues ")));
+        }
+    }
+
+    #[test]
+    fn deferred_attachment_read_keeps_the_automatic_return_pending() {
+        let (base, _) = fake();
+        POLLING.set(true);
+        let result = return_details(&base, "tok", "PF-71");
+        POLLING.set(false);
+        assert_eq!(result.unwrap_err(), "MEPRO_READ_DEFERRED");
+    }
+
+    #[test]
+    fn card_batch_keeps_requested_cards_when_another_key_changes() {
+        let key = "PF-1".to_string();
+        let page = json!({"items":[{"key":"PF-99"},{"key":"PF-1","status":"Return QA"}],"total":2});
+        let cards = card_batch(|_| Ok(page.clone()), &[&key, &"PF-2".to_string()]).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].key, key);
+        assert_eq!(cards[0].status.as_deref(), Some("Return QA"));
+        assert!(card_batch(|_| Ok(json!({"items":[{"key":"pf-1"}]})), &[&key]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn card_batch_rejects_malformed_partial_or_duplicate_results() {
+        let key = "PF-1".to_string();
+        for page in [
+            json!({}), json!({"items":{}}), json!({"items":[],"next_cursor":"next"}),
+            json!({"items":[],"total":1}), json!({"items":[{"key":"PF-2"},{"key":"PF-2"}]}),
+            json!({"items":[{"key":"PF-2"}],"has_more":true}), json!({"items":[{"key":"PF-2"}],"mais":true}),
+            json!({"items":[{"key":"PF-1"},{"key":"PF-1"}]}),
+        ] {
+            assert!(card_batch(|_| Ok(page.clone()), &[&key]).is_err());
+        }
+        assert_eq!(card_batch(|_| Ok(json!({"items":[]})), &[&key]).unwrap(), vec![]);
     }
 
     #[test]
@@ -512,15 +941,17 @@ mod tests {
         let mine = my_cards(&base, "tok").unwrap();
         assert_eq!(mine.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["PI-3"]);
 
+        assert!(transition(&base, "tok", "PI-3", "In Development").is_err());
         assert_eq!(transition(&base, "tok", "PI-2", "In Development").unwrap(), "In Development");
         let last = seen.lock().unwrap().last().unwrap().clone();
         assert!(last.contains(r#""new_status":"In Development""#));
         assert!(!last.contains("maestro-"), "a chave precisa ser UUID: {last}");
-        assert_eq!(transitions(&base, "tok", "PF-2").unwrap(), ["In Development", "Code Review", "Return QA"]);
-        assert!(transitions(&base, "tok", "../x").is_err());
-        assert!(deployed(&base, "tok", "PF-5").unwrap(), "deploy no trunk depois do merge");
-        assert!(!deployed(&base, "tok", "PF-6").unwrap(), "trunk antes do merge e QA depois não contam");
-        assert!(!deployed(&base, "tok", "PF-7").unwrap(), "sem MR mergeado não conta");
+        assert_eq!(transitions(&base, "tok", "PF-2", Some("In Development")).unwrap(), ["In Development", "Code Review", "Return QA"]);
+        assert!(transitions(&base, "tok", "../x", None).is_err());
+        for key in ["PF-5", "PF-6", "PF-7"] {
+            assert_ne!(deployed(&base, "tok", key, &expected_mr()).unwrap(), Deployment::Confirmed);
+        }
+        assert!(transitions(&base, "tok", "PF-2", Some("Waiting for Build")).is_err());
         comment(&base, "tok", "PF-2", "*Evidência de teste – PF-2*").unwrap();
         let last = seen.lock().unwrap().last().unwrap().clone();
         assert!(last.starts_with("POST /issues/PF-2/comments ") && last.contains(r#""body":"*Evidência de teste – PF-2*""#) && last.contains("idempotency_key"), "{last}");

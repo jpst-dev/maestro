@@ -18,6 +18,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { UPDATE_CHANNELS, checkUpdate, effectiveChannel, useUpdate, type UpdateChannel } from "../lib/update";
 import { AgentIcon, AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
+import { ReviewPrivacySettings } from "./ReviewContext";
 import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
@@ -183,7 +184,10 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
       return;
     }
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      onSave(buildRef.current());
+    }, 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentProfiles, claudeArgs, codexArgs, codexModel, codexEffort, codexHookTrust, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView, updateChannel]);
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
@@ -196,19 +200,21 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   // Quem fecha as Configurações por fora (ex.: o botão "precisam de você") passa pela mesma pergunta.
   useEffect(() => {
     if (!leaveRef) return;
-    leaveRef.current = leave;
+    leaveRef.current = proceed => leave(() => { flushChanges(); proceed(); });
     return () => {
       leaveRef.current = null;
     };
   });
-  const back = () =>
-    leave(() => {
-      if (timer.current !== undefined) {
-        window.clearTimeout(timer.current);
-        onSave(buildRef.current());
-      }
-      onCancel();
-    });
+  const flushChanges = () => {
+    if (timer.current === undefined) return;
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+    onSave(buildRef.current());
+  };
+  const back = () => leave(() => {
+    flushChanges();
+    onCancel();
+  });
   // Esc volta, como fechava o diálogo.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -378,7 +384,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             >
               <input id="wt-template" className="mono" placeholder={DEFAULT_WORKTREE_TEMPLATE} value={worktreeTemplate} onChange={(e) => setWorktreeTemplate(e.target.value)} />
             </Row>
-            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint="No automático, o Claude corrige e faz push, até duas vezes por sessão." tip={FEEDBACK_HINT}>
+            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint={EDITION.mepro ? "Mesmo modo de Automações para revisão, CI, conflitos, QA e coordenador do PDD. No automático, o Claude pode corrigir e fazer push." : "Mesmo modo de Automações para revisão, CI e conflitos. No automático, o Claude pode corrigir e fazer push."} tip={FEEDBACK_HINT}>
               <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
                 {FEEDBACK_MODES.map(([id, label]) => (
                   <option key={id} value={id}>
@@ -509,6 +515,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               onToggle={() => toggle("mepro")}
             >
               <MeproToken connected={mepro} onChange={onMepro} />
+              {EDITION.mepro && <ReviewPrivacySettings />}
               {mepro && (
                 <>
                   <label htmlFor="mepro-flow">Quando a aba abre e o MR anda</label>
@@ -521,11 +528,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                   </select>
                   {meproFlow !== "off" && (
                     <>
-                      <p className="muted small hint">O status do card acompanha a aba e o MR. Card que já passou não volta.</p>
+                      <p className="muted small hint">No GitLab, só MRs de sua autoria movem o card. Mesmo no automático, o Maestro pede confirmação se a consulta não encontrar MR na branch reutilizada ou se encontrar o MR já mergeado.</p>
                       <details className="hint-more">
                         <summary>Ver os status de cada passo</summary>
                         <p className="muted small hint">
-                          Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando a aba Desenvolvimento mostra o deploy no trunk, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
+                          Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando o ME.PRO comprova que o trunk recebeu a versão integrada do MR da tarefa, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
                         </p>
                       </details>
                     </>

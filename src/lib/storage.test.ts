@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
 import { emptyHistory } from "./sessionHistory";
-import { loadHistory, loadProjects, loadSessions, loadSettings, saveHistory, saveSessions } from "./storage";
+import { loadHistory, loadProjects, loadSessions, loadSettings, saveSettings, saveHistory, saveSessions } from "./storage";
 
 const disk = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), save: vi.fn() }));
 const historyDisk = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), save: vi.fn() }));
@@ -40,6 +40,16 @@ it("migra configurações anteriores aos perfis e respeita exclusões", async ()
   disk.get.mockResolvedValueOnce({}).mockResolvedValueOnce({ agentProfiles: [] });
   expect((await loadSettings()).agentProfiles).toHaveLength(4);
   expect((await loadSettings()).agentProfiles).toEqual([]);
+});
+
+it("keeps both global automation modes on the existing settings record", async () => {
+  disk.get.mockResolvedValueOnce({ model: "saved" });
+  const before = await loadSettings();
+  expect([before.feedbackMode, before.meproFlow]).toEqual(["button", "ask"]);
+  await saveSettings({ ...before, feedbackMode: "auto", meproFlow: "off" });
+  expect(disk.set).toHaveBeenCalledTimes(1);
+  disk.get.mockResolvedValueOnce(disk.set.mock.calls[0][1]);
+  expect(await loadSettings()).toMatchObject({ feedbackMode: "auto", meproFlow: "off", model: "saved" });
 });
 
 describe("modo de retorno", () => {

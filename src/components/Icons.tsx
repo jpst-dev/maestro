@@ -2,6 +2,7 @@
 // Os nomes daqui são os usados no app; para um ícone novo, escolha em
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
+  ChartNoAxesColumn, LockKeyhole, Workflow,
   ArrowUp,
   Columns3,
   Rows3,
@@ -85,6 +86,7 @@ export const FilesIcon = make(Files);
 export const ChangesIcon = make(GitCompare);
 export const SearchIcon = make(Search);
 export const NewTaskIcon = make(SquarePen);
+export const AutomationIcon = make(Workflow);
 export const BoardIcon = make(SquareKanban);
 export const AttentionIcon = make(CircleHelp);
 export const ExpandIcon = make(Maximize2);
@@ -105,6 +107,9 @@ export const SendIcon = make(ArrowUp);
 export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);
+export const ReportIcon = make(ChartNoAxesColumn, 16);
+export const PrivateIcon = make(LockKeyhole, 13);
+
 /*
  * Marcas dos agentes na aba da sessão. Exceção à regra do Lucide: são os logos
  * das ferramentas, só para identificá-las. Desenhos do Lobe Icons

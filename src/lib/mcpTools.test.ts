@@ -214,7 +214,7 @@ describe("ferramentas", () => {
 
   it("read_session traz estado, PR e as últimas mensagens; list_sessions traz o PR", async () => {
     const sub: Session = { id: "sub", projectId: "p1", title: "PF-1 · Endpoint", status: "finished", branch: "feature/PF-1", cwd: "c", card: { key: "PF-1", url: "u" }, parent: "PI-6024" };
-    const cr = { provider: "gitlab" as const, number: 7, title: "PF-1", state: "open" as const, draft: false, webUrl: "https://gl/mr/7", targetBranch: "develop", headSha: "a", conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "failed" as const };
+    const cr = { provider: "gitlab" as const, gitlab: { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null }, number: 7, title: "PF-1", state: "open" as const, draft: false, webUrl: "https://gl/mr/7", targetBranch: "develop", headSha: "a", conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "failed" as const };
     const c = ctx({
       sessions: [...sessions, sub],
       changes: { sub: { cr } },
@@ -368,9 +368,23 @@ describe("mepro_comment", () => {
 describe("mr_reply", () => {
   const tab: Session = { id: "c", projectId: "p2", title: "PI-6034", status: "finished", branch: "feature/PI-6034", cwd: "C:/wt/PI-6034/meweb" };
 
+  const cr = {
+    provider: "gitlab" as const, gitlab: { ...{ role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null }, branch: tab.branch!, iid: 418 },
+    number: 418, title: "", state: "open" as const, draft: false, webUrl: "", targetBranch: "main", headSha: "a".repeat(40),
+    conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "none" as const,
+  };
+  it("blocks replies before the poll and when the MR belongs to someone else", async () => {
+    const replyThreads = vi.fn();
+    for (const changes of [undefined, { c: { cr: { ...cr, gitlab: { ...cr.gitlab, role: "other" as const } } } }]) {
+      const c = ctx({ sessionId: "c", sessions: [tab], changes, replyThreads });
+      expect((await runTool("mr_reply", { replies: [{ thread: "d1", body: "x" }] }, c)).ok).toBe(false);
+    }
+    expect(replyThreads).not.toHaveBeenCalled();
+  });
+
   it("manda as respostas da sessão para a janela de confirmação", async () => {
     const replyThreads = vi.fn(async () => "Respostas enviadas no MR !418: d1 (resolvido).");
-    const c = ctx({ sessionId: "c", sessions: [...sessions, tab], replyThreads });
+    const c = ctx({ sessionId: "c", sessions: [...sessions, tab], changes: { c: { cr } }, replyThreads });
     const r = await runTool("mr_reply", { replies: [{ thread: " d1 ", body: " Feito ", resolve: true }, { thread: "d2", body: "Mantive porque…" }] }, c);
     expect(r).toEqual({ ok: true, text: "Respostas enviadas no MR !418: d1 (resolvido)." });
     expect(replyThreads).toHaveBeenCalledWith("c", [{ thread: "d1", body: "Feito", resolve: true }, { thread: "d2", body: "Mantive porque…", resolve: false }]);

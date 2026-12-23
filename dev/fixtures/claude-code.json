@@ -1,4 +1,30 @@
 {
+  "reviewPolicy": {
+    "eligible": ["pending", "pending", "ok"],
+    "failed": ["pending", "failed"],
+    "latePolicy": ["pending", "ok", "ok"]
+  },
+  "privateAnswer": {
+    "type": "result", "subtype": "success", "is_error": false,
+    "usage": { "input_tokens": 820, "output_tokens": 96 },
+    "structured_output": {
+      "answer": "Teste o **valor exato do limite**. Com limite de 100, confira se 99, 100 e 101 pedem aprovação. A linha 43 passou de `>` para `>=`. Esse é o caso que distingue as duas versões."
+    }
+  },
+  "privateReview": {
+    "type": "result", "subtype": "success", "is_error": false,
+    "usage": { "input_tokens": 750, "output_tokens": 110 },
+    "structured_output": {
+      "covered": [0],
+      "findings": [{
+        "file": 0, "side": "new", "line": 43,
+        "impact": "Pedidos no limite passam a exigir aprovação extra.",
+        "evidence": "A comparação inclui o valor exato do limite.",
+        "suggestion": "Use uma comparação estrita se a regra valer apenas acima do limite.",
+        "test": "Confira valores abaixo, iguais e acima do limite."
+      }]
+    }
+  },
   "approval": {
     "hook_event_name": "PermissionRequest",
     "tool_name": "Bash",

@@ -1,17 +1,28 @@
-import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { flushSync } from "react-dom";
 import type { Session } from "../types";
-import { buildsOf, crOf, currentBuilds, type BuildState, type ChangeRequest, type ChangeState } from "./board";
+import { buildsOf, crOf, currentBuilds, sameReview, type BuildState, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
 import { canResumeWith, commentsTail, decideFeedback, feedbackFor, type Feedback } from "./feedback";
-import { feedbackTransaction, initialNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
+import { feedbackTransaction, observeNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
+import { currentReturn, deferredMeproRead, type MeproCard } from "./mepro";
 import { openRequests } from "./permissions";
 import { resumeWithFollowup } from "./restore";
 import { saveSessions, type Settings } from "./storage";
 
+import { message } from "@tauri-apps/plugin-dialog";
+import { confirmScope, type RuleBook } from "./automationApi";
+import { feedbackPolicy, handledInAnotherSession } from "./ruleRuntime";
+import { safeRequest, type Rule } from "./rulePolicy";
+
 type Snapshot = {
+  book: RuleBook | undefined;
   sessions: Session[];
   settings: Settings;
+  meproAccount: number;
+  cardsAt: number;
+  cards: Record<string, MeproCard>;
+  reviewSource: object;
   mrs: Record<string, ChangeState>;
   builds: Record<string, BuildState>;
   /** O token do GitLab escreve (escopo `api`): o Claude pode responder os fios pelo app. */
@@ -23,20 +34,20 @@ function feedbackOf(s: Session, { mrs, builds }: Snapshot) {
 }
 
 /** O terminal recebe só o pedido e o caminho da nota, nunca os logs. */
-async function prepareFeedback(s: Session, fb: Feedback, snapshot: Snapshot) {
+async function prepareFeedback(s: Session, fb: Feedback, snapshot: Snapshot, polling = false) {
   const message = fb.kind === "comments" ? `${fb.message} ${commentsTail(!!snapshot.gitlabReply)}` : fb.message;
-  return withDetails(s, { ...fb, message }, snapshot);
+  return withDetails(s, { ...fb, message }, snapshot, polling);
 }
 
-async function withDetails(s: Session, fb: Feedback, { settings, mrs, builds }: Snapshot) {
+async function withDetails(s: Session, fb: Feedback, { settings, mrs, builds }: Snapshot, polling: boolean) {
   const { githubUrl, gitlabUrl, teamcityUrl, jenkinsUrl } = settings;
   const pr = crOf(mrs[s.id]);
   const failed = fb.kind === "ci" ? currentBuilds(pr, buildsOf(builds[s.id])).filter((b) => b.ci === "failed") : [];
   const parts = await Promise.all([
-    fb.kind === "mepro" && s.mepro
-      ? invoke<string>("mepro_return_details", { key: s.mepro.key })
+    fb.kind === "mepro" && s.mepro && settings.meproUrl
+      ? invoke<string>("mepro_return_details", { key: s.mepro.key, polling })
       : s.branch && pr && (fb.kind === "changes" || fb.kind === "comments" || (fb.kind === "ci" && pr.ci === "failed"))
-        ? invoke<string>("review_details", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch, kind: fb.kind === "ci" ? "ci" : "changes" })
+        ? invoke<string>("review_details", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch, expected: pr.gitlab, kind: fb.kind === "ci" ? "ci" : "changes" })
         : "",
     failed.length ? invoke<string>("build_details", { teamcityUrl, jenkinsUrl, builds: failed }) : "",
   ]);
@@ -48,48 +59,126 @@ async function withDetails(s: Session, fb: Feedback, { settings, mrs, builds }: 
 }
 
 type News = NonNullable<ReturnType<typeof pendingNews>>;
-type Notice = { origin: "auto" | "manual"; fb: Feedback } | { origin: "pdd"; news: News };
+type Notice = { origin: "auto" | "manual"; fb: Feedback; custom?: { rule: Rule; text: string } } | { origin: "pdd"; news: News };
+
+function stillCurrent(initial: Snapshot, now: Snapshot, s: Session) {
+  const current = now.sessions.find(x => x.id === s.id);
+  return initial.reviewSource === now.reviewSource && current?.cwd === s.cwd && current.branch === s.branch &&
+    current.restarts === s.restarts && sameReview(crOf(initial.mrs[s.id]), crOf(now.mrs[s.id]));
+}
+
+async function readReview(s: Session, { settings: { githubUrl, gitlabUrl } }: Snapshot) {
+  const result = await invoke<ReviewLookup>("review_status", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch });
+  if (result && "unsupported" in result) throw new Error("A origem da revisão mudou.");
+  return result;
+}
+
+function verify(s: Session, fb: Feedback, initial: Snapshot) {
+  return verifyFeedback(s, fb, buildsOf(initial.builds[s.id]),
+    () => invoke<string | null>("git_branch", { path: s.cwd }),
+    () => readReview(s, initial), crOf(initial.mrs[s.id])).catch(() => false);
+}
+
+async function verifyNews(m: Session, news: News, initial: Snapshot) {
+  const mrs = { ...initial.mrs };
+  for (const child of news.sources) {
+    if (!child.branch || await invoke("git_branch", { path: child.cwd }) !== child.branch) return false;
+    const cr = await readReview(child, initial);
+    if (!sameReview(crOf(mrs[child.id]), cr)) return false;
+    mrs[child.id] = { cr };
+  }
+  return pendingNews(m, initial.sessions, mrs, initial.builds, initial.book)?.key === news.key;
+}
+
+function policy(snapshot: Snapshot, s: Session, fb: Feedback) {
+  const identity = (item: Session) => crOf(snapshot.mrs[item.id])?.gitlab;
+  const result = feedbackPolicy(snapshot.book, s, identity(s), fb, snapshot.settings.feedbackMode);
+  if (result.kind === "ask" && handledInAnotherSession(snapshot.sessions, s, fb, identity)) return {kind:"other"} as const;
+  return result;
+}
+
+export type FeedbackOverride = { key: string; label: string; request: boolean };
+type Proposal = { initial: Snapshot; session: Session; fb: Feedback; rule: Rule };
 
 export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAction<Session[]>>) {
+  const [request, setRequest] = useState<Proposal>();
   const latest = useRef(snapshot);
   latest.current = snapshot;
   // Se a consulta direta invalidou o cartão, aguarda a próxima leitura do quadro.
   const stale = useRef(new WeakSet<ChangeState>());
 
+  const deferred = useMemo(() => new Set<string>(), [snapshot.cardsAt, snapshot.meproAccount]);
   const send = useCallback((id: string, notice: Notice) => {
     const initial = latest.current;
     const start = initial.sessions.find((s) => s.id === id);
     if (!start) return;
     const key = notice.origin === "pdd" ? notice.news.key : notice.fb.key;
+    const automaticReturn = notice.origin === "auto" && notice.fb.kind === "mepro";
+    const attempt = JSON.stringify([id, key]);
+    if (automaticReturn && deferred.has(attempt)) return;
+    const custom = notice.origin !== "pdd" ? notice.custom : undefined;
     let verified = true;
     void feedbackTransaction({ id, key, origin: notice.origin }, {
       current: () => latest.current.sessions.find((s) => s.id === id),
-      mode: () => latest.current.settings.feedbackMode,
+      mode: () => custom ? "button" : latest.current.settings.feedbackMode,
       news: notice.origin === "pdd" ? notice.news.keys : undefined,
       // O snapshot salvo precisa incluir também as reservas das outras abas.
       update: (change) => flushSync(() => setSessions((prev) => prev.map((s) => s.id === id ? change(s) : s))),
       save: () => saveSessions(latest.current.sessions, true),
       prepare: async () => {
-        if (notice.origin === "pdd") return notice.news.text;
-        const text = await prepareFeedback(start, notice.fb, initial);
-        const { githubUrl, gitlabUrl } = initial.settings;
-        verified = await verifyFeedback(start, notice.fb, buildsOf(initial.builds[id]),
-          () => invoke<string | null>("git_branch", { path: start.cwd }),
-          () => invoke<ChangeRequest | null>("review_status", { githubUrl, gitlabUrl, path: start.cwd, branch: start.branch }));
+        if (notice.origin === "pdd") {
+          verified = await verifyNews(start, notice.news, initial).catch(() => false);
+          return notice.news.text;
+        }
+        if (custom) {
+          verified = !!initial.book && safeRequest(custom.text) && await confirmScope(initial.book, custom.rule, start.projectId)
+            && (notice.fb.kind === "mepro"
+              ? !!start.branch && await invoke("git_branch", {path:start.cwd}).catch(() => null) === start.branch
+              : await verify(start, notice.fb, initial));
+          return custom.text;
+        }
+        let text: string;
+        try {
+          text = await prepareFeedback(start, notice.fb, initial, notice.origin === "auto");
+        } catch (error) {
+          if (automaticReturn && deferredMeproRead(error)) {
+            // Cancela antes de reservar o terminal. A próxima leitura do quadro reavalia o retorno.
+            deferred.add(attempt);
+            verified = false;
+            return "";
+          }
+          text = notice.fb.message;
+        }
+        verified = await verify(start, notice.fb, initial);
         if (!verified && initial.mrs[id]) stale.current.add(initial.mrs[id]);
         return text;
       },
       valid: () => {
         const now = latest.current;
         const s = now.sessions.find((x) => x.id === id);
+        if (notice.origin !== "pdd" && notice.fb.kind === "mepro" && now.meproAccount !== initial.meproAccount) return false;
+        if ((automaticReturn || (custom && notice.origin !== "pdd" && notice.fb.kind === "mepro")) && (!s || !now.settings.meproUrl || !currentReturn(s, now.cards))) return false;
         if (!verified || !s || openRequests(id).length || now.settings.feedbackMode !== initial.settings.feedbackMode) return false;
-        const current = notice.origin === "pdd" ? pendingNews(s, now.sessions, now.mrs, now.builds) : feedbackOf(s, now);
+        if (now.book !== initial.book || s.projectId !== start.projectId) return false;
+        if (notice.origin === "pdd" && now.meproAccount !== initial.meproAccount) return false;
+        if (notice.origin === "pdd" ? !notice.news.sources.every(child => stillCurrent(initial, now, child)) :
+            notice.fb.kind !== "mepro" && !stillCurrent(initial, now, start)) return false;
+        if (notice.origin !== "pdd") {
+          const decision = policy(now, s, notice.fb);
+          if (custom) {
+            if (decision.kind !== "ask" || decision.rule !== custom.rule || decision.rule.action !== "sessionRequest" ||
+                s.deliveryIssue || !stillCurrent(initial, now, start)) return false;
+          } else if (decision.kind !== "legacy") return false;
+        }
+        const current = notice.origin === "pdd" ? pendingNews(s, now.sessions, now.mrs, now.builds, now.book) : feedbackOf(s, now);
         return current?.key === key;
       },
       write: (data) => invoke("pty_write", { id, data }),
       enter: () => invoke("pty_write", { id, data: "\r" }),
+    }).then(result => {
+      if (custom && (result === "cancelled" || result === "busy")) void message("Não foi possível confirmar o destino ou a regra. Confira a sessão antes de tentar de novo.", { title:"Automações" });
     });
-  }, [setSessions]);
+  }, [setSessions, deferred]);
 
   const { sessions, settings, mrs, builds } = snapshot;
   useEffect(() => {
@@ -97,32 +186,74 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     for (const s of sessions) {
       const fb = feedbackOf(s, latest.current);
       const outdated = fb?.kind !== "mepro" && stale.current.has(mrs[s.id]);
-      if (!outdated && fb && decideFeedback(s, fb, settings.feedbackMode, Date.now()).action === "auto") send(s.id, { origin: "auto", fb });
+      if (!outdated && fb && policy(latest.current, s, fb).kind === "legacy" && decideFeedback(s, fb, settings.feedbackMode, Date.now()).action === "auto") send(s.id, { origin: "auto", fb });
 
-      if (s.kind !== "maestro" || !s.work) continue;
-      const news = pendingNews(s, sessions, mrs, builds);
-      // Na primeira leitura, só marca os eventos existentes como vistos.
-      if (!s.news) setSessions((prev) => prev.map((m) => m.id === s.id ? initialNews(m, news) : m));
-      else if (news && settings.feedbackMode === "auto" && s.status === "finished" && !s.deliveryIssue && !s.automation?.paused) send(s.id, { origin: "pdd", news });
+      if (s.kind !== "maestro" || !s.work || !snapshot.book) continue;
+      const { pending: news, observed } = observeNews(s, sessions, mrs, builds, snapshot.book);
+      if (observed !== s) {
+        setSessions(prev => prev.map(m => m.id === s.id && m.news === s.news && m.work?.key === s.work?.key
+          ? { ...m, news:observed.news } : m));
+        continue;
+      }
+      if (news && settings.feedbackMode === "auto" && s.status === "finished" && !s.deliveryIssue && !s.automation?.paused) send(s.id, { origin: "pdd", news });
     }
-  }, [sessions, mrs, builds, settings.feedbackMode, send, setSessions]);
+  }, [sessions, mrs, builds, snapshot.book, settings.feedbackMode, send, setSessions]);
 
   // Aba pausada não tem Claude para receber o texto: retoma a conversa já com o pedido.
   const resume = useCallback(async (id: string, fb: Feedback) => {
-    const start = latest.current.sessions.find((s) => s.id === id);
-    if (!start || !canResumeWith(start)) return;
+    const initial = latest.current;
+    const start = initial.sessions.find((s) => s.id === id);
+    if (!start || policy(initial, start, fb).kind !== "legacy" || !canResumeWith(start) || feedbackOf(start, initial)?.key !== fb.key) return;
     let text: string;
     try {
-      text = await prepareFeedback(start, fb, latest.current);
+      text = await prepareFeedback(start, fb, initial);
     } catch {
       text = fb.message;
     }
-    setSessions((prev) => prev.map((s) => s.id === id && canResumeWith(s) ? resumeWithFollowup(s, fb.key, text) : s));
+    if (!await verify(start, fb, initial)) return;
+    const now = latest.current;
+    if (now.book !== initial.book || !stillCurrent(initial, now, start) || now.settings.feedbackMode === "off" || openRequests(id).length) return;
+    setSessions((prev) => prev.map((s) => s.id === id && canResumeWith(s) &&
+      s.claudeSession === start.claudeSession && s.branch === start.branch && feedbackOf(s, now)?.key === fb.key ? resumeWithFollowup(s, fb.key, text) : s));
   }, [setSessions]);
 
-  return (id: string, fb: Feedback) => {
-    const s = latest.current.sessions.find((x) => x.id === id);
-    if (s && canResumeWith(s)) void resume(id, fb);
-    else send(id, { origin: "manual", fb });
+  const overrides = new Map<string, FeedbackOverride>();
+  for (const s of sessions) {
+    const fb = feedbackOf(s, snapshot);
+    if (!fb) continue;
+    const decision = policy(snapshot, s, fb);
+    if (decision.kind === "legacy") continue;
+    overrides.set(s.id, {
+      key: fb.key, request: decision.kind === "ask" && decision.rule.action === "sessionRequest",
+      label: decision.kind === "ask" ? decision.rule.name : decision.kind === "skip" ? "Regra atendida" :
+        decision.kind === "other" ? "Confira o envio na outra sessão" : "Confira o projeto e a conta em Automações",
+    });
+  }
+  const sendFeedback = (id: string, fb: Feedback) => {
+    const initial = latest.current;
+    const s = initial.sessions.find(x => x.id === id);
+    if (!s || feedbackOf(s, initial)?.key !== fb.key) return;
+    const decision = policy(initial, s, fb);
+    if (decision.kind === "ask" && decision.rule.action === "sessionRequest") {
+      setRequest({ initial, session: s, rule: decision.rule, fb });
+    } else if (decision.kind === "legacy") {
+      if (canResumeWith(s)) void resume(id, fb);
+      else send(id, { origin: "manual", fb });
+    }
   };
+  const submitRequest = (text: string) => {
+    if (!request || !safeRequest(text)) return;
+    setRequest(undefined);
+    const { initial, session, rule, fb } = request;
+    const now = latest.current;
+    const s = now.sessions.find(x => x.id === session.id);
+    if (!s || now.book !== initial.book || now.meproAccount !== initial.meproAccount ||
+        !stillCurrent(initial, now, session) || s.projectId !== session.projectId ||
+        s.claudeSession !== session.claudeSession || s.statusAt !== session.statusAt || feedbackOf(s, now)?.key !== fb.key) {
+      void message("A sessão ou a regra mudou. Confira o pedido de novo.", { title:"Automações" });
+      return;
+    }
+    send(s.id, { origin:"manual", fb, custom:{ rule, text } });
+  };
+  return { sendFeedback, overrides, request, submitRequest, cancelRequest: () => setRequest(undefined) };
 }

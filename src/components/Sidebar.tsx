@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { isCodex } from "../lib/codex";
 import type { Project, Session } from "../types";
 import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
+import type { ReviewItem } from "../lib/reviewInbox";
 import { DecisionList } from "./DecisionList";
 import type { DecisionRow } from "../lib/decisionQueue";
 import { matchesSearch } from "../lib/search";
@@ -14,7 +15,7 @@ import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
-import { AttentionIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
+import { AttentionIcon, AutomationIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
@@ -24,6 +25,7 @@ export type Filter = "all" | "attention";
 
 
 type Props = {
+  readNotice?: React.ReactNode;
   projects: Project[];
   sessions: Session[];
   selectedId: string | null;
@@ -31,6 +33,10 @@ type Props = {
   query: string;
   onQuery: (query: string) => void;
   decisions: DecisionRow[];
+  proposals?: import("../lib/routineSchedule").Proposal[];
+  reviews?: ReviewItem[];
+  activeReview?: string | null;
+  onReview?: (id: string) => void;
   pending: number;
   onDecision: (id: string, key: string) => void;
   /** Último fato do histórico de uma sessão, para a fila. */
@@ -48,6 +54,8 @@ type Props = {
   onRevealProject: (id: string) => void;
   onRemoveProject: (id: string) => void;
   /** Quadro aberto no centro. */
+  automationsOpen: boolean;
+  onAutomations: () => void;
   boardOpen: boolean;
   onBoard: () => void;
   onToggle: () => void;
@@ -124,6 +132,7 @@ export function Sidebar(p: Props) {
   };
   const [menuAt, setMenuAt] = useState<{ id: string; x: number; y: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const firstReviewRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (p.searchSignal) searchRef.current?.focus();
   }, [p.searchSignal]);
@@ -133,6 +142,8 @@ export function Sidebar(p: Props) {
   const searching = query.trim() !== "";
   const projectOf = (s: Session) => (s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId));
   const queue = p.filter === "attention";
+  const proposals = p.proposals ?? [];
+  const reviews = p.reviews ?? [];
   const visible = queue ? p.decisions.map(row => row.session) : p.sessions.filter(s => matchesSearch(s, projectOf(s), query));
   const compactTimes = !queue && hideRepeatedNow(visible, now);
   const narrowed = p.filter === "attention" || searching;
@@ -334,7 +345,12 @@ export function Sidebar(p: Props) {
               setQuery("");
               e.currentTarget.blur();
             }
-            if (e.key === "Enter" && visible[0]) {
+            if (e.key === "Enter" && queue && reviews.length && (!visible[0] || p.decisions[0].group === 2)) {
+              // O mesmo Enter não pode acionar o botão Fechar quando o diálogo recebe foco.
+              e.preventDefault();
+              firstReviewRef.current?.focus();
+              p.onReview?.(reviews[0].id);
+            } else if (e.key === "Enter" && visible[0]) {
               if (queue) p.onDecision(visible[0].id, p.decisions[0].reasons[0].key);
               else p.onSelect(visible[0].id);
               e.currentTarget.blur();
@@ -362,25 +378,29 @@ export function Sidebar(p: Props) {
         >
           <BoardIcon /> Quadro
         </button>
+        <button type="button" className="nav-row nav-automations" aria-pressed={p.automationsOpen} onClick={p.onAutomations}>
+          <AutomationIcon /> Automações
+        </button>
         <button
           type="button"
-          className="nav-row"
+          className="nav-row nav-attention"
           aria-pressed={p.filter === "attention"}
           data-tip={`Decisões, revisões e resultados novos (${shortcutLabel("E")})`}
           data-tip-side="right"
           onClick={() => p.onFilter(p.filter === "all" ? "attention" : "all")}
         >
           <AttentionIcon /> Precisa de você
-          {pending > 0 && <span className="nav-count">{queue && searching ? p.decisions.length + "/" + pending : pending}</span>}
+          {pending > 0 && <span className="nav-count">{queue && searching ? p.decisions.length + reviews.length + proposals.length + "/" + pending : pending}</span>}
         </button>
       </div>
 
       <div className="project-list" key={p.filter}>
-        {narrowed && visible.length === 0 && (
+        {p.readNotice}
+        {narrowed && visible.length === 0 && !(queue && (reviews.length || proposals.length)) && (
           <p className="muted small empty-filter">{searching ? "Nenhuma sessão com esse nome." : "Nada esperando por você agora."}</p>
         )}
         {queue ? (
-          <DecisionList rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
+          <DecisionList proposals={proposals} activeReview={p.activeReview} reviews={reviews} firstReviewRef={firstReviewRef} onReview={p.onReview} rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
             projectName={s => projectOf(s)?.name ?? s.projectId} onOpen={p.onDecision} lastFact={p.lastFact} />
         ) : <>
         {groups.pdds.length > 0 && (
@@ -497,6 +517,12 @@ function SidebarRail(p: Props) {
       <button type="button" className="icon-btn" aria-label="Quadro" aria-pressed={p.boardOpen} data-tip={`Quadro (${shortcutLabel("B")})`} data-tip-side="right" onClick={p.onBoard}>
         <BoardIcon />
       </button>
+      <button type="button" className="icon-btn nav-automations" aria-label="Automações" aria-pressed={p.automationsOpen}
+        data-tip="Automações" data-tip-side="right" onClick={p.onAutomations}>
+        <AutomationIcon />
+      </button>
+      {(!!p.reviews?.length || !!p.proposals?.length) && <button type="button" className="icon-btn" aria-label="Precisa de você" data-tip="Precisa de você"
+        data-tip-side="right" onClick={() => { p.onFilter("attention"); p.onToggle(); }}><AttentionIcon /></button>}
       <div className="rail-scroll">
         {railGroups(p).map(({ label, sessions }) => (
           <div key={label} className="rail-group" role="group" aria-label={label}>

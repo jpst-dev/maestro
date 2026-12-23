@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as diagnostics from "./diagnostics";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
 import { firstMessage, planTask } from "./source";
-import { classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, findInvestigation, investigationPlan, investigationPrompt, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
+import { readTaskCard, restoreWork, backgroundMeproApi, classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, findInvestigation, investigationPlan, investigationPrompt, groupByWork, looseByProject, taskLines, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -380,4 +381,44 @@ describe("investigar o Bug antes de escolher o projeto", () => {
     expect(findInvestigation([child, loose, other, inv], "PF-95129")).toBe(inv);
     expect(findInvestigation([child, loose, other], "PF-95129")).toBeNull();
   });
+});
+
+it("uses the polling budget for old sessions and cancels child reads after an account switch", async () => {
+  let active = true;
+  const transport = vi.spyOn(diagnostics, "invoke").mockResolvedValue({});
+  try {
+    const api = backgroundMeproApi(() => active);
+    await api.issue("PI-1");
+    expect(transport).toHaveBeenCalledWith("mepro_issue", { key: "PI-1", polling: true });
+    active = false;
+    await expect(api.children("PI-1")).rejects.toThrow();
+    expect(transport).toHaveBeenCalledOnce();
+  } finally { transport.mockRestore(); }
+});
+
+it("restores work on the next poll after a deferred read", async () => {
+  const issue = vi.fn(async () => mc("PI-1", "Tarefa", "tarefa", "PI-10")).mockRejectedValueOnce("MEPRO_READ_DEFERRED");
+  const api = { issue, children: async () => [] };
+  const tried = new Map<string, number>();
+  expect(await restoreWork("PI-1", api, tried, 0)).toBeNull();
+  expect(await restoreWork("PI-1", api, tried, 0)).toBeNull();
+  expect(issue).toHaveBeenCalledTimes(1);
+  expect(await restoreWork("PI-1", api, tried, 1)).toEqual({ kind: "pdd", key: "PI-10" });
+  expect(await restoreWork("PI-1", api, tried, 2)).toBeNull();
+  expect(issue).toHaveBeenCalledTimes(2);
+});
+
+it("does not keep retrying an ordinary card or a denied lookup", async () => {
+  const tried = new Map<string, number>();
+  const issue = vi.fn(async () => mc("CP-1", "Card", null, null)).mockRejectedValueOnce("Sem acesso");
+  for (const key of ["PI-1", "CP-1"]) {
+    for (const cycle of [0, 1]) expect(await restoreWork(key, { issue, children: async () => [] }, tried, cycle)).toBeNull();
+  }
+  expect(issue).toHaveBeenCalledTimes(2);
+});
+
+it("a failed lookup cannot suggest creating a duplicate bug task", async () => {
+  const broken = { ...api, children: async () => { throw "page 2"; } };
+  await expect(readTaskCard("PF-94400", broken)).rejects.toBe("page 2");
+  await expect(readTaskCard("PF-94400", api)).resolves.toMatchObject({ c: { kind: "bug" }, bugChildren: [{ key: "PF-94532" }] });
 });

@@ -191,6 +191,7 @@ pub fn pull_request(base_url: &str, token: &str, repo: &str, branch: &str) -> Re
     let mergeable_state = s("mergeable_state");
     let count = |k: &str| pr.get(k).and_then(Value::as_u64).unwrap_or(0);
     Ok(Some(ChangeRequest {
+        gitlab: None,
         provider: "github",
         number,
         title: s("title"),
@@ -200,6 +201,7 @@ pub fn pull_request(base_url: &str, token: &str, repo: &str, branch: &str) -> Re
         target_branch: pr.pointer("/base/ref").and_then(Value::as_str).unwrap_or("").to_string(),
         head_sha: sha.clone(),
         conflict: mergeable_state == "dirty",
+        conflict_checked: None,
         blocker: match mergeable_state.as_str() {
             "behind" => Some("rebase".into()),
             _ => None,
