@@ -180,6 +180,7 @@ describe("groupByWork", () => {
     const g = groupByWork([aba6034, aberta], cards, { "PI-5877": tree }, false);
     // PI-6038 já tem aba, e a PI-6037 já saiu do "To Do" com outra pessoa.
     expect(g.pdds[0].stories.map((h) => [h.key, h.toOpen])).toEqual([["PI-6023", 1], ["PI-6024", 1], ["PI-6026", 0]]);
+    expect(g.pdds[0].stories.map((h) => h.todo.length)).toEqual([1, 1, 0]);
   });
 
   it("história de sessão que ainda não está na árvore também aparece", () => {

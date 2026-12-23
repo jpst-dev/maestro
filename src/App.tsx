@@ -8,7 +8,11 @@ import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage,
 import { cardUrl, firstMessage, reuseTarget, type IssueDetails, type TaskPlan } from "./lib/source";
 import { backgroundMeproApi, bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, restoreWork, whereOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
-import { handleThreadReplyError, runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
+import { ASKS, pddPage, storyRequest } from "./lib/pddPage";
+import { taskItems } from "./lib/taskList";
+import { childrenOf } from "./lib/maestroNews";
+import { MeMark } from "./components/Brand";
+import { findSession, handleThreadReplyError, runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
 import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -37,7 +41,7 @@ import { useBaseNotices } from "./lib/useBaseNotices";
 import { decisionQueue, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
 import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
-import { GrantPanel } from "./components/GrantPanel";
+import { GrantMenu } from "./components/GrantPanel";
 import { canRelaunch, grantDiffers, grantFor, grantStamp, grantStarted, type Grant } from "./lib/grant";
 import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
 import { findLocalUrls } from "./lib/browser";
@@ -55,7 +59,7 @@ import { commitPrefix, markCommitted, roundedMinutes, trackWork, workedMs } from
 import { prTitle, sendBlock } from "./lib/ship";
 import { EDITION } from "./lib/edition";
 import type { LeaveGuard } from "./components/PromptTemplates";
-import { Partitura } from "./components/Partitura";
+import { PddHeader, PddPodium, PddProgress, PddSide } from "./components/PddPage";
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
@@ -755,6 +759,8 @@ export default function App() {
     void runOpening(id);
   };
 
+  /** Pedido deixado no campo da conversa do maestro, para a pessoa conferir e enviar. */
+  const [maestroDraft, setMaestroDraft] = useState<{ id: string; text: string; n: number } | null>(null);
   /**
    * Abre (ou foca) a aba maestro do PDD. O PDD.md é reescrito sempre, para o
    * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
@@ -787,10 +793,17 @@ export default function App() {
       kind: "maestro",
       work: { key, kind: "pdd" },
       prompt,
-      view: settings.defaultView,
+      // A página do PDD é a conversa com o maestro; o terminal dele fica na aba ao lado.
+      view: "chat",
       launch: maestroLaunch(settings, extra),
     };
     if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
+    else {
+      openTab(session.id, "chat");
+      // Veio de uma história: o pedido fica escrito na conversa, e a pessoa confere e envia.
+      const story = !extra && focus && pddPage(groupByWork(sessionsRef.current, {}, { [key]: tree }, false).pdds.find((g) => g.work.key === key) ?? null, []).stories.find((h) => h.key === focus);
+      if (story && (story.split || story.todo.length)) setMaestroDraft({ id: session.id, text: storyRequest(story), n: Date.now() });
+    }
     setSelectedId(session.id);
     setDialogOpen(false);
   });
@@ -1708,6 +1721,13 @@ export default function App() {
     onSeen: (id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s))),
   };
   const taskPage = view === "sessions" && !pageOpen && !!current;
+  // Página do PDD: a aba do maestro com as histórias e as tarefas dele.
+  const maestro = current?.kind === "maestro" && current.work ? { session: current, key: current.work.key } : null;
+  const pdd = maestro && pddPage(
+    groupByWork(sessions, meproCards, trees, false).pdds.find((g) => g.work.key === maestro.key) ?? null,
+    taskItems({ sessions: childrenOf(maestro.session, sessions), projects, cards: meproCards, states: bases.board, decisions, stepsOf, stateOf: (s) => states.get(s.id)! }),
+  );
+  const pddLoading = !!maestro && !trees[maestro.key] && !treeError;
   const inboxPage = view === "inbox" && !pageOpen;
   const mrsPage = view === "mrs" && !pageOpen;
   const cardsPage = view === "cards" && !pageOpen;
@@ -2157,10 +2177,13 @@ export default function App() {
           <div className="session-area" style={view !== "sessions" || pageOpen ? { display: "none" } : undefined}>
           {current && currentProject ? (
             <>
+            {maestro ? (
+              <PddHeader pdd={maestro.key} title={meproCards[maestro.key]?.titulo ?? "Maestro do PDD"} status={meproCards[maestro.key]?.status ?? null} railOnly={sidebarCollapsed} />
+            ) : (
             <TaskHeader
               session={current}
               project={currentProject}
-              title={current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : taskTitle(current, meproCards, currentProject.name)}
+              title={taskTitle(current, meproCards, currentProject.name)}
               work={currentWhere && currentWhere.work.key !== current.card?.key
                 ? { ...currentWhere.work, title: currentWhere.workTitle && displayTitle(currentWhere.workTitle, null, currentProject.name) }
                 : null}
@@ -2168,10 +2191,11 @@ export default function App() {
               onStep={(step) => onStep(current, step)}
               railOnly={sidebarCollapsed}
             />
+            )}
             <TaskTabs
               tabs={centerTabs(current)}
               active={currentTab}
-              filesOnly={current.kind === "maestro"}
+              pdd={pdd ? { tasks: pdd.tasks, asking: current.status === "input" } : undefined}
               changes={current.kind === "maestro" ? 0 : (changeCounts[current.id] ?? 0)}
               unsaved={(fileTabs[current.id] ?? []).filter((f) => f.dirty).length}
               onSelect={(tab) => openTab(current.id, tab)}
@@ -2181,6 +2205,9 @@ export default function App() {
               onDetails={toggleDetails}
               menu={sessionMenu}
             >
+              {maestro && current.card && (
+                <button type="button" className="btn btn-quiet btn-small pdd-link" aria-label="Abrir o PDD no ME.PRO" onClick={() => openUrl(current.card!.url)}><MeMark /><span>Abrir no ME.PRO</span><LinkIcon /></button>
+              )}
               <PrepInfo prep={current.prep} />
               {tokenWarning && (
                 <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
@@ -2305,9 +2332,26 @@ export default function App() {
                 onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
                 onCommand={(command) => sendLine(current.id, command)}
                 onMode={(mode) => setSessions((prev) => prev.map((s) => (s.id === current.id ? { ...s, permissionMode: mode } : s)))}
+                draft={maestroDraft?.id === current.id ? maestroDraft : null}
+                maestro={pdd ? {
+                  intro: <PddPodium page={pdd} asking={current.status === "input"} />,
+                  asks: ASKS,
+                  tools: <GrantMenu maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} onRetry={(id) => retryGrant(current, id)} />,
+                  find: (ref) => {
+                    const s = findSession(ref, sessions);
+                    return s && { id: s.id, title: taskTitle(s, meproCards, projects.find((x) => x.id === s.projectId)?.name), key: s.card?.key ?? meproKey(s) };
+                  },
+                  onOpen: (id) => openTask(id),
+                } : undefined}
               />
             )}
           </div>
+          {maestro && pdd && currentTab === "score" && (
+            <PddProgress page={pdd} loading={pddLoading} qa={mepro} request={requestName} onOpen={(id) => openTask(id)} onStory={(story) => {
+              setMaestroDraft({ id: maestro.session.id, text: storyRequest(story), n: Date.now() });
+              openTab(maestro.session.id, "chat");
+            }} />
+          )}
           {/* Aba ainda abrindo: a pasta dela não existe ainda (o painel nasce com a pasta certa). */}
           {current && !current.opening && (
             <div className="workspace-code" style={currentTab === "changes" ? undefined : { display: "none" }}>
@@ -2360,9 +2404,10 @@ export default function App() {
               <BrowserPane key={current.id} sessionId={current.id} found={localUrls[current.id] ?? []} />
             </div>
           )}
-          {current && currentProject && !current.opening && detailsOpen && (
-            <aside className="details" aria-label="Detalhes da tarefa" style={{ width: detailsWidth }}>
+          {current && currentProject && !current.opening && detailsOpen && currentTab !== "score" && (
+            <aside className="details" aria-label={pdd ? "Histórias do PDD" : "Detalhes da tarefa"} style={{ width: detailsWidth }}>
               <div className="splitter details-splitter" role="separator" aria-orientation="vertical" aria-label="Largura dos detalhes" onMouseDown={startDetailsDrag} />
+              <PddSide page={pdd} context={current.usage?.contextPercent} loading={pddLoading} onOpen={(id) => openTask(id)} reveal={summaryRequest?.id === current.id}>
               <SessionSummary
                 baseDetails={bases.details.get(current.id)}
                 showSummary={bases.showSummary}
@@ -2397,14 +2442,8 @@ export default function App() {
                 card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
                 where={whereOf(current, meproCards, trees)}
                 onCommand={(command) => sendLine(current.id, command)}
-                score={
-                  current.kind === "maestro" && current.work && (() => {
-                    const g = groupByWork(sessions, meproCards, trees, false).pdds.find((x) => x.work.key === current.work!.key);
-                    return g ? <Partitura group={g} projects={projects} onSelect={(id) => setSelectedId(id)} /> : null;
-                  })()
-                }
-                grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} onRetry={(id) => retryGrant(current, id)} />}
               />
+              </PddSide>
             </aside>
           )}
           </div>

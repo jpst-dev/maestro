@@ -3,13 +3,13 @@ import { cycleTab, type CenterTab } from "../lib/centerTabs";
 import type { NextAction } from "../lib/nextAction";
 import { shortcutLabel } from "../lib/shortcuts";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
-import { BrowserIcon, ConversationIcon, DiffIcon, SidePanelIcon, TerminalIcon } from "./Icons";
+import { BrowserIcon, ConversationIcon, DiffIcon, FindingsIcon, SidePanelIcon, TerminalIcon } from "./Icons";
 
 type Props = {
   tabs: CenterTab[];
   active: CenterTab;
-  /** A aba do maestro não é um repositório: "Arquivos" no lugar de "Alterações". */
-  filesOnly?: boolean;
+  /** Página do PDD: a conversa é a do maestro, a pasta não é um repositório e o painel ao lado são as histórias. */
+  pdd?: { tasks: number; /** O maestro espera uma resposta. */ asking: boolean };
   /** Arquivos alterados desde o último commit. */
   changes: number;
   /** Arquivos abertos no editor com texto não salvo. */
@@ -25,13 +25,15 @@ type Props = {
 };
 
 /** Abas da tarefa e, à direita, o próximo passo, os Detalhes e o menu. */
-export function TaskTabs({ tabs, active, filesOnly, changes, unsaved, onSelect, action, onAction, detailsOpen, onDetails, menu, children }: Props) {
+export function TaskTabs({ tabs, active, pdd, changes, unsaved, onSelect, action, onAction, detailsOpen, onDetails, menu, children }: Props) {
   const TAB: Record<CenterTab, [string, () => ReactNode]> = {
-    chat: ["Conversa", ConversationIcon],
-    changes: [filesOnly ? "Arquivos" : "Alterações", DiffIcon],
+    chat: [pdd ? "Maestro" : "Conversa", ConversationIcon],
+    score: ["Andamento", FindingsIcon],
+    changes: [pdd ? "Arquivos" : "Alterações", DiffIcon],
     terminal: ["Terminal", TerminalIcon],
     browser: ["Navegador", BrowserIcon],
   };
+  const side = pdd ? "Histórias" : "Detalhes";
   // As setas só andam entre as abas; Enter ou espaço abre. Abrir já põe o foco na conversa ou no terminal.
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -42,7 +44,7 @@ export function TaskTabs({ tabs, active, filesOnly, changes, unsaved, onSelect, 
   };
   return (
     <div className="task-tabs">
-      <div role="tablist" aria-label="Abas da tarefa" onKeyDown={onKey}>
+      <div role="tablist" aria-label={pdd ? "Abas do PDD" : "Abas da tarefa"} onKeyDown={onKey}>
         {tabs.map((tab) => {
           const [label, Icon] = TAB[tab];
           const dirty = tab === "changes" && unsaved > 0;
@@ -51,6 +53,8 @@ export function TaskTabs({ tabs, active, filesOnly, changes, unsaved, onSelect, 
               <Icon />
               <span>{label}</span>
               {tab === "changes" && changes > 0 && <span className="task-tab-count">{changes}</span>}
+              {tab === "score" && !!pdd?.tasks && <span className="task-tab-count">{pdd.tasks}</span>}
+              {tab === "chat" && pdd?.asking && active !== "chat" && <span className="tab-dirty" role="img" aria-label="O maestro espera sua resposta" />}
               {dirty && <span className="tab-dirty" role="img" aria-label="Alterações não salvas" />}
             </button>
           );
@@ -63,10 +67,12 @@ export function TaskTabs({ tabs, active, filesOnly, changes, unsaved, onSelect, 
             {action.label}
           </button>
         )}
-        <button type="button" className="btn btn-quiet btn-small task-details-btn" aria-pressed={detailsOpen} aria-label="Detalhes" onClick={onDetails} data-tip={`${detailsOpen ? "Recolher" : "Mostrar"} os detalhes (${shortcutLabel("O")})`}>
-          <SidePanelIcon open={detailsOpen} />
-          <span>Detalhes</span>
-        </button>
+        {active !== "score" && (
+          <button type="button" className="btn btn-quiet btn-small task-details-btn" aria-pressed={detailsOpen} aria-label={side} onClick={onDetails} data-tip={`${detailsOpen ? "Recolher" : "Mostrar"} ${pdd ? "as histórias" : "os detalhes"} (${shortcutLabel("O")})`}>
+            <SidePanelIcon open={detailsOpen} />
+            <span>{side}</span>
+          </button>
+        )}
         <ActionMenu label="Opções da tarefa" tip="Mais opções" buttonClass="icon-btn" items={menu} />
       </div>
     </div>

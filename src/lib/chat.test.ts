@@ -29,6 +29,7 @@ import {
   agentPaste,
   type ChatItem,
   type TranscriptEntry,
+  sentMessage, speechStarts,
 } from "./chat";
 
 describe("estado do comando no Chat", () => {
@@ -482,5 +483,20 @@ describe("composerDraft", () => {
     expect(composerDraft([row("❯ pedido antigo", true), footer])).toBeNull();
     expect(composerDraft([rule, row("❯ abc", true)])).toBeNull();
     expect(composerDraft([rule, row("❯ T", false, true), rule])).toBeNull();
+  });
+});
+
+describe("conversa do maestro", () => {
+  it("mensagem para outra tarefa: para quem e o texto", () => {
+    const tool = (name: string, input: Record<string, unknown>) => ({ id: "t", name, input });
+    expect(sentMessage(tool("mcp__claude-workspace__send_to_session", { session: "LOJA-1", message: "O campo mudou." }))).toEqual({ to: "LOJA-1", text: "O campo mudou." });
+    expect(sentMessage(tool("mcp__claude-workspace__send_to_session", { session: "LOJA-1" }))).toBeNull();
+    expect(sentMessage(tool("mcp__claude-workspace__read_session", { session: "LOJA-1", message: "x" }))).toBeNull();
+    expect(sentMessage(tool("Bash", { command: "send_to_session" }))).toBeNull();
+  });
+  it("cada fala começa uma vez, mesmo com ferramentas no meio", () => {
+    const say = (key: string) => ({ kind: "assistant" as const, key, text: "x" });
+    const ask = (key: string) => ({ kind: "user" as const, key, text: "x", images: 0 });
+    expect([...speechStarts([ask("u1"), say("a1"), { kind: "tools", key: "t1", tools: [] }, say("a2"), ask("u2"), say("a3")])]).toEqual(["a1", "a3"]);
   });
 });

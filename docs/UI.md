@@ -201,13 +201,24 @@ A lista de elementos que recebem o hover padrão fica no começo de
   para comentário). O motivo fica na dica. Cada etapa leva ao que existe nela.
   Sem espaço, só a etapa atual mostra o nome.
 - **Abas da tarefa (`TaskTabs`, 42 px):** Conversa, Alterações, Terminal e
-  Navegador; o Codex não tem Conversa e a aba maestro chama Alterações de
-  Arquivos. Sublinhado de 2 px na escolhida; o número é de arquivos alterados
+  Navegador; o Codex não tem Conversa. Sublinhado de 2 px na escolhida; o número é de arquivos alterados
   e o ponto âmbar, de texto não salvo. As setas andam entre as abas e Enter
   abre. Ctrl+Tab / Ctrl+Shift+Tab trocam de aba; Ctrl+Shift+M alterna Conversa e
   Terminal; Ctrl+Shift+W (⌘W) fecha o terminal extra ou o arquivo na tela e, sem
   eles, a tarefa. À direita, um só próximo passo (`src/lib/nextAction.ts`),
   Detalhes e o menu "…". Trocar de aba nunca desmonta os terminais.
+- **Página do PDD (`PddPage`, `styles/pdd.css`):** a aba do maestro. Abas
+  Maestro (a conversa), Andamento, Arquivos e Terminal; as contas e os estados
+  saem de `src/lib/pddPage.ts`, que só projeta `groupByWork` e `taskItems`. A
+  conversa é o mesmo `ChatView` com a prop `maestro`: topo com as contas, rosto
+  só na primeira mensagem de cada fala, novidades das tarefas como aviso com
+  sino, recado para outra tarefa numa caixa que leva até ela e quatro pedidos
+  prontos em cima do campo. **Permissões** (`GrantMenu`) fica ao lado do modo.
+  O painel da direita são as **Histórias**, com os detalhes da sessão recolhidos
+  embaixo; o Andamento não tem painel. No Andamento, uma linha por tarefa: a
+  nota fica na etapa do motivo escrito ao lado, e o texto vai para a esquerda
+  depois da metade. Ponto âmbar na aba Maestro = ele espera resposta. "Abrir N
+  tarefas" e "Dividir em tarefas" escrevem o pedido na conversa e não enviam.
 - **Terminal:** uma barra de 36 px com o terminal do agente e os abertos pelo
   "+" (Ctrl+Shift+\`). Ela existe também por baixo da Conversa, para o terminal
   não mudar de tamanho na troca.

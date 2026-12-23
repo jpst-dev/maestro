@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { childNews, childrenOf, newsMessage } from "./maestroNews";
+import { childNews, childrenOf, newsLines, newsMessage } from "./maestroNews";
 import type { ChangeRequest } from "./board";
 import type { Session } from "../types";
 
@@ -51,5 +51,12 @@ describe("avisos ao maestro", () => {
     expect(text).toContain("Novidades nas abas do PDD PI-1:\n- PI-2: MR !41 mergeado");
     expect(text).toContain("send_to_session");
     expect(text).toContain("Não mude status");
+  });
+
+  it("na conversa, o aviso vira só as novidades; texto da pessoa continua como ela escreveu", () => {
+    const text = newsMessage("PI-1", [{ key: "k", text: "PI-2: MR !41 mergeado" }, { key: "j", text: "PI-3: CI ou build falhando" }])!;
+    expect(newsLines(text)).toEqual(["PI-2: MR !41 mergeado", "PI-3: CI ou build falhando"]);
+    expect(newsLines("Novidades nas abas?")).toBeNull();
+    expect(newsLines(`Olha isto:\n${text}`)).toBeNull();
   });
 });

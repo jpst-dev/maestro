@@ -2,26 +2,27 @@ import type { Session } from "../types";
 import { isCodex } from "./codex";
 
 /** Abas da tarefa, na ordem da barra. */
-export type CenterTab = "chat" | "changes" | "terminal" | "browser";
+export type CenterTab = "chat" | "score" | "changes" | "terminal" | "browser";
 
 /**
  * O que está no centro. "agent" é o Claude (ou Codex): a aba dele é Conversa
  * ou Terminal conforme `session.view`, que fica salvo com a sessão.
  */
-export type Place = "agent" | "changes" | "browser" | `sh:${number}`;
+export type Place = "agent" | "score" | "changes" | "browser" | `sh:${number}`;
 
 /** `shell`: terminal extra que a aba Terminal mostra ao voltar (null = o do agente). */
 export type Center = { shells: number[]; nextShell: number; active: Place; shell: number | null };
 
 export const NEW_CENTER: Center = { shells: [], nextShell: 1, active: "agent", shell: null };
 
-type Agent = Pick<Session, "agent" | "view">;
+type Agent = Pick<Session, "agent" | "view" | "kind">;
 
-/** O Codex só roda no terminal: sem a Conversa. */
-export const centerTabs = (s: Agent): CenterTab[] => (isCodex(s) ? ["changes", "terminal", "browser"] : ["chat", "changes", "terminal", "browser"]);
+/** O Codex só roda no terminal: sem a Conversa. O PDD tem o Andamento e nenhum site para mostrar. */
+export const centerTabs = (s: Agent): CenterTab[] =>
+  s.kind === "maestro" ? ["chat", "score", "changes", "terminal"] : isCodex(s) ? ["changes", "terminal", "browser"] : ["chat", "changes", "terminal", "browser"];
 
 export function tabOf(center: Center, s: Agent): CenterTab {
-  if (center.active === "changes" || center.active === "browser") return center.active;
+  if (center.active === "changes" || center.active === "browser" || center.active === "score") return center.active;
   return center.active === "agent" && s.view === "chat" && !isCodex(s) ? "chat" : "terminal";
 }
 

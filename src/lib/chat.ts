@@ -818,3 +818,26 @@ export function groupTools(tools: ToolCall[]): ToolGroup[] {
   flush();
   return out;
 }
+
+// ---------- Conversa do maestro ----------
+
+/** Recado do maestro (ou de outra aba) para uma tarefa, pela ferramenta do app. `to` é como ela foi citada. */
+export function sentMessage(tool: ToolCall): { to: string; text: string } | null {
+  if (!/^mcp__.+__send_to_session$/.test(tool.name)) return null;
+  const [to, text] = [str(tool.input.session), str(tool.input.message)];
+  return to && text ? { to, text } : null;
+}
+
+/** Chaves das mensagens que começam uma fala do agente: a primeira depois de cada pedido. */
+export function speechStarts(items: ChatItem[]): Set<string> {
+  const keys = new Set<string>();
+  let speaking = false;
+  for (const it of items) {
+    if (it.kind === "user" || it.kind === "command") speaking = false;
+    else if (it.kind === "assistant" && !speaking) {
+      keys.add(it.key);
+      speaking = true;
+    }
+  }
+  return keys;
+}

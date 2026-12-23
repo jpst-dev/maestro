@@ -13,6 +13,11 @@ describe("abas da tarefa", () => {
     expect(centerTabs(codex)).toEqual(["changes", "terminal", "browser"]);
     expect(tabOf(NEW_CENTER, codex)).toBe("terminal");
   });
+  it("a página do PDD troca o Navegador pelo Andamento, logo depois da conversa", () => {
+    const maestro = { kind: "maestro" as const, view: "chat" as const };
+    expect(centerTabs(maestro)).toEqual(["chat", "score", "changes", "terminal"]);
+    expect(tabOf(selectTab(NEW_CENTER, "score"), maestro)).toBe("score");
+  });
   it("o agente aparece na Conversa ou no Terminal, conforme a visão guardada na sessão", () => {
     expect(tabOf(NEW_CENTER, chat)).toBe("chat");
     expect(tabOf(NEW_CENTER, claude)).toBe("terminal");

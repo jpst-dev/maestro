@@ -138,14 +138,14 @@ export function withInstructions(context: string | null, instructions: string, p
 
 
 /** Sessão pelo id, chave do card, título exato ou parte do título. */
-export function findSession(arg: unknown, ctx: McpContext): Session | null {
+export function findSession(arg: unknown, sessions: Session[]): Session | null {
   const q = str(arg).toLowerCase();
   if (!q) return null;
   return (
-    ctx.sessions.find((s) => s.id === str(arg)) ??
-    ctx.sessions.find((s) => s.card?.key.toLowerCase() === q) ??
-    ctx.sessions.find((s) => s.title.toLowerCase() === q) ??
-    ctx.sessions.find((s) => s.title.toLowerCase().includes(q)) ??
+    sessions.find((s) => s.id === str(arg)) ??
+    sessions.find((s) => s.card?.key.toLowerCase() === q) ??
+    sessions.find((s) => s.title.toLowerCase() === q) ??
+    sessions.find((s) => s.title.toLowerCase().includes(q)) ??
     null
   );
 }
@@ -223,7 +223,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       };
 
     case "read_session": {
-      const s = findSession(args.session, ctx);
+      const s = findSession(args.session, ctx.sessions);
       if (!s) return sessionNotFound(args.session, ctx);
       const last = Math.min(Math.max(Number(args.last) || 12, 1), 60);
       const items = ctx.transcript?.(s.id) ?? [];
@@ -257,7 +257,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     }
 
     case "send_to_session": {
-      const s = findSession(args.session, ctx);
+      const s = findSession(args.session, ctx.sessions);
       if (!s) return sessionNotFound(args.session, ctx);
       const message = str(args.message);
       if (!message) return { ok: false, text: "Informe a mensagem." };
@@ -273,7 +273,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (!from || !ctx.sendText) return { ok: false, text: "Sessão de origem indisponível." };
       const stale = [from, s].find((tab) => staleGrant(tab, ctx.sessions));
       if (stale)
-        return { ok: false, text: `A sessão "${stale.title}" ainda está com uma concessão do PDD que não vale mais. Confira a aplicação nos Detalhes da aba maestro.` };
+        return { ok: false, text: `A sessão "${stale.title}" ainda está com uma concessão do PDD que não vale mais. Confira a aplicação em Permissões, na conversa do maestro.` };
       const origin = originLabel(from);
       try {
         // A marca em linha própria deixa o texto sempre com várias linhas: o
@@ -334,7 +334,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     }
 
     case "close_task": {
-      const s = findSession(args.session, ctx);
+      const s = findSession(args.session, ctx.sessions);
       if (!s) return sessionNotFound(args.session, ctx);
       if (s.id === ctx.sessionId) return { ok: false, text: "Não dá para fechar a própria sessão por aqui; o usuário fecha pela aba." };
       if (!ctx.requestClose) return { ok: false, text: "Não disponível." };

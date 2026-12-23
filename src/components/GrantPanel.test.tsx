@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Session } from "../types";
 import { grantFor, grantStamp } from "../lib/grant";
-import { GrantPanel, grantRows, stateOf } from "./GrantPanel";
+import { GrantMenu, GrantPanel, grantRows, stateOf } from "./GrantPanel";
 
 const work = { key: "PI-5877", kind: "pdd" as const };
 const base = { projectId: "p", status: "idle" as const, branch: null, cwd: "c", work };
@@ -52,5 +52,11 @@ describe("painel da concessão", () => {
     const html = renderToStaticMarkup(<GrantPanel maestro={list[0]} sessions={list} onApply={() => {}} onRetry={() => {}} />);
     expect(html).toContain("Aplicar revogação");
     expect(html).not.toContain("Conceder e aplicar");
+  });
+
+  it("o botão Permissões avisa quando a concessão não chegou a uma tarefa", () => {
+    const menu = (list: Session[]) => renderToStaticMarkup(<GrantMenu maestro={list[0]} sessions={list} onApply={() => {}} onRetry={() => {}} />);
+    expect(menu(applied)).not.toContain("Falta aplicar");
+    expect(menu(applied.map((s) => (s.id === "r7" ? { ...s, grantRetry: "start" as const } : s)))).toContain("Falta aplicar em 1 tarefa");
   });
 });

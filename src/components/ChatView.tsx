@@ -1,7 +1,8 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open } from "@tauri-apps/plugin-dialog";
+import type { ReactNode } from "react";
 import type { Session } from "../types";
 import {
   describeChatTool,
@@ -20,6 +21,8 @@ import {
   hasTrustCue,
   promptReply,
   pendingTool,
+  sentMessage,
+  speechStarts,
   slashItems,
   toolActivity,
   toolDetail,
@@ -31,15 +34,17 @@ import {
   type ToolGroup,
 } from "../lib/chat";
 import { useChatItems } from "../lib/chatStore";
+import { newsLines } from "../lib/maestroNews";
 import { approvalToolId, closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
 import { ChatFind } from "./ChatFind";
 import { ModelMenu } from "./ModelMenu";
+import { MaestroFace } from "./PddPage";
 import { Markdown } from "./Markdown";
 import { terminalScreen, terminalSuggestion } from "../lib/terminals";
 import { useFileDrop } from "../lib/drop";
-import { AttentionIcon, ChevronIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
+import { AttentionIcon, BellIcon, ChevronIcon, OutboxIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
   session: Session;
@@ -56,7 +61,24 @@ type Props = {
   onCommand: (command: string) => void;
   /** Modo lido no rodapé do terminal, diferente do guardado na sessão. */
   onMode: (mode: string) => void;
+  /** Conversa do maestro, no centro da página do PDD. */
+  maestro?: MaestroChat;
+  /** Texto que outra tela deixou pronto no campo, para a pessoa conferir e enviar. */
+  draft?: { text: string; n: number } | null;
 };
+
+export type MaestroChat = {
+  /** Topo da conversa. */
+  intro: ReactNode;
+  /** Pedidos prontos em cima do campo: nome e texto enviado. */
+  asks: readonly (readonly [string, string])[];
+  /** Controle ao lado do modo de permissão. */
+  tools: ReactNode;
+  /** A tarefa que uma mensagem do maestro cita. */
+  find: (ref: string) => { id: string; title: string; key: string | null } | null;
+  onOpen: (id: string) => void;
+};
+const Maestro = createContext<MaestroChat | undefined>(undefined);
 
 /** Comandos e skills do projeto, lidos uma vez por pasta. */
 const commandsCache = new Map<string, Promise<SlashItem[]>>();
@@ -73,6 +95,7 @@ function loadSlash(cwd: string): Promise<SlashItem[]> {
 
 /** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */
 const drafts = new Map<string, string>();
+const placed = new WeakSet<object>();
 
 /** Arquivo anexado ao rascunho; imagem coladas trazem a miniatura (URL de objeto). */
 type Attachment = { path: string; image: boolean; preview?: string };
@@ -80,7 +103,7 @@ const draftFiles = new Map<string, Attachment[]>();
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onCommand, onMode }: Props) {
+export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onCommand, onMode, maestro, draft }: Props) {
   const items = useChatItems(session.id);
   const [slash, setSlash] = useState<SlashItem[]>([]);
   useEffect(() => {
@@ -156,6 +179,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   const runningId = session.status === "working" && !requests.length && !hookPrompt ? pending?.id : undefined;
   const activity = useMemo(() => ({ approvalId, runningId }), [approvalId, runningId]);
   const todos = useMemo(() => latestTodos(items), [items]);
+  const starts = useMemo(() => (maestro ? speechStarts(items) : null), [items, !maestro]);
 
   const receipts = useReceipts(session.id);
   const receiptsById = useMemo(() => receiptMap(receipts, items), [receipts, items]);
@@ -244,18 +268,20 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   }, [active]);
 
   return (
-    <div className="chat" onClick={onClick}>
+    <Maestro.Provider value={maestro}>
+    <div className="chat" data-maestro={!!maestro || undefined} onClick={onClick}>
       <div className="chat-main">
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="chat-col">
+          {maestro?.intro}
           {items.length === 0 && (
             <div className="chat-empty">
               <p>A conversa aparece aqui assim que o Claude começar.</p>
               <p className="muted small">É o mesmo Claude do terminal: dá para trocar entre as duas visões a qualquer momento.</p>
             </div>
           )}
-          {items.map((it) => (
-            <Item key={it.key} item={it} root={session.cwd} activity={activity} receipts={receiptsById} onOpenFile={onOpenFile} />
+          {items.map((it, i) => (
+            <Item key={it.key} item={it} face={starts?.has(it.key)} opening={!!maestro && i === 0} root={session.cwd} activity={activity} receipts={receiptsById} onOpenFile={onOpenFile} />
           ))}
           {asking && !req && <PromptCard sessionId={session.id} prompt={hookPrompt ? null : prompt} tool={trust ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
@@ -284,10 +310,13 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             onSend={onSend}
             onKeys={onKeys}
             onCommand={onCommand}
+            maestro={maestro}
+            draft={draft}
           />
         )}
       </div>
     </div>
+    </Maestro.Provider>
   );
 }
 
@@ -313,17 +342,25 @@ function ChatHistory({ marks, current, onGo }: { marks: HistoryMark[]; current: 
 type Receipts = Map<string, string>;
 type ToolActivity = { approvalId: string | null; runningId: string | undefined };
 
-const Item = memo(function Item({ item, root, activity, receipts, onOpenFile }: { item: ChatItem; root: string; activity: ToolActivity; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
+/** Linhas a partir das quais o primeiro pedido do maestro (o texto do modelo) entra recolhido. */
+const LONG_OPENING = 8;
+
+const Item = memo(function Item({ item, face, opening, root, activity, receipts, onOpenFile }: { item: ChatItem; /** Começa uma fala do maestro. */ face?: boolean; /** Primeira mensagem da conversa do maestro. */ opening?: boolean; root: string; activity: ToolActivity; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
   switch (item.kind) {
-    case "user":
+    case "user": {
+      const news = newsLines(item.text);
+      if (news) return <ul className="chat-news" data-q={item.key}>{news.map((text, i) => <li key={i}><BellIcon /><span>{text}</span></li>)}</ul>;
+      if (opening && item.text.split("\n").length > LONG_OPENING)
+        return <details className="chat-opening" data-q={item.key}><summary>Primeiro pedido ao maestro</summary><div className="chat-user-text">{item.text}</div></details>;
       return (
         <div className="chat-user" data-q={item.key}>
           {item.text && <div className="chat-user-text">{item.text}</div>}
           {item.images > 0 && <div className="muted small">{item.images === 1 ? "1 imagem" : `${item.images} imagens`}</div>}
         </div>
       );
+    }
     case "assistant":
-      return <Markdown text={item.text} />;
+      return face ? <MaestroFace><Markdown text={item.text} /></MaestroFace> : <Markdown text={item.text} />;
     case "thinking":
       return (
         <details className="chat-thinking">
@@ -337,6 +374,8 @@ const Item = memo(function Item({ item, root, activity, receipts, onOpenFile }: 
           {groupTools(item.tools).map((g) =>
             g.kind === "explore" ? (
               <ExploreRow key={g.key} group={g} root={root} activity={activity} receipts={receipts} onOpenFile={onOpenFile} />
+            ) : sentMessage(g.tool) ? (
+              <SentRow key={g.key} tool={g.tool} awaiting={g.tool.id === activity.approvalId && !receipts.get(g.tool.id)} receipt={receipts.get(g.tool.id)} />
             ) : (
               <ToolRow key={g.key} tool={g.tool} root={root} activity={activity} receipt={receipts.get(g.tool.id)} onOpenFile={onOpenFile} />
             ),
@@ -359,6 +398,26 @@ const Item = memo(function Item({ item, root, activity, receipts, onOpenFile }: 
       );
   }
 });
+
+/** Recado que o agente mandou a outra tarefa: para quem, o texto e se chegou. */
+function SentRow({ tool, awaiting, receipt }: { tool: ToolCall; awaiting: boolean; receipt?: string }) {
+  const maestro = useContext(Maestro);
+  const { to, text } = sentMessage(tool)!;
+  const target = maestro?.find(to);
+  const failed = tool.result?.error || receipt?.startsWith("recusado");
+  const state = failed ? `Não foi enviada${tool.result?.text ? `: ${tool.result.text}` : receipt ? `: ${receipt}` : ""}` : awaiting ? "Espera a sua autorização" : !tool.result ? "Enviando…" : null;
+  return (
+    <div className="chat-sent" data-failed={failed || undefined}>
+      <p className="chat-sent-to">
+        <OutboxIcon /> <span>{maestro ? "Maestro para" : "Mensagem para"}</span>
+        {target ? <button type="button" className="link-btn" title={target.title} onClick={() => maestro!.onOpen(target.id)}>{target.title}</button> : <b>{to}</b>}
+        {target?.key && <span className="mono">{target.key}</span>}
+      </p>
+      <p className="chat-sent-text">{text}</p>
+      {state && <p className="chat-sent-state">{state}</p>}
+    </div>
+  );
+}
 
 /** Leituras e buscas seguidas numa linha recolhida ("Explorou 3 arquivos, 1 busca"). */
 function ExploreRow({ group, root, activity, receipts, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; activity: ToolActivity; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
@@ -608,6 +667,8 @@ function Composer({
   onSend,
   onKeys,
   onCommand,
+  maestro,
+  draft,
 }: {
   session: Session;
   active: boolean;
@@ -618,6 +679,8 @@ function Composer({
   onSend: Props["onSend"];
   onKeys: Props["onKeys"];
   onCommand: Props["onCommand"];
+  maestro?: MaestroChat;
+  draft: Props["draft"];
 }) {
   // Sem o Claude, o terminal é um shell e o texto rodaria como comando. O rascunho fica no campo.
   const exited = session.status === "exited";
@@ -627,6 +690,14 @@ function Composer({
     drafts.set(session.id, t);
     setTextState(t);
   };
+  // Pedido que outra tela deixou pronto: entra no fim do que já estava escrito, uma vez.
+  useEffect(() => {
+    if (!draft || placed.has(draft)) return;
+    placed.add(draft);
+    const kept = (drafts.get(session.id) ?? "").trimEnd();
+    if (!kept.includes(draft.text)) setText(kept ? `${kept}\n\n${draft.text}` : draft.text);
+    ref.current?.focus();
+  }, [draft]);
   const [files, setFilesState] = useState<Attachment[]>(() => draftFiles.get(session.id) ?? []);
   const updateFiles = (f: (prev: Attachment[]) => Attachment[]) =>
     setFilesState((prev) => {
@@ -827,6 +898,8 @@ function Composer({
       ? `${offer}   (→ para usar)`
       : working
       ? "Mande outra mensagem (entra na fila) · Esc para parar"
+      : maestro
+      ? "Peça um plano, um resumo ou uma mudança para todas as tarefas"
       : "Responda ao Claude…  ( / comandos · @ arquivos )";
 
   return (
@@ -849,6 +922,11 @@ function Composer({
                   <span className="mono chat-menu-name">{p}</span>
                 </button>
               ))}
+        </div>
+      )}
+      {maestro && !locked && (
+        <div className="chat-asks" role="group" aria-label="Pedidos prontos">
+          {maestro.asks.map(([label, request]) => <button key={label} type="button" className="btn btn-small btn-ghost" data-tip={`Envia: ${request}`} onClick={() => onSend(request)}>{label}</button>)}
         </div>
       )}
       {notice && (
@@ -876,7 +954,7 @@ function Composer({
           value={text}
           disabled={locked}
           placeholder={placeholder}
-          aria-label="Mensagem para o Claude"
+          aria-label={maestro ? "Mensagem para o maestro" : "Mensagem para o Claude"}
           onChange={(e) => {
             setText(e.target.value);
             updateMenu(e.target.value, e.target.selectionStart);
@@ -890,6 +968,7 @@ function Composer({
             <PlusIcon />
           </button>
           <ModeMenu mode={session.permissionMode ?? null} disabled={modeBlocked} onPick={pickMode} />
+          {maestro?.tools}
           <span className="spacer" />
           {!exited && <ModelMenu up session={session} onCommand={onCommand} />}
           {working && !text.trim() && !files.length ? (

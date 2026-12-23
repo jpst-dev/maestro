@@ -55,10 +55,6 @@ type Props = {
   card?: MeproCard;
   /** História e PDD/Bug da aba ("onde estou"). */
   where: ReturnType<typeof whereOf>;
-  /** Aba maestro: a partitura do PDD (histórias e abas), logo depois do PDD. */
-  score?: ReactNode;
-  /** Aba maestro: a concessão do PDD, depois da partitura. */
-  grant?: ReactNode;
   /** Digita um comando no Claude da aba (ex.: /compact). */
   onCommand: (command: string) => void;
 };
@@ -236,7 +232,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * contexto, tempo) e, embaixo, o plano do agente, a revisão com CI, a correção
  * automática e o histórico. Cada seção recolhe pelo título.
  */
-export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackMode, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, score, grant, onCommand }: Props) {
+export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackMode, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -280,7 +276,7 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   const loading = state && "loading" in state;
   // Estado do Claude já aparece em "Atividade"; aqui só o que vem do PR.
   const prStatus = status.tone === "working" && !status.label.startsWith("Corrigindo") ? null : GENERIC.has(status.label) ? null : status.label;
-  // A aba maestro não é repositório: sem branch nem PR, e a pasta é a do PDD.
+  // A aba maestro não é repositório: sem branch nem PR, e a pasta é a do PDD. O card e o status estão no cabeçalho dela.
   const maestro = session.kind === "maestro";
   const u = session.usage;
   const agent = agentName(session);
@@ -324,14 +320,14 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   return (
     <div className="summary" ref={root}>
       <dl className="details-rows">
-        {session.card && (
+        {!maestro && session.card && (
           <Row label="Card">
             <button type="button" className="details-link mono" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
               {session.card.key} <LinkIcon />
             </button>
           </Row>
         )}
-        {card?.status && <Row label="Status"><span className="details-pill">{card.status}</span></Row>}
+        {!maestro && card?.status && <Row label="Status"><span className="details-pill">{card.status}</span></Row>}
         {!maestro && session.branch && (
           <Row label={cr ? crKind(cr.provider) : request}>
             {cr ? (
@@ -354,7 +350,6 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
         {where && where.work.key !== session.card?.key && (
           <Row label={where.work.kind === "bug" ? "Bug" : "PDD"}><Keyed id={where.work.key} title={where.workTitle} /></Row>
         )}
-        {maestro && session.work && session.work.key !== session.card?.key && <Row label="PDD"><Keyed id={session.work.key} title={card?.titulo ?? null} /></Row>}
         {where?.story && where.story.key !== session.card?.key && <Row label="História"><Keyed id={where.story.key} title={where.story.title} /></Row>}
         {!maestro && (
           <Row label="Branch">
@@ -439,14 +434,6 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
           </ul>
         </Fold>
       )}
-
-      {score && (
-        <Fold id="score" title="Partitura do PDD" folds={folds} onToggle={toggle}>
-          {score}
-        </Fold>
-      )}
-
-      {grant}
 
       {!maestro && (cr || builds.length > 0 || (buildState && "error" in buildState && buildState.error)) && (
       <Fold id="pr" title={cr ? "Revisão e CI" : "Builds"} folds={folds} onToggle={toggle}>

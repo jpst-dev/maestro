@@ -43,7 +43,7 @@ try {
     assert.match(await pdd.locator(".story-toggle").first().innerText(), /PI-6023/);
     assert.match(await row("PF-1234").innerText(), /Pede autorização/);
     assert.match(await row("PI-6037").innerText(), /Pede resposta/);
-    await page.getByText("1 tarefa para abrir").waitFor();
+    await page.getByText("Dividir em tarefas").waitFor();
     // Clicar no PDD só recolhe: a página do centro não muda, e a contagem aparece.
     const before = await title();
     await pdd.locator(".work-toggle").press("Enter");
