@@ -12,8 +12,8 @@ import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
-import { Brand } from "./Brand";
-import { AutomationIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, InboxNavIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
+import { Brand, MeMark } from "./Brand";
+import { AutomationIcon, BoardIcon, CardNavIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, InboxNavIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
@@ -37,6 +37,8 @@ type Props = {
   mrsCount: number;
   mrsOpen: boolean;
   onMrs: () => void;
+  /** Página de Cards; ausente sem ME.PRO, sem Jira e sem issue em tarefa. */
+  cardsPage?: { title: string; tracker: "ME.PRO" | "Jira"; count: number; open: boolean; onToggle: () => void };
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
   /** Opções da sessão (as mesmas do "…" do cabeçalho). */
@@ -382,6 +384,12 @@ export function Sidebar(p: Props) {
           <Brand of={p.mrsMark} /> {p.mrsTitle}
           {p.mrsCount > 0 && <span className="nav-count" data-calm>{p.mrsCount}</span>}
         </button>
+        {p.cardsPage && (
+          <button type="button" className="nav-row nav-cards" aria-pressed={p.cardsPage.open} data-tip={p.cardsPage.tracker === "ME.PRO" ? "Seus cards e os das tarefas abertas" : "Issues que têm tarefa aberta"} data-tip-side="right" onClick={p.cardsPage.onToggle}>
+            {p.cardsPage.tracker === "ME.PRO" ? <MeMark size={14} /> : <CardNavIcon />} {p.cardsPage.title}
+            {p.cardsPage.count > 0 && <span className="nav-count" data-calm>{p.cardsPage.count}</span>}
+          </button>
+        )}
         <button type="button" className="nav-row nav-automations" aria-pressed={p.automationsOpen} onClick={p.onAutomations}>
           <AutomationIcon /> Automações
         </button>
@@ -511,6 +519,11 @@ function SidebarRail(p: Props) {
       <button type="button" className="icon-btn nav-mrs" aria-label={p.mrsTitle} aria-pressed={p.mrsOpen} data-tip={p.mrsTitle} data-tip-side="right" onClick={p.onMrs}>
         <Brand of={p.mrsMark} />
       </button>
+      {p.cardsPage && (
+        <button type="button" className="icon-btn nav-cards" aria-label={p.cardsPage.title} aria-pressed={p.cardsPage.open} data-tip={p.cardsPage.title} data-tip-side="right" onClick={p.cardsPage.onToggle}>
+          {p.cardsPage.tracker === "ME.PRO" ? <MeMark size={16} /> : <CardNavIcon />}
+        </button>
+      )}
       <button type="button" className="icon-btn nav-automations" aria-label="Automações" aria-pressed={p.automationsOpen}
         data-tip="Automações" data-tip-side="right" onClick={p.onAutomations}>
         <AutomationIcon />

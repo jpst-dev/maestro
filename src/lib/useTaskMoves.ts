@@ -52,10 +52,10 @@ export async function moveParent(
   }
   const eligible = (list: MeproCard[]) => list.some(c => c.key === child && c.status === to) && parentStatus(parent, list, to) === to;
   if (before) {
-    if (!eligible(before)) return;
+    if (!eligible(before)) return "ineligible";
   } else {
     const siblings = Object.values(cards).filter(c => c.paiKey === key && c.key !== child);
-    if (!parentStatus(parent, [...siblings, { status: to, statusCategoria: "in_progress" }], to)) return;
+    if (!parentStatus(parent, [...siblings, { status: to, statusCategoria: "in_progress" }], to)) return "ineligible";
   }
   if (!await valid()) return;
   const ok = await ask(`${child} passou para "${to}". Mover também o pai ${key} de "${parent.status}" para "${to}" se todas as tarefas já chegaram a essa etapa?`,
@@ -69,6 +69,15 @@ export async function moveParent(
   }
   await invoke<string>("mepro_transition", { key, status: to, connection })
     .catch(e => message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }));
+}
+
+/** Status que a pessoa escolheu na lista: a escolha já é o aceite. Rejeita com o motivo e nunca repete a mudança. */
+export async function pickStatus(card: MeproCard, to: string, connection: number, current: () => boolean): Promise<string> {
+  const targets = await destinations(card, connection);
+  if (!targets) throw new Error("Não foi possível confirmar o status atual no ME.PRO.");
+  if (!targets.includes(to)) throw new Error(`O card não aceita mais "${to}".`);
+  if (!current()) throw new Error("O card mudou enquanto a lista estava aberta.");
+  return invoke<string>("mepro_transition", { key: card.key, status: to, connection });
 }
 
 export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction<Context["cards"]>>) {
@@ -258,9 +267,58 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     }
   }, [connected, account, flow, context.book, mrs, cards, taskKey, move]);
 
+  const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  /** Só vale enquanto a conta e o card forem os que estavam na tela. */
+  const sameCard = (start: Context, card: MeproCard) => () => {
+    const now = latest.current;
+    const seen = now.cards[card.key];
+    return now.connected && now.account === start.account && now.connection === start.connection && seen?.status === card.status && seen.paiKey === card.paiKey;
+  };
+  const setStatus = async (id: string, to: string) => {
+    const start = latest.current;
+    const s = start.sessions.find(x => x.id === id);
+    const key = s && meproKey(s);
+    const card = key && start.cards[key];
+    if (!key || !card || s.kind || s.opening || !start.connected || !start.connection || pending.current.has(key)) return;
+    pending.current.add(key);
+    try {
+      const status = await pickStatus(card, to, start.connection, sameCard(start, card));
+      const next = { ...card, status, statusCategoria: status === "To Do" ? "todo" : "in_progress" };
+      setCards(prev => (prev[key] === card ? { ...prev, [key]: next } : prev));
+      if (card.paiKey && start.flow !== "off") {
+        const valid = () => { const now = latest.current; return now.account === start.account && now.connection === start.connection && now.cards[key]?.status === status; };
+        void moveParent(card.paiKey, key, status, start.connection, async () => valid(), valid, latest.current.cards).catch(() => {});
+      }
+    } catch (error) {
+      void message(`O card ${key} não foi movido. ${reason(error)}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
+    } finally {
+      pending.current.delete(key);
+    }
+  };
+  /** O Bug ou a história, quando todas as tarefas já avançaram: confere as filhas e pergunta antes. */
+  const moveUp = async (parent: string, child: string, to: string) => {
+    const start = latest.current;
+    if (!start.connected || !start.connection || pending.current.has(parent)) return;
+    pending.current.add(parent);
+    const same = () => { const now = latest.current; return now.connected && now.account === start.account && now.connection === start.connection; };
+    try {
+      if (await moveParent(parent, child, to, start.connection, async () => same(), same, start.cards) === "ineligible") {
+        await message(`O ${parent} não foi movido: nem todas as tarefas dele chegaram a "${to}".`, { title: "ME.PRO" });
+      }
+    } catch (error) {
+      void message(`O ${parent} não foi movido. ${reason(error)}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
+    } finally {
+      pending.current.delete(parent);
+    }
+  };
+
   return {
     opened,
     unconfirmed,
+    setStatus,
+    moveUp,
+    /** Status que o card aceita agora; `null` se não deu para confirmar. */
+    statuses: (card: MeproCard) => destinations(card, latest.current.connection),
     manualMove: (id: string, event: MeproEvent) => void move(id, event, "reused", true),
   };
 }

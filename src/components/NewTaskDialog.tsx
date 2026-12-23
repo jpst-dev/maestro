@@ -22,6 +22,8 @@ import { BUG_TASK_TOKEN, bugPlan, classifiedLabel, readTaskCard, dialogAction, f
 type Props = {
   projects: Project[];
   defaultProjectId?: string;
+  /** Card ou issue já escolhido (link ou chave). */
+  defaultSource?: string;
   settings: Settings;
   /** Jira conectado: dá para ler a issue antes de abrir. */
   jiraConnected: boolean;
@@ -56,12 +58,12 @@ export function CardReadNotice({ error, retry, deferred }: { error: string; retr
   </div>;
 }
 
-export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, maestroKeys, cardKeys, investigations, onCancel }: Props) {
+export function NewTaskDialog({ projects, defaultProjectId, defaultSource, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, maestroKeys, cardKeys, investigations, onCancel }: Props) {
   const meproUrl = settings.meproUrl;
   const ref = useRef<HTMLDialogElement>(null);
   const sourceRef = useRef<HTMLInputElement>(null);
   const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? "");
-  const [from, setFrom] = useState("");
+  const [from, setFrom] = useState(defaultSource ?? "");
   const [title, setTitle] = useState("");
   // Primeiro pedido: sugestão da origem e do perfil (ou do modelo do maestro, num PDD), editável (ver promptDraft).
   const [draft, editDraft] = useReducer(promptDraft, emptyDraft);

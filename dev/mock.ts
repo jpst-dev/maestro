@@ -403,11 +403,29 @@ const hierarchy = [
   mc("PF-94400", "Incidente", null, null, "Flag Emissor não respeitada"),
   mc("PF-94532", "Tarefa", "tarefa", "PF-94400", "[meweb] Flag Emissor"),
 ];
-const byKey = Object.fromEntries(hierarchy.map((c) => [c.key, c]));
+// ?cards: cards meus em outras etapas, alguns sem tarefa aqui, e um que voltou do QA.
+const MY_CARDS = [
+  byHierarchy("PI-5900"),
+  byHierarchy("PI-6025"),
+  mc("PF-8902", "Bug", "tarefa", null, "Fornecedor duplicado na cotação", "Ready for Development", { statusCategoria: "todo" }),
+  mc("PF-8860", "Tarefa", "tarefa", null, "Máscara de CNPJ no cadastro de fornecedores com filial e matriz na mesma tela", "In Development"),
+  mc("PF-8811", "Tarefa", "tarefa", null, "Aviso de prazo da cotação", "Ready for Testing"),
+  mc("PF-8790", "Tarefa", "tarefa", null, "Paginação do extrato", "Devolvido N2"),
+];
+if (params.has("cards")) hierarchy.push(mc("PF-94533", "Tarefa", "tarefa", "PF-94400", "[service-sheet-api] Flag Emissor", "Return QA"), ...MY_CARDS.slice(2));
+function byHierarchy(key: string) { return hierarchy.find((c) => c.key === key)!; }
+const OWN_CARDS = [
+  { key: "PF-1234", titulo: "Corrigir cálculo de frete", tipo: "Tarefa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "Ana Souza", paiKey: "PI-6024" },
+  { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
+].map((c) => ({ ...c, descricao: "Contexto fictício para conferir a página.\n\n- O valor considera a filial.\n- O arredondamento acontece só no total." }));
+// ?cards: o app não mexe no status sozinho, para o atraso aparecer.
+if (params.has("cards") && EDITION.mepro) store.settings = { ...(store.settings as object), meproFlow: "off", onboarded: true };
+const byKey = Object.fromEntries([...OWN_CARDS, ...hierarchy].map((c) => [c.key, c]));
 
 mockWindows("main");
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
+const posted: Record<string, { author: string; at: string; body: string }[]> = {};
 let pendingLists=0,attempts=0,reminderChecks=0;
 let blockedAgenda=params.has("agenda-blocked");
 let scheduled:Scheduled[]=params.has("agenda")?[{
@@ -907,9 +925,8 @@ mockIPC(
       case "mepro_cards":
       case "mepro_my_cards": {
         const cards = [
-          { key: "PF-1234", titulo: "Corrigir cálculo de frete", tipo: "Tarefa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "Ana Souza", paiKey: "PI-6024" },
-          { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
-          ...(a.keys ? hierarchy : [byKey["PI-6024"]]),
+          ...OWN_CARDS,
+          ...(a.keys ? hierarchy : [byKey["PI-6024"], ...(params.has("cards") ? MY_CARDS : [])]),
         ]
           .map((c) => ({ ...c, status: params.has("qa-auto") && c.key === "PF-1234" ? "Return QA" : moved[c.key] ?? c.status }))
           .filter((c) => !a.keys || a.keys.includes(c.key));
@@ -974,6 +991,19 @@ mockIPC(
         if (params.has("pending-lookup") && a.branch === "feature/PI-6037" && !(window as any).__releaseLookup)
           return new Promise(resolve=>{ (window as any).__releaseLookup = () => resolve(review); });
         return review;
+      case "mepro_comments":
+        if ((window as any).__failComments) throw (window as any).__failComments;
+        return later({ more: a.key === "PF-94533", list: [
+          ...(posted[a.key] ?? []),
+          ...(a.key === "PF-94533" ? [
+            { author: "Paula Nunes", at: "2026-12-23T17:20:00Z", body: "Retorno QA\nCom vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." },
+            { author: "Rafael Costa", at: "2026-12-22T12:05:00Z", body: "MR no ar no trunk, pode testar." },
+          ] : a.key === "PF-94532" ? [{ author: "Rafael Costa", at: "2026-12-21T14:00:00Z", body: "Vale também para a cotação aberta por API." }] : []),
+        ] });
+      case "mepro_comment":
+        if ((window as any).__failComment) throw (window as any).__failComment;
+        (posted[a.key] ??= []).unshift({ author: "Ana Souza", at: new Date().toISOString(), body: a.body });
+        return null;
       case "review_details":
       case "mepro_return_details":
         return "";

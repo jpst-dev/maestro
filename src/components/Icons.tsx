@@ -129,6 +129,7 @@ export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);
 export const ReportIcon = make(ChartNoAxesColumn, 16);
+export const EvidenceIcon = make(FlaskConical, 14);
 export const PrivateIcon = make(LockKeyhole, 13);
 
 /*
@@ -180,6 +181,7 @@ export const RunningIcon = make(CircleDot, 14);
 export const PullRequestIcon = make(GitPullRequest, 14);
 export const BranchIcon = make(GitBranch, 14);
 export const CardIcon = make(Ticket, 14);
+export const CardNavIcon = make(Ticket);
 export const FileIcon = make(FileText, 14);
 export const UpdateIcon = make(CircleArrowDown, 14);
 /** Estados da verificação do ambiente (tela de primeiro uso). */
