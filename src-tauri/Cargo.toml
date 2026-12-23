@@ -1,6 +1,6 @@
 [package]
 name = "claude-workspace"
-version = "0.4.2"
+version = "0.5.0"
 description = "Interface desktop para várias sessões do Claude Code"
 authors = ["João Teixeira"]
 license = "MIT"
