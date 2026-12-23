@@ -17,9 +17,6 @@ export const LOOK_LABEL: Record<Look, string> = {
   exited: "Claude encerrado",
 };
 
-/** Do mais urgente para o menos: o projeto herda o primeiro que tiver. */
-const PRIORITY: Look[] = ["input", "error", "finished", "working", "ready", "paused", "exited"];
-
 export function lookOf(s: Pick<Session, "status" | "unseen" | "opening">): Look {
   if (s.opening) return s.opening.error ? "error" : "working";
   switch (s.status) {
@@ -42,12 +39,6 @@ export function statusLabel(s: Session): string {
   if (s.status === "error" && s.error) return s.error;
   if (s.status === "paused") return pausedLabel(s);
   return LOOK_LABEL[lookOf(s)];
-}
-
-/** Estado mais urgente entre as sessões (o do grupo na barra lateral). */
-export function aggregateLook(sessions: Pick<Session, "status" | "unseen">[]): Look | null {
-  const looks = new Set(sessions.map(lookOf));
-  return PRIORITY.find((l) => looks.has(l)) ?? null;
 }
 
 /** Pediu algo, ou terminou/errou e você ainda não viu. */

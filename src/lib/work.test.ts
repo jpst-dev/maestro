@@ -172,6 +172,16 @@ describe("groupByWork", () => {
     expect([s25.done, s25.total, storyState(s25)]).toEqual([0, 0, "open"]);
   });
 
+  it("conta as tarefas da história que ninguém abriu, e a própria história quando ela ainda não tem tarefa", () => {
+    const todo = { status: "To Do", statusCategoria: "todo" };
+    const tree = [h6023, t6034, t6037, mc("PI-6038", "Tarefa", "subtarefa", "PI-6023", todo), mc("PI-6039", "Tarefa", "subtarefa", "PI-6023", todo),
+      mc("PI-6024", "Tarefa", "tarefa", "PI-5877", todo), mc("PI-6026", "Tarefa", "tarefa", "PI-5877", { status: "Done", statusCategoria: "done" })];
+    const aberta = ses("a6038", { card: { key: "PI-6038", url: "" }, parent: "PI-6023", work: pdd });
+    const g = groupByWork([aba6034, aberta], cards, { "PI-5877": tree }, false);
+    // PI-6038 já tem aba, e a PI-6037 já saiu do "To Do" com outra pessoa.
+    expect(g.pdds[0].stories.map((h) => [h.key, h.toOpen])).toEqual([["PI-6023", 1], ["PI-6024", 1], ["PI-6026", 0]]);
+  });
+
   it("história de sessão que ainda não está na árvore também aparece", () => {
     const g = groupByWork([ses("x", { parent: "PI-7000", work: pdd })], {}, {}, false);
     expect(g.pdds[0].stories.map((s) => [s.key, s.title, s.sessions.length])).toEqual([["PI-7000", null, 1]]);

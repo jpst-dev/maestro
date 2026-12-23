@@ -37,6 +37,9 @@ type Input = {
   request?: "MR" | "PR";
 };
 
+/** Aprovado e com o CI em dia: só falta apertar o merge. */
+export const READY = "Pronto para merge";
+
 const isCurrent = (s: Step) => s.state === "you" || s.state === "run" || s.state === "now";
 
 /** Onde a tarefa está: a etapa que pede a pessoa ou a primeira que ainda anda. `null` = tudo entregue. */
@@ -86,7 +89,7 @@ export function deliverySteps({ session, state, builds: buildState, card, qa, re
     const stuck = open.conflict ? "Conflito" : open.blocker === "rebase" ? "Precisa de rebase" : null;
     if (stuck) {
       Object.assign(merge, handling(feedbackKey("conflict", open)) ? { state: "run", hint: FIXING.conflict } : { state: mine ? "you" : "now", tone: "attention", hint: stuck });
-    } else if (review.state === "done" && settled && !open.draft) Object.assign(merge, { state: "now", hint: "Pronto para merge" });
+    } else if (review.state === "done" && settled && !open.draft) Object.assign(merge, { state: "now", hint: READY });
   }
 
   const back = session.mepro?.back;

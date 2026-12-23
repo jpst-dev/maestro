@@ -372,7 +372,7 @@ export function Board(p: Props) {
       ) : storyMode ? (
         <StoryBoard
           pddKey={pdd!.work.key}
-          stories={(pdd!.direct.length > 0 ? [...pdd!.stories, { key: "", title: "Fora das histórias", sessions: pdd!.direct, done: 0, total: 0 }] : pdd!.stories)
+          stories={(pdd!.direct.length > 0 ? [...pdd!.stories, { key: "", title: "Fora das histórias", sessions: pdd!.direct, done: 0, total: 0, toOpen: 0 }] : pdd!.stories)
             .map((h) => (query ? { ...h, sessions: h.sessions.filter(found) } : h))
             .filter((h) => !query || h.sessions.length > 0)}
           states={p.states}

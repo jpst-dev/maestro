@@ -192,7 +192,11 @@ export function workOf(c: Classified): Work | null {
 }
 
 /** `done`/`total`: tarefas da história (no ME.PRO) com o dev concluído, para o progresso do PDD. */
-export type StoryGroup = { key: string; title: string | null; sessions: Session[]; done: number; total: number };
+export type StoryGroup = {
+  key: string; title: string | null; sessions: Session[]; done: number; total: number;
+  /** Tarefas ainda em "To Do" e sem aba; a própria história conta quando não tem tarefa nem aba. */
+  toOpen: number;
+};
 /** Um PDD ou Bug na barra lateral: o maestro, as abas diretas e as histórias com as abas delas. */
 export type WorkGroup = { work: Work; title: string | null; maestro: Session | null; direct: Session[]; stories: StoryGroup[]; done: number; total: number };
 export type WorkGroups = { pdds: WorkGroup[]; bugs: WorkGroup[]; loose: Session[] };
@@ -233,7 +237,7 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
   const loose: Session[] = [];
   const storyOf = (g: WorkGroup, key: string) => {
     let h = g.stories.find((x) => x.key === key);
-    if (!h) g.stories.push((h = { key, title: cards[key]?.titulo ?? null, sessions: [], done: 0, total: 0 }));
+    if (!h) g.stories.push((h = { key, title: cards[key]?.titulo ?? null, sessions: [], done: 0, total: 0, toOpen: 0 }));
     return h;
   };
   for (const s of sessions) {
@@ -270,6 +274,9 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
       const own = tasks.filter((c) => c.paiKey === h.key);
       h.total = own.length;
       h.done = own.filter(devDone).length;
+      const open = new Set(h.sessions.map(meproKey));
+      const waiting = own.length || h.sessions.length ? own : stories.filter((c) => c.key === h.key);
+      h.toOpen = waiting.filter((c) => c.statusCategoria === "todo" && !open.has(c.key)).length;
     }
     if (narrowed) g.stories = g.stories.filter((h) => h.sessions.length > 0);
     g.stories.sort(byKey);

@@ -12,6 +12,7 @@ import "@fontsource/geist-mono/500.css";
 import "@fontsource/gabarito/600.css";
 import "@fontsource/gabarito/700.css";
 import "./styles.css";
+import "./styles/sidebar.css";
 import "./styles/inbox.css";
 import "./styles/lists.css";
 import "./styles/cards.css";

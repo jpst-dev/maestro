@@ -279,6 +279,7 @@ try {
   console.log("Resolving an acknowledged conflict does not repeat the same delay");
   url.search = "?retomar&baseNotice&no-base&new-worktree";
   await page.goto(url.href);
+  await page.locator("button.tree-heading").filter({ hasText: "Projetos" }).click();
   await button("Nova tarefa em meweb").press("Enter");
   await page.locator("#task-title").fill("Conferir estoque");
   await button("Abrir sessão").click();

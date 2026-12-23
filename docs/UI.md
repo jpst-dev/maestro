@@ -134,11 +134,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   160 px recolhe para um trilho de 56 px com a sigla, o número do card (ou as
   iniciais do título) e o estado de cada
   sessão. Ctrl+Shift+L (⌘L) ou o botão no topo da barra alterna. Duplo clique na
-  divisória volta a 280 px; setas mexem 16 px (Shift: 64). As sessões vêm
-  agrupadas por trabalho: PDDs (aba maestro, abas diretas e histórias, com o
-  progresso do dev) e Bugs; as demais ficam no projeto delas, na seção Projetos
-  embaixo, com as subtarefas sob a aba mãe. Projetos e a seção recolhem. O
-  trilho segue a mesma ordem.
+  divisória volta a 280 px; setas mexem 16 px (Shift: 64). O trilho segue a
+  ordem da árvore e mantém Atualizar e Configurações no pé.
 - **Lista de arquivos** e **Detalhes:** mesmas divisórias.
 - **Divisórias:** classe `.splitter`: linha de 1 px, área de pegar de 9 px e
   destaque `--accent` de 3 px no hover. Use `startDrag` de `src/lib/layout.ts`
@@ -175,21 +172,22 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Barra lateral:** de cima para baixo: marca e botão de recolher, Nova tarefa
   ao lado da busca (Ctrl+Shift+K; acha por título, branch, chave ou projeto, sem
   ligar para acento), linhas Precisa de você (com a contagem) / Quadro /
-  MRs (contagem cinza: `.nav-count[data-calm]`, não pede nada) / Automações e as seções PDDs, Bugs e Projetos. Regra: se a aba é de um PDD ou Bug, está lá (maestro, abas
-  diretas e histórias); senão, no projeto dela, com as subtarefas recuadas sob
-  a aba mãe. Cada projeto combina sigla de 18 px e nome. As ações aparecem
-  ao passar o mouse ou navegar com Tab. A sessão selecionada tem fundo
-  `--selected` e um traço azul à esquerda. A primeira linha traz o título
-  sem repetir a chave ou o projeto (`displayTitle`). A segunda mostra a
-  chave e a atividade. Quando várias sessões exibiriam todas “agora”, esse
-  tempo fica reservado ao leitor de tela. Com tempos diferentes, todos
-  aparecem. Configurações e uso do plano ficam na faixa de status.
-- **Faixa de status (embaixo, de ponta a ponta, 28 px):** engrenagem das
-  Configurações, "Uso do plano" com 5 h e Semana (barra de 48 px, % e "· reinicia
-  às…"; cor por faixa: neutra até 70%, `--attention` até 90%, `--danger` acima;
-  a dica traz o reinício exato e quando o número foi lido) e, à direita, quantas
-  sessões estão trabalhando (o modelo fica nos Detalhes e na Conversa). Igual com a
-  barra lateral aberta ou recolhida.
+  MRs (contagem cinza: `.nav-count[data-calm]`, não pede nada) / Cards / Automações,
+  a árvore e o pé. Fundo `--selected` na linha escolhida, sem faixa.
+- **Árvore da lateral:** cada nível traz o número do card. PDD e Bug (`.work-toggle`): título em
+  cima, tipo e número embaixo; clicar só recolhe. História (`.story-toggle`): uma linha,
+  com o número na frente. Tarefa (`.session-row`, 42 px): `TaskGlyph`, título
+  (`displayTitle`), número (ou "Sem card") com o estado em uma ou duas palavras, e a
+  sigla do projeto à direita, que dá lugar ao "…" no hover. Grupo recolhido mostra quantas
+  precisam de você. Tarefa sem mexer há 3 dias, sem MR nem pedido (`isParked`), vai para
+  "N paradas há dias", no fim; a que está aberta fica na árvore. A seção Projetos
+  começa fechada e guarda adicionar, editar, abrir a pasta, remover e Nova tarefa.
+- **Estado da tarefa:** vem de `taskState` (`lib/taskState`), que lê a mesma fila de
+  Precisa de você e a linha do tempo. Não calcule estado em outro lugar. Cores: âmbar decidir,
+  vermelho quebrou, lilás conversa, verde pronto, azul andando, cinza esperando.
+- **Pé da lateral (`SidebarFoot`):** uso do plano (5 h e semana: barra de 30 px e %; neutra
+  até 70%, `--attention` até 90%, `--danger` acima; reinício e hora da leitura na
+  dica), Configurações e, quando há versão nova, uma linha "Atualizar para X" em cima.
 - **Página da tarefa:** cabeçalho, abas, conteúdo e Detalhes, sem margem em
   volta. O cabeçalho faz o papel da faixa de cima (`TaskHeader`, 64 px): arrasta
   a janela e guarda os botões dela. Mostra sigla, título, chave do card, projeto
@@ -322,7 +320,7 @@ no navegador com projetos de exemplo, sem o Tauri. No console, `preview.task(...
 Movimento só onde há trabalho acontecendo, e tudo some com
 `prefers-reduced-motion`:
 
-- `.meter` (barras que sobem e descem): sessões trabalhando, na faixa de status.
+- `.meter` (barras que sobem e descem): tarefas trabalhando, na lateral e no Quadro.
 - Brilho lento (`glow-attention`) no cartão que precisa de você, no chat e no quadro.
 - Nota da etapa em andamento, na linha do tempo da tarefa.
 - Quadro: uma luz corre na base do card que está trabalhando.

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ActivityPayload, Session } from "../types";
 import { decisionQueue, nextDecision } from "./decisionQueue";
 import { failOpening, openingSteps } from "./opening";
-import { aggregateLook, applyActivity, latestLimits, limitNow, lookOf, notificationFor, resetLabel, statusLabel, timeUntil, usageLevel } from "./attention";
+import { applyActivity, latestLimits, limitNow, lookOf, notificationFor, resetLabel, statusLabel, timeUntil, usageLevel } from "./attention";
 
 const base: Session = { id: "a", projectId: "p", title: "t", status: "idle", branch: null, cwd: "/" };
 const s = (over: Partial<Session>): Session => ({ ...base, ...over });
@@ -28,15 +28,6 @@ describe("lookOf", () => {
     expect(lookOf({ status: "idle", opening: failOpening(opening, "sem token") })).toBe("error");
     expect(statusLabel({ ...base, opening })).toBe("Abrindo");
     expect(statusLabel({ ...base, opening: failOpening(opening, "sem token") })).toBe("Não abriu: sem token");
-  });
-});
-
-describe("aggregateLook", () => {
-  it("o projeto herda o estado mais urgente", () => {
-    expect(aggregateLook([])).toBeNull();
-    expect(aggregateLook([{ status: "working" }, { status: "finished", unseen: true }])).toBe("finished");
-    expect(aggregateLook([{ status: "working" }, { status: "finished", unseen: false }])).toBe("working");
-    expect(aggregateLook([{ status: "error", unseen: false }, { status: "input" }])).toBe("input");
   });
 });
 

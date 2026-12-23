@@ -16,7 +16,7 @@ import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type Or
 import { displayTitle, projectsFromPaths } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
 import { applyActivity, notificationFor } from "./lib/attention";
-import { setUpdateChannel } from "./lib/update";
+import { setUpdateChannel, useUpdateCheck } from "./lib/update";
 import { applyTheme } from "./lib/theme";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
@@ -48,6 +48,7 @@ import { TaskTabs } from "./components/TaskTabs";
 import { TerminalBar } from "./components/TerminalBar";
 import { addShell, centerTabs, cycleTab, dropShell as withoutShell, NEW_CENTER, parseShellId, selectTab, shellId, tabOf, type Center, type CenterTab } from "./lib/centerTabs";
 import { deliverySteps, type Step } from "./lib/deliverySteps";
+import { taskState } from "./lib/taskState";
 import { nextAction, type NextAction } from "./lib/nextAction";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
@@ -69,7 +70,6 @@ import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Onboarding } from "./components/Onboarding";
 import { shouldOnboard } from "./lib/onboarding";
-import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
 import { agentName, codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
@@ -98,7 +98,7 @@ import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
-import { crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
+import { crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, CloseIcon, CopyIcon, FolderIcon, LinkIcon } from "./components/Icons";
 import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag, storedFlag } from "./lib/layout";
 import type { MenuItem } from "./components/ActionMenu";
@@ -1048,16 +1048,6 @@ export default function App() {
 
   const { sendFeedback, overrides, request, submitRequest, cancelRequest } = useFeedback({ book: custom.book, sessions, settings, meproAccount, cardsAt, cards: verifiedCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
 
-  // Segunda linha da lateral: os comentários do MR esperando você.
-  const mrNotes = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const s of sessions) {
-      const cr = crOf(mrs[s.id]);
-      if (cr?.state === "open" && threadsKey(cr)) out[s.id] = `${cr.threads!.length} ${cr.threads!.length === 1 ? "comentário" : "comentários"} no ${crKind(cr.provider)} ${crRef(cr)}`;
-    }
-    return out;
-  }, [sessions, mrs]);
-
   // Comentário novo de revisão: aviso do sistema, como quando o Claude termina.
   const threadSeen = useRef(new Map<string, string | null>());
   useEffect(() => {
@@ -1265,6 +1255,7 @@ export default function App() {
   }, []);
 
   // Não interromper uma mensagem entre o texto e o Enter, nem uma aprovação.
+  useUpdateCheck();
   const requests = useDecisionRequests();
   const relaunch = (s: Session) => {
     const { id } = s;
@@ -1675,6 +1666,7 @@ export default function App() {
   const stepsOf = (s: Session): Step[] => s.branch && s.kind !== "maestro"
     ? deliverySteps({ session: s, state: mrs[s.id], builds: builds[s.id], card: meproCards[meproKey(s) ?? ""], qa: mepro && !!meproKey(s), request: requestName })
     : [];
+  const states = new Map(sessions.map((s) => [s.id, taskState({ session: s, steps: stepsOf(s), decision: decisions.find((d) => d.sessionId === s.id) })]));
   const steps = current ? stepsOf(current) : [];
   const action = current && !current.opening
     ? nextAction({
@@ -1794,14 +1786,15 @@ export default function App() {
     <div className="app">
       <Sidebar
         readNotice={view === "sessions" || view === "inbox" ? readNotice : null}
-        mrNotes={mrNotes}
+        stateOf={(s) => states.get(s.id)!}
+        onSettings={() => setSettingsOpen(true)}
         railOnly={sidebarCollapsed}
         width={sidebarWidth}
         projects={projects}
         sessions={sessions}
         cards={meproCards}
         trees={trees}
-        onOpenMaestro={(key) => visitMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
+        onOpenMaestro={(key, story) => visitMaestro(key, story ?? null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
         selectedId={view === "sessions" ? selectedId : null}
         query={query}
         onQuery={setQuery}
@@ -2562,7 +2555,6 @@ export default function App() {
         />
       )}
 
-      <StatusBar sessions={sessions} onSettings={() => setSettingsOpen(true)} />
     </div>
   );
 }

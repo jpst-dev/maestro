@@ -55,7 +55,7 @@ Para testar, a pessoa escolhe **Configurações › Sobre › Canal de atualiza�
 
 ### Atualização automática
 
-O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X". O app só baixa depois que você confirma, confere a assinatura, instala e reinicia. Por padrão, as abas voltam pausadas e a sessão é retomada ao abrir a aba. Em **Configurações › Sobre**, confira a versão e clique em **Procurar atualização**.
+O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, o pé da lateral mostra "Atualizar para X". O app só baixa depois que você confirma, confere a assinatura, instala e reinicia. Por padrão, as abas voltam pausadas e a sessão é retomada ao abrir a aba. Em **Configurações › Sobre**, confira a versão e clique em **Procurar atualização**.
 
 Para ligar, uma vez só:
 

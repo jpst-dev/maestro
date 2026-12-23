@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { invoke } from "./diagnostics";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
@@ -59,6 +59,7 @@ function set(next: UpdateState) {
 export function useUpdate(): UpdateState {
   return useSyncExternalStore(
     (l) => (listeners.add(l), () => listeners.delete(l)),
+    () => state,
     () => state,
   );
 }
@@ -124,3 +125,15 @@ export function installQuestion(info: UpdateInfo, working: number): string {
 }
 
 export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+
+/** Procura em silêncio logo depois de abrir e a cada 6 h. */
+export function useUpdateCheck(): void {
+  useEffect(() => {
+    const first = setTimeout(() => void checkUpdate(true), 5000);
+    const every = setInterval(() => void checkUpdate(true), CHECK_EVERY_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(every);
+    };
+  }, []);
+}

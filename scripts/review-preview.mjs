@@ -117,7 +117,7 @@ try {
 
   // Fechar a sessão atrás da revisão troca a seleção interna, sem sair da revisão.
   await analyze();
-  const original = page.locator(".session-row[data-detail]").filter({ hasText: "Preferências do comprador" });
+  const original = page.locator(".session-row").filter({ hasText: "Preferências do comprador" });
   await original.click({ button: "right" });
   await page.getByText("Fechar a sessão", { exact: true }).click();
   await original.waitFor({ state: "detached" });
