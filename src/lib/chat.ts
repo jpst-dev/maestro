@@ -543,6 +543,26 @@ export function promptSuggestion(line: string, dim: boolean): string | null {
   return /^Try "/.test(text) ? null : text;
 }
 
+/** Linha da tela já resumida. A partir da 3ª coluna: `typed` = há texto normal; `cursor` = há texto só sob o cursor. */
+export type ComposerRow = { text: string; typed: boolean; cursor: boolean };
+
+/**
+ * Há texto digitado e não enviado na caixa do Claude Code? A caixa é o último
+ * "❯" logo abaixo de uma régua, e vai até a régua seguinte. Dica e sugestão
+ * ficam em cinza e não contam. `null` = não deu para saber pela tela.
+ */
+export function composerDraft(rows: ComposerRow[]): boolean | null {
+  const rule = (r: ComposerRow | undefined) => !!r?.text.startsWith("───");
+  for (let y = rows.length - 1; y > 0; y--) {
+    if (!rows[y].text.startsWith("❯") || !rule(rows[y - 1])) continue;
+    const size = rows.slice(y).findIndex(rule);
+    if (size < 0) return null;
+    const box = rows.slice(y, y + size);
+    return box.some((r) => r.typed) ? true : box.some((r) => r.cursor) ? null : false;
+  }
+  return null;
+}
+
 /** Pergunta do Claude Code ao abrir numa pasta nova: confiar nos arquivos dela? */
 export const isTrustPrompt = (p: TerminalPrompt | null) => !!p?.options.some((o) => /^Yes, I trust this folder/i.test(o.original));
 

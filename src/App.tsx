@@ -26,7 +26,7 @@ import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
 import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
-import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
+import { disposeTerminal, terminalDraft, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
 import { PublicationReceipt } from "./components/ReviewPublishDialog";
 import type { Outcome as PublicationOutcome } from "./lib/reviewPublication";
@@ -86,7 +86,7 @@ import { useFeedback } from "./lib/useFeedback";
 import { RuleRequestDialog, type FeedbackHandler } from "./components/FeedbackControls";
 import { applyFeedbackAction } from "./lib/feedback";
 import { flushSync } from "react-dom";
-import { deliverDelegation, noteUserInput } from "./lib/feedbackDelivery";
+import { deliverDelegation, DRAFT_MESSAGE, noteUserInput, typeLine } from "./lib/feedbackDelivery";
 import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
@@ -100,26 +100,6 @@ import { ActionMenu, type MenuItem } from "./components/ActionMenu";
 const CodePanel = lazy(() => import("./components/code/CodePanel"));
 const disposeCodePanel = (id: string) => import("./components/code/CodePanel").then((m) => m.disposeCodePanel(id));
 const saveUnsaved = (id: string, root: string) => import("./components/code/CodePanel").then((m) => m.saveUnsaved(id, root));
-
-/** O Enter vai separado para a TUI não tratá-lo como parte da colagem.
- * Um pedido que chega nesse intervalo não pode receber esse Enter. */
-async function sendTerminalLine(id: string, data: string) {
-  const blocked = () => isPermissionPending(id) || hasTrustCue(terminalScreen(id));
-  if (blocked()) throw new Error("Responda ao pedido no terminal antes de enviar uma mensagem.");
-  noteUserInput(id);
-  await invoke("pty_write", { id, data });
-  await new Promise((resolve) => window.setTimeout(resolve, 150));
-  if (blocked()) throw new Error("O texto chegou ao terminal. Confira o pedido antes de continuar.");
-  await invoke("pty_write", { id, data: "\r" });
-}
-
-function sendChatText(id: string, text: string) {
-  sendTerminalLine(id, typedText(text)).catch(() => {});
-}
-
-function sendLine(id: string, text: string) {
-  sendTerminalLine(id, text).catch(() => {});
-}
 
 function restartSession(s: Session): Session {
   return {
@@ -841,8 +821,9 @@ export default function App() {
         const result = await deliverDelegation(from, id, text, () => sessionsRef.current,
           () => relaunching.current.has(id) || relaunching.current.has(from) ||
             isPermissionPending(id) || !!openRequests(id).length || hasTrustCue(terminalScreen(id)),
-          (data) => invoke("pty_write", { id, data }));
+          (data) => invoke("pty_write", { id, data }), () => terminalDraft(id));
         if (result === "sent") return;
+        if (result === "draft") throw new Error(`${DRAFT_MESSAGE} Nada foi enviado.`);
         if (result === "uncertain") {
           setSessions((prev) => prev.map((s) => s.id === id ? { ...s, deliveryIssue: "uncertain" } : s));
           throw new Error("O texto pode ter chegado ao terminal. Confira a aba antes de repetir.");
@@ -918,6 +899,16 @@ export default function App() {
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
+  const sendTerminalLine = (id: string, data: string) =>
+    typeLine(id, data, {
+      exited: () => sessionsRef.current.find((s) => s.id === id)?.status === "exited",
+      blocked: () => isPermissionPending(id) || hasTrustCue(terminalScreen(id)),
+      write: (text) => invoke("pty_write", { id, data: text }),
+    });
+  const sendLine = (id: string, text: string) => {
+    sendTerminalLine(id, text).catch((e) => void message(e instanceof Error ? e.message : String(e), { title: "Maestro" }));
+  };
+  const sendChatText = (id: string, text: string) => sendLine(id, typedText(text));
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
 
