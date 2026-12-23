@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import { cardUrl, firstMessage, reuseTarget, type TaskPlan } from "./lib/source";
+import { cardUrl, firstMessage, reuseTarget, type IssueDetails, type TaskPlan } from "./lib/source";
 import { backgroundMeproApi, bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, restoreWork, whereOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
 import { handleThreadReplyError, runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
@@ -75,6 +75,10 @@ import { agentName, codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
 import { Inbox } from "./components/Inbox";
 import { MergeRequests } from "./components/MergeRequests";
+import { Cards } from "./components/Cards";
+import type { CardComment, CardDetails } from "./components/CardPane";
+import { cardRows, countCards } from "./lib/cardList";
+import { useMyCards } from "./lib/useMyCards";
 import { changeRows, countOpen } from "./lib/mrList";
 import { Board } from "./components/Board";
 import { useTaskMoves } from "./lib/useTaskMoves";
@@ -126,8 +130,11 @@ export default function App() {
   const [dialogOpen, setDialogOpen] = useState(false);
   // Projeto já escolhido ao abrir a nova tarefa pelo "+" do projeto.
   const [dialogProjectId, setDialogProjectId] = useState<string | null>(null);
+  // Card já escolhido, vindo da página de Cards.
+  const [dialogSource, setDialogSource] = useState<string | null>(null);
   useEffect(() => {
     if (!dialogOpen) setDialogProjectId(null);
+    if (!dialogOpen) setDialogSource(null);
   }, [dialogOpen]);
   const [closing, setClosing] = useState<Session | null>(null);
   /** Sessão com PR mergeado sendo arquivada (diálogo aberto). */
@@ -151,7 +158,7 @@ export default function App() {
   useEffect(() => {
     if (loaded) setUpdateChannel(settings.updateChannel);
   }, [loaded, settings.updateChannel]);
-  const [baseView, setBaseView] = useState<"sessions" | "board" | "inbox" | "mrs">("sessions");
+  const [baseView, setBaseView] = useState<"sessions" | "board" | "inbox" | "mrs" | "cards">("sessions");
   /** Pendência escolhida em Precisa de você (`inboxKey`). */
   const [inboxItem, setInboxItem] = useState<string | null>(null);
   const [reviewRoute, setReviewRoute] = useState<string | ReviewTarget | null>(null);
@@ -243,6 +250,7 @@ export default function App() {
   const [cardConnection, setCardConnection] = useState(0);
   const cardRead = useRef(0);
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
+  const myCards = useMyCards(mepro, meproAccount);
   // Conservar os cards na tela, mas suspender ações até confirmar a leitura.
   const verifiedCards = cardError ? NO_CARDS : meproCards;
   const reviewSource = useMemo(() => ({
@@ -789,7 +797,7 @@ export default function App() {
   });
 
   const visitMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => {
-    if (openedReview || automationsOpen) setView("sessions");
+    if (openedReview || automationsOpen || view === "cards") setView("sessions");
     return openMaestro(key, focus, extra);
   };
 
@@ -1412,7 +1420,7 @@ export default function App() {
     else go();
   };
   /** Abre uma página no lugar da tarefa. As Configurações perguntam antes de sair. */
-  const showPage = (page: "inbox" | "mrs") => {
+  const showPage = (page: "inbox" | "mrs" | "cards") => {
     const go = () => {
       setSettingsOpen(false);
       setOnboardingOpen(false);
@@ -1616,7 +1624,7 @@ export default function App() {
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
       if (action.type === "close-session" && selectedId) {
         if (view === "sessions") closeCurrent(selectedId);
-        else if (view === "inbox" || view === "mrs") setView("sessions");
+        else if (view === "inbox" || view === "mrs" || view === "cards") setView("sessions");
         else closeSession(selectedId);
       }
       if (action.type === "new-terminal" && selectedId) newTerminal(selectedId);
@@ -1702,11 +1710,35 @@ export default function App() {
   const taskPage = view === "sessions" && !pageOpen && !!current;
   const inboxPage = view === "inbox" && !pageOpen;
   const mrsPage = view === "mrs" && !pageOpen;
+  const cardsPage = view === "cards" && !pageOpen;
   const reviewPage = !!incoming.current && !pageOpen;
   const deliverable = sessions.filter((s) => s.kind !== "maestro");
   const mrRows = changeRows({ sessions: deliverable, states: mrs, builds, stepsOf, decisions });
   const mrsMark = EDITION.id === "me" || (gitlab && !github) ? "gitlab" as const : "github" as const;
   const mrsTitle = mrsMark === "gitlab" ? "MRs no GitLab" : gitlab ? "PRs e MRs" : "PRs no GitHub";
+  const cardTracker = EDITION.mepro || mepro ? "ME.PRO" as const : "Jira" as const;
+  const cardsTitle = cardTracker === "ME.PRO" ? "Cards no ME.PRO" : "Issues no Jira";
+  const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stepsOf, unverified: !!cardError });
+  /** Lido só no clique em um card; o que falhar não apaga o que veio. */
+  const readCard = async (key: string, fromJira: boolean): Promise<CardDetails> => {
+    if (fromJira) {
+      if (!jira) return { error: "Conecte o Jira em Integrações para ler a issue." };
+      const issue = await invoke<IssueDetails>("jira_issue", { baseUrl: settings.jiraUrl, key });
+      return { description: issue.body, status: issue.status };
+    }
+    if (!mepro) return { error: "Conecte o ME.PRO em Integrações para ler o card." };
+    const [issue, comments] = await Promise.allSettled([invoke<MeproCard>("mepro_issue", { key }), invoke<{ list: CardComment[]; more: boolean }>("mepro_comments", { key })]);
+    const failed = [issue, comments].find((x) => x.status === "rejected");
+    return {
+      ...(issue.status === "fulfilled" ? { description: issue.value.descricao ?? null } : {}),
+      ...(comments.status === "fulfilled" ? { comments: comments.value } : {}),
+      error: failed ? meproReadError(failed.reason).text : null,
+    };
+  };
+  const openCards = () => {
+    showPage("cards");
+    if (mepro && Date.now() - myCards.at > 60_000) void myCards.read(false);
+  };
   // MCPs de serviço dados ao Claude das sessões novas (o backend filtra GitHub/GitLab pelo remoto).
   const externalMcp = [
     settings.mcp.github && github ? { kind: "github", baseUrl: settings.githubUrl } : null,
@@ -1717,7 +1749,7 @@ export default function App() {
 
   // Esc sai do Quadro e das outras páginas, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
-    if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs") || pageOpen || reportsOpen) return;
+    if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs" && view !== "cards") || pageOpen || reportsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
@@ -1815,6 +1847,9 @@ export default function App() {
         mrsCount={countOpen(mrRows, gitlab ? incoming.items : [])}
         mrsOpen={mrsPage}
         onMrs={() => (mrsPage ? setView("sessions") : showPage("mrs"))}
+        cardsPage={cardTracker === "ME.PRO" || jira || cardList.length > 0
+          ? { title: cardsTitle, tracker: cardTracker, count: countCards(cardList), open: cardsPage, onToggle: () => (cardsPage ? setView("sessions") : openCards()) }
+          : undefined}
         boardOpen={view === "board"}
         onBoard={() => setView(view === "board" ? "sessions" : "board")}
         onToggle={toggleSidebar}
@@ -1846,7 +1881,7 @@ export default function App() {
 
       <div className="main-column">
         {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e nas páginas novas, quem faz isso é o cabeçalho delas. */}
-        {!taskPage && !inboxPage && !mrsPage && !reviewPage && <div className="topbar" data-tauri-drag-region>
+        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !reviewPage && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
           {tokenWarning && (
             <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
@@ -1871,7 +1906,7 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || reviewPage || undefined}>
+        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || reviewPage || undefined}>
           {settingsOpen && (
             <SettingsDialog
               leaveRef={settingsLeave}
@@ -1961,7 +1996,7 @@ export default function App() {
             destination={typeof reviewRoute === "string" ? null : reviewRoute}
             detailsOpen={detailsOpen} onDetails={showDetails} railOnly={sidebarCollapsed}
             gitlab={incoming.reviewAccount} onInterrupted={setPublicationReceipt}
-            inbox={incoming} mr={incoming.current} from={automationsOpen ? undefined : baseView === "board" ? "Quadro" : baseView === "inbox" ? "Precisa de você" : baseView === "mrs" ? mrsTitle : undefined}
+            inbox={incoming} mr={incoming.current} from={automationsOpen ? undefined : baseView === "board" ? "Quadro" : baseView === "inbox" ? "Precisa de você" : baseView === "mrs" ? mrsTitle : baseView === "cards" ? cardsTitle : undefined}
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {inboxPage && (
             <Inbox
@@ -2027,6 +2062,53 @@ export default function App() {
               onAction={(s, action) => {
                 if (action.id === "merge") return void openUrl(observedCr(mrs[s.id])!.webUrl);
                 openTask(s.id, action.id === "agent" ? showAgent : revealReview);
+              }}
+            />
+          )}
+          {baseView === "cards" && (
+            <Cards
+              key={meproAccount}
+              hidden={!cardsPage}
+              rows={cardList}
+              sessions={sessions}
+              cards={meproCards}
+              trees={trees}
+              projects={projects}
+              title={cardsTitle}
+              tracker={cardTracker}
+              request={requestName}
+              cardUrl={(key) => cardUrl(key, settings.meproUrl)}
+              connected={mepro}
+              loading={myCards.loading}
+              error={myCards.error}
+              checkedAt={myCards.at || null}
+              onRefresh={() => {
+                void myCards.read(false);
+                retryMepro();
+              }}
+              onConnect={() => setSettingsOpen(true)}
+              railOnly={sidebarCollapsed}
+              readNotice={readNotice}
+              read={readCard}
+              publish={(key, body) => invoke("mepro_comment", { key, body })}
+              readStatuses={taskMoves.statuses}
+              onOpen={(id) => openTask(id)}
+              onAgent={(id) => openTask(id, showAgent)}
+              onStart={(key) => {
+                if (!projects.length) return void message("Adicione um projeto antes de começar a tarefa.", { title: "Maestro" });
+                setDialogSource(cardUrl(key, settings.meproUrl));
+                setDialogOpen(true);
+              }}
+              onMove={taskMoves.manualMove}
+              onStatus={(id, status) => void taskMoves.setStatus(id, status).then(retryMepro)}
+              onParent={(parent, child, status) => void taskMoves.moveUp(parent, child, status).then(retryMepro)}
+              onMaestro={(key, story) => visitMaestro(key, story).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
+              onEvidence={(id) => {
+                const s = sessions.find((x) => x.id === id);
+                const project = projects.find((x) => x.id === s?.projectId);
+                if (!s || !project || !meproKey(s)) return;
+                openTask(id, showAgent);
+                sendChatText(id, evidencePrompt(meproKey(s)!, project.name));
               }}
             />
           )}
@@ -2349,12 +2431,13 @@ export default function App() {
         <NewTaskDialog
           key={meproAccount}
           projects={projects}
+          defaultSource={dialogSource ?? undefined}
           defaultProjectId={dialogProjectId ?? (current?.kind === "maestro" ? undefined : currentProject?.id)}
           settings={settings}
           jiraConnected={!!jira}
           meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
-            if (openedReview || automationsOpen) setView("sessions");
+            if (openedReview || automationsOpen || view === "cards") setView("sessions");
             // Card que já tem aba, ou Bug que já tem a aba de investigação: foca ela, em vez de abrir um segundo Claude na mesma pasta.
             const open = plan.investigation && plan.work ? findInvestigation(sessions, plan.work.key) : plan.card && findCardTab(sessions, plan.card.key);
             if (open) {

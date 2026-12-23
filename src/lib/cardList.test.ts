@@ -1,0 +1,152 @@
+import { describe, expect, it } from "vitest";
+import type { Session } from "../types";
+import type { ChangeRequest, ChangeState } from "./board";
+import { cardRows, cardTree, countCards, crState, lateParent } from "./cardList";
+import { deliverySteps } from "./deliverySteps";
+import type { MeproCard } from "./mepro";
+
+const card = (key: string, status: string, over: Partial<MeproCard> = {}): MeproCard => ({
+  key, titulo: `Título ${key}`, tipo: "Tarefa", status, statusCategoria: /To Do|Ready for Dev/.test(status) ? "todo" : status === "Concluído" ? "done" : "in_progress",
+  responsavelNome: "Ana", paiKey: null, macro: key.split("-")[0], profundidade: "tarefa", raizKey: null, ...over,
+});
+const task = (id: string, key: string | null, over: Partial<Session> = {}): Session => ({
+  id, title: id, projectId: "p", cwd: "x", branch: "feature/" + id, status: "idle", card: key ? { key, url: "u/" + key } : null, ...over,
+});
+const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
+  provider: "gitlab", number: 7, title: "t", state: "open", draft: false, webUrl: "u", targetBranch: "develop", headSha: "a".repeat(40),
+  conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", gitlab: { role: "self" } as never, ...over,
+});
+type More = { mine?: MeproCard[]; states?: Record<string, ChangeState>; trees?: Record<string, MeproCard[]> };
+const byKey = (cards: MeproCard[]) => Object.fromEntries(cards.map((c) => [c.key, c]));
+const rowsOf = (sessions: Session[], cards: MeproCard[], { mine = [], states = {}, trees = {} }: More = {}) => cardRows({
+  sessions, cards: byKey(cards), mine, trees, states,
+  stepsOf: (s) => deliverySteps({ session: s, state: states[s.id], card: byKey(cards)[s.card?.key ?? ""], qa: true }),
+});
+
+describe("cardRows", () => {
+  it("junta os cards das tarefas abertas com os meus, sem repetir", () => {
+    const list = rowsOf([task("a", "PF-1"), task("solta", null)], [card("PF-1", "In Development")], { mine: [card("PF-1", "To Do"), card("PF-2", "To Do")] });
+    expect(list.map((r) => [r.key, r.group, r.session?.id])).toEqual([["PF-2", "ready", undefined], ["PF-1", "dev", "a"]]);
+    expect(list[1].card?.status).toBe("In Development");
+  });
+
+  it("separa pela etapa do card; status que o app não conhece não vira etapa inventada", () => {
+    const group = (status: string, over?: Partial<MeproCard>) => rowsOf([], [], { mine: [card("PF-1", status, over)] })[0].group;
+    expect(group("Return QA")).toBe("back");
+    expect(group("Ready for Development")).toBe("ready");
+    expect(group("Em Andamento")).toBe("dev");
+    expect(group("Code Review")).toBe("review");
+    expect(group("Revisão de Código")).toBe("review");
+    expect(group("Waiting for Build")).toBe("qa");
+    expect(group("Ready for Testing")).toBe("qa");
+    expect(group("Devolvido N2")).toBe("other");
+    expect(group("Concluído")).toBe("done");
+  });
+
+  it("card a fazer com tarefa aberta já está em desenvolvimento", () => {
+    expect(rowsOf([task("a", "PF-1")], [card("PF-1", "To Do")])[0].group).toBe("dev");
+  });
+
+  it("voltou do QA ou foi reaberto: precisa de você, na frente de todos", () => {
+    const back = (b: "qa" | "reopened", status: string) => task("a", "PF-1", { mepro: { key: "PF-1", status, category: "in_progress", returns: 1, back: b } });
+    const list = rowsOf([task("b", "PF-2"), back("reopened", "In Development")], [card("PF-1", "In Development"), card("PF-2", "In Development")]);
+    expect(list.map((r) => [r.key, r.group, r.back])).toEqual([["PF-1", "back", "reopened"], ["PF-2", "dev", null]]);
+    expect(rowsOf([back("qa", "Return QA")], [card("PF-1", "Return QA")])[0]).toMatchObject({ back: "qa", here: { text: "Voltou do QA", tone: "danger" } });
+    // O histórico salvo, sozinho, não confirma a volta.
+    expect(rowsOf([back("qa", "Return QA")], [card("PF-1", "In Development")])[0]).toMatchObject({ back: null, group: "dev" });
+  });
+
+  it("status atrasado usa a regra do Quadro e nunca tira o card do QA", () => {
+    const late = (status: string, c: Partial<ChangeRequest>) => rowsOf([task("a", "PF-1")], [card("PF-1", status)], { states: { a: { cr: cr(c) } } })[0].late;
+    expect(late("In Development", {})).toEqual({ event: "review", to: "Code Review", why: "O MR !7 já está em revisão, mas o card não" });
+    expect(late("Code Review", { state: "merged" })).toEqual({ event: "merged", to: "Waiting for Build", why: "O MR !7 já entrou, mas o card não mudou" });
+    expect(late("In Development", { draft: true })).toBeNull();
+    expect(late("Return QA", {})).toBeNull();
+    expect(late("Ready for Testing", { state: "merged" })).toBeNull();
+  });
+
+  it("não acompanha o status de MR de outra pessoa nem de investigação", () => {
+    const states = { a: { cr: cr(), readOnly: true } as ChangeState };
+    expect(rowsOf([task("a", "PF-1")], [card("PF-1", "In Development")], { states })[0].late).toBeNull();
+    expect(rowsOf([task("a", "PF-1", { kind: "investigation" })], [card("PF-1", "In Development")], { states: { a: { cr: cr() } } })[0]).toMatchObject({ late: null, movable: false });
+  });
+
+  it("com a leitura dos cards em falha, mostra o último status mas não oferece mudar", () => {
+    const c = card("PF-1", "In Development");
+    const list = cardRows({ sessions: [task("a", "PF-1")], cards: { "PF-1": c }, mine: [], trees: {}, states: { a: { cr: cr() } }, stepsOf: () => [], unverified: true });
+    expect(list[0]).toMatchObject({ card: c, late: null, movable: false });
+  });
+
+  it("diz como a tarefa está aqui, pela linha do tempo", () => {
+    const here = (s: Partial<Session>, c?: Partial<ChangeRequest>) => rowsOf([task("a", "PF-1", s)], [card("PF-1", "In Development")], c ? { states: { a: { cr: cr(c) } } } : {})[0].here;
+    expect(here({ status: "working" })).toMatchObject({ text: "Trabalhando", tone: "working" });
+    expect(here({ status: "input" })).toMatchObject({ text: "Precisa de você", tone: "attention" });
+    expect(here({}, { ci: "failed" })).toMatchObject({ text: "CI falhou", tone: "danger" });
+    expect(here({}, { review: "approved" })).toMatchObject({ text: "Pronto para merge" });
+    expect(here({})).toMatchObject({ text: "Pronta", tone: "calm" });
+    expect(rowsOf([], [], { mine: [card("PF-1", "In Development")] })[0].here).toBeNull();
+  });
+
+  it("issue do Jira entra pela tarefa, sem status: a etapa vem da entrega", () => {
+    const s = (id: string) => task(id, "LOJA-" + id, { card: { key: "LOJA-" + id, url: "j", tracker: "jira" } });
+    const list = rowsOf([s("1"), s("2"), s("3")], [], { states: { 2: { cr: cr() }, 3: { cr: cr({ state: "merged" }) } } });
+    expect(list.map((r) => [r.key, r.group, r.card, r.late])).toEqual([["LOJA-1", "dev", null, null], ["LOJA-2", "review", null, null], ["LOJA-3", "done", null, null]]);
+  });
+
+  it("PDD meu com maestro aberto leva ao maestro, e só entra se for meu", () => {
+    const m = task("m", "PI-1", { kind: "maestro", work: { key: "PI-1", kind: "pdd" } });
+    expect(rowsOf([m], [card("PI-1", "Em Andamento")])).toEqual([]);
+    expect(rowsOf([m], [], { mine: [card("PI-1", "Em Andamento")] })[0]).toMatchObject({ session: { id: "m" }, movable: false });
+  });
+
+  it("a contagem da lateral deixa de fora os concluídos", () => {
+    expect(countCards(rowsOf([task("a", "PF-1")], [card("PF-1", "Concluído")], { mine: [card("PF-2", "To Do")] }))).toBe(1);
+  });
+});
+
+describe("cardTree", () => {
+  const story = card("PI-2", "In Development", { paiKey: "PI-1", profundidade: "subprojeto" });
+  const tree = [story, card("PI-9", "To Do", { paiKey: "PI-1", profundidade: "subprojeto" }), card("PI-3", "Code Review", { paiKey: "PI-2" }), card("PI-4", "To Do", { paiKey: "PI-2" }), card("PI-5", "To Do", { paiKey: "PI-9" })];
+  const work = { key: "PI-1", kind: "pdd" as const };
+  const sessions = [task("a", "PI-3", { work, parent: "PI-2" }), task("b", "PF-8", { work: { key: "PF-7", kind: "bug" } }), task("c", "PF-20")];
+  const cards = [card("PI-1", "Em Andamento", { titulo: "Alçada", profundidade: null }), card("PI-3", "Code Review", { paiKey: "PI-2" }), card("PF-7", "In Development", { titulo: "Frete" }), card("PF-8", "In Development", { paiKey: "PF-7" }), card("PF-20", "In Development")];
+  const rows = rowsOf(sessions, cards, { mine: [card("PI-4", "To Do", { paiKey: "PI-2" }), card("PF-30", "To Do")], trees: { "PI-1": tree } });
+  const all = cardTree(rows, sessions, byKey(cards), { "PI-1": tree }, false);
+
+  it("PDD, história e tarefa; card meu sem tarefa aqui fica na história dele", () => {
+    expect(all.works.map((w) => [w.work.key, w.title, w.direct.map((r) => r.key), w.stories.map((s) => [s.key, s.rows.map((r) => r.key), s.left])])).toEqual([
+      ["PI-1", "Alçada", [], [["PI-2", ["PI-4", "PI-3"], 0], ["PI-9", [], 1]]],
+      ["PF-7", "Frete", ["PF-8"], []],
+    ]);
+    expect(all.loose.map((r) => r.key)).toEqual(["PF-20"]);
+    expect(all.free.map((r) => r.key)).toEqual(["PF-30"]);
+  });
+
+  it("com filtro, só o que tem card à mostra", () => {
+    const some = cardTree(rows.filter((r) => r.key === "PI-3"), sessions, byKey(cards), { "PI-1": tree }, true);
+    expect(some.works.map((w) => [w.work.key, w.stories.map((s) => [s.key, s.left])])).toEqual([["PI-1", [["PI-2", 0]]]]);
+    expect(some.loose).toEqual([]);
+  });
+
+  it("o pai ficou para trás quando todas as filhas já avançaram", () => {
+    const bug = card("PF-7", "In Development");
+    const kid = (key: string, status: string) => card(key, status, { paiKey: "PF-7" });
+    expect(lateParent(bug, [kid("PF-8", "Code Review"), kid("PF-9", "Waiting for Build")])).toEqual({ child: "PF-8", to: "Code Review" });
+    expect(lateParent(bug, [kid("PF-8", "Code Review"), kid("PF-9", "In Development")])).toBeNull();
+    expect(lateParent(bug, [])).toBeNull();
+    expect(lateParent(card("PF-7", "Return QA"), [kid("PF-8", "Code Review")])).toBeNull();
+    // Status sem etapa conhecida não vira destino do pai.
+    expect(lateParent(bug, [kid("PF-8", "LIBERADO EM STG")])).toBeNull();
+  });
+});
+
+it("o ponto do MR resume o estado dele em uma cor e uma palavra", () => {
+  expect(crState(cr({ state: "merged" }))).toEqual({ tone: "success", text: "Mergeado" });
+  expect(crState(cr({ ci: "failed" }))).toEqual({ tone: "danger", text: "CI falhou" });
+  expect(crState(cr({ threads: [{}, {}] as never }))).toEqual({ tone: "talk", text: "2 comentários" });
+  expect(crState(cr({ review: "changes" }))).toEqual({ tone: "talk", text: "Mudanças pedidas" });
+  expect(crState(cr({ ci: "running", review: "approved" }))).toEqual({ tone: "working", text: "CI rodando" });
+  expect(crState(cr({ review: "approved" }))).toEqual({ tone: "success", text: "Aprovado" });
+  expect(crState(cr({ draft: true }))).toEqual({ tone: "calm", text: "Rascunho" });
+  expect(crState(cr())).toEqual({ tone: "calm", text: "Esperando revisão" });
+});

@@ -349,6 +349,37 @@ pub fn return_details(base: &str, token: &str, key: &str) -> Result<String, Stri
     Ok(out)
 }
 
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Comment {
+    author: String,
+    /// Data e hora ISO 8601.
+    at: String,
+    body: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Comments {
+    /// Os mais recentes primeiro.
+    list: Vec<Comment>,
+    /// Há comentários mais antigos no ME.PRO.
+    more: bool,
+}
+
+/// Os últimos comentários do card, um a um, para mostrar no app.
+pub fn comments(base: &str, token: &str, key: &str) -> Result<Comments, String> {
+    let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/comments?limit=10", valid_key(key)?), None)?;
+    let page = &v["comentarios"];
+    let text = |c: &Value, f: &str| c[f].as_str().unwrap_or("").trim().to_string();
+    let list = page["itens"]
+        .as_array()
+        .ok_or("O ME.PRO não devolveu os comentários.")?
+        .iter()
+        .map(|c| c["corpo"].as_str().map(|_| Comment { author: text(c, "autor"), at: text(c, "criado_em"), body: text(c, "corpo") }))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("O ME.PRO não devolveu os comentários inteiros.")?;
+    Ok(Comments { list, more: !page["next_cursor"].is_null() })
+}
+
 /// Comentário novo no card (o ME.PRO não deixa editar nem apagar pela API).
 pub fn comment(base: &str, token: &str, key: &str, body: &str) -> Result<(), String> {
     if body.trim().is_empty() {
@@ -503,8 +534,8 @@ pub async fn mepro_cards(keys: Vec<String>, polling: Option<bool>) -> Result<Car
 }
 
 #[tauri::command]
-pub async fn mepro_my_cards() -> Result<Vec<Card>, String> {
-    blocking(move || my_cards(API, &stored()?)).await
+pub async fn mepro_my_cards(polling: Option<bool>) -> Result<Vec<Card>, String> {
+    run(polling.unwrap_or(false), move || my_cards(API, &stored()?)).await
 }
 
 #[tauri::command]
@@ -550,6 +581,12 @@ pub async fn mepro_transitions(key: String, expected_status: String, connection:
 #[tauri::command]
 pub async fn mepro_return_details(key: String, polling: Option<bool>) -> Result<String, String> {
     run(polling.unwrap_or(false), move || return_details(API, &stored()?, &key)).await
+}
+
+/// Só no clique em um card: usa a parte da cota reservada para a pessoa.
+#[tauri::command]
+pub async fn mepro_comments(key: String) -> Result<Comments, String> {
+    blocking(move || comments(API, &stored()?, &key)).await
 }
 
 #[tauri::command]
@@ -890,6 +927,24 @@ mod tests {
             assert!(bug_task(&base, "tok", key, "meweb", "Test").is_err());
             assert!(!seen.lock().unwrap().iter().any(|l| l.starts_with("POST /issues ")));
         }
+    }
+
+    #[test]
+    fn comments_come_one_by_one_and_an_incomplete_answer_is_an_error() {
+        let (base, seen) = fake();
+        assert_eq!(comments(&base, "tok", "PF-2").unwrap(), Comments {
+            list: vec![Comment { author: "Otavio".into(), at: "2026-12-14T18:35:36Z".into(), body: "Retorno QA - 14/12/2026\nNão calcula.".into() }],
+            more: false,
+        });
+        // Só os comentários: os anexos ficam para o retorno que vai ao Claude.
+        assert_eq!(seen.lock().unwrap().iter().map(|l| l.trim()).collect::<Vec<_>>(), ["GET /issues/PF-2/comments?limit=10"]);
+        let page = |v: Value| { let (base, _) = page_server(move |_| (200, v.clone())); comments(&base, "tok", "PF-2") };
+        assert!(page(json!({"comentarios":{"itens":[{"corpo":"x"}],"next_cursor":"b"}})).unwrap().more);
+        assert!(page(json!({"comentarios":{"itens":[]}})).unwrap().list.is_empty());
+        for bad in [json!({}), json!({"comentarios":{"itens":null}}), json!({"comentarios":{"itens":[{"autor":"Ana"}]}})] {
+            assert!(page(bad).is_err());
+        }
+        assert!(comments(&base, "tok", "PF-2/../x").is_err());
     }
 
     #[test]

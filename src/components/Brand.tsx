@@ -13,3 +13,8 @@ export const Brand = ({ of, size = 16 }: { of: keyof typeof MARKS; size?: number
     <path fill={MARKS[of].fill} fillRule="evenodd" d={MARKS[of].d} />
   </svg>
 );
+
+/** Marca do ME.PRO: a sigla, na cor da empresa. */
+export const MeMark = ({ size = 16 }: { size?: number }) => (
+  <span className="brand-mark me-mark" aria-hidden="true" style={{ width: size + 2, height: size, fontSize: Math.round(size * 0.55) }}>ME</span>
+);

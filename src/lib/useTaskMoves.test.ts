@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { invoke } from "./diagnostics";
 import { IN_DEV, WAITING_BUILD, type MeproCard } from "./mepro";
-import { moveParent } from "./useTaskMoves";
+import { moveParent, pickStatus } from "./useTaskMoves";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(), message: vi.fn(async () => {}) }));
 vi.mock("./diagnostics", () => ({ invoke: vi.fn() }));
@@ -85,8 +85,32 @@ describe("parent transition", () => {
 
   it("does not offer an advance when a visible sibling is still in development", async () => {
     children = [task, { ...sibling, status: IN_DEV }];
-    await run();
+    expect(await run()).toBe("ineligible");
     expect(ask).not.toHaveBeenCalled();
+    expect(calls("mepro_transition")).toHaveLength(0);
+  });
+});
+
+describe("status escolhido pela pessoa", () => {
+  const pick = (current = () => true) => pickStatus(task, IN_DEV, 7, current);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === "mepro_transitions" ? [IN_DEV, WAITING_BUILD] : IN_DEV));
+  });
+
+  it("confere no servidor o status de partida e move uma vez, sem perguntar de novo", async () => {
+    expect(await pick()).toBe(IN_DEV);
+    expect(calls("mepro_transitions")).toEqual([["mepro_transitions", { key: task.key, connection: 7, expectedStatus: WAITING_BUILD, polling: false }]]);
+    expect(calls("mepro_transition")).toEqual([["mepro_transition", { key: task.key, status: IN_DEV, connection: 7 }]]);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("não move se o destino deixou de valer, se a leitura falhou ou se o card mudou no meio", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce([WAITING_BUILD]);
+    await expect(pick()).rejects.toThrow("não aceita");
+    vi.mocked(invoke).mockRejectedValueOnce("ME.PRO respondeu 504");
+    await expect(pick()).rejects.toThrow("confirmar");
+    await expect(pick(() => false)).rejects.toThrow("mudou");
     expect(calls("mepro_transition")).toHaveLength(0);
   });
 });

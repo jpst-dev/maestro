@@ -245,6 +245,15 @@ A lista de elementos que recebem o hover padrão fica no começo de
   dele cobre a linha (`::after`); o que tem ação própria fica por cima. Grupo,
   frases e tons saem de `lib/mrList.ts`, que só projeta `deliverySteps` e
   `nextAction`: não consulte nada nem calcule próximo passo na página.
+- **Cards (`Cards`, `CardLine`, `CardPane`, `styles/cards.css`):** página de lista
+  com o card aberto ao lado. Grupos, "status atrasado" e a árvore de PDD e
+  história saem de `lib/cardList.ts`, que só projeta o que o app já leu;
+  descrição e comentários são lidos no clique, um card por vez. Status é sempre
+  o `StatusMenu`: a cor é a da etapa do card e ele só vira botão quando há tarefa
+  aqui. Toda mudança passa por `useTaskMoves`. O rascunho do comentário fica no
+  card ao trocar de linha ou de página. Com o card aberto a lista perde "No
+  Maestro" e MR; com menos de 900 px o card cobre a lista e recebe o foco. O Esc
+  fecha primeiro o card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
   da página da tarefa (`.task-header`, `DeliveryTrack`, `.task-tabs`, `.details`)
   e a mesma escolha de Detalhes abertos. Os arquivos ficam empilhados
