@@ -318,50 +318,73 @@ pub struct Change {
     pub status: String,
 }
 
-/// Lê `git status --porcelain -z`.
-pub fn parse_status(out: &str) -> Vec<Change> {
+/// O painel e a conferência do commit precisam da mesma saída, sem avisos do stderr.
+pub(crate) fn status_output(root: &str) -> Result<std::process::Output, String> {
+    git_cmd(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .output()
+        .map_err(|e| format!("Não foi possível rodar o git: {e}"))
+}
+
+/// Com -z, o destino vem primeiro. Nunca devolver uma lista parcial para o commit.
+pub(crate) fn parse_status(bytes: &[u8]) -> Result<Vec<Change>, String> {
+    const INVALID: &str = "Não foi possível conferir a lista de alterações do Git.";
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut list = Vec::new();
-    let mut parts = out.split('\0').filter(|p| !p.is_empty());
+    let mut parts = bytes.strip_suffix(b"\0").ok_or(INVALID)?.split(|&b| b == 0);
     while let Some(item) = parts.next() {
-        if item.len() < 4 {
-            continue;
+        // The old name in R/C is a separate raw field and never enters Change.
+        let item = std::str::from_utf8(item).map_err(|_| "O Git retornou um caminho que não está em UTF-8.")?;
+        let mut chars = item.chars();
+        let (Some(x), Some(y), Some(' ')) = (chars.next(), chars.next(), chars.next()) else {
+            return Err(INVALID.into());
+        };
+        let path = chars.as_str();
+        if path.is_empty() {
+            return Err(INVALID.into());
         }
-        let (xy, path) = item.split_at(3);
-        let xy: Vec<char> = xy.chars().take(2).collect();
-        let (x, y) = (xy[0], xy[1]);
-        let status = if x == '?' {
-            "?"
-        } else if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
-            "U"
-        } else if x == 'R' || x == 'C' {
-            // Depois vem o caminho antigo.
-            parts.next();
-            "R"
-        } else if x == 'D' || y == 'D' {
-            "D"
-        } else if x == 'A' {
-            "A"
-        } else {
-            "M"
+        // O índice e a pasta podem combinar estados (por exemplo, DA após add -N).
+        // Validar os códigos separadamente evita rejeitar combinações legítimas.
+        let ordinary = |c| matches!(c, ' ' | 'M' | 'T' | 'A' | 'D' | 'R' | 'C');
+        let status = match (x, y) {
+            ('?', '?') => "?",
+            ('U', 'A' | 'D' | 'U') | ('A' | 'D', 'U') | ('A', 'A') | ('D', 'D') => "U",
+            (' ', ' ') => return Err(INVALID.into()),
+            _ if !ordinary(x) || !ordinary(y) => return Err(INVALID.into()),
+            ('R' | 'C', _) | (_, 'R' | 'C') => {
+                parts.next().filter(|old| !old.is_empty()).ok_or(INVALID)?;
+                "R"
+            }
+            ('D', 'A') => "M",
+            ('D', _) | (_, 'D') => "D",
+            ('A', _) => "A",
+            _ => "M",
         };
         list.push(Change { path: path.to_string(), status: status.into() });
     }
     list.sort_by(|a, b| a.path.cmp(&b.path));
-    list
+    Ok(list)
 }
 
 /// Arquivos alterados em relação ao último commit (vazio fora do git).
 #[tauri::command]
 pub async fn git_changes(root: String) -> Result<Vec<Change>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let out = git_cmd(&root)
-            .args(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
-            .output()
-            .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+        let out = status_output(&root)?;
         if !out.status.success() {
+            // Um índice ilegível não é uma pasta limpa. Em worktrees .git pode ser arquivo.
+            let has_git = |path: &Path| path.ancestors().any(|dir| dir.join(".git").try_exists().unwrap_or(true));
+            let path = Path::new(&root);
+            // A junction into a subfolder can hide the repository's ancestors.
+            if has_git(path) || path.canonicalize().map_or(true, |real| has_git(&real)) {
+                return Err("Não foi possível conferir a lista de alterações do Git.".into());
+            }
             return Ok(Vec::new());
         }
-        Ok(parse_status(&String::from_utf8_lossy(&out.stdout)))
+        parse_status(&out.stdout)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1003,14 +1026,89 @@ mod tests {
     }
 
     #[test]
+    fn status_handles_both_rename_and_copy_columns() {
+        for xy in [" R", " C", "R ", "C ", "RM", "CM"] {
+            let out = format!("{xy}  novo nome.cs\0Relatorio.cs\0?? z.cs\0");
+            assert_eq!(
+                parse_status(out.as_bytes()).unwrap(),
+                vec![Change { path: " novo nome.cs".into(), status: "R".into() }, Change { path: "z.cs".into(), status: "?".into() }],
+                "{xy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_ignores_utf8_source_as_one_field() {
+        for old in ["faço.cs", "opções.cs", " M outro.cs", "ação\ntexto", "x"] {
+            let out = format!(" R novo.cs\0{old}\0");
+            assert_eq!(parse_status(out.as_bytes()).unwrap(), vec![Change { path: "novo.cs".into(), status: "R".into() }]);
+        }
+    }
+
+    #[test]
+    fn status_rejects_incomplete_or_invalid_records_without_partial_results() {
+        assert_eq!(parse_status(b"").unwrap(), Vec::new());
+        for record in [
+            " R new\0", "C  new\0\0", " M \0", "M \0", " M last", "\0", " Mxname\0", "xx path\0",
+            "  nothing\0", "?? invalid\0 R next\0old", "ç name\0", " M a\0\0?? b\0",
+        ] {
+            let out = format!("?? valid\0{record}");
+            assert!(parse_status(out.as_bytes()).is_err(), "{record:?}");
+        }
+    }
+
+    #[test]
+    fn status_allows_intent_to_add_after_an_index_deletion() {
+        let out = b"DA a\0 R new\0old\0R  old\0first\0";
+        let changes = parse_status(out).unwrap();
+        let paths: Vec<_> = changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["a", "new", "old"]);
+    }
+
+    #[test]
+    fn status_only_requires_utf8_for_returned_paths() {
+        for xy in ["R ", "C ", " R", " C"] {
+            let mut out = format!("{xy} faço.cs\0").into_bytes();
+            out.extend_from_slice(b"fa\xe7o.cs\0?? z.cs\0");
+            assert_eq!(
+                parse_status(&out).unwrap(),
+                vec![Change { path: "faço.cs".into(), status: "R".into() }, Change { path: "z.cs".into(), status: "?".into() }]
+            );
+        }
+        assert!(parse_status(b"?? ok\0 R bad\xff\0old\0").is_err());
+        assert!(parse_status(b"?? ok\0 R new\0bad\xff").is_err());
+    }
+
+    #[test]
+    fn status_marks_all_unmerged_pairs_as_conflicts() {
+        for xy in ["AA", "DD", "AU", "UA", "UD", "DU", "UU"] {
+            let out = format!("{xy} conflict\0");
+            assert_eq!(parse_status(out.as_bytes()).unwrap()[0].status, "U", "{xy}");
+        }
+    }
+
+    #[test]
+    fn status_never_replaces_invalid_filename_bytes() {
+        assert!(parse_status(b"?? bad\xff.cs\0").is_err());
+    }
+
+    #[test]
     fn le_status_do_git() {
         let out = " M src/a.cs\0?? novo.txt\0R  novo-nome.cs\0velho.cs\0D  apagado.cs\0UU conflito.cs\0A  add.cs\0";
-        let list = parse_status(out);
+        let list = parse_status(out.as_bytes()).unwrap();
         let got: Vec<(&str, &str)> = list.iter().map(|c| (c.path.as_str(), c.status.as_str())).collect();
         assert_eq!(
             got,
             vec![("add.cs", "A"), ("apagado.cs", "D"), ("conflito.cs", "U"), ("novo-nome.cs", "R"), ("novo.txt", "?"), ("src/a.cs", "M")]
         );
+    }
+
+    #[test]
+    fn status_outside_a_repository_stays_empty() {
+        let root = temp_dir("no-repository");
+        std::fs::write(root.join("local.txt"), "fixture").unwrap();
+        let changes = tauri::async_runtime::block_on(git_changes(root.to_str().unwrap().into())).unwrap();
+        assert!(changes.is_empty());
     }
 
     #[test]

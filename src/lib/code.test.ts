@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { changedDirs, detectEol, flattenTree, languageFileName, minimalChange, parentDirs, type DirEntry } from "./code";
+import { changedDirs, changesNotice, detectEol, flattenTree, languageFileName, minimalChange, parentDirs, type DirEntry } from "./code";
 
 const d = (path: string, dir = false): DirEntry => ({ name: path.split("/").pop()!, path, dir, ignored: false });
+
+it("distinguishes failed Git reads from empty and recovered lists", () => {
+  expect(changesNotice(0, undefined)).toBeNull();
+  expect(changesNotice(0, true)).toContain("Não foi possível");
+  expect(changesNotice(2, true)).toContain("desatualizada");
+  expect(changesNotice(2, false)).toBeNull();
+  expect(changesNotice(0, false)).toContain("Nenhuma alteração");
+});
 
 describe("árvore de arquivos", () => {
   it("desce só nas pastas abertas e marca as que ainda carregam", () => {

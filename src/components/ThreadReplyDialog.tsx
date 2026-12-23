@@ -20,6 +20,7 @@ type Props = {
  */
 export function ThreadReplyDialog({ title, replies, threads, onSend, onCancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sending = useRef<ThreadReplyInput[] | "finished" | null>(null);
   const [draft, setDraft] = useState(replies);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,17 +32,36 @@ export function ThreadReplyDialog({ title, replies, threads, onSend, onCancel }:
   const resolving = draft.filter((r) => r.resolve).length;
 
   const send = async () => {
+    if (sending.current || empty) return;
+    sending.current = replies;
+    ref.current?.focus();
     setBusy(true);
     setError(null);
     const failed = await onSend(draft.map((r) => ({ ...r, body: r.body.trim() })));
     if (failed) {
+      // A recusa pode chegar entre o fechamento nativo e o evento close.
+      const dialog = ref.current;
+      if (dialog?.isConnected && !dialog.open) dialog.showModal();
+      sending.current = null;
       setError(failed);
       setBusy(false);
+    } else {
+      sending.current = "finished";
     }
   };
 
   return (
-    <dialog ref={ref} className="dialog dialog-scroll reply-dialog" onClose={onCancel} aria-labelledby="reply-title">
+    <dialog ref={ref} className="dialog dialog-scroll reply-dialog" aria-labelledby="reply-title"
+      onKeyDown={(event) => { if (sending.current && event.key === "Escape") event.preventDefault(); }}
+      onCancel={(event) => { if (sending.current) event.preventDefault(); }}
+      onClose={(event) => {
+        // Esc repetido pode fechar o diálogo mesmo após preventDefault.
+        // O close é assíncrono e não significa que o usuário cancelou a escrita.
+        const dialog = event.currentTarget;
+        if (ref.current !== dialog || !dialog.isConnected || dialog.open) return;
+        if (sending.current === replies) dialog.showModal();
+        else if (!sending.current) onCancel();
+      }}>
       <h2 id="reply-title">Responder no GitLab</h2>
       <p className="muted">
         O Claude quer responder {draft.length === 1 ? "este fio" : `estes ${draft.length} fios`} no {title}. Confira e ajuste antes de enviar: o
@@ -82,7 +102,7 @@ export function ThreadReplyDialog({ title, replies, threads, onSend, onCancel }:
         </p>
       )}
       <div className="dialog-actions">
-        <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
+        <button type="button" className="btn btn-ghost" onClick={() => { if (!sending.current) onCancel(); }} disabled={busy}>
           Não enviar
         </button>
         <button type="button" className="btn btn-accent" onClick={send} disabled={busy || empty}>

@@ -56,6 +56,32 @@ export type McpContext = {
 
 export type ThreadReplyInput = { thread: string; body: string; resolve: boolean };
 
+/** Só devolve um erro ao editor quando ainda é seguro oferecer outro envio. */
+export function handleThreadReplyError(
+  error: unknown,
+  request: { resolve: (text: string) => void; reject: (text: string) => void },
+  ui: { close: () => void; refresh: () => void; warn: (text: string) => void },
+): string | null {
+  const msg = String(error).replace(/^Error: /, "");
+  const uncertain = "gitlab_write_uncertain:";
+  // A incerteza prevalece mesmo quando parte do lote já foi confirmada.
+  if (msg.startsWith(uncertain)) {
+    const warning = msg.slice(uncertain.length);
+    request.reject(warning);
+    ui.close();
+    ui.refresh();
+    ui.warn(warning);
+    return null;
+  }
+  if (msg.includes("Já saíram")) {
+    request.resolve(`Envio parcial: ${msg}`);
+    ui.close();
+    ui.refresh();
+    return null;
+  }
+  return msg;
+}
+
 export type ToolResult = { ok: boolean; text: string };
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
