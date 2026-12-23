@@ -11,13 +11,15 @@ import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { invoke } from "../lib/diagnostics";
 import { SupportCenter } from "./SupportCenter";
+import { ThemePicker } from "./ThemePicker";
+import { applyTheme } from "../lib/theme";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { BYPASS_WARNING, MODE_LABEL } from "../lib/chat";
 import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { UPDATE_CHANNELS, checkUpdate, effectiveChannel, useUpdate, type UpdateChannel } from "../lib/update";
-import { AgentIcon, AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
+import { AgentIcon, AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon, ThemeIcon } from "./Icons";
 import { ReviewPrivacySettings } from "./ReviewContext";
 import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
@@ -69,8 +71,9 @@ const FIXED_SHORTCUTS: [string, string][] = [
   ["Ctrl+Shift+`", "Novo terminal na pasta da sessão"],
 ];
 
-type Section = "profiles" | "prompts" | "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
+type Section = "general" | "profiles" | "prompts" | "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
 const SECTIONS: [Section, string, () => React.ReactElement][] = [
+  ["general", "Geral", ThemeIcon],
   ["sessions", "Sessões", ClaudeIcon],
   ["tasks", "Tarefas", NewTaskIcon],
   ["prompts", "Prompts", FileIcon],
@@ -83,6 +86,7 @@ const SECTIONS: [Section, string, () => React.ReactElement][] = [
 
 /** Uma linha sob o título de cada seção: para que serve e quando a mudança vale. É o único lugar que diz isso. */
 const SECTION_NOTE: Partial<Record<Section, string>> = {
+  general: "Vale na hora, no app inteiro.",
   sessions: "Salvas na hora. Valem para as próximas sessões; as abertas não mudam.",
   tasks: "Salvas na hora. Valem para as próximas tarefas.",
   prompts: "O texto que abre cada tarefa, por origem. Só muda ao clicar em Salvar e vale para as próximas aberturas.",
@@ -92,8 +96,9 @@ const SECTION_NOTE: Partial<Record<Section, string>> = {
 
 export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const [section, setSection] = useState<Section>("sessions");
+  const [section, setSection] = useState<Section>("general");
   const [agentProfiles, setAgentProfiles] = useState(settings.agentProfiles);
+  const [theme, setTheme] = useState(settings.theme);
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [codexArgs, setCodexArgs] = useState(settings.codexArgs);
   const [codexModel, setCodexModel] = useState(settings.codexModel);
@@ -148,6 +153,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const build = (): Settings => ({
             ...settings,
             agentProfiles: readProfiles(agentProfiles.map(p => p.name.trim() ? p : settings.agentProfiles.find(saved => saved.id === p.id))),
+            theme,
             claudeArgs: claudeArgs.trim(),
             codexArgs: codexArgs.trim(),
             codexModel: codexModel.trim(),
@@ -189,7 +195,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
       onSave(buildRef.current());
     }, 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentProfiles, claudeArgs, codexArgs, codexModel, codexEffort, codexHookTrust, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView, updateChannel]);
+  }, [theme, agentProfiles, claudeArgs, codexArgs, codexModel, codexEffort, codexHookTrust, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView, updateChannel]);
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
   const promptGuard = useRef<LeaveGuard | null>(null);
   const leave = (proceed: () => void) => {
@@ -242,6 +248,30 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
 
         {section === "profiles" && <AgentProfiles profiles={agentProfiles} onChange={setAgentProfiles} />}
         {section === "prompts" && <PromptTemplates guard={promptGuard} mepro={EDITION.mepro || !!settings.meproUrl} />}
+
+        <div className="dialog-section" role="tabpanel" hidden={section !== "general"}>
+          <ThemePicker
+            value={theme}
+            onChange={(next) => {
+              setTheme(next);
+              applyTheme(next);
+            }}
+          />
+          <Group title="Avisos e abertura">
+            <Row label="Abas ao abrir o app" htmlFor="resume-mode" tip="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve.">
+              <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
+                {RESUME_MODES.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Notificações" htmlFor="notify" hint="Quando uma sessão fora da tela terminar ou precisar de você.">
+              <input id="notify" type="checkbox" className="switch" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+            </Row>
+          </Group>
+        </div>
 
         <div className="dialog-section" role="tabpanel" hidden={section !== "sessions"}>
           <Group title="Claude">
@@ -339,21 +369,6 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               </Row>
             </Group>
           )}
-
-          <Group title="Ao abrir o app">
-            <Row label="Abas" htmlFor="resume-mode" tip="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve.">
-              <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
-                {RESUME_MODES.map(([id, label]) => (
-                  <option key={id} value={id}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </Row>
-            <Row label="Notificações" htmlFor="notify" hint="Quando uma sessão fora da tela terminar ou precisar de você.">
-              <input id="notify" type="checkbox" className="switch" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
-            </Row>
-          </Group>
 
           <Advanced>
             <div className="set-rows">

@@ -8,11 +8,16 @@ import "@fontsource/geist-sans/600.css";
 import "@fontsource/geist-sans/700.css";
 import "@fontsource/geist-mono/400.css";
 import "@fontsource/geist-mono/500.css";
+// Gabarito (SIL OFL 1.1): títulos.
+import "@fontsource/gabarito/600.css";
+import "@fontsource/gabarito/700.css";
 import "./styles.css";
 import App from "./App";
 import { installLogging } from "./lib/diagnostics";
+import { bootTheme } from "./lib/theme";
 import { installTooltips } from "./lib/tooltip";
 
+bootTheme();
 installLogging();
 installTooltips();
 

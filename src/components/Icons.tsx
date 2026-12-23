@@ -4,6 +4,7 @@
 import {
   ChartNoAxesColumn, LockKeyhole, Workflow,
   ArrowUp,
+  Palette,
   Columns3,
   Rows3,
   Archive,
@@ -73,6 +74,7 @@ const STROKE = 1.75;
 
 const make = (Icon: LucideIcon, size = 16) => () => <Icon size={size} strokeWidth={STROKE} aria-hidden="true" />;
 
+export const ThemeIcon = make(Palette);
 export const PlusIcon = make(Plus);
 export const GroupLanesIcon = make(Columns3, 14);
 export const GroupRowsIcon = make(Rows3, 14);
