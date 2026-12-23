@@ -22,13 +22,16 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(5000);
   const button = name => page.getByRole("button", { name, exact: true });
-  const row = iid => page.locator(".incoming-row").filter({ hasText: "!" + iid });
+  const tab = name => page.getByRole("tab", { name, exact: true });
+  // Em janelas estreitas os Detalhes começam recolhidos e abrem por cima do diff.
+  const details = async () => { if (await button("Detalhes").getAttribute("aria-pressed") === "false") await button("Detalhes").click(); };
+  const row = iid => page.locator(".incoming .mr-open").filter({ hasText: "!" + iid });
   const cancellations = () => page.evaluate(() => window.__calls.cancel_review_run ?? 0);
 
   async function open(mode = "") {
     url.search = "?retomar&comentarios&sibling&diff=" + mode;
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await button("Consultar pedidos").click();
     const dialog = page.getByRole("dialog", { name: "Projetos para revisar" });
     await dialog.getByLabel(/meweb/).check();
@@ -38,7 +41,7 @@ try {
     await row(4821).press("Enter");
   }
   async function analyze() {
-    await page.getByLabel("Arquivo do diff").waitFor();
+    await page.locator(".review-stack").waitFor();
     await button("Analisar").press("Enter");
     await button("Simular análise").press("Enter");
     await button("Cancelar").waitFor();
@@ -57,11 +60,11 @@ try {
     assert.equal(await page.locator('.inbox-item[title*="!4825"]').count(), 1);
     if (mode === "ended") {
       // Mesmo pedido reatribuído na mesma versão, sem nova execução automática.
-      await button("Quadro").click();
+      await page.locator(".nav-mrs").click();
       await button("Consultar pedidos").click();
       await row(4821).press("Enter");
-      await page.getByLabel("Arquivo do diff").waitFor();
-      await button("Achados").click();
+      await page.locator(".review-stack").waitFor();
+      await tab("Achados").click();
       await page.getByText(/Pedido saiu da fila/).waitFor();
       assert.equal(await page.locator(".review-findings article").count(), 0);
       assert.equal(await page.evaluate(() => window.__calls.analyze_review), 1);
@@ -82,7 +85,7 @@ try {
   await row(4821).and(page.locator(":focus")).waitFor();
 
   for (const [key, target] of [
-    ["b", row(4821)],
+    ["b", page.locator(".board")],
     ["1", page.locator(".session-area")],
     ["u", page.getByLabel("Revisão !4822", { exact: true })],
   ]) {
@@ -98,12 +101,12 @@ try {
   await alert.getByText(/2\.1\.999.*2\.1\.353/).waitFor();
   assert.equal(await button("Analisar").isEnabled(), false);
   await open("policyfailed");
-  await page.getByLabel("Arquivo do diff").waitFor();
+  await page.locator(".review-stack").waitFor();
   await button("Analisar").click();
   await button("Simular análise").press("Enter");
   await alert.getByText(/política da organização.*unsafe_policy_failed/).waitFor();
   assert.equal(await button("Analisar").isEnabled(),false);
-  assert(await page.getByLabel("Arquivo do diff").isVisible());
+  assert(await page.locator(".review-stack").isVisible());
   assert.equal(await page.evaluate(()=>window.__calls.analyze_review),1);
   await open("newer");
   await alert.getByText(/mais recente/).waitFor();
@@ -122,7 +125,7 @@ try {
   assert.equal(await cancellations(), 0);
 
   // Uma decisão urgente, por outro lado, leva à sessão quando a pessoa a escolhe.
-  await button("Alterações 2").click();
+  await tab("Alterações 2").click();
   await analyze();
   await page.evaluate(() => window.preview.permission("r1", "bash"));
   await page.keyboard.press("Control+Shift+e");
@@ -134,7 +137,7 @@ try {
   assert.equal(await page.evaluate(() => window.__calls.permission_respond ?? 0), 0);
   // Histórico e rascunho não cruzam MRs, mesmo no mesmo projeto.
   await open();
-  const conversation = () => page.getByRole("button",{ name: /^Conversa( |$)/ });
+  const conversation = () => page.getByRole("tab",{name:/^Conversa( |$)/});
   const input = page.getByLabel("Pergunta sobre a revisão");
   const send = () => button("Simular pergunta").press("Enter");
   const calls = name => page.evaluate(k=>window.__calls[k] ?? 0,name);
@@ -163,7 +166,7 @@ try {
   await input.press("Control+Enter");
   await page.locator(".review-answer").nth(1).waitFor();
   assert.equal(await calls("review_requirement"),0);
-  await button("Contexto").click();
+  await details();
   await button("Vincular PI-6034").click();
   await button("Comparar com o card").click();
   await button("Usar no projeto").waitFor();
@@ -184,7 +187,7 @@ try {
   await button("Comparar com o card").waitFor();
   await conversation().click();
   assert.equal(await page.locator(".review-answer").count(),2);
-  await button("Contexto").click();
+  await details();
   async function erase(previous) {
     const summary = page.getByText(previous ? "Limpar versões anteriores" : "Limpar histórico desta versão");
     const target = button(previous ? "Apagar versões anteriores" : "Apagar histórico local");
@@ -194,7 +197,7 @@ try {
     await target.press("Enter");
     await message.waitFor();
     await page.locator(".review-side [role=status]:focus").waitFor();
-    if (page.viewportSize().width===900) assert.equal(await button("Contexto").getAttribute("aria-pressed"),"true");
+    if (page.viewportSize().width===900) assert.equal(await button("Detalhes").getAttribute("aria-pressed"),"true");
     assert(await message.evaluate(el=>el===document.activeElement));
     assert.equal(await calls("read_review_diff"),before);
   }
@@ -211,7 +214,7 @@ try {
   assert.equal(await calls("analyze_review"),4);
 
   // A autorização do projeto sobrevive à limpeza, a da versão só à limpeza das anteriores.
-  await button("Contexto").click();
+  await details();
   await button("Comparar com o card").click();
   await button("Usar no projeto").click();
   await button("Revogar no projeto").waitFor();
@@ -224,7 +227,7 @@ try {
   await send();
   await page.locator(".review-answer").waitFor();
   assert.match(await page.locator(".review-answer").innerText(),/PI-6034/);
-  await button("Contexto").click();
+  await details();
   await button("Revogar no projeto").click();
   await button("Comparar com o card").click();
   await button("Só nesta versão").click();
@@ -240,7 +243,7 @@ try {
     ["badkey",/chave local do contexto/],
   ]) {
     await open(mode);
-    await button("Contexto").click();
+    await details();
     await button("Vincular PI-6034").click();
     await button("Comparar com o card").click();
     await button("Só nesta versão").click();
@@ -261,7 +264,7 @@ try {
 
   // A confirmação fica no fim da lateral. O aviso precisa ficar visível junto dela.
   await open("recheckfailed");
-  await button("Contexto").click();
+  await details();
   await button("Vincular PI-6034").click();
   await button("Comparar com o card").click();
   await button("Usar no projeto").click();
@@ -280,7 +283,7 @@ try {
   assert.equal(await calls("analyze_review"),0);
 
   await open("nocard");
-  await button("Contexto").click();
+  await details();
   await button("Vincular PI-6034").click();
   await page.getByText(/Descrição indisponível/).waitFor();
   assert.equal(await calls("analyze_review"),0);
@@ -300,12 +303,12 @@ try {
   await analyze();
   await page.locator(".review-findings article").first().waitFor();
   await page.keyboard.press("Escape");
-  await page.locator(".board").waitFor();
+  await page.locator(".list-page").waitFor();
   await page.locator(".nav-automations").click();
   const activity = page.locator(".auto-event").filter({ hasText: "!4821" });
   await activity.filter({ hasText: "Análise privada" }).click();
   await page.locator(".review-findings article").first().waitFor();
-  assert.equal(await page.getByRole("button", { name: /^Achados/ }).getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByRole("tab",{name:/^Achados/}).getAttribute("aria-selected"), "true");
   await conversation().click();
   await input.fill("Exemplo privado para o teste de atividade");
   await send();
@@ -315,7 +318,7 @@ try {
   assert.doesNotMatch(await page.locator(".automations").innerText(), /Exemplo privado/);
   await activity.filter({ hasText: "Pergunta privada" }).click();
   await page.locator(".review-answer").waitFor();
-  assert.equal(await conversation().getAttribute("aria-pressed"), "true");
+  assert.equal(await conversation().getAttribute("aria-selected"), "true");
   await page.keyboard.press("Escape");
   await page.locator(".automations").waitFor();
   assert.equal(await calls("analyze_review"), 2);

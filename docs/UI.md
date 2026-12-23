@@ -175,7 +175,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Barra lateral:** de cima para baixo: marca e botão de recolher, Nova tarefa
   ao lado da busca (Ctrl+Shift+K; acha por título, branch, chave ou projeto, sem
   ligar para acento), linhas Precisa de você (com a contagem) / Quadro /
-  Automações e as seções PDDs, Bugs e Projetos. Regra: se a aba é de um PDD ou Bug, está lá (maestro, abas
+  MRs (contagem cinza: `.nav-count[data-calm]`, não pede nada) / Automações e as seções PDDs, Bugs e Projetos. Regra: se a aba é de um PDD ou Bug, está lá (maestro, abas
   diretas e histórias); senão, no projeto dela, com as subtarefas recuadas sob
   a aba mãe. Cada projeto combina sigla de 18 px e nome. As ações aparecem
   ao passar o mouse ou navegar com Tab. A sessão selecionada tem fundo
@@ -238,6 +238,20 @@ A lista de elementos que recebem o hover padrão fica no começo de
   botão. Depois da resposta sobe a próxima pendência e o foco vai para a linha
   dela, nunca para um botão. Com menos de 760 px, a pendência cobre a fila e
   "Fila" volta; escondida, nenhuma tecla responde por ela.
+- **Páginas de lista (`MergeRequests`, `styles/lists.css`):** `PageHeader` com a
+  marca do serviço (`Brand`), filtros com contagem, `.board-search` à direita e
+  uma linha por item (`MrRow`). As colunas têm largura fixa para alinhar entre as
+  linhas; ao estreitar somem Há, depois Build e Card. O título é o botão e o alvo
+  dele cobre a linha (`::after`); o que tem ação própria fica por cima. Grupo,
+  frases e tons saem de `lib/mrList.ts`, que só projeta `deliverySteps` e
+  `nextAction`: não consulte nada nem calcule próximo passo na página.
+- **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
+  da página da tarefa (`.task-header`, `DeliveryTrack`, `.task-tabs`, `.details`)
+  e a mesma escolha de Detalhes abertos. Os arquivos ficam empilhados
+  (`.review-file`, com `content-visibility` para diffs grandes); com menos de
+  760 px a lista à esquerda vira "Ir para um dos N arquivos". Abaixo de 1200 px
+  de janela os Detalhes abrem por cima, e o Esc fecha primeiro eles, depois a
+  revisão. "Só você vê" fica sempre à vista.
 - **Diálogos longos:** dividir em seções com `segmented` em vez de rolar.
   16 px entre grupos de campos.
 - **Configurações:** página no lugar do conteúdo central (as sessões seguem

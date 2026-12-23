@@ -39,7 +39,7 @@ As edições têm dados separados. Instalar a edição da ME não concede acesso
 
 1. **Abra uma tarefa.** Selecione o projeto, cole uma issue ou descreva o trabalho. Confira o primeiro pedido, as permissões e a branch. Uma worktree separa os arquivos da tarefa da pasta principal.
 2. **Acompanhe as decisões.** Em **Precisa de você**, veja aprovações, falhas e revisões de todos os projetos e responda ali mesmo, sem abrir a tarefa. Alterne entre Conversa e Terminal na mesma tarefa. Ao reabrir o app, as abas ficam pausadas por padrão até você retomá-las.
-3. **Revise a entrega.** Compare o diff, confira quais arquivos vão entrar no commit e acompanhe o PR ou MR pelo Quadro. As automações de revisão e CI dependem das configurações e permissões da sessão.
+3. **Revise a entrega.** Compare o diff, confira quais arquivos vão entrar no commit e acompanhe o PR ou MR pelo Quadro ou pela página de MRs. As automações de revisão e CI dependem das configurações e permissões da sessão.
 
 [Veja a Conversa](site/src/assets/prints/01-chat.png) · [Terminal](site/src/assets/prints/02-terminal.png) · [Nova tarefa](site/src/assets/prints/04-nova-tarefa.png) · [Diff](site/src/assets/prints/05-codigo.png) · [Primeiro uso](site/src/assets/prints/06-primeiro-uso.png)
 

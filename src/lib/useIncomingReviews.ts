@@ -154,7 +154,7 @@ export function useIncomingReviews(ctx: Context) {
   const [status,setStatus]=useState<{source:object; text:string}>();
   const auto=book?.rules.filter(r=>r.mode==="auto" && r.action==="privateReview") ?? [];
   const ready=auto.length>0 && auto.every(r=>r.projectIds.every(id=>selected.includes(id)));
-  const schedule=!auto.length ? undefined : blocked ? "Análise suspensa. Confira a conta e consulte os pedidos novamente." : !ready ? "Análise suspensa. Confira os projetos em Para revisar." :
+  const schedule=!auto.length ? undefined : blocked ? "Análise suspensa. Confira a conta e consulte os pedidos novamente." : !ready ? "Análise suspensa. Confira os projetos em Para você revisar." :
     status?.source===generation ? status.text : "Aguardando a consulta de revisão…";
   const hadAuto=useRef(false);
   useEffect(()=>{

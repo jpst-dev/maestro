@@ -85,7 +85,7 @@ export function activationIssue(rule: Rule, caps: RuleCaps) {
   }
   if (isCard(rule.trigger) && !caps.mepro) return "Conecte o ME.PRO para usar os cards.";
   if (rule.trigger === "reviewRequested" || rule.trigger === "newRevision") {
-    if (rule.projectIds.some(id => !caps.reviewProjects.includes(id))) return "Consulte esses projetos em Para revisar antes de ativar.";
+    if (rule.projectIds.some(id => !caps.reviewProjects.includes(id))) return "Consulte esses projetos em Para você revisar antes de ativar.";
     if (rule.action === "privateReview") {
       if (rule.profileId !== "review" || rule.comparePrevious) return "Use o perfil Revisar sem comparação com a versão anterior.";
       if (Object.keys(rule.where).some(k=>k!=="prefix" && k!=="author")) return "A análise automática aceita autor e prefixo da branch.";

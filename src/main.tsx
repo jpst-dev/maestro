@@ -13,6 +13,8 @@ import "@fontsource/gabarito/600.css";
 import "@fontsource/gabarito/700.css";
 import "./styles.css";
 import "./styles/inbox.css";
+import "./styles/lists.css";
+import "./styles/review.css";
 import App from "./App";
 import { installLogging } from "./lib/diagnostics";
 import { bootTheme } from "./lib/theme";

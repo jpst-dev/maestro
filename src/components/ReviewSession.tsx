@@ -1,5 +1,6 @@
 import { EDITION } from "../lib/edition";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project } from "../types";
 import type { ReviewInbox } from "../lib/useIncomingReviews";
 import type { ReviewItem } from "../lib/reviewInbox";
@@ -11,16 +12,25 @@ import { ReviewConversation } from "./ReviewConversation";
 import { clearDrafts, draftKey, questionProtected, questionText, type QuestionDraft, messages, sameAuthorization, type Requirement } from "../lib/reviewConversation";
 import { analyzeReview, askReview, clearHistory, cancelReviewRun, readReviewDiff } from "../lib/reviewApi";
 import { reviewActivity, type ReviewTarget } from "../lib/automations";
-import { analysisBlock, historyFor, ReviewError, type Patch, type Position, type ReviewRun, type ReviewSnapshot } from "../lib/reviewSession";
+import { analysisBlock, fileChange, historyFor, ReviewError, type Patch, type Position, type ReviewRun, type ReviewSnapshot } from "../lib/reviewSession";
 import { EFFORTS } from "../lib/model";
-import { AgentIcon, BackIcon, FileIcon, PrivateIcon, RefreshIcon } from "./Icons";
+import type { Step } from "../lib/deliverySteps";
+import { DETAILS } from "../lib/layout";
+import { requestSteps, requestTitle } from "../lib/mrList";
+import { isMac } from "../lib/shortcuts";
+import { cardUrl } from "../lib/source";
+import { AgentIcon, BackIcon, ConversationIcon, DiffIcon, FindingsIcon, PrivateIcon, RefreshIcon, SearchIcon, SidePanelIcon } from "./Icons";
+import { DeliveryTrack } from "./DeliveryTrack";
 import { Monogram } from "./Monogram";
-import { ReviewDetails } from "./IncomingReviews";
+import { ReviewDetails } from "./ReviewDetails";
+import { WindowControls } from "./WindowControls";
 
-type Props = { onInterrupted:(rows:Outcome[])=>void; gitlab?:{username?:string|null;scopes:string[]}|null; mr: ReviewItem; inbox: ReviewInbox; project?: Project; /** Página de onde a revisão foi aberta: é para lá que o botão volta. */ from?: string; destination?: ReviewTarget | null };
-type Panel = "diff" | "findings" | "context" | "confirm" | "conversation";
+type Props = { onInterrupted:(rows:Outcome[])=>void; gitlab?:{username?:string|null;scopes:string[]}|null; mr: ReviewItem; inbox: ReviewInbox; project?: Project; /** Página de onde a revisão foi aberta: é para lá que o botão volta. */ from?: string; destination?: ReviewTarget | null;
+  /** A mesma escolha dos Detalhes da tarefa. */ detailsOpen: boolean; onDetails: (open: boolean) => void; railOnly: boolean };
+type Panel = "diff" | "findings" | "confirm" | "conversation";
+const TABS = [["diff", "Alterações", DiffIcon], ["findings", "Achados", FindingsIcon], ["conversation", "Conversa", ConversationIcon]] as const;
 
-export function DiffFile({ file, target }: { file: Patch; target?: Position }) {
+export const DiffFile = memo(function DiffFile({ file, target }: { file: Patch; target?: Position }) {
   const selected = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (target) { selected.current?.focus(); selected.current?.scrollIntoView({block:"center"}); }
@@ -41,7 +51,7 @@ export function DiffFile({ file, target }: { file: Patch; target?: Position }) {
       </div>;
     })}
   </div>;
-}
+});
 
 const labels = { complete:"Análise concluída", partial:"Cobertura parcial", stale:"Versão anterior",
   not_requested:"Pedido saiu da fila durante a análise",
@@ -72,12 +82,11 @@ export function ReviewFindings({ run, jump, publish }: { run: ReviewRun; publish
   </section>;
 }
 
-export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from = "Voltar", destination }: Props) {
+export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from, destination, detailsOpen, onDetails, railOnly }: Props) {
   const initialPanel = destination && !mr.stale && destination.review === mr.id && destination.revision === mr.revision
     ? destination.panel : "diff";
   const [panel, setPanel] = useState<Panel>(initialPanel);
   const [data, setData] = useState<ReviewSnapshot | null>(null);
-  const [index, setIndex] = useState(0);
   const [target, setTarget] = useState<Position>();
   const [investigating,investigate]=useState(false);
   const [originPending,setOriginPending]=useState(false);
@@ -88,6 +97,8 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from 
   },[data]);
   const [publishing,setPublishing]=useState("");
   const [retry, setRetry] = useState(0);
+  const [saving,setSaving]=useState(false);
+  const [notice,setNotice]=useState("");
   const [error, setError] = useState<ReviewError | null>(null);
   const draftId = draftKey(mr);
   const [typed,setTyped]=useState<QuestionDraft|null>();
@@ -104,22 +115,21 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from 
   const cancelling = useRef<string | null>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const back = useRef<HTMLButtonElement>(null);
+  const detailsButton = useRef<HTMLButtonElement>(null);
   const session=useRef<HTMLElement>(null);
   const main = useRef<HTMLDivElement>(null);
   const close = () => inbox.open(null);
   const preview = import.meta.env.DEV && typeof location !== "undefined" && location.pathname === "/dev/preview.html";
-  useEffect(() => { back.current?.focus(); }, []);
   useLayoutEffect(() => {
     if (running) cancelButton.current?.focus();
   }, [running]);
-  // Contexto oculta o painel em janelas estreitas. Focar só depois da troca.
   useEffect(() => {
     if (panel === "confirm") main.current?.focus();
   }, [panel]);
   useEffect(() => {
     let live = true;
     setTyped(undefined);
-    setData(null); setError(null); setCleared(""); setIndex(0); setTarget(undefined); setPanel(initialPanel);
+    setData(null); setError(null); setCleared(""); setTarget(undefined); setPanel(initialPanel);
     const revision = mr.revision;
     if (revision && !mr.stale) queueMicrotask(() => {
       if(!live)return;
@@ -290,7 +300,8 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from 
   };
   const files = data?.diff.files ?? [];
   const covered = files.filter(f => f.lines.length);
-  const file = files[index];
+  const changes = useMemo(() => files.map(fileChange), [data?.diff.files]);
+  const lines = changes.reduce((n, c) => ({ added: n.added + (c?.added ?? 0), removed: n.removed + (c?.removed ?? 0) }), { added: 0, removed: 0 });
   const profile = data?.profile;
   const all = historyFor({ ...mr, stale:obsolete }, [...(data?.history ?? []), ...(card?.history ?? [])])
     .sort((a,b)=>b.createdAt-a.createdAt);
@@ -314,16 +325,46 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from 
   const warning = data && analysisBlock(mr,data);
   const disabled = !data || !!warning || unavailable || locked || error?.code?.startsWith("unsafe_") ||
     ["unsafe","unsupported","storage","newer_history"].includes(error?.code ?? "");
+  // Em janelas estreitas os Detalhes ficam por cima do conteúdo que a pessoa pediu para ver.
+  const covering = detailsOpen && !originPending && typeof window !== "undefined" && window.innerWidth < DETAILS.narrow;
+  useEffect(() => { back.current?.focus(); if (covering) onDetails(false); }, []);
   const change = (next:Panel) => {
+    if (covering) onDetails(false);
     setPanel(next);
     main.current?.scrollTo(0,0);
   };
-  const show = (i:number, line?:Position) => { setIndex(i); setTarget(line); change("diff"); };
-  const jump = (line:Position) => {
-    const i = files.findIndex(f=>f.newPath===line.newPath && f.oldPath===line.oldPath);
-    if (i >= 0) show(i,line);
+  const goTo = (i:number) => {
+    const card = main.current?.querySelectorAll<HTMLElement>(".review-file")[i];
+    card?.scrollIntoView({block:"start"});
+    card?.focus({preventScroll:true});
   };
-  const title = mr.title.replace(/^ME\.PRO\s+\S+\s+-\s+/i, "");
+  const jump = (line:Position) => {
+    if (!files.some(f=>f.newPath===line.newPath && f.oldPath===line.oldPath)) return;
+    setTarget(line);
+    change("diff");
+  };
+  const title = requestTitle(mr.title);
+  const linked = mr.cardMatch.state==="linked" && inbox.options.meproUrl ? mr.cardMatch.keys[0] : null;
+  const visit = (url:string) => void openUrl(url).catch(()=>setNotice("Não foi possível abrir o link."));
+  const onStep = (step:Step) => {
+    if (step.id==="qa") { if (linked) visit(cardUrl(linked,inbox.options.meproUrl)); }
+    else if (step.id==="mr" || step.id==="merge") visit(mr.url);
+    else if (!originPending) change(step.id==="review" ? "findings" : "diff");
+  };
+  const finish = async () => {
+    setSaving(true); setNotice("");
+    try { await inbox.complete(mr); }
+    catch { setNotice("Não foi possível salvar. Atualize os pedidos e tente de novo."); }
+    finally { setSaving(false); }
+  };
+  const onTabKey = (e:KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key==="ArrowRight" ? 1 : e.key==="ArrowLeft" ? -1 : 0;
+    const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>("[role=tab]")];
+    const at = tabs.indexOf(e.target as HTMLElement);
+    if (!step || at<0) return;
+    e.preventDefault();
+    tabs[(at+step+tabs.length)%tabs.length].focus();
+  };
   const effort = EFFORTS.find(e=>e.level === profile?.effort)?.label ?? "Padrão";
   const refresh = async () => {
     if (obsolete || error?.code==="denied" || !mr.revision) await inbox.consult(inbox.selected);
@@ -333,37 +374,49 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from 
     if (e.key !== "Escape" || e.defaultPrevented) return;
     e.preventDefault(); e.stopPropagation();
     if (running) cancel();
-    else if (panel==="confirm" || panel==="context") { change("diff"); back.current?.focus(); }
+    else if (covering) { onDetails(false); detailsButton.current?.focus(); }
+    else if (panel==="confirm") { change("diff"); back.current?.focus(); }
     else close();
   }}>
-    <header className="review-top">
-      <button className="report-link" ref={back} onClick={close}><BackIcon />{from}</button>
-      <span className="muted">/</span>
-      {project && <Monogram project={project} size={18} />}
-      <strong>{mr.projectName}</strong><span>Revisão <span className="mono">!{mr.iid}</span></span>
-      <span className="spacer" /><span className="review-private"><PrivateIcon />{preview ? "Simulação" : "Privada"}</span>
-    </header>
-    <div className="review-heading">
-      <div><h1 title={mr.title}>{title}</h1>
-        <p title={mr.sourceBranch+" → "+mr.targetBranch}>@{mr.author} · {mr.sourceBranch} → {mr.targetBranch}</p>
+    <header className="task-header review-top" data-tauri-drag-region data-mac={(isMac && railOnly) || undefined}>
+      <button type="button" className="icon-btn" ref={back} aria-label={from ? "Voltar para "+from : "Voltar"} data-tip={(from ? "Voltar para "+from : "Voltar")+" (Esc)"} onClick={close}><BackIcon /></button>
+      {project && <Monogram project={project} size={28} />}
+      <div className="task-header-text" data-tauri-drag-region>
+        <h1 title={mr.title} data-tauri-drag-region>{title}</h1>
+        <p data-tauri-drag-region>
+          {linked && <button type="button" className="task-header-key mono" data-tip="Abrir o card no ME.PRO" onClick={()=>visit(cardUrl(linked,inbox.options.meproUrl))}>{linked}</button>}
+          <span className="task-header-project" title={mr.projectName} data-tauri-drag-region>{mr.projectName}</span>
+          <span data-tauri-drag-region>de {mr.author}</span>
+        </p>
       </div>
-      <button className="btn btn-ghost" disabled={!data || unavailable || locked || panel==="confirm" || !mr.version}
-        onClick={()=>investigate(true)}>Investigar no projeto</button>
-      {running ? <button className="btn btn-ghost" ref={cancelButton} aria-disabled={stopping} onClick={cancel}>{stopping ? "Cancelando…" : "Cancelar"}</button> :
-        <button className="btn btn-accent" disabled={disabled || panel==="confirm"} onClick={() => change("confirm")}><AgentIcon />Analisar</button>}
+      <DeliveryTrack steps={requestSteps(mr,!!linked)} onStep={onStep} />
+      {!isMac && <WindowControls />}
+    </header>
+    <div className="task-tabs">
+      {!originPending && <div role="tablist" aria-label="Seções da revisão" className="review-tabs" onKeyDown={onTabKey}>
+        {TABS.map(([id,label,Icon])=>{
+          const count = id==="diff" ? files.length || "" : id==="findings" ? latest?.findings.length || (latest?.state==="complete" ? "0" : "") : turns.length || "";
+          return <button key={id} type="button" role="tab" className="task-tab" aria-selected={panel===id} tabIndex={panel===id || (panel==="confirm" && id==="diff") ? 0 : -1} aria-label={(label+" "+count).trim()} onClick={()=>change(id)}>
+            <Icon /><span>{label}</span>{count!=="" && <span className="task-tab-count">{count}</span>}
+          </button>;
+        })}
+      </div>}
+      <div className="task-actions">
+        <span className="review-private" data-tip={preview ? "Dados fictícios. Nada é enviado." : "Nada vai para o GitLab sem a sua confirmação"}><PrivateIcon /><span>{preview ? "Simulação" : "Só você vê"}</span></span>
+        {running ? <button type="button" className="btn btn-small btn-primary" ref={cancelButton} aria-disabled={stopping} onClick={cancel}>{stopping ? "Cancelando…" : "Cancelar"}</button> :
+          <button type="button" className="btn btn-small btn-primary" disabled={disabled || panel==="confirm"} onClick={() => change("confirm")}><AgentIcon />Analisar</button>}
+        <button type="button" className="btn btn-small btn-primary" disabled={!data || !mr.revision || mr.stale || mr.historyUnavailable || saving || locked || unavailable || panel==="confirm"}
+          data-tip={mr.historyUnavailable ? "Não foi possível salvar o histórico local. Consulte os pedidos de novo." : "Muda só a sua fila no Maestro, não o GitLab"} onClick={()=>void finish()}>{mr.done ? "Reabrir revisão" : "Concluir revisão"}</button>
+        <button type="button" className="btn btn-quiet btn-small task-details-btn" ref={detailsButton} aria-pressed={detailsOpen} aria-label="Detalhes" data-tip={(detailsOpen ? "Recolher" : "Mostrar")+" os detalhes"} onClick={()=>onDetails(!detailsOpen)}>
+          <SidePanelIcon open={detailsOpen} /><span>Detalhes</span>
+        </button>
+      </div>
     </div>
-    {!originPending && <nav aria-label="Seções da revisão" className="report-tabs review-tabs">
-      <button aria-pressed={panel==="diff"} onClick={()=>change("diff")}>Alterações {files.length || ""}</button>
-      <button aria-pressed={panel==="findings"} onClick={()=>change("findings")}>Achados {latest?.findings.length || (latest?.state==="complete" ? "0" : "")}</button>
-      <button aria-pressed={panel==="conversation"} onClick={()=>change("conversation")}>Conversa{turns.length ? " "+turns.length : ""}</button>
-      <button className="review-context-toggle" aria-pressed={panel==="context"} onClick={()=>change("context")}>Contexto</button>
-      <span className="spacer" />
-      {mr.version && <span className="mono">{mr.version.headSha.slice(0,8)}</span>}
-    </nav>}
+    {notice && <p className="review-note" role="alert">{notice}</p>}
     {!originPending && card && <div className="review-note review-included">
       <span>{card.key} · Incluído</span>
       <button className="report-link" onClick={()=>{
-        if (document.querySelector<HTMLElement>(".review-context-toggle")?.offsetWidth) change("context");
+        onDetails(true);
         requestAnimationFrame(()=>{
           const element=document.querySelector<HTMLDetailsElement>(".review-requirement details");
           if (element) { element.open=true; element.querySelector("summary")?.focus(); }
@@ -379,7 +432,17 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from 
       <button className="report-link" disabled={locked} onClick={refresh}><RefreshIcon />Atualizar</button>
     </div>}
     {originPending && !error && <p className="review-note" role="status">Conferindo a versão no GitLab…</p>}
-    {!originPending && <div className="review-body" data-context={panel==="context"}>
+    {!originPending && <div className="review-body">
+      {panel==="diff" && files.length>0 && <nav className="review-files" aria-label="Arquivos do diff">
+        {files.map((f,i)=>{
+          const name=f.newPath.split("/").pop()!;
+          const folder=files.some((x,j)=>j!==i && x.newPath.split("/").pop()===name) ? f.newPath.slice(0,-name.length-1) : "";
+          const c=changes[i];
+          return <button key={i} type="button" title={f.newPath} onClick={()=>goTo(i)}>
+            <span>{name}{folder && <small> {folder}</small>}</span>{c && <b data-kind={c.letter} aria-label={c.label}>{c.letter}</b>}
+          </button>;
+        })}
+      </nav>}
       <div className="review-main" tabIndex={-1} aria-label="Conteúdo da revisão" ref={main}>
         {panel==="conversation" && <ReviewConversation turns={turns} older={older} draft={draft} write={write}
           protection={protectedQuestion && !unavailable ? {
@@ -412,29 +475,39 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from 
             <details key={r.id}><summary>{labels[r.state]} · {new Date(r.createdAt).toLocaleString("pt-BR")}</summary>
               {findings(r)}</details>)}
         </>}
-        {(panel==="diff" || panel==="context") && <>
+        {panel==="diff" && <>
           {!data && !error && !mr.stale && mr.revision && <p role="status">Conferindo a versão no GitLab…</p>}
           {data && !!data.diff.omitted.length && <details className="review-note"><summary>{files.length ? "Cobertura parcial · " + covered.length + " de " + files.length + " arquivos disponíveis" : "Arquivos indisponíveis"}</summary>
             {data.diff.omitted.map((o,i)=><p key={i}>{o}</p>)}</details>}
-          {file && <><div className="review-file"><FileIcon />
-            <select aria-label="Arquivo do diff" value={index} onChange={e=>show(Number(e.target.value))}>
-              {files.map((f,i)=><option key={i} value={i}>{f.newPath}{f.reason ? " · indisponível" : ""}</option>)}
-            </select>
-            <span className="review-plus">{!file.reason && "+" + file.lines.filter(l=>l.old===null).length}</span>
-            <span className="review-minus">{!file.reason && "−" + file.lines.filter(l=>l.new===null).length}</span>
-          </div>
-          {file.oldPath!==file.newPath && <p className="review-meta">Antes · {file.oldPath}</p>}
-          <DiffFile key={index} file={file} target={target}/></>}
+          {files.length>0 && <div className="review-stack">
+            {files.length>1 && <select className="review-jump" aria-label="Ir para o arquivo" value="" onChange={e=>goTo(Number(e.target.value))}>
+              <option value="" disabled>Ir para um dos {files.length} arquivos</option>
+              {files.map((f,i)=><option key={i} value={i}>{f.newPath}</option>)}
+            </select>}
+            {files.map((f,i)=>{
+              const c=changes[i];
+              return <section key={i} className="review-file" tabIndex={-1} aria-label={f.newPath}>
+                <header><h2 className="mono" title={f.newPath}>{f.newPath}</h2>
+                  {c && <span className="summary-diff"><span className="summary-add">+{c.added}</span><span className="summary-del">−{c.removed}</span></span>}
+                </header>
+                {f.oldPath!==f.newPath && <p className="review-meta">Antes · {f.oldPath}</p>}
+                <DiffFile file={f} target={target && target.newPath===f.newPath && target.oldPath===f.oldPath ? target : undefined}/>
+              </section>;
+            })}
+          </div>}
         </>}
       </div>
-      <aside className="review-side" aria-label="Contexto da revisão">
-        <h2>Contexto</h2>
-        {data?.runner.installed && <p className="review-meta">Claude Code {data.runner.installed} · Versões verificadas pelo Maestro — {data.runner.verified.join(", ")}</p>}
+      {detailsOpen && <aside className="details review-side" aria-label="Detalhes da revisão"><div className="summary">
         <fieldset className="review-controls" disabled={locked || unavailable || panel==="confirm"}>
-          <ReviewDetails mr={mr} inbox={inbox} disabled={!data}>
+          <ReviewDetails mr={mr} inbox={inbox} lines={files.length ? lines : null}>
             <ReviewContext context={context} mr={mr} />
           </ReviewDetails>
         </fieldset>
+        <div className="review-investigate">
+          <button type="button" className="btn btn-primary" disabled={!data || unavailable || locked || panel==="confirm" || !mr.version}
+            onClick={()=>investigate(true)}><SearchIcon />Investigar no projeto</button>
+          <p>Abre o repositório nesta versão, só para leitura.</p>
+        </div>
         {data?.history && <details className="review-delete">
           <summary>Limpar histórico desta versão</summary>
           <p>Apagar do Maestro a conversa, os achados, o rascunho e a autorização desta versão de !{mr.iid} ({mr.version?.headSha.slice(0,8)}). Sem alterar o GitLab, outras versões ou a autorização do projeto.</p>
@@ -448,12 +521,9 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from 
         {cleared && <p role="status" ref={confirmation} tabIndex={-1}>
           {cleared}{context.error?.action==="check" && " O card não foi reincluído. A revisão usa só o diff."}
         </p>}
-        {!!files.length && <><h2>Arquivos</h2>
-          {files.map((f,i)=><button key={i} className="report-link" aria-pressed={index===i}
-            onClick={()=>show(i)}><FileIcon />{f.newPath}</button>)}</>}
-      </aside>
+        {data?.runner.installed && <p className="review-meta">Claude Code {data.runner.installed} · Versões verificadas pelo Maestro: {data.runner.verified.join(", ")}</p>}
+      </div></aside>}
     </div>}
-    <footer className="review-meta">{preview ? "Dados fictícios · Sem custo" : panel==="conversation" ? "Perguntas podem consumir tokens" : card ? "Leitura · Diff e descrição" : "Diff do GitLab"}<span>Publicação só com confirmação</span></footer>
     {investigating && data && !unavailable && <ReviewInvestigationDialog key={data.diff.versionId}
       review={{mr,versionId:data.diff.versionId,run:history.find(r=>!r.card && !r.turn && publishable(r)),latestId:latest?.id,onLoss:code=>{
         if(inbox.connectionLost(code))return;

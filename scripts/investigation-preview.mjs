@@ -12,18 +12,27 @@ try {
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
   const button=name=>page.getByRole("button",{name,exact:true});
+  const tab = name => page.getByRole("tab", { name, exact: true });
+  // Em janelas estreitas os Detalhes começam recolhidos e abrem por cima do diff.
+  const details = async () => { if (await button("Detalhes").getAttribute("aria-pressed") === "false") await button("Detalhes").click(); };
   const enter=name=>button(name).and(page.locator(":enabled")).press("Enter");
+  const investigate=async()=>{await details();await enter("Investigar no projeto");};
   const escape=()=>page.keyboard.press("Escape");
+  // Por cima do diff, os Detalhes fecham antes da revisão.
+  const leave=async()=>{
+    if(await page.locator(".review-session").count() && page.viewportSize().width<1200 && await page.locator(".review-side").count())await escape();
+    await escape();
+  };
   const calls=name=>page.evaluate(k=>window.__calls[k]??0,name);
   const dialog=page.locator(".investigation-dialog");
-  const row=project=>page.locator(".incoming-row").filter({hasText:project});
+  const row=project=>page.locator(".incoming .mr-open").filter({hasText:project});
   let baseline;
   const protectedCalls=()=>page.evaluate(()=>Object.fromEntries(Object.entries(window.__calls)
     .filter(([key])=>/^(pty_spawn|pty_write|git_commit_all|git_push|gitlab_reply|mr_reply|worktree_create|worktree_remove|mepro_transition|mepro_bug_task|ask_review|analyze_review|prepare_discussions|publish_discussions|run_recipe|send_feedback)$/.test(key))));
   async function open(mode=""){
     url.search="?retomar&comentarios&investigate="+mode;
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await enter("Consultar pedidos");
     const picker=page.getByRole("dialog",{name:"Projetos para revisar"});
     await picker.getByLabel(/meweb/).check();
@@ -32,31 +41,29 @@ try {
     await row("meweb").waitFor();
     // The mock resumes a separate author task before the review.
     baseline=await protectedCalls();
-    assert.equal(await page.locator(".incoming-row").filter({hasText:"!4821"}).count(),2);
+    assert.equal(await page.locator(".incoming .mr-open").filter({hasText:"!4821"}).count(),2);
     if(!mode && page.viewportSize().width===900){
       if(!await page.locator(".sidebar[data-collapsed]").count())await page.keyboard.press("Control+Shift+l");
       await page.locator(".sidebar[data-collapsed]").waitFor();
       if(me){
-        await page.locator(".board-filter button").filter({hasText:"PI-5877"}).first().click();
-        assert.equal(await row("meweb").count(),0);
-        await page.locator(".board-filter button").filter({hasText:"Todos"}).first().click();
         await row("meweb").press("Enter");
-        await page.getByLabel("Arquivo do diff").waitFor();
-        if(await button("Contexto").isVisible())await button("Contexto").click();
+        await page.locator(".review-stack").waitFor();
+        await details();
         await button("Vincular PI-6034").click();
         await button("Corrigir vínculo").waitFor();
         await page.locator(".review-top button").first().click();
-        await page.locator(".board-filter button").filter({hasText:"PI-5877"}).first().click();
+        // O filtro da página acha o pedido pelo card vinculado.
+        await page.locator(".list-page .board-search input").fill("PI-6034");
         await row("meweb").waitFor();
         assert.equal(await row("service-sheet-api").count(),0);
       }
     }
     await row("meweb").press("Enter");
-    await page.getByLabel("Arquivo do diff").waitFor();
+    await page.locator(".review-stack").waitFor();
     assert.equal(await calls("prepare_investigation"),0);
     assert.equal(await calls("start_investigation"),0);
     assert.deepEqual(await protectedCalls(),baseline);
-    await enter("Investigar no projeto");
+    await investigate();
   }
   await page.setViewportSize({width:900,height:600});
   const heldRead=async mode=>{
@@ -82,14 +89,14 @@ try {
     await heldRead(mode);
     const tab=page.locator(".review-tabs button").first();
     if(target==="history"){
-      if(await button("Contexto").isVisible())await button("Contexto").click();
+      await details();
       await page.getByText("Limpar versões anteriores").click();
       await enter("Apagar versões anteriores");
       await page.getByText("Histórico das versões anteriores apagado.").waitFor();
     }
     if(target==="tab")await tab.focus();
     if(target==="analyze"){
-      await page.keyboard.press("Tab");
+      await button("Analisar").focus();
       assert(await focused(button("Analisar")));
     }
     if(target==="cancel"){
@@ -101,7 +108,7 @@ try {
     await page.getByText(mode==="held-change"?/A versão ou o perfil mudou/:/Confira o diff novamente/).waitFor();
     if(target==="cancel")await button("Cancelar").waitFor({state:"detached"});
     assert(await focused(target==="tab"?tab:page.locator(".review-top button").first()),mode+" / "+target);
-    await escape();
+    await leave();
     await page.locator(".review-session").waitFor({state:"detached"});
     await row("meweb").waitFor();
   }
@@ -179,7 +186,7 @@ try {
   for(const [mode,next] of [["source"],["unconfirmed"],["denied"],["held-denial","service-sheet-api"],["held-denial","meweb"]]){
     url.search="?retomar&sibling&publish&comentarios&investigate="+mode;
     await page.goto(url.href);
-    await button("Quadro").click();
+    await page.locator(".nav-mrs").click();
     await enter("Consultar pedidos");
     const picker=page.getByRole("dialog",{name:"Projetos para revisar"});
     await picker.getByLabel(/meweb/).check();
@@ -187,7 +194,7 @@ try {
     await picker.getByText("Consultar pedidos").press("Enter");
     await row("!4822").waitFor();
     await row("!4821").filter({hasText:"meweb"}).press("Enter");
-    await page.getByLabel("Arquivo do diff").waitFor();
+    await page.locator(".review-stack").waitFor();
     await enter("Analisar");
     await enter("Simular análise");
     await button("Cancelar").waitFor();
@@ -203,7 +210,7 @@ try {
     await edit.fill("Synthetic draft");
     await escape();
     await pub.waitFor({state:"detached"});
-    await enter("Investigar no projeto");
+    await investigate();
     await enter("Abrir em leitura");
     await enter("Ler arquivo");
     if(next){
@@ -211,19 +218,19 @@ try {
       assert.equal(await calls("read_investigation"),1);
       await escape();
       await dialog.waitFor({state:"detached"});
-      await escape();
+      await leave();
       await page.locator(".review-session").waitFor({state:"detached"});
       const target=project=>row("!4821").filter({hasText:project});
       await target(next).press("Enter");
-      await page.locator(".review-top strong").filter({hasText:next}).waitFor();
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-top .task-header-project").filter({hasText:next}).waitFor();
+      await page.locator(".review-stack").waitFor();
       await releaseRead();
-      assert.deepEqual(await page.locator(".review-top strong").allTextContents(),[next]);
-      await escape();
+      assert.deepEqual(await page.locator(".review-top .task-header-project").allTextContents(),[next]);
+      await leave();
       await row("!4822").waitFor();
       assert.equal(await row("!4821").count(),2);
       await target("meweb").press("Enter");
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
     } else if(mode==="source"){
       await dialog.locator("pre").waitFor();
       await enter("Ler arquivo");
@@ -233,11 +240,11 @@ try {
       await button("Conferir novamente").waitFor();
       await enter("Voltar à revisão");
       await page.locator(".review-tabs button").filter({hasText:/^Alterações/}).click();
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
     } else if(mode==="unconfirmed"){
       await dialog.waitFor({state:"detached"});
       await page.getByText(/Confira o diff novamente/).waitFor();
-      assert.equal(await page.getByLabel("Arquivo do diff").count(),0);
+      assert.equal(await page.locator(".review-stack").count(),0);
       assert.equal(await button("Preparar discussões").count(),0);
       assert.equal(await calls("read_review_diff"),1);
       await page.locator(".review-note").getByRole("button",{name:"Atualizar"}).click();
@@ -246,13 +253,13 @@ try {
       assert.equal(await calls("read_review_diff"),2);
       await page.locator(".review-note").getByRole("button",{name:"Atualizar"}).click();
       await page.getByText(/Confira o diff novamente/).waitFor();
-      await escape();
+      await leave();
       await row("!4821").filter({hasText:"meweb"}).press("Enter");
       await page.getByText(/Confira o diff novamente/).waitFor();
       assert.equal(await page.locator(".review-tabs,.review-body").count(),0);
       assert.equal(await calls("read_review_diff"),4);
       await page.locator(".review-note").getByRole("button",{name:"Atualizar"}).click();
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
       assert.equal(await calls("read_review_diff"),5);
       assert.equal(await calls("start_investigation"),1);
     } else {
@@ -261,7 +268,7 @@ try {
       assert.equal(await row("service-sheet-api").count(),1);
       await button("Tentar novamente").click();
       await row("!4821").filter({hasText:"meweb"}).press("Enter");
-      await page.getByLabel("Arquivo do diff").waitFor();
+      await page.locator(".review-stack").waitFor();
     }
     await page.locator(".review-tabs button").filter({hasText:/^Achados/}).click();
     await openDraft();
@@ -269,7 +276,7 @@ try {
     assert.equal(await calls("publish_discussions"),0);
     await escape();
     await pub.waitFor({state:"detached"});
-    await escape();
+    await leave();
     await row("!4822").waitFor();
   }
   console.log("Cleanup recovery, residue, focus, expired preview and draft scope OK");
@@ -325,7 +332,7 @@ try {
     await escape();
     await dialog.waitFor({state:"detached"});
     assert(await button("Investigar no projeto").evaluate(el=>el===document.activeElement));
-    await enter("Investigar no projeto");
+    await investigate();
     await enter("Abrir em leitura");
     await page.getByLabel("Filtrar arquivos").fill("Order");
     await enter("Ler arquivo");
@@ -339,21 +346,21 @@ try {
     assert.equal(await calls("confirm_cleanup"),0);
     await escape();
     await dialog.waitFor({state:"detached"});
-    await escape();
-    if(me && width===900)await page.locator(".board-filter button").filter({hasText:"Todos"}).first().click();
-    await page.getByLabel("Arquivo do diff").waitFor({state:"hidden"});
+    await leave();
+    if(me && width===900)await page.locator(".list-page .board-search input").fill("");
+    await page.locator(".review-stack").waitFor({state:"hidden"});
     await row("service-sheet-api").press("Enter");
-    await page.getByLabel("Arquivo do diff").waitFor();
-    await enter("Investigar no projeto");
+    await page.locator(".review-stack").waitFor();
+    await investigate();
     await button("Abrir em leitura").waitFor();
     assert.match(await dialog.innerText(),/group\/service-sheet-api/);
     await escape();
     await dialog.waitFor({state:"detached"});
-    await escape();
-    await page.getByLabel("Arquivo do diff").waitFor({state:"hidden"});
+    await leave();
+    await page.locator(".review-stack").waitFor({state:"hidden"});
     await row("meweb").press("Enter");
-    await page.getByLabel("Arquivo do diff").waitFor();
-    await enter("Investigar no projeto");
+    await page.locator(".review-stack").waitFor();
+    await investigate();
     await dialog.getByText(/group\/meweb/).waitFor();
     await enter("Retomar em leitura");
     await enter("Limpar ambiente");
@@ -377,7 +384,7 @@ try {
   await enter("Analisar");
   await enter("Simular análise");
   await button("Preparar discussões").waitFor();
-  await enter("Investigar no projeto");
+  await investigate();
   const first=dialog.getByRole("checkbox").first();
   await first.waitFor();
   assert(!await first.isChecked());
@@ -388,7 +395,8 @@ try {
   assert.equal(await dialog.getByText("Preparar discussões").count(),0);
   await escape();
   await dialog.waitFor({state:"detached"});
-  await escape();
+  await leave();
+  await button("Quadro").click();
   await enter("Ambientes locais");
   await enter("Conferir limpeza");
   await enter("Cancelar");
@@ -408,13 +416,13 @@ try {
       await button("Cancelar").waitFor({state:"hidden"});
     };
     await analyze();
-    if(await button("Contexto").isVisible())await button("Contexto").click();
+    await details();
     await button("Vincular PI-6034").click();
     await button("Comparar com o card").click();
     await button("Usar no projeto").click();
     await button("Revogar no projeto").waitFor();
     await analyze();
-    await enter("Investigar no projeto");
+    await investigate();
     await dialog.getByText(/Somente diff .*análise anterior/).waitFor();
     assert(!/PI-6034/.test(await dialog.innerText()));
   }
@@ -422,7 +430,7 @@ try {
   await dialog.getByText(/garantir o isolamento/).waitFor();
   assert.equal(await calls("start_investigation"),0);
   await escape();
-  await page.getByLabel("Arquivo do diff").waitFor();
+  await page.locator(".review-stack").waitFor();
   await open("dirty");
   await enter("Abrir em leitura");
   await enter("Limpar ambiente");
@@ -433,7 +441,7 @@ try {
   await enter("Abrir em leitura");
   await page.getByText(/A versão ou o perfil mudou/).waitFor();
   await page.locator(".review-top button:focus").waitFor();
-  await escape();
+  await leave();
   await row("meweb").waitFor();
   await open("denied");
   await enter("Abrir em leitura");

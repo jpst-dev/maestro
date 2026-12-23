@@ -42,6 +42,7 @@ import {
   CircleAlert,
   CircleDashed,
   CircleX,
+  Clock,
   CircleDot,
   GitBranch,
   GitPullRequest,
@@ -119,6 +120,7 @@ export const StoryIcon = make(BookOpen, 14);
 // Abas da tarefa.
 export const ConversationIcon = make(MessageSquare);
 export const DiffIcon = make(FileDiff);
+export const FindingsIcon = make(ListChecks);
 export const DropdownIcon = make(ChevronDown, 14);
 export const TerminalIcon = make(SquareTerminal);
 export const ChatIcon = make(MessagesSquare);
@@ -266,4 +268,11 @@ const INBOX_ICONS = {
 export const InboxIcon = ({ kind }: { kind: keyof typeof INBOX_ICONS }) => {
   const Icon = INBOX_ICONS[kind];
   return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
+};
+
+/** Situação do build e da revisão nas listas de MRs e de cards. */
+const CELL_ICONS = { passed: CircleCheck, failed: TriangleAlert, running: LoaderCircle, waiting: Clock, comments: MessageSquare, review: Eye, merged: GitMerge } as const;
+export const CellIcon = ({ kind }: { kind: keyof typeof CELL_ICONS }) => {
+  const Icon = CELL_ICONS[kind];
+  return <Icon size={14} strokeWidth={STROKE} aria-hidden="true" />;
 };
