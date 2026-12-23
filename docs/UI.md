@@ -3,12 +3,25 @@
 Regras para toda tela nova ou mudança visual. Se uma regra atrapalhar, mude o
 guia no mesmo PR e explique o porquê.
 
-Identidade: **Regência** (2026-12). A marca do site e do logo levada para o app:
-fundo azul-noite (`#131317` da marca), traço azul `#9db4ff` para ação e foco, e
-o ponto laranja `#f5b14c` só para "precisa de você". Cada projeto é uma linha de
-pauta na barra lateral, e o estado de cada sessão é uma nota nela. Linhas de
-regência aparecem ao fundo da marca e do cabeçalho da sessão (`StaffLines`).
-Protótipo: `https://claude.ai/artifact/VwRdnom9fn4T3fQ3HY9zLr`.
+Identidade: cinza neutro com uma cor de ação clara e uma cor por significado.
+O laranja é só "precisa de você". Da **Regência** ficam as poucas referências que
+já existem: linhas de pauta ao fundo da marca e do cabeçalho (`StaffLines`) e as
+notas de estado. O redesenho de 2026-12 sai em cinco entregas; a primeira trouxe
+estas cores e o Tema.
+
+## Temas
+
+Configurações › Geral › Tema: **Grafite** (padrão, cinza neutro), **Noite** (azul
+profundo) e **Café** (tons quentes, com a cor de ação areia).
+
+- Cada tema é um bloco `[data-theme]` em `src/styles.css` e troca só superfícies,
+  texto e ação. Estados, bordas, sintaxe e camadas são iguais nos três ou saem
+  dessas cores com `color-mix`. Uma cor nova que varia entra nos três blocos.
+- `src/lib/theme.test.ts` confere que os três têm as mesmas variáveis e o
+  contraste de cada um. Não crie regra que dependa do nome do tema.
+- `src/lib/theme.ts` aplica o tema no `<html>`. O valor fica em `Settings.theme`;
+  a cópia no `localStorage` serve para a primeira pintura já sair certa.
+- O que copia cor para fora do CSS (o terminal) escuta `onThemeChange`.
 
 ## Princípios
 
@@ -35,10 +48,11 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 
 | Grupo | Tokens | Uso |
 | --- | --- | --- |
-| Superfícies | `--bg-deep` `--bg` `--panel` `--raised` `--selected` | grafite quase neutro, do fundo para a frente: fundo do app e barra lateral → painel central (terminal, editor, chat) → cartões e grupos → selecionado |
+| Superfícies | `--bg-deep` `--bg` `--panel` `--raised` `--selected` | do fundo para a frente: fundo do app e barra lateral → conversa, campos e painel central → cartões e grupos → selecionado |
+| Código | `--code` `--syn-*` `--diff-*` `--code-match*` | fundo do terminal, do editor e dos blocos de código; realce de sintaxe, diferenças e busca |
 | Bordas | `--border` `--border-strong` | branco a 7% / 12%: divisórias / contorno de campo e botão. Borda separa regiões; não contorne cada linha |
 | Texto | `--text` `--text-secondary` `--muted` | principal / resumo / metadados. `--faint` só em ícone, nunca em texto |
-| Ação | `--accent` `--accent-ink` `--accent-soft*` | azul do traço do logo: foco, link, botão principal (texto escuro), item escolhido |
+| Ação | `--accent` `--accent-ink` `--accent-soft*` | cor de ação do tema: foco, link, botão principal (texto escuro), item escolhido |
 | Estados | `--working` `--attention*` `--danger*` `--success*` `--merged` `--exited` | sempre com forma ou texto junto (ver abaixo) |
 | Interação | `--hover` `--pressed` | camadas translúcidas por cima do fundo que já existe (ver "Hover") |
 | Espaço | `--space-1` 4 · `-2` 8 · `-3` 12 · `-4` 16 · `-5` 20 · `-6` 24 · `-8` 32 (`--space-0` 2 só dentro de controle) | todo `padding`, `margin` e `gap`. Grade de 4 px: nada de 5, 6, 10, 14, 18 |
@@ -46,21 +60,22 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 | Layout | `--titlebar-h` 40 · `--sidebar-w` 280 · `--sidebar-rail-w` 56 | medidas fixas do esqueleto |
 | Raio | `--radius-xs` 4 · `-sm` 6 · `--radius` 8 · `-lg` 12 · `-pill` | dentro de controle / controle pequeno / botão, campo, cartão / diálogo, raia / etiqueta |
 | Movimento | `--fast` (120 ms) | toda transição de hover e abertura |
-| Fonte | `--font-ui` `--font-mono` | interface / branch, caminho, atalho, código |
+| Fonte | `--font-ui` `--font-title` `--font-mono` | interface / título de tela, de diálogo e nome do app / branch, caminho, atalho, código |
 | Tamanho | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 · `--text-lg` 16 · `--text-xl` 22 | metadado / secundário / corpo / título de área e de diálogo / estado vazio. Campos herdam 14 do `:root`. Nada fora da escala |
 
 Cores de projeto ficam em `PROJECT_COLORS` (`src/lib/projects.ts`). Texto sobre
 a cor do projeto usa `--bg`.
 
-Geist (interface) e Geist Mono (branch, chave, atalho), empacotadas com
-`@fontsource` (SIL OFL 1.1, uns 150 KB) para o app funcionar sem internet.
+Geist (interface), Gabarito (títulos) e Geist Mono (branch, chave, atalho),
+empacotadas com `@fontsource` (SIL OFL 1.1) para o app funcionar sem internet.
+Gabarito só em título curto, nos pesos 600 e 700; título dentro da resposta do
+Claude segue em Geist.
 Terminal e editor usam `--font-code` (Cascadia Mono primeiro), que cobre os
 símbolos do Claude Code (⏺ ⎿ ✻) melhor que a Geist Mono.
 
 O editor (`src/components/code/editor.ts`) usa `var(--token)` no tema do
 CodeMirror e o terminal (`src/lib/terminals.ts`) lê os tokens com
-`getComputedStyle`; mudar um token muda os dois. Só as cores de realce de
-sintaxe são uma paleta à parte.
+`getComputedStyle` ao nascer e a cada troca de tema; mudar um token muda os dois.
 
 ## Cor e estado
 
@@ -211,7 +226,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   16 px entre grupos de campos.
 - **Configurações:** página no lugar do conteúdo central (as sessões seguem
   rodando), seções à esquerda com "Voltar" (ou Esc). Cada mudança salva na
-  hora; não há Salvar/Cancelar.
+  hora; não há Salvar/Cancelar. Abre em Geral (Tema, abas ao abrir, avisos).
 - O **Quadro** reserva mais largura para “Precisa de você” quando há
   pendências. O fundo âmbar identifica quem aguarda resposta. Resultados
   e falhas mantêm rótulos e sinais de revisão. As raias Parada e Mergeado
@@ -256,6 +271,7 @@ no navegador com projetos de exemplo, sem o Tauri. No console, `preview.task(...
 (veja `dev/mock.ts`). Antes de abrir um PR visual, confira:
 
 - [ ] Só tokens, nenhuma cor/tamanho/espaço solto novo
+- [ ] Os três temas conferidos
 - [ ] Hover pelo padrão (camada `--hover`), nada de fundo trocado à mão
 - [ ] Tab percorre tudo, com foco visível; Esc fecha diálogos e menus
 - [ ] Ícones com `aria-label` e dica

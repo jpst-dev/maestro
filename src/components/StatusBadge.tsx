@@ -25,21 +25,21 @@ export function StatusIcon({ look, size = 14, label = LOOK_LABEL[look] }: { look
       {look === "input" && (
         <>
           <circle cx="8" cy="8" r="7.5" fill="currentColor" />
-          <path d="M6 6.2a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.3v.4" fill="none" stroke="#1a1206" strokeWidth="1.6" strokeLinecap="round" />
-          <circle cx="8" cy="12" r="1" fill="#1a1206" />
+          <path d="M6 6.2a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.3v.4" fill="none" stroke="var(--attention-ink)" strokeWidth="1.6" strokeLinecap="round" />
+          <circle cx="8" cy="12" r="1" fill="var(--attention-ink)" />
         </>
       )}
       {look === "error" && (
         <>
           <path d="M8 1.2 15.2 14.3H.8z" fill="currentColor" strokeLinejoin="round" />
-          <path d="M8 6v4" stroke="#2a0b0b" strokeWidth="1.7" strokeLinecap="round" />
-          <circle cx="8" cy="12.2" r="0.95" fill="#2a0b0b" />
+          <path d="M8 6v4" stroke="var(--danger-ink)" strokeWidth="1.7" strokeLinecap="round" />
+          <circle cx="8" cy="12.2" r="0.95" fill="var(--danger-ink)" />
         </>
       )}
       {look === "finished" && (
         <>
           <circle cx="8" cy="8" r="7.5" fill="currentColor" />
-          <path d="M4.8 8.2 7 10.4l4.3-4.6" fill="none" stroke="#06200f" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M4.8 8.2 7 10.4l4.3-4.6" fill="none" stroke="var(--success-ink)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
         </>
       )}
       {look === "ready" && <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.6" />}

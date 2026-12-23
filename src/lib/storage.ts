@@ -10,11 +10,14 @@ import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "./board";
 import { EDITION } from "./edition";
 import type { UpdateChannel } from "./update";
 import type { FeedbackMode } from "./feedback";
+import { readTheme, type Theme } from "./theme";
 import { readHistory, type History } from "./sessionHistory";
 
 const FILE = "workspace.json";
 
 export type Settings = {
+  /** Cores do app (Configurações › Geral). */
+  theme: Theme;
   agentProfiles: AgentProfile[];
   /** Argumentos extras passados ao `claude` em toda sessão nova (ex.: --model opus). */
   claudeArgs: string;
@@ -73,7 +76,7 @@ export type Settings = {
   updateChannel?: UpdateChannel;
 };
 
-export const DEFAULT_SETTINGS: Settings = { agentProfiles: readProfiles(undefined), claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", codexArgs: "", codexModel: "", codexEffort: "", codexHookTrust: true, onboarded: false };
+export const DEFAULT_SETTINGS: Settings = { theme: "grafite", agentProfiles: readProfiles(undefined), claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", codexArgs: "", codexModel: "", codexEffort: "", codexHookTrust: true, onboarded: false };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
@@ -117,7 +120,7 @@ export async function loadSettings(): Promise<Settings> {
   const raw = await (await store()).get<unknown>("settings");
   if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) unexpected("settings");
   const saved = (raw ?? {}) as Partial<Settings>;
-  return { ...DEFAULT_SETTINGS, ...saved, agentProfiles: readProfiles(saved.agentProfiles), mcp: { ...DEFAULT_SETTINGS.mcp, ...saved.mcp } };
+  return { ...DEFAULT_SETTINGS, ...saved, theme: readTheme(saved.theme), agentProfiles: readProfiles(saved.agentProfiles), mcp: { ...DEFAULT_SETTINGS.mcp, ...saved.mcp } };
 }
 
 export async function saveSettings(settings: Settings) {

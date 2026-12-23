@@ -17,6 +17,7 @@ import { displayTitle, projectsFromPaths } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
 import { applyActivity, notificationFor } from "./lib/attention";
 import { setUpdateChannel } from "./lib/update";
+import { applyTheme } from "./lib/theme";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
@@ -161,6 +162,10 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  // O tema já entrou em main.tsx pela cópia do localStorage; aqui vale o que está salvo.
+  useEffect(() => {
+    if (loaded) applyTheme(settings.theme);
+  }, [loaded, settings.theme]);
   // Canal de atualização (Estável/Beta): trocar nas Configurações procura de novo.
   useEffect(() => {
     if (loaded) setUpdateChannel(settings.updateChannel);

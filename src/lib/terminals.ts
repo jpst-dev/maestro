@@ -6,6 +6,7 @@ import { invoke } from "./diagnostics";
 import { isWebLink } from "./shortcuts";
 import { noteTerminalData } from "./feedbackDelivery";
 import { promptSuggestion } from "./chat";
+import { onThemeChange } from "./theme";
 
 /**
  * Um terminal por sessão, guardado fora do React para manter o histórico
@@ -20,12 +21,18 @@ function themeFromTokens() {
   const css = getComputedStyle(document.documentElement);
   const token = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
   return {
-    background: token("--bg", "#0f0f12"),
+    background: token("--code", "#101114"),
     foreground: token("--text", "#ededf0"),
-    cursor: token("--accent", "#9db4ff"),
+    cursor: token("--accent", "#a5b4f0"),
     selectionBackground: token("--border-strong", "#34343c"),
   };
 }
+
+// O xterm copia as cores ao nascer: os terminais já abertos precisam ser avisados.
+onThemeChange(() => {
+  const theme = themeFromTokens();
+  for (const { term } of registry.values()) term.options.theme = theme;
+});
 
 /** Linhas visíveis do terminal da sessão (vazio se ele ainda não existe). */
 export function terminalScreen(id: string): string[] {

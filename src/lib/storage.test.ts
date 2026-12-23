@@ -128,3 +128,12 @@ describe("leitura ao abrir", () => {
     await expect(loadSessions(["p"])).rejects.toThrow("negado");
   });
 });
+
+describe("tema", () => {
+  it("instalação antiga abre em Grafite e a escolha volta igual", async () => {
+    disk.get.mockResolvedValueOnce({ model: "saved" }).mockResolvedValueOnce({ theme: "cafe" }).mockResolvedValueOnce({ theme: "de-outra-versão" });
+    expect((await loadSettings()).theme).toBe("grafite");
+    expect((await loadSettings()).theme).toBe("cafe");
+    expect((await loadSettings()).theme).toBe("grafite");
+  });
+});
