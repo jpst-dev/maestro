@@ -150,31 +150,29 @@ function useTask(p: Props) {
 
 const Key = ({ task }: { task: TaskItem }) => <span className={task.key ? "task-key mono" : "task-key"}>{task.key ?? "Sem card"}</span>;
 
-/** De onde a tarefa veio: o PDD ou Bug e, solta, o projeto. */
-/** De onde a tarefa vem, sem repetir o título do grupo em que ela já está. */
-function Origin({ task, by }: { task: TaskItem; by: GroupBy }) {
-  if (by === "work" || (by === "project" && !task.origin)) return null;
-  if (!task.origin) return <span className="task-from"><span>{task.project?.name}</span></span>;
-  return <span className="task-from" title={task.origin.title}>{task.origin.kind === "bug" ? <BugIcon /> : <PddIcon />}<span>{task.origin.title}</span></span>;
-}
+/** O PDD ou Bug de onde a tarefa vem. */
+const Origin = ({ origin }: { origin: NonNullable<TaskItem["origin"]> }) => <>{origin.kind === "bug" ? <BugIcon /> : <PddIcon />}<span title={origin.title}>{origin.title}</span></>;
 
 /** Uma tarefa no quadro: de quem é, o que é, como está, por quê, e um botão só. Parada, encolhe. */
 export function TaskCard(p: Props) {
   const { task, by } = p;
   const t = useTask(p);
   const calm = t.state.situation === "idle";
+  // O título do grupo já diz o projeto, o PDD ou o Bug: o cartão não repete.
+  const inProject = by === "project";
+  const origin = by === "work" || calm ? null : task.origin;
+  const from = (!inProject || origin) && <span className="task-from">{!inProject && <Key task={task} />}{origin && <Origin origin={origin} />}</span>;
   return (
     <article className="task-card" data-task={task.id} data-calm={calm || undefined} data-tone={t.state.tone}>
       <span className="task-top">
         {task.project && <Monogram project={task.project} size={20} />}
-        <Key task={task} />
+        {inProject ? <Key task={task} /> : <span className="task-project" title={task.project?.name}>{task.project?.name}</span>}
         {isCodex(task.session) && <span className="task-agent">Codex</span>}
         <span className="spacer" />
         {t.when && <span className="task-when">{t.when}</span>}
         {t.more}
       </span>
-      {calm ? <span className="task-line">{t.open}<ActionButton {...p} /></span> : t.open}
-      {!calm && <Origin task={task} by={by} />}
+      {calm ? <span className="task-line"><span className="task-what">{t.open}{from}</span><ActionButton {...p} /></span> : <>{t.open}{from}</>}
       {!calm && t.look}
       {t.why}
       {t.notes}
@@ -188,11 +186,13 @@ export function TaskRow(p: Props) {
   const { task, by } = p;
   const t = useTask(p);
   const cr = observedCr(p.ask.states[task.id]);
+  const project = by !== "project" && task.project?.name;
+  const origin = by !== "work" && task.origin;
   return (
     <article className="task-row" data-task={task.id} data-tone={t.state.tone}>
       {task.project ? <Monogram project={task.project} size={20} /> : <span />}
       <Key task={task} />
-      <span className="task-what">{t.open}<Origin task={task} by={by} /></span>
+      <span className="task-what">{t.open}{(project || origin) && <span className="task-from">{project && <span className="task-project" title={project}>{project}</span>}{origin && <Origin origin={origin} />}</span>}</span>
       <span className="task-now">{t.look}{t.why}{t.notes}</span>
       <span className="task-track"><StepDots steps={task.steps} /></span>
       <span className="task-mr mono">{cr && cr.state !== "closed" ? crRef(cr) : ""}</span>

@@ -270,7 +270,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   Paradas) é filtro, não coluna. Etapa, situação, ordem, motivo e ação saem de
   `lib/taskList.ts`, que só projeta `deliverySteps`, `taskState` e a `decisionQueue`:
   não crie outra fila nem calcule etapa na página.
-- **Cartão de tarefa:** sigla, número do card, tempo e "…"; título; de onde vem; estado
+- **Cartão de tarefa:** sigla e nome do projeto, tempo e "…"; título; número do card e
+  PDD ou Bug (o que o título do grupo já diz não se repete); estado
   com ícone e uma frase do motivo; linha do tempo em miniatura e **uma ação só**. Parada
   encolhe e vai para o fim da coluna. O título é o botão e o alvo dele cobre o cartão.
   A ação que é uma pendência abre `TaskAsk` ali mesmo, a mesma caixa de Precisa de você:

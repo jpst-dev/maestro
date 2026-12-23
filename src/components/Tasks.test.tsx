@@ -50,6 +50,15 @@ it("cada tarefa fica na etapa da entrega; etapa vazia vira uma tira", () => {
   expect(html.includes("Com o QA")).toBe(EDITION.mepro);
 });
 
+it("o cartão diz o projeto por extenso, com o número do card embaixo do título", () => {
+  const html = render([session("a", { status: "working", card: { key: "LOJA-1", url: "u" } }), session("parada", { card: { key: "LOJA-2", url: "u" } })]);
+  const cards = html.match(/<article.*?<\/article>/g)!;
+  for (const [i, key] of ["LOJA-1", "LOJA-2"].entries()) {
+    expect(cards[i]).toMatch(/class="task-project"[^>]*>loja-web</);
+    expect(cards[i].indexOf(`mono">${key}<`)).toBeGreaterThan(cards[i].indexOf('class="task-open"'));
+  }
+});
+
 it("os filtros contam cada tarefa uma vez e escondem a situação vazia", () => {
   const html = render([session("a", { status: "input" }), session("b", { status: "working" }), session("c")]);
   expect(html).toMatch(/Todas <span>3</);
