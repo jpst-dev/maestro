@@ -369,6 +369,24 @@ pub(crate) fn parse_status(bytes: &[u8]) -> Result<Vec<Change>, String> {
     Ok(list)
 }
 
+/// Pares (nome novo, nome antigo) dos arquivos renomeados, da mesma saída do status.
+pub(crate) fn rename_sources(bytes: &[u8]) -> Vec<(String, String)> {
+    let mut parts = bytes.split(|&b| b == 0);
+    let mut list = Vec::new();
+    while let Some(item) = parts.next() {
+        let codes = item.get(..2).unwrap_or_default();
+        if !codes.contains(&b'R') && !codes.contains(&b'C') {
+            continue;
+        }
+        let Some(old) = parts.next() else { break };
+        // Numa cópia o arquivo de origem continua no lugar.
+        if let (true, Ok(new), Ok(old)) = (codes.contains(&b'R'), std::str::from_utf8(&item[3..]), std::str::from_utf8(old)) {
+            list.push((new.to_string(), old.to_string()));
+        }
+    }
+    list
+}
+
 /// Arquivos alterados em relação ao último commit (vazio fora do git).
 #[tauri::command]
 pub async fn git_changes(root: String) -> Result<Vec<Change>, String> {

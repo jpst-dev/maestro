@@ -5,8 +5,8 @@ guia no mesmo PR e explique o porquê.
 
 Identidade: cinza neutro com uma cor de ação clara e uma cor por significado.
 O laranja é só "precisa de você". Da **Regência** ficam as poucas referências que
-já existem: linhas de pauta ao fundo da marca e do cabeçalho (`StaffLines`) e as
-notas de estado. O redesenho de 2026-12 sai em cinco entregas; a primeira trouxe
+já existem: linhas de pauta ao fundo da marca e as notas de estado (na
+linha do tempo e nas listas). O redesenho de 2026-12 sai em cinco entregas; a primeira trouxe
 estas cores e o Tema.
 
 ## Temas
@@ -61,7 +61,7 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 | Raio | `--radius-xs` 4 · `-sm` 6 · `--radius` 8 · `-lg` 12 · `-pill` | dentro de controle / controle pequeno / botão, campo, cartão / diálogo, raia / etiqueta |
 | Movimento | `--fast` (120 ms) | toda transição de hover e abertura |
 | Fonte | `--font-ui` `--font-title` `--font-mono` | interface / título de tela, de diálogo e nome do app / branch, caminho, atalho, código |
-| Tamanho | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 · `--text-lg` 16 · `--text-xl` 22 | metadado / secundário / corpo / título de área e de diálogo / estado vazio. Campos herdam 14 do `:root`. Nada fora da escala |
+| Tamanho | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 · `--text-lg` 16 · `--text-title` 18 · `--text-xl` 22 | metadado / secundário / corpo / título de área e de diálogo / título da tarefa / estado vazio. Campos herdam 14 do `:root`. Nada fora da escala |
 
 Cores de projeto ficam em `PROJECT_COLORS` (`src/lib/projects.ts`). Texto sobre
 a cor do projeto usa `--bg`.
@@ -100,8 +100,7 @@ Use a grade de 4 px, sempre por token. Os valores mais comuns:
 | Rótulo → campo / campo → dica | `--space-2` (8) / `--space-1` (4) |
 | Entre blocos de uma coluna (projetos, raias, cartões) | `--space-3` (12) |
 
-Alinhamento: a faixa colorida da sessão fica sob o centro da sigla do
-projeto; o botão da barra lateral na barra do app fica sobre o trilho.
+Alinhamento: o botão da barra lateral na barra do app fica sobre o trilho.
 
 ## Hover, ativo e foco
 
@@ -129,7 +128,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Esqueleto:** barra lateral e faixa de cima sobre `--bg-deep`; o resto é
   um painel central só (`.center-panel`, `--panel`, borda de 1 px, raio
   `--radius-lg`, 8 px de folga até a borda da janela). O quadro e as sessões
-  trocam dentro desse painel; a barra lateral nunca some.
+  trocam dentro desse painel; a barra lateral nunca some. Na página da tarefa o
+  painel encosta na borda da janela e a faixa de cima some.
 - **Barra lateral:** arraste a divisória (220 a 480 px); soltar abaixo de
   160 px recolhe para um trilho de 56 px com a sigla, o número do card (ou as
   iniciais do título) e o estado de cada
@@ -139,7 +139,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   progresso do dev) e Bugs; as demais ficam no projeto delas, na seção Projetos
   embaixo, com as subtarefas sob a aba mãe. Projetos e a seção recolhem. O
   trilho segue a mesma ordem.
-- **Terminal × código** e **coluna de arquivos:** mesmas divisórias.
+- **Lista de arquivos** e **Detalhes:** mesmas divisórias.
 - **Divisórias:** classe `.splitter`: linha de 1 px, área de pegar de 9 px e
   destaque `--accent` de 3 px no hover. Use `startDrag` de `src/lib/layout.ts`
   (marca o body para o terminal não roubar o mouse) e salve no `localStorage`
@@ -188,40 +188,45 @@ A lista de elementos que recebem o hover padrão fica no começo de
   Configurações, "Uso do plano" com 5 h e Semana (barra de 48 px, % e "· reinicia
   às…"; cor por faixa: neutra até 70%, `--attention` até 90%, `--danger` acima;
   a dica traz o reinício exato e quando o número foi lido) e, à direita, quantas
-  sessões estão trabalhando (o modelo fica no cabeçalho da sessão). Igual com a
+  sessões estão trabalhando (o modelo fica nos Detalhes e na Conversa). Igual com a
   barra lateral aberta ou recolhida.
-- **Abas da sessão (como num navegador):** troca de sessão é pela barra
-  lateral; as abas de cima são da sessão escolhida. Primeiro o Claude (ícone
-  do Claude em `--claude`, título e estado), depois os terminais abertos pelo
-  "+" (Ctrl+Shift+\`) e os arquivos abertos pela coluna da direita. Arquivo
-  em prévia fica em itálico e é trocado pelo próximo (duplo clique fixa);
-  ponto = não salvo. Sublinhado de 2 px só na escolhida; × no hover e na
-  escolhida; botão do meio fecha. Ctrl+Tab / Ctrl+Shift+Tab trocam de aba e
-  Ctrl+Shift+W (⌘W) fecha a aba (na do Claude, fecha a sessão).
-- **Painel da sessão (direita):** abas Resumo, Navegador e Arquivos (só ícones
-  quando o painel é estreito). Recolhe e mostra só pelo botão da faixa
-  (Ctrl+Shift+O); recolhido, vira um trilho de ícones que abre cada aba.
-  Resumo: no topo, "Visão geral" com quatro números em cartões (Contexto com
-  anel, % e tokens; Tarefas do Claude "2 de 4" e o passo atual; Alterações
-  +/− da branch com ↑↓ em relação à base; Tempo do Claude e custo estimado).
-  O detalhe de cada número ocupa até duas linhas. Divisórias separam as
-  seções e os controles de feedback permanecem junto à tarefa ou ao PR.
-  Contexto a partir de 65% mostra o aviso com "Compactar" (roda /compact).
-  Embaixo: Tarefa (título, chave com o status do card, "História: … · PDD …"
-  ou "Bug …" e a lista de tarefas do Claude), PR/MR (só o estado que vem do PR;
-  o do Claude fica em Atividade), CI e builds, "Mandar ao Claude", Alterações
-  (branch, ↑↓ e arquivos com +/−) e Atividade (estado e os últimos passos com
-  hora). Toda seção recolhe pelo título e fica como você deixou (vale para
-  todas as abas). O contexto mora só aqui: não aparece no chat nem na faixa.
-  Arquivos: Todos/Alterações, busca e
-  árvore; abrir arquivo vira aba no topo. Navegador: iframe com voltar,
-  avançar, recarregar e "abrir no navegador do sistema"; servidores locais
-  que aparecem no terminal viram atalho; no Navegador o painel alarga até 70vw.
-- **Faixa da sessão:** uma linha de 40 px: sigla + projeto · branch · pasta ·
-  tarefa · MR; à direita o preparo, modelo, Terminal/Chat, o botão
-  do painel e o menu "…" (abrir a pasta, copiar a branch, abrir o card/MR,
-  fechar). A faixa diz onde você está; o painel guarda os detalhes. O estado
-  não se repete aqui (já está na aba e na lateral).
+- **Página da tarefa:** cabeçalho, abas, conteúdo e Detalhes, sem margem em
+  volta. O cabeçalho faz o papel da faixa de cima (`TaskHeader`, 64 px): arrasta
+  a janela e guarda os botões dela. Mostra sigla, título, chave do card, projeto
+  e o PDD ou Bug; à direita, a linha do tempo. Nenhuma ação importante fica ao
+  lado dos botões da janela: elas vão na linha de baixo.
+- **Linha do tempo (`DeliveryTrack`):** Código, MR, CI, Revisão, Merge e, com
+  card do ME.PRO, QA. As etapas saem de `src/lib/deliverySteps.ts`, uma função
+  pura que segue as regras do Quadro; não calcule etapa em outro lugar. Nota
+  vazada = ainda não chegou; contorno = a vez dela; pulsando = andando; cheia =
+  feita; com halo = pede você (âmbar para decidir, vermelho para falha, roxo
+  para comentário). O motivo fica na dica. Cada etapa leva ao que existe nela.
+  Sem espaço, só a etapa atual mostra o nome.
+- **Abas da tarefa (`TaskTabs`, 42 px):** Conversa, Alterações, Terminal e
+  Navegador; o Codex não tem Conversa e a aba maestro chama Alterações de
+  Arquivos. Sublinhado de 2 px na escolhida; o número é de arquivos alterados
+  e o ponto âmbar, de texto não salvo. As setas andam entre as abas e Enter
+  abre. Ctrl+Tab / Ctrl+Shift+Tab trocam de aba; Ctrl+Shift+M alterna Conversa e
+  Terminal; Ctrl+Shift+W (⌘W) fecha o terminal extra ou o arquivo na tela e, sem
+  eles, a tarefa. À direita, um só próximo passo (`src/lib/nextAction.ts`),
+  Detalhes e o menu "…". Trocar de aba nunca desmonta os terminais.
+- **Terminal:** uma barra de 36 px com o terminal do agente e os abertos pelo
+  "+" (Ctrl+Shift+\`). Ela existe também por baixo da Conversa, para o terminal
+  não mudar de tamanho na troca.
+- **Alterações:** à esquerda, Alterados (o que muda desde o último commit, com
+  caixa para escolher o que entra) ou Todos (busca e árvore); à direita, uma
+  diferença por arquivo (`DiffCard`) ou o editor com os arquivos abertos em
+  abas; embaixo, a entrega (`ShipFooter`): mensagem, "Só commit" e "Abrir MR" ou
+  "Commit e push". Nada é commitado sem a conferência do conteúdo
+  (`useCommitCheck`): enquanto ela lê, falha ou fica velha, o botão não age.
+- **Detalhes:** coluna à direita em qualquer aba (Ctrl+Shift+O, 264 a 480 px).
+  Uma linha por fato: card, status, MR, PDD ou Bug, história, branch, base,
+  pasta, modelo, perfil inicial, contexto, tempo e código. Valor que ainda não
+  existe vira "—". Contexto a partir de 65% ganha "Compactar". Embaixo, seções
+  que recolhem pelo título e ficam como você deixou: plano do agente, revisão e
+  CI com builds, correção automática, arquivos em comum, arquivos da branch,
+  atividade (com os terminais em segundo plano) e histórico. Janela com menos de
+  1200 px começa sem os Detalhes; sem espaço ao lado, eles abrem por cima.
 - **Diálogos longos:** dividir em seções com `segmented` em vez de rolar.
   16 px entre grupos de campos.
 - **Configurações:** página no lugar do conteúdo central (as sessões seguem
@@ -285,6 +290,5 @@ Movimento só onde há trabalho acontecendo, e tudo some com
 
 - `.meter` (barras que sobem e descem): sessões trabalhando, na faixa de status.
 - Brilho lento (`glow-attention`) no cartão que precisa de você, no chat e no quadro.
-- Ponto do `StaffLines`: percorre as linhas quando a sessão trabalha (azul);
-  parado e pulsando quando espera você (laranja); sem ponto quando parada.
+- Nota da etapa em andamento, na linha do tempo da tarefa.
 - Quadro: uma luz corre na base do card que está trabalhando.

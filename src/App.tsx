@@ -1,5 +1,5 @@
 import { states as routineStates, useRoutineSchedule } from "./lib/useRoutineSchedule";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "./lib/diagnostics";
 import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
@@ -43,16 +43,19 @@ import { GrantPanel } from "./components/GrantPanel";
 import { canRelaunch, grantDiffers, grantFor, grantStamp, grantStarted, type Grant } from "./lib/grant";
 import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
 import { findLocalUrls } from "./lib/browser";
-import { cycleTab, SessionTabs, type CenterTab } from "./components/SessionTabs";
-import type { FileRequest, FileTab } from "./components/code/CodePanel";
-import { NEW_CENTER, parseShellId, shellId, tabOrder, type Center } from "./lib/centerTabs";
+import type { FileTab } from "./components/code/CodePanel";
+import { TaskHeader } from "./components/TaskHeader";
+import { TaskTabs } from "./components/TaskTabs";
+import { TerminalBar } from "./components/TerminalBar";
+import { addShell, centerTabs, cycleTab, dropShell as withoutShell, NEW_CENTER, parseShellId, selectTab, shellId, tabOf, type Center, type CenterTab } from "./lib/centerTabs";
+import { deliverySteps, type Step } from "./lib/deliverySteps";
+import { nextAction, type NextAction } from "./lib/nextAction";
 import { TerminalView } from "./components/TerminalView";
 import { ChatView } from "./components/ChatView";
 import { commitPrefix, markCommitted, roundedMinutes, trackWork, workedMs } from "./lib/worktime";
 import { prTitle, sendBlock } from "./lib/ship";
 import { EDITION } from "./lib/edition";
 import type { LeaveGuard } from "./components/PromptTemplates";
-import { StaffLines } from "./components/StaffLines";
 import { Partitura } from "./components/Partitura";
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
@@ -67,12 +70,9 @@ import { ImportReposDialog } from "./components/ImportReposDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Onboarding } from "./components/Onboarding";
 import { shouldOnboard } from "./lib/onboarding";
-import { Monogram } from "./components/Monogram";
-import { LOGO } from "./lib/logo";
-import { SessionMeta } from "./components/UsageInfo";
 import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
-import { codexLaunch, isCodex } from "./lib/codex";
+import { agentName, codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
 import { useTaskMoves } from "./lib/useTaskMoves";
@@ -92,10 +92,10 @@ import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
-import { cardStatus, crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
-import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
-import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
-import { ActionMenu, type MenuItem } from "./components/ActionMenu";
+import { crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
+import { ArchiveIcon, AttentionIcon, CloseIcon, CopyIcon, FolderIcon, LinkIcon } from "./components/Icons";
+import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag, storedFlag } from "./lib/layout";
+import type { MenuItem } from "./components/ActionMenu";
 
 // O editor só é baixado quando o painel de código abre pela primeira vez.
 const CodePanel = lazy(() => import("./components/code/CodePanel"));
@@ -253,12 +253,23 @@ export default function App() {
     book: custom.book,
     connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards,
   }, setMeproCards);
-  // Painel de código ao lado do terminal.
-  // Coluna de arquivos sempre na direita (recolhida em trilho); o editor só
-  // abre ao abrir um arquivo. O painel informa o que está aberto.
-  const [codeLayout, setCodeLayout] = useState({ editor: false, expanded: false });
-  const [sideSignal, setSideSignal] = useState(0);
-  // Abas do centro de cada sessão: Claude, terminais do "+" e arquivos abertos.
+  // Detalhes à direita da tarefa, em qualquer aba. Sem escolha salva, abre quando sobra espaço.
+  const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= DETAILS.narrow && storedFlag("detailsOpen") !== false);
+  const [detailsWidth, setDetailsWidth] = useState(() => clamp(loadNumber("detailsWidth", DETAILS.initial), DETAILS.min, DETAILS.max));
+  // Janela estreita: os Detalhes cobrem o conteúdo, então começam fechados. Ao alargar, volta a escolha salva.
+  useEffect(() => {
+    const narrow = window.matchMedia(`(max-width: ${DETAILS.narrow - 1}px)`);
+    const follow = () => setDetailsOpen(!narrow.matches && storedFlag("detailsOpen") !== false);
+    narrow.addEventListener("change", follow);
+    return () => narrow.removeEventListener("change", follow);
+  }, []);
+  // Quem pede uma seção (fila, Quadro) abre os Detalhes sem mudar a escolha salva.
+  useEffect(() => {
+    if (summaryRequest) setDetailsOpen(true);
+  }, [summaryRequest]);
+  /** Navegador aberto uma vez continua montado enquanto a tarefa está na tela: a página não recarrega. */
+  const [browserFor, setBrowserFor] = useState<string | null>(null);
+  // Centro de cada tarefa: a aba na tela e os terminais do "+".
   const [centers, setCenters] = useState<Record<string, Center>>({});
   const [fileTabs, setFileTabs] = useState<Record<string, FileTab[]>>({});
   const fileTabsRef = useRef(fileTabs);
@@ -276,7 +287,11 @@ export default function App() {
       kind: "error",
     }).catch(() => {});
   };
-  const [fileRequest, setFileRequest] = useState<(FileRequest & { sessionId: string }) | null>(null);
+  /** Arquivos alterados e ainda não commitados, por tarefa. */
+  const [changeCounts, setChangeCounts] = useState<Record<string, number>>({});
+  const [closeFile, setCloseFile] = useState<{ sessionId: string; n: number } | null>(null);
+  /** Arquivo na tela no editor de cada tarefa (null = diferenças ou nenhum). */
+  const [editing, setEditing] = useState<Record<string, string | null>>({});
   const openedRef = useRef<Record<string, number>>({});
   const [localUrls, setLocalUrls] = useState<Record<string, string[]>>({});
   const [findSignal, setFindSignal] = useState(0);
@@ -373,7 +388,7 @@ export default function App() {
 
   // Sessão na tela: os eventos chegam fora do ciclo do React.
   const pageOpen = settingsOpen || onboardingOpen;
-  const visibleClaude = selectedId && view === "sessions" && !pageOpen && (centers[selectedId] ?? NEW_CENTER).active === "claude"
+  const visibleClaude = selectedId && view === "sessions" && !pageOpen && (centers[selectedId] ?? NEW_CENTER).active === "agent"
     ? selectedId : null;
   const visibleClaudeRef = useRef(visibleClaude);
   visibleClaudeRef.current = visibleClaude;
@@ -445,7 +460,7 @@ export default function App() {
           setOnboardingOpen(false);
           setSelectedId(payload);
           setView("sessions");
-          selectTab(payload, "claude");
+          showAgent(payload);
         };
         if (settingsLeave.current) settingsLeave.current(show);
         else show();
@@ -1327,7 +1342,7 @@ export default function App() {
       setOnboardingOpen(false);
       setSelectedId(id);
       setView("sessions");
-      selectTab(id, "claude");
+      showAgent(id);
       const { target } = reason;
       if (target === "base") bases.acknowledge(reason.key);
       if (target === "base" || target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
@@ -1421,7 +1436,7 @@ export default function App() {
   };
   const toggleChat = () => {
     const cur = sessionsRef.current.find((s) => s.id === selectedId);
-    if (cur && !isCodex(cur)) setSessionView(cur.id, cur.view === "chat" ? "terminal" : "chat");
+    if (cur && !isCodex(cur)) openTab(cur.id, tabOf(centerOf(cur.id), cur) === "chat" ? "terminal" : "chat");
   };
   /** Mensagem do chat; comandos que abrem tela interativa mostram o terminal. */
   const sendFromChat = (id: string, text: string) => {
@@ -1430,34 +1445,57 @@ export default function App() {
   };
   /** Pedido do chat para abrir um arquivo (ou a diferença dele) no editor. */
   const [codeRequest, setCodeRequest] = useState<{ sessionId: string; path: string; diff: boolean; n: number } | null>(null);
-  /** "Revisar alterações" no Quadro: abre a sessão com a aba Alterações do painel. */
+  /** "Revisar alterações" no Quadro: abre a tarefa na aba Alterações. */
   const [changesRequest, setChangesRequest] = useState<{ sessionId: string; n: number } | null>(null);
   // O painel nasce de novo a cada troca de sessão: o pedido vale só até sair dela.
   useEffect(() => {
     if (changesRequest && changesRequest.sessionId !== selectedId) setChangesRequest(null);
-  }, [selectedId, changesRequest]);
+    if (codeRequest && codeRequest.sessionId !== selectedId) setCodeRequest(null);
+  }, [selectedId, changesRequest, codeRequest]);
   const openFromChat = (sessionId: string, path: string, diff: boolean) => {
+    openTab(sessionId, "changes");
     setCodeRequest((r) => ({ sessionId, path, diff, n: (r?.n ?? 0) + 1 }));
   };
 
-  /** Abre ou recolhe o painel da sessão. */
-  const toggleCode = () => {
+  const showDetails = (open: boolean) => {
+    setDetailsOpen(open);
+    if (window.innerWidth >= DETAILS.narrow) saveFlag("detailsOpen", open);
+  };
+  /** Abre ou recolhe os Detalhes da tarefa. */
+  const toggleDetails = () => {
     setView("sessions");
-    setSideSignal((n) => n + 1);
+    showDetails(view !== "sessions" || !detailsOpen);
+  };
+  const startDetailsDrag = (e: React.MouseEvent) => {
+    let width = detailsWidth;
+    startDrag(
+      e,
+      (dx) => setDetailsWidth((width = clamp(detailsWidth - dx, DETAILS.min, DETAILS.max))),
+      () => localStorage.setItem("detailsWidth", String(width)),
+    );
   };
 
-  /** Abas do centro: muda a de uma sessão. */
+  /** O que está no centro de uma tarefa. */
   const centerOf = (id: string): Center => centers[id] ?? NEW_CENTER;
   const patchCenter = (id: string, fn: (c: Center) => Center) =>
     setCenters((prev) => ({ ...prev, [id]: fn(prev[id] ?? NEW_CENTER) }));
-  const selectTab = (id: string, tab: CenterTab) => {
-    patchCenter(id, (c) => ({ ...c, active: tab }));
-    if (tab.startsWith("file:")) setFileRequest((r) => ({ sessionId: id, action: "activate", path: tab.slice(5), n: (r?.n ?? 0) + 1 }));
+  /** Mostra o agente, na visão (Conversa ou Terminal) em que ele estava. */
+  const showAgent = (id: string) => patchCenter(id, (c) => ({ ...c, active: "agent" }));
+  const openTab = (id: string, tab: CenterTab) => {
+    // A aba Terminal volta no terminal em que estava; só o do agente muda a visão da sessão.
+    if (tab === "chat" || (tab === "terminal" && centerOf(id).shell == null)) setSessionView(id, tab);
+    if (tab === "browser") setBrowserFor(id);
+    patchCenter(id, (c) => selectTab(c, tab));
+  };
+  /** Terminal escolhido na barra da aba Terminal (null = o do agente). */
+  const openShell = (id: string, shell: number | null) => {
+    if (shell == null) setSessionView(id, "terminal");
+    patchCenter(id, (c) => ({ ...c, shell, active: shell == null ? "agent" : `sh:${shell}` }));
   };
   const onFeedbackAction: FeedbackHandler = (id, action) => {
     if (action === "open") {
       setSelectedId(id);
-      selectTab(id, "claude");
+      showAgent(id);
       setSessionView(id, "terminal");
       return;
     }
@@ -1469,44 +1507,38 @@ export default function App() {
     });
   };
 
-  /** "+" das abas: terminal comum na pasta da sessão. */
+  /** "+" da aba Terminal: terminal comum na pasta da tarefa. */
   const newTerminal = (id: string) => {
     setView("sessions");
-    patchCenter(id, (c) => ({ shells: [...c.shells, c.nextShell], nextShell: c.nextShell + 1, active: `sh:${c.nextShell}` }));
+    patchCenter(id, addShell);
   };
   const dropShell = (id: string, n: number) => {
-    patchCenter(id, (c) => {
-      const tab: CenterTab = `sh:${n}`;
-      const order = tabOrder(c, fileTabs[id] ?? []);
-      const i = order.indexOf(tab);
-      const active = c.active === tab ? (order[i - 1] ?? "claude") : c.active;
-      return { ...c, shells: c.shells.filter((x) => x !== n), active };
-    });
+    // Sem outro terminal extra, a aba Terminal continua na tela, no terminal do agente.
+    if (centersRef.current[id]?.active === `sh:${n}` && centersRef.current[id].shells.length === 1)
+      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, view: "terminal" } : s)));
+    patchCenter(id, (c) => withoutShell(c, n));
     disposeTerminal(shellId(id, n));
   };
   dropShellRef.current = dropShell;
-  const closeTab = (id: string, tab: CenterTab) => {
-    if (tab === "claude") return closeSession(id);
-    if (tab.startsWith("sh:")) {
-      const n = Number(tab.slice(3));
-      invoke("pty_kill", { id: shellId(id, n) }).catch(() => {});
-      return dropShell(id, n);
-    }
-    const path = tab.slice(5);
-    // Arquivo com alterações: mostra o aviso de salvar antes de fechar.
-    if (fileTabs[id]?.find((f) => f.path === path)?.dirty) patchCenter(id, (c) => ({ ...c, active: tab }));
-    setFileRequest((r) => ({ sessionId: id, action: "close", path, n: (r?.n ?? 0) + 1 }));
+  const closeShell = (id: string, n: number) => {
+    invoke("pty_kill", { id: shellId(id, n) }).catch(() => {});
+    dropShell(id, n);
   };
-  /** O editor avisou dos arquivos abertos: a aba do arquivo acompanha. */
+  /** Atalho de fechar: o terminal extra ou o arquivo na tela; senão, a tarefa. */
+  const closeCurrent = (id: string) => {
+    const { active } = centerOf(id);
+    if (active.startsWith("sh:")) return closeShell(id, Number(active.slice(3)));
+    // Arquivo com alterações: o editor mostra o aviso de salvar antes de fechar.
+    if (active === "changes" && editing[id]) return setCloseFile((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
+    closeSession(id);
+  };
+  /** O editor avisou dos arquivos abertos: abrir um leva à aba Alterações. */
   const onFiles = (id: string, tabs: FileTab[], active: string | null, opened: number) => {
     const was = openedRef.current[id] ?? 0;
     openedRef.current[id] = opened;
     setFileTabs((prev) => ({ ...prev, [id]: tabs }));
-    patchCenter(id, (c) => {
-      if (opened > was && active) return { ...c, active: `file:${active}` };
-      if (!c.active.startsWith("file:")) return c;
-      return { ...c, active: active ? `file:${active}` : (c.shells.length ? `sh:${c.shells[c.shells.length - 1]}` : "claude") };
-    });
+    setEditing((prev) => ({ ...prev, [id]: active }));
+    if (opened > was) patchCenter(id, (c) => selectTab(c, "changes"));
   };
 
   /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
@@ -1565,13 +1597,13 @@ export default function App() {
       }
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
       if (action.type === "close-session" && selectedId) {
-        if (view === "sessions") closeTab(selectedId, centerOf(selectedId).active);
+        if (view === "sessions") closeCurrent(selectedId);
         else closeSession(selectedId);
       }
       if (action.type === "new-terminal" && selectedId) newTerminal(selectedId);
       if (action.type === "cycle-tab" && selectedId && view === "sessions") {
-        const c = centerOf(selectedId);
-        selectTab(selectedId, cycleTab(tabOrder(c, fileTabs[selectedId] ?? []), c.active, action.step));
+        const s = sessions.find((x) => x.id === selectedId);
+        if (s) openTab(s.id, cycleTab(centerTabs(s), tabOf(centerOf(s.id), s), action.step));
       }
       if (action.type === "toggle-attention") {
         if (sidebarCollapsed) setCollapsedSaved(false);
@@ -1579,7 +1611,7 @@ export default function App() {
       }
       if (action.type === "next-attention") goToNext();
       if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
-      if (action.type === "toggle-code") toggleCode();
+      if (action.type === "toggle-code") toggleDetails();
       if (action.type === "toggle-chat") toggleChat();
       if (action.type === "toggle-sidebar") toggleSidebar();
       if (action.type === "search") {
@@ -1588,6 +1620,7 @@ export default function App() {
       }
       if (action.type === "find-file" && selectedId) {
         setView("sessions");
+        openTab(selectedId, "changes");
         setFindSignal((n) => n + 1);
       }
       if (action.type === "select-tab") {
@@ -1602,8 +1635,8 @@ export default function App() {
   const editingProject = projects.find((p) => p.id === editingId);
 
   const current = sessions.find((s) => s.id === selectedId) ?? null;
-  const onClaude = !!current && centerOf(current.id).active === "claude";
-  const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
+  const onClaude = !!current && centerOf(current.id).active === "agent";
+  const currentTab = current ? tabOf(centerOf(current.id), current) : "chat";
   const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
   const pending = decisions.length + pendingReviews.length + agenda.proposals.length;
   const nextLabel = next?.kind === "review" ? next.mr.projectName + " · !" + next.mr.iid
@@ -1611,7 +1644,37 @@ export default function App() {
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
-  const currentMrStatus = current && currentMr ? cardStatus(current, currentMr, builds[current.id]).label : "";
+  const currentCr = current ? observedCr(mrs[current.id]) : null;
+  const currentWhere = current ? whereOf(current, meproCards, trees) : null;
+  const requestName = EDITION.id === "me" || currentCr?.provider === "gitlab" || (gitlab && !github) ? "MR" : "PR";
+  // A aba do maestro e a pasta sem git não entregam nada: sem linha do tempo.
+  const steps = current?.branch && current.kind !== "maestro"
+    ? deliverySteps({ session: current, state: mrs[current.id], builds: builds[current.id], card: meproCards[meproKey(current) ?? ""], qa: mepro && !!meproKey(current), request: requestName })
+    : [];
+  const action = current && !current.opening
+    ? nextAction({
+        status: current.status, tab: currentTab, extraShell: centerOf(current.id).active.startsWith("sh:"), steps,
+        provider: currentMr?.state === "open" ? currentMr.provider : null, changes: changeCounts[current.id] ?? 0,
+        canShip: !!current.branch && current.kind !== "maestro", canArchive: canArchive(current, currentMr), request: requestName,
+      })
+    : null;
+  const revealReview = (id: string) => setSummaryRequest({ id, section: "pr" });
+  const onAction = async (s: Session, { id }: NextAction) => {
+    if (id === "agent") showAgent(s.id);
+    if (id === "changes") openTab(s.id, "changes");
+    if (id === "review") revealReview(s.id);
+    if (id === "merge" && currentMr) void openUrl(currentMr.webUrl);
+    if (id === "archive" && (await confirmUnsaved([s.id], "Arquivar a sessão"))) setArchiving(s);
+  };
+  /** Cada etapa leva ao que existe nela. */
+  const onStep = (s: Session, step: Step) => {
+    if (step.id === "code") return step.state === "you" || step.state === "run" ? showAgent(s.id) : openTab(s.id, "changes");
+    if (step.id === "qa" && s.card) return void openUrl(s.card.url);
+    if (!currentCr) return openTab(s.id, "changes");
+    if (step.id === "mr" || step.id === "merge") return void openUrl(currentCr.webUrl);
+    revealReview(s.id);
+  };
+  const taskPage = view === "sessions" && !pageOpen && !!current;
   // MCPs de serviço dados ao Claude das sessões novas (o backend filtra GitHub/GitLab pelo remoto).
   const externalMcp = [
     settings.mcp.github && github ? { kind: "github", baseUrl: settings.githubUrl } : null,
@@ -1757,8 +1820,8 @@ export default function App() {
       />
 
       <div className="main-column">
-        {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). */}
-        <div className="topbar" data-tauri-drag-region>
+        {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa, quem faz isso é o cabeçalho dela. */}
+        {!taskPage && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
           {tokenWarning && (
             <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
@@ -1778,12 +1841,12 @@ export default function App() {
             </button>
           )}
           {!isMac && <WindowControls />}
-        </div>
+        </div>}
 
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel">
+        <main className="center-panel" data-task={taskPage || undefined}>
           {settingsOpen && (
             <SettingsDialog
               leaveRef={settingsLeave}
@@ -1860,7 +1923,7 @@ export default function App() {
             activity={automationActivity}
             onOpen={target => {
               if ("review" in target) openReview(target);
-              else { setSelectedId(target.session); setView("sessions"); selectTab(target.session, "claude"); }
+              else { setSelectedId(target.session); setView("sessions"); showAgent(target.session); }
             }}
             onSave={async (rule, mode) => {
               const patch = updateLegacy(rule.key, mode);
@@ -1904,6 +1967,7 @@ export default function App() {
               }}
               onReview={(id) => {
                 setSelectedId(id);
+                openTab(id, "changes");
                 setView("sessions");
                 setChangesRequest((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
               }}
@@ -1930,109 +1994,46 @@ export default function App() {
           )}
 
           <div className="session-area" style={view !== "sessions" || pageOpen ? { display: "none" } : undefined}>
-          {current && (
-            <SessionTabs
+          {current && currentProject ? (
+            <>
+            <TaskHeader
               session={current}
               project={currentProject}
-              shells={centerOf(current.id).shells}
-              files={fileTabs[current.id] ?? []}
-              active={centerOf(current.id).active}
-              onSelect={(tab) => selectTab(current.id, tab)}
-              onClose={(tab) => closeTab(current.id, tab)}
-              onPin={(path) => setFileRequest((r) => ({ sessionId: current.id, action: "pin", path, n: (r?.n ?? 0) + 1 }))}
-              onNewTerminal={() => newTerminal(current.id)}
-              menu={sessionMenu}
-              onCommand={(command) => sendLine(current.id, command)}
+              title={current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name, current.card ? meproCards[current.card.key]?.titulo : null)}
+              work={currentWhere && currentWhere.work.key !== current.card?.key
+                ? { ...currentWhere.work, title: currentWhere.workTitle && displayTitle(currentWhere.workTitle, null, currentProject.name) }
+                : null}
+              steps={steps}
+              onStep={(step) => onStep(current, step)}
+              railOnly={sidebarCollapsed}
             />
-          )}
-
-          {current && currentProject ? (
-            <div className="session-strip" style={{ "--pc": currentProject.color } as CSSProperties}>
-              <StaffLines waiting={current.status === "input"} working={current.status === "working"} />
-              <div className="session-strip-head">
-              <div className="session-strip-line">
-              {current.kind === "maestro" ? (
-                <img className="maestro-baton" src={LOGO} alt="" width={18} height={18} />
-              ) : (
-                <Monogram project={currentProject} size={18} />
-              )}
-              <span className="session-strip-project" title={currentProject.name}>{currentProject.name}</span>
-              <span className="session-strip-meta">
-                {current.opening ? null : current.kind === "maestro" ? (
-                  <span title={current.cwd}>pasta do PDD</span>
-                ) : (
-                  <>
-                    <span className="mono" title={`Branch da sessão\n${current.worktreePath ? "Worktree própria" : "Pasta principal"}: ${current.cwd}`}>{current.branch ?? "sem git"}</span>
-                    {/* Worktree própria é o caso comum e fica na dica da branch; só a pasta principal aparece. */}
-                    {!current.worktreePath && <span title={current.cwd}>pasta principal</span>}
-                  </>
-                )}
-                {current.card && (
-                  <button type="button" className="card-link mono" onClick={() => openUrl(current.card!.url)} title={current.card.tracker === "jira" ? "Abrir a issue no Jira" : "Abrir o card no ME.PRO"}>
-                    {current.card.key}
-                  </button>
-                )}
-                {currentMr && (
-                  <>
-                    <button type="button" className="card-link mono" onClick={() => openUrl(currentMr.webUrl)} title={`${currentMr.title} · ${currentMrStatus}`}>
-                      {crKind(currentMr.provider)} {crRef(currentMr)}
-                    </button>
-                    <span className="session-strip-mr-status" title={currentMrStatus}>{currentMrStatus.toLowerCase()}</span>
-                  </>
-                )}
-              </span>
-              </div>
-              <h1 className="session-strip-title" title={current.title}>
-                {current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name, current.card ? meproCards[current.card.key]?.titulo : null)}
-              </h1>
-              </div>
-              <div className="session-strip-status">
-                <PrepInfo prep={current.prep} />
-                <SessionMeta session={current} />
-              </div>
-              <span className="header-actions">
-                {!isCodex(current) && <div className="segmented segmented-sm view-switch" role="group" aria-label="Visão da sessão">
-                  <button
-                    type="button"
-                    aria-pressed={onClaude && current.view !== "chat"}
-                    onClick={() => {
-                      selectTab(current.id, "claude");
-                      setSessionView(current.id, "terminal");
-                    }}
-                    data-tip={`O Claude no terminal (${shortcutLabel("M")})`}
-                  >
-                    <TerminalIcon /> Terminal
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={onClaude && current.view === "chat"}
-                    onClick={() => {
-                      selectTab(current.id, "claude");
-                      setSessionView(current.id, "chat");
-                    }}
-                    data-tip={`A mesma conversa em formato de chat (${shortcutLabel("M")})`}
-                  >
-                    <ChatIcon /> Chat
-                  </button>
-                </div>}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-pressed={codeLayout.expanded}
-                  onClick={toggleCode}
-                  aria-label={codeLayout.expanded ? "Recolher o painel da sessão" : "Mostrar o painel da sessão (resumo e arquivos)"}
-                  data-tip={`${codeLayout.expanded ? "Recolher" : "Mostrar"} o painel da sessão (${shortcutLabel("O")})`}
-                >
-                  <SidePanelIcon open={codeLayout.expanded} />
+            <TaskTabs
+              tabs={centerTabs(current)}
+              active={currentTab}
+              filesOnly={current.kind === "maestro"}
+              changes={current.kind === "maestro" ? 0 : (changeCounts[current.id] ?? 0)}
+              unsaved={(fileTabs[current.id] ?? []).filter((f) => f.dirty).length}
+              onSelect={(tab) => openTab(current.id, tab)}
+              action={action}
+              onAction={(a) => void onAction(current, a)}
+              detailsOpen={detailsOpen}
+              onDetails={toggleDetails}
+              menu={sessionMenu}
+            >
+              <PrepInfo prep={current.prep} />
+              {tokenWarning && (
+                <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
+                  {tokenWarning}
                 </button>
-                <ActionMenu
-                  label="Opções da sessão"
-                  tip="Opções da sessão"
-                  buttonClass="icon-btn"
-                  items={sessionMenu}
-                />
-              </span>
-            </div>
+              )}
+              {next && (
+                <button type="button" className="attention-pill" onClick={goToNext} aria-label={`Ir para a próxima que precisa de você: ${nextLabel}`} data-tip={`Próxima que precisa de você: ${nextLabel} (${shortcutLabel("U")})`}>
+                  <AttentionIcon />
+                  <b>{pending}</b>
+                </button>
+              )}
+            </TaskTabs>
+            </>
           ) : (
             <div className="empty">
               {projects.length === 0 ? (
@@ -2065,8 +2066,19 @@ export default function App() {
             </div>
           )}
           <div className="workspace" style={{ display: current ? "flex" : "none" }}>
-          <div className="terminals" style={{ display: fileShown ? "none" : "flex" }}>
-            {current?.opening && centerOf(current.id).active === "claude" && (
+          <div className="terminals" style={{ display: currentTab === "chat" || currentTab === "terminal" ? "flex" : "none" }}>
+            {current && !current.opening && (
+              <TerminalBar
+                session={current}
+                shells={centerOf(current.id).shells}
+                active={centerOf(current.id).active.startsWith("sh:") ? centerOf(current.id).shell : null}
+                onSelect={(n) => openShell(current.id, n)}
+                onClose={(n) => closeShell(current.id, n)}
+                onNew={() => newTerminal(current.id)}
+              />
+            )}
+            <div className="terminal-stack">
+            {current?.opening && centerOf(current.id).active === "agent" && (
               <OpeningView
                 session={current}
                 projectName={currentProject?.name}
@@ -2117,7 +2129,8 @@ export default function App() {
                 />
               )),
             )}
-            {current?.view === "chat" && !current.opening && centerOf(current.id).active === "claude" && (
+            </div>
+            {current?.view === "chat" && !current.opening && centerOf(current.id).active === "agent" && (
               <ChatView
                 key={current.id}
                 session={current}
@@ -2136,22 +2149,19 @@ export default function App() {
           </div>
           {/* Aba ainda abrindo: a pasta dela não existe ainda (o painel nasce com a pasta certa). */}
           {current && !current.opening && (
-            <div className="workspace-code" style={fileShown ? { flex: 1 } : undefined}>
+            <div className="workspace-code" style={currentTab === "changes" ? undefined : { display: "none" }}>
               <Suspense fallback={null}>
                 <CodePanel
                   key={current.id}
                   sessionId={current.id}
                   root={current.cwd}
+                  visible={currentTab === "changes" && taskPage}
                   searchSignal={findSignal}
                   openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
                   changesRequest={changesRequest?.sessionId === current.id ? changesRequest.n : 0}
-                  sideSignal={sideSignal}
-                  showSummary={summaryRequest?.id === current.id}
-                  onLayout={setCodeLayout}
-                  showEditor={fileShown}
-                  fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
+                  closeRequest={closeFile?.sessionId === current.id ? closeFile.n : 0}
                   onFiles={(tabs, active, opened) => onFiles(current.id, tabs, active, opened)}
-                  browser={<BrowserPane sessionId={current.id} found={localUrls[current.id] ?? []} />}
+                  onChanges={(count) => setChangeCounts((prev) => (prev[current.id] === count ? prev : { ...prev, [current.id]: count }))}
                   ship={
                     current.kind === "maestro"
                       ? undefined
@@ -2162,8 +2172,10 @@ export default function App() {
                           return {
                             projectId: current.projectId,
                             branch: current.branch,
-                            cr: observedCr(mrs[current.id]),
+                            cr: currentCr,
                             ownsReview: !!currentMr,
+                            working: current.status === "working",
+                            agent: agentName(current),
                             sendBlocked: sendBlock(current.status),
                             sendToClaude: (text: string) => sendTerminalLine(current.id, agentPaste(text)),
                             commitMessage: () =>
@@ -2178,55 +2190,61 @@ export default function App() {
                           };
                         })()
                   }
-                  summary={
-                    currentProject && (
-                      <SessionSummary
-                        baseDetails={bases.details.get(current.id)}
-                        showSummary={bases.showSummary}
-                        retryBase={localChange => {
-                          const state = mrs[current.id];
-                          if (!state || !("cr" in state)) void refreshMrs(current.id);
-                          else bases.retry(localChange);
-                        }}
-                        history={history.sessions[current.id]}
-                        onHistory={() => setHistoryOf({ id: current.id })}
-                        onMarkRead={(through) => markHistoryRead(current.id, through)}
-                        overlap={overlap}
-                        sessions={sessions}
-                        onPeer={id => {
-                          if (!sessionsRef.current.some(s => s.id === id)) return;
-                          setSelectedId(id);
-                          selectTab(id, "claude");
-                          setSummaryRequest({ id, section: "overlap" });
-                        }}
-                        reveal={summaryRequest?.id === current.id ? summaryRequest.section : undefined}
-                        onRevealed={() => setSummaryRequest(null)}
-                        session={current}
-                        project={currentProject}
-                        state={mrs[current.id]}
-                        builds={builds[current.id]}
-                        feedbackMode={settings.feedbackMode}
-                        feedbackOverride={overrides.get(current.id)}
-                        onFeedback={(fb) => sendFeedback(current.id, fb)}
-                        onFeedbackAction={onFeedbackAction}
-                        connected={connected.length > 0}
-                        onConnect={() => setSettingsOpen(true)}
-                        card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
-                        where={whereOf(current, meproCards, trees)}
-                        onCommand={(command) => sendLine(current.id, command)}
-                        score={
-                          current.kind === "maestro" && current.work && (() => {
-                            const g = groupByWork(sessions, meproCards, trees, false).pdds.find((x) => x.work.key === current.work!.key);
-                            return g ? <Partitura group={g} projects={projects} onSelect={(id) => setSelectedId(id)} /> : null;
-                          })()
-                        }
-                        grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} onRetry={(id) => retryGrant(current, id)} />}
-                      />
-                    )
-                  }
                 />
               </Suspense>
             </div>
+          )}
+          {current && (browserFor === current.id || currentTab === "browser") && (
+            <div className="workspace-code" style={currentTab === "browser" ? undefined : { display: "none" }}>
+              <BrowserPane key={current.id} sessionId={current.id} found={localUrls[current.id] ?? []} />
+            </div>
+          )}
+          {current && currentProject && !current.opening && detailsOpen && (
+            <aside className="details" aria-label="Detalhes da tarefa" style={{ width: detailsWidth }}>
+              <div className="splitter details-splitter" role="separator" aria-orientation="vertical" aria-label="Largura dos detalhes" onMouseDown={startDetailsDrag} />
+              <SessionSummary
+                baseDetails={bases.details.get(current.id)}
+                showSummary={bases.showSummary}
+                retryBase={localChange => {
+                  const state = mrs[current.id];
+                  if (!state || !("cr" in state)) void refreshMrs(current.id);
+                  else bases.retry(localChange);
+                }}
+                history={history.sessions[current.id]}
+                onHistory={() => setHistoryOf({ id: current.id })}
+                onMarkRead={(through) => markHistoryRead(current.id, through)}
+                overlap={overlap}
+                sessions={sessions}
+                onPeer={id => {
+                  if (!sessionsRef.current.some(s => s.id === id)) return;
+                  setSelectedId(id);
+                  showAgent(id);
+                  setSummaryRequest({ id, section: "overlap" });
+                }}
+                reveal={summaryRequest?.id === current.id ? summaryRequest.section : undefined}
+                onRevealed={() => setSummaryRequest(null)}
+                session={current}
+                state={mrs[current.id]}
+                builds={builds[current.id]}
+                feedbackMode={settings.feedbackMode}
+                feedbackOverride={overrides.get(current.id)}
+                onFeedback={(fb) => sendFeedback(current.id, fb)}
+                onFeedbackAction={onFeedbackAction}
+                connected={connected.length > 0}
+                onConnect={() => setSettingsOpen(true)}
+                request={requestName}
+                card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
+                where={whereOf(current, meproCards, trees)}
+                onCommand={(command) => sendLine(current.id, command)}
+                score={
+                  current.kind === "maestro" && current.work && (() => {
+                    const g = groupByWork(sessions, meproCards, trees, false).pdds.find((x) => x.work.key === current.work!.key);
+                    return g ? <Partitura group={g} projects={projects} onSelect={(id) => setSelectedId(id)} /> : null;
+                  })()
+                }
+                grant={current.kind === "maestro" && <GrantPanel key={current.id} maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} onRetry={(id) => retryGrant(current, id)} />}
+              />
+            </aside>
           )}
           </div>
           </div>

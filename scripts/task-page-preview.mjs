@@ -1,0 +1,152 @@
+// Página da tarefa na prévia: cabeçalho, abas, entrega e texto não salvo.
+//   npx vite --mode me --port 1420 e node scripts/task-page-preview.mjs
+//   npx vite --port 1420 e node scripts/task-page-preview.mjs --personal
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+function loadChromium() {
+  try {
+    return require("playwright").chromium;
+  } catch {
+    return require("playwright-core").chromium;
+  }
+}
+
+const url = new URL(process.env.PREVIEW_URL ?? "http://127.0.0.1:1420/dev/preview.html");
+assert(["localhost", "127.0.0.1"].includes(url.hostname) && url.pathname === "/dev/preview.html");
+const me = !process.argv.includes("--personal");
+const browser = await loadChromium().launch({ executablePath: process.env.CHROMIUM_PATH });
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(5000);
+  const tab = (name) => page.locator(`.task-tab[data-tab="${name}"]`);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const shipped = (cmd) => page.evaluate((c) => (window.__ship ?? []).filter((x) => x.cmd === c), cmd);
+  const open = async (search) => {
+    url.search = search;
+    await page.goto(url.href);
+    await page.locator(".task-header h1").waitFor();
+  };
+
+  // Cabeçalho e abas: a barra de cima da janela some, e as setas trocam de aba.
+  await open(me ? "?demo" : "?vitrine");
+  assert.equal(await page.locator(".topbar").count(), 0);
+  assert.equal(await page.locator(".task-header .window-controls").count(), 1);
+  assert.deepEqual(await page.locator(".track li").evaluateAll((li) => li.map((x) => x.textContent.replace(/ [!#]\d+/, ""))),
+    me ? ["Código", "MR", "CI", "Revisão", "Merge", "QA"] : ["Código", "PR", "CI", "Revisão", "Merge"]);
+  assert.deepEqual(await page.locator(".task-tab").evaluateAll((t) => t.map((x) => x.dataset.tab)), ["chat", "changes", "terminal", "browser"]);
+  const hosts = await page.locator(".terminal-host").count();
+  await tab("chat").focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  assert.equal(await tab("changes").getAttribute("aria-selected"), "true");
+  console.log("Header, steps, tabs and arrow keys OK");
+
+  // Sem a conferência do conteúdo, nada pode ser commitado (A2-PRE-01).
+  await open(me ? "?demo" : "?vitrine");
+  await page.evaluate(() => { window.__shipHold = true; });
+  await tab("changes").click();
+  const cards = page.locator(".diff-card");
+  const total = me ? 4 : 2;
+  await page.waitForFunction((n) => document.querySelectorAll(".diff-card").length === n, total);
+  await page.locator(".ship-footer").getByText("Conferindo").waitFor();
+  assert(await button("Só commit").isDisabled());
+  await button("Só commit").click({ force: true });
+  assert.deepEqual(await shipped("git_commit_all"), []);
+  await page.evaluate(() => { window.__shipHold = false; window.__shipRelease(); });
+  await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
+  // Arquivo desmarcado fica fora do commit e continua na lista.
+  await page.locator(".change-row input").first().uncheck();
+  await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
+  await button("Só commit").click();
+  await page.waitForFunction(() => document.querySelectorAll(".diff-card").length === 1);
+  const [commit] = await shipped("git_commit_all");
+  assert.equal(commit.tree, "arvore-conferida");
+  assert.equal(commit.paths.length, total - 1);
+  assert.equal(await cards.count(), 1);
+  console.log("Pending check blocks the commit, picked files only OK");
+
+  // Texto não salvo: o aviso aparece na aba e o texto continua lá na volta.
+  await page.locator(".diff-card .icon-btn").first().click();
+  await page.locator(".code-editor .cm-content").click();
+  await page.keyboard.type("texto novo ");
+  await tab("changes").locator(".tab-dirty").waitFor();
+  await tab("terminal").click();
+  assert(await tab("changes").locator(".tab-dirty").isVisible());
+  await tab("changes").click();
+  assert.match(await page.locator(".code-editor .cm-content").innerText(), /texto novo/);
+  await page.keyboard.press("Control+Shift+W");
+  await page.locator(".code-banner").waitFor();
+  console.log("Unsaved text survives tabs and close asks first OK");
+
+  // Com as diferenças na tela, o atalho fecha a tarefa, não o arquivo que ficou aberto atrás.
+  await page.locator(".code-banner").getByText("Cancelar").click();
+  await page.locator(".code-modes button").first().click();
+  await cards.first().waitFor();
+  await page.keyboard.press("Control+Shift+W");
+  await page.locator(".code-banner").waitFor({ state: "detached" });
+  await page.locator("dialog[open]").waitFor();
+  console.log("Close shortcut with the diffs on screen OK");
+
+  if (me) {
+    // "ver diferença" na Conversa leva à aba Alterações, e o pedido não se repete na volta à tarefa.
+    await open("?demo");
+    await tab("chat").click();
+    await page.locator(".chat-link", { hasText: "ver diferença" }).last().click();
+    await page.waitForFunction(() => document.querySelector('.task-tab[data-tab="changes"]').getAttribute("aria-selected") === "true");
+    await page.locator('.diff-card[data-path="src/Pedidos/PedidoController.cs"]').waitFor();
+    await tab("chat").click();
+    const title = await page.locator(".task-header h1").textContent();
+    await page.locator(".session-row").filter({ hasText: "Paginação" }).first().click();
+    await page.waitForFunction((t) => document.querySelector(".task-header h1").textContent !== t, title);
+    await page.locator(".session-row").filter({ hasText: title }).first().click();
+    await page.waitForFunction((t) => document.querySelector(".task-header h1").textContent === t, title);
+    await page.waitForTimeout(500);
+    assert.equal(await tab("chat").getAttribute("aria-selected"), "true");
+    console.log("Diff link in the conversation OK");
+  }
+
+  // Terminais: um a mais dentro da aba, e os que já existiam seguem montados.
+  await open(me ? "?demo" : "?vitrine");
+  await page.evaluate(() => document.querySelectorAll(".terminal-host").forEach((h, i) => (h.dataset.kept = i)));
+  await tab("terminal").click();
+  await page.locator(".terminal-bar > .icon-btn").click();
+  await page.locator(".terminal-item[data-selected]").waitFor();
+  for (const name of ["browser", "changes", "chat", "terminal"]) await tab(name).click();
+  assert.equal(await page.locator(".terminal-host[data-kept]").count(), hosts);
+  await page.locator(".terminal-item[data-selected]").waitFor();
+  await page.locator(".terminal-item .icon-btn").click();
+  assert.equal(await page.locator(".terminal-item").count(), 0);
+  assert.equal(await tab("terminal").getAttribute("aria-selected"), "true");
+  console.log("Terminals stay mounted OK");
+
+  // Janela mínima: nada passa da borda, e os Detalhes abrem por cima.
+  await page.setViewportSize({ width: 900, height: 600 });
+  await open(me ? "?demo" : "?vitrine");
+  assert.equal(await page.locator(".details").count(), 0);
+  for (const name of ["chat", "changes", "terminal", "browser"]) {
+    await tab(name).click();
+    const wide = await page.evaluate(() => [".task-header", ".task-tabs", ".code-panel"].filter((q) => { const e = document.querySelector(q); return e && e.scrollWidth > e.clientWidth + 1; }));
+    assert.deepEqual(wide, [], name);
+  }
+  await page.keyboard.press("Control+Shift+O");
+  const details = await page.locator(".details").boundingBox();
+  assert(details && details.x + details.width <= 900);
+  console.log("Minimum window OK");
+
+  if (!me) {
+    // O Codex só tem terminal.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open("?vitrine&codex");
+    await page.locator(".session-row").filter({ hasText: /Codex/ }).first().click();
+    await page.waitForFunction(() => !document.querySelector('.task-tab[data-tab="chat"]'));
+    assert.deepEqual(await page.locator(".task-tab").evaluateAll((t) => t.map((x) => x.dataset.tab)), ["changes", "terminal", "browser"]);
+    console.log("Codex without conversation OK");
+  }
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

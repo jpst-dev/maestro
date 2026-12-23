@@ -1,3 +1,4 @@
+import { FREIGHT, STORE_TEST } from "./changes";
 import type { Draft, Outcome } from "../src/lib/reviewPublication";
 import type { Scheduled } from "../src/lib/routineSchedule";
 // Prévia da interface no navegador, sem o Tauri: simula o backend com dados
@@ -363,6 +364,11 @@ const PEDIDO_NOVO = PEDIDO_HEAD.replace(
 
     public decimal Total() => Subtotal() - Desconto() + Pedido.Frete;`,
 );
+/** O que mudou na pasta da tarefa; um commit da prévia tira o arquivo da lista. */
+const changedFiles: typeof FREIGHT = vitrine
+  ? { "src/Controllers/PedidoController.cs": { status: "M", head: PEDIDO_HEAD, text: PEDIDO_NOVO }, "tests/PedidoControllerTests.cs": { status: "?", head: null, text: STORE_TEST } }
+  : FREIGHT;
+const committed = new Set<string>();
 /** Chave do card nos exemplos de chat e aprovação. */
 const KEY = vitrine ? "LOJA-142" : demo ? "PF-1234" : "PF-123";
 let mcpRequest = 0;
@@ -1101,7 +1107,7 @@ mockIPC(
               { name: "package.json", path: "package.json", dir: false, ignored: false },
               { name: "README.md", path: "README.md", dir: false, ignored: false },
             ];
-      // Branch comparada com a base, para a aba Resumo (window.__gitSummary troca o exemplo).
+      // Branch comparada com a base, para os Detalhes (window.__gitSummary troca o exemplo).
       case "git_overlap": {
         const root = String(a.root);
         const repo = root.split("/").pop();
@@ -1131,10 +1137,9 @@ mockIPC(
           ],
         };
       case "git_head_file":
-        return vitrine && String(a.path).endsWith("PedidoController.cs") ? PEDIDO_HEAD : null;
+        return changedFiles[String(a.path)]?.head ?? null;
       case "git_changes":
-        if (vitrine) return [{ path: "src/Controllers/PedidoController.cs", status: "M" }, { path: "tests/PedidoControllerTests.cs", status: "?" }];
-        return [{ path: "src/App.tsx", status: "M" }, { path: "src/novo.ts", status: "?" }];
+        return Object.entries(changedFiles).filter(([path]) => !committed.has(`${a.root}:${path}`)).map(([path, f]) => ({ path, status: f.status }));
       // ask/message: guarda o texto em window.__dialogs e responde "sim".
       case "plugin:dialog|message":
         ((window as any).__dialogs ??= []).push(a.message);
@@ -1224,14 +1229,22 @@ mockIPC(
         ((window as any).__ship ??= []).push({ cmd, ...a });
         // window.__shipStale = true simula um arquivo novo depois da conferência.
         if (cmd === "git_commit_all" && (window as any).__shipStale) throw "Os arquivos mudaram desde que você conferiu. Confira a lista de novo antes de commitar.";
-        if (cmd === "git_commit_all") return "abc1234";
+        if (cmd === "git_commit_all") {
+          for (const path of (a.paths as string[] | null) ?? Object.keys(changedFiles)) committed.add(`${a.root}:${path}`);
+          return "abc1234";
+        }
         if (cmd === "change_request_open")
           return { url: a.githubUrl && vitrine ? `https://github.com/exemplo/loja-web/pull/57` : "https://gitlab.com/g/r/-/merge_requests/12", created: true, note: null };
         return null;
       case "ship_snapshot":
+        // window.__shipHold = true segura a conferência até window.__shipRelease().
+        if ((window as any).__shipHold) return new Promise((done) => { (window as any).__shipRelease = () => done("arvore-conferida"); });
         return "arvore-conferida";
       case "fs_read_file":
-        if (vitrine && String(a.path).endsWith("PedidoController.cs")) return { text: PEDIDO_NOVO, encoding: "utf-8", mtime: 1, size: PEDIDO_NOVO.length, binary: false, tooLarge: false };
+        if (changedFiles[String(a.path)]) {
+          const { text } = changedFiles[String(a.path)];
+          return { text, encoding: "utf-8", mtime: 1, size: text.length, binary: false, tooLarge: false };
+        }
         return { text: `// ${a.path}\nexport function exemplo() {\n  return "olá";\n}\n`, encoding: "utf-8", mtime: 1, size: 60, binary: false, tooLarge: false };
       default:
         return null;
@@ -1349,7 +1362,7 @@ window.preview = {
     return emit("chat://permission", { id: ++permissionId, session: id, toolName: kind === "bash" ? "Bash" : "AskUserQuestion", toolInput, suggestions });
   },
   chat: async (id, ask = true) => {
-    const root = lastWorktree;
+    const root = (store.sessions as any[] | undefined)?.find((s) => s.id === id)?.cwd ?? lastWorktree;
     let minute = 0;
     const t0 = Date.now() - 40 * 60_000;
     const t = (uuid: string, type: string, content: unknown) => ({ type, uuid, timestamp: new Date(t0 + (minute += 3) * 60_000).toISOString(), message: { content } });
@@ -1359,7 +1372,7 @@ window.preview = {
       t("a2", "assistant", [{ type: "text", text: "Achei a causa: `PedidoController.Total()` soma os itens mas não aplica `Cliente.Desconto`." }]),
       t("a3", "assistant", [{ type: "tool_use", id: "t1", name: "Grep", input: { pattern: "Desconto", path: `${root}/src` } }]),
       t("a4", "assistant", [{ type: "tool_use", id: "t2", name: "Read", input: { file_path: `${root}/src/Models/Cliente.cs` } }]),
-      t("a5", "assistant", [{ type: "tool_use", id: "t3", name: "Edit", input: { file_path: `${root}/src/Controllers/PedidoController.cs`, old_string: "public decimal Total() => Itens.Sum(i => i.Preco * i.Qtd);", new_string: "public decimal Total() =>\n    Itens.Sum(i => i.Preco * i.Qtd)\n    * (1 - Cliente.Desconto);" } }]),
+      t("a5", "assistant", [{ type: "tool_use", id: "t3", name: "Edit", input: { file_path: `${root}/src/${vitrine ? "Controllers" : "Pedidos"}/PedidoController.cs`, old_string: "public decimal Total() => Itens.Sum(i => i.Preco * i.Qtd);", new_string: "public decimal Total() =>\n    Itens.Sum(i => i.Preco * i.Qtd)\n    * (1 - Cliente.Desconto);" } }]),
       t("a6", "assistant", [{ type: "tool_use", id: "t4", name: "Bash", input: { command: "dotnet test" } }]),
       t("r1", "user", [
         { type: "tool_result", tool_use_id: "t1", content: "src/Models/Cliente.cs:12\nsrc/Models/Pedido.cs:30", is_error: false },

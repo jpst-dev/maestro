@@ -93,7 +93,7 @@ describe("backgroundShells", () => {
   });
 });
 
-describe("seções do Resumo", () => {
+describe("seções dos Detalhes", () => {
   it("por padrão só o essencial fica aberto", () => {
     for (const id of ["numbers", "task", "score", "pr"]) expect(isFoldOpen({}, id)).toBe(true);
     for (const id of ["overlap", "changes", "activity", "history"]) expect(isFoldOpen({}, id)).toBe(false);

@@ -14,7 +14,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { unifiedMergeView } from "@codemirror/merge";
+import { getChunks, unifiedMergeView } from "@codemirror/merge";
 import { tags as t } from "@lezer/highlight";
 import { languageFileName } from "../../lib/code";
 
@@ -119,6 +119,42 @@ export async function languageFor(path: string): Promise<Extension> {
 /** Marca as diferenças em relação ao conteúdo do último commit. */
 export function diffExtension(original: string): Extension {
   return unifiedMergeView({ original, mergeControls: false, gutter: true, highlightChanges: true, syntaxHighlightDeletions: true });
+}
+
+/** Cartão de diferença: só leitura, com a altura do conteúdo, e o que não mudou recolhido. */
+export function cardExtensions(): Extension[] {
+  return [
+    lineNumbers(),
+    highlightSpecialChars(),
+    syntaxHighlighting(highlight, { fallback: true }),
+    EditorState.readOnly.of(true),
+    EditorView.editable.of(false),
+    EditorState.phrases.of({ "$ unchanged lines": "$ linhas iguais" }),
+    theme,
+    EditorView.theme({ "&": { height: "auto" }, ".cm-scroller": { overflowX: "auto" }, ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "transparent" } }, { dark: true }),
+    languageSlot.of([]),
+  ];
+}
+
+export const cardDiff = (original: string): Extension =>
+  unifiedMergeView({ original, mergeControls: false, gutter: true, highlightChanges: original !== "", syntaxHighlightDeletions: true, collapseUnchanged: { margin: 3, minSize: 5 } });
+
+/** Linhas de um trecho; o fim aponta para o começo da linha seguinte. */
+const linesIn = (doc: Text, from: number, to: number) => (to <= from ? 0 : doc.lineAt(Math.min(to - 1, doc.length)).number - doc.lineAt(from).number + 1);
+const lineCount = (text: string) => (text ? text.replace(/\n$/, "").split("\n").length : 0);
+
+/** Linhas que entraram e saíram, como no `git diff --numstat`. */
+export function diffStats(state: EditorState, original: string): { added: number; removed: number } {
+  const text = state.doc.toString();
+  if (!original || !text) return { added: lineCount(text), removed: lineCount(original) };
+  const before = EditorState.create({ doc: original }).doc;
+  let added = 0;
+  let removed = 0;
+  for (const c of getChunks(state)?.chunks ?? []) {
+    removed += linesIn(before, c.fromA, c.toA);
+    added += linesIn(state.doc, c.fromB, c.toB);
+  }
+  return { added, removed };
 }
 
 export { EditorState, EditorView };

@@ -5,6 +5,8 @@
  */
 
 export const SIDEBAR = { min: 220, max: 480, initial: 280, /** Abaixo disto, soltar recolhe. */ collapseBelow: 160 };
+/** Detalhes da tarefa. Abaixo de `narrow` (janela), eles abrem por cima do conteúdo. */
+export const DETAILS = { min: 264, max: 480, initial: 304, narrow: 1200 };
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));

@@ -53,7 +53,7 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
         </label>
         <p>O GitLab confirma a conta e as pastas do mesmo projeto remoto. Vale o destino do seu MR aberto ou a base explícita da tarefa sem MR.</p>
         <p>{baseAuto ? "Com o app aberto, confere a cada 5 minutos. Avisa no Quadro e em Precisa de você quando a base mudar ou surgir conflito. Um commit seu não repete o aviso." : "Ao abrir o Resumo, sugere atualizar a branch se houver atraso ou conflito."}</p>
-        <p>A decisão fica no Resumo. Sem modelo, comandos ou push por esta regra. O tratamento de conflitos já configurado continua valendo.</p>
+        <p>A decisão fica nos Detalhes. Sem modelo, comandos ou push por esta regra. O tratamento de conflitos já configurado continua valendo.</p>
       </> : <p>Remove os avisos desta regra. O tratamento de conflitos já configurado continua valendo.</p>
       : rule.trigger==="weekday" ? <p>{op==="activate" ? "Lembrar no Precisa de você em dias úteis às "+rule.localTime+" · "+rule.zone+". O app precisa estar aberto. O GitLab confirma os projetos. Sem modelo ou envio à sessão." : "Remove o lembrete e interrompe novos avisos."}</p>
       : op==="activate" && automatic ? <>
@@ -148,7 +148,7 @@ export function CustomRules(props:CustomProps & {onRoutine?:(schedule?:boolean)=
       const active=rule.mode!=="off";
       const summary=rule.projectIds.map(id=>projects.find(p=>p.id===id)?.name ?? "Projeto removido").join(", ");
       return <div key={rule.id} className="custom-rule">
-        <div><strong>{rule.name}</strong><small>{summary} · {triggers[rule.trigger][0]} · {rule.trigger==="weekday"?nextLabel(weekdays,rule.localTime,rule.zone??""):rule.trigger==="base" && rule.mode==="ask"?"Sugerir no Resumo":actions[rule.action]}</small></div>
+        <div><strong>{rule.name}</strong><small>{summary} · {triggers[rule.trigger][0]} · {rule.trigger==="weekday"?nextLabel(weekdays,rule.localTime,rule.zone??""):rule.trigger==="base" && rule.mode==="ask"?"Sugerir nos Detalhes":actions[rule.action]}</small></div>
         <span className="auto-mode" data-mode={rule.mode}>{rule.mode==="auto"?"Automático":active?"Perguntar":"Desligado"}</span>
         <div className="rule-tools">
           <button className="icon-btn" data-tip="Duplicar desligada" aria-label={"Duplicar "+rule.name} onClick={()=>{remember();edit(duplicateRule(rule));}}><CopyIcon /></button>

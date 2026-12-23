@@ -23,6 +23,11 @@ try {
   page.setDefaultTimeout(5000);
   const me = !process.argv.includes("--personal");
   const button = name => page.getByRole("button", { name, exact: true });
+  const openDetails = async () => {
+    const toggle = page.locator(".task-details-btn");
+    await toggle.waitFor();
+    if (await toggle.getAttribute("aria-pressed") !== "true") await toggle.press("Enter");
+  };
   const nav = page.locator(".nav-automations");
   const calls = key => page.evaluate(k => window.__calls[k] ?? 0, key);
   for (const width of [900, 1380]) {
@@ -31,7 +36,7 @@ try {
     await page.goto(url.href);
     await button("Quadro").press("Enter");
     const base = page.locator(".board-card").filter({hasText:"PI-6037"});
-    const notice = base.getByRole("button",{name:/Abrir Resumo · Conflito · 2 commits atrás de develop/});
+    const notice = base.getByRole("button",{name:/Abrir Detalhes · Conflito · 2 commits atrás de develop/});
     await notice.waitFor();
     assert.equal(await base.count(),1);
     if (width === 900) {
@@ -93,7 +98,7 @@ try {
   await button("Quadro").click();
   const card = page.locator(".board-card").filter({hasText:"PI-6037"});
   await card.locator(".board-card-main").press("Enter");
-  if (await button("Resumo").isVisible()) await button("Resumo").press("Enter");
+  await openDetails();
   const unknown = page.locator(".base-notice").getByText("Não foi possível conferir a base");
   await unknown.waitFor();
   await page.getByText("A develop avançou no GitLab. Rode git fetch para contar os commits").waitFor();
@@ -101,7 +106,7 @@ try {
   await page.waitForFunction(()=>window.__calls.checkBase >= 2);
   await unknown.waitFor();
   assert.equal(await calls("pty_write"),0);
-  assert.equal(await page.locator(".summary-tile").filter({hasText:"↓"}).count(),0);
+  assert.equal(await page.locator(".details-rows").filter({hasText:"↓"}).count(),0);
   for (const scenario of ["failed-summary", "failed-lookup"]) {
     url.search = "?retomar&baseNotice&" + scenario;
     await page.goto(url.href);
@@ -157,10 +162,10 @@ try {
   url.search = "?retomar&baseNotice&behind-only&two-tasks";
   await page.goto(url.href);
   await button("Quadro").click();
-  const delay = card.getByRole("button",{name:/Abrir Resumo · 2 commits atrás/});
+  const delay = card.getByRole("button",{name:/Abrir Detalhes · 2 commits atrás/});
   await delay.waitFor();
   const second = page.locator(".board-card").filter({hasText:"PI-6034"});
-  await second.getByRole("button",{name:/Abrir Resumo · 2 commits atrás/}).waitFor();
+  await second.getByRole("button",{name:/Abrir Detalhes · 2 commits atrás/}).waitFor();
   await page.evaluate(() => {
     const previous = window.__review;
     window.__review = branch => branch === "feature/PI-6034" ? {...previous(branch),conflict:true} : previous(branch);
@@ -174,7 +179,7 @@ try {
   assert.equal(await delay.count(),1,"unchanged task lost its notice during another lookup");
   assert.deepEqual(await page.evaluate(()=>window.__compared),["r6"]);
   await page.evaluate(()=>window.__release());
-  await second.getByRole("button",{name:/Abrir Resumo · Conflito/}).waitFor();
+  await second.getByRole("button",{name:/Abrir Detalhes · Conflito/}).waitFor();
   await page.evaluate(() => {
     window.__baseRead = result => ({...result,comparisons:{},temporary:["r7","r6"]});
   });
@@ -200,7 +205,7 @@ try {
   url.search = "?retomar&baseNotice&behind-only";
   await page.goto(url.href);
   await button("Quadro").click();
-  const single = card.getByRole("button",{name:/Abrir Resumo · 2 commits atrás/});
+  const single = card.getByRole("button",{name:/Abrir Detalhes · 2 commits atrás/});
   await single.waitFor();
   await page.evaluate(() => {
     window.__baseRead = result => {
@@ -230,11 +235,11 @@ try {
     await page.clock.fastForward(61_000);
     await page.waitForFunction(n=>window.__calls.checkBase>n,n);
     if (conflict) {
-      await card.getByRole("button",{name:/Abrir Resumo · Conflito/}).click();
+      await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).click();
       await panel.getByText(/Conflito · 2 commits/).waitFor();
       await button("Quadro").click();
     }
-    assert.equal(await card.getByRole("button",{name:/Abrir Resumo ·/}).count(),0);
+    assert.equal(await card.getByRole("button",{name:/Abrir Detalhes ·/}).count(),0);
   }
   console.log("Stale reference retained the last distance and a new conflict was announced again");
   url.search = "?retomar&baseNotice&no-base";
@@ -248,15 +253,15 @@ try {
   url.search = "?retomar&baseNotice&handling-base";
   await page.goto(url.href);
   await button("Quadro").click();
-  await card.getByRole("button",{name:/Abrir Resumo · Conflito/}).waitFor();
+  await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).waitFor();
   await page.evaluate(()=>window.preview.activity("r7","working"));
   await page.locator("[data-lane=working]").getByText("Resolvendo conflito",{exact:true}).waitFor();
-  assert.equal(await card.getByRole("button",{name:/Abrir Resumo ·/}).count(),0);
+  assert.equal(await card.getByRole("button",{name:/Abrir Detalhes ·/}).count(),0);
   await page.evaluate(()=>window.preview.activity("r7","idle"));
-  await card.getByRole("button",{name:/Abrir Resumo · Conflito/}).waitFor();
+  await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).waitFor();
   assert.equal(await calls("pty_write"),0);
   console.log("Conflict handling keeps the working lane until idle");
-  await card.getByRole("button",{name:/Abrir Resumo · Conflito/}).click();
+  await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).click();
   await panel.getByText(/Conflito · 2 commits/).waitFor();
   await button("Quadro").click();
   const conflictReads = await calls("checkBase");
@@ -267,7 +272,7 @@ try {
   await page.clock.fastForward(61_000);
   await page.waitForFunction(n=>window.__calls.checkBase>n,conflictReads);
   await page.locator("[data-lane=review] .board-card").filter({hasText:"PI-6037"}).waitFor();
-  assert.equal(await card.getByRole("button",{name:/Abrir Resumo ·/}).count(),0);
+  assert.equal(await card.getByRole("button",{name:/Abrir Detalhes ·/}).count(),0);
   console.log("Resolving an acknowledged conflict does not repeat the same delay");
   url.search = "?retomar&baseNotice&no-base&new-worktree";
   await page.goto(url.href);
@@ -275,14 +280,14 @@ try {
   await page.locator("#task-title").fill("Conferir estoque");
   await button("Abrir sessão").click();
   await page.waitForFunction(()=>window.__calls.worktree_create === 1);
-  if (await button("Resumo").isVisible()) await button("Resumo").press("Enter");
+  await openDetails();
   await page.locator(".base-notice").getByText("2 commits atrás de develop",{exact:true}).waitFor();
   assert.equal(await calls("pty_write"),0);
   console.log("New task dialog uses the resolved worktree base before its first MR");
   url.search = "?retomar&baseNotice&push-recheck";
   await page.goto(url.href);
   await button("Quadro").click();
-  const conflictAlert = card.getByRole("button",{name:/Abrir Resumo · Conflito/});
+  const conflictAlert = card.getByRole("button",{name:/Abrir Detalhes · Conflito/});
   await conflictAlert.click();
   await panel.getByText(/Conflito · 2 commits/).waitFor();
   await button("Quadro").click();
@@ -313,7 +318,7 @@ try {
   await page.waitForFunction(()=>!!window.__releaseLookup);
   await button("Quadro").click();
   await card.locator(".board-card-main").click();
-  if (await button("Resumo").isVisible()) await button("Resumo").press("Enter");
+  await openDetails();
   await panel.waitFor();
   assert.match(await panel.innerText(),/Conferindo a base…/);
   assert.equal(await panel.locator(".summary-warn").count(),0);
@@ -324,7 +329,7 @@ try {
   url.search = "?retomar&baseNotice&behind-only&two-tasks&polling";
   await page.goto(url.href);
   await button("Quadro").click();
-  await card.getByRole("button",{name:/Abrir Resumo · 2 commits/}).waitFor();
+  await card.getByRole("button",{name:/Abrir Detalhes · 2 commits/}).waitFor();
   await page.evaluate(()=>{
     const previous = window.__review;
     window.__review = branch => branch === "feature/PI-6034" ? {...previous(branch),conflict:true} : previous(branch);
