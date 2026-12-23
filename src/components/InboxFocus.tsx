@@ -1,0 +1,176 @@
+import type { ReactNode } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { BUILD_NAME, buildsOf, crKind, crOf, crRef, currentBuilds, observedCr } from "../lib/board";
+import { useChatItems } from "../lib/chatStore";
+import type { DecisionRow } from "../lib/decisionQueue";
+import { feedbackFor } from "../lib/feedback";
+import { respond, useRequests } from "../lib/permissions";
+import { reviewLabel, type InboxIcon as IconKind, type InboxTone, type ReviewItem } from "../lib/reviewInbox";
+import type { Proposal } from "../lib/routineSchedule";
+import { whereOf } from "../lib/work";
+import type { Project } from "../types";
+import { DeliveryTrack } from "./DeliveryTrack";
+import { FeedbackControls } from "./FeedbackControls";
+import { BugIcon, ForwardIcon, InboxIcon, LinkIcon, PddIcon, PrivateIcon } from "./Icons";
+import type { InboxProps } from "./Inbox";
+import { Markdown } from "./Markdown";
+import { Monogram } from "./Monogram";
+import { PermissionCard } from "./PermissionCard";
+import { ThreadList } from "./ThreadList";
+
+type Look = { tone: InboxTone; icon: IconKind; label: string };
+
+function Box({ look, title, children, actions }: { look: Look; title: string; children?: ReactNode; actions?: ReactNode }) {
+  return (
+    <div className="inbox-box" data-tone={look.tone} role="group" aria-label={title}>
+      <h3><span className="inbox-tile"><InboxIcon kind={look.icon} /></span>{title}</h3>
+      {children}
+      {actions && <div className="inbox-actions">{actions}</div>}
+    </div>
+  );
+}
+
+/** Tarefa que pede algo: de onde veio, em que etapa está, o que o agente disse e a resposta. */
+export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; title: string; look: Look; page: InboxProps }) {
+  const { session } = row;
+  const { id } = session;
+  const [reason, ...others] = row.reasons;
+  const requests = useRequests(id);
+  const chat = useChatItems(id);
+  const project = p.projects.find((x) => x.id === session.projectId);
+  const where = whereOf(session, p.cards, p.trees);
+  const steps = p.stepsOf(session);
+  const state = p.states[id];
+  const cr = crOf(state);
+  const link = observedCr(state);
+  const builds = buildsOf(p.builds[id]);
+  const override = p.overrides.get(id);
+  const fb = p.feedbackMode === "off" && !override ? null : feedbackFor(cr, builds, session.mepro);
+  const said = [...chat].reverse().find((i) => i.kind === "assistant");
+  const words = said?.kind === "assistant" ? said.text : null;
+  const { linesAdded, linesRemoved } = session.usage ?? {};
+  const mr = link ? `${crKind(link.provider)} ${crRef(link)}` : p.request;
+  const goTo = (text: string, main = false) => <button type="button" className={`btn btn-small ${main ? "btn-accent" : "btn-primary"}`} data-act onClick={() => p.onOpen(id, reason.key)}>{text}</button>;
+  const ask = <FeedbackControls primary override={override} session={session} feedback={fb} mode={p.feedbackMode} onSend={(f) => p.onFeedback(id, f)} onAction={p.onFeedbackAction} />;
+  const outside = (text: string, url: string) => <button type="button" className="btn btn-small btn-quiet" onClick={() => void openUrl(url)}>{text} <LinkIcon /></button>;
+  const cardLink = session.card && outside("Abrir o card", session.card.url);
+
+  const box = () => {
+    switch (reason.kind) {
+      case "input":
+        if (requests[0])
+          return <PermissionCard inbox req={requests[0]} more={requests.length - 1} root={session.cwd} active={false} lastKeyAt={0} onAnswer={(d) => respond(requests[0], d)} onShowTerminal={() => p.onOpen(id, reason.key)} />;
+        return <Box look={look} title="O pedido está no terminal" actions={goTo("Abrir o terminal", true)}><p>Este só dá para responder por lá.</p></Box>;
+      case "uncertain":
+        return <Box look={look} title="Envio incerto" actions={goTo("Conferir no terminal", true)}><p>O texto foi para o terminal, mas o app não confirmou o envio. Confira antes de repetir.</p></Box>;
+      case "opening":
+        return (
+          <Box look={look} title="A tarefa não abriu" actions={<><button type="button" className="btn btn-small btn-accent" data-act onClick={() => p.onRetry(id)}>Tentar de novo</button>{goTo("Ver os passos")}</>}>
+            <pre className="chat-pre">{session.opening?.error}</pre>
+          </Box>
+        );
+      case "error":
+        return <Box look={look} title="Parou com erro" actions={goTo("Ver o erro", true)}>{session.error && <pre className="chat-pre">{session.error}</pre>}</Box>;
+      case "qa":
+        return <Box look={look} title={session.mepro?.back === "qa" ? "O QA devolveu o card" : reason.label} actions={<>{ask}{goTo("Ver retorno")}{cardLink}</>}><p>{session.mepro?.key} está em {session.mepro?.status}.</p></Box>;
+      case "review": {
+        const threads = cr?.threads ?? [];
+        return (
+          <Box look={look} title={`${reason.label} no ${mr}`} actions={<>{ask}{goTo("Ver nos Detalhes")}</>}>
+            {threads.length > 0 && <ThreadList threads={threads} max={5} />}
+          </Box>
+        );
+      }
+      case "ci": {
+        const failed = cr ? currentBuilds(cr, builds).filter((b) => b.ci === "failed") : [];
+        const url = failed.find((b) => b.webUrl)?.webUrl ?? cr?.webUrl;
+        return (
+          <Box look={look} title={`${reason.label} no ${mr}`} actions={<>{ask}{goTo("Ver nos Detalhes")}{url && outside(failed.length ? "Abrir o build" : `Abrir o ${mr}`, url)}</>}>
+            {failed.length > 0 && <ul className="inbox-builds">{failed.map((b) => <li key={b.provider + b.config}><b>{b.name}</b> {BUILD_NAME[b.provider]} #{b.number}{b.statusText && <span className="muted"> {b.statusText}</span>}</li>)}</ul>}
+          </Box>
+        );
+      }
+      case "failed":
+      case "conflict":
+        return <Box look={look} title={reason.kind === "conflict" ? `${reason.label} no ${mr}` : reason.label} actions={<>{ask}{goTo("Ver nos Detalhes")}</>} />;
+      case "base":
+        return <Box look={look} title={reason.label} actions={goTo("Abrir Detalhes", true)}><p>Revise as alterações antes de atualizar sua branch.</p></Box>;
+      case "overlap":
+        return <Box look={look} title={reason.label} actions={goTo("Ver comparação", true)}><p>Outra tarefa mexe nos mesmos arquivos.</p></Box>;
+      case "result":
+        return (
+          <Box look={look} title={`${reason.label}`} actions={<>
+            {session.branch && session.kind !== "maestro" ? <button type="button" className="btn btn-small btn-accent" data-act onClick={() => p.onChanges(id)}>Ver alterações</button> : goTo("Abrir a conversa", true)}
+            <button type="button" className="btn btn-small btn-primary" data-act-done onClick={() => p.onSeen(id)}>Marcar como vista <kbd>E</kbd></button>
+          </>}>
+            {words ? <Markdown text={words} /> : session.summary && <p>{session.summary}</p>}
+          </Box>
+        );
+    }
+  };
+
+  return (
+    <>
+      <h2>{title}</h2>
+      <div className="inbox-where">
+        {project && <Monogram project={project} size={20} />}
+        <span>{session.kind === "maestro" ? "Maestro do PDD" : project?.name}</span>
+        {session.card && <span className="mono">{session.card.key}</span>}
+        {session.kind === "maestro" && session.work && !session.card && <span className="mono">{session.work.key}</span>}
+        {where && where.work.key !== session.card?.key && <span className="inbox-work" title={where.workTitle ?? where.work.key}>{where.work.kind === "bug" ? <BugIcon /> : <PddIcon />}<span>{where.workTitle ?? where.work.key}</span></span>}
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => p.onTask(id)}>Abrir tarefa <ForwardIcon /> <kbd>↵</kbd></button>
+      </div>
+      {steps.length > 0 && <DeliveryTrack wide steps={steps} lines={linesAdded != null ? { added: linesAdded, removed: linesRemoved ?? 0 } : null} onStep={(step) => p.onStep(session, step)} />}
+      {words && reason.kind !== "result" && <div className="inbox-said"><Markdown text={words} /></div>}
+      {box()}
+      {others.length > 0 && (
+        <div className="inbox-others">
+          <h3>Também nesta tarefa</h3>
+          {others.map((r) => <button type="button" key={r.key} onClick={() => p.onOpen(id, r.key)}><span>{r.label}</span><span className="muted">{r.action}</span><ForwardIcon /></button>)}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** MR de colega: aqui só o convite. A leitura, a análise e a publicação ficam na revisão. */
+export function InboxReview({ mr, look, project, onOpen }: { mr: ReviewItem; look: Look; project?: Project; onOpen: () => void }) {
+  return (
+    <>
+      <h2>{mr.title}</h2>
+      <div className="inbox-where">
+        {project && <Monogram project={project} size={20} />}
+        <span>{mr.projectName}</span>
+        <span className="mono">!{mr.iid}</span>
+        <span>de {mr.author}</span>
+        {mr.cardMatch.keys[0] && <span className="mono">{mr.cardMatch.keys[0]}</span>}
+      </div>
+      <Box look={look} title={look.label} actions={<>
+        <button type="button" className="btn btn-small btn-accent" data-act onClick={onOpen}>{mr.automatic ? "Ver a análise" : "Revisar"}</button>
+        <button type="button" className="btn btn-small btn-quiet" onClick={() => void openUrl(mr.url)}>Abrir o MR <LinkIcon /></button>
+      </>}>
+        <p className="mono inbox-branch" title={`${mr.sourceBranch} para ${mr.targetBranch}`}>{mr.sourceBranch}</p>
+        <p>{reviewLabel(mr) !== look.label && reviewLabel(mr) !== "Revisar" ? reviewLabel(mr) + ". " : ""}Abre só para leitura.</p>
+        <p className="inbox-private"><PrivateIcon />Só você vê a análise. Nada vai para o GitLab sem sua confirmação.</p>
+      </Box>
+    </>
+  );
+}
+
+/** Lembrete ou relatório da agenda: o app só executa com o clique. */
+export function InboxRoutine({ proposal: r }: { proposal: Proposal }) {
+  return (
+    <>
+      <h2>{r.title}</h2>
+      <div id={"proposal-" + r.id} className="agenda-proposal" tabIndex={-1} aria-busy={!!r.busy}>
+        <Box look={{ tone: "calm", icon: "reminder", label: r.title }} title={r.run ? "Pronto para executar" : "Lembrete de hoje"} actions={<>
+          {r.run && <button type="button" className="btn btn-small btn-accent" data-act disabled={r.busy} onClick={r.run}>{r.busy ? "Executando…" : r.failure ? "Tentar de novo" : "Executar"}</button>}
+          <button type="button" className="btn btn-small btn-primary" data-act-done disabled={r.busy} onClick={r.dismiss}>Dispensar <kbd>E</kbd></button>
+        </>}>
+          <p>{r.detail}</p>
+          {r.failure && !r.busy && <p role="alert">{r.failure}</p>}
+        </Box>
+      </div>
+    </>
+  );
+}

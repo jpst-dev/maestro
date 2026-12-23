@@ -1,0 +1,88 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, expect, it } from "vitest";
+import { decisionQueue } from "../lib/decisionQueue";
+import { deliverySteps } from "../lib/deliverySteps";
+import { addRequest, closeRequest } from "../lib/permissions";
+import { composeInbox, type ReviewItem } from "../lib/reviewInbox";
+import type { Project, Session } from "../types";
+import type { ChangeState } from "../lib/board";
+import { Inbox } from "./Inbox";
+
+const project = { id: "p", name: "loja-web", mono: "LW", color: "#7ab", path: "x" } as Project;
+const tab = (id: string, over: Partial<Session>): Session => ({ id, projectId: "p", title: id, status: "idle", cwd: "x", branch: "feature/" + id, ...over });
+const mr = { id: "r", iid: 42, title: "Cobrança", author: "ana", projectName: "loja-web", localProjectIds: ["p"], url: "https://x/42", cardMatch: { state: "none", keys: [] }, works: [] } as unknown as ReviewItem;
+
+function render(sessions: Session[], over: Partial<Parameters<typeof Inbox>[0]> = {}, states: Record<string, ChangeState> = {}) {
+  const items = composeInbox(decisionQueue({ sessions, mrs: states }), over.items ? [] : [mr]);
+  return renderToStaticMarkup(
+    <Inbox items={items} selected={null} onSelect={() => {}} projects={[project]} states={states} builds={{}} cards={{}} trees={{}}
+      feedbackMode="button" overrides={new Map()} stepsOf={(session) => deliverySteps({ session, state: states[session.id], qa: false })}
+      working={2} request="PR" hour={9} railOnly={false} onOpen={() => {}} onTask={() => {}} onChanges={() => {}} onStep={() => {}} onRetry={() => {}} onSeen={() => {}}
+      onReview={() => {}} onFeedback={() => {}} onFeedbackAction={() => {}} onBoard={() => {}} {...over} />,
+  );
+}
+const bash = { id: 1, session: "Frete", toolName: "Bash", toolInput: { command: "npm test" }, suggestions: [{ type: "addRules", behavior: "allow", rules: [{ toolName: "Bash", ruleContent: "npm test" }] }] };
+afterEach(() => { closeRequest(1); closeRequest(2); });
+
+it("lista cada pendência uma vez, com filtros e contagem, e abre a primeira", () => {
+  const html = render([tab("Frete", { status: "input" }), tab("Cotação", { status: "finished", unseen: true })]);
+  expect(html).toContain("Bom dia! 3 coisas precisam de você");
+  expect(html).toContain("1 decisão sua, 1 conversa de revisão, 1 resultado");
+  expect(html.match(/class="inbox-item"/g)).toHaveLength(3);
+  expect(html.match(/aria-current="true"/g)).toHaveLength(1);
+  expect(html).toMatch(/Tudo <span[^>]*>3</);
+  expect(html).toMatch(/Decidir <span[^>]*>1</);
+  expect(html.indexOf("Frete")).toBeLessThan(html.indexOf("Cobrança"));
+  expect(html.indexOf("Cobrança")).toBeLessThan(html.indexOf("Cotação"));
+});
+
+it("responde o pedido ali mesmo, com as três escolhas em ordem", () => {
+  addRequest(bash);
+  const html = render([tab("Frete", { status: "input" })]);
+  expect(html).toContain("Claude quer rodar um comando");
+  expect(html).toContain("npm test");
+  expect([...html.matchAll(/data-act[^>]*>([^<]+)</g)].map((m) => m[1].trim())).toEqual(["Permitir", "Permitir sempre nesta tarefa", "Recusar…"]);
+});
+
+it("numa pergunta simples, cada opção já é a resposta", () => {
+  addRequest({ id: 2, session: "Frete", toolName: "AskUserQuestion", toolInput: { questions: [{ question: "Qual banco?", options: [{ label: "Postgres" }, { label: "SQLite" }] }] }, suggestions: null });
+  const html = render([tab("Frete", { status: "input" })]);
+  expect(html).toContain("Qual banco?");
+  expect(html.match(/data-act/g)).toHaveLength(2);
+  expect(html).not.toContain('role="radio"');
+});
+
+it("pedido que o app não reconhece volta para o terminal, sem botão de decisão", () => {
+  addRequest({ id: 1, session: "Frete", toolName: "Desconhecida", toolInput: {}, suggestions: null });
+  const html = render([tab("Frete", { status: "input" })]);
+  expect(html).toContain("Abrir o terminal");
+  expect(html).not.toContain("Permitir");
+});
+
+it("comentários do MR aparecem com quem falou, e o pedido de ajuste sai dali", () => {
+  const cr = { provider: "gitlab", number: 7, title: "Frete", state: "open", webUrl: "https://x/7", targetBranch: "main", draft: false, conflict: false, blocker: null, approvedBy: [], comments: 1, ci: "passed", review: "pending", headSha: "a", gitlab: { role: "self" },
+    threads: [{ id: "t", author: "Marina", body: "Falta o arredondamento", path: "a/Frete.cs", line: 3, replies: 0, lastNote: 1, webUrl: "https://x/7#1" }] };
+  const html = render([tab("Frete", { status: "finished" })], {}, { Frete: { cr } as unknown as ChangeState });
+  expect(html).toContain("Marina");
+  expect(html).toContain("Falta o arredondamento");
+  expect(html).toContain("Pedir ajustes e push");
+});
+
+it("resultado dá para marcar como visto sem abrir a tarefa", () => {
+  const html = render([tab("Cotação", { status: "finished", unseen: true })], { items: composeInbox(decisionQueue({ sessions: [tab("Cotação", { status: "finished", unseen: true })] }), []) });
+  expect(html).toContain("Claude terminou");
+  expect(html).toContain("Marcar como vista");
+});
+
+it("fila vazia diz o que está andando", () => {
+  const html = render([], { items: [] });
+  expect(html).toContain("Tudo em dia");
+  expect(html).toContain("2 tarefas trabalhando");
+  expect(html).not.toContain("inbox-item");
+});
+
+it("o que falta em segundo plano continua à vista", () => {
+  const html = render([tab("Frete", { status: "input", deliveryIssue: "uncertain" })]);
+  expect(html).toContain("Também nesta tarefa");
+  expect(html).toContain("Envio incerto");
+});

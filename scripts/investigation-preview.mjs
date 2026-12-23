@@ -365,7 +365,8 @@ try {
     if(!me)assert.deepEqual(await page.evaluate(()=>Object.keys(window.__calls).filter(k=>k.startsWith("mepro_"))),[]);
     await page.evaluate(()=>window.preview.permission("r1","bash"));
     await page.keyboard.press("Control+Shift+e");
-    await page.locator(".decision-main").filter({hasText:"Abrir pedido"}).click();
+    await page.locator(".inbox-item").filter({hasText:"Quer rodar um comando"}).click();
+    await page.locator(".inbox-focus").getByRole("button",{name:"Abrir tarefa"}).click();
     await page.locator(".session-area").waitFor();
     assert.equal(await calls("permission_respond"),0);
     console.log(width,"reader, keyboard, same IID, cleanup and urgent session OK");

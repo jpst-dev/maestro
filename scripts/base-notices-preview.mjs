@@ -61,7 +61,7 @@ try {
     if (!me) assert.deepEqual(await page.evaluate(()=>Object.keys(window.__calls).filter(k=>k.startsWith("mepro_"))),[]);
     if (await page.locator(".sidebar[data-collapsed]").count()) await page.locator(".sidebar-top button").first().click();
     await page.locator(".sidebar button").filter({hasText:"Precisa de você"}).first().press("Enter");
-    const row = page.locator(".decision-row").filter({hasText:"PI-6037"});
+    const row = page.locator('.inbox-item[title*="PI-6037"]');
     await row.getByText("Conflito de merge").waitFor();
     assert.equal(await row.count(),1);
     await nav.press("Enter");
@@ -72,6 +72,9 @@ try {
     assert.equal(await page.getByLabel("Modo de execução",{exact:true}).inputValue(),"ask");
     await page.locator(".auto-dialog").getByRole("button",{name:"Ativar"}).press("Enter");
     await rule.getByText("Perguntar").waitFor();
+    // Automações volta para Precisa de você, de onde saiu; de lá, Esc volta para a tarefa.
+    await page.keyboard.press("Escape");
+    await row.waitFor();
     await page.keyboard.press("Escape");
     await summary.getByText(/2 commits atrás de develop/).waitFor();
     assert.equal(await calls("pty_write"),0);

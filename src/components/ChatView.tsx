@@ -36,7 +36,7 @@ import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
 import { ChatFind } from "./ChatFind";
 import { ModelMenu } from "./ModelMenu";
-import { renderMarkdown } from "../lib/markdown";
+import { Markdown } from "./Markdown";
 import { terminalScreen, terminalSuggestion } from "../lib/terminals";
 import { useFileDrop } from "../lib/drop";
 import { AttentionIcon, ChevronIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
@@ -309,20 +309,6 @@ function ChatHistory({ marks, current, onGo }: { marks: HistoryMark[]; current: 
 }
 
 // ---------- Itens da conversa ----------
-
-const Markdown = memo(function Markdown({ text }: { text: string }) {
-  const html = useMemo(() => renderMarkdown(text), [text]);
-  // Botão "copiar" dos blocos de código (o HTML vem pronto do renderMarkdown).
-  const onClick = (e: React.MouseEvent) => {
-    const btn = (e.target as HTMLElement).closest(".chat-code-copy");
-    const code = btn?.closest(".chat-code")?.querySelector("code")?.textContent;
-    if (!btn || code == null) return;
-    void navigator.clipboard.writeText(code).catch(() => {});
-    btn.textContent = "Copiado";
-    setTimeout(() => (btn.textContent = "Copiar"), 1200);
-  };
-  return <div className="chat-md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
-});
 
 type Receipts = Map<string, string>;
 type ToolActivity = { approvalId: string | null; runningId: string | undefined };

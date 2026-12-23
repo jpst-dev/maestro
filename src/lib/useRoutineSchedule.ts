@@ -89,7 +89,7 @@ export function useRoutineSchedule(connected:boolean,account:number,book:RuleBoo
       if(focused)requestAnimationFrame(()=>{
         if(live.current!==identity || (document.activeElement!==document.body && document.activeElement!==row))return;
         const item=document.getElementById("proposal-"+job.id) ?? document.getElementById("receipt-"+job.id);
-        (item?.querySelector("button") ?? document.querySelector<HTMLButtonElement>(".nav-attention"))?.focus();
+        (item?.querySelector("button") ?? document.querySelector<HTMLButtonElement>('.inbox-item[aria-current="true"]') ?? document.querySelector<HTMLButtonElement>(".nav-attention"))?.focus();
       });
     }
   };

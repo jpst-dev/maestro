@@ -22,6 +22,7 @@ import {
   planReviseDecision,
   receiptMap,
   receiptText,
+  requestLabel,
   ruleText,
   sameCall,
   settle,
@@ -204,4 +205,9 @@ describe("revisão final", () => {
     clearReceipts(s);
     expect(receiptsOf(s)).toEqual([]);
   });
+});
+
+test("diz o pedido em poucas palavras", () => {
+  expect(["Bash", "Edit", "Write", "AskUserQuestion", "mcp__x__y"].map((toolName) => requestLabel({ toolName })))
+    .toEqual(["Quer rodar um comando", "Quer editar um arquivo", "Quer criar um arquivo", "Fez uma pergunta", "Pediu permissão"]);
 });
