@@ -1,11 +1,19 @@
+import type { Proposal } from "../lib/routineSchedule";
+import type { Ref } from "react";
 import type { Session } from "../types";
 import { decisionGroups, type DecisionRow } from "../lib/decisionQueue";
+import { reviewLabel, type ReviewItem } from "../lib/reviewInbox";
 import { ago } from "../lib/glance";
 import { useNow } from "../lib/useNow";
 import { AttentionIcon, CommentIcon, ForwardIcon, PassIcon } from "./Icons";
 
 type Props = {
   rows: DecisionRow[];
+  proposals?:Proposal[];
+  reviews?: ReviewItem[];
+  activeReview?: string | null;
+  firstReviewRef?: Ref<HTMLButtonElement>;
+  onReview?: (id: string) => void;
   selectedId: string | null;
   projectName: (session: Session) => string;
   onOpen: (id: string, reasonKey: string) => void;
@@ -15,17 +23,19 @@ type Props = {
 
 const icons = [AttentionIcon, CommentIcon, PassIcon];
 
-export function DecisionList({ rows, selectedId, projectName, onOpen, lastFact }: Props) {
+export function DecisionList({ proposals=[], rows, activeReview, reviews = [], firstReviewRef, onReview, selectedId, projectName, onOpen, lastFact }: Props) {
   const now = useNow();
   return (
     <div className="decision-list" aria-label="Decisões por sessão" role="region">
       {decisionGroups.map((label, group) => {
         const items = rows.filter(row => row.group === group);
-        if (!items.length) return null;
+        const incoming = group === 1 ? reviews : [];
+        const pending=group===1 ? proposals : [];
+        if (!items.length && !incoming.length && !pending.length) return null;
         const Icon = icons[group];
         return (
           <section key={label} data-group={group} aria-label={label}>
-            <h3><Icon />{label}<span>{items.length}</span></h3>
+            <h3><Icon />{label}<span>{items.length + incoming.length + pending.length}</span></h3>
             {items.map(({ session, reasons, since }) => {
               const [first, ...others] = reasons;
               const name = projectName(session);
@@ -60,6 +70,24 @@ export function DecisionList({ rows, selectedId, projectName, onOpen, lastFact }
                 </div>
               );
             })}
+            {incoming.map((mr, index) => (
+              <div className="decision-row" key={mr.id}>
+                <button ref={index === 0 ? firstReviewRef : undefined} type="button" className="decision-main" aria-current={mr.id===activeReview ? "page" : undefined} onClick={() => onReview?.(mr.id)}>
+                  <span className="decision-meta"><span>{mr.projectName} · !{mr.iid}</span><span>@{mr.author}</span></span>
+                  <strong>{mr.title}</strong>
+                  <span className="decision-foot">
+                    <span className="decision-label">Revisão recebida</span>
+                    <span className="decision-action">{reviewLabel(mr)}<ForwardIcon /></span>
+                  </span>
+                </button>
+              </div>
+            ))}
+            {pending.map(item=><div className="decision-row agenda-proposal" tabIndex={-1} id={"proposal-"+item.id} aria-busy={!!item.busy} key={item.id}>
+              <strong>{item.title}</strong><small>{item.detail}</small>
+              {item.failure && !item.busy && <small role="alert">{item.failure}</small>}
+              <div>{item.run && <button className="btn btn-primary btn-small" disabled={item.busy} onClick={item.run}>{item.busy?"Executando…":item.failure?"Tentar de novo":"Executar"}</button>}{" "}
+                <button className="btn btn-ghost btn-small" disabled={item.busy} onClick={item.dismiss}>Dispensar</button></div>
+            </div>)}
           </section>
         );
       })}

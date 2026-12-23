@@ -1,17 +1,57 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import { type Build, type ChangeRequest } from "./board";
+import { reviewCardStatus, type Build, type ChangeRequest } from "./board";
 import { decisionQueue, nextDecision, type DecisionInput } from "./decisionQueue";
 
 const tab = (id: string, patch: Partial<Session> = {}): Session =>
   ({ id, projectId: "p", cwd: "work", title: id, status: "idle", branch: "fix", ...patch });
 const change: ChangeRequest = {
-  provider: "gitlab", number: 1, title: "", targetBranch: "main", state: "open", headSha: "a".repeat(40),
+  provider: "gitlab", gitlab: { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null }, number: 1, title: "", targetBranch: "main", state: "open", headSha: "a".repeat(40),
   ci: "failed", draft: false, review: "pending", approvedBy: [], comments: 0, webUrl: "", conflict: false, blocker: null,
 };
 const queue = (sessions: Session[], input: Partial<DecisionInput> = {}) => decisionQueue({ sessions, ...input });
 
 describe("fila de decisões", () => {
+  it("keeps the same lane and queue while Claude works, including a conflict already being handled", () => {
+    const working = tab("a",{status:"working",feedback:{key:"conflict:1:" + change.headSha,at:1}});
+    const baseNotice = {key:"base",label:"2 commits atrás de main"};
+    for (const cr of [null, ...[true,false].map(conflict=>({...change,ci:"none" as const,conflict}))]) {
+      expect(reviewCardStatus(working,{cr,baseNotice})).toEqual(reviewCardStatus(working,{cr}));
+      expect(queue([working],{mrs:{a:{cr,baseNotice}}})).toEqual([]);
+      expect(queue([tab("a")],{mrs:{a:{cr,baseNotice}}})[0].target).toBe("base");
+    }
+  });
+  it("keeps an approved MR ready with a separate way to open its summary", () => {
+    const cr = {...change,ci:"passed" as const,review:"approved" as const};
+    const state = {cr,baseNotice:{key:"base",label:"1 commit atrás de main"}};
+    expect(reviewCardStatus(tab("a"),state).lane).toBe("ready");
+    expect(queue([tab("a")],{mrs:{a:state}})[0].target).toBe("base");
+  });
+  it("behind_and_conflict shares one reason, preserves terminal priority and clears on merge", () => {
+    const cr = {...change, conflict:true, ci:"none" as const};
+    const baseNotice = { key:"base:1", label:"Conflito · 2 commits atrás de main" };
+    const mrs = {a:{cr,baseNotice}};
+    expect(reviewCardStatus(tab("a"),mrs.a)).toMatchObject({lane:"action",label:baseNotice.label});
+    expect(reviewCardStatus(tab("a"),{cr:null,baseNotice}).lane).toBe("action");
+    expect(reviewCardStatus(tab("a",{status:"input"}),mrs.a).label).toBe("Precisa de você");
+    expect(reviewCardStatus(tab("a"),{cr:{...cr,state:"merged"},baseNotice}).lane).toBe("merged");
+    const [row] = queue([tab("a")],{mrs});
+    expect(row.reasons).toHaveLength(1);
+    expect(row.reasons[0]).toMatchObject({...baseNotice,target:"base"});
+    const [urgent] = queue([tab("a",{status:"input"})],{mrs});
+    expect(urgent.target).toBe("terminal");
+    expect(urgent.reasons).toHaveLength(2);
+    expect(queue([tab("a")],{mrs:{a:{cr:{...cr,state:"merged"},baseNotice}}})).toEqual([]);
+    expect(queue([tab("a")],{mrs:{a:{cr:null,baseNotice}}})[0].target).toBe("base");
+  });
+  it("keeps terminal permissions but excludes another author's MR and unverified MRs", () => {
+    for (const role of ["other", "unknown", undefined] as const) {
+      const cr = { ...change, gitlab: role ? { ...change.gitlab!, role } : undefined, conflict: true };
+      const rows = queue([tab("A", { status: "input" })], { mrs: { A: { cr } } });
+      expect(rows[0].reasons.map(r => r.kind)).toEqual(["input"]);
+    }
+  });
+
   it("leva ao comparativo sem confundir sobreposição com conflito do MR", () => {
     const rows = queue([tab("a"), tab("b"), tab("c")], {
       comparison: { at: 42, pairs: [{ left: "a", right: "b", shared: false, paths: ["file"] }] },

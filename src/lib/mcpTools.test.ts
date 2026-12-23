@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Project, Session } from "../types";
-import { findProject, runTool, type McpContext } from "./mcpTools";
+import { findProject, handleThreadReplyError, runTool, type McpContext } from "./mcpTools";
 import { grantFor, grantStamp } from "./grant";
 import { MEWEB_DRAFT, type RepoConfig } from "./recipe";
 import { MAESTRO_PROJECT, MAESTRO_PROJECT_ID } from "./maestro";
@@ -214,7 +214,7 @@ describe("ferramentas", () => {
 
   it("read_session traz estado, PR e as últimas mensagens; list_sessions traz o PR", async () => {
     const sub: Session = { id: "sub", projectId: "p1", title: "PF-1 · Endpoint", status: "finished", branch: "feature/PF-1", cwd: "c", card: { key: "PF-1", url: "u" }, parent: "PI-6024" };
-    const cr = { provider: "gitlab" as const, number: 7, title: "PF-1", state: "open" as const, draft: false, webUrl: "https://gl/mr/7", targetBranch: "develop", headSha: "a", conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "failed" as const };
+    const cr = { provider: "gitlab" as const, gitlab: { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null }, number: 7, title: "PF-1", state: "open" as const, draft: false, webUrl: "https://gl/mr/7", targetBranch: "develop", headSha: "a", conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "failed" as const };
     const c = ctx({
       sessions: [...sessions, sub],
       changes: { sub: { cr } },
@@ -231,6 +231,20 @@ describe("ferramentas", () => {
     const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
     expect(list[1]).toMatchObject({ parent: "PI-6024", board: "CI falhou", pr: { ref: "MR !7 · aberto", ci: "failed" } });
     expect((await runTool("read_session", { session: "nada" }, c)).text).toContain("PF-1 (PF-1 · Endpoint)");
+  });
+
+  it("aba do Codex: read_session traz o último pedido e a última resposta; send_to_session fala com o Codex", async () => {
+    const codex: Session = { id: "cx", projectId: "p1", title: "Plano no Codex", status: "finished", branch: "feature/x", cwd: "c", agent: "codex", summary: "Escreva o plano", lastMessage: "Plano em docs/plano.md" };
+    const sendText = vi.fn(async () => {});
+    const c = ctx({ sessions: [...sessions, codex], sendText, transcript: () => [] });
+    const r = await runTool("read_session", { session: "codex" }, c);
+    expect(r.text).toContain('"agent": "Codex"');
+    expect(r.text).toContain("Último pedido: Escreva o plano\n\nÚltima resposta do Codex:\nPlano em docs/plano.md");
+    const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
+    expect(list.map((x: { agent: string }) => x.agent)).toEqual(["Claude", "Codex"]);
+    const sent = await runTool("send_to_session", { session: "codex", message: "revisei: 2 ajustes" }, c);
+    expect(sent.text).toBe('Mensagem enviada ao Codex da sessão "Plano no Codex". Acompanhe com read_session.');
+    expect(sendText).toHaveBeenCalledWith("cx", expect.stringContaining("revisei: 2 ajustes"), "s1");
   });
 
   it("send_to_session só com a sessão parada, marcando a origem", async () => {
@@ -354,9 +368,57 @@ describe("mepro_comment", () => {
 describe("mr_reply", () => {
   const tab: Session = { id: "c", projectId: "p2", title: "PI-6034", status: "finished", branch: "feature/PI-6034", cwd: "C:/wt/PI-6034/meweb" };
 
+  const cr = {
+    provider: "gitlab" as const, gitlab: { ...{ role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null }, branch: tab.branch!, iid: 418 },
+    number: 418, title: "", state: "open" as const, draft: false, webUrl: "", targetBranch: "main", headSha: "a".repeat(40),
+    conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "none" as const,
+  };
+  it("blocks replies before the poll and when the MR belongs to someone else", async () => {
+    const replyThreads = vi.fn();
+    for (const changes of [undefined, { c: { cr: { ...cr, gitlab: { ...cr.gitlab, role: "other" as const } } } }]) {
+      const c = ctx({ sessionId: "c", sessions: [tab], changes, replyThreads });
+      expect((await runTool("mr_reply", { replies: [{ thread: "d1", body: "x" }] }, c)).ok).toBe(false);
+    }
+    expect(replyThreads).not.toHaveBeenCalled();
+  });
+
+  const effects = () => ({ close: vi.fn(), refresh: vi.fn(), warn: vi.fn() });
+
+  it.each(["Nenhuma resposta confirmada.", "Já saíram: d1."])("rejects an uncertain write once and refreshes the board (%s)", async (sent) => {
+    const warning = "Confira o MR antes de tentar novamente. " + sent;
+    const ui = effects();
+    let result: string | null | undefined;
+    const replyThreads = vi.fn(() => new Promise<string>((resolve, reject) => {
+      result = handleThreadReplyError(new Error("gitlab_write_uncertain:" + warning), { resolve, reject }, ui);
+    }));
+    const c = ctx({ sessionId: "c", sessions: [tab], changes: { c: { cr } }, replyThreads });
+    await expect(runTool("mr_reply", { replies: [{ thread: "d1", body: "x" }] }, c)).rejects.toBe(warning);
+    expect(result).toBeNull();
+    expect(replyThreads).toHaveBeenCalledTimes(1);
+    expect(ui.warn).toHaveBeenCalledExactlyOnceWith(warning);
+    expect(ui.close).toHaveBeenCalledTimes(1);
+    expect(ui.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an explicit refusal editable and settles only a confirmed partial batch", () => {
+    const request = { resolve: vi.fn(), reject: vi.fn() };
+    const ui = effects();
+    expect(handleThreadReplyError("GitLab respondeu 429", request, ui)).toBe("GitLab respondeu 429");
+    expect(request.resolve).not.toHaveBeenCalled();
+    expect(ui.refresh).not.toHaveBeenCalled();
+    expect(ui.close).not.toHaveBeenCalled();
+    const partial = "GitLab respondeu 429. Já saíram: d1.";
+    expect(handleThreadReplyError(partial, request, ui)).toBeNull();
+    expect(request.resolve).toHaveBeenCalledExactlyOnceWith("Envio parcial: " + partial);
+    expect(request.reject).not.toHaveBeenCalled();
+    expect(ui.warn).not.toHaveBeenCalled();
+    expect(ui.close).toHaveBeenCalledTimes(1);
+    expect(ui.refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("manda as respostas da sessão para a janela de confirmação", async () => {
     const replyThreads = vi.fn(async () => "Respostas enviadas no MR !418: d1 (resolvido).");
-    const c = ctx({ sessionId: "c", sessions: [...sessions, tab], replyThreads });
+    const c = ctx({ sessionId: "c", sessions: [...sessions, tab], changes: { c: { cr } }, replyThreads });
     const r = await runTool("mr_reply", { replies: [{ thread: " d1 ", body: " Feito ", resolve: true }, { thread: "d2", body: "Mantive porque…" }] }, c);
     expect(r).toEqual({ ok: true, text: "Respostas enviadas no MR !418: d1 (resolvido)." });
     expect(replyThreads).toHaveBeenCalledWith("c", [{ thread: "d1", body: "Feito", resolve: true }, { thread: "d2", body: "Mantive porque…", resolve: false }]);

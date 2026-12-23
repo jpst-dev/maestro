@@ -8,6 +8,7 @@ import { DEFAULT_MEPRO_URL } from "./source";
 import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "./board";
 import { EDITION } from "./edition";
+import type { UpdateChannel } from "./update";
 import type { FeedbackMode } from "./feedback";
 import { readHistory, type History } from "./sessionHistory";
 
@@ -35,6 +36,7 @@ export type Settings = {
   worktreeTemplate: string;
   /** Endereço do GitLab do quadro. O token fica no cofre do sistema. */
   gitlabUrl: string;
+  reviewProjects?: string[];
   /** Endereço do GitHub (github.com ou Enterprise). O token fica no cofre do sistema. */
   githubUrl: string;
   /** Endereço do Jira (vazio = sem Jira). A credencial fica no cofre do sistema. */
@@ -57,11 +59,21 @@ export type Settings = {
   permissionMode: string;
   /** Visão das sessões novas: terminal ou chat (dá para trocar em cada aba). */
   defaultView: SessionView;
+  /** Argumentos extras do `codex` em toda aba nova do Codex. */
+  codexArgs: string;
+  /** Modelo das abas novas do Codex (`-m`; vazio = o do config.toml). */
+  codexModel: string;
+  /** Esforço das abas novas do Codex (`model_reasoning_effort`; vazio = o do config.toml). */
+  codexEffort: string;
+  /** Roda os hooks de status sem a confiança do /hooks (`--dangerously-bypass-hook-trust`). */
+  codexHookTrust: boolean;
   /** Configuração inicial concluída ou pulada (a tela só volta pelas Configurações). */
   onboarded: boolean;
+  /** Canal de atualização. Sem valor: Beta se a versão instalada for beta, senão Estável. */
+  updateChannel?: UpdateChannel;
 };
 
-export const DEFAULT_SETTINGS: Settings = { agentProfiles: readProfiles(undefined), claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", onboarded: false };
+export const DEFAULT_SETTINGS: Settings = { agentProfiles: readProfiles(undefined), claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", codexArgs: "", codexModel: "", codexEffort: "", codexHookTrust: true, onboarded: false };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 

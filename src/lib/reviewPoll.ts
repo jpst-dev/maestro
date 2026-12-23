@@ -1,6 +1,38 @@
 import type { Project, ProjectBuilds, Session } from "../types";
-import { meproKey } from "./mepro";
-import type { Build, BuildState, ChangeState } from "./board";
+import { meproKey, type MeproEvent, type MeproFlow } from "./mepro";
+import { crOf, type Build, type BuildState, type ChangeState } from "./board";
+
+export type TaskOrigin = "new" | "reused" | "investigation";
+
+/** Mudar a versão por push mantém o vínculo. Mudar tarefa, conta, branch ou MR o invalida. */
+export function taskMrKey(session: Session, state: ChangeState | undefined): string | null {
+  const mr = crOf(state)?.gitlab;
+  if (!mr || !session.branch || mr.branch !== session.branch) return null;
+  return JSON.stringify([session.projectId, session.cwd, meproKey(session), mr.instance, mr.projectId, mr.project,
+    mr.accountId, mr.iid, mr.branch, mr.targetBranch]);
+}
+
+export function requiresMoveApproval(
+  flow: MeproFlow, origin: TaskOrigin, state: ChangeState | undefined, event: MeproEvent, observedOpen = false,
+) {
+  if (flow !== "auto") return flow === "ask";
+  if (origin !== "reused" || !state || !("cr" in state)) return false;
+  if (event === "open") return state.cr === null;
+  return !observedOpen && (event === "merged" || event === "deployed") && crOf(state)?.provider === "gitlab";
+}
+
+export function canApplyTaskEffect(origin: TaskOrigin, state: ChangeState | undefined, event: MeproEvent, connected = true) {
+  if (origin === "investigation") return false;
+  if (!state) return !connected && origin === "new" && event === "open";
+  if ("unsupported" in state) return origin === "new" && event === "open";
+  if (!("cr" in state) || state.readOnly) return false;
+  if (state.cr === null) return event === "open";
+  const cr = crOf(state);
+  if (!cr) return false;
+  if (event === "review") return cr.state === "open" && !cr.draft;
+  if (event === "open") return cr.state === "open";
+  return cr.state === "merged" && (event !== "deployed" || cr.provider === "gitlab");
+}
 
 export type ReviewSource = {
   connected: boolean; githubUrl: string; gitlabUrl: string;
@@ -13,6 +45,7 @@ export type ReviewTarget = {
   context: string;
   source: ReviewSource;
   jobs?: ProjectBuilds;
+  readOnly?: boolean;
 };
 export type ReviewResult = { change: ChangeState | null; build: BuildState | null };
 export type ReviewRow = ReviewTarget & ReviewResult & { at: number };
@@ -21,16 +54,17 @@ type Rows = Map<string, ReviewRow>;
 type BranchUpdates = Map<string, { previous: ReviewTarget; branch: string }>;
 
 export function planReviews(
-  sessions: Pick<Session, "id" | "projectId" | "cwd" | "branch" | "restarts">[],
+  sessions: Pick<Session, "id" | "projectId" | "cwd" | "branch" | "restarts" | "kind" | "opening">[],
   projects: Pick<Project, "id" | "builds">[],
   source: ReviewSource,
 ): Plan {
   const plan: Plan = new Map();
-  for (const { id, projectId, cwd, branch, restarts } of sessions) {
+  for (const { id, projectId, cwd, branch, restarts, kind, opening } of sessions) {
+    if (opening) continue;
     const expected = projects.find(p => p.id === projectId)?.builds;
     const jobs = expected && (expected.teamcity.length || expected.jenkins.length) ? expected : undefined;
-    const context = JSON.stringify([projectId, cwd, restarts, jobs]);
-    plan.set(id, { id, cwd, branch, context, jobs, source });
+    const context = JSON.stringify([projectId, cwd, restarts, jobs, kind]);
+    plan.set(id, { id, cwd, branch, context, jobs, source, readOnly: kind === "investigation" });
   }
   return plan;
 }
@@ -49,7 +83,7 @@ export function visibleReviews(plan: Plan, rows: Rows = new Map()) {
     const row = rows.get(id);
     if (target.jobs) builds[id] = { loading: true };
     if (!row || !matches(row, target)) continue;
-    if (row.change) mrs[id] = row.change;
+    if (row.change) mrs[id] = target.readOnly && "cr" in row.change ? { ...row.change, readOnly: true } : row.change;
     if (row.build) builds[id] = row.build;
     checkedAt[id] = row.at;
   }
@@ -161,7 +195,8 @@ export function createReviewPoll(
         }
       }
       for (const session of sessions) {
-        const target = plan.get(session.id)!;
+        const target = plan.get(session.id);
+        if (!target) continue;
         const { connected, teamcity, jenkins } = target.source;
         if (!(connected || teamcity || jenkins)) continue;
         const quiet = quietSession(session);
@@ -185,7 +220,7 @@ export function createReviewPoll(
       minute++;
       return run([...entries.values()].filter(entry => !entry.pending), true);
     },
-    refresh: () => run([...entries.values()]),
+    refresh: (id?: string) => run([...entries.values()].filter(entry => id === undefined || entry.target.id === id)),
     cancel() {
       for (const entry of entries.values()) entry.pending?.();
       entries.clear();

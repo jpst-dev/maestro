@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "./diagnostics";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
 
 /**
  * Atualização do app: procura ao abrir e a cada 6 h (em silêncio) e quando a
@@ -16,6 +17,37 @@ export type UpdateState =
   | { kind: "available"; info: UpdateInfo }
   | { kind: "installing"; info: UpdateInfo; pct: number | null }
   | { kind: "error"; message: string; info?: UpdateInfo };
+
+/** Estável: só versões publicadas para todos. Beta: recebe também as versões de teste. */
+export type UpdateChannel = "stable" | "beta";
+export const UPDATE_CHANNELS: [UpdateChannel, string][] = [
+  ["stable", "Estável"],
+  ["beta", "Beta"],
+];
+
+/** Versão de teste (ex.: 0.5.0-beta.2). */
+export function isPrerelease(version: string): boolean {
+  return /^\d+\.\d+\.\d+-/.test(version.trim());
+}
+
+/** O canal valendo: o escolhido, ou Beta quando quem instalou uma beta ainda não escolheu. */
+export function effectiveChannel(chosen: UpdateChannel | undefined, version: string): UpdateChannel {
+  return chosen ?? (isPrerelease(version) ? "beta" : "stable");
+}
+
+let chosenChannel: UpdateChannel | undefined;
+let channelSet = false;
+
+/** O app chama ao carregar e a cada mudança nas Configurações; trocar de canal procura de novo. */
+export function setUpdateChannel(chosen: UpdateChannel | undefined): void {
+  const changed = channelSet && chosen !== chosenChannel;
+  chosenChannel = chosen;
+  channelSet = true;
+  if (changed && state.kind !== "checking" && state.kind !== "installing") {
+    set({ kind: "idle" });
+    void checkUpdate(true);
+  }
+}
 
 let state: UpdateState = { kind: "idle" };
 const listeners = new Set<() => void>();
@@ -37,7 +69,9 @@ export async function checkUpdate(quiet = false): Promise<void> {
   const before = state;
   set({ kind: "checking" });
   try {
-    const info = await invoke<UpdateInfo | null>("update_check");
+    const version = await getVersion().catch(() => "");
+    const channel = effectiveChannel(chosenChannel, version);
+    const info = await invoke<UpdateInfo | null>("update_check", { channel });
     set(info ? { kind: "available", info } : { kind: "latest", at: Date.now() });
   } catch (e) {
     set(quiet ? (before.kind === "available" ? before : { kind: "idle" }) : { kind: "error", message: String(e) });

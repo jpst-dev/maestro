@@ -1,15 +1,24 @@
 mod activity;
+mod automation_policy;
+mod automation_store;
 mod builds;
+mod codex;
 mod details;
 mod env;
 mod files;
 mod git;
 mod github;
 mod gitlab;
+mod incoming;
 mod issues;
 mod log;
 mod mcp;
 mod mepro;
+mod mepro_budget;
+mod mepro_options;
+mod mepro_pages;
+mod mepro_reports;
+mod routine_runner;
 mod notify;
 mod orca;
 mod pdd;
@@ -18,6 +27,13 @@ mod prepare;
 mod pty;
 mod repos;
 mod review;
+mod review_store;
+mod review_discussions;
+mod review_investigation;
+mod review_scheduler;
+mod automation_scheduler;
+mod review_runner;
+mod review_context;
 mod safety;
 mod ship;
 mod templates;
@@ -28,6 +44,16 @@ mod workspace;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                review_investigation::invalidate_page(webview.label());
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                review_investigation::invalidate_page(window.label());
+            }
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -119,6 +145,12 @@ pub fn run() {
             mepro::mepro_status,
             mepro::mepro_cards,
             mepro::mepro_my_cards,
+            mepro_options::mepro_report_options,
+            mepro_reports::read_report_snapshot,
+            routine_runner::compose_report,
+            automation_scheduler::routine_agenda,
+            automation_scheduler::claim_reminder,
+            mepro_reports::cancel_report,
             mepro::mepro_transition,
             mepro::mepro_transitions,
             mepro::mepro_return_details,
@@ -145,6 +177,29 @@ pub fn run() {
             github::github_status,
             github::github_cli_token,
             review::review_status,
+            incoming::list_incoming_reviews,
+            review_scheduler::reset_review_schedule,
+            review_scheduler::poll_review_rules,
+            automation_store::automation_rules,
+            automation_store::automation_rules_inactive,
+            review_runner::read_review_diff,
+            review_investigation::prepare_investigation,
+            review_investigation::start_investigation,
+            review_investigation::read_investigation,
+            review_investigation::discard_investigation,
+            review_investigation::local_investigations,
+            review_investigation::request_cleanup,
+            review_investigation::confirm_cleanup,
+            review_discussions::prepare_discussions,
+            review_discussions::publish_discussions,
+            review_discussions::discard_discussions,
+            review_runner::analyze_review,
+            review_context::clear_review_link,
+            review_context::review_requirement,
+            review_context::revoke_review_context,
+            review_context::clear_review_history,
+            review_runner::cancel_review_run,
+            review_store::set_review_done,
             details::review_details,
             details::session_note,
             issues::jira_connect,

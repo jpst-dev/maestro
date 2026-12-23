@@ -1,8 +1,66 @@
+import type { Draft, Outcome } from "../src/lib/reviewPublication";
+import type { Scheduled } from "../src/lib/routineSchedule";
 // Prévia da interface no navegador, sem o Tauri: simula o backend com dados
 // de exemplo. Uso: `npm run dev` e abrir http://localhost:1420/dev/preview.html
+// Demonstração completa da edição ME: `npm run dev:me` e abrir
+// http://localhost:1420/dev/preview.html?demo
+import examples from "./fixtures/incoming-reviews.json";
+import demoClaude from "./fixtures/claude-code.json";
+import { readProfiles } from "../src/lib/agentProfiles";
+import type { ReviewRun, ReviewSnapshot } from "../src/lib/reviewSession";
+import { EDITION } from "../src/lib/edition";
+import demoTeam from "./fixtures/mepro-team.json";
+import type { OptionGroup, OptionQuery } from "../src/lib/reportApi";
+import { routineFacts } from "../src/lib/routines";
+import { buildTeamReport, type FixedReport } from "../src/lib/teamReport";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
+// O seletor e o relatório usam os mesmos cards, inclusive ao mudar de sprint.
+const example = demoTeam.rows.map(row => row.project === "GAMA" ? { ...row, type:"História" } : row);
+const paymentsCard = { ...example.find(row => row.project === "GAMA")!, key:"DEMO-32", sprint:"Ciclo 3", title:"Revisar prazo do estorno" };
+const logistics = example.filter(row => row.project === "BETA");
+const reportTeams = new Map([
+  ["Time Exemplo", example],
+  ["Time de Pagamentos", [...example.filter(row => row.project !== "BETA")
+    .map(row => row.project === "GAMA" ? { ...row, sprint:"Ciclo 4" } : row), paymentsCard]],
+  ["Time de Logística", logistics],
+  ["Time Operação, Alfa [legado]", logistics.map(row => ({ ...row, sprint:row.sprint === "Sprint 12" ? "[AB] Sprint 1 -  Q1/2030" : "" }))],
+]);
+const myReportCards = [...example.slice(0,3),paymentsCard];
+function myTeamFor(key: string) {
+  if (key === paymentsCard.key) return ["Time de Pagamentos"];
+  if (key === "DEMO-12") return ["Time Exemplo"];
+  return key === "DEMO-11" ? [] : undefined;
+}
+function reportGroups(q: OptionQuery): OptionGroup[] {
+  if (q.kind === "teams" || q.kind === "myTeams") {
+    return [...reportTeams].flatMap(([value, rows]) => {
+      const total = q.kind === "teams" ? rows.length : myReportCards.filter(row => myTeamFor(row.key)?.includes(value)).length;
+      return total ? [{project:null,value,total}] : [];
+    });
+  }
+  const rows = "team" in q ? reportTeams.get(q.team) ?? [] : myReportCards;
+  const groups: OptionGroup[] = [];
+  for (const { project, sprint, type } of rows) {
+    const value = q.kind === "myProjects" ? null : q.kind === "sprints" ? sprint || null : type;
+    const prior = groups.find(g => g.project === project && g.value === value);
+    if (prior) prior.total++;
+    else groups.push({project,value,total:1});
+  }
+  return groups;
+}
+
+const completed = new Set<string>();
+const demoRuns: ReviewRun[] = [];
+const investigations=new Map<string,string>();
+const investigationTickets=new Map<string,string>();
+const demoPreviews=new Map<string,{runId:string;drafts:Draft[]}>();
+const demoReceipts=new Map<string,Outcome[]>();
+let demoRules: { version:number; userId:number; rules:import("../src/lib/rulePolicy").Rule[] } = {version:0,userId:7,rules:[]};
+const grants = new Map<string,string>();
+const permission = (id:string,revision:string,key:string) => grants.get(id.split("/")[0]) ?? grants.get(JSON.stringify([id,revision,key]));
+const cancelledRuns = new Set<string>();
 const projects = [
   { id: "p1", name: "meweb", path: "C:/repos/meweb", mono: "ME", color: "#8fa8ff" },
   { id: "p2", name: "service-sheet-api", path: "C:/repos/service-sheet-api", mono: "SS", color: "#f29b6b" },
@@ -10,9 +68,49 @@ const projects = [
 ];
 // ?primeiro-uso: app recém-instalado (sem projetos), abre a configuração inicial.
 // ?ambiente=sem-claude | sem-login: como a etapa Ambiente aparece nesses casos.
+/** SHA de exemplo do PR (o histórico só aceita SHA de verdade). */
+const MOCK_SHA = "abc123".padEnd(40, "0");
 const params = new URLSearchParams(location.search);
+const draftQueue=params.get("draft-queue");
+const demoEnvironment=(id:string)=>"Maestro/review-worktrees/"+id+"/view";
+const demoKey=(key:string)=>(key.startsWith("p1/")?"a":"b").repeat(64);
+const investigationMode=params.get("investigate");
+let cleanupInterrupted=false;
+if(["residue","blocked","read-lock","removed"].includes(investigationMode ?? "")){
+  const id=demoKey("p1/4821");
+  investigations.set(id,investigationMode==="residue"?demoEnvironment(id).replace("/view",".creating"):demoEnvironment(id));
+}
+if(investigationMode==="offline"){
+  for(const key of ["p1/4821","p2/4821"]){
+    const id=demoKey(key);
+    investigations.set(id,demoEnvironment(id));
+  }
+}
+if (params.has("review-auto")) {
+  const active=params.has("publish-stale");
+  demoRules={userId:7,version:1,rules:[{id:"demo",version:1,mode:active?"auto":"off",name:"Revisão privada do meweb",
+    trigger:"reviewRequested",action:"privateReview",projectIds:["p1"],remoteIds:active?[101]:[],where:{},profileId:"review",
+    instructions:"Priorize riscos de regressão e indique testes para os casos de borda.",comparePrevious:false,localTime:""}]};
+}
+if(draftQueue && draftQueue!=="manual"){
+  const ask=draftQueue==="ask";
+  demoRules={userId:7,version:1,rules:[{id:"drafts",version:1,name:"Revisão",mode:ask?"ask":"auto",
+    trigger:draftQueue==="revision"?"newRevision":"reviewRequested",action:ask?"notify":"privateReview",
+    projectIds:params.has("single-rule")?["p1"]:["p1","p2"],remoteIds:params.has("single-rule")?[101]:params.has("copies")?[101,101]:[101,102],where:{},profileId:ask?"":"review",instructions:"",comparePrevious:false,localTime:""}]};
+  if(params.has("two-rules"))demoRules.rules.push({...demoRules.rules[0],id:"other",projectIds:["p2"],remoteIds:[102]});
+}
+if (params.has("baseNotice")) {
+  demoRules={userId:7,version:1,rules:[{id:"base",version:1,mode:params.has("ask")?"ask":"auto",name:"Base da minha branch",
+    trigger:"base",action:"notify",projectIds:["p1"],remoteIds:[101],where:{target:"develop"},profileId:"",
+    instructions:"",comparePrevious:false,localTime:""}]};
+}
 const firstRun = params.has("primeiro-uso");
-const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true } };
+// ?demo: tudo preenchido com dados fictícios para apresentar o app (abas retomadas,
+// PDD e bug com várias abas, MRs com comentários, builds, limites de uso, Quadro e Arquivadas).
+// As abas acordam em estados diferentes: trabalhando, pedindo aprovação, terminada, com erro.
+const demo = params.has("demo") && !firstRun;
+const has = (flag: string) => params.has(flag) || (demo && ["retomar", "comentarios", "builds"].includes(flag));
+const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true, ...(draftQueue && !params.has("no-review-projects")?{reviewProjects:["p1","p2"]}:params.has("review-auto")?{reviewProjects:["p1"]}:{}) } };
 // Modelos do primeiro pedido "editados" (Configurações › Prompts): o "arquivo" de cada origem e a versão dele.
 const templates: Record<string, string> = {};
 const templateVersions: Record<string, number> = {};
@@ -25,13 +123,14 @@ const setTemplate = (origin: string, text: string | null) => {
 const templateText = (origin: string) => (templates[origin]?.trim() ? templates[origin] : null);
 const TEMPLATE_ORIGINS = ["card", "jira", "issue", "link", "maestro"];
 // ?builds na URL: TeamCity e Jenkins conectados e o meweb acompanhando builds.
-if (new URLSearchParams(location.search).has("builds")) {
+if (has("builds")) {
   (projects[0] as any).builds = { teamcity: ["MeWeb_Build"], jenkins: [] };
   (projects[1] as any).builds = { teamcity: [], jenkins: ["grpc/core-deploy"] };
   store.settings = { teamcityUrl: "https://teamcity.miisy.me", jenkinsUrl: "https://jenkins.miisy.me" };
 }
+if (params.has("qa-auto") && EDITION.mepro) store.settings = { feedbackMode:"auto", meproFlow:"auto", onboarded:true };
 // ?retomar na URL: o app reabre com abas da última vez (pausadas).
-if (new URLSearchParams(location.search).has("retomar")) {
+if (has("retomar")) {
   const u = (modelId: string, model: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
   store.sessions = [
     { id: "r0", projectId: "p1", title: "PI-6024 · Preferências do comprador", branch: "develop", cwd: "C:/repos/meweb", card: { key: "PI-6024", url: "https://me.pro.mercadoe.rocks/PI-6024" }, claudeSession: "c-0" },
@@ -50,7 +149,7 @@ if (new URLSearchParams(location.search).has("retomar")) {
   ];
 }
 // ?retomar&comentarios: MRs do GitLab com fios de revisão abertos (retorno dos comentários do MR).
-if (new URLSearchParams(location.search).has("comentarios")) {
+if (has("comentarios")) {
   const T = (id: string, author: string, path: string | null, line: number | null, body: string, lastNote: number, replies = 0) =>
     ({ id, author, path, line, body, replies, lastNote, webUrl: `https://gitlab.com/g/r/-/merge_requests/1#note_${lastNote}` });
   const mr = (number: number, title: string, more: Record<string, unknown>) => ({
@@ -69,10 +168,78 @@ if (new URLSearchParams(location.search).has("comentarios")) {
   };
   (window as any).__review = (branch: string) => reviews[branch] ?? null;
 }
-/** SHA de exemplo do PR (o histórico só aceita SHA de verdade). */
-const MOCK_SHA = "abc123".padEnd(40, "0");
+if (params.has("baseNotice")) {
+  const previous = (window as any).__review;
+  (window as any).__review = (branch:string) => params.has("two-tasks") && branch === "feature/PI-6034"
+    ? {...(window as any).__review("feature/PI-6037"),number:423} : branch === "feature/PI-6037" ? params.has("no-base") ? null : {
+    provider:"gitlab", number:422, title:"Tela de níveis", state:params.has("merged-base")?"merged":"open", draft:false,
+    webUrl:"https://gitlab.com/g/r/-/merge_requests/422", targetBranch:"develop",
+    conflict:!params.has("behind-only"), conflictChecked:true, blocker:null, review:"pending", approvedBy:[], comments:0, ci:"none", threads:[],
+  } : previous?.(branch);
+}
+// ?demo: completa o que ?retomar, ?comentarios e ?builds já trazem.
+if (demo) {
+  store.settings = { onboarded: true, resumeMode: "all", teamcityUrl: "https://teamcity.exemplo.dev", jenkinsUrl: "https://jenkins.exemplo.dev" };
+  const sessions = store.sessions as any[];
+  const usage = (model: string, modelId: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
+  for (const s of sessions) s.usage ??= usage("Opus 5.5", "claude-opus-5-5", "medium");
+  // Abre direto na conversa que pede aprovação.
+  const first = sessions.findIndex((s) => s.id === "r1");
+  sessions.unshift({ ...sessions.splice(first, 1)[0], view: "chat" });
+  // Mais MRs: bug com MR aprovado, outro com pipeline falhando, um em rascunho e um já mergeado.
+  const base = (window as any).__review as (branch: string) => unknown;
+  const mr = (number: number, title: string, more: Record<string, unknown>) => ({
+    provider: "gitlab", number, title, state: "open", draft: false, webUrl: `https://gitlab.com/g/r/-/merge_requests/${number}`, targetBranch: "develop",
+    conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...more,
+  });
+  const more: Record<string, unknown> = {
+    "feature/PF-94532": mr(430, "ME.PRO PF-94532 - Flag Emissor", { review: "approved", approvedBy: ["marina.lopes"], comments: 1 }),
+    "feature/PF-94533": mr(431, "ME.PRO PF-94533 - Flag Emissor (API)", { ci: "failed", blocker: "ci" }),
+    "feature/PI-6050": mr(433, "ME.PRO PI-6050 - Exportar pedidos em lote", { state: "merged", review: "approved", approvedBy: ["rafael.costa"] }),
+    "feature/paginacao": mr(427, "Paginação da API", { draft: true, ci: "running" }),
+  };
+  (window as any).__review = (branch: string) => more[branch] ?? base(branch);
+  // Builds no TeamCity e no Jenkins: um falhou, um rodando e um aprovado.
+  const build = (config: string, name: string, n: number, ci: string, statusText: string | null) => ({
+    provider: "teamcity", config, name, id: String(9000 + n), number: String(n), ci, webUrl: `https://teamcity.exemplo.dev/build/${9000 + n}`, revision: MOCK_SHA, statusText,
+  });
+  const builds: Record<string, unknown[]> = {
+    "feature/PI-6034": [build("MeWeb_Build", "MeWeb Build", 981, "failed", "Tests failed: 2 (FrsServiceTests)")],
+    "feature/PF-1234-frete": [build("MeWeb_Build", "MeWeb Build", 984, "running", "Step 3/5: dotnet test")],
+    "feature/PF-94532": [build("MeWeb_Build", "MeWeb Build", 979, "passed", "Success")],
+  };
+  (window as any).__builds = (branch: string) => builds[branch] ?? [];
+  // Tarefas já entregues, para a lista de Arquivadas.
+  const hour = 3_600_000;
+  const A = (id: string, projectId: string, key: string, title: string, mrNumber: number, ago: number, extra: Record<string, unknown> = {}) => ({
+    id, projectId, projectName: projects.find((p) => p.id === projectId)!.name, title: `${key} · ${title}`, branch: `feature/${key}`,
+    card: { key, url: `https://me.pro.exemplo.dev/${key}` },
+    pr: { kind: "MR", ref: `!${mrNumber}`, url: `https://gitlab.com/g/r/-/merge_requests/${mrNumber}`, title: `ME.PRO ${key} - ${title}` },
+    summary: null, workedMs: 80 * 60_000, claudeSession: null, archivedAt: Date.now() - ago, worktree: "removed", branchState: "deleted", note: null, ...extra,
+  });
+  store.archived = [
+    A("da1", "p1", "PI-6021", "Cadastro de níveis de FRS", 410, 5 * hour, { summary: "Tabela de níveis e tela de cadastro" }),
+    A("da2", "p2", "PF-94210", "Timeout na exportação", 402, 30 * hour, { branchState: "kept", note: "1 commit fora do MR" }),
+    A("da3", "p1", "PI-5990", "Filtro por centro de custo", 395, 4 * 24 * hour, { workedMs: 210 * 60_000 }),
+  ];
+}
+if (params.has("handling-base") && Array.isArray(store.sessions)) {
+  const task = store.sessions.find(s=>s.id==="r7");
+  if (task) task.feedback = {key:"conflict:422:" + MOCK_SHA,at:Date.now()};
+}
 // ?vitrine na URL: dados de exemplo neutros (sem nomes da empresa) para os
 // prints do README. Os prints saem de `node scripts/screenshots.mjs`.
+if (params.has("automacoes") && params.has("retomar")) {
+  const now = Date.now();
+  store.history = { version: 1, seq: 2, sessions: {
+    r6: { projectId: "p1", since: now - 3_600_000, read: 2, events: [
+      { seq: 2, at: now - 300_000, type: "delivery", origin: "app", result: "sent", kind: "comments" },
+    ] },
+    b2: { projectId: "p2", since: now - 3_600_000, read: 1, events: [
+      { seq: 1, at: now - 1_200_000, type: "delivery", origin: "app", result: "sent", kind: "ci" },
+    ] },
+  } };
+}
 const vitrine = params.has("vitrine");
 if (vitrine) {
   const P = (id: string, name: string, mono: string, color: string) => ({ id, name, path: `C:/dev/${name}`, mono, color });
@@ -102,6 +269,10 @@ if (vitrine) {
     S("v7", "p3", null, "Atualizar React Native", "chore/react-native-0-82", "Subir o React Native e corrigir as quebras", u("Fable 5.2", "claude-fable-5-2", "high")),
     S("v6", "p4", "DS-31", "Tokens de espaçamento", "feature/DS-31-espacamento", "Grade de 4 px para margens e paddings"),
   ];
+  // ?vitrine&codex: duas sessões são do Codex (edição pessoal).
+  if (!firstRun && params.has("codex"))
+    for (const s of store.sessions as any[])
+      if (s.id === "v2" || s.id === "v7") Object.assign(s, { agent: "codex", launch: { agent: "codex", model: "gpt-5.5", effort: "high" }, usage: u("gpt-5.5", "gpt-5.5", "high") });
   const day = 86_400_000;
   const A = (id: string, projectId: string, key: string, title: string, pr: number, ago: number, more: Record<string, unknown> = {}) => ({
     id, projectId, projectName: repo(projectId), title: `${key} ${title}`, branch: `feature/${key}`, card: { key, url: `https://exemplo.atlassian.net/browse/${key}`, tracker: "jira" },
@@ -193,8 +364,9 @@ const PEDIDO_NOVO = PEDIDO_HEAD.replace(
     public decimal Total() => Subtotal() - Desconto() + Pedido.Frete;`,
 );
 /** Chave do card nos exemplos de chat e aprovação. */
-const KEY = vitrine ? "LOJA-142" : "PF-123";
+const KEY = vitrine ? "LOJA-142" : demo ? "PF-1234" : "PF-123";
 let mcpRequest = 0;
+let lastBranch: string | undefined;
 let lastWorktree = vitrine ? "C:/wt/LOJA-142/loja-web" : "C:/repos/meweb";
 const usageById: Record<string, Record<string, unknown>> = {};
 // Ids previsíveis (s1, s2…) para simular eventos de cada sessão.
@@ -230,6 +402,13 @@ const byKey = Object.fromEntries(hierarchy.map((c) => [c.key, c]));
 mockWindows("main");
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
+let pendingLists=0,attempts=0,reminderChecks=0;
+let blockedAgenda=params.has("agenda-blocked");
+let scheduled:Scheduled[]=params.has("agenda")?[{
+  id:"sample",at:Date.now(),checked:0,state:params.has("agenda-retry")?"ready":"ask",pending:params.has("agenda-retry")?null:"example",
+  plan:{mode:"ask",trigger:"time",days:[1,2,3,4,5],time:"09:00",zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+    request:{kind:"myHygiene",projectCodes:["DEMO"],types:{mode:"exclude",values:[]}}}
+}]:[];
 /** Resposta (ou erro) depois de `window.__slow` ms; sem ele, na hora. */
 const later = <T,>(value: T, error?: string): Promise<T> =>
   new Promise((ok, fail) => setTimeout(() => (error ? fail(error) : ok(value)), (window as any).__slow ?? 0));
@@ -240,6 +419,22 @@ mockIPC(
     const calls = ((window as any).__calls ??= {});
     const name = cmd === "plugin:store|set" ? `set:${a.key}` : cmd;
     calls[name] = (calls[name] ?? 0) + 1;
+    const failure=draftQueue && (window as any).__draftFailure;
+    const action=cmd==="automation_rules"?a.request.op:cmd;
+    for(const reason of ["credential_unconfirmed","account_changed","investigation_metadata_unconfirmed"])
+      if(failure===action+":"+reason)throw reason;
+    const poll=cmd==="poll_review_rules" || (cmd==="automation_rules" && a.request.op==="check");
+    if(((poll || cmd==="list_incoming_reviews") && ["hold-credential","hold-account"].includes(failure)) ||
+      (cmd==="list_incoming_reviews" && failure==="hold-list"))
+      return new Promise((_,reject)=>{(window as any).__releaseIdentity=()=>reject(
+        failure==="hold-account"?"account_changed":"credential_unconfirmed");});
+    if(failure==="credential" && (cmd==="poll_review_rules" ||
+      (cmd==="automation_rules" && a.request.op==="check")))throw "credential_unconfirmed";
+    if(failure && (
+      (cmd==="analyze_review" && failure===(a.request?.question?"question":"analysis")) ||
+      (cmd==="clear_review_history" && failure===(a.previous?"previous":"clear")) ||
+      (cmd==="review_requirement" && failure===a.action)
+    ))throw "investigation_unconfirmed";
     switch (cmd) {
       case "plugin:app|version":
         return "0.1.0";
@@ -259,21 +454,465 @@ mockIPC(
         if (a.key === "history" && keepHistory) sessionStorage.setItem("mock.history", JSON.stringify(a.value));
         store[a.key] = a.value;
         return null;
+      case "automation_rules_inactive":
+        if (params.has("rules-unreadable")) throw "Arquivo ilegível";
+        return !params.has("rules-active") && demoRules.rules.every(r => r.mode === "off");
+      case "automation_rules": {
+        const { op, id, draft, expectedVersion } = a.request;
+        const remote = (key:string) => params.has("same-origin") && key === "p2" ? 101 : projects.findIndex(p=>p.id===key)+101;
+        const snapshot = () => ({...demoRules,...params.has("wrong-book")?{userId:8}:{}, cardRemotes:Object.fromEntries(projects.map(p=>[p.id,remote(p.id)]))});
+        if (op === "load" && params.has("rules-unreadable")) throw "Arquivo ilegível";
+        if (op === "load") return snapshot();
+        if (expectedVersion !== demoRules.version) throw "As regras mudaram. Recarregue antes de continuar.";
+        const version = demoRules.version + 1;
+        const old = demoRules.rules.find(r=>r.id===id);
+        if (op === "checkBase") {
+          calls.checkBase = (calls.checkBase ?? 0) + 1;
+          if (old?.trigger !== "base" || old.mode === "off") throw "Regra inativa";
+          const comparisons = Object.fromEntries(a.request.probes.map((probe:any) => [probe.id, {
+            base:probe.target, branch:probe.branch, baseRef:"refs/remotes/origin/" + probe.target,
+            headSha:MOCK_SHA, baseSha:"b".repeat(40), remoteSha:params.has("stale-base") ? MOCK_SHA : "b".repeat(40),
+            counted:true, ahead:3, behind:2, files:[],
+          }]));
+          const result = {...snapshot(),comparisons};
+          return (window as any).__baseRead?.(result) ?? result;
+        }
+        if (op === "check") {
+          if(old?.trigger==="reviewRequested")calls.reviewChecks=(calls.reviewChecks ?? 0)+1;
+          if(failure==="hold-denied")return new Promise(resolve=>{
+            (window as any).__releaseIdentity=()=>resolve({...snapshot(),reviewFailures:[
+              {state:"denied",scope:null,localProjectIds:["p1"],checkedAt:null,rows:[]}]});
+          });
+          if(failure==="hold-user")return new Promise(resolve=>{
+            (window as any).__releaseIdentity=()=>resolve({...snapshot(),userId:8});
+          });
+          if(failure==="hold-rule"){
+            const saved=snapshot();
+            return new Promise(resolve=>{(window as any).__releaseRule=()=>resolve(saved);});
+          }
+          if(failure==="account")return {...snapshot(),reviewFailures:[{state:"denied",loss:"account",scope:null,localProjectIds:["p1"],checkedAt:null,rows:[]}]};
+          if(failure==="check")return {...snapshot(),reviewFailures:["p1","p2"].map(id=>({
+            state:"error",localProjectIds:[id],scope:null,checkedAt:null,rows:[],message:"Origem indisponível."}))};
+          if (old?.trigger==="weekday" && params.has("agenda-retry") && !reminderChecks++) throw "offline";
+          if (old?.mode !== "ask") throw "Regra inativa";
+          if (old.trigger !== "reviewRequested" && old.trigger !== "weekday" && !old.remoteIds.includes(remote(a.request.targetProjectId))) throw "Projeto inválido";
+          return snapshot();
+        }
+        const row = draft ?? old;
+        if (!row) throw "Regra ausente";
+        const updated = { ...row, id:row.id || crypto.randomUUID(), version, mode:op==="activateAuto" || op==="activateBaseAuto"?"auto":op==="activate"?"ask":"off",
+          remoteIds:op==="activate" || op==="activateAuto" || op==="activateBaseAuto"?row.projectIds.map(remote):[] };
+        const rules=demoRules.rules.filter(r=>r.id!==updated.id);
+        if (op!=="delete") rules.push(updated);
+        demoRules={userId:7,version,rules};
+        return snapshot();
+      }
+      case "poll_review_rules":
+      case "list_incoming_reviews": {
+        const ids=a.projectIds ?? [...new Set(demoRules.rules.filter(r=>r.mode==="auto" && r.action==="privateReview").flatMap(r=>r.projectIds))];
+        const batches=ids.map((id: string) => {
+          const sample = examples.find(e => e.project === id);
+          const ex = sample && params.has("investigate") && id==="p2" ? {...sample,iid:4821} : sample;
+          const localProjectIds = [id];
+          const scope = { edition: EDITION.id, instance: a.gitlabUrl ?? a.base, userId: 7, projectId: projects.findIndex(p => p.id === id) + 101 };
+          if(failure==="mixed-account" && id==="p2")return {state:"denied",loss:"account",scope:null,localProjectIds,rows:[]};
+          if(failure==="manual-account")scope.userId=8;
+          if(failure==="account")return {state:"complete",scope:{...scope,userId:8},localProjectIds,checkedAt:Date.now(),rows:[]};
+          if((id==="p1" && failure==="stale") ||
+            (cmd==="poll_review_rules" && params.has("publish-stale") && calls[cmd]===2))
+            return {state:"error",localProjectIds,scope,checkedAt:null,rows:[]};
+          if(id==="p1" && (failure==="origin" || failure==="denied"))
+            return {state:failure==="origin"?"error":"denied",localProjectIds,scope:null,checkedAt:null,rows:[],message:"Projeto indisponível."};
+          const checkedAt = Date.now();
+          const version = { source: ex?.branch, target: "develop", baseSha: "b".repeat(40), startSha: "c".repeat(40), headSha: (failure==="new-sha"?"d":"a").repeat(40) };
+          const key = id + "/" + ex?.iid;
+          const rows = ex ? [{
+            ...ex, id: key, checkedAt, localProjectIds, scope, sourceBranch: ex.branch, targetBranch: "develop",
+            revision: JSON.stringify(version), version, url: "https://git.example/group/" + id + "/-/merge_requests/" + ex.iid,
+            myApproval: id === "p1" ? "absent" : "unknown", done: completed.has(key),
+          }] : [];
+          if (params.has("sibling") && id === "p1" && rows.length) {
+            rows.push({ ...rows[0], id: "p1/4822", iid: 4822, title: "Conferir o limite mensal",
+              url: "https://git.example/group/p1/-/merge_requests/4822", done: completed.has("p1/4822") });
+          }
+          if(id==="p1" && failure==="removed")rows.shift();
+          return { state: "complete", localProjectIds, scope, checkedAt, rows };
+        });
+        if(failure==="hold-listing" || failure==="hold-profile"){
+          batches[0].rows[0].automatic={partial:false,findings:2};
+          batches[0].rows.push({...batches[0].rows[0],id:"p1/4900",iid:4900});
+        }
+        if(failure==="hold-offline")return new Promise((_,reject)=>{
+          (window as any).__releaseIdentity=()=>reject("offline");
+        });
+        if(failure==="hold-scoped")batches[0]={...batches[0],rows:[],state:"error",message:"Projeto indisponível."};
+        if(params.has("copies")){
+          if(failure==="hold-copy"){
+            const first=batches[0];
+            first.rows.push({...first.rows[0],id:"p1/4900",iid:4900});
+            batches[1]={...batches[1],scope:null,rows:[],state:"denied",loss:"binding"};
+          }else{
+            batches[0].localProjectIds.push("p2");
+            batches.pop();
+          }
+        }
+        if(["hold-listing","hold-scoped","hold-copy","hold-batch","hold-success","hold-removed","hold-revision"].includes(failure))return new Promise(resolve=>{
+          if(failure==="hold-removed")batches[1].rows=[];
+          if(failure==="hold-revision")batches[1].rows[0].revision="new";
+          const result=failure==="hold-batch" ? [{...batches[0],loss:"account",rows:[]},...batches.slice(1)] : batches;
+          (window as any).__releaseIdentity=()=>resolve(cmd==="list_incoming_reviews" ? result : {batches:result,
+            summary:{baseline:false,used:0,finished:0,manual:0,failed:0}});
+        });
+        return cmd==="poll_review_rules" ? {batches,summary:{baseline:true,used:0,finished:0,manual:0,failed:0}} : batches;
+      }
+      case "prepare_investigation": {
+        if(investigationMode==="missing")return later({missingSource:"Projetos/meweb"});
+        if(params.get("investigate")==="unsafe")throw "investigation_unsafe";
+        const key=a.id, previewId=crypto.randomUUID();
+        investigationTickets.set(previewId,demoKey(key));
+        return later({previewId,id:key,revision:a.revision,versionId:51,sha:"a".repeat(40),
+          project:key.startsWith("p1/")?"group/meweb":"group/service-sheet-api",authorId:11,author:key.startsWith("p1/")?"ana.silva":"bruno.lima",
+          source:"Projetos/"+(key.startsWith("p1/")?"meweb":"service-sheet-api"),recovered:false,
+          path:demoEnvironment(demoKey(key)),resume:investigations.has(demoKey(key))});
+      }
+      case "start_investigation": {
+        const key=investigationTickets.get(a.previewId);
+        if(!key)throw "expired";
+        investigationTickets.delete(a.previewId);
+        if(investigationMode==="late-start")return later(null,"denied");
+        if(investigationMode==="busy" && calls[cmd]===1)throw "investigation_busy";
+        if(investigationMode==="removed" && calls[cmd]===1){
+          investigations.delete(key);
+          throw "expired";
+        }
+        if(investigationMode==="expired" && calls[cmd]===1){
+          investigations.set(key,demoEnvironment(key));
+          throw "expired";
+        }
+        if(params.get("investigate")==="changed")throw "changed";
+        if(params.get("investigate")==="retry-start" && calls[cmd]===1)throw "investigation_temporary";
+        investigations.set(key,demoEnvironment(key));
+        return later({investigationId:key,omitted:1,files:["src/ApprovalService.cs","src/Order.cs","tests/ApprovalTests.cs"]});
+      }
+      case "read_investigation":
+        if(investigationMode==="held-metadata" || investigationMode==="held-denial" || investigationMode==="held-change" || investigationMode==="held-unconfirmed"){
+          const reason=investigationMode==="held-metadata"?"investigation_metadata_unconfirmed":investigationMode==="held-denial"?"denied":investigationMode==="held-change"?"changed":"investigation_unconfirmed";
+          return new Promise((_,reject)=>window.addEventListener("preview-release-read",()=>reject(reason),{once:true}));
+        }
+        if(investigationMode==="unconfirmed")throw "investigation_unconfirmed";
+        if(investigationMode==="late-read")return later(null,"denied");
+        if(investigationMode==="source" && calls[cmd]===2)throw "investigation_source";
+        if(params.get("investigate")==="denied")throw "denied";
+        if(calls[cmd]===2 && params.get("investigate")==="limited")throw "limited";
+        if(calls[cmd]===2 && params.get("investigate")==="temporary")throw "investigation_temporary";
+        return later({legacy:a.path==="src/Order.cs",text:a.path==="src/Order.cs"?"public record Order(decimal Total, Buyer Buyer);":
+          a.path.startsWith("tests/")?"Assert.True(service.RequiresApproval(order));":
+          "public bool RequiresApproval(Order order)\n{\n    var limit = order.Buyer.ApprovalLimit;\n    return order.Total >= limit;\n}"});
+      case "local_investigations": return [...investigations].map(([investigationId,path])=>({
+        investigationId,path,created:Date.UTC(2026,11,22),sha:cleanupInterrupted || investigationMode==="read-lock" || investigationMode==="residue"?null:investigationId.slice(0,8),
+        state:cleanupInterrupted?"removing":investigationMode==="read-lock"?"in_use":investigationMode==="residue"?"unverified":"ready"
+      }));
+      case "discard_investigation": return investigationTickets.delete(a.token);
+      case "request_cleanup": {
+        if(params.get("investigate")==="dirty")throw "investigation_extra";
+        const token=crypto.randomUUID();
+        investigationTickets.set(token,a.investigationId);
+        return later({token,environmentId:a.investigationId,path:investigations.get(a.investigationId),interrupted:cleanupInterrupted});
+      }
+      case "confirm_cleanup": {
+        const id=investigationTickets.get(a.token);
+        if(!id)throw "expired";
+        investigationTickets.delete(a.token);
+        if((investigationMode==="blocked" || investigationMode==="blocked-reader") && !cleanupInterrupted){
+          cleanupInterrupted=true;
+          investigations.set(id,demoEnvironment(id).replace("/view",investigationMode==="blocked-reader"?".removing":""));
+          throw "investigation_in_use";
+        }
+        return investigations.delete(id);
+      }
+      case "prepare_discussions": {
+        if(failure==="limited" || failure==="incomplete")throw failure;
+        if(failure==="read-denied")throw a.restore?"permission":"denied";
+        const runId=a.target.runId;
+        const outcomes=[...(demoReceipts.get(runId) ?? [])];
+        if(params.has("publish-pending") && calls[cmd]>=2) {
+          outcomes.push({index:1,state:"blocked"});
+          if(!a.drafts.length || a.drafts.some((d:Draft)=>d.index===1))
+            return later({outcomes,scanFailed:calls[cmd]===3});
+        }
+        if(failure==="hold" && a.drafts.length)return new Promise((_,reject)=>{
+          (window as any).__releaseDraft=reject;
+        });
+        if(failure==="permission" && a.drafts.length)throw "permission";
+        if(a.restore){
+          calls.restore=(calls.restore ?? 0)+1;
+          if(a.drafts.length || a.restore.some((p:any)=>"body" in p))throw "invalid";
+          if(failure==="missing-proof")return later({outcomes});
+          if(failure==="hold")return new Promise((resolve,reject)=>{
+            (window as any).__releaseDraft=(error?:string)=>error?reject(error):resolve({outcomes,restored:true});
+          });
+          if(failure==="permission")throw "permission";
+          return later({outcomes,restored:true});
+        }
+        if(!a.drafts.length)return later({outcomes});
+        if(!has("comentarios"))throw "permission";
+        if(a.drafts.some((d:Draft)=>outcomes.some(r=>r.index===d.index)))throw "already";
+        const previewId=crypto.randomUUID();
+        demoPreviews.set(previewId,{runId,drafts:structuredClone(a.drafts)});
+        if(failure==="preview")return new Promise(resolve=>{
+          (window as any).__releasePreview=()=>resolve({previewId,drafts:structuredClone(a.drafts),outcomes});
+        });
+        return later({previewId,drafts:structuredClone(a.drafts),outcomes,prior:params.has("publish-prior")?{0:501}:{}});
+      }
+      case "discard_discussions": return demoPreviews.delete(a.previewId);
+      case "publish_discussions": {
+        const saved=demoPreviews.get(a.previewId);
+        if(!saved)throw "expired";
+        demoPreviews.delete(a.previewId);
+        if(params.has("publish-expired") && calls[cmd]===1)throw "expired";
+        const results=saved.drafts.map<Outcome>(({index},i)=>i===0?{index,state:"sent",noteId:500+index}:
+          failure==="after-first"?{index,state:"failed",reason:"credential_unconfirmed"}:
+          params.has("publish-changed")?{index,state:"failed",reason:"changed"}:{index,state:i===1?"uncertain":"notAttempted"});
+        demoReceipts.set(saved.runId,[...(demoReceipts.get(saved.runId)??[]),...results.filter(r=>r.state!=="notAttempted")]);
+        return later(results);
+      }
+      case "read_review_diff": {
+        if(failure==="read_review_diff:not_requested")throw "not_requested";
+        if(failure==="read_review_diff:denied")throw "denied";
+        if(investigationMode==="unconfirmed" && calls[cmd]===2)throw "limited";
+        if(investigationMode==="unconfirmed" && [3,4].includes(calls[cmd]))throw "investigation_unconfirmed";
+        const problem = params.get("diff");
+        if (problem === "removed" && a.id === "p1/4821") return Promise.reject("not_requested");
+        if (problem === "changed" || problem === "denied") return Promise.reject(problem);
+        const approval = !!draftQueue || a.id.startsWith("p1/");
+        const newPath = approval ? "src/ApprovalService.cs" : "src/BranchPreferences.cs";
+        const statements: [number|null,number|null,string][] = approval ? [
+          [40,40,"public bool RequiresApproval(Order order)"],
+          [41,41,"{"],
+          [42,42,"    var limit = order.Buyer.ApprovalLimit;"],
+          [43,null,"    return order.Total > limit;"],
+          [null,43,"    return order.Total >= limit;"],
+          [44,44,"}"],
+        ] : [[12,12,"foreach (var branch in branches)"], [13,13,"{"],
+          [14,null,"    Save(branch);"], [null,14,"    Save(branch, preferences);"], [15,15,"}"]];
+        const profile = readProfiles(undefined).find(p=>p.id==="review")!;
+        const data:ReviewSnapshot = {
+          id:a.id, revision:a.revision, receipt:"sample", profile,
+          blocked:problem==="unsafe" ? "unsafe" : problem==="newer" ? "newer_history" : null,
+          recovered:problem==="recovered",
+          runner:{installed:problem==="unsupported" ? "2.1.999" : "2.1.353",verified:["2.1.353"]},
+          history:demoRuns.filter(r=>r.reviewId===a.id && !r.card),
+          diff:{versionId:51,omitted:approval ? ["assets/approval.png · Arquivo binário"] : [],files:[
+            {oldPath:newPath,newPath,reason:null,lines:statements.map(([old,n,text])=>({old,new:n,text}))},
+            ...(approval ? [{oldPath:"assets/approval.png",newPath:"assets/approval.png",lines:[],reason:"Arquivo binário"}] : []),
+          ]},
+        };
+        if (problem === "unavailable" || failure==="empty-patch") data.diff = {versionId:51,files:[],omitted:["Confira os arquivos no GitLab."]};
+        if(failure==="hold-diff")return new Promise((resolve,reject)=>{
+          (window as any).__releaseDiff=(reason?:string)=>reason?reject(reason):resolve(data);
+        });
+        return later(data);
+      }
+      case "clear_review_history": return (async()=>{
+        if(failure==="hold-clear")await new Promise<void>((resolve,reject)=>{
+          (window as any).__releaseClear=(code?:string)=>code?reject(code):resolve();
+        });
+        for(let i=demoRuns.length-1;i>=0;i--) {
+          if (demoRuns[i].reviewId===a.id && (demoRuns[i].revision!==a.revision)===a.previous) demoRuns.splice(i,1);
+        }
+        for (const key of grants.keys()) {
+          if (!key.startsWith("[")) continue;
+          const [id,revision]=JSON.parse(key);
+          if (id===a.id && (revision!==a.revision)===a.previous) grants.delete(key);
+        }
+        return null;
+      })();
+      case "reset_review_schedule":
+      case "clear_review_link": return;
+      case "revoke_review_context":
+        for (const [key,id] of grants) if (a.grantId==="all" || a.grantId===id) grants.delete(key);
+        return null;
+      case "review_requirement": {
+        if (!EDITION.mepro || params.get("diff")==="nocard") return Promise.reject("requirement");
+        const {id,revision,key,action}=a;
+        if (action==="review" || action==="project") {
+          if (a.stamp!==key+"-preview") return Promise.reject("context_changed");
+          grants.set(action==="project" ? id.split("/")[0] : JSON.stringify([id,revision,key]),crypto.randomUUID());
+        }
+        if(action==="check" && failure==="card-temporary")throw "rate_limited";
+        if(action==="check" && failure==="new-grant")grants.set(id.split("/")[0],crypto.randomUUID());
+        const grant=permission(id,revision,key);
+        if (action==="check" && !grant) return null;
+        if (action==="check" && failure==="card-origin")throw "investigation_unconfirmed";
+        if (action==="check" && params.get("diff")==="recheckfailed") return later(null,"context_changed");
+        calls.mockDescription=(calls.mockDescription ?? 0)+1;
+        const response={id,revision,key,stamp:failure==="new-stamp"?"changed":key+"-preview",grant:grant ?? null,project:grants.has(id.split("/")[0]),
+          description:key==="PI-6034" ? "Pedir aprovação adicional somente quando o total ultrapassar o limite do comprador.\n\nCritério de aceite\nUm pedido no valor exato do limite deve seguir direto." : "Conferir as preferências antes de salvar cada filial.",
+          history:failure==="no-history"?[]:demoRuns.filter(r=>r.reviewId===id && r.card && r.card.grant===grant && r.card.key===key)};
+        if (action==="check" && failure==="hold-context")return new Promise((resolve,reject)=>{
+          (window as any).__releaseDiff=(reason?:string)=>reason?reject(reason):resolve(response);
+        });
+        return response;
+      }
+      case "analyze_review": {
+        // Keep Cancel focused until the delayed read interrupts this simulated run.
+        if(investigationMode==="held-unconfirmed"){
+          return new Promise((_,reject)=>window.addEventListener("preview-cancel-"+a.runId,()=>reject("interrupted"),{once:true}));
+        }
+        if (params.get("diff")==="policyfailed") return Promise.reject("unsafe_policy_failed");
+        const approval = !!draftQueue || a.id.startsWith("p1/");
+        const { file:_,side,line,...details } = demoClaude.privateReview.structured_output.findings[0];
+        const path = "src/ApprovalService.cs";
+        const run: ReviewRun = { id:a.runId,revision:a.revision,reviewId:a.id,origin:"manual",createdAt:Date.now(),
+          state:approval ? "partial":"complete", omitted:approval ? ["assets/approval.png · Arquivo binário"] : [],
+          inputTokens:750,outputTokens:110,findings:approval ? [{...details,position:{oldPath:path,newPath:path,side:side as "new",line}}] : [] };
+        if(approval && params.has("publish"))run.findings.push({
+          impact:"A comparação anterior dispensava aprovação no valor exato.",
+          evidence:"A remoção altera o comportamento no limite.",
+          suggestion:"Podemos cobrir esse caso com um teste de regressão?",
+          test:"Compare um pedido no limite antes e depois da alteração.",
+          position:{oldPath:path,newPath:path,side:"old",line:43}
+        });
+        const {question,card}=a.request ?? {};
+        if (card) {
+          if (params.get("diff")==="badkey") return Promise.reject("context_key");
+          if (card.grant!==permission(a.id,a.revision,card.key) || params.get("diff")==="cardchanged")
+            return Promise.reject("context_changed");
+          run.card={key:card.key,grant:card.grant};
+        }
+        if (question) {
+          run.findings=[];
+          const answer = !approval ? "Confira se a segunda filial recebe as preferências. A chamada de gravação mudou na linha 14."
+            : /reproduzir/i.test(question) ? "1. Configure o limite do comprador em **100**.\n2. Crie um pedido de **100**.\n3. Confira se a aprovação extra é solicitada. A condição atual inclui o valor do limite."
+            : /que teste/i.test(question) ? demoClaude.privateAnswer.structured_output.answer
+            : card ? "O requisito deixa passar pedidos iguais ao limite. Na linha 43, `>=` exige aprovação também nesse caso. **Sugestão** · use `>` e teste o valor exato."
+            : demoClaude.privateAnswer.structured_output.answer;
+          run.turn={question,answer};
+        }
+        return new Promise((resolve,reject)=>setTimeout(()=>{
+          if (cancelledRuns.delete(a.runId)) { reject("interrupted"); return; }
+          if (params.get("diff")==="ended" && a.id === "p1/4821") {
+            demoRuns.unshift({...run, state:"not_requested", findings:[], inputTokens:null, outputTokens:null});
+            reject("not_requested");
+            return;
+          }
+          if (params.get("diff")==="revoked") { reject("denied"); return; }
+          if (params.get("diff")==="malformed") { reject("malformed"); return; }
+          demoRuns.unshift(run);
+          resolve(run);
+        },900));
+      }
+      case "cancel_review_run":
+        if(investigationMode==="held-unconfirmed"){
+          window.dispatchEvent(new Event("preview-cancel-"+a.runId));
+          return null;
+        }
+        cancelledRuns.add(a.runId);
+        return null;
+      case "set_review_done":
+        if (a.done) completed.add(a.id);
+        else completed.delete(a.id);
+        return null;
       case "gitlab_status":
-        return vitrine ? null : { username: "joao", name: "João", scopes: [params.has("comentarios") ? "api" : "read_api"], expiresAt: null };
+        if(failure==="hold-profile")return new Promise(resolve=>{
+          (window as any).__releaseIdentity=()=>resolve({userId:7,username:"renewed",scopes:["api"]});
+        });
+        if(failure==="gitlab_status:no-token")return null;
+        if(failure==="gitlab_status:offline")throw "offline";
+        if (params.has("account-error")) throw "Conta indisponível";
+        return vitrine || params.has("disconnected") ? null : { userId:failure==="other-profile"?8:7, username: failure==="renewed"?"renewed":"joao", name: "João", scopes: [has("comentarios") ? "api" : "read_api"], expiresAt: null };
       case "gitlab_reply":
+        if (params.has("hold-reply")) return new Promise((resolve, reject) => {
+          (window as any).__resolveReply = resolve;
+          (window as any).__rejectReply = reject;
+        });
         return `Respostas enviadas no MR: ${(a.replies as { thread: string; resolve: boolean }[]).map((r) => r.thread + (r.resolve ? " (resolvido)" : "")).join(", ")}.`;
+      case "mepro_report_options": {
+        const q = a.query as OptionQuery;
+        const fault = params.get("listas");
+        if (fault === "empty") return [];
+        if (fault) return Promise.reject({ code: fault });
+        return later(reportGroups(q));
+      }
+      case "cancel_report":
+        return null;
+      case "read_report_snapshot": {
+        const error = params.get("relatorio") ?? (calls[cmd] > 1 && params.has("refresh-fails") ? "incomplete" : null);
+        if (error) return Promise.reject({ code: error });
+        const request = a.request as FixedReport;
+        const now = Date.now();
+        const mine = request.kind === "myHygiene";
+        const projects = mine ? request.projectCodes : request.selection.projectCodes;
+        const source = mine ? myReportCards : reportTeams.get(request.selection.team) ?? [];
+        const rows = source.filter(row => projects.includes(row.project) &&
+          (request.types.mode === "include") === request.types.values.includes(row.type)
+        ).map(row => ({
+          ...row,
+          updatedAt: new Date(now - (demoTeam.checkedAt - Date.parse(row.updatedAt))).toISOString(),
+          ...(mine ? { team: myTeamFor(row.key),
+            sprint: row.key === "DEMO-12" || row === paymentsCard ? row.sprint : "", blocked: undefined } :
+            request.groupBy === "assignee" ? { assignee: row.project === "ALFA" ? "Ana Demo" : "Caio Demo" } : {}),
+        }));
+        const data = { rows, total: rows.length, checkedAt: now, sprintCountsVerified: !mine,
+          readCount: mine ? projects.length : 3 };
+        const facts = routineFacts(buildTeamReport(data, request, now), mine);
+        return later({ ...data, routine:{ revision:a.id, facts } });
+      }
+      case "claim_reminder": return true;
+      case "routine_agenda": {
+        if(!EDITION.mepro) return Promise.reject("denied");
+        const {op,id,plan}=a.cmd;
+        if(op==="list"){
+          if(params.has("agenda-errors") && !pendingLists++) throw "busy";
+          return later(structuredClone(blockedAgenda?[{id:"blocked",blocked:true},...scheduled]:scheduled));
+        }
+        if(op==="tick" && params.has("agenda-retry") && !attempts++)throw "busy";
+        if(op==="stop" && id==="blocked")blockedAgenda=false;
+        if(op==="stop") scheduled=scheduled.filter(j=>j.id!==id);
+        if(op==="add"){
+          if(plan.request.kind!=="myHygiene")return Promise.reject("invalid");
+          scheduled.push({id:crypto.randomUUID(),at:0,checked:0,state:"ready",plan});
+        }
+        const row=scheduled.find(j=>j.id===id);
+        if(row){
+          row.at=Date.now();row.checked=row.at;
+          if(op==="execute" && params.has("agenda-errors") && !attempts++){
+            row.state="limited";row.pending="retry";
+            return later(null);
+          }
+          if(op==="dismiss"){row.state="dismissed";row.pending=null;}
+          else if(op==="tick" && row.plan.mode==="ask"){row.state="ask";row.pending=crypto.randomUUID();}
+          else {
+            row.pending=null;row.state="done";
+            return later({facts:{"Itens de trabalho":4,"Sem time":1},brief:row.plan.writing?{omitted:0,lines:[{source:"Sem time",text:"Quais itens precisam de um time?"}]}:undefined});
+          }
+        }
+        return later(null);
+      }
+      case "compose_report": {
+        const scenario = params.get("routine");
+        const lines = [{ source:"Itens de trabalho", text:"Qual entrega precisa de uma decisão hoje?" }];
+        const partial = scenario === "partial";
+        return later({ lines, omitted:partial ? 1 : 0 }, partial ? undefined : scenario ?? undefined)
+          .then(brief => cancelledRuns.has(a.runId) ? Promise.reject("cancelled") : brief);
+      }
       case "mepro_status":
         return true;
       case "mepro_cards":
-      case "mepro_my_cards":
-        return [
+      case "mepro_my_cards": {
+        const cards = [
           { key: "PF-1234", titulo: "Corrigir cálculo de frete", tipo: "Tarefa", status: "In Development", statusCategoria: "in_progress", responsavelNome: "Ana Souza", paiKey: "PI-6024" },
           { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
           ...(a.keys ? hierarchy : [byKey["PI-6024"]]),
         ]
-          .map((c) => ({ ...c, status: moved[c.key] ?? c.status }))
+          .map((c) => ({ ...c, status: params.has("qa-auto") && c.key === "PF-1234" ? "Return QA" : moved[c.key] ?? c.status }))
           .filter((c) => !a.keys || a.keys.includes(c.key));
+        return cmd === "mepro_cards" ? { connection: 1, cards } : cards;
+      }
+      case "mepro_deployed":
+        return "unknown";
+      case "mepro_transitions":
+        return ["In Development", "Code Review", "Revisão de Código", "Waiting for Build", "Ready for Testing"];
       case "mepro_transition":
         return (moved[a.key] = a.status);
       case "mepro_issue":
@@ -297,7 +936,7 @@ mockIPC(
         return (a.paths as string[]).map((p) => `anexos/${p.split(/[\\/]/).pop()}`);
       // Resposta das ferramentas do MCP do app (ex.: create_task): fica em window.__mcpReplies.
       case "mcp_respond":
-        ((window as any).__mcpReplies ??= []).push({ ok: a.ok, text: a.text });
+        ((window as any).__mcpReplies ??= []).push({ requestId: a.requestId, ok: a.ok, text: a.text });
         return null;
       case "pdd_prepare":
         return `C:/Users/joao/AppData/Local/ME.Maestro/pdd/${a.key}`;
@@ -311,7 +950,24 @@ mockIPC(
       case "repo_issue":
         return { key: `#${a.number}`, title: "Exportar faturas em CSV", body: "Detalhes", url: "https://github.com/x/y/issues/1", kind: "enhancement", status: "open" };
       case "review_status":
-        return ((r: any) => r && { headSha: MOCK_SHA, ...r })((window as any).__review?.(a.branch) ?? null);
+        if (params.has("redirect-lookup") && a.branch === "feature/PI-6037")
+          throw "GitLab respondeu 301. Confira o endereço do GitLab em Configurações e o origin do projeto.";
+        if (params.has("failed-lookup") && a.branch === "feature/PI-6037" && !calls.failedLookup) {
+          calls.failedLookup = 1;
+          throw "Leitura interrompida";
+        }
+        const review = ((r: any) => r && {
+          headSha: MOCK_SHA,
+          gitlab: r.provider === "gitlab" ? {
+            role: "self", accountId: 7, project: "g/r",
+            projectId: params.has("automacoes") || params.has("baseNotice") ? 101 + projects.findIndex(p => p.id === (store.sessions as any[])?.find(s => s.cwd === a.path)?.projectId) : 17,
+            instance: params.has("automacoes") || params.has("baseNotice") ? a.gitlabUrl : "https://gitlab.com",
+            iid: r.number, branch: a.branch, targetBranch: r.targetBranch, headSha: r.headSha ?? MOCK_SHA, mergeCommitSha: null,
+          } : undefined, ...r,
+        })((window as any).__review?.(a.branch) ?? null);
+        if (params.has("pending-lookup") && a.branch === "feature/PI-6037" && !(window as any).__releaseLookup)
+          return new Promise(resolve=>{ (window as any).__releaseLookup = () => resolve(review); });
+        return review;
       case "review_details":
       case "mepro_return_details":
         return "";
@@ -327,12 +983,13 @@ mockIPC(
         return ["main", "develop"];
       // A branch da sessão salva (o quadro relê a cada atualização); senão develop.
       case "git_branch":
+        if (a.path === lastWorktree && lastBranch) return lastBranch;
         return (store.sessions as any[] | undefined)?.find((x) => x.cwd === a.path)?.branch ?? "develop";
       case "repo_config_read":
         return null;
       case "orca_config_read":
         // O meweb de exemplo tem orca.yaml e .worktreeinclude.
-        return a.repo.includes("meweb")
+        return !params.has("new-worktree") && a.repo.includes("meweb")
           ? { found: true, setup: "dotnet restore", archive: "docker compose down", waitForSetup: false, sharedDirectories: ["dotNET/packages"], include: [".env", ".vscode/settings.json"], warnings: [] }
           : { found: false, setup: null, archive: null, waitForSetup: false, sharedDirectories: [], include: [], warnings: [] };
       case "worktree_safety":
@@ -360,7 +1017,9 @@ mockIPC(
       case "worktree_create":
         if ((window as any).__failWorktree) return later(null, (window as any).__failWorktree);
         lastWorktree = `C:/wt/${a.task}/${a.repo.split("/").pop()}`;
-        return later({ path: lastWorktree, branch: a.branch, main: false });
+        if (params.has("new-worktree")) lastBranch = a.branch;
+        return later({ path: lastWorktree, branch: a.branch, main: false,
+          base:a.existing ? undefined : (a.base ?? "develop").replace(/^origin\//,"") });
       case "pty_spawn": {
         ((window as any).__spawns ??= []).push(a);
         if (a.shell) {
@@ -368,6 +1027,13 @@ mockIPC(
           return null;
         }
         const r = a.resume;
+        // Aba do Codex: só o aviso do que abriria (a linha real tem hooks e MCP por -c).
+        if (a.codex) {
+          const args = [a.codex.model && `-m ${a.codex.model}`, a.codex.effort && `-c model_reasoning_effort="${a.codex.effort}"`].filter(Boolean).join(" ");
+          setTimeout(() => emit("pty://output", { id: a.id, data: `\x1b[2m$ codex${r ? ` resume ${r.sessionId}` : ""} ${args} (+ hooks e MCP do Maestro)\x1b[0m\r\n\r\n\x1b[1m>_ OpenAI Codex\x1b[0m\r\n\x1b[2mdirectory: ${a.cwd}\x1b[0m\r\n\r\n› ` }), 50);
+          if (a.codex.model) setTimeout(() => emit("pty://usage", { id: a.id, model: a.codex.model, modelId: a.codex.model, effort: a.codex.effort, contextPercent: null, fiveHour: null, sevenDay: null }), 120);
+          return null;
+        }
         // Concessão do PDD: o autoMode vai no --settings; aqui só o aviso.
         const grant = a.grant ? `\x1b[2m  --append-system-prompt "${a.grant.systemPrompt}"\x1b[0m\r\n\x1b[2m  autoMode.allow: ${a.grant.autoMode.allow.length} · hard_deny: ${a.grant.autoMode.hard_deny.length}\x1b[0m\r\n` : "";
         const text = r
@@ -384,6 +1050,7 @@ mockIPC(
         if (vitrine && params.has("central") && a.id === "v7")
           setTimeout(() => window.preview.activity("v7", "finished", "Atualização concluída"), 350);
         if (r) setTimeout(() => emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId }), 120);
+        if (demo && DEMO[a.id]) setTimeout(DEMO[a.id], 400);
         return null;
       }
       case "__unused_pty_spawn":
@@ -392,6 +1059,7 @@ mockIPC(
         setTimeout(() => emit("pty://exit", { id: a.id }), 30);
         return null;
       case "pty_write": {
+        if (params.has("automacoes")) ((window as any).__ruleWrites ??= []).push({ id: a.id, data: a.data });
         // Shift+Tab: avança o modo e redesenha o rodapé, como o Claude Code.
         if (a.data === "\x1b[Z") {
           const cycle = ["default", "acceptEdits", "plan", "auto"];
@@ -443,10 +1111,13 @@ mockIPC(
           ignoreCase: true, paths: common ? ["src/Services/PedidoService.cs"] : [] });
       }
       case "git_summary":
+        if (params.has("failed-summary")) throw "Git indisponível";
         return (window as any).__gitSummary ?? {
-          base: a.base ?? "develop",
+          base: a.base ?? "develop", counted:true,
+          branch:a.root === lastWorktree && lastBranch ? lastBranch : (store.sessions as any[] | undefined)?.find(s=>s.cwd===a.root)?.branch ?? "develop",
+          headSha:MOCK_SHA,baseSha:"b".repeat(40),baseRef:"refs/remotes/origin/" + (a.base ?? "develop"),
           ahead: 3,
-          behind: 1,
+          behind: params.has("baseNotice") ? 2 : 1,
           files: vitrine ? [
             { path: "src/Controllers/PedidoController.cs", added: 64, removed: 21 },
             { path: "src/Models/Cliente.cs", added: 18, removed: 6 },
@@ -590,6 +1261,39 @@ declare global {
     };
   }
 }
+
+/** ?demo: como cada aba acorda (estado, resumo, modelo e limites de uso). */
+const limits = (ctx: number, five: number, seven: number) => ({
+  contextPercent: ctx, fiveHour: { usedPercentage: five, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 }, sevenDay: { usedPercentage: seven, resetsAt: Math.floor(Date.now() / 1000) + 4 * 86400 },
+});
+const DEMO: Record<string, () => void> = {
+  // Maestro do PDD coordenando as abas.
+  m1: () => {
+    void window.preview.usage("m1", { model: "Fable 5.2", modelId: "claude-fable-5-2", effort: "high", ...limits(38, 46, 22) });
+    void window.preview.activity("m1", "working", "Coordenando 6 abas do PI-5877");
+  },
+  // Pedido de aprovação na conversa (aparece em "Precisa de você").
+  r1: () => {
+    void window.preview.usage("r1", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "high", ...limits(61, 48, 23), costUsd: 1.84, linesAdded: 42, linesRemoved: 9 });
+    void window.preview.chat("r1", true);
+  },
+  r2: () => {
+    void window.preview.usage("r2", { model: "Sonnet 5.5", modelId: "claude-sonnet-5-5", effort: "medium", ...limits(12, 47, 22) });
+    void window.preview.activity("r2", "error", "Paginação da API", "Rate limit: tente de novo em 2 min");
+  },
+  r4: () => void window.preview.activity("r4", "finished", "Exportação em lote pronta; pode commitar"),
+  r5: () => {
+    void window.preview.usage("r5", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "xhigh", ...limits(83, 48, 23) });
+    void window.preview.activity("r5", "working", "Separando a validação de rateio da de limite");
+  },
+  r6: () => {
+    void window.preview.usage("r6", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "high", ...limits(44, 48, 23) });
+    void window.preview.activity("r6", "working", "Corrigindo os 2 testes do FrsService");
+  },
+  r7: () => void window.preview.activity("r7", "input", "Pergunta: qual nível de FRS vale para filiais?"),
+  b1: () => void window.preview.activity("b1", "finished", "Flag Emissor respeitada no meweb; MR aprovado"),
+  b2: () => void window.preview.activity("b2", "working", "Investigando o pipeline que falhou"),
+};
 
 let permissionId = 0;
 

@@ -6,6 +6,7 @@ import {
   baseName,
   CHANGE_LABEL,
   changedDirs,
+  changesNotice,
   detectEol,
   dirName,
   flattenTree,
@@ -794,6 +795,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   };
 
   const changeCount = panel.changes.length;
+  const changeNotice = changesNotice(changeCount, panel.changesUnavailable);
   const inChanges = activeTab ? changeOf.get(activeTab.path) : undefined;
 
   return (
@@ -1057,7 +1059,11 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
                 )}
               </div>
             )}
-            {changeCount === 0 && <div className="code-note">Nenhuma alteração desde o último commit.</div>}
+            {changeNotice && (
+              <div className={panel.changesUnavailable ? "error" : "code-note"} role="status">
+                {changeNotice}
+              </div>
+            )}
             {panel.changes.map((c) => (
               <button
                 type="button"

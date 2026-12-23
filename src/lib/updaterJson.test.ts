@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error script em JS puro, usado pelo CI de release
-import { EDITIONS, manifest } from "../../scripts/updater-json.mjs";
+import { EDITIONS, compareVersions, manifest, nextBeta } from "../../scripts/updater-json.mjs";
 
 const assets = [
   "Maestro_0.2.0_x64-setup.exe",
@@ -30,5 +30,24 @@ describe("latest.json do atualizador", () => {
     const m = manifest(assets, {}, { ...o, prefix: "Maestro" });
     expect(m.platforms).toEqual({});
     expect(m.version).toBe("0.2.0");
+  });
+});
+
+describe("canal Beta", () => {
+  it("compara versões: a estável passa à frente das betas dela", () => {
+    expect(compareVersions("0.5.0", "0.5.0-beta.3")).toBeGreaterThan(0);
+    expect(compareVersions("0.5.0-beta.10", "0.5.0-beta.9")).toBeGreaterThan(0);
+    expect(compareVersions("0.4.2", "0.5.0-beta.1")).toBeLessThan(0);
+    expect(compareVersions("v0.5.0", "0.5.0")).toBe(0);
+  });
+
+  it("próxima beta: sobe o patch se a versão já saiu e soma 1 ao último beta", () => {
+    expect(nextBeta("0.4.1", ["v0.4.1", "v0.4.0"])).toBe("0.4.2-beta.1");
+    expect(nextBeta("0.5.0", ["v0.4.1", "v0.5.0-beta.1", "v0.5.0-beta.2"])).toBe("0.5.0-beta.3");
+    expect(nextBeta("0.5.0", ["v0.5.0-beta.10", "v0.5.0-beta.9"])).toBe("0.5.0-beta.11");
+  });
+
+  it("cada edição tem o seu json do canal Beta", () => {
+    expect(EDITIONS.map((e: { beta: string }) => e.beta)).toEqual(["latest-beta.json", "latest-me-beta.json"]);
   });
 });

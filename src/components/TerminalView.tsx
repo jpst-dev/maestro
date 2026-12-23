@@ -30,6 +30,8 @@ type Props = {
   shell?: boolean;
   /** Concessão do PDD para o Claude desta aba (só vale ao abrir). */
   grant?: GrantSpec | null;
+  /** Aba do Codex: abre o `codex` no lugar do `claude` (claudeArgs = extras do Codex). */
+  codex?: { model: string | null; effort: string | null; bypassHookTrust: boolean } | null;
   generation?: number;
   onStarting?: (id: string, generation: number, grant: string) => void;
   /** `grant` é a identidade da concessão que foi de fato nesta abertura. */
@@ -37,7 +39,7 @@ type Props = {
   onSpawnError: (id: string, generation: number, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, grant, generation = 0, onStarting, onStarted, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, grant, codex, generation = 0, onStarting, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   // Arquivo colado ou solto entra como @caminho no Claude; no terminal comum, entre aspas.
   const typePaths = (paths: string[]) => {
@@ -75,6 +77,7 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       resume: resume ?? null,
       shell,
       grant: grant ?? null,
+      codex: codex ?? null,
     })
       .then(() => onStarted(sessionId, generation, stamp))
       .catch((e) => {

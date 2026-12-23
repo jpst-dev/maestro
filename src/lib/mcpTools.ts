@@ -1,6 +1,7 @@
+import { agentName, isCodex } from "./codex";
 import type { Project, Session, TaskTarget, Worktree } from "../types";
 import { samePath } from "./projects";
-import { cardStatus, crFooter, crOf, type BuildState, type ChangeState } from "./board";
+import { reviewCardStatus, crFooter, crOf, observedCr, type BuildState, type ChangeState } from "./board";
 import type { ChatItem } from "./chat";
 import { commitPrefix, roundedMinutes, workedMs } from "./worktime";
 import { lookOf, LOOK_LABEL } from "./attention";
@@ -54,6 +55,32 @@ export type McpContext = {
 };
 
 export type ThreadReplyInput = { thread: string; body: string; resolve: boolean };
+
+/** Só devolve um erro ao editor quando ainda é seguro oferecer outro envio. */
+export function handleThreadReplyError(
+  error: unknown,
+  request: { resolve: (text: string) => void; reject: (text: string) => void },
+  ui: { close: () => void; refresh: () => void; warn: (text: string) => void },
+): string | null {
+  const msg = String(error).replace(/^Error: /, "");
+  const uncertain = "gitlab_write_uncertain:";
+  // A incerteza prevalece mesmo quando parte do lote já foi confirmada.
+  if (msg.startsWith(uncertain)) {
+    const warning = msg.slice(uncertain.length);
+    request.reject(warning);
+    ui.close();
+    ui.refresh();
+    ui.warn(warning);
+    return null;
+  }
+  if (msg.includes("Já saíram")) {
+    request.resolve(`Envio parcial: ${msg}`);
+    ui.close();
+    ui.refresh();
+    return null;
+  }
+  return msg;
+}
 
 export type ToolResult = { ok: boolean; text: string };
 
@@ -131,7 +158,8 @@ const sessionNotFound = (arg: unknown, ctx: McpContext): ToolResult => ({
 /** PR/MR da sessão em poucas palavras, para o Claude acompanhar sem abrir o quadro. */
 function prOf(s: Session, ctx: McpContext) {
   const state = ctx.changes?.[s.id];
-  const cr = crOf(state);
+  const cr = observedCr(state);
+  if (cr && !crOf(state)) return { ref: crFooter(cr), title: cr.title, url: cr.webUrl, readOnly: true, role: cr.gitlab?.role ?? "unknown" };
   if (!cr) return state && "error" in state ? { error: state.error } : null;
   return { ref: crFooter(cr), title: cr.title, url: cr.webUrl, ci: cr.ci, review: cr.review, conflict: cr.conflict || undefined, comments: cr.comments, blocker: cr.blocker ?? undefined };
 }
@@ -186,7 +214,8 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
             parent: s.parent ?? null,
             work: s.work ?? null,
             kind: s.kind ?? null,
-            board: cardStatus(s, crOf(ctx.changes?.[s.id]), ctx.builds?.[s.id]).label,
+            agent: agentName(s),
+            board: reviewCardStatus(s, ctx.changes?.[s.id], ctx.builds?.[s.id]).label,
             pr: prOf(s, ctx),
             thisSession: s.id === ctx.sessionId || undefined,
           })),
@@ -210,11 +239,18 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         parent: s.parent ?? null,
         work: s.work ?? null,
         kind: s.kind ?? null,
+        agent: agentName(s),
         pr: prOf(s, ctx),
       });
+      // Aba do Codex: o app não lê o histórico dele; vale o último pedido e a última resposta (hooks).
+      const codexTalk = isCodex(s) && (s.summary || s.lastMessage)
+        ? [s.summary && `Último pedido: ${s.summary}`, s.lastMessage && `Última resposta do Codex:\n${s.lastMessage}`].filter(Boolean).join("\n\n")
+        : null;
       const talk = items.length
         ? conversationText(items, last)
-        : s.status === "paused"
+        : codexTalk
+          ? codexTalk
+          : s.status === "paused"
           ? "(aba pausada: a conversa só é lida quando o usuário abre a aba)"
           : "(sem conversa ainda)";
       return { ok: true, text: `${head}\n\nÚltimas mensagens:\n\n${talk}` };
@@ -230,7 +266,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         working: "está trabalhando agora; mande quando ela terminar (veja o estado em list_sessions)",
         input: "está esperando uma resposta do usuário (aprovação ou pergunta); digitar agora responderia por ele",
         paused: "está pausada; o usuário precisa abrir a aba para o Claude dela voltar",
-        exited: "está com o Claude encerrado",
+        exited: `está com o ${agentName(s)} encerrado`,
       };
       if (why[s.status]) return { ok: false, text: `A sessão "${s.title}" ${why[s.status]}.` };
       const from = ctx.sessions.find((x) => x.id === ctx.sessionId);
@@ -246,7 +282,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       } catch (e) {
         return { ok: false, text: `Não foi possível mandar: ${String(e)}` };
       }
-      return { ok: true, text: `Mensagem enviada ao Claude da sessão "${s.title}". Acompanhe com read_session.` };
+      return { ok: true, text: `Mensagem enviada ao ${agentName(s)} da sessão "${s.title}". Acompanhe com read_session.` };
     }
 
     case "commit_info": {
@@ -290,6 +326,10 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (!replies.length) return { ok: false, text: "Nenhuma resposta: informe replies com thread e body." };
       if (replies.length !== list.length) return { ok: false, text: "Toda resposta precisa de thread (id do fio) e body." };
       if (!ctx.replyThreads) return { ok: false, text: "O GitLab não está conectado no Maestro (Configurações › Integrações)." };
+      const cr = crOf(ctx.changes?.[s.id]);
+      if (cr?.provider !== "gitlab" || cr.state !== "open" || cr.gitlab?.branch !== s.branch || s.kind === "investigation") {
+        return { ok: false, text: "Esta sessão não tem um MR aberto com autoria confirmada. Atualize o quadro." };
+      }
       return { ok: true, text: await ctx.replyThreads(s.id, replies) };
     }
 

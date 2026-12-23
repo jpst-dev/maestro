@@ -87,6 +87,9 @@ pub struct Activity {
     /// Modo de permissão em uso (default, plan, acceptEdits...).
     #[serde(rename = "permissionMode")]
     pub permission_mode: Option<String>,
+    /// Última resposta do agente (hook `Stop`), para outra aba ler sem o histórico.
+    #[serde(rename = "lastMessage")]
+    pub last_message: Option<String>,
     #[serde(skip)]
     agents: BTreeSet<String>,
 }
@@ -102,6 +105,7 @@ impl Default for Activity {
             claude_session: None,
             transcript: None,
             permission_mode: None,
+            last_message: None,
             agents: BTreeSet::new(),
         }
     }
@@ -222,6 +226,7 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
     if let Some(id) = s("session_id").filter(|id| is_session_id(id) && a.claude_session.as_deref() != Some(*id)) {
         a.claude_session = Some(id.to_string());
         a.transcript = None;
+        a.last_message = None;
     }
     if let Some(t) = s("transcript_path").filter(|t| !t.is_empty()) {
         a.transcript = Some(t.to_string());
@@ -282,6 +287,9 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
         "Stop" => {
             a.status = Status::Finished;
             a.tool = None;
+            if let Some(m) = s("last_assistant_message").map(str::trim).filter(|m| !m.is_empty()) {
+                a.last_message = Some(m.chars().take(LAST_MESSAGE_CHARS).collect());
+            }
         }
         "StopFailure" => {
             a.status = Status::Error;
@@ -310,6 +318,9 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
     a.subagents = a.agents.len();
     *a != before
 }
+
+/// Tamanho máximo da última resposta guardada.
+const LAST_MESSAGE_CHARS: usize = 6000;
 
 /// Id de conversa seguro para ir na linha de comando (o Claude usa UUID).
 pub fn is_session_id(id: &str) -> bool {
@@ -494,6 +505,34 @@ mod tests {
         assert!(!apply_event(&mut a, &json!({"hook_event_name":"PostToolUse"})));
         assert_eq!(a.status, Status::Finished);
         assert_eq!(a.summary.as_deref(), Some("Corrige o login"));
+    }
+
+    #[test]
+    fn eventos_do_codex() {
+        // Formato do codex-cli 0.179.0 (ids e caminhos fictícios).
+        let mut a = Activity::default();
+        let base = |name: &str| json!({"session_id":"01a29725-b9c3-7870-aa43-b7bc44e46438","transcript_path":"/x/.codex/sessions/2026/12/21/rollout-01a29725.jsonl","cwd":"/w","hook_event_name":name,"model":"gpt-5.5","permission_mode":"default"});
+        let mut start = base("SessionStart");
+        start["source"] = json!("startup");
+        apply_event(&mut a, &start);
+        assert_eq!(a.status, Status::Idle);
+        assert_eq!(a.claude_session.as_deref(), Some("01a29725-b9c3-7870-aa43-b7bc44e46438"));
+        let mut prompt = base("UserPromptSubmit");
+        prompt["prompt"] = json!("Revise o plano");
+        prompt["turn_id"] = json!("t1");
+        apply_event(&mut a, &prompt);
+        assert_eq!(a.status, Status::Working);
+        assert_eq!(a.summary.as_deref(), Some("Revise o plano"));
+        let mut ask = base("PermissionRequest");
+        ask["tool_name"] = json!("Bash");
+        apply_event(&mut a, &ask);
+        assert_eq!(a.status, Status::Input);
+        let mut stop = base("Stop");
+        stop["last_assistant_message"] = json!("  Plano revisado: 2 ajustes.  ");
+        stop["stop_hook_active"] = json!(false);
+        apply_event(&mut a, &stop);
+        assert_eq!(a.status, Status::Finished);
+        assert_eq!(a.last_message.as_deref(), Some("Plano revisado: 2 ajustes."));
     }
 
     #[test]

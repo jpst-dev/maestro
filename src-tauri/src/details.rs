@@ -64,7 +64,7 @@ fn cut(s: String) -> String {
 }
 
 fn text_get(url: &str, header: (&str, String)) -> Option<String> {
-    let resp = reqwest::blocking::Client::builder()
+    let resp = gitlab::client_builder()
         .timeout(Duration::from_secs(20))
         .build()
         .ok()?
@@ -141,15 +141,7 @@ pub fn github_review(base: &str, token: &str, repo: &str, branch: &str) -> Strin
 
 // ---------- GitLab ----------
 
-fn gitlab_mr(base: &str, token: &str, project: &str, branch: &str) -> Option<Value> {
-    let p = gitlab::encode(project);
-    let list = gitlab::get(base, token, &format!("/projects/{p}/merge_requests?source_branch={}&state=opened&per_page=1", gitlab::encode(branch))).ok()?;
-    let iid = list.as_array()?.first()?.get("iid")?.as_u64()?;
-    gitlab::get(base, token, &format!("/projects/{p}/merge_requests/{iid}")).ok()
-}
-
-pub fn gitlab_ci(base: &str, token: &str, project: &str, branch: &str) -> String {
-    let Some(mr) = gitlab_mr(base, token, project, branch) else { return String::new() };
+fn gitlab_ci(base: &str, token: &str, project: &str, mr: &Value) -> String {
     let Some(pipeline) = mr.pointer("/head_pipeline/id").and_then(Value::as_u64) else { return String::new() };
     let p = gitlab::encode(project);
     let jobs = gitlab::get(base, token, &format!("/projects/{p}/pipelines/{pipeline}/jobs?scope[]=failed&per_page=50")).unwrap_or(Value::Null);
@@ -168,8 +160,7 @@ pub fn gitlab_ci(base: &str, token: &str, project: &str, branch: &str) -> String
     out.join("\n\n")
 }
 
-pub fn gitlab_review(base: &str, token: &str, project: &str, branch: &str) -> String {
-    let Some(mr) = gitlab_mr(base, token, project, branch) else { return String::new() };
+fn gitlab_review(base: &str, token: &str, project: &str, mr: &Value) -> String {
     let iid = mr.get("iid").and_then(Value::as_u64).unwrap_or(0);
     let discussions = gitlab::get(base, token, &format!("/projects/{}/merge_requests/{iid}/discussions?per_page=100", gitlab::encode(project))).unwrap_or(Value::Null);
     let mut out = Vec::new();
@@ -200,7 +191,7 @@ pub fn gitlab_review(base: &str, token: &str, project: &str, branch: &str) -> St
 /// Detalhes do que o PR da branch pede (`kind` = "ci" ou "changes"), em Markdown.
 /// Vazio se não houver o que trazer.
 #[tauri::command]
-pub async fn review_details(github_url: String, gitlab_url: String, path: String, branch: String, kind: String) -> Result<String, String> {
+pub async fn review_details(github_url: String, gitlab_url: String, path: String, branch: String, kind: String, expected: Option<gitlab::MrIdentity>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(remote) = origin(&path) else { return Ok(String::new()) };
         let text = match provider_for(&remote, &github_url, &gitlab_url) {
@@ -210,7 +201,9 @@ pub async fn review_details(github_url: String, gitlab_url: String, path: String
             }
             Some((_, project)) => {
                 let token = gitlab::stored_token(&gitlab_url)?;
-                if kind == "ci" { gitlab_ci(&gitlab_url, &token, &project, &branch) } else { gitlab_review(&gitlab_url, &token, &project, &branch) }
+                let expected = expected.ok_or("MR ainda não verificado")?;
+                let mr = gitlab::own_open_mr(&gitlab_url, &token, &project, &branch, &expected)?;
+                if kind == "ci" { gitlab_ci(&gitlab_url, &token, &project, &mr) } else { gitlab_review(&gitlab_url, &token, &project, &mr) }
             }
             None => String::new(),
         };
@@ -236,6 +229,18 @@ pub fn session_note(id: String, name: String, text: String) -> Result<String, St
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn gitlab_trace_redirect_does_not_read_the_destination() {
+        for code in [301, 302, 303, 307, 308] {
+            for other_origin in [false, true] {
+                let text = gitlab::redirect_probe(code, other_origin, "GET", |base| {
+                    text_get(&format!("{base}/jobs/1/trace"), ("PRIVATE-TOKEN", "tok".into()))
+                });
+                assert!(text.is_none());
+            }
+        }
+    }
 
     #[test]
     fn fim_do_log_sem_cor_nem_hora() {

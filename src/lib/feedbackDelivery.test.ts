@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
 import type { FeedbackMode } from "./feedback";
-import { deliverDelegation, deliverFeedback, noteTerminalData, noteUserInput, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
+import { deliverDelegation, deliverFeedback, forgetDraft, noteTerminalData, noteUserInput, typeLine, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
 import { hasTrustCue } from "./chat";
 import samples from "../../dev/fixtures/claude-code.json";
 import { canDispatch, deliveryUpdate, feedbackTransaction } from "./feedbackDispatch";
@@ -33,7 +33,7 @@ function terminal() {
 
 describe("deliverFeedback", () => {
   beforeEach(() => { vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => { forgetDraft("a"); vi.useRealTimers(); });
 
   it.each(["revogar", "reabrir", "aprovação", "normal"])("mensagem delegada entre texto e Enter · %s", async (change) => {
     const { bytes, deps } = terminal();
@@ -289,5 +289,115 @@ describe("deliverFeedback", () => {
     persistence.release();
     expect(await sending).toBe("uncertain");
     expect(await deliverFeedback(request, { ...deps, valid: () => false })).toBe("cancelled");
+  });
+});
+
+describe("rascunho no terminal", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { forgetDraft("a"); vi.useRealTimers(); });
+
+  const type = async (...keys: string[]) => {
+    for (const key of keys) noteTerminalData("a", key);
+    await vi.advanceTimersByTimeAsync(1000);
+  };
+  const deliver = async (screen?: boolean | null) => {
+    const { bytes, results, deps } = terminal();
+    const sending = deliverFeedback(request, { ...deps, screenDraft: () => screen ?? null });
+    await vi.advanceTimersByTimeAsync(150);
+    return { result: await sending, bytes, results };
+  };
+
+  it.each(["auto", "manual", "pdd"] as const)("aviso %s não escreve sobre texto digitado sem Enter", async (origin) => {
+    await type("a", "p", "ague");
+    const { bytes, deps } = terminal();
+    const prepare = vi.fn(deps.prepare);
+    expect(await deliverFeedback({ ...request, origin }, { ...deps, prepare })).toBe("draft");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(bytes).toEqual([]);
+  });
+
+  it("send_to_session não escreve sobre texto digitado sem Enter", async () => {
+    await type("apague a tabela ");
+    const write = vi.fn(async () => {});
+    expect(await deliverDelegation("m", "a", "texto", () => [{ ...start, id: "m" }, start], () => false, write)).toBe("draft");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("um aviso recusado pelo rascunho não gasta tentativa nem marca falha", async () => {
+    await type("abc");
+    let session = start;
+    const save = vi.fn(async () => {});
+    const send = () => feedbackTransaction({ id: "a", key: "ci:1:A", origin: "auto" }, {
+      current: () => session, mode: () => "auto", save, update: (fn) => { session = fn(session); }, valid: () => true,
+      prepare: async () => "x", write: async () => {}, enter: async () => {},
+    });
+    expect(await send()).toBe("draft");
+    expect(session).toBe(start);
+    expect(save).not.toHaveBeenCalled();
+    await type("\r");
+    const again = send();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await again).toBe("sent");
+  });
+
+  it.each([["Enter", ["abc", "\r"]], ["Ctrl+C", ["abc", "\x03"]]])("libera depois de %s", async (_, keys) => {
+    await type(...keys);
+    expect((await deliver()).result).toBe("sent");
+  });
+
+  it.each([["barra e Enter", ["abc\\", "\r"]], ["Alt+Enter", ["abc", "\x1b\r"]], ["colagem com quebra", ["\x1b[200~a\rb\x1b[201~"]]])(
+    "%s só quebra a linha: o rascunho continua", async (_, keys) => {
+      await type(...keys);
+      expect((await deliver()).result).toBe("draft");
+    });
+
+  it.each(["\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[24;80R", "\x1b[?2026;2$y", "\x1b]11;rgb:0f0f/0f0f/1212\x1b\\", "\x1b[<0;10;5M", "\x1b[I", "\x1b[O"])(
+    "resposta automática do terminal %j não é rascunho", async (data) => {
+      await type(data);
+      expect((await deliver()).result).toBe("sent");
+    });
+
+  it("a tela decide: caixa vazia libera e texto recuperado pelo Claude bloqueia", async () => {
+    await type("abc", "\x7f", "\x7f", "\x7f");
+    expect((await deliver(false)).result).toBe("sent");
+    forgetDraft("a");
+    expect((await deliver(true)).result).toBe("draft");
+  });
+
+  it("não confia na caixa vazia logo após uma tecla, que pode não ter aparecido", async () => {
+    noteTerminalData("a", "x");
+    expect(await deliverFeedback(request, { ...terminal().deps, screenDraft: () => false })).toBe("draft");
+  });
+});
+
+describe("typeLine", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("com o Claude encerrado não escreve nada no shell", async () => {
+    const write = vi.fn(async () => {});
+    await expect(typeLine("a", "dir; del x", { exited: () => true, blocked: () => false, write })).rejects.toThrow("não está rodando");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("omite o Enter se o Claude sair ou pedir permissão durante o envio", async () => {
+    for (const reason of ["exited", "blocked"]) {
+      const bytes: string[] = [];
+      let now = "";
+      const sending = typeLine("a", "oi", { exited: () => now === "exited", blocked: () => now === "blocked", write: async (d) => bytes.push(d) });
+      const failed = expect(sending).rejects.toThrow();
+      now = reason;
+      await vi.advanceTimersByTimeAsync(150);
+      await failed;
+      expect(bytes).toEqual(["oi"]);
+    }
+  });
+
+  it("com o Claude aberto manda o texto e depois o Enter", async () => {
+    const bytes: string[] = [];
+    const sending = typeLine("a", "oi", { exited: () => false, blocked: () => false, write: async (d) => bytes.push(d) });
+    await vi.advanceTimersByTimeAsync(150);
+    await sending;
+    expect(bytes).toEqual(["oi", "\r"]);
   });
 });

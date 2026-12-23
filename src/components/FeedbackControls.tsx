@@ -1,3 +1,6 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import type { FeedbackOverride } from "../lib/useFeedback";
+import { safeRequest } from "../lib/rulePolicy";
 import type { Session } from "../types";
 import { AUTO_LIMIT, FEEDBACK_HINT, automationFor, canResumeWith, decideFeedback, type Feedback, type FeedbackAction, type FeedbackMode } from "../lib/feedback";
 
@@ -10,11 +13,14 @@ type Props = {
   onSend: (fb: Feedback) => void;
   onAction: FeedbackHandler;
   compact?: boolean;
+  override?: FeedbackOverride;
 };
 
-export function FeedbackControls({ session, feedback, mode, onSend, onAction, compact }: Props) {
+export function FeedbackControls({ session, feedback, mode, onSend, onAction, compact, override }: Props) {
   const { id, deliveryIssue, pendingFeedback } = session;
   const { count, paused, keys } = automationFor(session);
+  const rule = feedback && override?.key === feedback.key ? override : undefined;
+  if (rule) mode = "button";
   const automatic = mode === "auto";
   const showPolicy = automatic && (!compact || feedback || count || paused);
   if (!deliveryIssue && !pendingFeedback && !session.followup && !showPolicy && (!feedback || mode === "off")) return null;
@@ -34,16 +40,17 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
     : null;
   // Aba pausada: o pedido vai junto com a retomada da conversa.
   const resumable = !!feedback && mode !== "off" && canResumeWith(session);
-  const canSend = !!feedback && (decision.action !== "blocked" || resumable);
-  if (!status && !canSend && !showPolicy) return null;
+  const canSend = !!feedback && (!rule || (rule.request && !deliveryIssue && !resumable)) && (decision.action !== "blocked" || resumable);
+  if (!rule && !status && !canSend && !showPolicy) return null;
   return (
     <div className="feedback-controls" data-alert={!!deliveryIssue || undefined}>
+      {rule && <span>{rule.label}{rule.request && session.status === "paused" ? " · Retome a sessão para conferir" : ""}</span>}
       {status && <span role="status">{status}</span>}
       {issue && <button className="btn btn-ghost btn-xs" type="button" onClick={() => onAction(id, "open")}>Abrir terminal</button>}
       {canSend && (
         // O nome diz o pedido que sai (com push, quando tem); a dica mostra o texto inteiro.
-        <button className="btn btn-ghost btn-xs" type="button" title={sent ? `${feedback.action}: ${feedback.message}` : feedback.message} onClick={() => onSend(feedback)}>
-          {resumable ? resumeLabel(feedback.action) : sent ? "Repetir pedido" : feedback.action}
+        <button className="btn btn-ghost btn-xs" type="button" title={rule ? "Revisar o texto antes de enviar" : sent ? `${feedback.action}: ${feedback.message}` : feedback.message} onClick={() => onSend(feedback)}>
+          {rule ? "Conferir pedido" : resumable ? resumeLabel(feedback.action) : sent ? "Repetir pedido" : feedback.action}
         </button>
       )}
       {deliveryIssue === "failed" && (
@@ -69,4 +76,27 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
 export function resumeLabel(action: string): string {
   const what = action.replace(/ e push$/, "");
   return `Retomar e ${what.charAt(0).toLowerCase()}${what.slice(1)}`;
+}
+
+export function RuleRequestDialog({ session, project, name, instructions, onClose, onSubmit }: {
+  session: Session; project: string; name: string; instructions: string; onClose: () => void; onSubmit: (text:string) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [text, edit] = useState(instructions);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog ref={ref} className="dialog auto-dialog" aria-labelledby="request-heading" onCancel={onClose}>
+    <h2 id="request-heading">{name}</h2>
+    <p><strong>{project} · {session.branch}</strong><br/>{session.title}</p>
+    <textarea className="input" aria-label="Pedido à sessão" rows={4} maxLength={1000} value={text} onChange={e=>edit(e.target.value)} />
+    {!safeRequest(text) && <p role="alert">Escreva o pedido em uma linha, sem começar com / ou !.</p>}
+    <p>Envia este texto e Enter ao Claude nessa sessão. Pode consumir tokens, alterar arquivos e fazer push conforme as permissões da sessão.</p>
+    <div className="dialog-actions">
+      <button className="btn" onClick={onClose}>Cancelar</button>
+      <button className="btn btn-primary" disabled={!safeRequest(text)} onClick={()=>onSubmit(text)}>Enviar à sessão</button>
+    </div>
+  </dialog>;
 }

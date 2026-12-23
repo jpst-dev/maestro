@@ -10,22 +10,25 @@ import { backKey, BACK_LABEL, meproKey } from "./mepro";
 export type MaestroNews = { key: string; text: string };
 
 /** O que aconteceu nas abas filhas do PDD agora (estado atual, não histórico). */
-export function childNews(children: Session[], crOf: (s: Session) => ChangeRequest | null, buildsOf: (s: Session) => Build[] = () => []): MaestroNews[] {
+export function childNews(
+  children: Session[], crOf: (s: Session) => ChangeRequest | null, buildsOf: (s: Session) => Build[] = () => [],
+  allowed: (s: Session, trigger: "comment" | "ci" | "qa" | "merged", key: string) => boolean = () => true,
+): MaestroNews[] {
   const out: MaestroNews[] = [];
   for (const s of children) {
     const who = meproKey(s) ?? s.title;
     const cr = crOf(s);
     if (cr?.state === "open" && !cr.draft) out.push({ key: `${s.id}:review:${cr.number}`, text: `${who}: ${crKind(cr.provider)} ${crRef(cr)} aberto para revisão` });
-    if (cr?.state === "merged") out.push({ key: `${s.id}:merged:${cr.number}`, text: `${who}: ${crKind(cr.provider)} ${crRef(cr)} mergeado` });
+    if (cr?.state === "merged" && allowed(s, "merged", `merged:${cr.number}`)) out.push({ key: `${s.id}:merged:${cr.number}`, text: `${who}: ${crKind(cr.provider)} ${crRef(cr)} mergeado` });
     const ci = ciKey(cr?.state === "open" ? cr : null, buildsOf(s));
-    if (ci) out.push({ key: `${s.id}:${ci}`, text: `${who}: CI ou build falhando` });
+    if (ci && allowed(s, "ci", ci)) out.push({ key: `${s.id}:${ci}`, text: `${who}: CI ou build falhando` });
     const comments = cr?.state === "open" ? threadsKey(cr) : null;
-    if (comments && cr?.threads) {
+    if (comments && cr?.threads && allowed(s, "comment", comments)) {
       const n = cr.threads.length;
       const where = cr.threads.slice(0, 2).map(threadWhere).join("; ");
       out.push({ key: `${s.id}:${comments}`, text: `${who}: ${n} ${n === 1 ? "comentário aberto" : "comentários abertos"} no ${crKind(cr.provider)} ${crRef(cr)} (${where}${n > 2 ? "…" : ""})` });
     }
-    if (s.mepro?.back) out.push({ key: `${s.id}:${backKey(s.mepro)}`, text: `${who}: ${BACK_LABEL[s.mepro.back]} (${s.mepro.status})` });
+    if (s.mepro?.back && allowed(s, "qa", backKey(s.mepro))) out.push({ key: `${s.id}:${backKey(s.mepro)}`, text: `${who}: ${BACK_LABEL[s.mepro.back]} (${s.mepro.status})` });
   }
   return out;
 }

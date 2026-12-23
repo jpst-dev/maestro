@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isTrustPrompt,
   promptSuggestion,
+  composerDraft,
   buildChat,
   describeChatTool,
   describeTool,
@@ -456,5 +457,30 @@ describe("promptSuggestion", () => {
   it("caixa vazia ou outra linha não é sugestão", () => {
     expect(promptSuggestion("❯\u00a0", true)).toBeNull();
     expect(promptSuggestion("Yes, I trust this folder", true)).toBeNull();
+  });
+});
+
+// Formato observado no Claude Code 2.1.357, sem conversa real.
+describe("composerDraft", () => {
+  const row = (text: string, typed = false, cursor = false) => ({ text, typed, cursor });
+  const rule = row("─".repeat(80), true);
+  const footer = row("  ⏵⏵ auto mode on (shift+tab to cycle)", true);
+
+  it("reconhece texto digitado, em uma ou mais linhas", () => {
+    expect(composerDraft([rule, row("❯ rascunho x", true, true), rule, footer])).toBe(true);
+    expect(composerDraft([rule, row("❯ "), row("  segunda", true), rule, footer])).toBe(true);
+  });
+  it("caixa vazia, dica ou sugestão em cinza não é rascunho", () => {
+    expect(composerDraft([rule, row("❯\u00a0"), rule, footer])).toBe(false);
+    expect(composerDraft([rule, row('❯ Try "fix lint errors"'), rule, footer])).toBe(false);
+  });
+  it("não confunde um pedido antigo com a caixa", () => {
+    expect(composerDraft([row("❯ pedido antigo", true), row(""), rule, row("❯ "), rule, footer])).toBe(false);
+  });
+  it("não decide sem a caixa inteira ou só com o caractere sob o cursor", () => {
+    expect(composerDraft([])).toBeNull();
+    expect(composerDraft([row("❯ pedido antigo", true), footer])).toBeNull();
+    expect(composerDraft([rule, row("❯ abc", true)])).toBeNull();
+    expect(composerDraft([rule, row("❯ T", false, true), rule])).toBeNull();
   });
 });

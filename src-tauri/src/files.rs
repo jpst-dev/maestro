@@ -318,50 +318,73 @@ pub struct Change {
     pub status: String,
 }
 
-/// Lê `git status --porcelain -z`.
-pub fn parse_status(out: &str) -> Vec<Change> {
+/// O painel e a conferência do commit precisam da mesma saída, sem avisos do stderr.
+pub(crate) fn status_output(root: &str) -> Result<std::process::Output, String> {
+    git_cmd(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .output()
+        .map_err(|e| format!("Não foi possível rodar o git: {e}"))
+}
+
+/// Com -z, o destino vem primeiro. Nunca devolver uma lista parcial para o commit.
+pub(crate) fn parse_status(bytes: &[u8]) -> Result<Vec<Change>, String> {
+    const INVALID: &str = "Não foi possível conferir a lista de alterações do Git.";
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut list = Vec::new();
-    let mut parts = out.split('\0').filter(|p| !p.is_empty());
+    let mut parts = bytes.strip_suffix(b"\0").ok_or(INVALID)?.split(|&b| b == 0);
     while let Some(item) = parts.next() {
-        if item.len() < 4 {
-            continue;
+        // The old name in R/C is a separate raw field and never enters Change.
+        let item = std::str::from_utf8(item).map_err(|_| "O Git retornou um caminho que não está em UTF-8.")?;
+        let mut chars = item.chars();
+        let (Some(x), Some(y), Some(' ')) = (chars.next(), chars.next(), chars.next()) else {
+            return Err(INVALID.into());
+        };
+        let path = chars.as_str();
+        if path.is_empty() {
+            return Err(INVALID.into());
         }
-        let (xy, path) = item.split_at(3);
-        let xy: Vec<char> = xy.chars().take(2).collect();
-        let (x, y) = (xy[0], xy[1]);
-        let status = if x == '?' {
-            "?"
-        } else if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
-            "U"
-        } else if x == 'R' || x == 'C' {
-            // Depois vem o caminho antigo.
-            parts.next();
-            "R"
-        } else if x == 'D' || y == 'D' {
-            "D"
-        } else if x == 'A' {
-            "A"
-        } else {
-            "M"
+        // O índice e a pasta podem combinar estados (por exemplo, DA após add -N).
+        // Validar os códigos separadamente evita rejeitar combinações legítimas.
+        let ordinary = |c| matches!(c, ' ' | 'M' | 'T' | 'A' | 'D' | 'R' | 'C');
+        let status = match (x, y) {
+            ('?', '?') => "?",
+            ('U', 'A' | 'D' | 'U') | ('A' | 'D', 'U') | ('A', 'A') | ('D', 'D') => "U",
+            (' ', ' ') => return Err(INVALID.into()),
+            _ if !ordinary(x) || !ordinary(y) => return Err(INVALID.into()),
+            ('R' | 'C', _) | (_, 'R' | 'C') => {
+                parts.next().filter(|old| !old.is_empty()).ok_or(INVALID)?;
+                "R"
+            }
+            ('D', 'A') => "M",
+            ('D', _) | (_, 'D') => "D",
+            ('A', _) => "A",
+            _ => "M",
         };
         list.push(Change { path: path.to_string(), status: status.into() });
     }
     list.sort_by(|a, b| a.path.cmp(&b.path));
-    list
+    Ok(list)
 }
 
 /// Arquivos alterados em relação ao último commit (vazio fora do git).
 #[tauri::command]
 pub async fn git_changes(root: String) -> Result<Vec<Change>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let out = git_cmd(&root)
-            .args(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
-            .output()
-            .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+        let out = status_output(&root)?;
         if !out.status.success() {
+            // Um índice ilegível não é uma pasta limpa. Em worktrees .git pode ser arquivo.
+            let has_git = |path: &Path| path.ancestors().any(|dir| dir.join(".git").try_exists().unwrap_or(true));
+            let path = Path::new(&root);
+            // A junction into a subfolder can hide the repository's ancestors.
+            if has_git(path) || path.canonicalize().map_or(true, |real| has_git(&real)) {
+                return Err("Não foi possível conferir a lista de alterações do Git.".into());
+            }
             return Ok(Vec::new());
         }
-        Ok(parse_status(&String::from_utf8_lossy(&out.stdout)))
+        parse_status(&out.stdout)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -377,7 +400,14 @@ pub struct FileStat {
 
 /// A branch comparada com a base: commits à frente/atrás e arquivos com +/−.
 #[derive(Serialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct BranchSummary {
+    pub counted: bool,
+    pub branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub base_ref: Option<String>,
+    pub base_sha: Option<String>,
+    pub remote_sha: Option<String>,
     /// Branch base usada na comparação (ex.: "develop"); None sem base.
     pub base: Option<String>,
     pub ahead: u32,
@@ -404,6 +434,12 @@ fn git_out(root: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
+// A background comparison must not download objects from a partial clone.
+fn local_git_out(root: &str, args: &[&str]) -> Option<String> {
+    let out = git_cmd(root).args(args).env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
 /// Linhas de um arquivo novo (fora do git); None se binário ou grande demais.
 fn untracked_lines(path: &Path) -> Option<u64> {
     let meta = std::fs::metadata(path).ok()?;
@@ -424,12 +460,12 @@ fn untracked_lines(path: &Path) -> Option<u64> {
 fn branch_base(root: &str, base: Option<&str>, head: &str) -> Option<(String, Option<String>)> {
     let candidates = match base {
         Some(b) => vec![format!("refs/remotes/origin/{b}"), format!("refs/heads/{b}")],
-        None => vec![git_out(root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?],
+        None => vec![local_git_out(root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?],
     };
     let mut found = None;
     for reference in candidates {
-        if git_out(root, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).is_some() {
-            let ancestor = git_out(root, &["merge-base", &reference, head]);
+        if local_git_out(root, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).is_some() {
+            let ancestor = local_git_out(root, &["merge-base", &reference, head]);
             if ancestor.is_some() {
                 return Some((reference, ancestor));
             }
@@ -507,28 +543,66 @@ pub async fn git_overlap(root: String, base: Option<String>) -> Result<OverlapSn
         .await.map_err(|e| e.to_string())?
 }
 
+fn parse_counts(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split_whitespace();
+    let pair = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    parts.next().is_none().then_some(pair)
+}
+
+// Pin both commits. A missing, shallow or changing checkout cannot prove a distance.
+fn branch_counts(root: &str, base: Option<&str>) -> (BranchSummary, Option<String>) {
+    let mut sum = BranchSummary::default();
+    let identity = || local_git_out(root, &["symbolic-ref", "--quiet", "HEAD"]);
+    let branch = identity();
+    sum.branch = branch.as_deref().and_then(|b| b.strip_prefix("refs/heads/")).map(str::to_owned);
+    let commit = |r: &str| local_git_out(root, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]);
+    sum.head_sha = commit("HEAD");
+    let Some(head) = sum.head_sha.as_deref() else { return (sum, None) };
+    let Some((reference, ancestor)) = branch_base(root, base, head) else { return (sum, None) };
+    sum.base = Some(branch_name(&reference).to_owned());
+    sum.base_sha = commit(&reference);
+    if let Some(sha) = sum.base_sha.as_deref()
+        && ancestor.is_some()
+        && branch.is_some()
+        && local_git_out(root, &["rev-parse", "--is-shallow-repository"]).as_deref() == Some("false")
+        && let Some((behind, ahead)) = local_git_out(root, &["rev-list", "--left-right", "--count", &format!("{sha}...{head}"), "--"])
+            .and_then(|text| parse_counts(&text))
+        && identity() == branch && commit("HEAD") == sum.head_sha && commit(&reference) == sum.base_sha
+    {
+        sum.behind = behind;
+        sum.ahead = ahead;
+        sum.counted = true;
+    }
+    sum.base_ref = Some(reference);
+    (sum, ancestor)
+}
+
+pub(crate) fn verified_base(root: &str, branch: &str, target: &str, remote: &str) -> Option<BranchSummary> {
+    let (mut sum, _) = branch_counts(root, Some(target));
+    if !sum.counted || sum.branch.as_deref() != Some(branch)
+        || sum.base_ref.as_deref()? != format!("refs/remotes/origin/{target}")
+    {
+        return None;
+    }
+    if sum.base_sha.as_deref() != Some(remote) {
+        // Return the mismatched pair for guidance, never a distance to an obsolete ref.
+        sum.counted = false;
+        sum.ahead = 0;
+        sum.behind = 0;
+    }
+    sum.remote_sha = Some(remote.to_owned());
+    Some(sum)
+}
+
 /// Resumo da branch para a aba Resumo: compara com `base` (a branch do PR) ou,
 /// sem ela, com a branch padrão do remoto. Os arquivos somam o que já foi
 /// commitado na branch e o que ainda não foi.
 #[tauri::command]
 pub async fn git_summary(root: String, base: Option<String>) -> Result<BranchSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(head) = git_out(&root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else {
-            return Ok(BranchSummary::default());
-        };
-        let mut sum = BranchSummary::default();
-        let mut from = "HEAD".to_string();
-        if let Some((r, ancestor)) = branch_base(&root, base.as_deref(), &head) {
-            sum.base = Some(branch_name(&r).to_owned());
-            if let Some(c) = git_out(&root, &["rev-list", "--left-right", "--count", &format!("{r}...HEAD")]) {
-                let mut n = c.split_whitespace().map(|x| x.parse().unwrap_or(0));
-                sum.behind = n.next().unwrap_or(0);
-                sum.ahead = n.next().unwrap_or(0);
-            }
-            if let Some(a) = ancestor {
-                from = a;
-            }
-        }
+        let (mut sum, ancestor) = branch_counts(&root, base.as_deref());
+        if sum.head_sha.is_none() { return Ok(sum); }
+        let from = ancestor.unwrap_or_else(|| "HEAD".into());
         let diff = git_out(&root, &["-c", "core.quotepath=off", "diff", "--numstat", "-z", "--no-renames", &from, "--"]).unwrap_or_default();
         sum.files = parse_numstat(&diff);
         let others = git_out(&root, &["-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
@@ -774,6 +848,65 @@ mod tests {
     }
 
     #[test]
+    fn develop_not_main_stale_tracking_ref_and_detached_head() {
+        let dir = temp_dir("base-notice");
+        let root = dir.to_str().unwrap();
+        let run = |args: &[&str]| {
+            assert!(git_cmd(root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success());
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["commit", "--allow-empty", "-qm", "start"]);
+        run(&["branch", "topic"]);
+        run(&["checkout", "-qb", "develop"]);
+        run(&["commit", "--allow-empty", "-qm", "next"]);
+        let remote = git_out(root, &["rev-parse", "HEAD"]).unwrap();
+        run(&["checkout", "-q", "topic"]);
+        let head = git_out(root, &["rev-parse", "HEAD"]).unwrap();
+        let check = |sha: &str| verified_base(root, "topic", "develop", sha);
+        assert!(check(&remote).is_none());
+        run(&["update-ref", "refs/remotes/origin/develop", &remote]);
+        let stale = check(&head).expect("identify a mismatched tracking ref");
+        assert!(!stale.counted);
+        assert_eq!(stale.remote_sha.as_deref(), Some(head.as_str()));
+        assert_eq!(stale.base_sha.as_deref(), Some(remote.as_str()));
+        let s = check(&remote).unwrap();
+        assert_eq!((s.ahead, s.behind), (0, 1));
+        assert_eq!(s.head_sha.as_deref(), Some(head.as_str()));
+        assert!(verified_base(root, "other", "develop", &remote).is_none());
+        run(&["checkout", "-q", "--detach"]);
+        assert!(check(&remote).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn partial_clone_summary_can_read_missing_blobs() {
+        let dir = temp_dir("partial-summary");
+        let root = dir.to_str().unwrap();
+        let run = |args: &[&str]| git_out(root, args).unwrap();
+        run(&["init", "-q", "-b", "main", "source"]);
+        run(&["-C", "source", "config", "uploadpack.allowFilter", "true"]);
+        std::fs::write(dir.join("source/file.txt"), "original\n").unwrap();
+        run(&["-C", "source", "add", "file.txt"]);
+        run(&["-C", "source", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "initial"]);
+        // This fixture owns both paths. Limit local transport to the two commands that read its source.
+        run(&["-c", "protocol.file.allow=always", "clone", "-q", "--no-local", "--filter=blob:none", "--no-checkout", "source", "clone"]);
+        run(&["-C", "clone", "read-tree", "HEAD"]);
+        std::fs::write(dir.join("clone/file.txt"), "edited\n").unwrap();
+        assert!(run(&["-C", "clone", "rev-list", "--objects", "--missing=print", "HEAD"]).contains('?'));
+        let diff = git_out(root, &["-C", "clone", "-c", "protocol.file.allow=always", "diff", "--numstat", "-z", "--no-renames", "HEAD", "--"]);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(parse_numstat(&diff.unwrap_or_default()).len(), 1);
+    }
+
+    #[test]
+    fn invalid_counts_are_not_zero() {
+        for text in ["", "0", "0 error", "2 3 4", "-1 2"] {
+            assert_eq!(parse_counts(text), None);
+        }
+        assert_eq!(parse_counts("3\t1"), Some((3, 1)));
+    }
+
+    #[test]
     fn resumo_da_branch() {
         let dir = std::env::temp_dir().join(format!("mae-sum-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -893,14 +1026,89 @@ mod tests {
     }
 
     #[test]
+    fn status_handles_both_rename_and_copy_columns() {
+        for xy in [" R", " C", "R ", "C ", "RM", "CM"] {
+            let out = format!("{xy}  novo nome.cs\0Relatorio.cs\0?? z.cs\0");
+            assert_eq!(
+                parse_status(out.as_bytes()).unwrap(),
+                vec![Change { path: " novo nome.cs".into(), status: "R".into() }, Change { path: "z.cs".into(), status: "?".into() }],
+                "{xy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_ignores_utf8_source_as_one_field() {
+        for old in ["faço.cs", "opções.cs", " M outro.cs", "ação\ntexto", "x"] {
+            let out = format!(" R novo.cs\0{old}\0");
+            assert_eq!(parse_status(out.as_bytes()).unwrap(), vec![Change { path: "novo.cs".into(), status: "R".into() }]);
+        }
+    }
+
+    #[test]
+    fn status_rejects_incomplete_or_invalid_records_without_partial_results() {
+        assert_eq!(parse_status(b"").unwrap(), Vec::new());
+        for record in [
+            " R new\0", "C  new\0\0", " M \0", "M \0", " M last", "\0", " Mxname\0", "xx path\0",
+            "  nothing\0", "?? invalid\0 R next\0old", "ç name\0", " M a\0\0?? b\0",
+        ] {
+            let out = format!("?? valid\0{record}");
+            assert!(parse_status(out.as_bytes()).is_err(), "{record:?}");
+        }
+    }
+
+    #[test]
+    fn status_allows_intent_to_add_after_an_index_deletion() {
+        let out = b"DA a\0 R new\0old\0R  old\0first\0";
+        let changes = parse_status(out).unwrap();
+        let paths: Vec<_> = changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["a", "new", "old"]);
+    }
+
+    #[test]
+    fn status_only_requires_utf8_for_returned_paths() {
+        for xy in ["R ", "C ", " R", " C"] {
+            let mut out = format!("{xy} faço.cs\0").into_bytes();
+            out.extend_from_slice(b"fa\xe7o.cs\0?? z.cs\0");
+            assert_eq!(
+                parse_status(&out).unwrap(),
+                vec![Change { path: "faço.cs".into(), status: "R".into() }, Change { path: "z.cs".into(), status: "?".into() }]
+            );
+        }
+        assert!(parse_status(b"?? ok\0 R bad\xff\0old\0").is_err());
+        assert!(parse_status(b"?? ok\0 R new\0bad\xff").is_err());
+    }
+
+    #[test]
+    fn status_marks_all_unmerged_pairs_as_conflicts() {
+        for xy in ["AA", "DD", "AU", "UA", "UD", "DU", "UU"] {
+            let out = format!("{xy} conflict\0");
+            assert_eq!(parse_status(out.as_bytes()).unwrap()[0].status, "U", "{xy}");
+        }
+    }
+
+    #[test]
+    fn status_never_replaces_invalid_filename_bytes() {
+        assert!(parse_status(b"?? bad\xff.cs\0").is_err());
+    }
+
+    #[test]
     fn le_status_do_git() {
         let out = " M src/a.cs\0?? novo.txt\0R  novo-nome.cs\0velho.cs\0D  apagado.cs\0UU conflito.cs\0A  add.cs\0";
-        let list = parse_status(out);
+        let list = parse_status(out.as_bytes()).unwrap();
         let got: Vec<(&str, &str)> = list.iter().map(|c| (c.path.as_str(), c.status.as_str())).collect();
         assert_eq!(
             got,
             vec![("add.cs", "A"), ("apagado.cs", "D"), ("conflito.cs", "U"), ("novo-nome.cs", "R"), ("novo.txt", "?"), ("src/a.cs", "M")]
         );
+    }
+
+    #[test]
+    fn status_outside_a_repository_stays_empty() {
+        let root = temp_dir("no-repository");
+        std::fs::write(root.join("local.txt"), "fixture").unwrap();
+        let changes = tauri::async_runtime::block_on(git_changes(root.to_str().unwrap().into())).unwrap();
+        assert!(changes.is_empty());
     }
 
     #[test]

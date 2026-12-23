@@ -6,6 +6,7 @@ import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import type { Settings } from "../lib/storage";
 import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
+import { CODEX_EFFORTS } from "../lib/codex";
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { invoke } from "../lib/diagnostics";
@@ -15,8 +16,9 @@ import { BYPASS_WARNING, MODE_LABEL } from "../lib/chat";
 import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
-import { checkUpdate, useUpdate } from "../lib/update";
+import { UPDATE_CHANNELS, checkUpdate, effectiveChannel, useUpdate, type UpdateChannel } from "../lib/update";
 import { AgentIcon, AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon } from "./Icons";
+import { ReviewPrivacySettings } from "./ReviewContext";
 import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
@@ -93,6 +95,10 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [section, setSection] = useState<Section>("sessions");
   const [agentProfiles, setAgentProfiles] = useState(settings.agentProfiles);
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
+  const [codexArgs, setCodexArgs] = useState(settings.codexArgs);
+  const [codexModel, setCodexModel] = useState(settings.codexModel);
+  const [codexEffort, setCodexEffort] = useState(settings.codexEffort);
+  const [codexHookTrust, setCodexHookTrust] = useState(settings.codexHookTrust);
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
   const [permissionMode, setPermissionMode] = useState(settings.permissionMode);
@@ -110,6 +116,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [resumeMode, setResumeMode] = useState(settings.resumeMode);
   const [mcp, setMcp] = useState(settings.mcp);
   const [notify, setNotify] = useState(settings.notify);
+  const [updateChannel, setUpdateChannel] = useState(settings.updateChannel);
   const update = useUpdate();
   const [version, setVersion] = useState("");
   useEffect(() => {
@@ -142,6 +149,10 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             ...settings,
             agentProfiles: readProfiles(agentProfiles.map(p => p.name.trim() ? p : settings.agentProfiles.find(saved => saved.id === p.id))),
             claudeArgs: claudeArgs.trim(),
+            codexArgs: codexArgs.trim(),
+            codexModel: codexModel.trim(),
+            codexEffort,
+            codexHookTrust,
             model,
             effort,
             permissionMode,
@@ -160,6 +171,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             resumeMode,
             notify,
             defaultView,
+            updateChannel,
   });
   // Salva cada mudança (texto espera o fim da digitação).
   const buildRef = useRef(build);
@@ -172,9 +184,12 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
       return;
     }
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => onSave(buildRef.current()), 400);
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      onSave(buildRef.current());
+    }, 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentProfiles, claudeArgs, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView]);
+  }, [agentProfiles, claudeArgs, codexArgs, codexModel, codexEffort, codexHookTrust, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView, updateChannel]);
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
   const promptGuard = useRef<LeaveGuard | null>(null);
   const leave = (proceed: () => void) => {
@@ -185,19 +200,21 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   // Quem fecha as Configurações por fora (ex.: o botão "precisam de você") passa pela mesma pergunta.
   useEffect(() => {
     if (!leaveRef) return;
-    leaveRef.current = leave;
+    leaveRef.current = proceed => leave(() => { flushChanges(); proceed(); });
     return () => {
       leaveRef.current = null;
     };
   });
-  const back = () =>
-    leave(() => {
-      if (timer.current !== undefined) {
-        window.clearTimeout(timer.current);
-        onSave(buildRef.current());
-      }
-      onCancel();
-    });
+  const flushChanges = () => {
+    if (timer.current === undefined) return;
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+    onSave(buildRef.current());
+  };
+  const back = () => leave(() => {
+    flushChanges();
+    onCancel();
+  });
   // Esc volta, como fechava o diálogo.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -298,6 +315,31 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             </Row>
           </Group>
 
+          {EDITION.codex && (
+            <Group title="Codex">
+              <Row label="Modelo" htmlFor="codex-model" hint="Das abas novas do Codex. Vazio = o do config.toml dele.">
+                <input id="codex-model" className="mono" placeholder="Do config.toml" value={codexModel} onChange={(e) => setCodexModel(e.target.value)} />
+              </Row>
+              <Row label="Esforço" htmlFor="codex-effort">
+                <select id="codex-effort" value={codexEffort} onChange={(e) => setCodexEffort(e.target.value)}>
+                  <option value="">Do config.toml</option>
+                  {CODEX_EFFORTS.map((e) => (
+                    <option key={e.level} value={e.level}>
+                      {e.label}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <Row
+                label="Status pelos hooks"
+                htmlFor="codex-hooks"
+                hint="O Codex só roda hooks revisados no /hooks. Ligado, as abas abrem com --dangerously-bypass-hook-trust para os hooks de status do Maestro rodarem; isso também roda hooks seus ainda não revisados. Desligado, a aba funciona, mas sem status no quadro."
+              >
+                <input id="codex-hooks" type="checkbox" className="switch" checked={codexHookTrust} onChange={(e) => setCodexHookTrust(e.target.checked)} />
+              </Row>
+            </Group>
+          )}
+
           <Group title="Ao abrir o app">
             <Row label="Abas" htmlFor="resume-mode" tip="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve.">
               <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
@@ -318,6 +360,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <Row label="Argumentos extras do Claude Code" htmlFor="claude-args" hint="Entram em toda sessão nova." stack>
                 <input id="claude-args" className="mono" placeholder="Ex.: --verbose" value={claudeArgs} onChange={(e) => setClaudeArgs(e.target.value)} />
               </Row>
+              {EDITION.codex && (
+                <Row label="Argumentos extras do Codex" htmlFor="codex-args" hint="Entram em toda aba nova do Codex (ex.: --search, -s workspace-write)." stack>
+                  <input id="codex-args" className="mono" placeholder="Ex.: --search" value={codexArgs} onChange={(e) => setCodexArgs(e.target.value)} />
+                </Row>
+              )}
             </div>
           </Advanced>
         </div>
@@ -337,7 +384,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             >
               <input id="wt-template" className="mono" placeholder={DEFAULT_WORKTREE_TEMPLATE} value={worktreeTemplate} onChange={(e) => setWorktreeTemplate(e.target.value)} />
             </Row>
-            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint="No automático, o Claude corrige e faz push, até duas vezes por sessão." tip={FEEDBACK_HINT}>
+            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint={EDITION.mepro ? "Mesmo modo de Automações para revisão, CI, conflitos, QA e coordenador do PDD. No automático, o Claude pode corrigir e fazer push." : "Mesmo modo de Automações para revisão, CI e conflitos. No automático, o Claude pode corrigir e fazer push."} tip={FEEDBACK_HINT}>
               <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
                 {FEEDBACK_MODES.map(([id, label]) => (
                   <option key={id} value={id}>
@@ -370,6 +417,20 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <button type="button" className="btn-small" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
                 {update.kind === "checking" ? "Procurando…" : "Procurar atualização"}
               </button>
+            </Row>
+            <Row
+              label="Canal de atualização"
+              htmlFor="update-channel"
+              hint="No Beta você recebe as novidades antes, para testar. Voltar ao Estável vale a partir da próxima versão estável."
+              tip="As versões beta podem ter defeitos. Quando sai a versão estável, ela chega nos dois canais."
+            >
+              <select id="update-channel" value={effectiveChannel(updateChannel, version)} onChange={(e) => setUpdateChannel(e.target.value as UpdateChannel)}>
+                {UPDATE_CHANNELS.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </Row>
             <Row label="Configuração inicial" hint="Refaz o passo a passo do primeiro uso." tip="Confere o Claude Code e o Git, adiciona projetos e conecta as integrações.">
               <button type="button" className="btn-small" onClick={onOnboarding}>
@@ -454,6 +515,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               onToggle={() => toggle("mepro")}
             >
               <MeproToken connected={mepro} onChange={onMepro} />
+              {EDITION.mepro && <ReviewPrivacySettings />}
               {mepro && (
                 <>
                   <label htmlFor="mepro-flow">Quando a aba abre e o MR anda</label>
@@ -466,11 +528,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                   </select>
                   {meproFlow !== "off" && (
                     <>
-                      <p className="muted small hint">O status do card acompanha a aba e o MR. Card que já passou não volta.</p>
+                      <p className="muted small hint">No GitLab, só MRs de sua autoria movem o card. Mesmo no automático, o Maestro pede confirmação se a consulta não encontrar MR na branch reutilizada ou se encontrar o MR já mergeado.</p>
                       <details className="hint-more">
                         <summary>Ver os status de cada passo</summary>
                         <p className="muted small hint">
-                          Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando a aba Desenvolvimento mostra o deploy no trunk, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
+                          Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando o ME.PRO comprova que o trunk recebeu a versão integrada do MR da tarefa, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
                         </p>
                       </details>
                     </>

@@ -25,6 +25,8 @@ export type Edition = {
   mepro: boolean;
   /** Oferece o rascunho de receita do meweb no projeto. */
   mewebRecipe: boolean;
+  /** Abas com o Codex CLI além do Claude Code (uso pessoal; a ME só tem o plano do Claude). */
+  codex: boolean;
 };
 
 export const ME_MEPRO_URL = "https://me.pro.mercadoe.rocks";
@@ -37,6 +39,7 @@ const EDITIONS: Record<EditionId, Edition> = {
     defaults: { meproUrl: "", gitlabUrl: "https://gitlab.com", teamTag: "" },
     mepro: false,
     mewebRecipe: false,
+    codex: true,
   },
   me: {
     id: "me",
@@ -44,6 +47,7 @@ const EDITIONS: Record<EditionId, Edition> = {
     defaults: { meproUrl: ME_MEPRO_URL, gitlabUrl: ME_GITLAB_URL, teamTag: "APIA" },
     mepro: true,
     mewebRecipe: true,
+    codex: false,
   },
 };
 

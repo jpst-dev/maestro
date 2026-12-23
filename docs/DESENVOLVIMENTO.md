@@ -43,6 +43,16 @@ Quem vai instalar uma versão publicada pode consultar o [guia de avaliação](A
 2. Execute o [workflow Release](../.github/workflows/release.yml) no commit aprovado ou envie a tag correspondente. O workflow usa a versão de `tauri.conf.json` e reúne as duas edições no mesmo rascunho.
 3. Revise os instaladores, as assinaturas e os dois manifestos antes de publicar. Para validar em ambiente corporativo, use o canal aceito pela TI. Se o sistema bloquear a instalação, registre o aviso e confirme a política aplicável com a TI.
 
+### Branches, beta e correção urgente
+
+- **`develop`** recebe os PRs do dia a dia. É dela que saem as betas.
+- **`main`** é o que está em produção. Só recebe o PR `develop → main` de uma versão nova ou uma correção urgente.
+- **Beta:** rode o workflow Release na `develop` com **canal = beta**. A versão vira `<versão do tauri.conf.json>-beta.N` sozinha (se essa versão já saiu como estável, sobe o patch), sem PR de versão. Quando os builds terminam, a release é publicada como *pre-release* e a release fixa `canal-beta` passa a apontar para ela. A beta só gera o instalador que o atualizador usa em cada sistema (NSIS no Windows, .app/.dmg no macOS, AppImage no Linux), porque o MSI não aceita versão com `-beta`.
+- **Versão estável:** PR `develop → main` com a versão nova nos três arquivos, depois o workflow Release na `main` com canal = estavel, como antes. Ao publicar o rascunho, o job `canal-beta` leva a versão para quem está no Beta também.
+- **Correção urgente:** branch a partir da `main`, PR para a `main`, versão de patch e release estável. Depois, um PR `main → develop` para a correção não se perder.
+
+Para testar, a pessoa escolhe **Configurações › Sobre › Canal de atualização › Beta**. O app passa a ler `latest-beta.json` (ou `latest-me-beta.json`) da release `canal-beta`, que aponta sempre para a versão mais nova, beta ou estável. Quem instala uma beta direto pelo instalador já fica no Beta. Voltar para o Estável não volta a versão: o app só atualiza de novo quando sair uma estável mais nova que a beta instalada.
+
 ### Atualização automática
 
 O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, a faixa de status mostra "Atualizar para X". O app só baixa depois que você confirma, confere a assinatura, instala e reinicia. Por padrão, as abas voltam pausadas e a sessão é retomada ao abrir a aba. Em **Configurações › Sobre**, confira a versão e clique em **Procurar atualização**.
@@ -73,5 +83,6 @@ Regras que impedem perder ou enviar algo errado. Ficam em um lugar só, com test
 - **Editor** (`src/lib/editorSync.ts`): gravar marca como salvo só o texto enviado e grava em fila por arquivo; a releitura do disco não troca texto editado durante a espera; fechar sessão, arquivar e sair do app perguntam antes de descartar arquivo não salvo (`confirmUnsaved` no `App.tsx`).
 - **Dados do app** (`src-tauri/src/workspace.rs`, `src/lib/persistence.ts`): ao abrir, arquivo íntegro vira `.bak` e arquivo ilegível volta da última cópia boa; leitura que falha não vira lista vazia gravada por cima; as abas são gravadas no máximo a cada 2 s e uma falha aparece.
 - **Git** (`src-tauri/src/ship.rs`, `src/lib/safety.ts`): o push confere a branch real e envia o commit conferido; o commit usa a árvore vista na conferência (`ship_snapshot`) num índice à parte; remover a worktree confere de novo antes de encerrar o Claude e logo antes de remover.
+- **Terminal** (`src/lib/feedbackDelivery.ts`, `composerDraft` em `src/lib/chat.ts`): avisos e mensagens de outra aba não são colados sobre texto digitado e não enviado; o aviso continua pendente. Com o Claude encerrado, o app não escreve no terminal, porque ali há um shell. Todo envio passa por `deliverFeedback` ou `typeLine`.
 
 Para reproduzir corridas na prévia (`dev/preview.html?vitrine`), segure ou falhe comandos trocando `window.__TAURI_INTERNALS__.invoke` no console.

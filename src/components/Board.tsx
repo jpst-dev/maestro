@@ -1,16 +1,25 @@
+import { mergedSuggestion, taskPolicy } from "../lib/ruleRuntime";
+import type { RuleBook } from "../lib/automationApi";
+import type { FeedbackOverride } from "../lib/useFeedback";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { isCodex } from "../lib/codex";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../types";
-import { BUILD_NAME, buildHint, buildsOf, cardStatus, crFooter, crOf, crRef, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
+import { pendingBase, BUILD_NAME, buildHint, buildsOf, reviewCardStatus, crFooter, crOf, crRef, observedCr, LANES, threadsLabel, laneSessions, type Build, type BuildState, type ChangeState, type Lane } from "../lib/board";
+import { EDITION } from "../lib/edition";
+import { LocalInvestigations } from "./ReviewInvestigationDialog";
+import { IncomingReviews } from "./IncomingReviews";
+import type { BoardReviews } from "../lib/useIncomingReviews";
+import { filterReviews } from "../lib/reviewInbox";
 import { Monogram } from "./Monogram";
 import { ThreadList } from "./ThreadList";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { SearchIcon, AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, ThreadIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
+import { ReportIcon, SearchIcon, AlertIcon, ArchiveIcon, GroupLanesIcon, GroupRowsIcon, BackIcon, ChangesIcon, ChevronIcon, FailIcon, FlagIcon, ForwardIcon, CommentIcon, ThreadIcon, PlusIcon, RefreshIcon, SignalApprovedIcon, SignalFailIcon, SignalPassIcon, SignalPrIcon, SignalRunIcon } from "./Icons";
 import { saveFlag, storedFlag } from "../lib/layout";
 import { matchesSearch } from "../lib/search";
 import { ago } from "../lib/glance";
-import { meproKey, mrEvent, nextStatus, type MeproCard, type MeproEvent } from "../lib/mepro";
+import { meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { groupByWork, storyState, workChips, type StoryGroup, type WorkChip } from "../lib/work";
 import { displayTitle } from "../lib/projects";
 import { canArchive } from "../lib/archive";
@@ -20,6 +29,12 @@ import { NoteField } from "./PermissionCard";
 
 
 type Props = {
+  incoming?: BoardReviews;
+  reviewOpen?: boolean;
+  hidden?: boolean;
+  reportsOpen?: boolean;
+  onReports?: () => void;
+  readNotice?: React.ReactNode;
   projects: Project[];
   sessions: Session[];
   states: Record<string, ChangeState>;
@@ -35,15 +50,19 @@ type Props = {
   refreshing: boolean;
   onRefresh: () => void;
   onOpen: (id: string) => void;
+  onBase?: (id:string, key:string) => void;
   /** Abre a sessão já na aba Alterações (cartão "Terminou"). */
   onReview?: (id: string) => void;
   onConnect: () => void;
+  book?: RuleBook;
+  feedbackOverrides?: Map<string, FeedbackOverride>;
   feedbackMode: FeedbackMode;
   onFeedbackAction: FeedbackHandler;
   /** Manda ao Claude o que o PR pede (CI, review, conflito). */
   onFeedback: (id: string, fb: Feedback) => void;
+  unconfirmedDeployments?: Record<string, string>;
   /** Move o card no ME.PRO para o status que o MR pede (revisão ou merge). */
-  onMoveCard: (key: string, event: MeproEvent) => void;
+  onMoveCard: (sessionId: string, event: MeproEvent) => void;
   /** Abre o maestro do PDD, já focado na história (para abrir as abas dela). */
   onOpenMaestro?: (pdd: string, story: string | null) => void;
   /** Volta para a sessão aberta antes do Quadro. */
@@ -117,31 +136,35 @@ export function Board(p: Props) {
     setFolds((current) => ({ ...current, [id]: folded }));
     saveFlag(id === "idle" ? "boardIdleFolded" : "boardMergedFolded", folded);
   };
-  const withSessions = p.projects.filter((x) => p.sessions.some((s) => s.projectId === x.id));
+  const requests = p.incoming?.items ?? [];
+  const withSessions = p.projects.filter(x => p.sessions.some(s => s.projectId === x.id) || requests.some(m => m.localProjectIds.includes(x.id)));
   // PDDs e Bugs com abas abertas: o filtro mostra as abas do trabalho, de qualquer projeto.
   const chips = workChips(p.sessions, p.trees, p.cards);
   const filter =
     projectId && (withSessions.some((x) => x.id === projectId) || chips.some((c) => `w:${c.key}` === projectId)) ? projectId : null;
   // "Filtrar" (atalho /): mesmas regras da busca da barra lateral (título, chave, branch, projeto…), sem acento.
   const [query, setQuery] = useState("");
+  const backRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
+    if (p.hidden) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
-      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
+      if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open], .report-page, .review-session, .automations")) return;
       e.preventDefault();
       searchRef.current?.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [p.hidden]);
   // O título do card (ME.PRO/Jira) também conta: no Quadro é ele que aparece quando a aba tem só a branch.
   const found = (s: Session) => {
     const key = meproKey(s) ?? s.card?.key;
     const cardTitle = key ? p.cards[key]?.titulo : undefined;
     return matchesSearch(cardTitle ? { ...s, title: `${s.title} ${cardTitle}` } : s, p.projects.find((x) => x.id === s.projectId), query);
   };
+  const matchingReviews = filterReviews(requests, query, filter);
   const sessions = (!filter
     ? p.sessions
     : filter.startsWith("w:")
@@ -164,11 +187,15 @@ export function Board(p: Props) {
         checkedAt={p.checkedAt[s.id]}
         builds={p.builds[s.id]}
         card={meproKey(s) ? p.cards[meproKey(s)!] : undefined}
+        book={p.book}
+        feedbackOverride={p.feedbackOverrides?.get(s.id)}
         feedbackMode={p.feedbackMode}
         onFeedbackAction={p.onFeedbackAction}
         onOpen={() => p.onOpen(s.id)}
+        onBase={p.onBase}
         onReview={p.onReview ? () => p.onReview!(s.id) : undefined}
         onFeedback={(fb) => p.onFeedback(s.id, fb)}
+        unconfirmedDeployments={p.unconfirmedDeployments}
         onMoveCard={p.onMoveCard}
         onArchive={() => p.onArchive(s.id)}
         hideProject={opts?.hideProject}
@@ -188,17 +215,19 @@ export function Board(p: Props) {
   ];
   const summary = SUMMARY.map((x) => {
     const count = laneSessions(sessions, x.lane, p.states, p.builds).length;
-    return { lane: x.lane, count, label: count === 1 ? x.one : x.many };
+    const label = count === 1 ? x.one : x.many;
+    return { lane: x.lane, count, label: requests.length && x.lane === "action" ? (count === 1 ? "tarefa pede ação" : "tarefas pedem ação") : label };
   }).filter((x) => x.count > 0);
   // Nada andando: o resumo diz quantas estão paradas, em vez de ficar vazio.
   const idleCount = summary.length ? 0 : laneSessions(sessions, "idle", p.states, p.builds).length;
   if (idleCount) summary.push({ lane: "idle", count: idleCount, label: `${idleCount === 1 ? "parada" : "paradas"} · nada rodando` });
 
   return (
-    <div className="board" onKeyDown={moveFocus}>
+    <div className="board" style={p.hidden ? { display: "none" } : undefined} onKeyDown={moveFocus}>
+      <div className="board-content" inert={p.reportsOpen}>
       <div className="board-bar">
         {/* Volta para a sessão aberta antes do Quadro (Esc); o destino fica na dica. */}
-        <button type="button" className="icon-btn board-back" aria-label={backLabel} data-tip={`${backLabel} (Esc)`} data-tip-side="below-start" onClick={p.onBack}>
+        <button ref={backRef} type="button" className="icon-btn board-back" aria-label={backLabel} data-tip={`${backLabel} (Esc)`} data-tip-side="below-start" onClick={p.onBack}>
           <BackIcon />
         </button>
         <h1>Quadro</h1>
@@ -215,6 +244,10 @@ export function Board(p: Props) {
           </div>
         )}
         <span className="spacer" />
+        {EDITION.mepro && <button type="button" className="btn btn-ghost btn-small board-reports"
+          aria-label="Relatórios do ME.PRO" data-tip="Relatórios do ME.PRO" data-tip-side="below-end" onClick={p.onReports}>
+          <ReportIcon /><span>Relatórios</span>
+        </button>}
         {p.archivedCount > 0 && (
           <button type="button" className="btn btn-ghost btn-small" onClick={p.onShowArchived} data-tip="Sessões arquivadas depois do merge">
             <ArchiveIcon />
@@ -222,7 +255,7 @@ export function Board(p: Props) {
           </button>
         )}
         {/* Só a hora fica à vista; de onde veio está na dica. Sem conexão, o botão ao lado já diz o que falta. */}
-        {p.connected.length > 0 && (
+        {p.connected.length > 0 && p.sessions.length > 0 && (
           <span className="board-live" data-tip={time ? `${providers} · última consulta às ${time}` : undefined} data-tip-side="below-end">
             {time ? (
               <>
@@ -253,18 +286,18 @@ export function Board(p: Props) {
           </button>
         )}
       </div>
-      {p.sessions.length > 0 && (
+      {(p.sessions.length > 0 || requests.length > 0) && (
         <div className="board-tools">
         {(withSessions.length > 1 || chips.length > 0) ? (
         <div className="board-filter" role="group" aria-label="Projeto">
           <button type="button" aria-pressed={!filter} onClick={() => setProjectId(null)}>
-            Todos <span className="board-count">{p.sessions.length}</span>
+            Todos {p.sessions.length > 0 && <span className="board-count">{p.sessions.length}{requests.length ? (p.sessions.length === 1 ? " tarefa" : " tarefas") : ""}</span>}
           </button>
           {withSessions.map((x) => (
             <button key={x.id} type="button" aria-pressed={filter === x.id} onClick={() => setProjectId(filter === x.id ? null : x.id)}>
               <Monogram project={x} size={16} />
               {x.name}
-              <span className="board-count">{p.sessions.filter((s) => s.projectId === x.id).length}</span>
+              {!requests.length && <span className="board-count">{p.sessions.filter((s) => s.projectId === x.id).length}</span>}
             </button>
           ))}
           {chips.length > 0 && withSessions.length > 0 && <span className="board-filter-sep" aria-hidden="true" />}
@@ -279,7 +312,7 @@ export function Board(p: Props) {
               )}
               <span className="board-chip-key mono">{c.key}</span>
               <span className="board-chip-title">{c.title ?? (c.kind === "bug" ? "Bug" : "PDD")}</span>
-              <span className="board-count">{c.count}</span>
+              <span className="board-count">{c.count}{requests.length ? (c.count === 1 ? " aba" : " abas") : ""}</span>
             </button>
           ))}
         </div>
@@ -306,7 +339,7 @@ export function Board(p: Props) {
               type="search"
               value={query}
               placeholder="Filtrar"
-              aria-label="Filtrar sessões por título, chave, branch ou projeto"
+              aria-label={requests.length ? "Filtrar sessões e revisões por título, chave, branch, projeto, autor ou MR" : "Filtrar sessões por título, chave, branch ou projeto"}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 // Esc limpa; com o campo vazio, só sai dele. Seta para baixo vai para o primeiro cartão.
@@ -316,7 +349,7 @@ export function Board(p: Props) {
                   else e.currentTarget.blur();
                 }
                 if (e.key === "ArrowDown" || e.key === "Enter") {
-                  const first = e.currentTarget.closest(".board")?.querySelector<HTMLElement>(".board-card-main");
+                  const first = e.currentTarget.closest(".board")?.querySelector<HTMLElement>(".incoming-row, .board-card-main");
                   if (first) {
                     e.preventDefault();
                     first.focus();
@@ -328,7 +361,10 @@ export function Board(p: Props) {
           </label>
         </div>
       )}
-      {sessions.length === 0 && query ? (
+      {p.readNotice}
+      {!p.hidden && !p.reviewOpen && <LocalInvestigations backRef={backRef}/>}
+      {p.incoming && <IncomingReviews inbox={p.incoming} projects={p.projects} query={query} filter={filter} />}
+      {sessions.length === 0 && matchingReviews.length ? null : sessions.length === 0 && query ? (
         <div className="empty">
           <h1>Nenhuma sessão com “{query}”</h1>
           <p className="muted">A busca olha o título, a chave e o título do card, a branch e o projeto.</p>
@@ -414,6 +450,7 @@ export function Board(p: Props) {
           })}
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -649,6 +686,8 @@ function StoryBoard({ pddKey, stories, states, builds, card, onOpenMaestro }: St
 }
 
 type CardProps = {
+  book?: RuleBook;
+  feedbackOverride?: FeedbackOverride;
   session: Session;
   project: Project;
   state?: ChangeState;
@@ -658,9 +697,11 @@ type CardProps = {
   feedbackMode: FeedbackMode;
   onFeedbackAction: FeedbackHandler;
   onOpen: () => void;
+  onBase?: (id:string, key:string) => void;
   onReview?: () => void;
   onFeedback: (fb: Feedback) => void;
-  onMoveCard: (key: string, event: MeproEvent) => void;
+  unconfirmedDeployments?: Record<string, string>;
+  onMoveCard: (sessionId: string, event: MeproEvent) => void;
   onArchive: () => void;
   /** O projeto já está no título do grupo (grade de paradas): o cartão não o repete. */
   hideProject?: boolean;
@@ -682,13 +723,18 @@ function waitingReason(requests: OpenRequest[]): string {
  * Em "Precisa de você" uma faixa no topo diz o motivo. Cada informação
  * aparece uma vez; branch, responsável e aprovadores ficam na dica.
  */
-function BoardCard({ session, project, state, checkedAt, builds: buildState, card, feedbackMode, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
+function BoardCard({ book, onBase, session, unconfirmedDeployments, project, state, checkedAt, builds: buildState, card, feedbackMode, feedbackOverride, onOpen, onReview, onFeedbackAction, onFeedback, onMoveCard, onArchive, hideProject }: CardProps) {
   const requests = useRequests(session.id);
   const cr = crOf(state);
+  const observed = observedCr(state);
   const builds = buildsOf(buildState);
   const buildError = buildState && "error" in buildState ? buildState.error : null;
-  const fb = feedbackMode === "off" ? null : feedbackFor(cr, builds, session.mepro);
-  const status = cardStatus(session, cr, buildState);
+  const suggestion = mergedSuggestion(book, session, cr?.gitlab, cr?.state);
+  const checkMove = book && card && taskPolicy(book, session, cr?.gitlab, card.status ?? undefined).kind === "check";
+  const fb = feedbackMode === "off" && !feedbackOverride ? null : feedbackFor(cr, builds, session.mepro);
+  const status = reviewCardStatus(session, state, buildState);
+  const base = pendingBase(session, state);
+  const openBase = base && onBase ? () => onBase(session.id,base.key) : undefined;
   const doing = session.status === "working" && session.tool ? `${session.tool}${session.summary ? ` · ${session.summary}` : ""}` : session.summary;
   const todos = session.todos && session.todos.total > 0 ? `${session.todos.done}/${session.todos.total}` : null;
   const activity = [todos, doing].filter(Boolean).join(" · ");
@@ -734,11 +780,13 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
       {reason && (
         <div className="board-reason" data-tone={status.tone}>
           <ReasonIcon />
-          <span className="board-reason-text">{reason}</span>
+          {openBase && reason === base?.label
+            ? <button className="board-reason-text summary-link" title={reason} onClick={openBase} aria-label={"Abrir Resumo · " + reason}>{reason}</button>
+            : <span className="board-reason-text">{reason}</span>}
           {age && <span className="board-age">{age}</span>}
         </div>
       )}
-      <button type="button" className="board-card-main" onClick={onOpen} title={context}>
+      <button type="button" className="board-card-main" onClick={openBase && reason === base?.label ? openBase : onOpen} title={context}>
         <span className="board-card-ctx" data-bare={hideProject || undefined}>
           {!hideProject && (
             <span className="board-proj">
@@ -746,6 +794,7 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
               <span className="board-proj-name">{project.name}</span>
             </span>
           )}
+          {isCodex(session) && <span className="board-agent">{hideProject ? "Codex" : "· Codex"}</span>}
           {working && (
             <span className="meter board-card-meter" aria-hidden="true">
               <i />
@@ -767,9 +816,18 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
             {activity}
           </span>
         )}
+        {unconfirmedDeployments && !session.kind && card?.status === WAITING_BUILD && cr?.provider === "gitlab" && cr.state === "merged" &&
+          unconfirmedDeployments[session.id] === JSON.stringify([card.key, cr.gitlab]) && (
+            <span className="muted small" title="O ME.PRO ainda não confirmou a versão integrada deste MR no trunk.">Deploy não confirmado</span>
+          )}
         {sameAsLane && <span className="sr-only">{status.label}</span>}
       </button>
       {awaitingInput && <BoardAsk session={session} onOpen={onOpen} />}
+      {openBase && base && reason !== base.label && (
+        <button className="btn btn-ghost btn-xs" onClick={openBase} aria-label={"Abrir Resumo · " + base.label}>
+          <span className="board-reason-text" title={base.label}>{base.label}</span>
+        </button>
+      )}
       {threads && <ThreadList threads={threads} max={2} />}
       <footer className="board-card-foot small">
         {footLabel && (
@@ -788,6 +846,12 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
             <button type="button" className="board-sig board-pr" data-state={cr.state} onClick={() => openUrl(cr.webUrl)} data-tip={`${crFooter(cr)}: ${cr.title}`} data-tip-side="left">
               <SignalPrIcon />
               <span className="mono">{crRef(cr)}</span>
+            </button>
+          ) : observed ? (
+            <button type="button" className="board-sig board-pr" onClick={() => openUrl(observed.webUrl)}
+              data-tip={observed.gitlab?.role === "other" ? "MR de outra pessoa · só leitura" : "Autoria não confirmada · só leitura"}>
+              <SignalPrIcon />
+              <span className="mono">{crRef(observed)}</span>
             </button>
           ) : error ? (
             <span className="board-sig board-card-error" data-ci="failed" title={error}>
@@ -835,7 +899,7 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
           )}
         </span>
       </footer>
-      <FeedbackControls compact session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />
+      <FeedbackControls override={feedbackOverride} compact session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />
       {status.label === "Terminou" && onReview && session.branch && (
         <div className="board-cta">
           <button type="button" className="btn btn-ghost btn-small" onClick={onReview} data-tip="Abre a sessão na aba Alterações" data-tip-side="below-start">
@@ -844,13 +908,15 @@ function BoardCard({ session, project, state, checkedAt, builds: buildState, car
           </button>
         </div>
       )}
+      {checkMove && stale && <div className="feedback-controls"><span>Confira o projeto e o status do card em Automações.</span></div>}
       {!fb && stale &&
         card && (
-          <button type="button" className="board-action" onClick={() => onMoveCard(card.key, event!)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
+          <button type="button" className="board-action" onClick={() => onMoveCard(session.id, event!)} title={`Move ${card.key} de "${card.status}" para "${stale}" no ME.PRO`}>
             <span className="board-action-text">Mover no ME.PRO para {stale}</span>
             <ForwardIcon />
           </button>
         )}
+      {suggestion && <div className="feedback-controls"><span>{suggestion.name} · {suggestion.action === "notify" ? "MR mergeado" : "Confira se já pode arquivar"}</span></div>}
       {canArchive(session, cr) && (
         <button type="button" className="board-action" data-tone="archive" onClick={onArchive} data-tip="Fecha a sessão, remove a worktree e apaga a branch local. Confere antes o que se perderia." data-tip-side="below-start">
           <ArchiveIcon />

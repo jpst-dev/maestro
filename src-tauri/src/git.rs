@@ -77,6 +77,9 @@ pub struct Worktree {
     /// Aviso para as notas do preparo (ex.: não deu para atualizar o remoto).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// Resolved starting branch, only for a freshly created branch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 /// Lê a saída de `git worktree list --porcelain`.
@@ -97,7 +100,7 @@ pub fn parse_worktrees(porcelain: &str) -> Vec<Worktree> {
         }
         if let (Some(path), false) = (path, bare) {
             let main = list.is_empty();
-            list.push(Worktree { path, branch, main, root: None, warning: None });
+            list.push(Worktree { path, branch, main, root: None, warning: None, base: None });
         }
     }
     list
@@ -215,7 +218,7 @@ pub fn worktree_create(
         if let Some(b) = &existing_branch {
             // `git worktree add <pasta> <branch>` cria a local a partir da remota se precisar.
             git(&root, &[longpaths, &["worktree", "add", &path_str, b]].concat())?;
-            return Ok(Worktree { path: path_str, branch: Some(b.clone()), main: false, root: root_str, warning: None });
+            return Ok(Worktree { path: path_str, branch: Some(b.clone()), main: false, root: root_str, warning: None, base: None });
         }
         let candidate = suffix(&branch);
         if git(&root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{candidate}")]).is_ok() {
@@ -223,7 +226,13 @@ pub fn worktree_create(
         }
         let from: Vec<&str> = start.iter().map(String::as_str).collect();
         git(&root, &[longpaths, &["worktree", "add", "--no-track", "-b", &candidate, &path_str], &from].concat())?;
-        return Ok(Worktree { path: path_str, branch: Some(candidate), main: false, root: root_str, warning });
+        let base = git(&root, &["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", start.as_deref().unwrap_or("HEAD")])
+            .ok().and_then(|reference| {
+                let name = reference.strip_prefix("refs/remotes/origin/").or_else(|| reference.strip_prefix("refs/heads/"))?;
+                let initial = git(Path::new(&path_str), &["rev-parse", "HEAD"]).ok()?;
+                (git(&root, &["rev-parse", "--verify", &reference]).ok()? == initial).then(|| name.to_owned())
+            });
+        return Ok(Worktree { path: path_str, branch: Some(candidate), main: false, root: root_str, warning, base });
     }
     Err("Não encontrei um nome livre para a worktree".into())
 }
@@ -381,7 +390,7 @@ mod tests {
         let txt = "worktree /r\nHEAD abc\nbranch refs/heads/main\n\nworktree /r.worktrees/x\nHEAD def\nbranch refs/heads/x\n\nworktree /r.worktrees/y\nHEAD 123\ndetached\n";
         let list = parse_worktrees(txt);
         assert_eq!(list.len(), 3);
-        assert_eq!(list[0], Worktree { path: "/r".into(), branch: Some("main".into()), main: true, root: None, warning: None });
+        assert_eq!(list[0], Worktree { path: "/r".into(), branch: Some("main".into()), main: true, root: None, warning: None, base: None });
         assert_eq!(list[1].branch.as_deref(), Some("x"));
         assert_eq!(list[2].branch, None);
     }
@@ -464,6 +473,9 @@ mod tests {
         let wt = worktree_create(base.to_string_lossy().into(), "PI-9".into(), Some("feature/PI-9".into()), None, None, None, None).unwrap();
         let head = git(Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap();
         assert_eq!(head, git(&base, &["rev-parse", "origin/HEAD"]).unwrap());
+        assert_eq!(serde_json::to_value(&wt).unwrap()["base"], "main");
+        let explicit = worktree_create(base.to_string_lossy().into(), "PI-13".into(), None, None, None, None, Some("origin/main".into())).unwrap();
+        assert_eq!(serde_json::to_value(explicit).unwrap()["base"], "main");
         // Sem upstream: nascer da main do remoto não faz a branch acompanhar a main.
         assert!(git(Path::new(&wt.path), &["rev-parse", "--abbrev-ref", "@{u}"]).is_err());
 
@@ -471,6 +483,7 @@ mod tests {
         let wt = worktree_create(base.to_string_lossy().into(), "PI-10".into(), Some("feature/PI-10".into()), None, None, None, Some("feature/outra".into())).unwrap();
         assert_eq!(git(Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap(), git(&base, &["rev-parse", "feature/outra"]).unwrap());
 
+        assert_eq!(serde_json::to_value(&wt).unwrap()["base"], "feature/outra");
         // Base informada com a local atrás da remota: nasce da remota, atualizada.
         git(&origin, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "novo"]).unwrap();
         let wt = worktree_create(base.to_string_lossy().into(), "PI-11".into(), Some("feature/PI-11".into()), None, None, None, Some("main".into())).unwrap();
