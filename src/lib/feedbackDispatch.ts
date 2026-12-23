@@ -77,7 +77,7 @@ export function deliveryUpdate(s: Session, req: DeliveryRequest, result: Deliver
     : recordFeedback(s, req.key, req.origin === "auto", at);
 }
 
-type Transaction = Pick<DeliveryDeps, "prepare" | "write" | "enter" | "valid"> & {
+type Transaction = Pick<DeliveryDeps, "prepare" | "write" | "enter" | "valid" | "screenDraft"> & {
   current: () => Session | undefined;
   mode: () => FeedbackMode;
   update: (change: (s: Session) => Session) => void;
@@ -101,6 +101,7 @@ export async function feedbackTransaction(req: DeliveryRequest, tx: Transaction)
     valid,
     write: tx.write,
     enter: tx.enter,
+    screenDraft: tx.screenDraft,
     reserve: async () => {
       tx.update((s) => ({ ...s, pendingFeedback: req.key }));
       reserved = true;
