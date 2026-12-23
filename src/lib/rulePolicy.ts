@@ -1,7 +1,7 @@
 import type { FeedbackMode } from "./feedback";
 
 export const actions = {
-  notify: "Avisar no Quadro", privateReview: "Analisar automaticamente em privado", sessionRequest: "Propor pedido à sessão",
+  notify: "Avisar em Tarefas", privateReview: "Analisar automaticamente em privado", sessionRequest: "Propor pedido à sessão",
   transition: "Propor mudança de status", suggestArchive: "Sugerir arquivamento",
 };
 export const fields = {
@@ -77,7 +77,7 @@ export function activationIssue(rule: Rule, caps: RuleCaps) {
   const invalid = invalidDraft(rule, caps.me);
   if (invalid) return invalid;
   if (!caps.gitlab) return "Conecte o GitLab para ativar.";
-  if (rule.trigger === "base") return rule.action === "notify" ? undefined : "Selecione Avisar no Quadro. A decisão fica nos Detalhes.";
+  if (rule.trigger === "base") return rule.action === "notify" ? undefined : "Selecione Avisar em Tarefas. A decisão fica nos Detalhes.";
   if (rule.mode === "auto" && rule.action !== "privateReview") return "Esta ação exige confirmação. A regra não pode executar sozinha.";
   if (rule.trigger==="weekday") {
     if (!rule.zone || rule.zone!==Intl.DateTimeFormat().resolvedOptions().timeZone) return "Edite o horário para confirmar o fuso local.";
@@ -96,7 +96,7 @@ export function activationIssue(rule: Rule, caps: RuleCaps) {
     return;
   }
   if (["comment","ci","conflict","qa","taskFlow","merged"].includes(rule.trigger)) {
-    if (rule.where.label) return "O Quadro ainda não confirma labels. Salve a regra desligada.";
+    if (rule.where.label) return "O app ainda não confirma labels. Salve a regra desligada.";
     return;
   }
   return "Este gatilho está disponível para simulação. Salve a regra desligada.";

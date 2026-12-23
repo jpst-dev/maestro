@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ago } from "../lib/glance";
-import { meproKey, type MeproCard } from "../lib/mepro";
+import type { MeproCard } from "../lib/mepro";
 import { MR_GROUPS, type MrGroup, type MrRow as Row } from "../lib/mrList";
 import type { NextAction } from "../lib/nextAction";
-import { displayTitle } from "../lib/projects";
+import { taskTitle } from "../lib/projects";
 import { needsReview } from "../lib/reviewInbox";
 import { matchesSearch } from "../lib/search";
 import type { BoardReviews } from "../lib/useIncomingReviews";
@@ -54,10 +54,7 @@ export function MergeRequests(p: MergeRequestsProps) {
   const [tab, setTab] = useState<MrGroup | "all">("all");
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
-  const titleOf = ({ session: s }: Row) => {
-    const card = p.cards[meproKey(s) ?? ""]?.titulo;
-    return displayTitle(card && s.title === s.branch ? card : s.title, s.card?.key, p.projects.find((x) => x.id === s.projectId)?.name, card);
-  };
+  const titleOf = ({ session: s }: Row) => taskTitle(s, p.cards, p.projects.find((x) => x.id === s.projectId)?.name);
   const found = (r: Row) => matchesSearch({ ...r.session, title: [r.session.title, titleOf(r), r.ref, r.cr.title].join(" ") }, p.projects.find((x) => x.id === r.session.projectId), query);
   const toReview = p.incoming?.items.filter(needsReview).length ?? 0;
   const counts: Record<MrGroup, number> = { you: 0, others: 0, merged: 0, review: toReview };

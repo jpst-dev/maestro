@@ -38,6 +38,8 @@ async function measure() {
   await listen("pty://transcript", ({payload: p}) => {
     messages[p.id] = (p.reset ? 0 : messages[p.id] ?? 0) + p.entries.length;
   });
+  // Aba restaurada sem data entra em "paradas há dias": a medição conta todas as linhas.
+  localStorage.setItem("collapsedProjects", JSON.stringify(["open:parked"]));
   await import("../../src/main.tsx");
   if (config.view) {
     await delay(1500);

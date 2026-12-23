@@ -87,7 +87,7 @@ export function maestroTemplateIssues(text: string): string[] {
   const unknown = [...used].filter((v) => !(MAESTRO_VARS as readonly string[]).includes(v));
   return [
     !used.has("pdd") && "O modelo não usa {pdd}: o pedido não dirá qual é o PDD.",
-    !used.has("foco") && "O modelo não usa {foco}: a história colada na Nova tarefa ou escolhida no Quadro não será citada.",
+    !used.has("foco") && "O modelo não usa {foco}: a história colada na Nova tarefa ou escolhida em Tarefas não será citada.",
     !text.includes("PDD.md") && "O modelo não cita o PDD.md: é nele que o app grava a descrição, as histórias e as abas abertas do PDD.",
     unknown.length > 0 && `${unknown.length === 1 ? "Variável desconhecida" : "Variáveis desconhecidas"}: ${unknown.map((v) => `{${v}}`).join(", ")}. Vai para o pedido como texto, sem troca.`,
   ].filter((x): x is string => !!x);
@@ -134,7 +134,7 @@ export function withMaestroContext(prompt: string | null, request: string, refs:
 
 /**
  * Mensagem que o maestro recebe ao abrir. Pela Nova tarefa, é o texto do
- * editor (`firstPrompt`); pela barra lateral ou pelo Quadro, o modelo salvo ou
+ * editor (`firstPrompt`); pela barra lateral ou pela página Tarefas, o modelo salvo ou
  * o padrão. `refs` são os anexos já copiados para a pasta do PDD.
  */
 export function maestroFirstPrompt(key: string, focus: string | null, o: { template?: string | null; firstPrompt?: string | null; refs: string[] }): string | null {

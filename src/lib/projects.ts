@@ -1,4 +1,5 @@
-import type { Project } from "../types";
+import type { Project, Session } from "../types";
+import { meproKey, type MeproCard } from "./mepro";
 
 /** Cores dos projetos: claras o bastante para ler texto escuro por cima. */
 export const PROJECT_COLORS = [
@@ -79,4 +80,11 @@ export function displayTitle(title: string, key: string | null | undefined, proj
   if (projectName) t = t.replace(new RegExp("^\\[" + esc(projectName) + "\\]\\s*", "i"), "");
   const shown = t.trim() || title;
   return key && shown === key && cardTitle?.trim() ? cardTitle.trim() : shown;
+}
+
+/** O nome da tarefa em toda tela. Aberta pela branch, a sessão se chama como ela: o título do card diz mais. */
+export function taskTitle(s: Session, cards: Record<string, MeproCard | undefined>, projectName: string | undefined): string {
+  const key = s.card?.key ?? meproKey(s);
+  const card = cards[key ?? ""]?.titulo;
+  return displayTitle(card && s.title === s.branch ? card : s.title, key, projectName, card);
 }

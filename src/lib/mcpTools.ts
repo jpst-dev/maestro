@@ -328,7 +328,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (!ctx.replyThreads) return { ok: false, text: "O GitLab não está conectado no Maestro (Configurações › Integrações)." };
       const cr = crOf(ctx.changes?.[s.id]);
       if (cr?.provider !== "gitlab" || cr.state !== "open" || cr.gitlab?.branch !== s.branch || s.kind === "investigation") {
-        return { ok: false, text: "Esta sessão não tem um MR aberto com autoria confirmada. Atualize o quadro." };
+        return { ok: false, text: "Esta sessão não tem um MR aberto com autoria confirmada. Atualize as tarefas." };
       }
       return { ok: true, text: await ctx.replyThreads(s.id, replies) };
     }

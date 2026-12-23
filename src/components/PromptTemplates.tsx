@@ -41,7 +41,7 @@ const absent: TemplateState = { text: null, version: ABSENT, error: null };
 /** Dica de mouse das variáveis que não se explicam pelo nome. */
 const VAR_TIPS: Record<string, string | undefined> = {
   pdd: "Vira a chave do PDD.",
-  foco: "Vira a frase sobre a história colada na Nova tarefa ou escolhida no Quadro. Some quando não há história.",
+  foco: "Vira a frase sobre a história colada na Nova tarefa ou escolhida em Tarefas. Some quando não há história.",
 };
 /** A pergunta aparece no fim da seção: traz para a tela quando surge. */
 const reveal = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });

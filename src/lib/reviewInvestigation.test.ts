@@ -48,7 +48,7 @@ it("distinguishes local source loss, file sharing and unknown cleanup errors",()
 
 it("offers offline recovery after a locked or interrupted removal",()=>{
   for (const code of ["investigation_in_use","investigation_cleanup_failed"])
-    expect(investigationError(new ReviewError(code))).toContain("Quadro → Ambientes locais");
+    expect(investigationError(new ReviewError(code))).toContain("Tarefas → Ambientes locais");
 });
 it("does not describe an unconfirmed origin as a revocation",()=>{
   expect(new ReviewError("investigation_unconfirmed").message).toContain("Confira o diff novamente");

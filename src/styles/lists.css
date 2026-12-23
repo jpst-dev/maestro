@@ -13,6 +13,17 @@
 .list-tools .btn span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .list-tools .btn[aria-pressed="true"] { background-color: var(--accent-soft); }
 .list-tools [data-spin] svg { animation: spin 0.9s linear infinite; }
+/* "Filtrar" (atalho /): mesma cara da busca da barra lateral, em pílula como os filtros. */
+.board-search { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); width: 176px; height: var(--control-sm); padding: 0 var(--space-1) 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--muted); cursor: text; transition: border-color var(--fast), width var(--fast); }
+.board-search:focus-within, .board-search[data-filled] { border-color: var(--border-strong); color: var(--text); }
+.board-search:focus-within { width: 232px; }
+.board-search input { flex: 1; min-width: 0; height: 100%; border: none; outline: none; background: transparent; font-size: var(--text-sm); }
+.board-search input::placeholder { color: var(--muted); }
+.board-search input:focus-visible { outline: none; }
+.board-search input::-webkit-search-cancel-button { display: none; }
+.board-search:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
+.board-search kbd { padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius-xs); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 16px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .board-search { transition: none; } }
 .list-note { margin: 0; padding: 0 var(--space-5) var(--space-2); color: var(--muted); font-size: var(--text-sm); }
 .list-scroll { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--border); }
 

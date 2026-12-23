@@ -36,7 +36,8 @@ type Input = {
 /** "ME.PRO PI-1 - Título" vira "Título": a chave tem coluna própria. */
 export const requestTitle = (title: string) => title.replace(/^ME\.PRO\s+\S+\s+-\s+/i, "");
 
-const line = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Texto de várias linhas em uma só. */
+export const line = (text: string) => text.replace(/\s+/g, " ").trim();
 
 function buildCell(cr: ChangeRequest, step: Step | undefined, builds: BuildState | undefined): Cell {
   const worst = worstCi(cr.ci, ...currentBuilds(cr, buildsOf(builds)).map((b) => b.ci));
@@ -58,17 +59,22 @@ function reviewCell(cr: ChangeRequest, step: Step | undefined): Cell {
   return { tone: "calm", icon: "waiting", text: cr.draft ? "Rascunho" : "Esperando" };
 }
 
+/** Uma frase de cada motivo que o MR pode ter: quem comentou, o build que caiu e o conflito. */
+export const threadSaid = (cr: ChangeRequest) => {
+  const [thread] = cr.threads ?? [];
+  return thread ? line(`${thread.author || "Alguém"}: ${thread.body}`) : "";
+};
+export const buildSaid = (cr: ChangeRequest, builds: BuildState | undefined) => {
+  const failed = currentBuilds(cr, buildsOf(builds)).find((b) => b.ci === "failed");
+  return failed ? line(`${failed.name} #${failed.number}${failed.statusText ? `: ${failed.statusText}` : ""}`) : "";
+};
+export const conflictSaid = (cr: ChangeRequest) => (cr.conflict ? `Conflito com ${cr.targetBranch}` : cr.blocker === "rebase" ? `Precisa de rebase com ${cr.targetBranch}` : "");
+
 /** O que aconteceu por último no MR, em uma frase. */
 function saidOf(cr: ChangeRequest, action: NextAction | null, builds: BuildState | undefined): string {
   if (cr.state !== "open") return "";
-  const [thread] = cr.threads ?? [];
-  if (thread) return line(`${thread.author || "Alguém"}: ${thread.body}`);
-  const failed = currentBuilds(cr, buildsOf(builds)).find((b) => b.ci === "failed");
-  if (failed) return line(`${failed.name} #${failed.number}${failed.statusText ? `: ${failed.statusText}` : ""}`);
-  if (cr.conflict) return `Conflito com ${cr.targetBranch}`;
-  if (cr.blocker === "rebase") return `Precisa de rebase com ${cr.targetBranch}`;
-  if (action?.id === "merge") return cr.approvedBy.length ? `Aprovado por ${cr.approvedBy.join(", ")}` : "Aprovado";
-  return "";
+  const approved = action?.id !== "merge" ? "" : cr.approvedBy.length ? `Aprovado por ${cr.approvedBy.join(", ")}` : "Aprovado";
+  return threadSaid(cr) || buildSaid(cr, builds) || conflictSaid(cr) || approved;
 }
 
 function taskRow(s: Session, state: ChangeState | undefined, builds: BuildState | undefined, steps: Step[], since?: number): MrRow | null {

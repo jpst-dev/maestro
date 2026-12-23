@@ -427,6 +427,9 @@ mockWindows("main");
 const moved: Record<string, string> = {};
 const posted: Record<string, { author: string; at: string; body: string }[]> = {};
 let pendingLists=0,attempts=0,reminderChecks=0;
+// ?paradas: duas tarefas sem mexer há 5 dias, que a lateral junta no fim.
+if (params.has("paradas") && Array.isArray(store.sessions))
+  for (const s of store.sessions as any[]) if (["r0", "r3", "v7", "v8"].includes(s.id)) s.statusAt = Date.now() - 5 * 86_400_000;
 let blockedAgenda=params.has("agenda-blocked");
 let scheduled:Scheduled[]=params.has("agenda")?[{
   id:"sample",at:Date.now(),checked:0,state:params.has("agenda-retry")?"ready":"ask",pending:params.has("agenda-retry")?null:"example",

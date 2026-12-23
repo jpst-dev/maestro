@@ -34,8 +34,8 @@ try {
     await page.setViewportSize({width, height: width === 900 ? 600 : 830});
     url.search = "?retomar&baseNotice&automacoes";
     await page.goto(url.href);
-    await button("Quadro").press("Enter");
-    const base = page.locator(".board-card").filter({hasText:"PI-6037"});
+    await button("Tarefas").press("Enter");
+    const base = page.locator(".task-card").filter({hasText:"PI-6037"});
     const notice = base.getByRole("button",{name:/Abrir Detalhes · Conflito · 2 commits atrás de develop/});
     await notice.waitFor();
     assert.equal(await base.count(),1);
@@ -44,7 +44,8 @@ try {
       await page.locator(".sidebar[data-collapsed]").waitFor();
     }
     if (me) {
-      await page.locator(".board-filter button").filter({hasText:/PI-5877/}).first().click();
+      await page.locator(".list-tools .pick").click();
+      await page.getByRole("menuitemradio",{name:/PI-5877/}).click();
       await notice.waitFor();
     }
     await notice.press("Enter");
@@ -89,8 +90,8 @@ try {
     await page.locator(".auto-dialog").getByRole("button",{name:"Ativar"}).press("Enter");
     await rule.getByText("Automático").waitFor();
     await page.waitForFunction(n=>window.__calls.checkBase>n,prior);
-    await button("Quadro").click();
-    await base.getByText("Conflito",{exact:true}).waitFor();
+    await button("Tarefas").click();
+    await base.getByText("Conflito de merge",{exact:true}).waitFor();
     assert.equal(await notice.count(),0);
     assert.equal(await calls("poll_review_rules"),0);
     assert.equal(await calls("pty_write"),0);
@@ -98,9 +99,9 @@ try {
   }
   url.search = "?retomar&baseNotice&stale-base";
   await page.goto(url.href);
-  await button("Quadro").click();
-  const card = page.locator(".board-card").filter({hasText:"PI-6037"});
-  await card.locator(".board-card-main").press("Enter");
+  await button("Tarefas").click();
+  const card = page.locator(".task-card").filter({hasText:"PI-6037"});
+  await card.locator(".task-open").press("Enter");
   await openDetails();
   const unknown = page.locator(".base-notice").getByText("Não foi possível conferir a base");
   await unknown.waitFor();
@@ -113,9 +114,9 @@ try {
   for (const scenario of ["failed-summary", "failed-lookup"]) {
     url.search = "?retomar&baseNotice&" + scenario;
     await page.goto(url.href);
-    await button("Quadro").click();
+    await button("Tarefas").click();
     await page.locator(".board-search input").fill("6037");
-    await card.locator(".board-card-main").click();
+    await card.locator(".task-open").click();
     await page.waitForFunction(()=>window.__calls.git_summary > 0);
     if (scenario === "failed-summary") await page.waitForFunction(()=>window.__calls.checkBase > 0);
     await unknown.waitFor();
@@ -127,11 +128,14 @@ try {
   }
   url.search = "?retomar&baseNotice&merged-base";
   await page.goto(url.href);
-  await button("Quadro").press("Enter");
-  await page.locator("[data-lane=merged]").waitFor();
-  const expand = page.locator("[data-lane=merged] button[aria-expanded=false]");
-  if (await expand.isVisible()) await expand.click();
-  await card.getByText("Arquivar e limpar").waitFor();
+  await button("Tarefas").press("Enter");
+  // Com QA no fluxo, o merge não encerra a tarefa; sem ele, sobra arquivar.
+  await page.locator(`[data-stage=${me ? "qa" : "done"}] .task-card`).filter({hasText:"PI-6037"}).waitFor();
+  if (me) {
+    await card.getByRole("button",{name:/^Mais ações/}).click();
+    await page.getByRole("menuitem",{name:/Arquivar/}).waitFor();
+    await page.keyboard.press("Escape");
+  } else await card.getByRole("button",{name:"Arquivar",exact:true}).waitFor();
   assert.equal(await card.getByText(/atrás de develop/).count(),0);
   assert.equal(await calls("checkBase"),0);
   console.log("Stale base, manual retry and merged MR cleanup option OK");
@@ -139,8 +143,8 @@ try {
   for (const mode of ["auto","ask"]) {
     url.search = "?retomar&baseNotice&behind-only&" + mode;
     await page.goto(url.href);
-    await button("Quadro").click();
-    await card.locator(".board-card-main").click();
+    await button("Tarefas").click();
+    await card.locator(".task-open").click();
     const summary = page.locator(".base-notice");
     await summary.getByText(/2 commits atrás de develop/).waitFor();
     const before = await calls("checkBase");
@@ -164,10 +168,10 @@ try {
   }
   url.search = "?retomar&baseNotice&behind-only&two-tasks";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await button("Tarefas").click();
   const delay = card.getByRole("button",{name:/Abrir Detalhes · 2 commits atrás/});
   await delay.waitFor();
-  const second = page.locator(".board-card").filter({hasText:"PI-6034"});
+  const second = page.locator(".task-card").filter({hasText:"PI-6034"});
   await second.getByRole("button",{name:/Abrir Detalhes · 2 commits atrás/}).waitFor();
   await page.evaluate(() => {
     const previous = window.__review;
@@ -207,7 +211,7 @@ try {
   console.log("Expired network failure no longer counts as a decision");
   url.search = "?retomar&baseNotice&behind-only";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await button("Tarefas").click();
   const single = card.getByRole("button",{name:/Abrir Detalhes · 2 commits atrás/});
   await single.waitFor();
   await page.evaluate(() => {
@@ -219,7 +223,7 @@ try {
   });
   await page.clock.fastForward(301_000);
   const lower = /pelo menos 2 commits atrás de develop/;
-  await card.getByRole("button",{name:lower}).click();
+  await card.getByRole("button",{name:/^Abrir Detalhes · .*pelo menos 2 commits atrás de develop/}).click();
   const panel = page.locator(".base-notice");
   await panel.getByText("A develop avançou no GitLab. Rode git fetch para contar os commits").waitFor();
   await panel.getByText(lower).waitFor();
@@ -227,7 +231,7 @@ try {
   await page.evaluate(()=>delete window.__baseRead);
   await button("Conferir novamente").click();
   await panel.getByText("2 commits atrás de develop",{exact:true}).waitFor();
-  await button("Quadro").click();
+  await button("Tarefas").click();
   assert.equal(await single.count(),0);
   for (const conflict of [true,false,true]) {
     const n = await calls("checkBase");
@@ -240,33 +244,33 @@ try {
     if (conflict) {
       await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).click();
       await panel.getByText(/Conflito · 2 commits/).waitFor();
-      await button("Quadro").click();
+      await button("Tarefas").click();
     }
     assert.equal(await card.getByRole("button",{name:/Abrir Detalhes ·/}).count(),0);
   }
   console.log("Stale reference retained the last distance and a new conflict was announced again");
   url.search = "?retomar&baseNotice&no-base";
   await page.goto(url.href);
-  await button("Quadro").click();
-  await card.locator(".board-card-main").click();
+  await button("Tarefas").click();
+  await card.locator(".task-open").click();
   await panel.locator(".summary-sub:not(.summary-warn)").filter({hasText:"Sem MR e sem base definida"}).waitFor();
   assert.equal(await calls("checkBase"),0);
   assert.equal(await calls("pty_write"),0);
   console.log("Old task without a base stays neutral");
   url.search = "?retomar&baseNotice&handling-base";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await button("Tarefas").click();
   await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).waitFor();
   await page.evaluate(()=>window.preview.activity("r7","working"));
-  await page.locator("[data-lane=working]").getByText("Resolvendo conflito",{exact:true}).waitFor();
+  await page.locator(".task-card[data-tone=run]").getByText("Resolvendo conflito",{exact:true}).waitFor();
   assert.equal(await card.getByRole("button",{name:/Abrir Detalhes ·/}).count(),0);
   await page.evaluate(()=>window.preview.activity("r7","idle"));
   await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).waitFor();
   assert.equal(await calls("pty_write"),0);
-  console.log("Conflict handling keeps the working lane until idle");
+  console.log("Conflict handling shows as working until idle");
   await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).click();
   await panel.getByText(/Conflito · 2 commits/).waitFor();
-  await button("Quadro").click();
+  await button("Tarefas").click();
   const conflictReads = await calls("checkBase");
   await page.evaluate(() => {
     const previous = window.__review;
@@ -274,11 +278,12 @@ try {
   });
   await page.clock.fastForward(61_000);
   await page.waitForFunction(n=>window.__calls.checkBase>n,conflictReads);
-  await page.locator("[data-lane=review] .board-card").filter({hasText:"PI-6037"}).waitFor();
+  await page.locator("[data-stage=review] .task-card").filter({hasText:"PI-6037"}).waitFor();
   assert.equal(await card.getByRole("button",{name:/Abrir Detalhes ·/}).count(),0);
   console.log("Resolving an acknowledged conflict does not repeat the same delay");
   url.search = "?retomar&baseNotice&no-base&new-worktree";
   await page.goto(url.href);
+  await page.locator("button.tree-heading").filter({ hasText: "Projetos" }).click();
   await button("Nova tarefa em meweb").press("Enter");
   await page.locator("#task-title").fill("Conferir estoque");
   await button("Abrir sessão").click();
@@ -289,11 +294,11 @@ try {
   console.log("New task dialog uses the resolved worktree base before its first MR");
   url.search = "?retomar&baseNotice&push-recheck";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await button("Tarefas").click();
   const conflictAlert = card.getByRole("button",{name:/Abrir Detalhes · Conflito/});
   await conflictAlert.click();
   await panel.getByText(/Conflito · 2 commits/).waitFor();
-  await button("Quadro").click();
+  await button("Tarefas").click();
   await page.evaluate(() => {
     const headSha = "d".repeat(40);
     const previous = window.__review;
@@ -319,8 +324,8 @@ try {
   url.search = "?retomar&baseNotice&pending-lookup";
   await page.goto(url.href);
   await page.waitForFunction(()=>!!window.__releaseLookup);
-  await button("Quadro").click();
-  await card.locator(".board-card-main").click();
+  await button("Tarefas").click();
+  await card.locator(".task-open").click();
   await openDetails();
   await panel.waitFor();
   assert.match(await panel.innerText(),/Conferindo a base…/);
@@ -331,7 +336,7 @@ try {
   console.log("First MR lookup stays neutral until the result arrives");
   url.search = "?retomar&baseNotice&behind-only&two-tasks&polling";
   await page.goto(url.href);
-  await button("Quadro").click();
+  await button("Tarefas").click();
   await card.getByRole("button",{name:/Abrir Detalhes · 2 commits/}).waitFor();
   await page.evaluate(()=>{
     const previous = window.__review;

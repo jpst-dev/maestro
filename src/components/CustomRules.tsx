@@ -52,7 +52,7 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
           </select>
         </label>
         <p>O GitLab confirma a conta e as pastas do mesmo projeto remoto. Vale o destino do seu MR aberto ou a base explícita da tarefa sem MR.</p>
-        <p>{baseAuto ? "Com o app aberto, confere a cada 5 minutos. Avisa no Quadro e em Precisa de você quando a base mudar ou surgir conflito. Um commit seu não repete o aviso." : "Ao abrir o Resumo, sugere atualizar a branch se houver atraso ou conflito."}</p>
+        <p>{baseAuto ? "Com o app aberto, confere a cada 5 minutos. Avisa em Tarefas e em Precisa de você quando a base mudar ou surgir conflito. Um commit seu não repete o aviso." : "Ao abrir o Resumo, sugere atualizar a branch se houver atraso ou conflito."}</p>
         <p>A decisão fica nos Detalhes. Sem modelo, comandos ou push por esta regra. O tratamento de conflitos já configurado continua valendo.</p>
       </> : <p>Remove os avisos desta regra. O tratamento de conflitos já configurado continua valendo.</p>
       : rule.trigger==="weekday" ? <p>{op==="activate" ? "Lembrar no Precisa de você em dias úteis às "+rule.localTime+" · "+rule.zone+". O app precisa estar aberto. O GitLab confirma os projetos. Sem modelo ou envio à sessão." : "Remove o lembrete e interrompe novos avisos."}</p>
@@ -80,7 +80,7 @@ function Confirmation({ pending:{rule,op}, settings, projects, controller, caps,
           "Para ocorrências compatíveis, inclusive pendências atuais, esta regra substitui o modo global. Nenhuma ação será enviada sem seu clique."}</p>
         <p><strong>Perguntar · {actions[rule.action]}</strong></p>
         {rule.instructions && <p>{rule.instructions}</p>}
-      </> : <p>{automatic ? "Interrompe novas análises e pede o cancelamento da atual. Tokens já consumidos continuam contando." : review ? "Interrompe a consulta desta regra. A consulta pelo Quadro continua disponível."
+      </> : <p>{automatic ? "Interrompe novas análises e pede o cancelamento da atual. Tokens já consumidos continuam contando." : review ? "Interrompe a consulta desta regra. A consulta pela página Tarefas continua disponível."
         : merged ? "Remove a sugestão do cartão. A ação de arquivar continua disponível." : "Volta a valer o modo global " + (mode==="off"?"Desligado.":mode==="auto" ?
           rule.trigger==="taskFlow"?"Automático. Cards podem mudar de status sem confirmação.":"Automático. Pendências podem ir ao Claude e gerar push." : "Perguntar.")}</p>}
     {op==="pause" && !base && !review && rule.trigger!=="weekday" && rule.trigger!=="taskFlow" && caps.me &&

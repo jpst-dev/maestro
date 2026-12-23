@@ -64,7 +64,7 @@ export function ago(since: number, now = Date.now()): string {
 }
 
 export type Glance = {
-  /** Segunda linha da sessão na barra lateral; `null` quando não há nada a dizer. */
+  /** O que a sessão está fazendo; `null` quando não há nada a dizer. */
   detail: string | null;
   /** Tempo no estado atual (há quanto tempo espera, quando precisa de você). */
   age: string | null;
@@ -79,15 +79,7 @@ function stateSince(s: Session, look = lookOf(s)): number | undefined {
   return s.statusAt;
 }
 
-/** Quando o tempo distingue as sessões, a lateral mostra todos os horários. */
-export function hideRepeatedNow(sessions: Session[], now: number): boolean {
-  return sessions.length > 1 && sessions.every((s) => {
-    const since = stateSince(s);
-    return since != null && ago(since, now) === "agora";
-  });
-}
-
-/** Resumo de uma sessão para a linha da barra lateral e o cartão do quadro. */
+/** Resumo de uma sessão para o cartão do quadro e a dica da lateral. */
 export function glanceOf(s: Session, now = Date.now()): Glance {
   const look = lookOf(s);
   const since = stateSince(s, look);

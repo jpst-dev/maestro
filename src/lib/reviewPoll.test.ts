@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { canApplyTaskEffect, requiresMoveApproval, taskMrKey, planReviews, readBuilds, visibleReviews } from "./reviewPoll";
-import { buildsOf, cardStatus, crOf, laneSessions, sameReplyTarget, sameReview, type Build, type ChangeRequest } from "./board";
+import { buildsOf, cardStatus, crOf, reviewCardStatus, sameReplyTarget, sameReview, type Build, type ChangeRequest } from "./board";
 
 describe("atualização do quadro", () => {
   it("other_before_first_poll and unknown_after_switch block transitions", () => {
@@ -50,8 +50,7 @@ describe("builds visíveis durante a atualização do quadro", () => {
   it("keeps an unresolved author visible without creating an author action", () => {
     const cr = { ...approved, gitlab: { ...{ role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null }, role: "unknown" as const }, conflict: true };
     const session = { ...sessions[0], title: "test", status: "idle" as const };
-    expect(laneSessions([session], "review", { s: { cr } })).toEqual([session]);
-    expect(laneSessions([session], "action", { s: { cr } })).toEqual([]);
+    expect(reviewCardStatus(session, { cr }).lane).toBe("review");
     expect(crOf({ cr })).toBeNull();
   });
 

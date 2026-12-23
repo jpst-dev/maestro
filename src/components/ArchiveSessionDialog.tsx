@@ -61,7 +61,7 @@ export function ArchiveSessionDialog({ session, cr, mainPath, meproCard, onConfi
       <h2>Arquivar “{session.title}”</h2>
       <p className="muted">
         O {crKind(cr.provider)} <span className="mono">{crRef(cr)}</span> já entrou. Arquivar tira a sessão da lista e guarda um registro em
-        Arquivadas, no Quadro.
+        Arquivadas, na página Tarefas.
       </p>
       {!plan && (
         <p className="muted" role="status">

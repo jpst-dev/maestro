@@ -1,6 +1,6 @@
 /**
  * Página de Cards: os cards das tarefas abertas e os meus cards do ME.PRO,
- * separados pela etapa em que estão. O atraso do status usa a regra do Quadro
+ * separados pela etapa em que estão. O atraso do status usa a mesma regra de Tarefas
  * (`mrEvent` e `nextStatus`); sem ME.PRO, entram as issues que têm tarefa.
  */
 import type { MeproBack, Session } from "../types";

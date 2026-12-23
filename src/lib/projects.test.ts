@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { displayTitle, folderName, monogram, nextColor, PROJECT_COLORS, projectsFromPaths, samePath, slugify } from "./projects";
+import type { Session } from "../types";
+import type { MeproCard } from "./mepro";
+import { displayTitle, folderName, monogram, nextColor, PROJECT_COLORS, projectsFromPaths, samePath, slugify, taskTitle } from "./projects";
 
 describe("monogram", () => {
   it("usa a inicial das duas primeiras palavras", () => {
@@ -90,5 +92,15 @@ describe("displayTitle", () => {
   });
   it("prefixo de outra chave fica", () => {
     expect(displayTitle("PI-9 · Outro", "PI-6034", "meweb")).toBe("PI-9 · Outro");
+  });
+});
+
+describe("taskTitle", () => {
+  const cards = { "PI-6037": { titulo: "[loja-web] Alçada por nível" } } as unknown as Record<string, MeproCard>;
+  const tab = (over: Partial<Session>) => ({ id: "a", projectId: "p", title: "feature/PI-6037", branch: "feature/PI-6037", status: "idle", cwd: "x", ...over }) as Session;
+  it("aberta pela branch, a tarefa mostra o título do card em todas as telas", () => {
+    expect(taskTitle(tab({}), cards, "loja-web")).toBe("Alçada por nível");
+    expect(taskTitle(tab({ title: "PI-6037 · Minha versão" }), cards, "loja-web")).toBe("Minha versão");
+    expect(taskTitle(tab({ branch: "x", title: "x" }), {}, "loja-web")).toBe("x");
   });
 });

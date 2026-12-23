@@ -37,7 +37,7 @@ Use um repositório Git descartável com pelo menos um commit e um README de exe
 
    > Sugira uma frase para melhorar a introdução do README. Mostre a proposta e aguarde minha confirmação antes de editar. Não faça commit nem push.
 
-3. Abra o **Quadro** e identifique cada tarefa pela branch. Vá ao **Chat** da segunda sessão. Confira a proposta e, se quiser testar o diff, peça para aplicar apenas a frase no README. Leia qualquer pedido de autorização antes de responder. O Claude pode responder em texto ou pedir permissão conforme a configuração.
+3. Abra **Tarefas** e identifique cada tarefa pela branch. Vá ao **Chat** da segunda sessão. Confira a proposta e, se quiser testar o diff, peça para aplicar apenas a frase no README. Leia qualquer pedido de autorização antes de responder. O Claude pode responder em texto ou pedir permissão conforme a configuração.
 4. Em **Arquivos**, confira a mudança. Volte à primeira sessão e verifique que a edição ficou restrita à segunda worktree. Encerre o teste sem criar commit, push ou MR.
 
 **Resultado esperado** — Você consegue distinguir as sessões, abrir a conversa correta e revisar o que mudou sem alterar o trabalho da primeira tarefa. Ao encerrar, confira as alterações pendentes antes de remover uma worktree.

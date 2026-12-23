@@ -184,11 +184,11 @@ try {
     await toggle.waitFor();
     if (await toggle.getAttribute("aria-pressed") !== "true") await toggle.press("Enter");
   };
-  await button("Quadro").press("Enter");
-  const card = page.locator(".board-card").filter({ hasText: "PI-6037" });
+  await button("Tarefas").press("Enter");
+  const card = page.locator(".task-card").filter({ hasText: "PI-6037" });
   await page.locator(".board-search input").fill("6037");
-  await card.locator(".board-card-error").waitFor();
-  await card.locator(".board-card-main").press("Enter");
+  await card.locator(".task-note[data-tone=danger]").waitFor();
+  await card.locator(".task-open").press("Enter");
   await openDetails();
   await page.getByText(guidance, { exact: true }).waitFor();
   assert.deepEqual(errors, []);
