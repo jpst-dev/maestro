@@ -551,7 +551,7 @@ function PrefsStep(p: { settings: Settings; onSettings: (next: Settings) => void
         {(
           [
             ["terminal", "Terminal"],
-            ["chat", "Chat"],
+            ["chat", "Conversa"],
           ] as const
         ).map(([id, label]) => (
           <button key={id} type="button" aria-pressed={s.defaultView === id} onClick={() => set({ defaultView: id })}>

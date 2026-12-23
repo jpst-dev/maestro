@@ -18,15 +18,17 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { ChangesIcon, ChevronIcon, CloseIcon, FilesIcon, RefreshIcon, SearchIcon, SummaryIcon, BrowserIcon } from "../Icons";
+import { ChevronIcon, CloseIcon, FileIcon, RefreshIcon } from "../Icons";
 import { commentExtension, setComments, type CommentHandlers, type LineComment } from "./comments";
+import { DiffCard } from "./DiffCard";
 import { ShipDialog, type ShipProps } from "./ShipDialog";
-import { requestKind, reviewMessage, type ReviewComment, type ShipInfo } from "../../lib/ship";
-import { clamp, startDrag } from "../../lib/layout";
+import { ShipFooter } from "./ShipFooter";
+import { reviewMessage, sameChanges, type ReviewComment, type ShipInfo } from "../../lib/ship";
+import { clamp, loadNumber, startDrag } from "../../lib/layout";
 import { useFileDrop } from "../../lib/drop";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 import { canReplace, fileWriter } from "../../lib/editorSync";
+import { uncollapseUnchanged } from "@codemirror/merge";
 
 type OpenFile = {
   path: string;
@@ -56,27 +58,32 @@ type PanelState = {
   expanded: Set<string>;
   tabs: OpenFile[];
   active: string | null;
+  /** Alterados (as diferenças) ou Todos (a árvore e o editor). */
   mode: "files" | "changes";
-  /** Aba do painel da direita: o resumo da sessão ou os arquivos. */
-  inspector: "summary" | "browser" | "files";
   showIgnored: boolean;
   changes: Change[];
   changesUnavailable?: boolean;
-  /** A área do editor está aberta (só depois de abrir um arquivo). */
-  editor: boolean;
+  /** Arquivos desmarcados: ficam fora do próximo commit. */
+  off: Set<string>;
+  /** Mensagem de commit em edição (null = a sugerida). */
+  message: string | null;
+  /** A pessoa já mexeu na entrega desta lista de arquivos. */
+  touched: boolean;
   /** Conta as aberturas de arquivo: o app mostra a aba do arquivo a cada uma. */
   opened: number;
   /** Comentários de revisão (guardados e rascunhos), de todos os arquivos. */
   comments: (ReviewComment & { draft?: boolean })[];
   /** Chamados pelo editor; trocados a cada montagem do painel. */
-  handlers: { save: () => void; change: (doc: Text) => void; comments: CommentHandlers };
+  handlers: { save: () => void; change: (doc: Text) => void; comments: CommentHandlers; comment: (path: string, line: number) => void };
+  /** Diferenças na tela, por arquivo. */
+  cards: Map<string, EditorView>;
   /** Estado atual do editor de um arquivo (o mostrado vive na view, não na aba). */
   live: (tab: OpenFile) => EditorState | null;
 };
 
 const panels = new Map<string, PanelState>();
 
-function panelOf(id: string): PanelState {
+function panelOf(id: string, mode: PanelState["mode"] = "changes"): PanelState {
   let p = panels.get(id);
   if (!p) {
     p = {
@@ -84,17 +91,20 @@ function panelOf(id: string): PanelState {
       expanded: new Set(),
       tabs: [],
       active: null,
-      mode: "files",
-      inspector: "summary",
+      mode,
       showIgnored: false,
       changes: [],
-      editor: false,
+      off: new Set(),
+      message: null,
+      touched: false,
+      cards: new Map(),
       opened: 0,
       comments: [],
       handlers: {
         save: () => {},
         change: () => {},
         comments: { add: () => {}, keep: () => {}, send: () => {}, cancel: () => {}, remove: () => {}, edit: () => {}, type: () => {}, blocked: () => null },
+        comment: () => {},
       },
       live: (tab) => tab.state,
     };
@@ -103,11 +113,8 @@ function panelOf(id: string): PanelState {
   return p;
 }
 
-/** Arquivo aberto, como aparece na barra de abas do app. */
+/** Arquivo aberto no editor: o app avisa na aba e antes de fechar quando há texto não salvo. */
 export type FileTab = { path: string; preview: boolean; dirty: boolean };
-
-/** Pedido do app para um arquivo aberto (a barra de abas fica no app). */
-export type FileRequest = { action: "activate" | "close" | "pin"; path: string; n: number };
 
 /** Esquece o painel de uma sessão fechada. */
 export function disposeCodePanel(id: string) {
@@ -142,20 +149,9 @@ export async function saveUnsaved(id: string, root: string) {
 
 const ROW = 24;
 
-/** Largura da coluna de arquivos: mínima, e máxima pela janela (igual ao max-width do CSS),
- *  para nunca espremer o terminal nem sobrar espaço vazio ao lado da coluna. */
-const SIDE_MIN = 264;
-/** Abaixo desta largura de janela, a coluna começa recolhida. */
-const NARROW = 1200;
-const sideMax = () => Math.max(SIDE_MIN, Math.min(480, window.innerWidth * 0.4));
-
-/** Largura e estado da coluna de arquivos, iguais em todas as sessões. */
-const layout = {
-  width: Math.max(SIDE_MIN, Number(localStorage.getItem("codeSideWidth")) || 360),
-  // Sem escolha salva, começa recolhida (só o trilho de ícones) em janela
-  // estreita, para o terminal não ficar espremido; depois vale a escolha.
-  collapsed: (localStorage.getItem("codeSideCollapsed") ?? (window.innerWidth < NARROW ? "1" : "0")) === "1",
-};
+/** Largura da coluna de arquivos, igual em todas as tarefas. */
+const SIDE = { min: 200, max: 480, initial: 256 };
+const layout = { width: clamp(loadNumber("changesSideWidth", SIDE.initial), SIDE.min, SIDE.max) };
 let lastSearchSignal = 0;
 
 type Props = {
@@ -165,29 +161,26 @@ type Props = {
   searchSignal: number;
   /** Arquivo pedido de fora (ex.: "ver diferença" no chat); `n` muda a cada pedido. */
   openRequest?: { path: string; diff: boolean; n: number } | null;
-  /** Muda a cada pedido de abrir/recolher o painel da sessão (botão da faixa e atalho). */
-  sideSignal?: number;
-  /** Pedido para abrir a aba Alterações (o "Revisar alterações" do Quadro); muda a cada pedido. */
+  /** Pedido para abrir as diferenças (o "Revisar alterações" do Quadro); muda a cada pedido. */
   changesRequest?: number;
-  showSummary?: boolean;
-  /** Avisa o app se o editor está aberto e se a coluna está aberta, para ajustar a largura. */
-  onLayout?: (layout: { editor: boolean; expanded: boolean }) => void;
-  /** O editor aparece só quando a aba de um arquivo está escolhida no app. */
-  showEditor: boolean;
-  /** Ativar, fechar ou fixar um arquivo pela barra de abas do app; `n` muda a cada pedido. */
-  fileRequest?: FileRequest | null;
-  /** Arquivos abertos, o escolhido e o contador de aberturas, a cada mudança. */
+  /** A aba está na tela. */
+  visible: boolean;
+  /** Pedido para fechar o arquivo do editor (atalho); muda a cada pedido. */
+  closeRequest?: number;
+  /** Arquivos abertos no editor, o que está na tela (null = nas diferenças) e o contador de aberturas, a cada mudança. */
   onFiles?: (tabs: FileTab[], active: string | null, opened: number) => void;
-  /** Conteúdo da aba "Resumo" (montado pelo app, que tem o PR e o CI). */
-  summary?: React.ReactNode;
-  /** Conteúdo da aba "Navegador" (fica montado para a página não recarregar). */
-  browser?: React.ReactNode;
-  /** Revisão e entrega: mandar comentários ao Claude, commit e PR/MR. */
+  /** Quantos arquivos mudaram desde o último commit. */
+  onChanges?: (count: number) => void;
+  /** Revisão e entrega: mandar comentários ao agente, commit e PR/MR. Sem isto, só os arquivos. */
   ship?: ShipProps;
 };
 
-export default function CodePanel({ sessionId, root, searchSignal, openRequest, sideSignal = 0, changesRequest = 0, showSummary, onLayout, showEditor, fileRequest, onFiles, summary, browser, ship }: Props) {
-  const panel = panelOf(sessionId);
+/**
+ * Aba Alterações da tarefa. "Alterados" mostra a diferença de cada arquivo, com
+ * comentário na linha e a entrega no rodapé; "Todos", a árvore e o editor.
+ */
+export default function CodePanel({ sessionId, root, searchSignal, openRequest, changesRequest = 0, visible, closeRequest = 0, onFiles, onChanges, ship }: Props) {
+  const panel = panelOf(sessionId, ship ? "changes" : "files");
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
@@ -226,13 +219,21 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   }, [panel, loadDir]);
 
   const [info, setInfo] = useState<ShipInfo | null>(null);
+  /** Sobe quando o disco pode ter mudado: as diferenças na tela são relidas. */
+  const [rev, setRev] = useState(0);
   const shipOn = !!ship;
   const githubUrl = ship?.githubUrl ?? "";
   const gitlabUrl = ship?.gitlabUrl ?? "";
   const refreshChanges = useCallback(async () => {
     const changes = await invoke<Change[]>("git_changes", { root }).catch(() => null);
     panel.changesUnavailable = changes === null;
-    if (changes) panel.changes = changes;
+    if (changes) {
+      if (!sameChanges(panel.changes, changes)) panel.changes = changes;
+      // O arquivo que saiu da lista (commitado ou desfeito) volta marcado se mudar de novo.
+      for (const path of panel.off) if (!changes.some((c) => c.path === path)) panel.off.delete(path);
+      if (!changes.length) panel.touched = false;
+    }
+    setRev((n) => n + 1);
     bump();
     if (shipOn) invoke<ShipInfo>("ship_info", { root, githubUrl, gitlabUrl }).then(setInfo, () => {});
   }, [root, panel, shipOn, githubUrl, gitlabUrl]);
@@ -344,10 +345,12 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   const syncComments = (only?: OpenFile) => {
     for (const tab of only ? [only] : panel.tabs) {
       if (tab.kind !== "text" || !tab.state) continue;
-      const list: LineComment[] = panel.comments.filter((c) => c.path === tab.path).map((c) => ({ id: c.id, line: c.line, text: c.text, draft: !!c.draft }));
+      const list = commentsOf(tab.path);
       updateTab(tab, { effects: setComments.of(list) });
     }
+    // As diferenças na tela recebem a lista pelas props do cartão.
   };
+  const commentsOf = (path: string): LineComment[] => panel.comments.filter((c) => c.path === path).map((c) => ({ id: c.id, line: c.line, text: c.text, draft: !!c.draft }));
   const kept = panel.comments.filter((c) => !c.draft);
 
   const sendComments = async (list: ReviewComment[]) => {
@@ -362,10 +365,10 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       await ship.sendToClaude(reviewMessage(list));
       const sent = new Set(list.map((c) => c.id));
       panel.comments = panel.comments.filter((c) => !sent.has(c.id));
-      setNotice(`${list.length === 1 ? "Comentário mandado" : `${list.length} comentários mandados`} ao Claude da sessão.`);
+      setNotice(`${list.length === 1 ? "Comentário mandado" : `${list.length} comentários mandados`} ao ${ship.agent}.`);
       syncComments();
     } catch (e) {
-      setProblem(`Não foi possível mandar ao Claude: ${String(e)}`);
+      setProblem(`Não foi possível mandar ao ${ship.agent}: ${String(e)}`);
     }
     setSending(false);
     bump();
@@ -373,20 +376,21 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
 
   const lineText = (path: string, line: number) => {
     const tab = panel.tabs.find((t) => t.path === path);
-    const doc = tab && stateOf(tab)?.doc;
+    const doc = (panel.mode === "changes" && panel.cards.get(path)?.state.doc) || (tab && stateOf(tab)?.doc);
     return doc && line <= doc.lines ? doc.line(line).text : "";
   };
 
-  panel.handlers.comments = {
-    add: (line) => {
-      const path = shownRef.current?.path;
-      if (!path) return;
+  panel.handlers.comment = (path, line) => {
       // Um rascunho por vez: o anterior vazio some.
       panel.comments = panel.comments.filter((c) => !(c.draft && !c.text.trim()));
       const open = panel.comments.find((c) => c.draft && c.path === path && c.line === line);
       if (!open) panel.comments.push({ id: `c${Date.now()}`, path, line, text: "", snippet: lineText(path, line), draft: true });
       syncComments();
       bump();
+  };
+  panel.handlers.comments = {
+    add: (line) => {
+      if (shownRef.current) panel.handlers.comment(shownRef.current.path, line);
     },
     type: (id, text) => {
       const c = panel.comments.find((x) => x.id === id);
@@ -425,10 +429,29 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     blocked: () => (ship ? ship.sendBlocked : "Indisponível."),
   };
 
-  /** Abre o arquivo do comentário com as diferenças e leva até a linha. */
+  /** Mostra a diferença do arquivo; com a linha, rola até ela. */
+  const goToDiff = (path: string, line?: number) => {
+    panel.mode = "changes";
+    setQuery("");
+    bump();
+    requestAnimationFrame(() => {
+      const card = diffsRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
+      card?.scrollIntoView({ block: "start" });
+      const view = panel.cards.get(path);
+      if (!line || !view) return;
+      const at = view.state.doc.line(Math.min(line, view.state.doc.lines)).from;
+      view.dispatch({ effects: uncollapseUnchanged.of(at) });
+      requestAnimationFrame(() => {
+        const { node } = view.domAtPos(at);
+        (node instanceof HTMLElement ? node : node.parentElement)?.scrollIntoView({ block: "center" });
+      });
+    });
+  };
+
+  /** Leva até a linha comentada, na diferença ou no editor. */
   const goToComment = async (c: ReviewComment) => {
-    const status = changeOf.get(c.path);
-    await openFile(c.path, { diff: !!status && status !== "?" && status !== "A" });
+    if (changeOf.has(c.path)) return goToDiff(c.path, c.line);
+    await openFile(c.path);
     requestAnimationFrame(() => {
       const view = viewRef.current;
       if (!view || shownRef.current?.path !== c.path) return;
@@ -437,7 +460,9 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     });
   };
 
-  const [shipping, setShipping] = useState<"commit" | "pr" | null>(null);
+  /** Mensagem levada do rodapé para o diálogo do PR/MR. */
+  const [shipping, setShipping] = useState<string | null>(null);
+  const diffsRef = useRef<HTMLDivElement>(null);
 
   const newState = (text: string, readOnly = false) =>
     EditorState.create({
@@ -462,7 +487,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   };
 
   const openFile = async (path: string, opts: { preview?: boolean; diff?: boolean } = {}) => {
-    panel.editor = true;
+    panel.mode = "files";
     panel.opened += 1;
     const existing = panel.tabs.find((t) => t.path === path);
     if (existing) {
@@ -538,8 +563,6 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     setClosing(null);
     panel.tabs.splice(index, 1);
     if (panel.active === path) panel.active = (panel.tabs[index] ?? panel.tabs[index - 1])?.path ?? null;
-    // Sem arquivo aberto, a área do editor some e fica só a coluna.
-    if (!panel.tabs.length) panel.editor = false;
     bump();
   };
 
@@ -637,57 +660,26 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   const [searching, setSearching] = useState(false);
   const [pick, setPick] = useState(0);
 
-  const setCollapsed = (collapsed: boolean) => {
-    layout.collapsed = collapsed;
-    localStorage.setItem("codeSideCollapsed", collapsed ? "1" : "0");
-    bump();
-  };
-
-  /** Abre a coluna (se recolhida) e foca a busca. */
+  /** Mostra a árvore e foca a busca. */
   const wantSearch = useRef(false);
   const focusSearch = () => {
     wantSearch.current = true;
-    panel.inspector = "files";
-    if (layout.collapsed) setCollapsed(false);
-    else bump();
+    panel.mode = "files";
+    bump();
   };
   useEffect(() => {
-    if (wantSearch.current && searchRef.current) {
+    if (wantSearch.current && visible && searchRef.current) {
       wantSearch.current = false;
       searchRef.current.focus();
       searchRef.current.select();
     }
   });
 
-  // Largura no app: editor aberto ou só a coluna/trilho.
-  const lastLayout = useRef("");
-  useEffect(() => {
-    const key = `${panel.editor}:${layout.collapsed}`;
-    if (key === lastLayout.current) return;
-    lastLayout.current = key;
-    onLayout?.({ editor: panel.editor, expanded: !layout.collapsed });
-  });
-  useEffect(() => {
-    if (!showSummary) return;
-    panel.inspector = "summary";
-    setCollapsed(false);
-  }, [showSummary]);
-
-  const lastSideSignal = useRef(sideSignal);
-  useEffect(() => {
-    if (sideSignal === lastSideSignal.current) return;
-    lastSideSignal.current = sideSignal;
-    setCollapsed(!layout.collapsed);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sideSignal]);
-
   const lastChangesRequest = useRef(0);
   useEffect(() => {
     if (!changesRequest || changesRequest === lastChangesRequest.current) return;
     lastChangesRequest.current = changesRequest;
-    panel.inspector = "files";
     panel.mode = "changes";
-    setCollapsed(false);
     refreshChanges();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [changesRequest]);
@@ -696,34 +688,35 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   useEffect(() => {
     if (!openRequest || openRequest.n === lastOpenRequest.current) return;
     lastOpenRequest.current = openRequest.n;
-    void openFile(openRequest.path, { diff: openRequest.diff });
+    void (async () => {
+      // O arquivo pode ter acabado de mudar: a lista é relida antes de escolher onde abrir.
+      if (openRequest.diff) await refreshChanges();
+      if (openRequest.diff && panel.changes.some((c) => c.path === openRequest.path)) goToDiff(openRequest.path);
+      else void openFile(openRequest.path, { diff: openRequest.diff });
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest]);
 
-  const lastFileRequest = useRef(fileRequest?.n ?? 0);
+  const lastCloseRequest = useRef(closeRequest);
   useEffect(() => {
-    if (!fileRequest || fileRequest.n === lastFileRequest.current) return;
-    lastFileRequest.current = fileRequest.n;
-    const tab = panel.tabs.find((t) => t.path === fileRequest.path);
-    if (!tab) return;
-    if (fileRequest.action === "close") closeTab(tab.path);
-    else {
-      if (fileRequest.action === "pin") tab.preview = false;
-      panel.active = tab.path;
-      bump();
-    }
+    if (closeRequest === lastCloseRequest.current) return;
+    lastCloseRequest.current = closeRequest;
+    if (panel.active) closeTab(panel.active);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileRequest]);
+  }, [closeRequest]);
 
-  // A barra de abas do app mostra os arquivos abertos.
+  // O app sabe quais arquivos estão abertos e com texto não salvo.
   const lastFiles = useRef("");
   useEffect(() => {
     const tabs = panel.tabs.map((t) => ({ path: t.path, preview: t.preview, dirty: t.dirty }));
-    const key = JSON.stringify([tabs, panel.active, panel.opened]);
+    const shown = panel.mode === "files" ? panel.active : null;
+    const key = JSON.stringify([tabs, shown, panel.opened]);
     if (key === lastFiles.current) return;
     lastFiles.current = key;
-    onFiles?.(tabs, panel.active, panel.opened);
+    onFiles?.(tabs, shown, panel.opened);
   });
+
+  useEffect(() => onChanges?.(panel.changes.length), [panel.changes.length]);
 
   useEffect(() => {
     // Só quando o atalho foi usado de novo, não ao trocar de sessão.
@@ -785,23 +778,266 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     startDrag(
       e,
       (dx) => {
-        // A coluna fica à direita: arrastar para a esquerda alarga.
-        // No Navegador dá para alargar bem mais (a página precisa de espaço).
-        layout.width = clamp(start - dx, SIDE_MIN, panel.inspector === "browser" ? Math.max(sideMax(), window.innerWidth * 0.7) : sideMax());
+        layout.width = clamp(start + dx, SIDE.min, SIDE.max);
         bump();
       },
-      () => localStorage.setItem("codeSideWidth", String(layout.width)),
+      () => localStorage.setItem("changesSideWidth", String(layout.width)),
     );
   };
 
   const changeCount = panel.changes.length;
   const changeNotice = changesNotice(changeCount, panel.changesUnavailable);
   const inChanges = activeTab ? changeOf.get(activeTab.path) : undefined;
+  const dirtyTabs = panel.tabs.filter((t) => t.dirty).length;
+  const picked = panel.off.size ? panel.changes.filter((c) => !panel.off.has(c.path)).map((c) => c.path) : null;
+  const toDiffs = !!ship && panel.mode === "changes";
 
   return (
     <div className="code-panel" onKeyDown={onPanelKey}>
+      <div className="code-side" style={{ width: layout.width }}>
+        <div className="code-side-head">
+          {ship && (
+            <div className="segmented segmented-sm code-modes" role="group" aria-label="Mostrar">
+              <button type="button" aria-pressed={toDiffs} onClick={() => ((panel.mode = "changes"), refreshChanges())}>
+                Alterados {changeCount > 0 && changeCount}
+              </button>
+              <button type="button" aria-pressed={!toDiffs} onClick={() => ((panel.mode = "files"), bump())}>
+                Todos
+                {dirtyTabs > 0 && <span className="tab-dirty" role="img" aria-label={`${dirtyTabs} com alterações não salvas`} />}
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            data-tip="Atualizar árvore e alterações"
+            aria-label="Atualizar árvore e alterações"
+            onClick={() => {
+              refreshTree();
+              refreshChanges();
+              checkDisk(activeTab);
+            }}
+          >
+            <RefreshIcon />
+          </button>
+        </div>
+        {toDiffs ? (
+          <div className="code-list">
+            {changeNotice && changeCount === 0 && (
+              <div className={panel.changesUnavailable ? "error" : "code-note"} role="status">
+                {changeNotice}
+              </div>
+            )}
+            {panel.changes.map((c) => {
+              const notes = kept.filter((k) => k.path === c.path).length;
+              return (
+                <div key={c.path} className="change-row">
+                  <input
+                    type="checkbox"
+                    checked={!panel.off.has(c.path)}
+                    aria-label={`Incluir ${c.path} no commit`}
+                    onChange={(e) => {
+                      if (e.target.checked) panel.off.delete(c.path);
+                      else panel.off.add(c.path);
+                      panel.touched = true;
+                      bump();
+                    }}
+                  />
+                  <button type="button" onClick={() => goToDiff(c.path)} title={`${c.path} · ${CHANGE_LABEL[c.status]}`}>
+                    <span className="change-name">{baseName(c.path)}</span>
+                    {notes > 0 && <span className="change-notes" aria-label={`${notes} ${notes === 1 ? "comentário" : "comentários"}`}>{notes}</span>}
+                    <span className="change-status mono" data-change={c.status}>{c.status === "?" ? "A" : c.status}</span>
+                  </button>
+                </div>
+              );
+            })}
+            {ship && kept.length > 0 && (
+              <section className="change-comments">
+                <h3>{kept.length === 1 ? "1 comentário seu" : `${kept.length} comentários seus`}</h3>
+                  <ul className="ship-comments" aria-label="Comentários guardados">
+                    {kept.map((c) => (
+                      <li key={c.id}>
+                        <button type="button" className="ship-comment" onClick={() => goToComment(c)} title={c.text}>
+                          <span className="mono small">
+                            {baseName(c.path)}:{c.line}
+                          </span>
+                          <span className="ship-comment-text">{c.text}</span>
+                        </button>
+                        <button type="button" className="icon-btn" aria-label="Remover comentário" data-tip="Remover" data-tip-side="left" onClick={() => panel.handlers.comments.remove(c.id)}>
+                          <CloseIcon />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                <button
+                  type="button"
+                  className="btn btn-accent btn-small"
+                  disabled={sending || !!ship.sendBlocked}
+                  data-tip={ship.sendBlocked ?? `Manda os comentários ao ${ship.agent} da tarefa para ele ajustar`}
+                  onClick={() => sendComments(kept)}
+                >
+                  {sending ? "Mandando…" : `Pedir os ajustes ao ${ship.agent}`}
+                </button>
+              </section>
+            )}
+          </div>
+        ) : (
+          <>
+        <div className="code-search">
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onSearchKey}
+            placeholder="Buscar arquivo pelo nome (Ctrl+P)"
+            spellCheck={false}
+            aria-label="Buscar arquivo pelo nome"
+          />
+        </div>
+        {query.trim() ? (
+          <div className="code-list" role="listbox" aria-label="Arquivos encontrados">
+            {searching && results.length === 0 && <div className="code-note">Procurando… (na primeira vez o repositório é indexado)</div>}
+            {!searching && results.length === 0 && <div className="code-note">Nenhum arquivo com esse nome.</div>}
+            {results.map((path, i) => (
+              <button
+                type="button"
+                key={path}
+                role="option"
+                aria-selected={i === pick}
+                className="code-result"
+                onMouseEnter={() => setPick(i)}
+                onClick={() => openResult(path)}
+              >
+                <span className="code-result-name">{baseName(path)}</span>
+                <span className="code-result-dir">{dirName(path)}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="code-tree" ref={treeRef} data-drop data-dir="" onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
+            <div style={{ height: rows.length * ROW, position: "relative" }}>
+              {rows.slice(first, last).map((row, i) => {
+                const { entry } = row;
+                const status = entry.dir ? (dirtyDirs.has(entry.path) ? "M" : undefined) : changeOf.get(entry.path);
+                return (
+                  <button
+                    type="button"
+                    key={entry.path}
+                    className="code-row"
+                    style={{ top: (first + i) * ROW, paddingLeft: 8 + row.depth * 14 }}
+                    data-ignored={entry.ignored || undefined}
+                    data-drop={entry.dir || undefined}
+                    data-dir={entry.dir ? entry.path : undefined}
+                    data-change={status}
+                    aria-current={entry.path === panel.active || undefined}
+                    aria-expanded={entry.dir ? row.open : undefined}
+                    title={entry.path}
+                    onClick={() => (entry.dir ? toggleDir(entry.path) : openFile(entry.path, { preview: true }))}
+                    onDoubleClick={() => !entry.dir && openFile(entry.path)}
+                  >
+                    <span className="code-caret">{entry.dir ? <ChevronIcon open={row.open} /> : null}</span>
+                    <span className="code-row-name">{entry.name}</span>
+                    {row.loading && <span className="muted small">…</span>}
+                  </button>
+                );
+              })}
+            </div>
+            {!panel.children.has("") && <div className="code-note">Carregando…</div>}
+          </div>
+        )}
+        <label className="code-ignored small muted">
+          <input
+            type="checkbox"
+            checked={panel.showIgnored}
+            onChange={(e) => {
+              panel.showIgnored = e.target.checked;
+              refreshTree();
+            }}
+          />
+          Mostrar arquivos ignorados pelo git
+        </label>
+          </>
+        )}
+      </div>
+      <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura da lista de arquivos" />
 
-      <div className="code-main" style={panel.editor && showEditor ? undefined : { display: "none" }}>
+      {/* As diferenças ficam montadas ao ir para o editor: a rolagem e os rascunhos continuam lá. */}
+      {ship && (
+        <div className="code-diffs" ref={diffsRef} style={toDiffs ? undefined : { display: "none" }}>
+        {problem && (
+          <div className="code-banner error">
+            <span className="code-banner-text">{problem}</span>
+            <span className="code-banner-actions">
+              <button type="button" className="banner-btn" onClick={() => setProblem(null)}>
+                Ok
+              </button>
+            </span>
+          </div>
+        )}
+
+          {notice && (
+            <div className="ship-notice small" role="status">
+              <span>{notice}</span>
+              <button type="button" className="cm-review-link" onClick={() => setNotice(null)}>
+                Ok
+              </button>
+            </div>
+          )}
+          {changeCount === 0 && !panel.changesUnavailable && (
+            <div className="code-empty muted">
+              <h2>Nenhuma alteração ainda</h2>
+              <p>Os arquivos aparecem aqui assim que o {ship.agent} editar algo.</p>
+            </div>
+          )}
+          {panel.changes.map((c) => (
+            <DiffCard
+              key={`${c.path}:${c.status}`}
+              root={root}
+              change={c}
+              rev={rev}
+              comments={commentsOf(c.path)}
+              handlers={() => ({ ...panel.handlers.comments, add: (line) => panel.handlers.comment(c.path, line) })}
+              register={(path, view) => (view ? panel.cards.set(path, view) : panel.cards.delete(path))}
+              onEdit={c.status === "D" ? undefined : () => void openFile(c.path, { diff: true })}
+            />
+          ))}
+        </div>
+      )}
+
+      <div className="code-main" style={toDiffs ? { display: "none" } : undefined}>
+        {panel.tabs.length > 0 && (
+          <div className="file-tabs" role="tablist" aria-label="Arquivos abertos">
+            {panel.tabs.map((t) => (
+              <div
+                key={t.path}
+                className="file-tab"
+                data-selected={t.path === panel.active || undefined}
+                data-preview={t.preview || undefined}
+                onMouseDown={(e) => {
+                  if (e.button !== 1) return;
+                  e.preventDefault();
+                  closeTab(t.path);
+                }}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={t.path === panel.active}
+                  title={t.preview ? `${t.path}\nPrévia: abrir outro arquivo toma este lugar. Clique duas vezes para manter aberto.` : t.path}
+                  onClick={() => ((panel.active = t.path), bump())}
+                  onDoubleClick={() => ((t.preview = false), bump())}
+                >
+                  <FileIcon />
+                  <span>{baseName(t.path)}</span>
+                  {t.dirty && <span className="tab-dirty" role="img" aria-label="Alterações não salvas" />}
+                </button>
+                <button type="button" className="icon-btn" aria-label={`Fechar ${baseName(t.path)}`} onClick={() => closeTab(t.path)}>
+                  <CloseIcon />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         {activeTab && (
           <div className="code-toolbar">
             <span className="mono small code-path" title={`${root}/${activeTab.path}`}>
@@ -881,8 +1117,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
           <div className="code-empty muted">
             {!activeTab && (
               <>
-                <p>Escolha um arquivo na árvore ou busque pelo nome.</p>
-                <p className="small">Um clique abre uma prévia; dois cliques ou editar fixa a aba. Ctrl+S salva.</p>
+                <p>Escolha um arquivo ao lado ou busque pelo nome.</p>
+                <p className="small">Um clique abre uma prévia; dois cliques ou editar mantém o arquivo aberto. Ctrl+S salva.</p>
               </>
             )}
             {activeTab?.kind === "binary" && <p>Arquivo binário ({formatSize(activeTab.size)}), não dá para mostrar aqui.</p>}
@@ -891,256 +1127,43 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
           </div>
         )}
       </div>
-      {layout.collapsed ? (
-        <div className="code-rail">
-          <button type="button" className="icon-btn" data-tip="Resumo" data-tip-side="left" aria-label="Resumo" onClick={() => ((panel.inspector = "summary"), setCollapsed(false))}>
-            <SummaryIcon />
-          </button>
-          <button type="button" className="icon-btn" data-tip="Navegador" data-tip-side="left" aria-label="Navegador" onClick={() => ((panel.inspector = "browser"), setCollapsed(false))}>
-            <BrowserIcon />
-          </button>
-          <button type="button" className="icon-btn" data-tip="Arquivos" data-tip-side="left" aria-label="Arquivos" onClick={() => ((panel.inspector = "files"), (panel.mode = "files"), setCollapsed(false))}>
-            <FilesIcon />
-          </button>
-          <button type="button" className="icon-btn code-rail-changes" data-tip="Alterações" data-tip-side="left" aria-label={`Alterações (${changeCount})`} onClick={() => ((panel.inspector = "files"), (panel.mode = "changes"), setCollapsed(false), refreshChanges())}>
-            <ChangesIcon />
-            {changeCount > 0 && <span className="code-count">{changeCount}</span>}
-          </button>
-          <button type="button" className="icon-btn" data-tip="Buscar arquivo pelo nome (Ctrl+P)" data-tip-side="left" aria-label="Buscar arquivo pelo nome" onClick={focusSearch}>
-            <SearchIcon />
-          </button>
-        </div>
-      ) : (
-        <>
-          <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura do painel da sessão" />
-      <div className="code-side" style={{ width: panel.inspector === "browser" ? layout.width : Math.min(layout.width, sideMax()), maxWidth: panel.inspector === "browser" ? "70vw" : undefined }}>
-        <div className="insp-tabs" role="tablist" aria-label="Painel da sessão">
-          <button type="button" role="tab" className="insp-tab" aria-label="Resumo" data-tip="Resumo" aria-selected={panel.inspector === "summary"} onClick={() => ((panel.inspector = "summary"), bump())}>
-            <SummaryIcon /> <span className="insp-tab-label">Resumo</span>
-          </button>
-          <button type="button" role="tab" className="insp-tab" aria-label="Navegador" data-tip="Navegador" aria-selected={panel.inspector === "browser"} onClick={() => ((panel.inspector = "browser"), bump())}>
-            <BrowserIcon /> <span className="insp-tab-label">Navegador</span>
-          </button>
-          <button type="button" role="tab" className="insp-tab" aria-label="Arquivos" data-tip="Arquivos" aria-selected={panel.inspector === "files"} onClick={() => ((panel.inspector = "files"), bump())}>
-            <FilesIcon /> <span className="insp-tab-label">Arquivos</span>{changeCount > 0 && <span className="code-count">{changeCount}</span>}
-          </button>
-        </div>
-        <div className="insp-body insp-browser" style={panel.inspector === "browser" ? undefined : { display: "none" }}>
-          {browser}
-        </div>
-        {panel.inspector === "browser" ? null : panel.inspector === "summary" ? (
-          <div className="insp-body">{summary}</div>
-        ) : (
-        <>
-        <div className="code-side-head">
-          <div className="segmented segmented-sm code-modes" role="group" aria-label="Mostrar">
-            <button type="button" aria-pressed={panel.mode === "files"} onClick={() => ((panel.mode = "files"), bump())}>
-              Todos
-            </button>
-            <button type="button" aria-pressed={panel.mode === "changes"} onClick={() => ((panel.mode = "changes"), refreshChanges())}>
-              Alterações{changeCount > 0 && <span className="code-count">{changeCount}</span>}
-            </button>
-          </div>
-          <span className="spacer" />
-          <button
-            type="button"
-            className="icon-btn"
-            data-tip="Atualizar árvore e alterações"
-            data-tip-side="left"
-            aria-label="Atualizar árvore e alterações"
-            onClick={() => {
-              refreshTree();
-              refreshChanges();
-              checkDisk(activeTab);
-            }}
-          >
-            <RefreshIcon />
-          </button>
-        </div>
-        <div className="code-search">
-          <input
-            ref={searchRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onSearchKey}
-            placeholder="Buscar arquivo pelo nome (Ctrl+P)"
-            spellCheck={false}
-            aria-label="Buscar arquivo pelo nome"
-          />
-        </div>
-
-        {query.trim() ? (
-          <div className="code-list" role="listbox" aria-label="Arquivos encontrados">
-            {searching && results.length === 0 && <div className="code-note">Procurando… (na primeira vez o repositório é indexado)</div>}
-            {!searching && results.length === 0 && <div className="code-note">Nenhum arquivo com esse nome.</div>}
-            {results.map((path, i) => (
-              <button
-                type="button"
-                key={path}
-                role="option"
-                aria-selected={i === pick}
-                className="code-result"
-                onMouseEnter={() => setPick(i)}
-                onClick={() => openResult(path)}
-              >
-                <span className="code-result-name">{baseName(path)}</span>
-                <span className="code-result-dir">{dirName(path)}</span>
-              </button>
-            ))}
-          </div>
-        ) : panel.mode === "changes" ? (
-          <div className="code-list">
-            {ship && (
-              <div className="ship-bar">
-                {changeCount > 0 && (
-                  <div className="ship-stat small">
-                    {changeCount} {changeCount === 1 ? "arquivo" : "arquivos"}
-                    {info && (info.added > 0 || info.removed > 0) && (
-                      <>
-                        {" "}
-                        <span className="ship-added">+{info.added}</span> <span className="ship-removed">−{info.removed}</span>
-                      </>
-                    )}
-                    {ship.branch && <span className="mono muted ship-branch" title={ship.branch}>{ship.branch}</span>}
-                  </div>
-                )}
-                <div className="ship-actions">
-                  {kept.length === 0 && changeCount > 0 && <span className="muted small ship-tip">Comente pelo + da linha</span>}
-                  <span className="spacer" />
-                  <button type="button" className="btn btn-ghost btn-small" disabled={!changeCount} data-tip="Commitar as alterações" onClick={() => setShipping("commit")}>
-                    Commit…
-                  </button>
-                  {ship.cr?.state === "open" ? (
-                    <button type="button" className="btn btn-ghost btn-small" data-tip={ship.cr.title} onClick={() => openUrl(ship.cr!.webUrl)}>
-                      Ver {ship.cr.provider === "gitlab" ? "MR !" : "PR #"}
-                      {ship.cr.number}
-                    </button>
-                  ) : (
-                    <button type="button" className="btn btn-accent btn-small" disabled={!ship.branch} data-tip={ship.branch ? undefined : "A sessão não está numa branch"} onClick={() => setShipping("pr")}>
-                      Abrir {requestKind(info?.provider ?? null)}
-                    </button>
-                  )}
-                </div>
-                {notice && (
-                  <div className="ship-notice small" role="status">
-                    <span>{notice}</span>
-                    <button type="button" className="cm-review-link" onClick={() => setNotice(null)}>
-                      Ok
-                    </button>
-                  </div>
-                )}
-                {kept.length > 0 && (
-                  <ul className="ship-comments" aria-label="Comentários guardados">
-                    {kept.map((c) => (
-                      <li key={c.id}>
-                        <button type="button" className="ship-comment" onClick={() => goToComment(c)} title={c.text}>
-                          <span className="mono small">
-                            {baseName(c.path)}:{c.line}
-                          </span>
-                          <span className="ship-comment-text">{c.text}</span>
-                        </button>
-                        <button type="button" className="icon-btn" aria-label="Remover comentário" data-tip="Remover" data-tip-side="left" onClick={() => panel.handlers.comments.remove(c.id)}>
-                          <CloseIcon />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {kept.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn btn-small ship-send"
-                    disabled={sending || !!ship.sendBlocked}
-                    data-tip={ship.sendBlocked ?? "Manda os comentários ao Claude da sessão para ele ajustar"}
-                    onClick={() => sendComments(kept)}
-                  >
-                    {sending ? "Mandando…" : `Mandar ${kept.length === 1 ? "o comentário" : `${kept.length} comentários`} ao Claude`}
-                  </button>
-                )}
-              </div>
-            )}
-            {changeNotice && (
-              <div className={panel.changesUnavailable ? "error" : "code-note"} role="status">
-                {changeNotice}
-              </div>
-            )}
-            {panel.changes.map((c) => (
-              <button
-                type="button"
-                key={c.path}
-                className="code-result"
-                aria-current={c.path === panel.active || undefined}
-                onClick={() => openFile(c.path, { diff: c.status !== "?" && c.status !== "A" })}
-                title={`${c.path} · ${CHANGE_LABEL[c.status]}`}
-              >
-                <span className="code-result-name" data-change={c.status}>
-                  {baseName(c.path)}
-                  <span className="code-badge">{c.status === "?" ? "N" : c.status}</span>
-                </span>
-                <span className="code-result-dir">{dirName(c.path)}</span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="code-tree" ref={treeRef} data-drop data-dir="" onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
-            <div style={{ height: rows.length * ROW, position: "relative" }}>
-              {rows.slice(first, last).map((row, i) => {
-                const { entry } = row;
-                const status = entry.dir ? (dirtyDirs.has(entry.path) ? "M" : undefined) : changeOf.get(entry.path);
-                return (
-                  <button
-                    type="button"
-                    key={entry.path}
-                    className="code-row"
-                    style={{ top: (first + i) * ROW, paddingLeft: 8 + row.depth * 14 }}
-                    data-ignored={entry.ignored || undefined}
-                    data-drop={entry.dir || undefined}
-                    data-dir={entry.dir ? entry.path : undefined}
-                    data-change={status}
-                    aria-current={entry.path === panel.active || undefined}
-                    aria-expanded={entry.dir ? row.open : undefined}
-                    title={entry.path}
-                    onClick={() => (entry.dir ? toggleDir(entry.path) : openFile(entry.path, { preview: true }))}
-                    onDoubleClick={() => !entry.dir && openFile(entry.path)}
-                  >
-                    <span className="code-caret">{entry.dir ? <ChevronIcon open={row.open} /> : null}</span>
-                    <span className="code-row-name">{entry.name}</span>
-                    {row.loading && <span className="muted small">…</span>}
-                  </button>
-                );
-              })}
-            </div>
-            {!panel.children.has("") && <div className="code-note">Carregando…</div>}
-          </div>
-        )}
-        <label className="code-ignored small muted">
-          <input
-            type="checkbox"
-            checked={panel.showIgnored}
-            onChange={(e) => {
-              panel.showIgnored = e.target.checked;
-              refreshTree();
-            }}
-          />
-          Mostrar arquivos ignorados pelo git
-        </label>
-        </>
-        )}
-      </div>
-        </>
-      )}
-      {ship && shipping && (
-        <ShipDialog
-          key={root}
-          mode={shipping}
+      {ship && (
+        <ShipFooter
           root={root}
           ship={ship}
           info={info}
           changes={panel.changes}
+          picked={picked}
+          unavailable={panel.changesUnavailable}
+          visible={visible}
+          unsaved={dirtyTabs}
+          message={panel.message}
+          onMessage={(m) => {
+            panel.message = m;
+            panel.touched = m !== null;
+            bump();
+          }}
+          touched={panel.touched}
+          onOpenRequest={setShipping}
+          onNotice={setNotice}
+          onRefresh={refreshChanges}
+        />
+      )}
+      {ship && shipping !== null && (
+        <ShipDialog
+          key={root}
+          root={root}
+          ship={ship}
+          info={info}
+          changes={panel.changes}
+          picked={picked}
+          message={shipping}
           unavailable={panel.changesUnavailable}
           onClose={() => setShipping(null)}
           onDone={(msg) => {
             setShipping(null);
+            panel.message = null;
+            panel.touched = false;
             setNotice(msg);
             refreshChanges();
           }}

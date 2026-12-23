@@ -55,11 +55,11 @@ const SHORTCUTS: [string, string][] = [
   ["K", "Buscar sessão"],
   ["W", "Fechar a aba (na do Claude, a sessão)"],
   ["1…9", "Ir para a sessão 1 a 9"],
-  ["M", "Alternar entre terminal e chat"],
+  ["M", "Alternar entre Conversa e Terminal"],
   ["U", "Ir para a próxima sessão que precisa de você"],
   ["E", "Mostrar só o que precisa de você"],
   ["B", "Alternar entre sessões e quadro"],
-  ["O", "Mostrar ou esconder o painel da sessão"],
+  ["O", "Mostrar ou esconder os Detalhes da tarefa"],
   ["P", "Buscar arquivo da sessão pelo nome"],
   ["L", "Recolher ou mostrar a barra lateral"],
 ];
@@ -310,7 +310,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 {(
                   [
                     ["terminal", "Terminal"],
-                    ["chat", "Chat"],
+                    ["chat", "Conversa"],
                   ] as const
                 ).map(([id, label]) => (
                   <button key={id} type="button" aria-pressed={defaultView === id} onClick={() => setDefaultView(id)}>

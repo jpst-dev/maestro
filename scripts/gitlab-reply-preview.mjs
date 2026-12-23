@@ -179,12 +179,17 @@ try {
   await page.waitForFunction(() => window.__calls?.review_status >= 6);
   const guidance = "GitLab respondeu 301. Confira o endereço do GitLab em Configurações e o origin do projeto.";
   const button = name => page.getByRole("button", { name, exact: true });
+  const openDetails = async () => {
+    const toggle = page.locator(".task-details-btn");
+    await toggle.waitFor();
+    if (await toggle.getAttribute("aria-pressed") !== "true") await toggle.press("Enter");
+  };
   await button("Quadro").press("Enter");
   const card = page.locator(".board-card").filter({ hasText: "PI-6037" });
   await page.locator(".board-search input").fill("6037");
   await card.locator(".board-card-error").waitFor();
   await card.locator(".board-card-main").press("Enter");
-  if (await button("Resumo").isVisible()) await button("Resumo").press("Enter");
+  await openDetails();
   await page.getByText(guidance, { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log("Reply outcomes, repeated Escape and keyboard access to GitLab guidance OK");

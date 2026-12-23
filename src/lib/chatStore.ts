@@ -43,7 +43,7 @@ export function useChatItems(id: string): ChatItem[] {
   return useMemo(() => buildChat(store.get(id)?.entries ?? []), [id, version]);
 }
 
-/** Histórico cru da sessão (com data de cada linha), para o Resumo. */
+/** Histórico cru da sessão (com data de cada linha), para os Detalhes. */
 export function useTranscript(id: string): TranscriptEntry[] {
   const version = useSyncExternalStore(subscribe, () => store.get(id)?.version ?? 0);
   return useMemo(() => store.get(id)?.entries ?? [], [id, version]);

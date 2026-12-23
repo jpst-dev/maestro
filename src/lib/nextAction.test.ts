@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import type { Step } from "./deliverySteps";
+import { nextAction } from "./nextAction";
+
+const steps = (over: Partial<Record<Step["id"], Partial<Step>>> = {}): Step[] =>
+  (["code", "mr", "ci", "review", "merge"] as const).map((id) => ({ id, label: id, state: "todo", ...over[id] }));
+const base = { status: "idle" as const, tab: "chat" as const, steps: steps(), provider: null, changes: 0, canShip: true, canArchive: false, request: "MR" as const };
+
+describe("ação sugerida da tarefa", () => {
+  it("leva ao pedido do agente quando a pessoa está em outra aba", () => {
+    expect(nextAction({ ...base, status: "input", tab: "changes" })).toMatchObject({ id: "agent", label: "Responder pedido", urgent: true });
+    expect(nextAction({ ...base, status: "input", tab: "chat" })).toBeNull();
+    expect(nextAction({ ...base, status: "input", tab: "terminal" })).toBeNull();
+    expect(nextAction({ ...base, status: "input", tab: "terminal", extraShell: true })).toMatchObject({ id: "agent" });
+    expect(nextAction({ ...base, status: "error", tab: "browser" })).toMatchObject({ id: "agent", label: "Ver o erro" });
+  });
+  it("não sugere nada enquanto o agente trabalha", () => {
+    expect(nextAction({ ...base, status: "working", tab: "changes", changes: 3, steps: steps({ review: { state: "you", tone: "talk" } }) })).toBeNull();
+  });
+  it("mostra comentários, CI e conflito do MR", () => {
+    expect(nextAction({ ...base, steps: steps({ review: { state: "you", tone: "talk" } }) })).toMatchObject({ id: "review", label: "Ver comentários" });
+    expect(nextAction({ ...base, steps: steps({ ci: { state: "you" } }) })).toMatchObject({ id: "review", label: "Ver o que falhou" });
+    expect(nextAction({ ...base, steps: steps({ merge: { state: "you", hint: "Conflito" } }) })).toMatchObject({ id: "review", label: "Ver conflito" });
+  });
+  it("com tudo aprovado, o merge é feito no GitLab ou no GitHub", () => {
+    expect(nextAction({ ...base, provider: "gitlab", steps: steps({ merge: { state: "now" } }) })).toMatchObject({ id: "merge", label: "Fazer merge no GitLab" });
+    expect(nextAction({ ...base, provider: "github", steps: steps({ merge: { state: "now" } }) })).toMatchObject({ label: "Fazer merge no GitHub" });
+  });
+  it("sem MR e com arquivos alterados, convida a revisar", () => {
+    expect(nextAction({ ...base, changes: 2 })).toMatchObject({ id: "changes", label: "Revisar e abrir MR" });
+    expect(nextAction({ ...base, changes: 2, tab: "changes" })).toBeNull();
+    expect(nextAction({ ...base, changes: 2, canShip: false })).toBeNull();
+    expect(nextAction({ ...base, changes: 0 })).toBeNull();
+  });
+  it("com o MR no ar, novas alterações pedem o envio", () => {
+    expect(nextAction({ ...base, changes: 2, provider: "github", steps: steps({ mr: { state: "done" }, review: { state: "now" } }) })).toMatchObject({ id: "changes", label: "Revisar e enviar" });
+  });
+  it("depois do merge, oferece arquivar", () => {
+    expect(nextAction({ ...base, canArchive: true })).toMatchObject({ id: "archive", label: "Arquivar e limpar" });
+  });
+});

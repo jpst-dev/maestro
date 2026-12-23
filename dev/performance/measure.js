@@ -18,7 +18,9 @@ function showing(next, view) {
 async function closeAll(rows) {
   const start = performance.now();
   for (let n = rows().length; n > 0; n--) {
-    document.querySelector('.tab-close[aria-label="Fechar a sessão"]').click();
+    document.querySelector('.task-actions [aria-label="Opções da tarefa"]').click();
+    await frame();
+    document.querySelector('.menu .menu-danger').click();
     for (let i = 0; i < 100 && rows().length === n; i++) await delay(20);
     if (rows().length !== n - 1) throw new Error("Close failed at " + n);
     await delay(60);

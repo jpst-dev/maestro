@@ -154,7 +154,7 @@ export function buildHint(build: Build, cr: ChangeRequest | null): string | null
   return revision === "unknown" ? UNKNOWN_REVISION : revision === "stale" ? WAITING_BUILD : null;
 }
 
-function buildBlocker(open: ChangeRequest, state: BuildState | undefined): string | null {
+export function buildBlocker(open: ChangeRequest, state: BuildState | undefined): string | null {
   if (open.ciUnconfirmed) return UNKNOWN_REVISION;
   if (!state) return null;
   if ("loading" in state) return WAITING_BUILD;
@@ -238,7 +238,7 @@ export const threadsLabel = (n: number) => `${n} ${n === 1 ? "comentário" : "co
 export const threadWhere = (t: Pick<ReviewThread, "author" | "path" | "line">) =>
   `${t.author || "alguém"}${t.path ? ` em ${t.path.split("/").pop()}${t.line ? `:${t.line}` : ""}` : ""}`;
 
-const FIXING: Record<"ci" | "changes" | "conflict" | "comments", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito", comments: "Ajustando comentários" };
+export const FIXING: Record<"ci" | "changes" | "conflict" | "comments", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito", comments: "Ajustando comentários" };
 
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
 export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback" | "mepro">, cr: ChangeRequest | null, buildState?: BuildState | Build[]): CardStatus {

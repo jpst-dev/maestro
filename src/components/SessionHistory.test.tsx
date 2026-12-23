@@ -34,7 +34,7 @@ it("mostra as lacunas: o que foi visto ao reabrir, desde quando observa e o que 
   expect(timeline({ log: { ...log, cut: 9 } })).toContain("Fatos mais antigos saíram pela retenção");
 });
 
-it("no Resumo mostra só os mais novos, sem os textos de apoio", () => {
+it("nos Detalhes mostra só os mais novos, sem os textos de apoio", () => {
   const html = timeline({ limit: 2 });
   expect(html).toContain("Claude terminou");
   expect(html).not.toContain("PR #57 mergeado");

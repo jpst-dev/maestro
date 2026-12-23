@@ -73,7 +73,7 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comp
 
     const cr = crOf(mrs?.[id]);
     const base = pendingBase(session, mrs?.[id]);
-    if (base && !cr) add("base", base.label, "Abrir Resumo", "base", base.key);
+    if (base && !cr) add("base", base.label, "Abrir Detalhes", "base", base.key);
     if (cr?.state === "open") {
       const checked = checkedAt?.[id];
       const review = feedbackKey("changes", cr);
@@ -86,7 +86,7 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comp
         add("review", "Mudanças pedidas", "Ver revisão", "pr", review, checked);
       else if (cr.blocker === "discussions" && !cr.threads)
         add("review", "Discussões abertas", "Ver revisão", "pr", review + ":discussions", checked);
-      if (base) add("base", base.label, "Abrir Resumo", "base", base.key);
+      if (base) add("base", base.label, "Abrir Detalhes", "base", base.key);
       else if (cr.conflict && !handling(conflict))
         add("conflict", "Conflito de merge", "Ver conflito", "pr", conflict, checked);
       else if (cr.blocker === "rebase")

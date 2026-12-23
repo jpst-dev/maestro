@@ -3,6 +3,10 @@
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
   ChartNoAxesColumn, LockKeyhole, Workflow,
+  BookOpen,
+  Bug,
+  FileDiff,
+  Layers,
   ArrowUp,
   Palette,
   Columns3,
@@ -102,6 +106,13 @@ export const CommentIcon = make(MessageSquare, 12);
 /** Faixa "N comentários a resolver" do cartão. */
 export const ThreadIcon = make(MessageSquare, 14);
 export const CheckIcon = make(Check, 14);
+// O que é cada coisa: sempre o mesmo desenho para PDD, Bug e história.
+export const PddIcon = make(Layers, 14);
+export const BugIcon = make(Bug, 14);
+export const StoryIcon = make(BookOpen, 14);
+// Abas da tarefa.
+export const ConversationIcon = make(MessageSquare);
+export const DiffIcon = make(FileDiff);
 export const DropdownIcon = make(ChevronDown, 14);
 export const TerminalIcon = make(SquareTerminal);
 export const ChatIcon = make(MessagesSquare);

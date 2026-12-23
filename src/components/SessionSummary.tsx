@@ -1,25 +1,26 @@
 import type { BaseDetails } from "../lib/useBaseNotices";
 import { explicitBase, unknownBase } from "../lib/baseNotice";
 import type { FeedbackOverride } from "../lib/useFeedback";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { OverlapState } from "../lib/useOverlap";
 import type { SummaryTarget } from "../lib/decisionQueue";
 import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { Project, Session } from "../types";
+import type { Session } from "../types";
 import { statusLabel } from "../lib/attention";
-import { agentName } from "../lib/codex";
+import { agentName, codexEffortLabel, isCodex } from "../lib/codex";
 import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, observedCr, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
+import { ModelMenu } from "./ModelMenu";
 import { ThreadList } from "./ThreadList";
 import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
-import { CheckIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
+import { CheckIcon, CopyIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
 import { footerShells, latestTodos } from "../lib/chat";
 import { terminalScreen } from "../lib/terminals";
 import { useChatItems, useTranscript } from "../lib/chatStore";
 import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, isFoldOpen, readFolds, recentActivity, backgroundShells, toggleFold, type BgShell, type BranchSummary, type Folds } from "../lib/summary";
 import type { MeproCard } from "../lib/mepro";
-import { taskLines, type whereOf } from "../lib/work";
+import type { whereOf } from "../lib/work";
 import { unread, type SessionLog } from "../lib/sessionHistory";
 import { SessionTimeline } from "./SessionHistory";
 
@@ -39,7 +40,6 @@ type Props = {
   retryBase?: (localChange?:boolean) => void;
   onRevealed?: () => void;
   session: Session;
-  project: Project;
   state: ChangeState | undefined;
   builds: BuildState | undefined;
   feedbackOverride?: FeedbackOverride;
@@ -49,6 +49,8 @@ type Props = {
   /** Sem GitHub/GitLab conectado: o PR não aparece, e o resumo diz onde conectar. */
   connected: boolean;
   onConnect: () => void;
+  /** Nome do pedido enquanto ele não existe. */
+  request: "MR" | "PR";
   /** Card da aba no ME.PRO (status). */
   card?: MeproCard;
   /** História e PDD/Bug da aba ("onde estou"). */
@@ -97,7 +99,7 @@ function useFolds(reveal?: SummaryTarget): [Folds, (id: string) => void] {
   return [folds, toggle];
 }
 
-/** Seção do Resumo que abre e fecha pelo título; `meta` fica visível mesmo fechada. */
+/** Seção dos Detalhes que abre e fecha pelo título; `meta` fica visível mesmo fechada. */
 function Fold({ id, title, meta, hint, folds, onToggle, children }: { id: string; title: string; meta?: ReactNode; hint?: string; folds: Folds; onToggle: (id: string) => void; children: ReactNode }) {
   const open = isFoldOpen(folds, id);
   return (
@@ -122,15 +124,30 @@ function Diff({ added, removed, hideZero }: { added: number; removed: number; hi
   );
 }
 
-function Tile({ label, value, sub, level, tip }: { label: string; value: ReactNode; sub: ReactNode; level?: string; tip?: string }) {
+/** Uma linha dos Detalhes: rótulo à esquerda, valor (e a ação dele) à direita. */
+function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="summary-tile" data-level={level} data-tip={tip}>
-      <span className="summary-tile-k">{label}</span>
-      <span className="summary-tile-v">{value}</span>
-      <span className="summary-tile-s">{sub}</span>
-    </div>
+    <>
+      <dt>{label}</dt>
+      <dd>{children}</dd>
+    </>
   );
 }
+
+/** Chave de um card com o título dele ao lado. */
+const Keyed = ({ id, title }: { id: string; title: string | null }) => (
+  <span className="details-keyed" title={title ?? undefined}>
+    <span className="mono">{id}</span> {title && <span className="muted">{title}</span>}
+  </span>
+);
+
+/** Some sozinha quando não há aviso nem limite para mostrar (CSS). */
+const Fix = ({ children }: { children: ReactNode }) => (
+  <section className="details-fix" tabIndex={-1} aria-label="Correção automática">
+    <h3 className="summary-h">Correção automática</h3>
+    {children}
+  </section>
+);
 
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const FILES_SHOWN = 8;
@@ -215,12 +232,11 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
 }
 
 /**
- * Aba "Resumo" do painel da direita: quatro números no topo (contexto, lista
- * de tarefas do Claude, alterações da branch e tempo/custo) e, embaixo, a
- * tarefa, o PR/MR com CI e review, os arquivos alterados e a atividade. Cada
- * seção recolhe pelo título.
+ * Detalhes da tarefa: uma linha por fato (card, MR, branch, base, agente,
+ * contexto, tempo) e, embaixo, o plano do agente, a revisão com CI, a correção
+ * automática e o histórico. Cada seção recolhe pelo título.
  */
-export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, project, state, builds: buildState, feedbackMode, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, card, where, score, grant, onCommand }: Props) {
+export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackMode, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, score, grant, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -232,15 +248,20 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
   const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
   const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />;
-  const revealFold = reveal === "feedback" ? (feedbackInTask ? "task" : "pr") : reveal;
-  const [folds, toggle] = useFolds(revealFold);
+  const [folds, toggle] = useFolds(reveal);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   const fresh = unread(history);
   // A marca vai só até o que estava na tela no clique.
   const lastSeq = history?.events[history.events.length - 1]?.seq ?? 0;
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!reveal || !revealFold || !isFoldOpen(folds, revealFold)) return;
-    const selector = reveal === "feedback" ? ".feedback-controls" : `[data-fold="${reveal}"]`;
+    if (!reveal || !isFoldOpen(folds, reveal)) return;
+    const selector = reveal === "feedback" ? ".details-fix" : reveal === "task" ? ".details-rows" : `[data-fold="${reveal}"]`;
     const section = root.current?.querySelector<HTMLElement>(selector);
     // TerminalView focuses the tab on the next frame when switching sessions.
     if (reveal === "base") requestAnimationFrame(() => section?.focus({preventScroll:true}));
@@ -261,7 +282,6 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   const prStatus = status.tone === "working" && !status.label.startsWith("Corrigindo") ? null : GENERIC.has(status.label) ? null : status.label;
   // A aba maestro não é repositório: sem branch nem PR, e a pasta é a do PDD.
   const maestro = session.kind === "maestro";
-  const lines = taskLines(session, project.name, card, where);
   const u = session.usage;
   const agent = agentName(session);
   const { count: shells, now } = useShells(session.id);
@@ -290,122 +310,135 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   const ctx = u?.contextPercent ?? null;
   const level = ctx == null ? undefined : contextLevel(ctx);
   const todoDone = todos?.filter((t) => t.status === "completed").length ?? 0;
-  const doing = todos?.find((t) => t.status === "in_progress");
   const canCompact = session.status === "idle" || session.status === "finished";
   const review = cr?.review === "approved" ? `Aprovado${cr.approvedBy.length ? ` por ${cr.approvedBy.join(", ")}` : ""}` : cr?.review === "changes" ? "Mudanças pedidas" : "Esperando review";
 
+  const doneBase = !!notice && !baseDetails.noBase && notice.kind === "current" && !changed;
+  const branchDiff = totals ? <Diff {...totals} /> : null;
+  const model = isCodex(session)
+    ? <span data-tip="Troque modelo e esforço no terminal do Codex, com /model.">{[u?.model ?? session.launch?.model ?? "Modelo padrão", codexEffortLabel(u?.effort ?? session.launch?.effort)].filter(Boolean).join(" · ")}</span>
+    : session.status === "exited"
+      ? <span>{u?.model ?? "Encerrado"}</span>
+      : <ModelMenu session={session} onCommand={onCommand} compact />;
+
   return (
     <div className="summary" ref={root}>
-      <Fold id="numbers" title="Visão geral" folds={folds} onToggle={toggle}>
-        <div className="summary-tiles">
-          <Tile
-            label="Contexto"
-            level={level}
-            tip={`Quanto da conversa cabe antes de o ${agent} compactar sozinho`}
-            value={
-              ctx == null ? (
-                "—"
-              ) : (
-                <>
-                  <span className="usage-ring" data-level={level} aria-hidden="true">
-                    <span className="usage-ring-dial summary-ring" style={{ "--pct": ctx } as CSSProperties} />
-                  </span>
-                  {Math.round(ctx)}%
-                </>
-              )
-            }
-            sub={ctx == null ? "Aparece depois da primeira resposta" : u?.contextTokens ? `${formatTokens(u.contextTokens)}${u.contextSize ? ` de ${formatTokens(u.contextSize)}` : ""} tokens` : "até a compactação"}
-          />
-          <Tile
-            label="Tarefas"
-            value={todos?.length ? `${todoDone} de ${todos.length}` : "—"}
-            sub={!todos?.length ? `Sem lista do ${agent}` : doing ? (doing.activeForm ?? doing.content) : todoDone === todos.length ? "Tudo feito" : "Parado"}
-          />
-          <Tile
-            label="Alterações"
-            value={totals ? <Diff {...totals} /> : "—"}
-            sub={
-              branchSum
-                ? `${branchSum.files.length} arquivo${branchSum.files.length === 1 ? "" : "s"}${showCounts ? ` · ↑${branchSum.ahead} ↓${branchSum.behind}` : ""}`
-                : totals
-                  ? "nesta conversa"
-                  : "Nada alterado"
-            }
-            tip={showCounts && branchSum?.base ? `${branchSum.ahead} commit(s) à frente e ${branchSum.behind} atrás de ${branchSum.base}` : undefined}
-          />
-          <Tile
-            label={`Tempo do ${agent}`}
-            value={u?.apiDurationMs != null ? formatDuration(u.apiDurationMs) : "—"}
-            sub={u?.costUsd != null ? `${formatCost(u.costUsd)} estimado` : u?.durationMs != null ? `aberta há ${formatDuration(u.durationMs)}` : "Aparece depois da primeira resposta"}
-            tip={
-              u?.apiDurationMs != null
-                ? `Tempo do ${agent} respondendo${u.durationMs != null ? `; sessão aberta há ${formatDuration(u.durationMs)}` : ""}${u.costUsd != null ? ". Custo estimado com preço de API; no plano, não é cobrado à parte" : ""}`
-                : undefined
-            }
-          />
-        </div>
-        {level && level !== "ok" && (
-          <div className="summary-ctx-warn" data-level={level}>
-            <span>Perto da compactação automática. Compacte agora para escolher o momento.</span>
-            <button type="button" className="btn btn-ghost btn-xs" disabled={!canCompact} data-tip={canCompact ? "Rodar /compact" : `Espere o ${agent} parar`} onClick={() => onCommand("/compact")}>
-              Compactar
+      <dl className="details-rows">
+        {session.card && (
+          <Row label="Card">
+            <button type="button" className="details-link mono" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
+              {session.card.key} <LinkIcon />
             </button>
-          </div>
+          </Row>
         )}
-      </Fold>
-
-      {baseDetails && notice && (
-        <section className="summary-box base-notice" data-fold="base" tabIndex={-1} aria-label="Base da minha branch">
-          <h3 className="summary-h">Base da minha branch</h3>
-          {baseDetails.noBase ? <span className="summary-sub">Sem MR e sem base definida</span>
-            : baseDetails.loading || recheck || (baseReading && branchSum === undefined) ? <span className="summary-sub">Conferindo a base…</span>
-            : changed || baseDetails.temporary || notice.kind === "unknown" ? <>
-              <span className="summary-sub summary-warn">{unknownBase}</span>
-              <span className="summary-sub">{baseDetails.temporary ? "Falha temporária ao consultar o GitLab."
-                : notice.stale && !changed ? `A ${notice.target} avançou no GitLab. Rode git fetch para contar os commits`
-                : "Confira a branch, o destino e a referência local do GitLab."}</span>
-              {notice.stale && notice.key && !changed && <span className="summary-sub">{notice.label}</span>}
-              <button className="btn btn-small" onClick={() => { retry(n=>n+1); retryBase?.(); }}>Conferir novamente</button>
-            </> : <>
-              <span className={notice.kind === "current" ? "summary-sub" : "summary-sub summary-warn"}>{notice.kind === "current" ? "Em dia com " + notice.target : notice.label}</span>
-              {notice.kind !== "current" && <span className="summary-sub">Revise as alterações antes de atualizar sua branch.</span>}
-            </>}
-          {baseDetails.automatic && <span className="summary-sub">O retorno de conflitos está em Automático e pode gerar push. Este aviso só abre o Resumo.</span>}
-        </section>
-      )}
-
-      <Fold id="task" title={maestro ? "PDD" : "Tarefa"} meta={todos?.length ? `${todoDone} de ${todos.length}` : undefined} folds={folds} onToggle={toggle}>
-        <div className="summary-box">
-          <div className="summary-title" title={session.title}>
-            {lines.title}
-          </div>
-          {session.card && (
-            <button type="button" className="summary-sub summary-link" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
-              <LinkIcon /> {session.card.key} · {lines.status ?? (session.card.tracker === "jira" ? "Jira" : "ME.PRO")}
-            </button>
-          )}
-          {session.launch?.profileName && <div className="summary-sub">Perfil inicial · {session.launch.profileName}</div>}
-          {lines.place && (
-            <div className="summary-sub" title={maestro ? session.cwd : undefined}>
-              {lines.place}
+        {card?.status && <Row label="Status"><span className="details-pill">{card.status}</span></Row>}
+        {!maestro && session.branch && (
+          <Row label={cr ? crKind(cr.provider) : request}>
+            {cr ? (
+                <button type="button" className="details-link mono" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir no ${cr.provider === "gitlab" ? "GitLab" : "GitHub"}`}>
+                  {crRef(cr)} <LinkIcon />
+                </button>
+            ) : loading ? (
+              <span className="muted">Procurando…</span>
+            ) : error ? (
+              <span className="summary-warn">{error}</span>
+            ) : state && "unsupported" in state ? (
+              <span className="muted">Sem integração para este repositório</span>
+            ) : connected ? (
+              <span className="muted">Ainda não aberto</span>
+            ) : (
+              <button type="button" className="link-btn" data-tip="Conecte o GitHub ou o GitLab para ver o CI e a revisão aqui" onClick={onConnect}>Conectar GitHub ou GitLab</button>
+            )}
+          </Row>
+        )}
+        {where && where.work.key !== session.card?.key && (
+          <Row label={where.work.kind === "bug" ? "Bug" : "PDD"}><Keyed id={where.work.key} title={where.workTitle} /></Row>
+        )}
+        {maestro && session.work && session.work.key !== session.card?.key && <Row label="PDD"><Keyed id={session.work.key} title={card?.titulo ?? null} /></Row>}
+        {where?.story && where.story.key !== session.card?.key && <Row label="História"><Keyed id={where.story.key} title={where.story.title} /></Row>}
+        {!maestro && (
+          <Row label="Branch">
+            {session.branch ? (
+              <button type="button" className="details-link mono" title={session.branch} aria-label={`Copiar a branch ${session.branch}`} onClick={() => void navigator.clipboard.writeText(session.branch!).then(() => setCopied(true), () => {})}>
+                <span>{session.branch}</span> {copied ? <CheckIcon /> : <CopyIcon />}
+              </button>
+            ) : (
+              <span className="muted">Sem git</span>
+            )}
+          </Row>
+        )}
+        {baseDetails && notice && (
+          <Row label="Base">
+            <div className="base-notice" data-fold="base" data-ok={doneBase || undefined} tabIndex={-1} role="group" aria-label="Base da minha branch">
+              {baseDetails.noBase ? <span className="summary-sub">Sem MR e sem base definida</span>
+                : baseDetails.loading || recheck || (baseReading && branchSum === undefined) ? <span className="summary-sub">Conferindo a base…</span>
+                : changed || baseDetails.temporary || notice.kind === "unknown" ? <>
+                  <span className="summary-sub summary-warn">{unknownBase}</span>
+                  <span className="summary-sub">{baseDetails.temporary ? "Falha temporária ao consultar o GitLab."
+                    : notice.stale && !changed ? `A ${notice.target} avançou no GitLab. Rode git fetch para contar os commits`
+                    : "Confira a branch, o destino e a referência local do GitLab."}</span>
+                  {notice.stale && notice.key && !changed && <span className="summary-sub">{notice.label}</span>}
+                  <button className="btn btn-small" onClick={() => { retry(n=>n+1); retryBase?.(); }}>Conferir novamente</button>
+                </> : <>
+                  <span className={notice.kind === "current" ? "summary-sub" : "summary-sub summary-warn"}>{notice.kind === "current" ? "Em dia com " + notice.target : notice.label}</span>
+                  {notice.kind !== "current" && <span className="summary-sub">Revise as alterações antes de atualizar sua branch.</span>}
+                </>}
+              {baseDetails.automatic && <span className="summary-sub">O retorno de conflitos está em Automático e pode gerar push. Este aviso só abre os Detalhes.</span>}
             </div>
-          )}
-          {!!todos?.length && (
+          </Row>
+        )}
+        <Row label="Pasta"><span className="muted" title={session.cwd}>{maestro ? "Pasta do PDD" : session.worktreePath ? "Worktree própria" : "Principal do projeto"}</span></Row>
+        <Row label={agent}>{model}</Row>
+        {session.launch?.profileName && <Row label="Perfil inicial"><span>{session.launch.profileName}</span></Row>}
+        <Row label="Contexto">
+          {ctx == null ? (
+            <span className="muted" data-tip="Aparece depois da primeira resposta">—</span>
+          ) : (
             <>
-              <div className="summary-sep" />
-              <ul className="summary-todos">
-                {todos.map((t, i) => (
-                  <li key={i} data-s={t.status}>
-                    <span className="summary-todo-box">{t.status === "completed" ? <CheckIcon /> : t.status === "in_progress" ? <RunningIcon /> : null}</span>
-                    <span>{t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content}</span>
-                  </li>
-                ))}
-              </ul>
+              <span className="details-meter" data-level={level} data-tip={`${u?.contextTokens ? `${formatTokens(u.contextTokens)}${u.contextSize ? ` de ${formatTokens(u.contextSize)}` : ""} tokens. ` : ""}Quanto da conversa cabe antes de o ${agent} compactar sozinho`}>
+                <span className="usage-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, ctx)}%` }} /></span>
+                {Math.round(ctx)}%
+              </span>
+              {level && level !== "ok" && !isCodex(session) && (
+                <button type="button" className="link-btn" disabled={!canCompact} data-tip={canCompact ? "Resumir a conversa agora, antes da compactação automática" : `Espere o ${agent} parar`} onClick={() => onCommand("/compact")}>
+                  Compactar
+                </button>
+              )}
             </>
           )}
-        </div>
-        {feedbackInTask && feedbackControls}
-      </Fold>
+        </Row>
+        <Row label="Tempo">
+          {u?.apiDurationMs == null && u?.durationMs == null ? (
+            <span className="muted" data-tip="Aparece depois da primeira resposta">—</span>
+          ) : (
+            <span data-tip={`${u.apiDurationMs != null ? `Tempo do ${agent} respondendo` : "Tempo com a sessão aberta"}${u.apiDurationMs != null && u.durationMs != null ? `; sessão aberta há ${formatDuration(u.durationMs)}` : ""}${u.costUsd != null ? ". Custo estimado com preço de API; no plano, não é cobrado à parte" : ""}`}>
+              {formatDuration(u.apiDurationMs ?? u.durationMs!)} {u.costUsd != null && <span className="muted">{formatCost(u.costUsd)}</span>}
+            </span>
+          )}
+        </Row>
+        {!maestro && (branchDiff || branchSum) && (
+          <Row label="Código">
+            <span data-tip={showCounts && branchSum?.base ? `${branchSum.ahead} commit(s) à frente e ${branchSum.behind} atrás de ${branchSum.base}` : branchSum ? undefined : "Nesta conversa"}>
+              {branchDiff} {showCounts && <span className="muted">↑{branchSum!.ahead} ↓{branchSum!.behind}</span>}
+            </span>
+          </Row>
+        )}
+      </dl>
+
+      {feedbackInTask && <Fix>{feedbackControls}</Fix>}
+
+      {!!todos?.length && (
+        <Fold id="task" title={`Plano do ${agent}`} meta={`${todoDone} de ${todos.length}`} folds={folds} onToggle={toggle}>
+          <ul className="summary-todos">
+            {todos.map((t, i) => (
+              <li key={i} data-s={t.status}>
+                <span className="summary-todo-box">{t.status === "completed" ? <CheckIcon /> : t.status === "in_progress" ? <RunningIcon /> : null}</span>
+                <span>{t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content}</span>
+              </li>
+            ))}
+          </ul>
+        </Fold>
+      )}
 
       {score && (
         <Fold id="score" title="Partitura do PDD" folds={folds} onToggle={toggle}>
@@ -415,9 +448,9 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
 
       {grant}
 
-      {!maestro && (
-      <Fold id="pr" title={cr ? crKind(cr.provider) : "Pull request"} meta={cr ? crRef(cr) : undefined} folds={folds} onToggle={toggle}>
-        {cr ? (
+      {!maestro && (cr || builds.length > 0 || (buildState && "error" in buildState && buildState.error)) && (
+      <Fold id="pr" title={cr ? "Revisão e CI" : "Builds"} folds={folds} onToggle={toggle}>
+        {cr && (
           <div className="summary-box">
             <button type="button" className="summary-title summary-link" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir no ${cr.provider === "gitlab" ? "GitLab" : "GitHub"}`}>
               {cr.title}
@@ -444,29 +477,7 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
               </>
             )}
           </div>
-        ) : (
-          <p className="summary-empty">
-            {!session.branch
-              ? "Sessão fora de um repositório git."
-              : loading
-                ? "Procurando o PR da branch…"
-                : error
-                  ? error
-                  : state && "unsupported" in state
-                    ? "Sem integração de revisão para este repositório."
-                    : connected
-                    ? "Nenhum PR aberto para esta branch ainda."
-                    : (
-                      <>
-                        Conecte o GitHub ou GitLab para ver o PR, o CI e a revisão aqui.{" "}
-                        <button type="button" className="link-btn" onClick={onConnect}>
-                          Conectar
-                        </button>
-                      </>
-                    )}
-          </p>
         )}
-        {!feedbackInTask && feedbackControls}
         {builds.map((b) => {
           const hint = buildHint(b, cr);
           return (
@@ -479,46 +490,18 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
       </Fold>
       )}
 
-      {branchSum && (
-        <Fold id="changes" title="Alterações" meta={totals && branchSum.files.length > 0 ? <Diff {...totals} /> : undefined} folds={folds} onToggle={toggle}>
-          <div className="summary-branch mono" title={session.branch ?? undefined}>
-            <span className="summary-branch-name">{session.branch}</span>
-            {showCounts && branchSum.base && (
-              <span className="summary-branch-ab">
-                ↑{branchSum.ahead} ↓{branchSum.behind} → {branchSum.base}
-              </span>
-            )}
-          </div>
-          {branchSum.files.length === 0 ? (
-            <p className="summary-empty">Nenhum arquivo alterado {branchSum.base ? `em relação a ${branchSum.base}` : "desde o último commit"}.</p>
-          ) : (
-            <ul className="summary-files">
-              {branchSum.files.slice(0, FILES_SHOWN).map((f) => {
-                const parts = f.path.split("/");
-                return (
-                  <li key={f.path} title={f.path}>
-                    <span className="summary-file-name">{parts.pop()}</span>
-                    <span className="summary-file-dir">{parts.join("/")}</span>
-                    {f.added == null ? <span className="summary-file-bin">binário</span> : <Diff added={f.added} removed={f.removed ?? 0} hideZero />}
-                  </li>
-                );
-              })}
-              {branchSum.files.length > FILES_SHOWN && <li className="summary-files-more">e mais {branchSum.files.length - FILES_SHOWN} na aba Arquivos</li>}
-            </ul>
-          )}
-        </Fold>
-      )}
+      {!maestro && !feedbackInTask && <Fix>{feedbackControls}</Fix>}
 
-      {!maestro && (
-        <Fold id="overlap" title="Entre sessões" meta={matches.length ? `${matches.length} em comum` : undefined} folds={folds} onToggle={toggle}>
+      {!maestro && count > 1 && (
+        <Fold id="overlap" title="Arquivos em comum" meta={matches.length ? `com ${matches.length} ${matches.length === 1 ? "tarefa" : "tarefas"}` : undefined} folds={folds} onToggle={toggle}>
           <div className="overlap-actions">
-            <button className="btn btn-ghost btn-xs" type="button" disabled={busy || count < 2} onClick={compare}>
+            <button className="btn btn-ghost btn-xs" type="button" disabled={busy} onClick={compare}>
               {busy ? "Comparando…" : comparison || stale ? "Atualizar comparação" : "Comparar alterações"}
             </button>
             <span>{count} {count === 1 ? "sessão" : "sessões"}</span>
           </div>
           <div role="status" className="summary-empty">
-            {count < 2 ? "Abra outra sessão para comparar." : stale ? "As sessões mudaram. Atualize a comparação." : comparison ? (
+            {stale ? "As sessões mudaram. Atualize a comparação." : comparison ? (
               <>
                 {new Date(comparison.at).toLocaleTimeString("pt-BR")} · {base ? "Base " + base : "Base desconhecida"}
                 {comparison.estimated && <div>Há bases estimadas pela branch padrão.</div>}
@@ -543,6 +526,24 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
               </div>
             );
           })}
+        </Fold>
+      )}
+
+      {!!branchSum?.files.length && (
+        <Fold id="changes" title="Arquivos da branch" meta={branchSum.files.length} hint={branchSum.base ? `Tudo que mudou em relação a ${branchSum.base}, com o que já foi commitado` : undefined} folds={folds} onToggle={toggle}>
+            <ul className="summary-files">
+              {branchSum.files.slice(0, FILES_SHOWN).map((f) => {
+                const parts = f.path.split("/");
+                return (
+                  <li key={f.path} title={f.path}>
+                    <span className="summary-file-name">{parts.pop()}</span>
+                    <span className="summary-file-dir">{parts.join("/")}</span>
+                    {f.added == null ? <span className="summary-file-bin">binário</span> : <Diff added={f.added} removed={f.removed ?? 0} hideZero />}
+                  </li>
+                );
+              })}
+              {branchSum.files.length > FILES_SHOWN && <li className="summary-files-more">e mais {branchSum.files.length - FILES_SHOWN}</li>}
+            </ul>
         </Fold>
       )}
 

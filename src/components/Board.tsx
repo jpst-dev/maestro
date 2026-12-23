@@ -781,7 +781,7 @@ function BoardCard({ book, onBase, session, unconfirmedDeployments, project, sta
         <div className="board-reason" data-tone={status.tone}>
           <ReasonIcon />
           {openBase && reason === base?.label
-            ? <button className="board-reason-text summary-link" title={reason} onClick={openBase} aria-label={"Abrir Resumo · " + reason}>{reason}</button>
+            ? <button className="board-reason-text summary-link" title={reason} onClick={openBase} aria-label={"Abrir Detalhes · " + reason}>{reason}</button>
             : <span className="board-reason-text">{reason}</span>}
           {age && <span className="board-age">{age}</span>}
         </div>
@@ -824,7 +824,7 @@ function BoardCard({ book, onBase, session, unconfirmedDeployments, project, sta
       </button>
       {awaitingInput && <BoardAsk session={session} onOpen={onOpen} />}
       {openBase && base && reason !== base.label && (
-        <button className="btn btn-ghost btn-xs" onClick={openBase} aria-label={"Abrir Resumo · " + base.label}>
+        <button className="btn btn-ghost btn-xs" onClick={openBase} aria-label={"Abrir Detalhes · " + base.label}>
           <span className="board-reason-text" title={base.label}>{base.label}</span>
         </button>
       )}

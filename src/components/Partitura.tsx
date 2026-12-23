@@ -5,7 +5,7 @@ import { storyState, type WorkGroup } from "../lib/work";
 import { Monogram } from "./Monogram";
 
 /**
- * O PDD como partitura, no Resumo da aba maestro: cada história é uma pauta e
+ * O PDD como partitura, nos Detalhes da aba maestro: cada história é uma pauta e
  * cada aba é uma nota no estado dela. Clicar numa nota abre a aba.
  */
 export function Partitura({ group, projects, onSelect }: { group: WorkGroup; projects: Project[]; onSelect: (id: string) => void }) {

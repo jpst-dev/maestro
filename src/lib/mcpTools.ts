@@ -273,7 +273,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (!from || !ctx.sendText) return { ok: false, text: "Sessão de origem indisponível." };
       const stale = [from, s].find((tab) => staleGrant(tab, ctx.sessions));
       if (stale)
-        return { ok: false, text: `A sessão "${stale.title}" ainda está com uma concessão do PDD que não vale mais. Confira a aplicação no Resumo da aba maestro.` };
+        return { ok: false, text: `A sessão "${stale.title}" ainda está com uma concessão do PDD que não vale mais. Confira a aplicação nos Detalhes da aba maestro.` };
       const origin = originLabel(from);
       try {
         // A marca em linha própria deixa o texto sempre com várias linhas: o

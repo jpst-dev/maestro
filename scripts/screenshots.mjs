@@ -108,11 +108,11 @@ async function alignChat(page) {
 }
 
 const shots = {
-  // Chat com pedido de aprovação, resumo da sessão e faixa de uso.
+  // Conversa com pedido de aprovação, Detalhes e faixa de uso.
   async "01-chat"() {
     const page = await open();
     await populate(page);
-    await page.getByRole("button", { name: "Chat" }).first().click();
+    await page.getByRole("tab", { name: "Conversa" }).click();
     await page.mouse.move(700, 450);
     await page.waitForTimeout(600);
     await alignChat(page);
@@ -143,7 +143,7 @@ const shots = {
   async "04-nova-tarefa"() {
     const page = await open();
     await populate(page);
-    await page.getByRole("button", { name: "Chat" }).first().click();
+    await page.getByRole("tab", { name: "Conversa" }).click();
     await page.keyboard.press("Control+Shift+T");
     await page.waitForTimeout(600);
     await page.locator("#task-from").fill("https://github.com/exemplo/loja-web/issues/151");
@@ -153,16 +153,11 @@ const shots = {
     await page.waitForTimeout(400);
     return page;
   },
-  // Coluna de código: alterações da branch e diferença no editor.
+  // Alterações: a diferença de cada arquivo e a entrega no rodapé.
   async "05-codigo"() {
     const page = await open();
     await populate(page);
-    await page.getByRole("button", { name: "Chat" }).first().click();
-    await page.getByRole("tab", { name: "Arquivos" }).click();
-    await page.waitForTimeout(400);
-    await page.getByText(/^Alterações/).first().click();
-    await page.waitForTimeout(400);
-    await page.locator(".code-result").first().click();
+    await page.getByRole("tab", { name: /^Alterações/ }).click();
     await page.waitForTimeout(1500);
     await page.mouse.move(700, 450);
     return page;

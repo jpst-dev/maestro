@@ -35,7 +35,7 @@ export function grantRows(maestro: Session, sessions: Session[]): Session[] {
 }
 
 /**
- * Concessão do PDD, no Resumo da aba maestro: o que a aba coordenadora pode
+ * Concessão do PDD, nos Detalhes da aba maestro: o que a aba coordenadora pode
  * pedir às abas do PDD sem você repetir em cada uma. O app grava isso na
  * configuração de cada aba, não no texto de um agente.
  */

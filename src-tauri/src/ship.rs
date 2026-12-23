@@ -104,11 +104,13 @@ pub async fn ship_info(root: String, github_url: String, gitlab_url: String) -> 
     .map_err(|e| e.to_string())?
 }
 
-/// Índice temporário com tudo o que mudou (`add -A`), sem tocar no índice da
-/// pessoa. Devolve o caminho dele e a árvore que o commit teria.
+/// Índice temporário com o que vai no commit, sem tocar no índice da pessoa, e
+/// a árvore que o commit teria.
 struct Staged {
     index: std::path::PathBuf,
     tree: String,
+    /// Só os arquivos escolhidos, com os nomes antigos dos renomeados.
+    paths: Option<Vec<String>>,
 }
 
 impl Drop for Staged {
@@ -133,56 +135,131 @@ fn git_path(root: &str, name: &str) -> Result<std::path::PathBuf, String> {
     Ok(if path.is_absolute() { path } else { std::path::Path::new(root).join(path) })
 }
 
-fn stage_all(root: &str) -> Result<Staged, String> {
+/// Caminhos do commit na entrada do git, sem interpretar `*`, `[` ou `:` e sem
+/// o limite de tamanho da linha de comando do Windows.
+fn git_on_paths(root: &str, index: Option<&std::path::Path>, args: &[&str], paths: &[String]) -> Result<(), String> {
+    use std::io::Write;
+    // Os caminhos do status partem da raiz da pasta de trabalho, não da pasta da sessão.
+    let top = run(root, &["rev-parse", "--show-toplevel"])?;
+    let mut cmd = git(top.trim_end_matches(['\r', '\n']));
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
+    let mut child = cmd
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(args)
+        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+    let sent = child.stdin.take().map(|mut input| input.write_all(paths.join("\0").as_bytes()));
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    match sent {
+        Some(Err(e)) => Err(format!("Não foi possível preparar o commit: {e}")),
+        _ => Ok(()),
+    }
+}
+
+/// Os arquivos escolhidos e, para os renomeados, também o nome antigo: sem ele
+/// o commit ficaria com os dois.
+fn with_renames(root: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    if git_path(root, "MERGE_HEAD")?.exists() {
+        return Err("Há um merge em andamento. O commit precisa levar todos os arquivos.".into());
+    }
+    let status = crate::files::status_output(root)?;
+    if !status.status.success() {
+        return Err("Não foi possível conferir as alterações antes do commit.".into());
+    }
+    let mut list = paths.to_vec();
+    list.extend(crate::files::rename_sources(&status.stdout).into_iter().filter(|(new, _)| paths.contains(new)).map(|(_, old)| old));
+    Ok(list)
+}
+
+/// Prepara o commit num índice à parte. `paths`: só estes arquivos, a partir
+/// do último commit; sem eles, tudo o que mudou.
+fn stage(root: &str, paths: Option<&[String]>) -> Result<Staged, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let real = git_path(root, "index")?;
-    let index = git_path(root, &format!("maestro-index-{}", std::process::id()))?;
+    // Um índice por chamada: marcar e desmarcar arquivos confere de novo antes de a anterior acabar.
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let index = git_path(root, &format!("maestro-index-{}-{n}", std::process::id()))?;
+    let mut staged = Staged { index, tree: String::new(), paths: None };
     // Parte do índice atual (mais rápido e respeita o que já está preparado).
     if real.exists() {
-        std::fs::copy(&real, &index).map_err(|e| format!("Não deu para preparar o commit: {e}"))?;
+        std::fs::copy(&real, &staged.index).map_err(|e| format!("Não deu para preparar o commit: {e}"))?;
     }
-    let mut staged = Staged { index, tree: String::new() };
-    git_with_index(root, &staged.index, &["add", "-A"])?;
+    match paths {
+        None => {
+            git_with_index(root, &staged.index, &["add", "-A"])?;
+        }
+        Some(paths) => {
+            let paths = with_renames(root, paths)?;
+            let head = run(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
+            git_with_index(root, &staged.index, if head { &["read-tree", "--reset", "HEAD"] } else { &["read-tree", "--empty"] })?;
+            git_on_paths(root, Some(&staged.index), &["add", "-A"], &paths)?;
+            staged.paths = Some(paths);
+        }
+    }
     staged.tree = git_with_index(root, &staged.index, &["write-tree"])?.trim().to_string();
     Ok(staged)
 }
 
-/// O conteúdo exato que "commitar tudo" usaria agora (hash da árvore do Git).
-/// A tela guarda isso na conferência e o commit recusa se mudar.
+/// O conteúdo exato que o commit teria agora (hash da árvore do Git). A tela
+/// guarda isso na conferência e o commit recusa se mudar.
 #[tauri::command]
-pub async fn ship_snapshot(root: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || stage_all(&root).map(|s| s.tree.clone()))
+pub async fn ship_snapshot(root: String, paths: Option<Vec<String>>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || stage(&root, paths.as_deref()).map(|s| s.tree.clone()))
         .await
         .map_err(|e| e.to_string())?
 }
 
-/// Commita tudo o que mudou (inclusive arquivos novos). Devolve o hash curto.
-/// `tree`: o conteúdo conferido (de `ship_snapshot`); se mudou, não commita.
+/// Commita o que foi conferido (inclusive arquivos novos). Devolve o hash curto.
+/// `expected`: a lista inteira que estava na tela. `paths`: só os arquivos
+/// marcados (sem ele, todos). `tree`: o conteúdo de `ship_snapshot` para essa
+/// escolha; sem ele, ou se mudou, não commita.
 #[tauri::command]
-pub async fn git_commit_all(root: String, message: String, expected: Option<Vec<String>>, tree: Option<String>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || commit_all(&root, &message, expected.as_deref(), tree.as_deref()))
+pub async fn git_commit_all(root: String, message: String, expected: Vec<String>, tree: Option<String>, paths: Option<Vec<String>>) -> Result<String, String> {
+    let tree = tree.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).ok_or(NOT_CHECKED)?;
+    tauri::async_runtime::spawn_blocking(move || commit(&root, &message, &expected, &tree, paths.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn commit_all(root: &str, message: &str, expected: Option<&[String]>, tree: Option<&str>) -> Result<String, String> {
+const NOT_CHECKED: &str = "A conferência dos arquivos não terminou. Espere um instante e tente de novo.";
+
+fn commit(root: &str, message: &str, expected: &[String], tree: &str, paths: Option<&[String]>) -> Result<String, String> {
     if message.trim().is_empty() {
         return Err("Escreva a mensagem do commit.".into());
     }
+    if paths.is_some_and(|p| p.is_empty()) {
+        return Err("Marque pelo menos um arquivo.".into());
+    }
     // A pessoa conferiu uma lista de arquivos: se o conjunto mudou desde
     // então (o Claude criou ou apagou algo), não commita às cegas.
-    if let Some(expected) = expected {
-        check_files(&crate::files::status_output(root)?, expected)?;
-    }
+    check_files(&crate::files::status_output(root)?, expected)?;
     // Prepara num índice à parte: se o conteúdo mudou desde a conferência,
     // nada é commitado e o índice da pessoa fica como estava.
-    let staged = stage_all(root)?;
-    if tree.map(str::trim).is_some_and(|t| !t.is_empty() && t != staged.tree) {
+    let staged = stage(root, paths)?;
+    if tree != staged.tree {
         return Err(FILES_CHANGED.into());
     }
     // Commita exatamente o que foi conferido, mesmo se algo mudar agora.
     git_with_index(root, &staged.index, &["commit", "-q", "-m", message.trim()])?;
-    // Deu certo: o índice da pessoa passa a ser o do commit (igual a `add -A` + commit).
-    let _ = std::fs::copy(&staged.index, git_path(root, "index")?);
+    match &staged.paths {
+        // Deu certo: o índice da pessoa passa a ser o do commit (igual a `add -A` + commit).
+        None => {
+            let _ = std::fs::copy(&staged.index, git_path(root, "index")?);
+        }
+        // Só os arquivos do commit saem do índice; o resto que ela preparou fica.
+        Some(paths) => {
+            let _ = git_on_paths(root, None, &["reset", "-q"], paths);
+        }
+    }
     Ok(run(root, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
 }
 
@@ -447,15 +524,20 @@ mod tests {
         // A pasta fica na branch da sessão: o push confere isso antes de enviar.
         run(&w, &["checkout", "-q", "-b", "feature/PI-1"]).unwrap();
         std::fs::write(work.join("a.txt"), "1\n").unwrap();
-        assert!(tauri::async_runtime::block_on(git_commit_all(w.clone(), " ".into(), None, None)).is_err());
+        assert!(tauri::async_runtime::block_on(git_commit_all(w.clone(), " ".into(), vec![], Some("x".into()), None)).is_err());
         // Conferiu só a.txt, mas apareceu b.txt depois: não commita nada.
         std::fs::write(work.join("b.txt"), "x\n").unwrap();
-        let err = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]), None)).unwrap_err();
-        assert_eq!(err, FILES_CHANGED);
+        let snapshot = || tauri::async_runtime::block_on(ship_snapshot(w.clone(), None)).unwrap();
+        let first = |tree| tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), vec!["a.txt".into()], tree, None));
+        assert_eq!(first(Some(snapshot())).unwrap_err(), FILES_CHANGED);
         assert!(run(&w, &["rev-parse", "--verify", "HEAD"]).is_err());
         assert!(run(&w, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
         std::fs::remove_file(work.join("b.txt")).unwrap();
-        let sha = tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), Some(vec!["a.txt".into()]), None)).unwrap();
+        // Sem a conferência do conteúdo (ainda pendente, ou falhou) não commita.
+        assert_eq!(first(None).unwrap_err(), NOT_CHECKED);
+        assert_eq!(first(Some(" ".into())).unwrap_err(), NOT_CHECKED);
+        assert!(run(&w, &["rev-parse", "--verify", "HEAD"]).is_err());
+        let sha = first(Some(snapshot())).unwrap();
         assert!(!sha.is_empty());
         tauri::async_runtime::block_on(git_push(w.clone(), "feature/PI-1".into(), Some(sha.clone()))).unwrap();
         assert!(run(&o, &["rev-parse", "--verify", "refs/heads/feature/PI-1"]).is_ok());
@@ -541,7 +623,7 @@ mod tests {
         let dir = std::path::Path::new(&work);
         std::fs::write(dir.join(".git/index"), "invalid").unwrap();
         assert!(tauri::async_runtime::block_on(crate::files::git_changes(work.clone())).is_err());
-        let err = commit_all(&work, "must stop", Some(&[]), None).unwrap_err();
+        let err = commit(&work, "must stop", &[], "x", None).unwrap_err();
         assert!(err.contains("antes do commit"), "{err}");
         assert_eq!(run(&work, &["rev-list", "--count", "HEAD"]).unwrap().trim(), "1");
     }
@@ -579,11 +661,11 @@ mod tests {
         let changes = tauri::async_runtime::block_on(crate::files::git_changes(work.clone())).unwrap();
         assert_eq!(changes, vec![crate::files::Change { path: "novo.cs".into(), status: "R".into() }]);
 
-        let tree = stage_all(&work).unwrap().tree.clone();
-        let err = commit_all(&work, "stale", Some(&["faço.cs".into()]), Some(&tree)).unwrap_err();
+        let tree = stage(&work, None).unwrap().tree.clone();
+        let err = commit(&work, "stale", &["faço.cs".into()], &tree, None).unwrap_err();
         assert_eq!(err, FILES_CHANGED);
         assert_eq!(run(&work, &["rev-list", "--count", "HEAD"]).unwrap().trim(), "2");
-        commit_all(&work, "rename", Some(&["novo.cs".into()]), Some(&tree)).unwrap();
+        commit(&work, "rename", &["novo.cs".into()], &tree, None).unwrap();
         assert_eq!(run(&work, &["rev-parse", "HEAD^{tree}"]).unwrap().trim(), tree);
     }
 
@@ -623,16 +705,16 @@ mod tests {
         std::fs::write(&file, "STAGED").unwrap();
         run(&work, &["add", "sample.txt"]).unwrap();
         std::fs::write(&file, "REVIEW A").unwrap();
-        let seen = stage_all(&work).unwrap().tree.clone();
+        let seen = stage(&work, None).unwrap().tree.clone();
         // O Claude troca o conteúdo: mesmo caminho, mesmo estado, mesmo tamanho.
         std::fs::write(&file, "REVIEW B").unwrap();
-        let err = commit_all(&work, "x", Some(&["sample.txt".to_string()]), Some(&seen)).unwrap_err();
+        let err = commit(&work, "x", &["sample.txt".to_string()], &seen, None).unwrap_err();
         assert_eq!(err, FILES_CHANGED);
         assert_eq!(run(&work, &["show", ":sample.txt"]).unwrap(), "STAGED", "o índice da pessoa não muda");
         assert_eq!(run(&work, &["rev-list", "--count", "HEAD"]).unwrap().trim(), "1", "nada foi commitado");
         // Conferido de novo: commita exatamente o que foi visto.
-        let seen = stage_all(&work).unwrap().tree.clone();
-        commit_all(&work, "x", Some(&["sample.txt".to_string()]), Some(&seen)).unwrap();
+        let seen = stage(&work, None).unwrap().tree.clone();
+        commit(&work, "x", &["sample.txt".to_string()], &seen, None).unwrap();
         assert_eq!(run(&work, &["show", "HEAD:sample.txt"]).unwrap(), "REVIEW B");
         assert!(run(&work, &["status", "--porcelain"]).unwrap().trim().is_empty(), "índice e pasta iguais ao commit");
         let leftovers: Vec<_> = std::fs::read_dir(std::path::Path::new(&work).join(".git"))
@@ -641,5 +723,55 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("maestro-index"))
             .collect();
         assert!(leftovers.is_empty(), "o índice temporário é apagado");
+    }
+
+    #[test]
+    fn commit_so_dos_arquivos_marcados_preserva_o_resto() {
+        let (work, _) = sandbox("parcial");
+        let dir = std::path::Path::new(&work);
+        run(&work, &["config", "status.renames", "true"]).unwrap();
+        for (name, text) in [("fica.txt", "1"), ("some.txt", "1"), ("antigo.txt", "conteúdo longo o bastante para o git ver a troca de nome\n")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        run(&work, &["add", "-A"]).unwrap();
+        run(&work, &["commit", "-q", "-m", "base"]).unwrap();
+
+        std::fs::write(dir.join("a.txt"), "2").unwrap();
+        std::fs::write(dir.join("fica.txt"), "2").unwrap();
+        run(&work, &["add", "fica.txt"]).unwrap(); // preparado pela pessoa, mas desmarcado
+        std::fs::remove_file(dir.join("some.txt")).unwrap();
+        run(&work, &["mv", "antigo.txt", "novo.txt"]).unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/[x]*.txt"), "novo").unwrap();
+        std::fs::write(dir.join("sub/outro.txt"), "novo").unwrap();
+
+        let all: Vec<String> = tauri::async_runtime::block_on(crate::files::git_changes(work.clone())).unwrap().into_iter().map(|c| c.path).collect();
+        assert_eq!(all, ["a.txt", "fica.txt", "novo.txt", "some.txt", "sub/[x]*.txt", "sub/outro.txt"]);
+        let picked: Vec<String> = ["a.txt", "novo.txt", "some.txt", "sub/[x]*.txt"].map(String::from).to_vec();
+        // A sessão pode rodar numa subpasta: os caminhos continuam os da raiz.
+        let sub = dir.join("sub").to_string_lossy().to_string();
+        let tree = stage(&sub, Some(&picked)).unwrap().tree.clone();
+        assert_eq!(commit(&work, "x", &all, &stage(&work, None).unwrap().tree, Some(&picked)).unwrap_err(), FILES_CHANGED, "a conferência era de outra escolha");
+        assert!(commit(&work, "x", &all, &tree, Some(&[])).is_err());
+        commit(&sub, "parcial", &all, &tree, Some(&picked)).unwrap();
+
+        assert_eq!(run(&work, &["rev-parse", "HEAD^{tree}"]).unwrap().trim(), tree);
+        let names = run(&work, &["show", "--name-status", "--no-renames", "--format=", "HEAD"]).unwrap();
+        assert_eq!(names.trim().lines().collect::<Vec<_>>(), ["M\ta.txt", "D\tantigo.txt", "A\tnovo.txt", "D\tsome.txt", "A\tsub/[x]*.txt"]);
+        assert_eq!(run(&work, &["status", "--porcelain", "-uall"]).unwrap().lines().collect::<Vec<_>>(), ["M  fica.txt", "?? sub/outro.txt"], "o que ficou de fora continua como estava");
+    }
+
+    #[test]
+    fn commit_parcial_nao_quebra_um_merge_em_andamento() {
+        let (work, _) = sandbox("merge-parcial");
+        let dir = std::path::Path::new(&work);
+        run(&work, &["checkout", "-q", "-b", "outra"]).unwrap();
+        std::fs::write(dir.join("b.txt"), "1").unwrap();
+        run(&work, &["add", "-A"]).unwrap();
+        run(&work, &["commit", "-q", "-m", "b"]).unwrap();
+        run(&work, &["checkout", "-q", "-"]).unwrap();
+        run(&work, &["merge", "-q", "--no-commit", "--no-ff", "outra"]).unwrap();
+        assert!(stage(&work, Some(&["b.txt".into()])).err().unwrap().contains("merge em andamento"));
+        assert!(stage(&work, None).is_ok());
     }
 }
