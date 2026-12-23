@@ -4,8 +4,8 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "./diagnostics";
 import { isWebLink } from "./shortcuts";
-import { noteTerminalData } from "./feedbackDelivery";
-import { promptSuggestion } from "./chat";
+import { forgetDraft, noteTerminalData } from "./feedbackDelivery";
+import { composerDraft, promptSuggestion } from "./chat";
 import { onThemeChange } from "./theme";
 
 /**
@@ -64,6 +64,27 @@ export function terminalSuggestion(id: string): string | null {
   return null;
 }
 
+/** Texto digitado e não enviado na caixa do Claude (ver `composerDraft`). */
+export function terminalDraft(id: string): boolean | null {
+  const term = registry.get(id)?.term;
+  if (!term) return null;
+  const buf = term.buffer.active;
+  const rows = [];
+  for (let y = buf.baseY; y < buf.baseY + term.rows; y++) {
+    const line = buf.getLine(y);
+    let typed = false;
+    let cursor = false;
+    for (let x = 2; line && x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (!cell?.getChars().trim() || cell.isDim()) continue;
+      if (cell.isInverse()) cursor = true;
+      else typed = true;
+    }
+    rows.push({ text: line?.translateToString(true) ?? "", typed, cursor });
+  }
+  return composerDraft(rows);
+}
+
 export function getTerminal(id: string): Entry {
   let entry = registry.get(id);
   if (!entry) {
@@ -103,6 +124,7 @@ export function writeToTerminal(id: string, data: string) {
 export function disposeTerminal(id: string) {
   registry.get(id)?.term.dispose();
   registry.delete(id);
+  forgetDraft(id);
 }
 
 /**

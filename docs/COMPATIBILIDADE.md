@@ -63,3 +63,7 @@ Conferido com `codex-cli 0.179.0` num Linux, sem login (provedor de modelo falso
 | Linha de comando completa | A gerada por `codex_argv` (teste `codex::manual`, ignorado) roda no `codex exec` e manda os hooks e o MCP como acima. |
 
 Falta conferir com uma conversa real: `Stop`, `PermissionRequest` e `Interrupt` no terminal, `codex resume <id>`, o `command_windows` (`curl.exe`) no Windows e a colagem do `send_to_session` no campo do Codex.
+
+## Caixa de digitação, 23/12/2026
+
+Conferido no Claude Code 2.1.357 em um terminal Linux de 100 × 30, com chave fictícia e sem conversa real. A caixa é a linha `❯` entre duas réguas `─`. Texto digitado aparece sem cinza, inclusive em várias linhas. Ctrl+C esvazia a caixa. `composerDraft` lê esse formato. Diante de outro formato, vale o que foi digitado desde o último Enter. Falta conferir no Windows.
