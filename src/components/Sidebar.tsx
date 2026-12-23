@@ -2,9 +2,6 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { isCodex } from "../lib/codex";
 import type { Project, Session } from "../types";
 import { aggregateLook, LOOK_LABEL, lookOf, needsYou, statusLabel } from "../lib/attention";
-import type { ReviewItem } from "../lib/reviewInbox";
-import { DecisionList } from "./DecisionList";
-import type { DecisionRow } from "../lib/decisionQueue";
 import { matchesSearch } from "../lib/search";
 import { glanceOf, hideRepeatedNow, railLabel } from "../lib/glance";
 import { useNow } from "../lib/useNow";
@@ -15,33 +12,23 @@ import type { MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
-import { AttentionIcon, AutomationIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, NewTaskIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
+import { AutomationIcon, BoardIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, InboxNavIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { StatusIcon } from "./StatusBadge";
 import { LOGO } from "../lib/logo";
-
-export type Filter = "all" | "attention";
-
 
 type Props = {
   readNotice?: React.ReactNode;
   projects: Project[];
   sessions: Session[];
   selectedId: string | null;
-  filter: Filter;
   query: string;
   onQuery: (query: string) => void;
-  decisions: DecisionRow[];
-  proposals?: import("../lib/routineSchedule").Proposal[];
-  reviews?: ReviewItem[];
-  activeReview?: string | null;
-  onReview?: (id: string) => void;
+  /** Página Precisa de você aberta no centro, e quantas pendências ela tem. */
+  inboxOpen: boolean;
   pending: number;
-  onDecision: (id: string, key: string) => void;
-  /** Último fato do histórico de uma sessão, para a fila. */
-  lastFact: (id: string) => { text: string; at: number } | undefined;
-  onFilter: (f: Filter) => void;
+  onInbox: () => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
   /** Opções da sessão (as mesmas do "…" do cabeçalho). */
@@ -91,16 +78,22 @@ function loadCollapsed(): Set<string> {
   }
 }
 
-/** Topo da barra: botão de recolher (e espaço para os botões do macOS). */
+/** Topo da barra: a marca e o botão de recolher (e espaço para os botões do macOS). */
 function SidebarTop({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   return (
     <div className="sidebar-top" data-tauri-drag-region data-mac={isMac || undefined}>
+      {open && (
+        <div className="sidebar-brand" data-tauri-drag-region>
+          <img src={LOGO} alt="" width={24} height={24} data-tauri-drag-region />
+          <span data-tauri-drag-region>{EDITION.name}</span>
+        </div>
+      )}
       <button
         type="button"
         className="icon-btn"
         aria-label={open ? "Recolher a barra lateral" : "Mostrar a barra lateral"}
         data-tip={`${open ? "Recolher" : "Mostrar"} a barra lateral (${shortcutLabel("L")})`}
-        data-tip-side={open ? "below-start" : "right"}
+        data-tip-side={open ? undefined : "right"}
         onClick={onToggle}
       >
         <SidebarIcon open={open} />
@@ -118,7 +111,7 @@ export function Sidebar(p: Props) {
       localStorage.setItem("collapsedProjects", JSON.stringify([...next]));
       return next;
     });
-  const { query, onQuery: setQuery, pending } = p;
+  const { query, onQuery: setQuery } = p;
   const now = useNow();
   const [renaming, setRenaming] = useState<string | null>(null);
   const cancelRename = useRef(false);
@@ -132,7 +125,6 @@ export function Sidebar(p: Props) {
   };
   const [menuAt, setMenuAt] = useState<{ id: string; x: number; y: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const firstReviewRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (p.searchSignal) searchRef.current?.focus();
   }, [p.searchSignal]);
@@ -141,14 +133,11 @@ export function Sidebar(p: Props) {
 
   const searching = query.trim() !== "";
   const projectOf = (s: Session) => (s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId));
-  const queue = p.filter === "attention";
-  const proposals = p.proposals ?? [];
-  const reviews = p.reviews ?? [];
-  const visible = queue ? p.decisions.map(row => row.session) : p.sessions.filter(s => matchesSearch(s, projectOf(s), query));
-  const compactTimes = !queue && hideRepeatedNow(visible, now);
-  const narrowed = p.filter === "attention" || searching;
+  const visible = p.sessions.filter(s => matchesSearch(s, projectOf(s), query));
+  const compactTimes = hideRepeatedNow(visible, now);
+  const narrowed = searching;
   const groups = groupByWork(visible, p.cards, p.trees, narrowed);
-  // Filtro ou busca sempre mostram as sessões achadas, mesmo em grupo recolhido.
+  // A busca sempre mostra as sessões achadas, mesmo em grupo recolhido.
   const folded = (key: string) => collapsed.has(key) && !narrowed;
 
   /**
@@ -200,7 +189,7 @@ export function Sidebar(p: Props) {
           data-depth={depth || undefined}
           data-kind={s.kind === "maestro" ? "maestro" : undefined}
           data-attention={needsYou(s)}
-          aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
+          aria-current={s.id === p.selectedId ? "page" : undefined}
           data-detail=""
           data-work-row={inWork || undefined}
           title={[s.title, s.card && s.kind !== "maestro" ? s.card.key : null, s.summary, s.branch, proj?.name].filter(Boolean).join("\n")}
@@ -326,53 +315,56 @@ export function Sidebar(p: Props) {
   return (
     <nav className="sidebar" aria-label="Projetos e sessões" style={p.width ? { width: p.width } : undefined}>
       <SidebarTop open onToggle={p.onToggle} />
-      <div className="sidebar-brand">
-        <img src={LOGO} alt="" width={20} height={20} />
-        <span>{EDITION.name}</span>
+
+      <div className="sidebar-quick">
+        <button type="button" className="btn btn-primary nav-new" aria-label="Nova tarefa" data-tip={`Nova tarefa (${shortcutLabel("T")})`} data-tip-side="below-start" onClick={p.onNewTask} disabled={p.projects.length === 0}>
+          <PlusIcon /> <span>Nova tarefa</span>
+        </button>
+        <label className="sidebar-search">
+          <SearchIcon />
+          <input
+            ref={searchRef}
+            type="search"
+            value={query}
+            placeholder="Buscar"
+            aria-label="Buscar sessão por título, branch, chave ou projeto"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setQuery("");
+                e.currentTarget.blur();
+              }
+              if (e.key === "Enter" && visible[0]) {
+                p.onSelect(visible[0].id);
+                e.currentTarget.blur();
+              }
+            }}
+          />
+          {searching && (
+            <button type="button" className="icon-btn" aria-label="Limpar a busca" onClick={() => setQuery("")}>
+              <CloseIcon />
+            </button>
+          )}
+        </label>
       </div>
 
-      <label className="sidebar-search">
-        <SearchIcon />
-        <input
-          ref={searchRef}
-          type="search"
-          value={query}
-          placeholder="Buscar sessão"
-          aria-label="Buscar sessão por título, branch, chave ou projeto"
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setQuery("");
-              e.currentTarget.blur();
-            }
-            if (e.key === "Enter" && queue && reviews.length && (!visible[0] || p.decisions[0].group === 2)) {
-              // O mesmo Enter não pode acionar o botão Fechar quando o diálogo recebe foco.
-              e.preventDefault();
-              firstReviewRef.current?.focus();
-              p.onReview?.(reviews[0].id);
-            } else if (e.key === "Enter" && visible[0]) {
-              if (queue) p.onDecision(visible[0].id, p.decisions[0].reasons[0].key);
-              else p.onSelect(visible[0].id);
-              e.currentTarget.blur();
-            }
-          }}
-        />
-        {searching && (
-          <button type="button" className="icon-btn" aria-label="Limpar a busca" onClick={() => setQuery("")}>
-            <CloseIcon />
-          </button>
-        )}
-      </label>
-
       <div className="sidebar-nav">
-        <button type="button" className="nav-row nav-new" onClick={p.onNewTask} disabled={p.projects.length === 0}>
-          <NewTaskIcon /> Nova tarefa
+        <button
+          type="button"
+          className="nav-row nav-attention"
+          aria-pressed={p.inboxOpen}
+          data-tip={`Decisões, revisões e resultados novos (${shortcutLabel("E")})`}
+          data-tip-side="right"
+          onClick={p.onInbox}
+        >
+          <InboxNavIcon /> Precisa de você
+          {p.pending > 0 && <span className="nav-count">{p.pending}</span>}
         </button>
         <button
           type="button"
           className="nav-row"
           aria-pressed={p.boardOpen}
-          data-tip={p.boardOpen ? "Fechar o Quadro e voltar à sessão" : "Todas as sessões por estado: trabalhando, precisa de você, em revisão"}
+          data-tip={p.boardOpen ? "Fechar o Quadro e voltar à sessão" : `Todas as sessões por estado (${shortcutLabel("B")})`}
           data-tip-side="right"
           onClick={p.onBoard}
         >
@@ -381,28 +373,11 @@ export function Sidebar(p: Props) {
         <button type="button" className="nav-row nav-automations" aria-pressed={p.automationsOpen} onClick={p.onAutomations}>
           <AutomationIcon /> Automações
         </button>
-        <button
-          type="button"
-          className="nav-row nav-attention"
-          aria-pressed={p.filter === "attention"}
-          data-tip={`Decisões, revisões e resultados novos (${shortcutLabel("E")})`}
-          data-tip-side="right"
-          onClick={() => p.onFilter(p.filter === "all" ? "attention" : "all")}
-        >
-          <AttentionIcon /> Precisa de você
-          {pending > 0 && <span className="nav-count">{queue && searching ? p.decisions.length + reviews.length + proposals.length + "/" + pending : pending}</span>}
-        </button>
       </div>
 
-      <div className="project-list" key={p.filter}>
+      <div className="project-list">
         {p.readNotice}
-        {narrowed && visible.length === 0 && !(queue && (reviews.length || proposals.length)) && (
-          <p className="muted small empty-filter">{searching ? "Nenhuma sessão com esse nome." : "Nada esperando por você agora."}</p>
-        )}
-        {queue ? (
-          <DecisionList proposals={proposals} activeReview={p.activeReview} reviews={reviews} firstReviewRef={firstReviewRef} onReview={p.onReview} rows={p.decisions} selectedId={p.boardOpen ? null : p.selectedId}
-            projectName={s => projectOf(s)?.name ?? s.projectId} onOpen={p.onDecision} lastFact={p.lastFact} />
-        ) : <>
+        {narrowed && visible.length === 0 && <p className="muted small empty-filter">Nenhuma sessão com esse nome.</p>}
         {groups.pdds.length > 0 && (
           <>
             <div className="sidebar-section">
@@ -491,7 +466,6 @@ ${fold ? "Mostrar" : "Recolher"} as sessões`}
               </section>
             );
           })}
-        </>}
       </div>
 
     </nav>
@@ -512,7 +486,12 @@ function SidebarRail(p: Props) {
         onClick={p.onNewTask}
         disabled={p.projects.length === 0}
       >
-        <NewTaskIcon />
+        <PlusIcon />
+      </button>
+      <button type="button" className="icon-btn nav-attention" aria-label={p.pending ? `Precisa de você, ${p.pending}` : "Precisa de você"} aria-pressed={p.inboxOpen}
+        data-tip={`Precisa de você (${shortcutLabel("E")})`} data-tip-side="right" onClick={p.onInbox}>
+        <InboxNavIcon />
+        {p.pending > 0 && <span className="nav-count" aria-hidden="true">{p.pending}</span>}
       </button>
       <button type="button" className="icon-btn" aria-label="Quadro" aria-pressed={p.boardOpen} data-tip={`Quadro (${shortcutLabel("B")})`} data-tip-side="right" onClick={p.onBoard}>
         <BoardIcon />
@@ -521,14 +500,11 @@ function SidebarRail(p: Props) {
         data-tip="Automações" data-tip-side="right" onClick={p.onAutomations}>
         <AutomationIcon />
       </button>
-      {(!!p.reviews?.length || !!p.proposals?.length) && <button type="button" className="icon-btn" aria-label="Precisa de você" data-tip="Precisa de você"
-        data-tip-side="right" onClick={() => { p.onFilter("attention"); p.onToggle(); }}><AttentionIcon /></button>}
       <div className="rail-scroll">
         {railGroups(p).map(({ label, sessions }) => (
           <div key={label} className="rail-group" role="group" aria-label={label}>
             {sessions.map((s) => {
               const look = lookOf(s);
-              const decision = p.filter === "attention" && p.decisions.find(row => row.sessionId === s.id);
               const proj = s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId);
               if (!proj) return null;
               return (
@@ -536,11 +512,11 @@ function SidebarRail(p: Props) {
                   key={s.id}
                   type="button"
                   className="rail-session"
-                  aria-current={s.id === p.selectedId && !p.boardOpen ? "page" : undefined}
+                  aria-current={s.id === p.selectedId ? "page" : undefined}
                   aria-label={`${proj.name} · ${s.title}: ${LOOK_LABEL[look]}`}
                   data-tip={[`${proj.name} · ${s.title}`, glanceOf(s).detail].filter(Boolean).join("\n")}
                   data-tip-side="right"
-                  onClick={() => decision ? p.onDecision(s.id, decision.reasons[0].key) : p.onSelect(s.id)}
+                  onClick={() => p.onSelect(s.id)}
                 >
                   <Monogram project={proj} size={24} />
                   <span className="rail-label mono" aria-hidden="true">{railLabel(s)}</span>
@@ -557,7 +533,6 @@ function SidebarRail(p: Props) {
 
 /** Grupos do trilho, na mesma ordem das seções: cada PDD, cada Bug e cada projeto. */
 function railGroups(p: Props): { label: string; sessions: Session[] }[] {
-  if (p.filter === "attention") return [{ label: "Precisa de você", sessions: p.decisions.map(row => row.session) }];
   const g = groupByWork(p.sessions, p.cards, p.trees, true);
   const loose = looseByProject(g.loose);
   return [

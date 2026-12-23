@@ -12,6 +12,7 @@ import "@fontsource/geist-mono/500.css";
 import "@fontsource/gabarito/600.css";
 import "@fontsource/gabarito/700.css";
 import "./styles.css";
+import "./styles/inbox.css";
 import App from "./App";
 import { installLogging } from "./lib/diagnostics";
 import { bootTheme } from "./lib/theme";

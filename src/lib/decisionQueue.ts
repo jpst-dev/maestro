@@ -3,12 +3,11 @@ import type { Session } from "../types";
 import { pendingBase, buildsOf, ciKey, crOf, feedbackKey, threadsKey, threadsLabel, type BuildState, type ChangeState } from "./board";
 import { BACK_LABEL, backKey } from "./mepro";
 
-export const decisionGroups = ["Decidir agora", "Revisar", "Resultados novos"] as const;
 export type SummaryTarget = "task" | "pr" | "feedback" | "overlap" | "base";
 type Target = "terminal" | "chat" | "session" | SummaryTarget;
-type Kind = "input" | "uncertain" | "opening" | "error" | "failed" | "qa" | "review" | "base" | "conflict" | "ci" | "overlap" | "result";
+export type DecisionKind = "input" | "uncertain" | "opening" | "error" | "failed" | "qa" | "review" | "base" | "conflict" | "ci" | "overlap" | "result";
 type Reason = {
-  kind: Kind;
+  kind: DecisionKind;
   key: string;
   label: string;
   action: string;
@@ -21,6 +20,7 @@ export type DecisionRow = {
   reasons: Reason[];
   target: Target;
   since?: number;
+  /** 0: decidir. 1: revisar. 2: resultado novo. */
   group: 0 | 1 | 2;
 };
 export type DecisionInput = {
@@ -34,7 +34,7 @@ export type DecisionInput = {
   now?: number;
 };
 
-const priority: Record<Kind, number> = {
+const priority: Record<DecisionKind, number> = {
   input: 0, uncertain: 1, opening: 2, error: 2, failed: 2,
   qa: 3, review: 4, base: 5, conflict: 5, ci: 6, overlap: 7, result: 8,
 };
@@ -50,7 +50,7 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comp
   for (const session of sessions) {
     const { id, status, opening, mepro } = session;
     const reasons: Reason[] = [];
-    const add = (kind: Kind, label: string, action: string, target: Target, key: string, at?: number) => {
+    const add = (kind: DecisionKind, label: string, action: string, target: Target, key: string, at?: number) => {
       const prior = old.get(id)?.find(r => r.kind === kind && r.key === key);
       reasons.push({ kind, label, action, target, key, since: prior?.since ?? at ?? now });
     };

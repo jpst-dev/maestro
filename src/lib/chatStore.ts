@@ -37,15 +37,20 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
+const useVersion = (id: string) => {
+  const read = () => store.get(id)?.version ?? 0;
+  return useSyncExternalStore(subscribe, read, read);
+};
+
 /** Itens de conversa da sessão, recalculados só quando chega algo novo. */
 export function useChatItems(id: string): ChatItem[] {
-  const version = useSyncExternalStore(subscribe, () => store.get(id)?.version ?? 0);
+  const version = useVersion(id);
   return useMemo(() => buildChat(store.get(id)?.entries ?? []), [id, version]);
 }
 
 /** Histórico cru da sessão (com data de cada linha), para os Detalhes. */
 export function useTranscript(id: string): TranscriptEntry[] {
-  const version = useSyncExternalStore(subscribe, () => store.get(id)?.version ?? 0);
+  const version = useVersion(id);
   return useMemo(() => store.get(id)?.entries ?? [], [id, version]);
 }
 

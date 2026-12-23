@@ -19,7 +19,7 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
     return () => {
       el.close();
       if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.matches(":disabled")) trigger.focus();
-      else document.querySelector<HTMLElement>(".incoming-toggle:not(:disabled), .incoming header .incoming-text, .nav-row[aria-pressed='true']")?.focus();
+      else document.querySelector<HTMLElement>(".inbox-item[aria-current='true'], .incoming-toggle:not(:disabled), .incoming header .incoming-text, .nav-row[aria-pressed='true']")?.focus();
     };
   }, []);
   return (

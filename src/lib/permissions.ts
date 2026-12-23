@@ -129,6 +129,23 @@ export function approvalTitle(req: Pick<PermissionRequest, "toolName" | "toolInp
   return v.icon === "mcp" ? `Usar ${v.verb}: ${v.target}?` : `Usar ${req.toolName}?`;
 }
 
+/** O pedido em poucas palavras, para listas: "Quer rodar um comando", "Fez uma pergunta". */
+export function requestLabel(req: Pick<PermissionRequest, "toolName">): string {
+  switch (req.toolName) {
+    case "AskUserQuestion":
+      return "Fez uma pergunta";
+    case "Bash":
+      return "Quer rodar um comando";
+    case "Edit":
+    case "MultiEdit":
+    case "NotebookEdit":
+      return "Quer editar um arquivo";
+    case "Write":
+      return "Quer criar um arquivo";
+  }
+  return "Pediu permissão";
+}
+
 export function ruleText(s: PermissionSuggestion[]): string {
   return s
     .flatMap((x) => x.rules ?? [])
@@ -247,7 +264,7 @@ export const openRequests = (session: string): OpenRequest[] => open.filter((r) 
 
 /** A fila enxerga também o intervalo entre a chegada do hook e a atualização do status. */
 export function useDecisionRequests() {
-  const v = useSyncExternalStore(subscribe, () => version);
+  const v = useSyncExternalStore(subscribe, () => version, () => version);
   return useMemo(() => {
     const requests = new Map<string, "card" | "terminal">();
     for (const session of waiting.keys()) requests.set(session, "terminal");
@@ -257,7 +274,7 @@ export function useDecisionRequests() {
 }
 
 export function useRequests(session: string): OpenRequest[] {
-  const v = useSyncExternalStore(subscribe, () => version);
+  const v = useSyncExternalStore(subscribe, () => version, () => version);
   return useMemo(() => openRequests(session), [session, v]);
 }
 

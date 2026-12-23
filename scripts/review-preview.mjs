@@ -53,11 +53,11 @@ try {
     assert.equal(await row(4822).count(), denied ? 0 : 1);
     assert.equal(await row(4825).count(), 1);
     await page.keyboard.press("Control+Shift+e");
-    const decisions = page.locator(".decision-main");
-    assert.equal(await decisions.filter({ hasText: "!4822" }).count(), denied ? 0 : 1);
-    assert.equal(await decisions.filter({ hasText: "!4825" }).count(), 1);
+    assert.equal(await page.locator('.inbox-item[title*="!4822"]').count(), denied ? 0 : 1);
+    assert.equal(await page.locator('.inbox-item[title*="!4825"]').count(), 1);
     if (mode === "ended") {
       // Mesmo pedido reatribuído na mesma versão, sem nova execução automática.
+      await button("Quadro").click();
       await button("Consultar pedidos").click();
       await row(4821).press("Enter");
       await page.getByLabel("Arquivo do diff").waitFor();
@@ -122,11 +122,13 @@ try {
   assert.equal(await cancellations(), 0);
 
   // Uma decisão urgente, por outro lado, leva à sessão quando a pessoa a escolhe.
-  await page.evaluate(() => window.preview.permission("r1", "bash"));
-  await page.keyboard.press("Control+Shift+e");
   await button("Alterações 2").click();
   await analyze();
-  await page.locator(".decision-main").filter({ hasText: "Abrir pedido" }).click();
+  await page.evaluate(() => window.preview.permission("r1", "bash"));
+  await page.keyboard.press("Control+Shift+e");
+  assert.match(await page.locator('.inbox-item[aria-current="true"]').innerText(), /Quer rodar um comando/);
+  await page.locator('.inbox-item[aria-current="true"]').click();
+  await page.locator(".inbox-focus").getByRole("button", { name: "Abrir tarefa" }).click();
   await page.locator(".session-area").waitFor();
   assert.equal(await cancellations(), 1);
   assert.equal(await page.evaluate(() => window.__calls.permission_respond ?? 0), 0);

@@ -4,6 +4,12 @@
 import {
   ChartNoAxesColumn, LockKeyhole, Workflow,
   BookOpen,
+  Bell,
+  Eye,
+  FlaskConical,
+  GitMerge,
+  Inbox,
+  TriangleAlert,
   Bug,
   FileDiff,
   Layers,
@@ -241,3 +247,23 @@ export const SignalPassIcon = make(CircleCheck, 12);
 export const SignalFailIcon = make(CircleX, 12);
 export const SignalRunIcon = make(LoaderCircle, 12);
 export const SignalApprovedIcon = make(ThumbsUp, 12);
+/** Precisa de você: cada tipo de pendência tem sempre o mesmo desenho. */
+export const InboxNavIcon = make(Inbox);
+const INBOX_ICONS = {
+  permission: ShieldCheck,
+  question: CircleHelp,
+  error: CircleAlert,
+  qa: FlaskConical,
+  failed: TriangleAlert,
+  comments: MessageSquare,
+  conflict: GitMerge,
+  base: GitBranch,
+  files: Files,
+  review: Eye,
+  reminder: Bell,
+  result: CircleCheck,
+} as const;
+export const InboxIcon = ({ kind }: { kind: keyof typeof INBOX_ICONS }) => {
+  const Icon = INBOX_ICONS[kind];
+  return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
+};

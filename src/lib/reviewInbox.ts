@@ -1,7 +1,8 @@
 import type { Proposal } from "./routineSchedule";
-import type { DecisionRow } from "./decisionQueue";
+import type { DecisionKind, DecisionRow } from "./decisionQueue";
 import type { IncomingReview } from "./incomingReviews";
 import type { CardMatch } from "./reviewCard";
+import { requestLabel, type PermissionRequest } from "./permissions";
 import { fold } from "./search";
 
 export type ReviewItem = IncomingReview & {
@@ -53,3 +54,62 @@ export function reviewLabel(mr: ReviewItem): string {
   }
   return mr.attention || "Revisar";
 }
+
+// ---------- Página Precisa de você ----------
+
+export type InboxGroup = "now" | "review" | "result";
+export const INBOX_FILTERS: [InboxGroup | "all", string][] = [["all", "Tudo"], ["now", "Decidir"], ["review", "Revisar"], ["result", "Resultados"]];
+
+/** Identidade da linha: a escolha continua nela quando a fila muda de ordem. */
+export const inboxKey = (item: InboxItem): string =>
+  item.kind === "task" ? "task:" + item.row.sessionId : item.kind === "review" ? "review:" + item.mr.id : "routine:" + item.proposal.id;
+
+export const inboxGroup = (item: InboxItem): InboxGroup =>
+  item.kind === "review" ? "review" : item.kind === "routine" ? "result" : (["now", "review", "result"] as const)[item.row.group];
+
+/** Quem assume a escolha quando ela sai da fila: a próxima e, no fim, a anterior. */
+export function successor(before: string[], now: string[], id: string | null): string | null {
+  if (id && now.includes(id)) return id;
+  const at = id ? before.indexOf(id) : -1;
+  const near = at < 0 ? [] : [...before.slice(at + 1), ...before.slice(0, at).reverse()];
+  return near.find((x) => now.includes(x)) ?? now[0] ?? null;
+}
+
+/** attention: decidir. danger: quebrou. talk: gente falando. success: pronto. calm: só aviso. */
+export type InboxTone = "attention" | "danger" | "talk" | "success" | "calm";
+export type InboxIcon = "permission" | "question" | "error" | "qa" | "failed" | "comments" | "conflict" | "base" | "files" | "review" | "reminder" | "result";
+
+const LOOKS: Record<DecisionKind, [InboxTone, InboxIcon]> = {
+  input: ["attention", "question"], uncertain: ["attention", "error"], opening: ["danger", "error"], error: ["danger", "error"], failed: ["danger", "error"],
+  qa: ["danger", "qa"], review: ["talk", "comments"], base: ["calm", "base"], conflict: ["attention", "conflict"], ci: ["danger", "failed"],
+  overlap: ["calm", "files"], result: ["success", "result"],
+};
+
+/** Cada tipo de pendência tem sempre o mesmo ícone, o mesmo tom e o mesmo nome. */
+export function inboxLook(item: InboxItem, request?: Pick<PermissionRequest, "toolName">): { tone: InboxTone; icon: InboxIcon; label: string } {
+  if (item.kind === "review") return { tone: "talk", icon: "review", label: item.mr.attention || item.mr.automatic ? reviewLabel(item.mr) : `${item.mr.author} pediu sua revisão` };
+  if (item.kind === "routine") return { tone: "calm", icon: "reminder", label: item.proposal.detail };
+  const { kind, label } = item.row.reasons[0];
+  const [tone, icon] = LOOKS[kind];
+  if (kind !== "input" || !request) return { tone, icon, label };
+  return { tone, icon: request.toolName === "AskUserQuestion" ? "question" : "permission", label: requestLabel(request) };
+}
+
+const COUNTED: [string, string, DecisionKind[]][] = [
+  ["decisão sua", "decisões suas", ["input", "uncertain"]],
+  ["quebrou", "quebraram", ["opening", "error", "failed", "qa", "ci", "conflict"]],
+  ["conversa de revisão", "conversas de revisão", ["review"]],
+  ["aviso", "avisos", ["base", "overlap"]],
+  ["resultado", "resultados", ["result"]],
+];
+
+/** "3 decisões suas, 2 quebraram, 1 resultado": toda linha da fila entra em uma conta. */
+export function inboxSummary(items: InboxItem[]): string {
+  const kinds = items.map((i): DecisionKind => (i.kind === "task" ? i.row.reasons[0].kind : i.kind === "review" ? "review" : "result"));
+  return COUNTED.flatMap(([one, many, of]) => {
+    const n = kinds.filter((k) => of.includes(k)).length;
+    return n ? [`${n} ${n === 1 ? one : many}`] : [];
+  }).join(", ");
+}
+
+export const greeting = (hour: number): string => (hour < 5 || hour >= 18 ? "Boa noite" : hour < 12 ? "Bom dia" : "Boa tarde");

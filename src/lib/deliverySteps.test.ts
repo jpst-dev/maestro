@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { Build, BuildState, ChangeRequest, ChangeState } from "./board";
 import type { MeproCard } from "./mepro";
-import { currentStep, deliverySteps, type StepId } from "./deliverySteps";
+import { currentStep, deliverySteps, stepDetail, type Step, type StepId } from "./deliverySteps";
 
 const SHA = "a".repeat(40);
 const session = (over: Partial<Session> = {}): Session => ({ id: "1", title: "A", projectId: "p", cwd: "x", branch: "b", status: "idle", ...over });
@@ -105,4 +105,15 @@ describe("linha do tempo da entrega", () => {
     expect(currentStep(run({ cr: cr() }))?.id).toBe("review");
     expect(currentStep(run({ cr: cr({ state: "merged" }), qa: false }))).toBeNull();
   });
+});
+
+it("o detalhe da etapa cabe em poucas palavras", () => {
+  const step = (over: Partial<Step>) => ({ id: "ci", label: "CI", state: "todo", ...over }) as Step;
+  expect(stepDetail(step({}))).toBe("–");
+  expect(stepDetail(step({ id: "mr", label: "MR" }))).toBe("Ainda não");
+  expect(stepDetail(step({ state: "done" }))).toBe("Passou");
+  expect(stepDetail(step({ id: "review", state: "done", hint: "Aprovado por Ana, Bia" }))).toBe("Aprovado");
+  expect(stepDetail(step({ state: "you", hint: "CI falhou" }))).toBe("CI falhou");
+  expect(stepDetail(step({ id: "code", state: "you", hint: "Precisa de você" }), { added: 13, removed: 3 })).toBe("+13 −3");
+  expect(stepDetail(step({ id: "code", state: "run" }))).toBe("Trabalhando");
 });

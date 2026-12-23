@@ -13,10 +13,12 @@ type Props = {
   onSend: (fb: Feedback) => void;
   onAction: FeedbackHandler;
   compact?: boolean;
+  /** Ação principal da área (Precisa de você): botão cheio, respondido pelo número. */
+  primary?: boolean;
   override?: FeedbackOverride;
 };
 
-export function FeedbackControls({ session, feedback, mode, onSend, onAction, compact, override }: Props) {
+export function FeedbackControls({ session, feedback, mode, onSend, onAction, compact, primary, override }: Props) {
   const { id, deliveryIssue, pendingFeedback } = session;
   const { count, paused, keys } = automationFor(session);
   const rule = feedback && override?.key === feedback.key ? override : undefined;
@@ -46,10 +48,10 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
     <div className="feedback-controls" data-alert={!!deliveryIssue || undefined}>
       {rule && <span>{rule.label}{rule.request && session.status === "paused" ? " · Retome a sessão para conferir" : ""}</span>}
       {status && <span role="status">{status}</span>}
-      {issue && <button className="btn btn-ghost btn-xs" type="button" onClick={() => onAction(id, "open")}>Abrir terminal</button>}
+      {issue && <button className={primary ? "btn btn-accent btn-small" : "btn btn-ghost btn-xs"} data-act={primary || undefined} type="button" onClick={() => onAction(id, "open")}>Abrir terminal</button>}
       {canSend && (
         // O nome diz o pedido que sai (com push, quando tem); a dica mostra o texto inteiro.
-        <button className="btn btn-ghost btn-xs" type="button" title={rule ? "Revisar o texto antes de enviar" : sent ? `${feedback.action}: ${feedback.message}` : feedback.message} onClick={() => onSend(feedback)}>
+        <button className={primary ? "btn btn-accent btn-small" : "btn btn-ghost btn-xs"} data-act={primary || undefined} type="button" title={rule ? "Revisar o texto antes de enviar" : sent ? `${feedback.action}: ${feedback.message}` : feedback.message} onClick={() => onSend(feedback)}>
           {rule ? "Conferir pedido" : resumable ? resumeLabel(feedback.action) : sent ? "Repetir pedido" : feedback.action}
         </button>
       )}

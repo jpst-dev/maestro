@@ -104,3 +104,13 @@ export function deliverySteps({ session, state, builds: buildState, card, qa, re
   for (const s of steps) if (s.state !== "you") delete s.tone;
   return steps;
 }
+
+const DONE: Record<StepId, string> = { code: "Feito", mr: "Aberto", ci: "Passou", review: "Aprovado", merge: "Feito", qa: "Concluído" };
+
+/** Uma ou duas palavras embaixo da etapa, na linha do tempo larga. */
+export function stepDetail(step: Step, lines?: { added: number; removed: number } | null): string {
+  if (step.id === "code" && lines && lines.added + lines.removed > 0) return `+${lines.added} −${lines.removed}`;
+  if (step.state === "todo") return step.id === "mr" ? "Ainda não" : "–";
+  if (step.state === "done") return DONE[step.id];
+  return step.hint ?? (step.state === "run" ? "Trabalhando" : "Etapa atual");
+}

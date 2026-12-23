@@ -17,7 +17,7 @@ import { AgentIcon, BackIcon, FileIcon, PrivateIcon, RefreshIcon } from "./Icons
 import { Monogram } from "./Monogram";
 import { ReviewDetails } from "./IncomingReviews";
 
-type Props = { onInterrupted:(rows:Outcome[])=>void; gitlab?:{username?:string|null;scopes:string[]}|null; mr: ReviewItem; inbox: ReviewInbox; project?: Project; fromBoard: boolean; destination?: ReviewTarget | null };
+type Props = { onInterrupted:(rows:Outcome[])=>void; gitlab?:{username?:string|null;scopes:string[]}|null; mr: ReviewItem; inbox: ReviewInbox; project?: Project; /** Página de onde a revisão foi aberta: é para lá que o botão volta. */ from?: string; destination?: ReviewTarget | null };
 type Panel = "diff" | "findings" | "context" | "confirm" | "conversation";
 
 export function DiffFile({ file, target }: { file: Patch; target?: Position }) {
@@ -72,7 +72,7 @@ export function ReviewFindings({ run, jump, publish }: { run: ReviewRun; publish
   </section>;
 }
 
-export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromBoard, destination }: Props) {
+export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, from = "Voltar", destination }: Props) {
   const initialPanel = destination && !mr.stale && destination.review === mr.id && destination.revision === mr.revision
     ? destination.panel : "diff";
   const [panel, setPanel] = useState<Panel>(initialPanel);
@@ -337,7 +337,7 @@ export function ReviewSession({ onInterrupted, gitlab, mr, inbox, project, fromB
     else close();
   }}>
     <header className="review-top">
-      <button className="report-link" ref={back} onClick={close}><BackIcon />{fromBoard ? "Quadro" : "Voltar"}</button>
+      <button className="report-link" ref={back} onClick={close}><BackIcon />{from}</button>
       <span className="muted">/</span>
       {project && <Monogram project={project} size={18} />}
       <strong>{mr.projectName}</strong><span>Revisão <span className="mono">!{mr.iid}</span></span>

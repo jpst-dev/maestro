@@ -128,8 +128,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Esqueleto:** barra lateral e faixa de cima sobre `--bg-deep`; o resto é
   um painel central só (`.center-panel`, `--panel`, borda de 1 px, raio
   `--radius-lg`, 8 px de folga até a borda da janela). O quadro e as sessões
-  trocam dentro desse painel; a barra lateral nunca some. Na página da tarefa o
-  painel encosta na borda da janela e a faixa de cima some.
+  trocam dentro desse painel; a barra lateral nunca some. Na página da tarefa e em
+  Precisa de você o painel encosta na borda da janela e a faixa de cima some.
 - **Barra lateral:** arraste a divisória (220 a 480 px); soltar abaixo de
   160 px recolhe para um trilho de 56 px com a sigla, o número do card (ou as
   iniciais do título) e o estado de cada
@@ -172,10 +172,10 @@ A lista de elementos que recebem o hover padrão fica no começo de
   primeiro; servidor próprio e MCP em "Avançado".
 - **Campos:** rótulo acima, dica abaixo (`.hint`, `--muted`), "[Opcional]" no
   rótulo quando for o caso. Erro em `.error` logo acima das ações.
-- **Barra lateral:** de cima para baixo: botão de recolher, marca, busca
-  (Ctrl+Shift+K; acha por título, branch, chave ou projeto, sem ligar para
-  acento), linhas Nova tarefa / Quadro / Precisa de você e as seções PDDs,
-  Bugs e Projetos. Regra: se a aba é de um PDD ou Bug, está lá (maestro, abas
+- **Barra lateral:** de cima para baixo: marca e botão de recolher, Nova tarefa
+  ao lado da busca (Ctrl+Shift+K; acha por título, branch, chave ou projeto, sem
+  ligar para acento), linhas Precisa de você (com a contagem) / Quadro /
+  Automações e as seções PDDs, Bugs e Projetos. Regra: se a aba é de um PDD ou Bug, está lá (maestro, abas
   diretas e histórias); senão, no projeto dela, com as subtarefas recuadas sob
   a aba mãe. Cada projeto combina sigla de 18 px e nome. As ações aparecem
   ao passar o mouse ou navegar com Tab. A sessão selecionada tem fundo
@@ -227,6 +227,17 @@ A lista de elementos que recebem o hover padrão fica no começo de
   CI com builds, correção automática, arquivos em comum, arquivos da branch,
   atividade (com os terminais em segundo plano) e histórico. Janela com menos de
   1200 px começa sem os Detalhes; sem espaço ao lado, eles abrem por cima.
+- **Precisa de você (`Inbox`):** página no lugar do conteúdo central, com o
+  cabeçalho fazendo o papel da faixa de cima. A fila à esquerda e a pendência
+  escolhida à direita (`InboxFocus`). Há uma fila só: a página lê
+  `decisionQueue` + `composeInbox`, como a contagem da lateral, e usa os mesmos
+  executores das outras telas; não calcule fila nem resposta em outro lugar.
+  Tom, ícone e frase de cada motivo saem de `inboxLook`: âmbar decide, vermelho
+  quebrou, roxo é gente falando, verde terminou. Botão de resposta leva
+  `data-act`; o número ao lado sai da ordem na tela e a tecla aciona o mesmo
+  botão. Depois da resposta sobe a próxima pendência e o foco vai para a linha
+  dela, nunca para um botão. Com menos de 760 px, a pendência cobre a fila e
+  "Fila" volta; escondida, nenhuma tecla responde por ela.
 - **Diálogos longos:** dividir em seções com `segmented` em vez de rolar.
   16 px entre grupos de campos.
 - **Configurações:** página no lugar do conteúdo central (as sessões seguem

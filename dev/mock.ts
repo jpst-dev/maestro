@@ -1288,7 +1288,7 @@ const DEMO: Record<string, () => void> = {
   // Pedido de aprovação na conversa (aparece em "Precisa de você").
   r1: () => {
     void window.preview.usage("r1", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "high", ...limits(61, 48, 23), costUsd: 1.84, linesAdded: 42, linesRemoved: 9 });
-    void window.preview.chat("r1", true);
+    void window.preview.chat("r1", true).then(() => window.preview.permission("r1", "bash"));
   },
   r2: () => {
     void window.preview.usage("r2", { model: "Sonnet 5.5", modelId: "claude-sonnet-5-5", effort: "medium", ...limits(12, 47, 22) });
@@ -1303,7 +1303,7 @@ const DEMO: Record<string, () => void> = {
     void window.preview.usage("r6", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "high", ...limits(44, 48, 23) });
     void window.preview.activity("r6", "working", "Corrigindo os 2 testes do FrsService");
   },
-  r7: () => void window.preview.activity("r7", "input", "Pergunta: qual nível de FRS vale para filiais?"),
+  r7: () => void window.preview.activity("r7", "input", "Pergunta: qual nível de FRS vale para filiais?").then(() => window.preview.permission("r7", "ask")),
   b1: () => void window.preview.activity("b1", "finished", "Flag Emissor respeitada no meweb; MR aprovado"),
   b2: () => void window.preview.activity("b2", "working", "Investigando o pipeline que falhou"),
 };

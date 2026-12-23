@@ -28,15 +28,14 @@ import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence"
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalDraft, terminalScreen, writeToTerminal } from "./lib/terminals";
-import { Sidebar, type Filter } from "./components/Sidebar";
+import { Sidebar } from "./components/Sidebar";
 import { PublicationReceipt } from "./components/ReviewPublishDialog";
 import type { Outcome as PublicationOutcome } from "./lib/reviewPublication";
 import { ReviewSession } from "./components/ReviewSession";
 import { useIncomingReviews } from "./lib/useIncomingReviews";
-import { composeInbox, filterReviews, needsReview, nextItem, type InboxItem } from "./lib/reviewInbox";
+import { composeInbox, inboxKey, needsReview, nextItem, type InboxItem } from "./lib/reviewInbox";
 import { useBaseNotices } from "./lib/useBaseNotices";
 import { decisionQueue, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
-import { matchesSearch } from "./lib/search";
 import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
 import { GrantPanel } from "./components/GrantPanel";
@@ -74,6 +73,7 @@ import { StatusBar } from "./components/StatusBar";
 import { launchArgs } from "./lib/model";
 import { agentName, codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
+import { Inbox } from "./components/Inbox";
 import { Board } from "./components/Board";
 import { useTaskMoves } from "./lib/useTaskMoves";
 import { useRules } from "./lib/automationApi";
@@ -121,7 +121,6 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [summaryRequest, setSummaryRequest] = useState<{ id: string; section: SummaryTarget } | null>(null);
-  const [filter, setFilter] = useState<Filter>("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   // Projeto já escolhido ao abrir a nova tarefa pelo "+" do projeto.
   const [dialogProjectId, setDialogProjectId] = useState<string | null>(null);
@@ -150,7 +149,9 @@ export default function App() {
   useEffect(() => {
     if (loaded) setUpdateChannel(settings.updateChannel);
   }, [loaded, settings.updateChannel]);
-  const [baseView, setBaseView] = useState<"sessions" | "board">("sessions");
+  const [baseView, setBaseView] = useState<"sessions" | "board" | "inbox">("sessions");
+  /** Pendência escolhida em Precisa de você (`inboxKey`). */
+  const [inboxItem, setInboxItem] = useState<string | null>(null);
   const [reviewRoute, setReviewRoute] = useState<string | ReviewTarget | null>(null);
   const openedReview = typeof reviewRoute === "string" ? reviewRoute : reviewRoute?.review ?? null;
   const reviewTrigger = useRef<HTMLElement | null>(null);
@@ -199,7 +200,7 @@ export default function App() {
     const trigger = reviewTrigger.current;
     const frame = requestAnimationFrame(() => {
       if (trigger?.isConnected && !trigger.matches(":disabled") && trigger.getClientRects().length) trigger.focus();
-      else document.querySelector<HTMLElement>(".incoming-toggle:not(:disabled), .incoming header .incoming-text, .nav-row[aria-pressed='true']")?.focus();
+      else document.querySelector<HTMLElement>(".inbox-item[aria-current='true'], .incoming-toggle:not(:disabled), .incoming header .incoming-text, .nav-row[aria-pressed='true']")?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [openedReview]);
@@ -1329,9 +1330,6 @@ export default function App() {
     decisionQueue({ sessions, mrs: bases.board, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
     [sessions, bases.board, builds, checkedAt, requests, overlap.comparison]);
   useEffect(() => { previousRows.current = decisions; }, [decisions]);
-  const visibleDecisions = filter === "attention" && query.trim()
-    ? decisions.filter(({ session }) => matchesSearch(session, allProjects.find(p => p.id === session.projectId), query))
-    : decisions;
 
   const openDecision = (id: string, key: string) => {
     const row = decisions.find(item => item.sessionId === id);
@@ -1383,7 +1381,6 @@ export default function App() {
     if(settingsOpen && settingsLeave.current)settingsLeave.current(open);
     else open();
   };
-  const proposals=agenda.proposals.filter(p=>!query || (p.title+" "+p.detail).toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const automationActivity = automationsOpen ? recentActivity(eventsOf(history), [
     ...reports.runs,
     ...agenda.jobs.filter(j=>j.at && j.state!=="ask").map(j=>({at:j.at,title:"Meus cards · Agenda",state:routineStates[j.state]} as Activity)),
@@ -1403,21 +1400,30 @@ export default function App() {
     return [{ ...row, location: [project.name, key !== title && key, title].filter(Boolean).join(" · ") }];
   }) : [];
   const pendingReviews = incoming.items.filter(needsReview);
-  const visibleReviews = filterReviews(pendingReviews, filter === "attention" ? query : "");
-  const inbox = composeInbox(visibleDecisions, visibleReviews, proposals);
+  const inbox = composeInbox(decisions, pendingReviews, agenda.proposals);
   const [lastReview, setLastReview] = useState<string | null>(null);
-  useEffect(() => setLastReview(null), [visibleClaude, filter, query]);
+  useEffect(() => setLastReview(null), [visibleClaude]);
   const openReview = (target: string | ReviewTarget) => {
     setLastReview(typeof target === "string" ? target : target.review);
     const go = () => { setSettingsOpen(false); setOnboardingOpen(false); focusReview(target); };
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
     else go();
   };
+  /** Abre Precisa de você, numa pendência se vier uma. As Configurações perguntam antes de sair. */
+  const showInbox = (key?: string) => {
+    const go = () => {
+      setSettingsOpen(false);
+      setOnboardingOpen(false);
+      setView("inbox");
+      if (key) setInboxItem(key);
+    };
+    if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
+    else go();
+  };
+  const toggleInbox = () => (view === "inbox" && !pageOpen ? setView("sessions") : showInbox());
   const openInboxItem = (item: InboxItem) => {
     if (item.kind==="routine") {
-      setCollapsedSaved(false);
-      setFilter("attention");
-      requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>(".agenda-proposal button")?.focus());
+      showInbox(inboxKey(item));
     } else if (item.kind === "review") openReview(item.mr.id);
     else {
       setLastReview(null);
@@ -1426,7 +1432,11 @@ export default function App() {
   };
   const next = nextItem(inbox, visibleClaude, openedReview ?? lastReview);
   const goToNext = () => {
-    if (next) openInboxItem(next);
+    // Na própria página, "próxima" anda na fila sem sair dela.
+    if (view === "inbox" && !pageOpen) {
+      const at = inbox.findIndex(item => inboxKey(item) === inboxItem);
+      if (inbox.length) setInboxItem(inboxKey(inbox[(at + 1) % inbox.length]));
+    } else if (next) openInboxItem(next);
   };
 
   /** Troca a aba entre o terminal e o chat (o Claude é o mesmo). */
@@ -1598,6 +1608,7 @@ export default function App() {
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
       if (action.type === "close-session" && selectedId) {
         if (view === "sessions") closeCurrent(selectedId);
+        else if (view === "inbox") setView("sessions");
         else closeSession(selectedId);
       }
       if (action.type === "new-terminal" && selectedId) newTerminal(selectedId);
@@ -1605,12 +1616,9 @@ export default function App() {
         const s = sessions.find((x) => x.id === selectedId);
         if (s) openTab(s.id, cycleTab(centerTabs(s), tabOf(centerOf(s.id), s), action.step));
       }
-      if (action.type === "toggle-attention") {
-        if (sidebarCollapsed) setCollapsedSaved(false);
-        setFilter(f => sidebarCollapsed || f === "all" ? "attention" : "all");
-      }
+      if (action.type === "toggle-attention") toggleInbox();
       if (action.type === "next-attention") goToNext();
-      if (action.type === "toggle-board") setView((v) => (v === "sessions" ? "board" : "sessions"));
+      if (action.type === "toggle-board") setView(view === "board" ? "sessions" : "board");
       if (action.type === "toggle-code") toggleDetails();
       if (action.type === "toggle-chat") toggleChat();
       if (action.type === "toggle-sidebar") toggleSidebar();
@@ -1638,7 +1646,7 @@ export default function App() {
   const onClaude = !!current && centerOf(current.id).active === "agent";
   const currentTab = current ? tabOf(centerOf(current.id), current) : "chat";
   const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
-  const pending = decisions.length + pendingReviews.length + agenda.proposals.length;
+  const pending = inbox.length;
   const nextLabel = next?.kind === "review" ? next.mr.projectName + " · !" + next.mr.iid
     : next?.kind==="routine" ? next.proposal.title : next ? (allProjects.find(p => p.id === next.row.session.projectId)?.name ?? "") + " · " + next.row.session.title : "";
   const tokenWarning =
@@ -1648,9 +1656,10 @@ export default function App() {
   const currentWhere = current ? whereOf(current, meproCards, trees) : null;
   const requestName = EDITION.id === "me" || currentCr?.provider === "gitlab" || (gitlab && !github) ? "MR" : "PR";
   // A aba do maestro e a pasta sem git não entregam nada: sem linha do tempo.
-  const steps = current?.branch && current.kind !== "maestro"
-    ? deliverySteps({ session: current, state: mrs[current.id], builds: builds[current.id], card: meproCards[meproKey(current) ?? ""], qa: mepro && !!meproKey(current), request: requestName })
+  const stepsOf = (s: Session): Step[] => s.branch && s.kind !== "maestro"
+    ? deliverySteps({ session: s, state: mrs[s.id], builds: builds[s.id], card: meproCards[meproKey(s) ?? ""], qa: mepro && !!meproKey(s), request: requestName })
     : [];
+  const steps = current ? stepsOf(current) : [];
   const action = current && !current.opening
     ? nextAction({
         status: current.status, tab: currentTab, extraShell: centerOf(current.id).active.startsWith("sh:"), steps,
@@ -1666,15 +1675,24 @@ export default function App() {
     if (id === "merge" && currentMr) void openUrl(currentMr.webUrl);
     if (id === "archive" && (await confirmUnsaved([s.id], "Arquivar a sessão"))) setArchiving(s);
   };
+  /** Tarefa na tela, na aba em que ela estava ou na que `show` escolher. */
+  const openTask = (id: string, show?: (id: string) => void) => {
+    setSelectedId(id);
+    setView("sessions");
+    show?.(id);
+  };
+  const openChanges = (id: string) => openTask(id, (x) => openTab(x, "changes"));
   /** Cada etapa leva ao que existe nela. */
   const onStep = (s: Session, step: Step) => {
-    if (step.id === "code") return step.state === "you" || step.state === "run" ? showAgent(s.id) : openTab(s.id, "changes");
+    const cr = observedCr(mrs[s.id]);
+    if (step.id === "code") return step.state === "you" || step.state === "run" ? openTask(s.id, showAgent) : openChanges(s.id);
     if (step.id === "qa" && s.card) return void openUrl(s.card.url);
-    if (!currentCr) return openTab(s.id, "changes");
-    if (step.id === "mr" || step.id === "merge") return void openUrl(currentCr.webUrl);
-    revealReview(s.id);
+    if (!cr) return openChanges(s.id);
+    if (step.id === "mr" || step.id === "merge") return void openUrl(cr.webUrl);
+    openTask(s.id, revealReview);
   };
   const taskPage = view === "sessions" && !pageOpen && !!current;
+  const inboxPage = view === "inbox" && !pageOpen;
   // MCPs de serviço dados ao Claude das sessões novas (o backend filtra GitHub/GitLab pelo remoto).
   const externalMcp = [
     settings.mcp.github && github ? { kind: "github", baseUrl: settings.githubUrl } : null,
@@ -1683,9 +1701,9 @@ export default function App() {
   ].filter((x): x is { kind: string; baseUrl: string } => !!x);
   const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null, teamcity ? "TeamCity" : null, jenkins ? "Jenkins" : null].filter((x): x is string => !!x);
 
-  // Esc sai do Quadro, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
+  // Esc sai do Quadro e de Precisa de você, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
-    if ((view !== "board" && view !== "automations") || pageOpen || reportsOpen) return;
+    if ((view !== "board" && view !== "automations" && view !== "inbox") || pageOpen || reportsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
@@ -1729,12 +1747,7 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar
-        readNotice={<>{view === "sessions" ? readNotice : null}
-          {filter==="attention" && receipt && <div className="agenda-receipt" role="status" id={"receipt-"+receipt.id}>
-            <strong>Meus cards · {routineStates[receipt.state]}</strong>
-            {agenda.outputs[receipt.id] && <button className="btn btn-primary btn-small" onClick={()=>viewResult(receipt.id)}>Ver resultado</button>}
-            <button className="btn btn-ghost btn-small" onClick={()=>{agenda.closeReceipt();document.querySelector<HTMLButtonElement>(".nav-attention")?.focus();}}>Fechar aviso</button>
-          </div>}</>}
+        readNotice={view === "sessions" || view === "inbox" ? readNotice : null}
         mrNotes={mrNotes}
         railOnly={sidebarCollapsed}
         width={sidebarWidth}
@@ -1743,19 +1756,12 @@ export default function App() {
         cards={meproCards}
         trees={trees}
         onOpenMaestro={(key) => visitMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
-        selectedId={openedReview || automationsOpen ? null : selectedId}
-        activeReview={openedReview}
-        filter={filter}
-        onFilter={setFilter}
+        selectedId={view === "sessions" ? selectedId : null}
         query={query}
         onQuery={setQuery}
-        decisions={visibleDecisions}
-        proposals={proposals}
-        reviews={visibleReviews}
-        onReview={openReview}
+        inboxOpen={inboxPage}
         pending={pending}
-        onDecision={openDecision}
-        lastFact={lastHistoryFact}
+        onInbox={toggleInbox}
         onSelect={(id) => {
           setSelectedId(id);
           setView("sessions");
@@ -1820,8 +1826,8 @@ export default function App() {
       />
 
       <div className="main-column">
-        {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa, quem faz isso é o cabeçalho dela. */}
-        {!taskPage && <div className="topbar" data-tauri-drag-region>
+        {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e em Precisa de você, quem faz isso é o cabeçalho delas. */}
+        {!taskPage && !inboxPage && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
           {tokenWarning && (
             <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
@@ -1837,7 +1843,7 @@ export default function App() {
               data-tip={next ? `Ir para ${nextLabel} (${shortcutLabel("U")})` : "Nenhuma outra sessão precisa de você"}
             >
               <AttentionIcon />
-              <b>{inbox.length === pending ? pending : inbox.length + "/" + pending}</b> {inbox.length === 1 ? "precisa" : "precisam"} de você
+              <b>{pending}</b> {pending === 1 ? "precisa" : "precisam"} de você
             </button>
           )}
           {!isMac && <WindowControls />}
@@ -1846,7 +1852,7 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel" data-task={taskPage || undefined}>
+        <main className="center-panel" data-flush={taskPage || inboxPage || undefined}>
           {settingsOpen && (
             <SettingsDialog
               leaveRef={settingsLeave}
@@ -1935,8 +1941,49 @@ export default function App() {
             key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale,incoming.historyEpoch])}
             destination={typeof reviewRoute === "string" ? null : reviewRoute}
             gitlab={incoming.reviewAccount} onInterrupted={setPublicationReceipt}
-            inbox={incoming} mr={incoming.current} fromBoard={!automationsOpen && baseView==="board"}
+            inbox={incoming} mr={incoming.current} from={automationsOpen ? undefined : baseView === "board" ? "Quadro" : baseView === "inbox" ? "Precisa de você" : undefined}
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
+          {inboxPage && (
+            <Inbox
+              items={inbox}
+              selected={inboxItem}
+              onSelect={setInboxItem}
+              projects={projects}
+              states={bases.board}
+              builds={builds}
+              cards={meproCards}
+              trees={trees}
+              feedbackMode={settings.feedbackMode}
+              overrides={overrides}
+              stepsOf={stepsOf}
+              working={sessions.filter((s) => s.status === "working").length}
+              request={requestName}
+              railOnly={sidebarCollapsed}
+              lastFact={lastHistoryFact}
+              notice={(tokenWarning || receipt) && (
+                <div className="inbox-notices">
+                  {tokenWarning && <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>{tokenWarning}</button>}
+                  {receipt && (
+                    <div className="agenda-receipt" role="status" id={"receipt-" + receipt.id}>
+                      <strong>Meus cards · {routineStates[receipt.state]}</strong>
+                      {agenda.outputs[receipt.id] && <button className="btn btn-primary btn-small" onClick={() => viewResult(receipt.id)}>Ver resultado</button>}
+                      <button className="btn btn-ghost btn-small" onClick={() => { agenda.closeReceipt(); document.querySelector<HTMLButtonElement>(".nav-attention")?.focus(); }}>Fechar aviso</button>
+                    </div>
+                  )}
+                </div>
+              )}
+              onOpen={openDecision}
+              onTask={(id) => openTask(id)}
+              onChanges={openChanges}
+              onStep={onStep}
+              onRetry={retryOpening}
+              onSeen={(id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s)))}
+              onReview={openReview}
+              onFeedback={sendFeedback}
+              onFeedbackAction={onFeedbackAction}
+              onBoard={() => setView("board")}
+            />
+          )}
           {baseView === "board" && (
             <Board
               hidden={pageOpen}

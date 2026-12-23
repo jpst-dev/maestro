@@ -432,6 +432,7 @@ try {
     if(await attention.getAttribute("aria-pressed")!=="true")await attention.click();
     await page.clock.fastForward(15_001);
     const proposal=page.locator(".agenda-proposal");
+    await page.locator(".inbox-item").filter({hasText:"Meus cards"}).click();
     await proposal.waitFor();
     await page.evaluate(()=>{window.__slow=400;});
     await proposal.getByRole("button",{name:"Executar"}).press("Enter");
@@ -489,7 +490,7 @@ try {
   await page.clock.fastForward(35_000);
   assert.equal(await calls("claim_reminder"),0);
   await page.clock.fastForward(15_100);
-  const notifications=page.locator(".agenda-proposal");
+  const notifications=page.locator(".inbox-item").filter({hasText:/Check daily|Meus cards/});
   await notifications.filter({hasText:"Check daily"}).waitFor();
   if(me)await notifications.filter({hasText:"Meus cards"}).waitFor();
   await page.clock.fastForward(15_100);

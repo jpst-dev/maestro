@@ -1,0 +1,106 @@
+/* Precisa de você: a fila à esquerda e a pendência escolhida, com a resposta, à direita.
+   Os tons seguem o guia: âmbar decide, vermelho quebrou, roxo é gente falando, verde terminou. */
+
+.inbox { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.inbox-header { display: flex; align-items: center; gap: var(--space-3); height: 72px; flex-shrink: 0; padding-left: var(--space-5); user-select: none; -webkit-user-select: none; }
+.inbox-header[data-mac] { padding-left: 40px; }
+.inbox-header .window-controls { align-self: flex-start; height: var(--titlebar-h); }
+.inbox-hello { flex: 1; min-width: 0; }
+.inbox-hello h1, .inbox-hello p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-hello h1 { font-size: var(--text-xl); font-weight: 700; line-height: 1.25; }
+.inbox-hello p { color: var(--muted); font-size: var(--text-md); }
+.ponto { flex-shrink: 0; }
+.ponto-eyes { transform-origin: 24px 22px; animation: ponto-blink 5s infinite; }
+@keyframes ponto-blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.1); } }
+@media (prefers-reduced-motion: reduce) { .ponto-eyes { animation: none; } }
+
+.inbox-notices { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); padding: 0 var(--space-5) var(--space-2); }
+.inbox-notices .agenda-receipt { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: 0; }
+.inbox-filters { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; padding: 0 var(--space-3) var(--space-2); }
+.inbox-filters > div { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.inbox-filters .btn span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.inbox-filters .btn[aria-pressed="true"] { background-color: var(--accent-soft); }
+.inbox-back { display: none; }
+.inbox-empty { border-top: 1px solid var(--border); }
+
+.inbox-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 368px) minmax(0, 1fr); border-top: 1px solid var(--border); }
+.inbox-list { list-style: none; margin: 0; padding: var(--space-2); overflow-y: auto; border-right: 1px solid var(--border); }
+
+:is(.inbox-item, .inbox-box, .inbox-focus .chat-perm) { --tone: var(--muted); --tone-text: var(--muted); }
+:is(.inbox-item, .inbox-box)[data-tone="attention"], .inbox-focus .chat-perm { --tone: var(--attention); --tone-text: var(--attention-text); }
+:is(.inbox-item, .inbox-box)[data-tone="danger"] { --tone: var(--danger); --tone-text: var(--danger-text); }
+:is(.inbox-item, .inbox-box)[data-tone="talk"] { --tone: var(--merged); --tone-text: var(--merged); }
+:is(.inbox-item, .inbox-box)[data-tone="success"] { --tone: var(--success); --tone-text: var(--success-text); }
+.inbox-tile { display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; border-radius: var(--radius); background: color-mix(in srgb, var(--tone) 17%, transparent); color: var(--tone); }
+
+.inbox-item { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 0 var(--space-3); width: 100%; padding: var(--space-2); border: none; border-radius: var(--radius); background-color: transparent; color: var(--text); text-align: left; cursor: pointer; transition: background-color var(--fast); }
+.inbox-item:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.inbox-item[aria-current="true"] { background-color: var(--selected); }
+.inbox-item:focus-visible { outline-offset: -2px; }
+.inbox-item .inbox-tile { grid-row: 1 / 3; }
+.inbox-item-title, .inbox-item-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+.inbox-item-title { font-size: var(--text-md); font-weight: 500; }
+.inbox-item-why { grid-column: 2; color: var(--tone-text); font-size: var(--text-sm); }
+.inbox-item time { grid-column: 3; justify-self: end; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.inbox-item > :is(.monogram, .inbox-item-key) { grid-area: 2 / 3; justify-self: end; }
+.inbox-item-key { color: var(--muted); font-size: var(--text-xs); }
+
+.inbox-focus { min-width: 0; overflow-y: auto; counter-reset: act; }
+.inbox-focus-in { display: flex; flex-direction: column; gap: var(--space-4); max-width: 800px; padding: var(--space-6) var(--space-6) var(--space-8); }
+.inbox-focus-in > :is(h2, p) { margin: 0; }
+.inbox-focus-in > h2 { font-family: var(--font-title); font-size: var(--text-xl); font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+.inbox-where { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); margin-top: calc(-1 * var(--space-2)); color: var(--muted); font-size: var(--text-sm); }
+.inbox-where .btn { margin-left: auto; color: var(--muted); }
+.inbox-work { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.inbox-work > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+/* O fim da última resposta dá o contexto do pedido; inteira, ela está na tarefa. */
+.inbox-said { max-height: 104px; overflow: hidden; color: var(--text-secondary); font-size: var(--text-base); line-height: 1.5; mask-image: linear-gradient(#000 76px, transparent); }
+.inbox-said .chat-md { color: inherit; }
+
+.inbox-box, .inbox-focus .chat-perm { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--tone) 7%, var(--raised)); box-shadow: none; animation: none; }
+.inbox-box[data-tone="attention"] .btn-accent { background-color: var(--attention); color: var(--attention-ink); box-shadow: none; }
+.inbox-focus .chat-perm::before { content: none; }
+.inbox-box > h3, .inbox-focus .chat-card-title { display: flex; align-items: center; gap: var(--space-3); margin: 0; font-family: var(--font-title); font-size: var(--text-lg); font-weight: 600; line-height: 1.3; }
+.inbox-box > p { margin: 0; color: var(--text-secondary); font-size: var(--text-md); line-height: 1.5; overflow-wrap: anywhere; }
+.inbox-box .chat-pre { margin: 0; max-height: 240px; overflow: auto; background: var(--code); }
+.inbox-box .board-threads { margin: 0; background: var(--bg); }
+.inbox-box .board-threads button { padding: var(--space-2) var(--space-3); gap: var(--space-1); }
+.inbox-box .board-threads :is(.board-thread-who, .board-thread-body) { font-size: var(--text-sm); }
+.inbox-box .board-thread-body { color: var(--text); font-size: var(--text-md); }
+.inbox-builds { list-style: none; margin: 0; padding: 0; font-size: var(--text-md); line-height: 1.6; }
+.inbox-builds b { font-weight: 500; }
+.inbox-private { display: flex; align-items: center; gap: var(--space-2); }
+.chat-perm-why { margin: 0; color: var(--muted); font-size: var(--text-md); }
+
+.inbox-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+/* Os botões ficam numa linha só com os outros; o limite de correções vem embaixo. */
+.inbox-actions .feedback-controls { display: contents; }
+.inbox-actions .feedback-controls > span, .inbox-actions .feedback-policy { flex: 1 1 100%; order: 1; color: var(--muted); font-size: var(--text-sm); }
+.inbox-actions .feedback-controls[data-alert] > span { color: var(--attention-text); }
+.inbox-focus :is(.inbox-actions, .chat-card-actions) .btn { height: auto; min-height: var(--control-md); }
+.inbox-actions .feedback-controls .btn:not(.btn-accent) { padding-inline: var(--space-3); font-size: var(--text-sm); }
+/* O número da resposta sai da ordem na tela: o que se lê é o que a tecla faz. */
+.inbox-focus [data-act] { counter-increment: act; }
+.inbox-focus .btn[data-act]::after { content: counter(act); content: counter(act) / ""; }
+.inbox-focus .btn[data-act]::after, .inbox :is(.btn, .inbox-keys) kbd { display: inline-block; min-width: 16px; padding: 0 var(--space-1); border: none; border-radius: var(--radius-xs); background: color-mix(in srgb, currentColor 16%, transparent); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 500; line-height: 16px; text-align: center; opacity: 1; }
+
+.inbox-others { display: flex; flex-direction: column; }
+.inbox-others h3 { margin: 0 0 var(--space-1); color: var(--muted); font-size: var(--text-sm); font-weight: 500; }
+.inbox-others button { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); padding: 0 var(--space-2); border: none; border-radius: var(--radius); background: transparent; color: var(--text); font-size: var(--text-md); text-align: left; cursor: pointer; }
+.inbox-others button:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+.inbox-others button > .muted { margin-left: auto; font-size: var(--text-sm); }
+.inbox-keys { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--border); color: var(--muted); font-size: var(--text-sm); }
+
+.inbox .agenda-proposal { display: block; padding: 0; }
+.inbox .agenda-proposal button { margin-top: 0; }
+.inbox .agenda-proposal > div { display: flex; flex-wrap: nowrap; }
+
+@container session-panel (max-width: 760px) {
+  .inbox-header { padding-left: var(--space-4); }
+  .inbox-split { grid-template-columns: minmax(0, 1fr); }
+  .inbox-list { border-right: none; }
+  .inbox-focus, .inbox[data-focused] .inbox-list { display: none; }
+  .inbox[data-focused] .inbox-focus { display: block; }
+  .inbox[data-focused] .inbox-back { display: inline-flex; }
+  .inbox-focus-in { padding: var(--space-4); }
+}

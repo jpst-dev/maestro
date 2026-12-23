@@ -7,6 +7,7 @@ import {
   answersFor,
   approvalTitle,
   denyDecision,
+  requestLabel,
   isArmed,
   isRecommended,
   mayTakeFocus,
@@ -17,7 +18,7 @@ import {
   type Question,
   type QuestionPick,
 } from "../lib/permissions";
-import { AttentionIcon } from "./Icons";
+import { AttentionIcon, InboxIcon } from "./Icons";
 
 type Props = {
   req: OpenRequest;
@@ -28,6 +29,8 @@ type Props = {
   active: boolean;
   /** Última tecla no campo de mensagem (ms): digitando há pouco, o cartão não rouba o foco. */
   lastKeyAt: number;
+  /** Em Precisa de você: os botões respondem pelo número (`data-act`) e o cartão não disputa o foco. */
+  inbox?: boolean;
   onAnswer: (d: Decision) => void;
   onShowTerminal: () => void;
 };
@@ -62,10 +65,10 @@ function useCardFocus(active: boolean, lastKeyAt: number) {
 /** Atalho do cartão: só vale com o foco no próprio cartão, não num botão ou no campo de texto. */
 const onCard = (e: React.KeyboardEvent) => e.target === e.currentTarget;
 
-function CardHead({ title, more }: { title: string; more: number }) {
+function CardHead({ title, more, icon }: { title: string; more: number; icon?: "permission" | "question" | false }) {
   return (
     <div className="chat-card-title">
-      <AttentionIcon /> <span className="chat-perm-title">{title}</span>
+      {icon ? <span className="inbox-tile"><InboxIcon kind={icon} /></span> : <AttentionIcon />} <span className="chat-perm-title">{title}</span>
       {more > 0 && <span className="chat-perm-more">+{more} aguardando</span>}
     </div>
   );
@@ -84,11 +87,12 @@ function CardFoot({ onShowTerminal, children }: { onShowTerminal: () => void; ch
 }
 
 /** Campo de bilhete: Enter manda, Shift+Enter quebra linha, Esc limpa. */
-export function NoteField({ value, onChange, onSubmit, placeholder }: { value: string; onChange: (v: string) => void; onSubmit: () => void; placeholder: string }) {
+export function NoteField({ value, onChange, onSubmit, placeholder, autoFocus }: { value: string; onChange: (v: string) => void; onSubmit: () => void; placeholder: string; autoFocus?: boolean }) {
   return (
     <textarea
       className="chat-perm-note"
       rows={1}
+      autoFocus={autoFocus}
       value={value}
       placeholder={placeholder}
       aria-label={placeholder}
@@ -109,14 +113,17 @@ export function NoteField({ value, onChange, onSubmit, placeholder }: { value: s
 
 const SHOWN_LINES = 3;
 
-function ApprovalCard({ req, more, root, active, lastKeyAt, onAnswer: answerNow, onShowTerminal }: Props) {
+function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: answerNow, onShowTerminal }: Props) {
   const { ref, armed } = useCardFocus(active, lastKeyAt);
   const onAnswer = (d: Decision) => armed() && answerNow(d);
   const [note, setNote] = useState("");
   const [full, setFull] = useState(false);
+  const [refusing, setRefusing] = useState(false);
   const tool = { id: "", name: req.toolName, input: req.toolInput };
   const v = describeTool(tool, root);
-  const title = approvalTitle(req, root);
+  const what = requestLabel(req);
+  const title = inbox && what.startsWith("Quer") ? `Claude ${what.charAt(0).toLowerCase()}${what.slice(1)}` : approvalTitle(req, root);
+  const why = inbox && typeof req.toolInput.description === "string" ? req.toolInput.description : null;
   const detail = toolDetail(tool);
   const lines = detail.split("\n");
   const long = lines.length > SHOWN_LINES;
@@ -134,7 +141,7 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, onAnswer: answerNow,
       aria-label={title}
       tabIndex={-1}
       onKeyDown={(e) => {
-        if (!onCard(e)) return;
+        if (inbox || !onCard(e)) return;
         if (e.key === "Enter") {
           e.preventDefault();
           allow();
@@ -145,7 +152,7 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, onAnswer: answerNow,
         }
       }}
     >
-      <CardHead title={title} more={more} />
+      <CardHead title={title} more={more} icon={inbox && "permission"} />
       {fileTarget && <div className="chat-card-target mono">{v.target}</div>}
       {detail && (
         <div className="chat-perm-detail">
@@ -157,9 +164,22 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, onAnswer: answerNow,
           )}
         </div>
       )}
-      <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ao recusar, diga ao Claude o que fazer (opcional)" />
+      {why && <p className="chat-perm-why">{why}</p>}
+      {inbox ? refusing && <NoteField autoFocus value={note} onChange={setNote} onSubmit={deny} placeholder="Diga o que fazer em vez disso (opcional)" />
+        : <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ao recusar, diga ao Claude o que fazer (opcional)" />}
       <CardFoot onShowTerminal={onShowTerminal}>
-        {note.trim() ? (
+        {inbox ? refusing ? (
+          <>
+            <button type="button" className="btn btn-small btn-accent" onClick={deny}>{note.trim() ? "Recusar e enviar" : "Recusar"}</button>
+            <button type="button" className="btn btn-small btn-ghost" onClick={() => { setRefusing(false); setNote(""); }}>Voltar</button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn btn-small btn-accent" data-act onClick={allow}>Permitir</button>
+            {rules && <button type="button" className="btn btn-small btn-primary" data-act onClick={() => onAnswer(allowSessionDecision(rules))} data-tip={`Não perguntar de novo nesta sessão: ${ruleText(rules)}`}>Permitir sempre nesta tarefa</button>}
+            <button type="button" className="btn btn-small btn-primary" data-act onClick={() => setRefusing(true)}>Recusar…</button>
+          </>
+        ) : note.trim() ? (
           <button type="button" className="btn btn-small btn-accent" onClick={deny}>
             Recusar e enviar <kbd>Enter</kbd>
           </button>
@@ -183,7 +203,7 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, onAnswer: answerNow,
   );
 }
 
-function QuestionCard({ req, more, active, lastKeyAt, onAnswer: answerNow, onShowTerminal, questions }: Props & { questions: Question[] }) {
+function QuestionCard({ req, more, active, lastKeyAt, inbox, onAnswer: answerNow, onShowTerminal, questions }: Props & { questions: Question[] }) {
   const { ref, armed } = useCardFocus(active, lastKeyAt);
   const onAnswer = (d: Decision) => armed() && answerNow(d);
   const [index, setIndex] = useState(0);
@@ -193,13 +213,18 @@ function QuestionCard({ req, more, active, lastKeyAt, onAnswer: answerNow, onSho
   const last = index === questions.length - 1;
   const answered = pick.labels.length > 0 || pick.other.trim() !== "";
 
+  // Uma pergunta de escolha única, em Precisa de você: a opção já é a resposta.
+  const instant = !!inbox && questions.length === 1 && !q.multiSelect;
+
   const update = (p: QuestionPick) => setPicks((all) => all.map((x, i) => (i === index ? p : x)));
-  const choose = (label: string) =>
+  const choose = (label: string) => {
+    if (instant) return onAnswer(answerDecision(req.toolInput, answersFor(questions, [{ labels: [label], other: "" }])));
     update(
       q.multiSelect
         ? { ...pick, labels: pick.labels.includes(label) ? pick.labels.filter((l) => l !== label) : [...pick.labels, label] }
         : { labels: [label], other: "" },
     );
+  };
   const next = () => {
     if (!answered || !armed()) return;
     if (last) onAnswer(answerDecision(req.toolInput, answersFor(questions, picks)));
@@ -215,7 +240,7 @@ function QuestionCard({ req, more, active, lastKeyAt, onAnswer: answerNow, onSho
       aria-label={q.question}
       tabIndex={-1}
       onKeyDown={(e) => {
-        if (!onCard(e)) return;
+        if (inbox || !onCard(e)) return;
         const n = Number(e.key);
         if (n >= 1 && n <= Math.min(9, q.options.length)) {
           e.preventDefault();
@@ -230,7 +255,7 @@ function QuestionCard({ req, more, active, lastKeyAt, onAnswer: answerNow, onSho
         }
       }}
     >
-      <CardHead title="O Claude tem uma pergunta" more={more} />
+      <CardHead title="O Claude tem uma pergunta" more={more} icon={inbox && "question"} />
       <div className="chat-perm-qhead">
         {q.header && <span className="tag">{q.header}</span>}
         {questions.length > 1 && (
@@ -240,7 +265,7 @@ function QuestionCard({ req, more, active, lastKeyAt, onAnswer: answerNow, onSho
         )}
       </div>
       <div className="chat-card-question">{q.question}</div>
-      <div className="chat-perm-options" role={q.multiSelect ? "group" : "radiogroup"} aria-label={q.question}>
+      <div className="chat-perm-options" role={q.multiSelect || instant ? "group" : "radiogroup"} aria-label={q.question}>
         {q.options.map((o, i) => {
           const on = pick.labels.includes(o.label);
           return (
@@ -248,8 +273,9 @@ function QuestionCard({ req, more, active, lastKeyAt, onAnswer: answerNow, onSho
               key={o.label}
               type="button"
               className="chat-perm-option"
-              role={q.multiSelect ? "checkbox" : "radio"}
-              aria-checked={on}
+              data-act={inbox || undefined}
+              role={instant ? undefined : q.multiSelect ? "checkbox" : "radio"}
+              aria-checked={instant ? undefined : on}
               onClick={() => choose(o.label)}
             >
               <span className="chat-perm-num">{q.multiSelect ? (on ? "✓" : i + 1) : i + 1}</span>
@@ -282,16 +308,18 @@ function QuestionCard({ req, more, active, lastKeyAt, onAnswer: answerNow, onSho
         }}
       />
       <CardFoot onShowTerminal={onShowTerminal}>
-        <button type="button" className="btn btn-small btn-accent" onClick={next} disabled={!answered}>
-          {last ? "Enviar" : "Próxima"} <kbd>Enter</kbd>
-        </button>
+        {(!instant || answered) && (
+          <button type="button" className="btn btn-small btn-accent" data-enter={inbox || undefined} onClick={next} disabled={!answered}>
+            {last ? "Enviar" : "Próxima"} <kbd>Enter</kbd>
+          </button>
+        )}
         {index > 0 && (
           <button type="button" className="btn btn-small btn-primary" onClick={() => setIndex(index - 1)}>
             Voltar
           </button>
         )}
         <button type="button" className="btn btn-small btn-primary" onClick={cancel} data-tip="O Claude para e espera você">
-          Cancelar <kbd>Esc</kbd>
+          Cancelar {!inbox && <kbd>Esc</kbd>}
         </button>
       </CardFoot>
     </div>
