@@ -85,7 +85,7 @@ try {
   await row(4821).and(page.locator(":focus")).waitFor();
 
   for (const [key, target] of [
-    ["b", page.locator(".board")],
+    ["b", page.locator(".tasks")],
     ["1", page.locator(".session-area")],
     ["u", page.getByLabel("Revisão !4822", { exact: true })],
   ]) {

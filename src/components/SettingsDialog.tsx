@@ -58,7 +58,7 @@ const SHORTCUTS: [string, string][] = [
   ["M", "Alternar entre Conversa e Terminal"],
   ["U", "Ir para a próxima sessão que precisa de você"],
   ["E", "Mostrar só o que precisa de você"],
-  ["B", "Alternar entre sessões e quadro"],
+  ["B", "Alternar entre a tarefa e a página Tarefas"],
   ["O", "Mostrar ou esconder os Detalhes da tarefa"],
   ["P", "Buscar arquivo da sessão pelo nome"],
   ["L", "Recolher ou mostrar a barra lateral"],
@@ -363,7 +363,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <Row
                 label="Status pelos hooks"
                 htmlFor="codex-hooks"
-                hint="O Codex só roda hooks revisados no /hooks. Ligado, as abas abrem com --dangerously-bypass-hook-trust para os hooks de status do Maestro rodarem; isso também roda hooks seus ainda não revisados. Desligado, a aba funciona, mas sem status no quadro."
+                hint="O Codex só roda hooks revisados no /hooks. Ligado, as abas abrem com --dangerously-bypass-hook-trust para os hooks de status do Maestro rodarem; isso também roda hooks seus ainda não revisados. Desligado, a aba funciona, mas sem status na página Tarefas."
               >
                 <input id="codex-hooks" type="checkbox" className="switch" checked={codexHookTrust} onChange={(e) => setCodexHookTrust(e.target.checked)} />
               </Row>
@@ -523,7 +523,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             <Integration
               id="mepro"
               name="ME.PRO"
-              purpose="Cards, status no quadro e commits"
+              purpose="Cards, status na página Tarefas e commits"
               status={mepro ? { ok: true, text: "Conectado" } : { ok: false, text: "Sem token" }}
               action="Editar"
               open={open === "mepro"}
@@ -681,7 +681,7 @@ function Advanced(p: { children: React.ReactNode }) {
 const FORGE = {
   github: {
     name: "GitHub",
-    purpose: "PRs, checks e reviews no quadro",
+    purpose: "PRs, checks e reviews na página Tarefas",
     server: "GitHub Enterprise",
     fallback: DEFAULT_GITHUB_URL,
     placeholder: "github_pat_… ou ghp_…",
@@ -693,7 +693,7 @@ const FORGE = {
   },
   gitlab: {
     name: "GitLab",
-    purpose: "MRs, pipelines e reviews no quadro",
+    purpose: "MRs, pipelines e reviews na página Tarefas",
     server: "GitLab da empresa",
     fallback: DEFAULT_GITLAB_URL,
     placeholder: "glpat-…",
@@ -1039,7 +1039,7 @@ function BuildServerConnect(p: {
   const status = p.info ? { ok: true, text: who ? `${who} · ${host(p.savedUrl)}` : host(p.savedUrl) } : { ok: false, text: "Não conectado" };
 
   return (
-    <Integration id={p.kind} name={f.name} purpose="Builds da branch no quadro" status={status} open={p.open} onToggle={p.onToggle}>
+    <Integration id={p.kind} name={f.name} purpose="Builds da branch na página Tarefas" status={status} open={p.open} onToggle={p.onToggle}>
       {p.info ? (
         <>
           <div className="forge-status">

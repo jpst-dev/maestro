@@ -4,8 +4,8 @@ import { observedCr, type BuildState, type ChangeState } from "../lib/board";
 import type { Step } from "../lib/deliverySteps";
 import type { Feedback, FeedbackMode } from "../lib/feedback";
 import { ago } from "../lib/glance";
-import { meproKey, type MeproCard } from "../lib/mepro";
-import { displayTitle } from "../lib/projects";
+import type { MeproCard } from "../lib/mepro";
+import { taskTitle } from "../lib/projects";
 import { isArmed, openRequests } from "../lib/permissions";
 import { greeting, INBOX_FILTERS, inboxGroup, inboxKey, inboxLook, inboxSummary, successor, type InboxGroup, type InboxItem } from "../lib/reviewInbox";
 import { isMac } from "../lib/shortcuts";
@@ -60,9 +60,7 @@ const titleOf = (item: InboxItem, p: Pick<InboxProps, "projects" | "cards">): st
   if (item.kind === "review") return item.mr.title;
   if (item.kind === "routine") return item.proposal.title;
   const s = item.row.session;
-  // Aberta pela branch, a sessão se chama como ela: o título do card diz mais.
-  const card = p.cards[meproKey(s) ?? ""]?.titulo;
-  return displayTitle(card && s.title === s.branch ? card : s.title, s.card?.key, p.projects.find((x) => x.id === s.projectId)?.name, s.card ? p.cards[s.card.key]?.titulo : null);
+  return taskTitle(s, p.cards, p.projects.find((x) => x.id === s.projectId)?.name);
 };
 
 /**
@@ -181,7 +179,7 @@ export function Inbox(p: InboxProps) {
           <Ponto calm size={72} />
           <h1>Nada esperando por você</h1>
           <p className="muted">{p.working ? `${p.working} ${p.working === 1 ? "tarefa trabalhando" : "tarefas trabalhando"}. ` : ""}Quando alguma precisar de uma decisão, ela aparece aqui.</p>
-          <button type="button" className="btn btn-primary" onClick={p.onBoard}>Ver o Quadro</button>
+          <button type="button" className="btn btn-primary" onClick={p.onBoard}>Ver as tarefas</button>
         </div>
       ) : (
         <>

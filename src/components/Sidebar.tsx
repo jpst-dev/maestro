@@ -8,7 +8,7 @@ import { useNow } from "../lib/useNow";
 import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
 import { isParked, type TaskState } from "../lib/taskState";
 import { MAESTRO_PROJECT } from "../lib/maestro";
-import { displayTitle } from "../lib/projects";
+import { taskTitle } from "../lib/projects";
 import { meproKey, type MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
@@ -188,7 +188,7 @@ export function Sidebar(p: Props) {
     const proj = projectOf(s);
     const state = p.stateOf(s);
     const maestro = s.kind === "maestro";
-    const title = !maestro ? displayTitle(s.title, s.card?.key, proj?.name, s.card ? p.cards[s.card.key]?.titulo : null) : work ? "Maestro" : `Maestro do ${s.work?.key ?? "PDD"}`;
+    const title = !maestro ? taskTitle(s, p.cards, proj?.name) : work ? "Maestro" : `Maestro do ${s.work?.key ?? "PDD"}`;
     const glyph = maestro ? <Ponto calm={state.icon === "paused" || state.icon === "exited"} size={18} /> : <TaskGlyph state={state} />;
     if (s.id === renaming) return (
       <div key={s.id} className="session-row" aria-current="page">
@@ -364,11 +364,11 @@ export function Sidebar(p: Props) {
           type="button"
           className="nav-row"
           aria-pressed={p.boardOpen}
-          data-tip={p.boardOpen ? "Fechar o Quadro e voltar à sessão" : `Todas as sessões por estado (${shortcutLabel("B")})`}
+          data-tip={p.boardOpen ? "Fechar Tarefas e voltar à tarefa aberta" : `Todas as tarefas por etapa da entrega (${shortcutLabel("B")})`}
           data-tip-side="right"
           onClick={p.onBoard}
         >
-          <BoardIcon /> Quadro
+          <BoardIcon /> Tarefas
         </button>
         <button type="button" className="nav-row nav-mrs" aria-pressed={p.mrsOpen} data-tip="Quem precisa agir em cada um" data-tip-side="right" onClick={p.onMrs}>
           <Brand of={p.mrsMark} /> {p.mrsTitle}
@@ -471,7 +471,7 @@ function SidebarRail(p: Props & { parkedOpen: boolean; now: number }) {
         <InboxNavIcon />
         {p.pending > 0 && <span className="nav-count" aria-hidden="true">{p.pending}</span>}
       </button>
-      <button type="button" className="icon-btn" aria-label="Quadro" aria-pressed={p.boardOpen} data-tip={`Quadro (${shortcutLabel("B")})`} data-tip-side="right" onClick={p.onBoard}>
+      <button type="button" className="icon-btn" aria-label="Tarefas" aria-pressed={p.boardOpen} data-tip={`Tarefas (${shortcutLabel("B")})`} data-tip-side="right" onClick={p.onBoard}>
         <BoardIcon />
       </button>
       <button type="button" className="icon-btn nav-mrs" aria-label={p.mrsTitle} aria-pressed={p.mrsOpen} data-tip={p.mrsTitle} data-tip-side="right" onClick={p.onMrs}>

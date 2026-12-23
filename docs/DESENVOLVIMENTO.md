@@ -8,7 +8,7 @@ Para avaliar o aplicativo, siga o [primeiro teste do ME.Maestro](AVALIACAO.md). 
 | --- | --- | --- |
 | Abrir uma sessão | [Nova tarefa](../src/components/NewTaskDialog.tsx) e [aplicativo](../src/App.tsx) | [Git e worktrees](../src-tauri/src/git.rs) e [terminal](../src-tauri/src/pty.rs) |
 | Interpretar uma solicitação | [Chat](../src/components/ChatView.tsx) e [permissões](../src/lib/permissions.ts) | [Hooks de atividade](../src-tauri/src/activity.rs) e [pedidos de permissão](../src-tauri/src/permission.rs) |
-| Acompanhar uma entrega | [Quadro](../src/components/Board.tsx) e [conferência de arquivos](../src/components/code/ShipDialog.tsx) | [Revisão](../src-tauri/src/review.rs) e [commit, push e PR/MR](../src-tauri/src/ship.rs) |
+| Acompanhar uma entrega | [Tarefas](../src/components/Tasks.tsx) e [conferência de arquivos](../src/components/code/ShipDialog.tsx) | [Revisão](../src-tauri/src/review.rs) e [commit, push e PR/MR](../src-tauri/src/ship.rs) |
 
 Na vitrine, [dev/mock.ts](../dev/mock.ts) simula as chamadas ao backend. Para verificar o terminal, os hooks e a integração com Git, rode o aplicativo com Tauri em um repositório de teste. O [CI](../.github/workflows/ci.yml) descreve as verificações de frontend e backend.
 
@@ -78,7 +78,7 @@ No código, importe `invoke` de `src/lib/diagnostics.ts` (não de `@tauri-apps/a
 
 ## Proteção do trabalho
 
-Regras que impedem perder ou enviar algo errado. Ficam em um lugar só, com testes, e todo caminho novo (atalho, menu, Quadro, MCP) deve passar por elas:
+Regras que impedem perder ou enviar algo errado. Ficam em um lugar só, com testes, e todo caminho novo (atalho, menu, Tarefas, MCP) deve passar por elas:
 
 - **Editor** (`src/lib/editorSync.ts`): gravar marca como salvo só o texto enviado e grava em fila por arquivo; a releitura do disco não troca texto editado durante a espera; fechar sessão, arquivar e sair do app perguntam antes de descartar arquivo não salvo (`confirmUnsaved` no `App.tsx`).
 - **Dados do app** (`src-tauri/src/workspace.rs`, `src/lib/persistence.ts`): ao abrir, arquivo íntegro vira `.bak` e arquivo ilegível volta da última cópia boa; leitura que falha não vira lista vazia gravada por cima; as abas são gravadas no máximo a cada 2 s e uma falha aparece.

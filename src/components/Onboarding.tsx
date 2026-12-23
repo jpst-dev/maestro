@@ -435,7 +435,7 @@ function IntegrationsStep(p: Props) {
       key="mepro"
       id="mepro"
       name="ME.PRO"
-      purpose="Cards, status no quadro e commits"
+      purpose="Cards, status na página Tarefas e commits"
       status={p.mepro ? { ok: true, text: "Conectado" } : { ok: false, text: "Sem token" }}
       open={open === "mepro"}
       onToggle={() => toggle("mepro")}

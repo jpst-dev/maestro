@@ -1,5 +1,5 @@
 /**
- * Quadro: em que raia está cada sessão, juntando o estado do Claude (hooks)
+ * Situação de entrega de cada sessão, juntando o estado do Claude (hooks)
  * com o do PR/MR da branch (GitHub ou GitLab) e os builds do TeamCity/Jenkins:
  * Parada → Trabalhando → Precisa de você → Em revisão → Pronto para merge.
  */
@@ -191,15 +191,6 @@ export function ciKey(cr: ChangeRequest | null, builds: Build[] = []): string | 
 
 export type Lane = "idle" | "working" | "action" | "review" | "ready" | "merged";
 
-export const LANES: { id: Lane; label: string; hint: string }[] = [
-  { id: "idle", label: "Parada", hint: "Sem PR e com o Claude parado: pronta para o próximo pedido, pausada ou encerrada" },
-  { id: "working", label: "Trabalhando", hint: "O Claude está na tarefa, ainda sem PR aberto ou corrigindo algo" },
-  { id: "action", label: "Precisa de você", hint: "O Claude pediu algo, o CI falhou, pediram mudanças ou há conflito" },
-  { id: "review", label: "Em revisão", hint: "PR aberto esperando review ou CI" },
-  { id: "ready", label: "Pronto para merge", hint: "PR aprovado e com o CI em dia" },
-  { id: "merged", label: "Mergeado", hint: "PR já entrou" },
-];
-
 /** Tom do rótulo do cartão (cor + forma). */
 export type Tone = "attention" | "danger" | "working" | "neutral" | "success" | "merged";
 
@@ -238,7 +229,7 @@ export const threadsLabel = (n: number) => `${n} ${n === 1 ? "comentário" : "co
 export const threadWhere = (t: Pick<ReviewThread, "author" | "path" | "line">) =>
   `${t.author || "alguém"}${t.path ? ` em ${t.path.split("/").pop()}${t.line ? `:${t.line}` : ""}` : ""}`;
 
-export const FIXING: Record<"ci" | "changes" | "conflict" | "comments", string> = { ci: "Corrigindo CI", changes: "Ajustando review", conflict: "Resolvendo conflito", comments: "Ajustando comentários" };
+export const FIXING: Record<"ci" | "build" | "changes" | "conflict" | "comments" | "qa", string> = { ci: "Corrigindo CI", build: "Corrigindo build", qa: "Tratando o retorno", changes: "Ajustando review", conflict: "Resolvendo conflito", comments: "Ajustando comentários" };
 
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
 export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedback" | "mepro">, cr: ChangeRequest | null, buildState?: BuildState | Build[]): CardStatus {
@@ -260,7 +251,7 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   const ciLabel = open?.ci === "failed" ? "CI falhou" : "Build falhou";
   // O Claude recebeu o aviso e está corrigindo: a vez é dele, não sua.
   if (ciFailed) {
-    if (look === "working" && session.feedback?.key === ciFailed) return { lane: "working", label: open?.ci === "failed" ? FIXING.ci : "Corrigindo build", tone: "working" };
+    if (look === "working" && session.feedback?.key === ciFailed) return { lane: "working", label: open?.ci === "failed" ? FIXING.ci : FIXING.build, tone: "working" };
     return { lane: "action", label: ciLabel, tone: "danger" };
   }
   if (open) {
@@ -290,7 +281,7 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   return { lane: "review", label: "Esperando review", tone: "neutral" };
 }
 
-/** Only the Quadro and the decision queue receive this projection. */
+/** Só a página Tarefas e a fila de decisões recebem esta projeção. */
 export function pendingBase(session: Session, state: ChangeState | undefined) {
   if (session.status === "working") return;
   if (!state || !("cr" in state) || state.readOnly || (state.cr && crOf(state)?.state !== "open")) return;
@@ -308,12 +299,6 @@ export function reviewCardStatus(session: Session, state: ChangeState | undefine
     return { lane: "review", label: "Autoria não confirmada", tone: "neutral" };
   }
   return status;
-}
-
-/** Sessões de uma raia; em "Precisa de você", da mais antiga para a mais nova. */
-export function laneSessions<T extends Session>(sessions: T[], lane: Lane, states: Record<string, ChangeState>, builds: Record<string, BuildState> = {}): T[] {
-  const list = sessions.filter((s) => reviewCardStatus(s, states[s.id], builds[s.id]).lane === lane);
-  return lane === "action" ? list.sort((a, b) => (a.attentionAt ?? Infinity) - (b.attentionAt ?? Infinity)) : list;
 }
 
 const DAY = 24 * 60 * 60 * 1000;

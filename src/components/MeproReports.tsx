@@ -21,7 +21,7 @@ type Kind = keyof typeof reports;
 type Grouping = "stage" | "assignee";
 type Props = {
   agenda?:Agenda; startSchedule?:boolean; startRoutine?: boolean; model?: string; effort?: string;
-  from: "Quadro" | "Automações";
+  from: "Tarefas" | "Automações";
   onResult: (kind: Kind, state: "Concluído" | "Parcial" | "Falha") => void;
   meproUrl?: string;
   connected: boolean;

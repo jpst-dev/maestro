@@ -17,7 +17,7 @@ export function scheduleSummary(s:Summary) {
   if (s.finished) notes.push("Análises privadas concluídas nesta consulta: "+s.finished);
   if (s.manual) notes.push("Para revisão manual: "+s.manual);
   if (s.uncovered) notes.push("Faltou confirmar todos os projetos da regra. Eventos mantidos para revisão manual sem uso de modelo — "+s.uncovered);
-  if (s.failed) notes.push("Não foi possível concluir a conferência. Consulte o Quadro.");
+  if (s.failed) notes.push("Não foi possível concluir a conferência. Consulte a página de MRs.");
   return notes.join(" · ");
 }
 export function liveReviewCards(rows:Pick<ReviewItem,"id"|"cardMatch"|"stale">[],online:boolean) {

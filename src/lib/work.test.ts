@@ -3,7 +3,7 @@ import * as diagnostics from "./diagnostics";
 import type { MeproCard } from "./mepro";
 import type { Session } from "../types";
 import { firstMessage, planTask } from "./source";
-import { readTaskCard, restoreWork, backgroundMeproApi, classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, findInvestigation, investigationPlan, investigationPrompt, groupByWork, looseByProject, whereOf, mergeTrees, workChips, workOf, type MeproApi } from "./work";
+import { readTaskCard, restoreWork, backgroundMeproApi, classifiedLabel, classifyCard, devDone, storyState, dialogAction, findBugTask, BUG_TASK_TOKEN, bugPlan, bugTaskPlan, findCardTab, findInvestigation, investigationPlan, investigationPrompt, groupByWork, looseByProject, whereOf, mergeTrees, workOf, type MeproApi } from "./work";
 
 /** Card no formato que a API devolve (só o que importa para a classificação). */
 export const mc = (key: string, tipo: string, profundidade: string | null, paiKey: string | null, more: Partial<MeproCard> = {}): MeproCard => ({
@@ -283,13 +283,6 @@ describe("groupByWork", () => {
     const cleared = bugTaskPlan(task, { ...asked, firstPrompt: null }, "https://me");
     expect(firstMessage(cleared)).toEqual({ prompt: null, context: null });
     expect(firstMessage(bugTaskPlan(task, { ...asked, firstPrompt: null }, "https://me"))).toEqual({ prompt: null, context: null });
-  });
-
-  it("filtros do quadro por trabalho, com progresso", () => {
-    expect(workChips([aba6034, aba6037, abaBug], { "PI-5877": [h6023, t6034, t6037] })).toEqual([
-      { key: "PF-94400", kind: "bug", title: null, label: "PF-94400", count: 1, tip: "Bug PF-94400 · 1 aba", segs: [] },
-      { key: "PI-5877", kind: "pdd", title: null, label: "PI-5877 · 1/2", count: 2, tip: "PDD PI-5877 · 1 de 2 tarefas com o dev concluído · 2 abas", segs: ["active"] },
-    ]);
   });
 });
 

@@ -30,84 +30,97 @@ function Box({ look, title, children, actions }: { look: Look; title: string; ch
   );
 }
 
-/** Tarefa que pede algo: de onde veio, em que etapa está, o que o agente disse e a resposta. */
-export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; title: string; look: Look; page: InboxProps }) {
+/** O que a resposta precisa do app: o mesmo em Precisa de você e na página Tarefas. */
+export type AskPage = Pick<InboxProps, "states" | "builds" | "feedbackMode" | "overrides" | "request" | "onOpen" | "onRetry" | "onChanges" | "onSeen" | "onFeedback" | "onFeedbackAction">;
+
+/** A última coisa que o agente disse na conversa. */
+function useLastWords(id: string): string | null {
+  const said = [...useChatItems(id)].reverse().find((i) => i.kind === "assistant");
+  return said?.kind === "assistant" ? said.text : null;
+}
+
+/** A pendência com a resposta. `keys`: a tela responde pelo teclado e mostra as teclas. */
+export function TaskAsk({ row, look, page: p, keys }: { row: DecisionRow; look: Look; page: AskPage; keys?: boolean }) {
   const { session } = row;
   const { id } = session;
-  const [reason, ...others] = row.reasons;
+  const [reason] = row.reasons;
   const requests = useRequests(id);
-  const chat = useChatItems(id);
-  const project = p.projects.find((x) => x.id === session.projectId);
-  const where = whereOf(session, p.cards, p.trees);
-  const steps = p.stepsOf(session);
+  const words = useLastWords(id);
   const state = p.states[id];
   const cr = crOf(state);
   const link = observedCr(state);
   const builds = buildsOf(p.builds[id]);
   const override = p.overrides.get(id);
   const fb = p.feedbackMode === "off" && !override ? null : feedbackFor(cr, builds, session.mepro);
-  const said = [...chat].reverse().find((i) => i.kind === "assistant");
-  const words = said?.kind === "assistant" ? said.text : null;
-  const { linesAdded, linesRemoved } = session.usage ?? {};
   const mr = link ? `${crKind(link.provider)} ${crRef(link)}` : p.request;
   const goTo = (text: string, main = false) => <button type="button" className={`btn btn-small ${main ? "btn-accent" : "btn-primary"}`} data-act onClick={() => p.onOpen(id, reason.key)}>{text}</button>;
   const ask = <FeedbackControls primary override={override} session={session} feedback={fb} mode={p.feedbackMode} onSend={(f) => p.onFeedback(id, f)} onAction={p.onFeedbackAction} />;
   const outside = (text: string, url: string) => <button type="button" className="btn btn-small btn-quiet" onClick={() => void openUrl(url)}>{text} <LinkIcon /></button>;
   const cardLink = session.card && outside("Abrir o card", session.card.url);
 
-  const box = () => {
-    switch (reason.kind) {
-      case "input":
-        if (requests[0])
-          return <PermissionCard inbox req={requests[0]} more={requests.length - 1} root={session.cwd} active={false} lastKeyAt={0} onAnswer={(d) => respond(requests[0], d)} onShowTerminal={() => p.onOpen(id, reason.key)} />;
-        return <Box look={look} title="O pedido está no terminal" actions={goTo("Abrir o terminal", true)}><p>Este só dá para responder por lá.</p></Box>;
-      case "uncertain":
-        return <Box look={look} title="Envio incerto" actions={goTo("Conferir no terminal", true)}><p>O texto foi para o terminal, mas o app não confirmou o envio. Confira antes de repetir.</p></Box>;
-      case "opening":
-        return (
-          <Box look={look} title="A tarefa não abriu" actions={<><button type="button" className="btn btn-small btn-accent" data-act onClick={() => p.onRetry(id)}>Tentar de novo</button>{goTo("Ver os passos")}</>}>
-            <pre className="chat-pre">{session.opening?.error}</pre>
-          </Box>
-        );
-      case "error":
-        return <Box look={look} title="Parou com erro" actions={goTo("Ver o erro", true)}>{session.error && <pre className="chat-pre">{session.error}</pre>}</Box>;
-      case "qa":
-        return <Box look={look} title={session.mepro?.back === "qa" ? "O QA devolveu o card" : reason.label} actions={<>{ask}{goTo("Ver retorno")}{cardLink}</>}><p>{session.mepro?.key} está em {session.mepro?.status}.</p></Box>;
-      case "review": {
-        const threads = cr?.threads ?? [];
-        return (
-          <Box look={look} title={`${reason.label} no ${mr}`} actions={<>{ask}{goTo("Ver nos Detalhes")}</>}>
-            {threads.length > 0 && <ThreadList threads={threads} max={5} />}
-          </Box>
-        );
-      }
-      case "ci": {
-        const failed = cr ? currentBuilds(cr, builds).filter((b) => b.ci === "failed") : [];
-        const url = failed.find((b) => b.webUrl)?.webUrl ?? cr?.webUrl;
-        return (
-          <Box look={look} title={`${reason.label} no ${mr}`} actions={<>{ask}{goTo("Ver nos Detalhes")}{url && outside(failed.length ? "Abrir o build" : `Abrir o ${mr}`, url)}</>}>
-            {failed.length > 0 && <ul className="inbox-builds">{failed.map((b) => <li key={b.provider + b.config}><b>{b.name}</b> {BUILD_NAME[b.provider]} #{b.number}{b.statusText && <span className="muted"> {b.statusText}</span>}</li>)}</ul>}
-          </Box>
-        );
-      }
-      case "failed":
-      case "conflict":
-        return <Box look={look} title={reason.kind === "conflict" ? `${reason.label} no ${mr}` : reason.label} actions={<>{ask}{goTo("Ver nos Detalhes")}</>} />;
-      case "base":
-        return <Box look={look} title={reason.label} actions={goTo("Abrir Detalhes", true)}><p>Revise as alterações antes de atualizar sua branch.</p></Box>;
-      case "overlap":
-        return <Box look={look} title={reason.label} actions={goTo("Ver comparação", true)}><p>Outra tarefa mexe nos mesmos arquivos.</p></Box>;
-      case "result":
-        return (
-          <Box look={look} title={`${reason.label}`} actions={<>
-            {session.branch && session.kind !== "maestro" ? <button type="button" className="btn btn-small btn-accent" data-act onClick={() => p.onChanges(id)}>Ver alterações</button> : goTo("Abrir a conversa", true)}
-            <button type="button" className="btn btn-small btn-primary" data-act-done onClick={() => p.onSeen(id)}>Marcar como vista <kbd>E</kbd></button>
-          </>}>
-            {words ? <Markdown text={words} /> : session.summary && <p>{session.summary}</p>}
-          </Box>
-        );
+  switch (reason.kind) {
+    case "input":
+      if (requests[0])
+        return <PermissionCard inbox req={requests[0]} more={requests.length - 1} root={session.cwd} active={false} lastKeyAt={0} onAnswer={(d) => respond(requests[0], d)} onShowTerminal={() => p.onOpen(id, reason.key)} />;
+      return <Box look={look} title="O pedido está no terminal" actions={goTo("Abrir o terminal", true)}><p>Este só dá para responder por lá.</p></Box>;
+    case "uncertain":
+      return <Box look={look} title="Envio incerto" actions={goTo("Conferir no terminal", true)}><p>O texto foi para o terminal, mas o app não confirmou o envio. Confira antes de repetir.</p></Box>;
+    case "opening":
+      return (
+        <Box look={look} title="A tarefa não abriu" actions={<><button type="button" className="btn btn-small btn-accent" data-act onClick={() => p.onRetry(id)}>Tentar de novo</button>{goTo("Ver os passos")}</>}>
+          <pre className="chat-pre">{session.opening?.error}</pre>
+        </Box>
+      );
+    case "error":
+      return <Box look={look} title="Parou com erro" actions={goTo("Ver o erro", true)}>{session.error && <pre className="chat-pre">{session.error}</pre>}</Box>;
+    case "qa":
+      return <Box look={look} title={session.mepro?.back === "qa" ? "O QA devolveu o card" : reason.label} actions={<>{ask}{goTo("Ver retorno")}{cardLink}</>}><p>{session.mepro?.key} está em {session.mepro?.status}.</p></Box>;
+    case "review": {
+      const threads = cr?.threads ?? [];
+      return (
+        <Box look={look} title={`${reason.label} no ${mr}`} actions={<>{ask}{goTo("Ver nos Detalhes")}</>}>
+          {threads.length > 0 && <ThreadList threads={threads} max={5} />}
+        </Box>
+      );
     }
-  };
+    case "ci": {
+      const failed = cr ? currentBuilds(cr, builds).filter((b) => b.ci === "failed") : [];
+      const url = failed.find((b) => b.webUrl)?.webUrl ?? cr?.webUrl;
+      return (
+        <Box look={look} title={`${reason.label} no ${mr}`} actions={<>{ask}{goTo("Ver nos Detalhes")}{url && outside(failed.length ? "Abrir o build" : `Abrir o ${mr}`, url)}</>}>
+          {failed.length > 0 && <ul className="inbox-builds">{failed.map((b) => <li key={b.provider + b.config}><b>{b.name}</b> {BUILD_NAME[b.provider]} #{b.number}{b.statusText && <span className="muted"> {b.statusText}</span>}</li>)}</ul>}
+        </Box>
+      );
+    }
+    case "failed":
+    case "conflict":
+      return <Box look={look} title={reason.kind === "conflict" ? `${reason.label} no ${mr}` : reason.label} actions={<>{ask}{goTo("Ver nos Detalhes")}</>} />;
+    case "base":
+      return <Box look={look} title={reason.label} actions={goTo("Abrir Detalhes", true)}><p>Revise as alterações antes de atualizar sua branch.</p></Box>;
+    case "overlap":
+      return <Box look={look} title={reason.label} actions={goTo("Ver comparação", true)}><p>Outra tarefa mexe nos mesmos arquivos.</p></Box>;
+    case "result":
+      return (
+        <Box look={look} title={`${reason.label}`} actions={<>
+          {session.branch && session.kind !== "maestro" ? <button type="button" className="btn btn-small btn-accent" data-act onClick={() => p.onChanges(id)}>Ver alterações</button> : goTo("Abrir a conversa", true)}
+          <button type="button" className="btn btn-small btn-primary" data-act-done onClick={() => p.onSeen(id)}>Marcar como vista{keys && <> <kbd>E</kbd></>}</button>
+        </>}>
+          {words ? <Markdown text={words} /> : session.summary && <p>{session.summary}</p>}
+        </Box>
+      );
+  }
+}
+
+/** Tarefa que pede algo: de onde veio, em que etapa está, o que o agente disse e a resposta. */
+export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; title: string; look: Look; page: InboxProps }) {
+  const { session } = row;
+  const { id } = session;
+  const [reason, ...others] = row.reasons;
+  const words = useLastWords(id);
+  const project = p.projects.find((x) => x.id === session.projectId);
+  const where = whereOf(session, p.cards, p.trees);
+  const steps = p.stepsOf(session);
+  const { linesAdded, linesRemoved } = session.usage ?? {};
 
   return (
     <>
@@ -122,7 +135,7 @@ export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; tit
       </div>
       {steps.length > 0 && <DeliveryTrack wide steps={steps} lines={linesAdded != null ? { added: linesAdded, removed: linesRemoved ?? 0 } : null} onStep={(step) => p.onStep(session, step)} />}
       {words && reason.kind !== "result" && <div className="inbox-said"><Markdown text={words} /></div>}
-      {box()}
+      <TaskAsk keys row={row} look={look} page={p} />
       {others.length > 0 && (
         <div className="inbox-others">
           <h3>Também nesta tarefa</h3>

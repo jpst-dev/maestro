@@ -12,6 +12,7 @@ type Props = {
   mode: FeedbackMode;
   onSend: (fb: Feedback) => void;
   onAction: FeedbackHandler;
+  /** No cartão da página Tarefas: só o que está acontecendo. O pedido sai pela caixa do botão do cartão. */
   compact?: boolean;
   /** Ação principal da área (Precisa de você): botão cheio, respondido pelo número. */
   primary?: boolean;
@@ -43,13 +44,13 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
   // Aba pausada: o pedido vai junto com a retomada da conversa.
   const resumable = !!feedback && mode !== "off" && canResumeWith(session);
   const canSend = !!feedback && (!rule || (rule.request && !deliveryIssue && !resumable)) && (decision.action !== "blocked" || resumable);
-  if (!rule && !status && !canSend && !showPolicy) return null;
+  if (!rule && !status && !showPolicy && (compact || !canSend)) return null;
   return (
     <div className="feedback-controls" data-alert={!!deliveryIssue || undefined}>
       {rule && <span>{rule.label}{rule.request && session.status === "paused" ? " · Retome a sessão para conferir" : ""}</span>}
       {status && <span role="status">{status}</span>}
       {issue && <button className={primary ? "btn btn-accent btn-small" : "btn btn-ghost btn-xs"} data-act={primary || undefined} type="button" onClick={() => onAction(id, "open")}>Abrir terminal</button>}
-      {canSend && (
+      {canSend && (!compact || rule) && (
         // O nome diz o pedido que sai (com push, quando tem); a dica mostra o texto inteiro.
         <button className={primary ? "btn btn-accent btn-small" : "btn btn-ghost btn-xs"} data-act={primary || undefined} type="button" title={rule ? "Revisar o texto antes de enviar" : sent ? `${feedback.action}: ${feedback.message}` : feedback.message} onClick={() => onSend(feedback)}>
           {rule ? "Conferir pedido" : resumable ? resumeLabel(feedback.action) : sent ? "Repetir pedido" : feedback.action}

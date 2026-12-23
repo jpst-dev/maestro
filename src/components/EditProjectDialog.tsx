@@ -205,7 +205,7 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
           <summary>Avançado: builds no TeamCity e Jenkins</summary>
           <div className="advanced-body">
             <p className="muted small hint">
-              O quadro mostra o último build da branch de cada sessão e, se falhar, avisa o Claude com os testes e o fim do log. Conecte os
+              A página Tarefas usa o último build da branch de cada sessão e, se falhar, avisa o Claude com os testes e o fim do log. Conecte os
               servidores em Configurações › Integrações. Um por linha.
             </p>
             <label htmlFor="bd-teamcity">Configurações de build do TeamCity</label>

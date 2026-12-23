@@ -26,7 +26,7 @@ profundo) e **Café** (tons quentes, com a cor de ação areia).
 ## Princípios
 
 1. **Projeto à primeira vista.** Cor + sigla do projeto aparecem em todo lugar
-   que mostra uma sessão (barra lateral, aba, cabeçalho, quadro). É a razão de
+   que mostra uma sessão (barra lateral, aba, cabeçalho, Tarefas). É a razão de
    existir do app; nada pode competir com isso.
 2. **A atenção vai para o que precisa de você.** Só "Precisa de você" (laranja do logo) e
    "Erro" (vermelho) têm cor de estado. Trabalhando, terminou e pronta ficam
@@ -58,7 +58,7 @@ Use sempre a variável, nunca a cor ou o tamanho soltos.
 | Espaço | `--space-1` 4 · `-2` 8 · `-3` 12 · `-4` 16 · `-5` 20 · `-6` 24 · `-8` 32 (`--space-0` 2 só dentro de controle) | todo `padding`, `margin` e `gap`. Grade de 4 px: nada de 5, 6, 10, 14, 18 |
 | Controle | `--control-xs` 24 · `-sm` 28 · `-md` 32 · `-lg` 40 | altura de botão, campo, segmento, ícone |
 | Layout | `--titlebar-h` 40 · `--sidebar-w` 280 · `--sidebar-rail-w` 56 | medidas fixas do esqueleto |
-| Raio | `--radius-xs` 4 · `-sm` 6 · `--radius` 8 · `-lg` 12 · `-pill` | dentro de controle / controle pequeno / botão, campo, cartão / diálogo, raia / etiqueta |
+| Raio | `--radius-xs` 4 · `-sm` 6 · `--radius` 8 · `-lg` 12 · `-pill` | dentro de controle / controle pequeno / botão, campo, cartão / diálogo, cartão de tarefa / etiqueta |
 | Movimento | `--fast` (120 ms) | toda transição de hover e abertura |
 | Fonte | `--font-ui` `--font-title` `--font-mono` | interface / título de tela, de diálogo e nome do app / branch, caminho, atalho, código |
 | Tamanho | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 · `--text-lg` 16 · `--text-title` 18 · `--text-xl` 22 | metadado / secundário / corpo / título de área e de diálogo / título da tarefa / estado vazio. Campos herdam 14 do `:root`. Nada fora da escala |
@@ -95,10 +95,10 @@ Use a grade de 4 px, sempre por token. Os valores mais comuns:
 | Entre ícone e texto num botão ou linha | `--space-1` (4) a `--space-2` (8) |
 | Padding interno de linha, cartão, item de menu | `--space-2`/`--space-3` (8/12) |
 | Padding de painel (barra lateral, coluna) | `--space-3` (12) |
-| Padding horizontal de cabeçalho de área (sessão, quadro) | `--space-5` (20) |
+| Padding horizontal de cabeçalho de área (tarefa, páginas) | `--space-5` (20) |
 | Diálogo | `--space-6` (24) nas bordas, `--space-4` (16) entre grupos de campos, `--space-6` antes das ações |
 | Rótulo → campo / campo → dica | `--space-2` (8) / `--space-1` (4) |
-| Entre blocos de uma coluna (projetos, raias, cartões) | `--space-3` (12) |
+| Entre blocos de uma coluna (projetos, grupos) | `--space-3` (12) |
 
 Alinhamento: o botão da barra lateral na barra do app fica sobre o trilho.
 
@@ -127,7 +127,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
 
 - **Esqueleto:** barra lateral e faixa de cima sobre `--bg-deep`; o resto é
   um painel central só (`.center-panel`, `--panel`, borda de 1 px, raio
-  `--radius-lg`, 8 px de folga até a borda da janela). O quadro e as sessões
+  `--radius-lg`, 8 px de folga até a borda da janela). A página Tarefas e as sessões
   trocam dentro desse painel; a barra lateral nunca some. Na página da tarefa e em
   Precisa de você o painel encosta na borda da janela e a faixa de cima some.
 - **Barra lateral:** arraste a divisória (220 a 480 px); soltar abaixo de
@@ -155,7 +155,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   encostadas na direita, `"below-start"` à esquerda da tela, `"right"` no
   trilho da barra lateral.
 - **Segmentos:** `.segmented` (`--control-sm`; `--control-md` na barra
-  lateral); `.segmented-sm` para barras (Sessões/Quadro, Arquivos/Alterações).
+  lateral); `.segmented-sm` para barras (Quadro/Lista, Arquivos/Alterações).
 - **Dicas:** `data-tip` em controles (aparece em 0,3 s, no tema do app);
   `title` só para mostrar o texto inteiro de algo cortado com reticências.
 - **Menus:** `ActionMenu`. Ação destrutiva por último, depois de um separador,
@@ -171,13 +171,13 @@ A lista de elementos que recebem o hover padrão fica no começo de
   rótulo quando for o caso. Erro em `.error` logo acima das ações.
 - **Barra lateral:** de cima para baixo: marca e botão de recolher, Nova tarefa
   ao lado da busca (Ctrl+Shift+K; acha por título, branch, chave ou projeto, sem
-  ligar para acento), linhas Precisa de você (com a contagem) / Quadro /
+  ligar para acento), linhas Precisa de você (com a contagem) / Tarefas /
   MRs (contagem cinza: `.nav-count[data-calm]`, não pede nada) / Cards / Automações,
   a árvore e o pé. Fundo `--selected` na linha escolhida, sem faixa.
 - **Árvore da lateral:** cada nível traz o número do card. PDD e Bug (`.work-toggle`): título em
   cima, tipo e número embaixo; clicar só recolhe. História (`.story-toggle`): uma linha,
   com o número na frente. Tarefa (`.session-row`, 42 px): `TaskGlyph`, título
-  (`displayTitle`), número (ou "Sem card") com o estado em uma ou duas palavras, e a
+  (`taskTitle`), número (ou "Sem card") com o estado em uma ou duas palavras, e a
   sigla do projeto à direita, que dá lugar ao "…" no hover. Grupo recolhido mostra quantas
   precisam de você. Tarefa sem mexer há 3 dias, sem MR nem pedido (`isParked`), vai para
   "N paradas há dias", no fim; a que está aberta fica na árvore. A seção Projetos
@@ -195,7 +195,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   lado dos botões da janela: elas vão na linha de baixo.
 - **Linha do tempo (`DeliveryTrack`):** Código, MR, CI, Revisão, Merge e, com
   card do ME.PRO, QA. As etapas saem de `src/lib/deliverySteps.ts`, uma função
-  pura que segue as regras do Quadro; não calcule etapa em outro lugar. Nota
+  pura que segue as regras de `cardStatus`; não calcule etapa em outro lugar. Nota
   vazada = ainda não chegou; contorno = a vez dela; pulsando = andando; cheia =
   feita; com halo = pede você (âmbar para decidir, vermelho para falha, roxo
   para comentário). O motivo fica na dica. Cada etapa leva ao que existe nela.
@@ -264,15 +264,24 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Configurações:** página no lugar do conteúdo central (as sessões seguem
   rodando), seções à esquerda com "Voltar" (ou Esc). Cada mudança salva na
   hora; não há Salvar/Cancelar. Abre em Geral (Tema, abas ao abrir, avisos).
-- O **Quadro** reserva mais largura para “Precisa de você” quando há
-  pendências. O fundo âmbar identifica quem aguarda resposta. Resultados
-  e falhas mantêm rótulos e sinais de revisão. As raias Parada e Mergeado
-  aparecem quando têm sessões. Começam recolhidas com contagem se houver
-  trabalho nas demais raias. Cada escolha de expansão fica salva. Um
-  pedido de resposta mantém a raia aberta até sair desse estado.
-  Ao filtrar, as raias vazias saem do quadro comum. A visão por histórias
-  do PDD preserva as colunas alinhadas entre histórias. A classificação
-  continua em `src/lib/board.ts` (`cardStatus`).
+- **Tarefas (`Tasks`, `TaskCard`, `styles/tasks.css`):** uma coluna por etapa da entrega
+  (Desenvolvendo, Em revisão, Pronta para merge, Com o QA, Concluída); etapa vazia vira
+  uma tira de 84 px. A situação (Precisam de você, Falta o merge, Trabalhando, Esperando,
+  Paradas) é filtro, não coluna. Etapa, situação, ordem, motivo e ação saem de
+  `lib/taskList.ts`, que só projeta `deliverySteps`, `taskState` e a `decisionQueue`:
+  não crie outra fila nem calcule etapa na página.
+- **Cartão de tarefa:** sigla, número do card, tempo e "…"; título; de onde vem; estado
+  com ícone e uma frase do motivo; linha do tempo em miniatura e **uma ação só**. Parada
+  encolhe e vai para o fim da coluna. O título é o botão e o alvo dele cobre o cartão.
+  A ação que é uma pendência abre `TaskAsk` ali mesmo, a mesma caixa de Precisa de você:
+  o foco vai para a caixa, nunca para um botão de decisão, e volta à tarefa ao fechar.
+  Sem faixa, tom de coluna nem cor do projeto no fundo.
+- **Lista de tarefas (`TaskRow`):** as mesmas informações em colunas fixas; ao estreitar
+  somem Andamento, MR e Há, depois Card. **Agrupar por** Etapa, PDD e história ou
+  Projeto vale para as duas vistas; os quadradinhos do grupo são uma tarefa cada, na cor
+  do estado (vazado = ainda sem aba).
+- **Escolha entre várias num botão (`PickMenu`):** agrupar e filtrar por PDD ou projeto.
+  Mostra a escolha no próprio botão; até três opções curtas, prefira `.segmented`.
 
 ## Estados de tela
 
@@ -320,7 +329,6 @@ no navegador com projetos de exemplo, sem o Tauri. No console, `preview.task(...
 Movimento só onde há trabalho acontecendo, e tudo some com
 `prefers-reduced-motion`:
 
-- `.meter` (barras que sobem e descem): tarefas trabalhando, na lateral e no Quadro.
-- Brilho lento (`glow-attention`) no cartão que precisa de você, no chat e no quadro.
+- `.meter` (barras que sobem e descem): tarefas trabalhando, na lateral e em Tarefas.
+- Brilho lento (`glow-attention`) no cartão que precisa de você, no chat.
 - Nota da etapa em andamento, na linha do tempo da tarefa.
-- Quadro: uma luz corre na base do card que está trabalhando.

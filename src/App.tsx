@@ -13,7 +13,7 @@ import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
-import { displayTitle, projectsFromPaths } from "./lib/projects";
+import { displayTitle, projectsFromPaths, taskTitle } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
 import { applyActivity, notificationFor } from "./lib/attention";
 import { setUpdateChannel, useUpdateCheck } from "./lib/update";
@@ -21,7 +21,6 @@ import { applyTheme } from "./lib/theme";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
-import { ArchivedDialog } from "./components/ArchivedDialog";
 import { followupStarted, resumeRequest } from "./lib/restore";
 import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
 import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence";
@@ -74,13 +73,14 @@ import { launchArgs } from "./lib/model";
 import { agentName, codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
 import { Inbox } from "./components/Inbox";
+import type { AskPage } from "./components/InboxFocus";
 import { MergeRequests } from "./components/MergeRequests";
 import { Cards } from "./components/Cards";
 import type { CardComment, CardDetails } from "./components/CardPane";
 import { cardRows, countCards } from "./lib/cardList";
 import { useMyCards } from "./lib/useMyCards";
 import { changeRows, countOpen } from "./lib/mrList";
-import { Board } from "./components/Board";
+import { Tasks } from "./components/Tasks";
 import { useTaskMoves } from "./lib/useTaskMoves";
 import { useRules } from "./lib/automationApi";
 import { Automations } from "./components/Automations";
@@ -140,7 +140,6 @@ export default function App() {
   /** Sessão com PR mergeado sendo arquivada (diálogo aberto). */
   const [archiving, setArchiving] = useState<Session | null>(null);
   const [archived, setArchived] = useState<ArchivedSession[]>([]);
-  const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -274,7 +273,7 @@ export default function App() {
     narrow.addEventListener("change", follow);
     return () => narrow.removeEventListener("change", follow);
   }, []);
-  // Quem pede uma seção (fila, Quadro) abre os Detalhes sem mudar a escolha salva.
+  // Quem pede uma seção (fila, Tarefas) abre os Detalhes sem mudar a escolha salva.
   useEffect(() => {
     if (summaryRequest) setDetailsOpen(true);
   }, [summaryRequest]);
@@ -773,7 +772,7 @@ export default function App() {
     let prompt: string | null = null;
     if (!findMaestro(sessionsRef.current, key)) {
       const refs = extra?.files.length ? await invoke<string[]>("pdd_attach", { key, paths: extra.files }) : [];
-      // Barra lateral e Quadro não passam pelo editor: vale o modelo salvo em Configurações › Prompts.
+      // Barra lateral e Tarefas não passam pelo editor: vale o modelo salvo em Configurações › Prompts.
       const template = extra?.firstPrompt === undefined ? (await invoke<Record<string, string>>("templates_read").catch(() => ({}) as Record<string, string>)).maestro : null;
       prompt = maestroFirstPrompt(key, focus, { template, firstPrompt: extra?.firstPrompt, refs });
     }
@@ -1460,7 +1459,7 @@ export default function App() {
   };
   /** Pedido do chat para abrir um arquivo (ou a diferença dele) no editor. */
   const [codeRequest, setCodeRequest] = useState<{ sessionId: string; path: string; diff: boolean; n: number } | null>(null);
-  /** "Revisar alterações" no Quadro: abre a tarefa na aba Alterações. */
+  /** "Ver alterações": abre a tarefa na aba Alterações, já na lista do que mudou. */
   const [changesRequest, setChangesRequest] = useState<{ sessionId: string; n: number } | null>(null);
   // O painel nasce de novo a cada troca de sessão: o pedido vale só até sair dela.
   useEffect(() => {
@@ -1689,7 +1688,10 @@ export default function App() {
     setView("sessions");
     show?.(id);
   };
-  const openChanges = (id: string) => openTask(id, (x) => openTab(x, "changes"));
+  const openChanges = (id: string) => {
+    openTask(id, (x) => openTab(x, "changes"));
+    setChangesRequest((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
+  };
   /** Cada etapa leva ao que existe nela. */
   const onStep = (s: Session, step: Step) => {
     const cr = observedCr(mrs[s.id]);
@@ -1699,10 +1701,18 @@ export default function App() {
     if (step.id === "mr" || step.id === "merge") return void openUrl(cr.webUrl);
     openTask(s.id, revealReview);
   };
+  /** A caixa de resposta de uma pendência: a mesma em Precisa de você e na página Tarefas. */
+  const askPage: AskPage = {
+    states: bases.board, builds, feedbackMode: settings.feedbackMode, overrides, request: requestName,
+    onOpen: openDecision, onChanges: openChanges, onRetry: retryOpening, onFeedback: sendFeedback, onFeedbackAction,
+    onSeen: (id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s))),
+  };
   const taskPage = view === "sessions" && !pageOpen && !!current;
   const inboxPage = view === "inbox" && !pageOpen;
   const mrsPage = view === "mrs" && !pageOpen;
   const cardsPage = view === "cards" && !pageOpen;
+  // Os relatórios abrem por cima, com a barra da janela à vista.
+  const tasksPage = view === "board" && !pageOpen && !reportsOpen;
   const reviewPage = !!incoming.current && !pageOpen;
   const deliverable = sessions.filter((s) => s.kind !== "maestro");
   const mrRows = changeRows({ sessions: deliverable, states: mrs, builds, stepsOf, decisions });
@@ -1739,7 +1749,7 @@ export default function App() {
   ].filter((x): x is { kind: string; baseUrl: string } => !!x);
   const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null, teamcity ? "TeamCity" : null, jenkins ? "Jenkins" : null].filter((x): x is string => !!x);
 
-  // Esc sai do Quadro e das outras páginas, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
+  // Esc sai de Tarefas e das outras páginas, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
     if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs" && view !== "cards") || pageOpen || reportsOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1874,7 +1884,7 @@ export default function App() {
 
       <div className="main-column">
         {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e nas páginas novas, quem faz isso é o cabeçalho delas. */}
-        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !reviewPage && <div className="topbar" data-tauri-drag-region>
+        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !tasksPage && !reviewPage && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
           {tokenWarning && (
             <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
@@ -1899,7 +1909,7 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || reviewPage || undefined}>
+        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || reviewPage || undefined}>
           {settingsOpen && (
             <SettingsDialog
               leaveRef={settingsLeave}
@@ -1962,7 +1972,7 @@ export default function App() {
           {reportsOpen && !pageOpen && EDITION.mepro && <MeproReports agenda={agenda}
             key={String(meproAccount) + mepro}
             model={settings.model} effort={settings.effort} startRoutine={routineRequested.current && !scheduleRequested.current} startSchedule={scheduleRequested.current}
-            from={automationsOpen ? "Automações" : "Quadro"}
+            from={automationsOpen ? "Automações" : "Tarefas"}
             connected={mepro} meproUrl={settings.meproUrl} onBack={closeReports}
             previous={reports.draft} remember={value => { reports.draft = value; }}
             onResult={(kind, state) => {
@@ -1989,7 +1999,7 @@ export default function App() {
             destination={typeof reviewRoute === "string" ? null : reviewRoute}
             detailsOpen={detailsOpen} onDetails={showDetails} railOnly={sidebarCollapsed}
             gitlab={incoming.reviewAccount} onInterrupted={setPublicationReceipt}
-            inbox={incoming} mr={incoming.current} from={automationsOpen ? undefined : baseView === "board" ? "Quadro" : baseView === "inbox" ? "Precisa de você" : baseView === "mrs" ? mrsTitle : baseView === "cards" ? cardsTitle : undefined}
+            inbox={incoming} mr={incoming.current} from={automationsOpen ? undefined : baseView === "board" ? "Tarefas" : baseView === "inbox" ? "Precisa de você" : baseView === "mrs" ? mrsTitle : baseView === "cards" ? cardsTitle : undefined}
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {inboxPage && (
             <Inbox
@@ -1997,15 +2007,11 @@ export default function App() {
               selected={inboxItem}
               onSelect={setInboxItem}
               projects={projects}
-              states={bases.board}
-              builds={builds}
+              {...askPage}
               cards={meproCards}
               trees={trees}
-              feedbackMode={settings.feedbackMode}
-              overrides={overrides}
               stepsOf={stepsOf}
               working={sessions.filter((s) => s.status === "working").length}
-              request={requestName}
               railOnly={sidebarCollapsed}
               lastFact={lastHistoryFact}
               notice={(tokenWarning || receipt) && (
@@ -2020,15 +2026,9 @@ export default function App() {
                   )}
                 </div>
               )}
-              onOpen={openDecision}
               onTask={(id) => openTask(id)}
-              onChanges={openChanges}
               onStep={onStep}
-              onRetry={retryOpening}
-              onSeen={(id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s)))}
               onReview={openReview}
-              onFeedback={sendFeedback}
-              onFeedbackAction={onFeedbackAction}
               onBoard={() => setView("board")}
             />
           )}
@@ -2106,57 +2106,51 @@ export default function App() {
             />
           )}
           {baseView === "board" && (
-            <Board
-              hidden={pageOpen}
-              readNotice={readNotice}
+            <Tasks
+              hidden={pageOpen || view !== "board"}
               reportsOpen={reportsOpen}
-              onReports={() => openReports()}
               reviewOpen={!!incoming.current}
+              onReports={() => openReports()}
+              readNotice={readNotice}
               projects={projects}
-              sessions={deliverable}
-              trees={trees}
-              states={bases.board}
-              onBase={(id,key) => openDecision(id,key)}
-              builds={builds}
-              connected={connected}
-              checkedAt={checkedAt}
-              refreshing={refreshing}
+              sessions={sessions}
               cards={meproCards}
+              trees={trees}
+              decisions={decisions}
+              stepsOf={stepsOf}
+              stateOf={(s) => states.get(s.id)!}
+              ask={askPage}
+              book={custom.book}
               unconfirmedDeployments={settings.meproFlow === "off" ? undefined : taskMoves.unconfirmed}
               onMoveCard={taskMoves.manualMove}
+              connected={!!(github || gitlab)}
+              checkedAt={Math.max(0, ...Object.values(checkedAt)) || null}
+              refreshing={refreshing}
               onRefresh={() => {
                 refreshMrs();
                 retryMepro();
               }}
-              onOpen={(id) => {
-                setSelectedId(id);
-                setView("sessions");
-              }}
-              onReview={(id) => {
-                setSelectedId(id);
-                openTab(id, "changes");
-                setView("sessions");
-                setChangesRequest((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
-              }}
-              onBack={() => setView("sessions")}
-              backTo={current?.title}
               onConnect={() => setSettingsOpen(true)}
+              onOpen={(id) => openTask(id)}
+              onMerge={(id) => void openUrl(observedCr(mrs[id])!.webUrl)}
+              onArchive={async (id) => {
+                const s = sessions.find((x) => x.id === id);
+                if (s && (await confirmUnsaved([id], "Arquivar a sessão"))) setArchiving(s);
+              }}
+              menuFor={menuFor}
               onOpenMaestro={(key, story) =>
                 openMaestro(key, story)
                   .then(() => setView("sessions"))
                   .catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))
               }
-              feedbackMode={settings.feedbackMode}
-              book={custom.book}
-              feedbackOverrides={overrides}
-              onFeedback={sendFeedback}
-              onFeedbackAction={onFeedbackAction}
-              onArchive={async (id) => {
-                const s = sessions.find((x) => x.id === id);
-                if (s && (await confirmUnsaved([id], "Arquivar a sessão"))) setArchiving(s);
+              onNewTask={() => {
+                setDialogProjectId(null);
+                setDialogOpen(true);
               }}
-              archivedCount={archived.length}
-              onShowArchived={() => setArchivedOpen(true)}
+              archived={archived}
+              onForget={forgetArchived}
+              onHistory={(id) => (history.sessions[id] ? () => setHistoryOf({ id }) : undefined)}
+              railOnly={sidebarCollapsed}
             />
           )}
 
@@ -2166,7 +2160,7 @@ export default function App() {
             <TaskHeader
               session={current}
               project={currentProject}
-              title={current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : displayTitle(current.title, current.card?.key, currentProject.name, current.card ? meproCards[current.card.key]?.titulo : null)}
+              title={current.kind === "maestro" ? (meproCards[current.work?.key ?? ""]?.titulo ?? current.title) : taskTitle(current, meproCards, currentProject.name)}
               work={currentWhere && currentWhere.work.key !== current.card?.key
                 ? { ...currentWhere.work, title: currentWhere.workTitle && displayTitle(currentWhere.workTitle, null, currentProject.name) }
                 : null}
@@ -2487,11 +2481,11 @@ export default function App() {
               if (activeReplyId.current !== replying.id) return null;
               if (!s?.branch || !cr?.gitlab || replying.source !== reviewSource || !sameReplyTarget(replying.cr, cr) ||
                   cr.gitlab.branch !== s.branch || !gitlab?.scopes.includes("api")) {
-                return "A conta, a permissão ou o MR mudou. Cancele e atualize o quadro.";
+                return "A conta, a permissão ou o MR mudou. Cancele e atualize as tarefas.";
               }
               try {
                 const approved = replies.map(r => ({ ...r, lastNote: replying.cr.threads?.find(t => t.id === r.thread)?.lastNote }));
-                if (approved.some(r => !r.lastNote)) return "Fio não disponível. Ele pode estar resolvido ou aguardando o revisor. Atualize o quadro antes de responder.";
+                if (approved.some(r => !r.lastNote)) return "Fio não disponível. Ele pode estar resolvido ou aguardando o revisor. Atualize as tarefas antes de responder.";
                 const text = await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, expected: replying.cr.gitlab, replies: approved });
                 const edited = replies.some((r, i) => r.body !== replying.replies[i]?.body.trim() || r.resolve !== replying.replies[i]?.resolve);
                 finish(edited ? `${text} O usuário ajustou o texto ou o "resolvido" antes de enviar.` : text);
@@ -2527,18 +2521,6 @@ export default function App() {
           meproCard={mepro && meproKey(archiving) ? meproKey(archiving) : null}
           onConfirm={confirmArchive}
           onCancel={() => setArchiving(null)}
-        />
-      )}
-      {archivedOpen && (
-        <ArchivedDialog
-          list={archived}
-          projects={projects}
-          onForget={forgetArchived}
-          onHistory={(id) => (history.sessions[id] ? () => {
-            setArchivedOpen(false);
-            setHistoryOf({ id });
-          } : undefined)}
-          onClose={() => setArchivedOpen(false)}
         />
       )}
       {historyOf && (

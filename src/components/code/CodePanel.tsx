@@ -161,7 +161,7 @@ type Props = {
   searchSignal: number;
   /** Arquivo pedido de fora (ex.: "ver diferença" no chat); `n` muda a cada pedido. */
   openRequest?: { path: string; diff: boolean; n: number } | null;
-  /** Pedido para abrir as diferenças (o "Revisar alterações" do Quadro); muda a cada pedido. */
+  /** Pedido para abrir as diferenças (o "Ver alterações" de uma pendência); muda a cada pedido. */
   changesRequest?: number;
   /** A aba está na tela. */
   visible: boolean;

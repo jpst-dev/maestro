@@ -5,7 +5,7 @@
 Manter a integração por hooks como caminho principal e o terminal acessível quando a interface não puder interpretar a solicitação. Separar o contrato documentado das heurísticas de leitura de tela e histórico.
 
 - [x] Reproduzir aprovação, interrupção e retomada com exemplos sintéticos sem nomes de usuários, repositórios, credenciais ou conversas reais.
-- [x] Validar pedidos estruturados e perguntas completas antes de oferecer ações no chat e no quadro. Um pedido desconhecido deve voltar ao CLI sem decisão.
+- [x] Validar pedidos estruturados e perguntas completas antes de oferecer ações no chat e em Tarefas. Um pedido desconhecido deve voltar ao CLI sem decisão.
 - [x] Restringir a leitura da tela a menus reconhecíveis e conferir novamente a tela antes de escrever no PTY. Bloquear o envio do chat durante uma pergunta não reconhecida.
 - [x] Tratar interrupção sem concluir a tarefa nem liberar feedback automático. Verificar retomada, troca de conversa e blocos de histórico incompatíveis.
 - [x] Exercitar as duas edições e documentar versões, evidências e limites da validação local.
@@ -20,8 +20,8 @@ O teste local usa [amostras sintéticas](../dev/fixtures/claude-code.json) compa
 
 | Cenário | Comportamento verificado |
 |---|---|
-| Aprovação de Bash | O comando aparece no chat e no quadro. Um clique gera uma decisão. |
-| Pergunta parcial, ferramenta ou regra desconhecida | O hook é liberado sem decisão. O quadro não oferece aprovação e o chat permite abrir o terminal. |
+| Aprovação de Bash | O comando aparece no chat e em Tarefas. Um clique gera uma decisão. |
+| Pergunta parcial, ferramenta ou regra desconhecida | O hook é liberado sem decisão. A página Tarefas não oferece aprovação e o chat permite abrir o terminal. |
 | Menu numérico ou de confiança | Só formatos reconhecidos geram botões. Se a tela mudar antes do clique, o terminal abre sem receber teclas. |
 | Pedido entre o texto e o Enter | Durante a espera de 150 ms, um novo pedido bloqueia o Enter. O texto já digitado pode continuar no terminal. |
 | Interrupção | O hook deixa a sessão ociosa, sem sinalizar conclusão, e invalida pedidos daquela sessão. O marcador de histórico continua disponível para versões antigas. |

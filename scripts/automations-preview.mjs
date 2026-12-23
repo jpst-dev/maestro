@@ -33,9 +33,13 @@ try {
     await page.goto(url.href);
     await nav.waitFor();
     if (await page.locator(".sidebar[data-collapsed]").count()) await page.locator(".sidebar-top button").first().click();
-    await button("Quadro").click();
-    const filter = page.locator(".board-filter button").filter({ hasText: me ? /PI-5877/ : /Todos/ }).first();
-    if (me) await filter.click();
+    await button("Tarefas").click();
+    const picker = page.locator(".list-tools .pick");
+    if (me) {
+      await picker.click();
+      await page.getByRole("menuitemradio", { name: /PI-5877/ }).click();
+    }
+    const picked = await picker.innerText();
     const search = page.locator(".board-search input");
     await search.fill(me ? "6034" : "PAG");
     const saves = await calls("set:settings");
@@ -66,7 +70,7 @@ try {
     assert.equal(await calls("set:settings"), saves+1);
     assert.deepEqual(await modes.allInnerTexts(), me ? ["Desligado","Desligado","Perguntar"] : ["Desligado"]);
     await button("Configurações").click();
-    await button("Tarefas").click();
+    await page.locator(".settings-nav").getByRole("button", { name: "Tarefas" }).click();
     assert.equal(await page.locator("#feedback-mode").inputValue(), "off");
     await page.locator("#feedback-mode").selectOption("button");
     await nav.click();
@@ -140,13 +144,13 @@ try {
       assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter(k => k.startsWith("mepro_"))), []);
     }
     await page.keyboard.press("Escape");
-    await page.locator(".board").waitFor();
+    await page.locator(".tasks").waitFor();
     assert.equal(await search.inputValue(), me ? "6034" : "PAG");
-    assert.equal(await filter.getAttribute("aria-pressed"), "true");
+    assert.equal(await picker.innerText(), picked);
     if (me) {
       await button("Relatórios do ME.PRO").click();
-      await page.locator(".report-top").getByRole("button", { name: "Quadro" }).click();
-      await page.locator(".board-reports:focus").waitFor();
+      await page.locator(".report-top").getByRole("button", { name: "Tarefas" }).click();
+      await page.locator(".task-reports:focus").waitFor();
       assert.equal(await search.inputValue(), "6034");
     }
     await button("Recolher a barra lateral").click();
@@ -219,7 +223,7 @@ try {
   await custom.nth(1).getByText("Ativar").click();
   await page.getByText(/se sobrepõe/).waitFor();
   await page.keyboard.press("Escape");
-  await button("Quadro").click();
+  await button("Tarefas").click();
   await page.getByText(/Retome a sessão para conferir/).first().waitFor();
   assert.equal(await calls("pty_spawn"), initialSpawns);
   await page.evaluate(()=>window.preview.activity("r6","finished","Ok"));
@@ -310,7 +314,7 @@ try {
     await button("Salvar desligada").click();
     await confirm("Ativar");
     await page.keyboard.press("Escape");
-    await button("Quadro").click();
+    await button("Tarefas").click();
     await page.evaluate(()=>window.preview.activity("r1","finished","Ok"));
     await button("Conferir pedido").first().waitFor();
     assert.equal(await calls("pty_write"), 0);
@@ -334,13 +338,20 @@ try {
     const nav = page.locator(".nav-automations");
     url.search = "?retomar&comentarios&automacoes&" + scenario;
     await page.goto(url.href);
-    await button("Quadro").click();
-    const controls = page.locator(".board .feedback-controls");
+    await button("Tarefas").click();
+    const controls = page.locator(".tasks .feedback-controls");
     const safe = scenario === "account-error";
-    await controls.first().waitFor();
     if (safe) {
-      await controls.getByText("Retomar e pedir ajustes").nth(1).waitFor();
-      assert.equal(await controls.getByText("Retomar e pedir ajustes").count(), 2);
+      // O pedido abre no próprio cartão, um de cada vez.
+      const asks = page.locator(".task-card").getByRole("button", { name: "Ver comentários", exact: true });
+      await asks.nth(1).waitFor();
+      assert.equal(await asks.count(), 2);
+      for (const ask of await asks.all()) {
+        await ask.click();
+        await page.locator(".task-ask").getByText("Retomar e pedir ajustes").waitFor();
+        await page.keyboard.press("Escape");
+        await page.locator(".task-ask").waitFor({ state: "detached" });
+      }
     } else {
       await controls.getByText(/Confira o projeto e a conta/).nth(1).waitFor();
       assert.equal(await controls.getByText("Retomar e pedir ajustes").count(), 0);
@@ -363,11 +374,16 @@ try {
     offline.on("pageerror", error => errors.push(error.message));
     url.search = "?retomar&automacoes&disconnected" + (me ? "&qa-auto" : "") + rules;
     await offline.goto(url.href);
-    await offline.getByRole("button",{name:"Quadro",exact:true}).click();
+    await offline.getByRole("button",{name:"Tarefas",exact:true}).click();
     await offline.waitForFunction(() => window.__calls.automation_rules_inactive > 0);
     if (me) {
-      const controls = offline.locator(".board .feedback-controls");
-      await controls.getByText(rules ? /Confira o projeto e a conta/ : /Retomar e analisar retorno do QA/).first().waitFor();
+      const controls = offline.locator(".tasks .feedback-controls");
+      if (rules) await controls.getByText(/Confira o projeto e a conta/).first().waitFor();
+      else {
+        await offline.getByRole("button", { name: "Ver retorno", exact: true }).click();
+        await offline.locator(".task-ask").getByText(/Retomar e analisar retorno do QA/).waitFor();
+        await offline.keyboard.press("Escape");
+      }
       await offline.evaluate(()=>window.preview.activity("r1","finished","Ok"));
       if (!rules) await controls.getByText(/Pedido enviado ao terminal/).first().waitFor();
       else await offline.getByText(/Voltou do QA/).first().waitFor();

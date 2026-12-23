@@ -1,7 +1,7 @@
 /**
  * Linha do tempo da entrega: Código → MR → CI → Revisão → Merge → QA.
- * Função pura, a mesma no cabeçalho da tarefa e nas listas. Usa as regras do
- * Quadro (`cardStatus`): só MR da pessoa pede algo a ela, e um aviso que o
+ * Função pura, a mesma no cabeçalho da tarefa e nas listas. Usa as regras de
+ * `cardStatus`: só MR da pessoa pede algo a ela, e um aviso que o
  * agente já está tratando anda em vez de pedir.
  */
 import type { Session } from "../types";
@@ -69,7 +69,7 @@ export function deliverySteps({ session, state, builds: buildState, card, qa, re
     const blocker = buildBlocker(open, buildState);
     if (failed) {
       const fixing = handling(failed);
-      Object.assign(ci, fixing ? { state: "run", hint: open.ci === "failed" ? FIXING.ci : "Corrigindo build" }
+      Object.assign(ci, fixing ? { state: "run", hint: open.ci === "failed" ? FIXING.ci : FIXING.build }
         : { state: mine ? "you" : "now", tone: "danger", hint: open.ci === "failed" ? "CI falhou" : "Build falhou" });
     } else if (blocker) Object.assign(ci, { state: "now", hint: blocker });
     else if (worst === "running") Object.assign(ci, { state: "run", hint: "CI rodando" });
@@ -94,7 +94,7 @@ export function deliverySteps({ session, state, builds: buildState, card, qa, re
 
   const back = session.mepro?.back;
   if (qa && back) {
-    Object.assign(test, handling(backKey(session.mepro!)) ? { state: "run", hint: "Tratando o retorno" } : { state: "you", tone: "danger", hint: BACK_LABEL[back] });
+    Object.assign(test, handling(backKey(session.mepro!)) ? { state: "run", hint: FIXING.qa } : { state: "you", tone: "danger", hint: BACK_LABEL[back] });
   } else if (qa && merged) {
     Object.assign(test, card?.statusCategoria === "done" ? { state: "done", hint: card.status ?? undefined } : { state: "now", hint: card?.status ?? "Aguardando o QA" });
   }

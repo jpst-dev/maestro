@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardStatus, crFooter, daysToExpire, expiryWarning, laneSessions, type Build, type ChangeRequest } from "./board";
+import { cardStatus, crFooter, daysToExpire, expiryWarning, reviewCardStatus, type Build, type ChangeRequest } from "./board";
 import type { Session } from "../types";
 
 const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
@@ -67,11 +67,6 @@ describe("cardStatus", () => {
     expect(crFooter(cr({ provider: "gitlab", number: 42, draft: true }))).toBe("MR !42 · rascunho");
     expect(crFooter(cr({ state: "merged" }))).toBe("PR #52 · mergeado");
   });
-  it("Precisa de você em ordem de chegada", () => {
-    const s = (id: string, attentionAt?: number) => ({ id, status: "input", attentionAt }) as Session;
-    const list = [s("b", 20), s("a", 10), s("c")];
-    expect(laneSessions(list, "action", {}).map((x) => x.id)).toEqual(["a", "b", "c"]);
-  });
 });
 
 describe("prontidão do PR com builds externos", () => {
@@ -121,8 +116,7 @@ describe("prontidão do PR com builds externos", () => {
 
   it("a raia preserva o job configurado sem resultado", () => {
     const tab = { ...idle, id: "tab", projectId: "p", cwd: "x", title: "A", branch: "fix" };
-    const state = { tab: { expected, builds: [build], error: null } };
-    expect(laneSessions([tab], "review", { tab: { cr: approved } }, state)).toEqual([tab]);
+    expect(reviewCardStatus(tab, { cr: approved }, { expected, builds: [build], error: null }).lane).toBe("review");
   });
 });
 

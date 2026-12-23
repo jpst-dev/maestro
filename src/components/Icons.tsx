@@ -15,7 +15,6 @@ import {
   Layers,
   ArrowUp,
   Palette,
-  Columns3,
   Rows3,
   Archive,
   ArrowLeft,
@@ -27,8 +26,6 @@ import {
   FilePen,
   FilePenLine,
   Hand,
-  Flag,
-  ThumbsUp,
   LoaderCircle,
   ShieldAlert,
   ShieldCheck,
@@ -87,7 +84,6 @@ const make = (Icon: LucideIcon, size = 16) => () => <Icon size={size} strokeWidt
 
 export const ThemeIcon = make(Palette);
 export const PlusIcon = make(Plus);
-export const GroupLanesIcon = make(Columns3, 14);
 export const GroupRowsIcon = make(Rows3, 14);
 export const AgentIcon = make(Bot);
 export const CloseIcon = make(X, 12);
@@ -243,14 +239,6 @@ export const ModeIcon = ({ mode }: { mode: string | null }) => {
   return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
 };
 export const ArchiveIcon = make(Archive, 14);
-// Sinais do cartão do Quadro (pílulas de 20 px) e motivo de "Precisa de você".
-export const FlagIcon = make(Flag, 14);
-export const AlertIcon = make(CircleAlert, 14);
-export const SignalPrIcon = make(GitPullRequest, 12);
-export const SignalPassIcon = make(CircleCheck, 12);
-export const SignalFailIcon = make(CircleX, 12);
-export const SignalRunIcon = make(LoaderCircle, 12);
-export const SignalApprovedIcon = make(ThumbsUp, 12);
 /** Precisa de você: cada tipo de pendência tem sempre o mesmo desenho. */
 export const InboxNavIcon = make(Inbox);
 const INBOX_ICONS = {

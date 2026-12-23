@@ -127,7 +127,7 @@ try {
   for(const mode of ["blocked","residue","read-lock"]){
     url.search="?retomar&investigate="+mode+"&disconnected";
     await page.goto(url.href);
-    await button("Quadro").click();
+    await button("Tarefas").click();
     await enter("Ambientes locais");
     if(mode!=="blocked"){
       const label=mode==="residue"?/\.creating/:/em uso/;
@@ -153,7 +153,7 @@ try {
     await enter("Confirmar remoção");
     await dialog.getByText("Ambiente removido").waitFor();
     await escape();
-    await page.locator(".board-back:focus").waitFor();
+    await page.getByRole("button",{name:/^Todas/}).and(page.locator(":focus")).waitFor();
     assert.equal(await button("Ambientes locais").count(),0);
   }
   await open("blocked-reader");
@@ -161,7 +161,7 @@ try {
   await enter("Limpar ambiente");
   await enter("Confirmar remoção");
   await dialog.getByRole("alert").waitFor();
-  assert.match(await dialog.innerText(),/Quadro → Ambientes locais/);
+  assert.match(await dialog.innerText(),/Tarefas → Ambientes locais/);
   assert.match(await dialog.innerText(),/\.removing/);
   assert.doesNotMatch(await dialog.innerText(),/\/view/);
   assert.equal(await calls("confirm_cleanup"),1);
@@ -283,7 +283,7 @@ try {
   for(const state of ["disconnected","account-error"]){
     url.search="?retomar&comentarios&investigate=offline&"+state;
     await page.goto(url.href);
-    await button("Quadro").click();
+    await button("Tarefas").click();
     await enter("Ambientes locais");
     await dialog.getByText(/aaaaaaaa/).first().waitFor();
     assert.equal(await dialog.getByText("Conferir limpeza").count(),2);
@@ -396,7 +396,7 @@ try {
   await escape();
   await dialog.waitFor({state:"detached"});
   await leave();
-  await button("Quadro").click();
+  await button("Tarefas").click();
   await enter("Ambientes locais");
   await enter("Conferir limpeza");
   await enter("Cancelar");

@@ -129,11 +129,11 @@ const shots = {
     await page.waitForTimeout(400);
     return page;
   },
-  // Quadro: sessões por raia, juntando o estado do Claude com o do PR.
+  // Tarefas: cada tarefa na etapa da entrega em que está.
   async "03-quadro"() {
     const page = await open();
     await populate(page);
-    await page.getByRole("button", { name: /Quadro/ }).first().click();
+    await page.getByRole("button", { name: /^Tarefas/ }).first().click();
     await page.waitForTimeout(1500);
     await page.mouse.move(1430, 890);
     await page.waitForTimeout(300);
