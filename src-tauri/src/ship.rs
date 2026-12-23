@@ -730,7 +730,8 @@ mod tests {
         let (work, _) = sandbox("parcial");
         let dir = std::path::Path::new(&work);
         run(&work, &["config", "status.renames", "true"]).unwrap();
-        for (name, text) in [("fica.txt", "1"), ("some.txt", "1"), ("antigo.txt", "conteúdo longo o bastante para o git ver a troca de nome\n")] {
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        for (name, text) in [("sub/x.txt", "1"), ("fica.txt", "1"), ("some.txt", "1"), ("antigo.txt", "conteúdo longo o bastante para o git ver a troca de nome\n")] {
             std::fs::write(dir.join(name), text).unwrap();
         }
         run(&work, &["add", "-A"]).unwrap();
@@ -741,13 +742,12 @@ mod tests {
         run(&work, &["add", "fica.txt"]).unwrap(); // preparado pela pessoa, mas desmarcado
         std::fs::remove_file(dir.join("some.txt")).unwrap();
         run(&work, &["mv", "antigo.txt", "novo.txt"]).unwrap();
-        std::fs::create_dir(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("sub/[x]*.txt"), "novo").unwrap();
-        std::fs::write(dir.join("sub/outro.txt"), "novo").unwrap();
+        std::fs::write(dir.join("sub/[x].txt"), "novo").unwrap(); // lido como padrão, levaria junto o x.txt
+        std::fs::write(dir.join("sub/x.txt"), "2").unwrap();
 
         let all: Vec<String> = tauri::async_runtime::block_on(crate::files::git_changes(work.clone())).unwrap().into_iter().map(|c| c.path).collect();
-        assert_eq!(all, ["a.txt", "fica.txt", "novo.txt", "some.txt", "sub/[x]*.txt", "sub/outro.txt"]);
-        let picked: Vec<String> = ["a.txt", "novo.txt", "some.txt", "sub/[x]*.txt"].map(String::from).to_vec();
+        assert_eq!(all, ["a.txt", "fica.txt", "novo.txt", "some.txt", "sub/[x].txt", "sub/x.txt"]);
+        let picked: Vec<String> = ["a.txt", "novo.txt", "some.txt", "sub/[x].txt"].map(String::from).to_vec();
         // A sessão pode rodar numa subpasta: os caminhos continuam os da raiz.
         let sub = dir.join("sub").to_string_lossy().to_string();
         let tree = stage(&sub, Some(&picked)).unwrap().tree.clone();
@@ -757,8 +757,8 @@ mod tests {
 
         assert_eq!(run(&work, &["rev-parse", "HEAD^{tree}"]).unwrap().trim(), tree);
         let names = run(&work, &["show", "--name-status", "--no-renames", "--format=", "HEAD"]).unwrap();
-        assert_eq!(names.trim().lines().collect::<Vec<_>>(), ["M\ta.txt", "D\tantigo.txt", "A\tnovo.txt", "D\tsome.txt", "A\tsub/[x]*.txt"]);
-        assert_eq!(run(&work, &["status", "--porcelain", "-uall"]).unwrap().lines().collect::<Vec<_>>(), ["M  fica.txt", "?? sub/outro.txt"], "o que ficou de fora continua como estava");
+        assert_eq!(names.trim().lines().collect::<Vec<_>>(), ["M\ta.txt", "D\tantigo.txt", "A\tnovo.txt", "D\tsome.txt", "A\tsub/[x].txt"]);
+        assert_eq!(run(&work, &["status", "--porcelain", "-uall"]).unwrap().lines().collect::<Vec<_>>(), ["M  fica.txt", " M sub/x.txt"], "o que ficou de fora continua como estava");
     }
 
     #[test]
