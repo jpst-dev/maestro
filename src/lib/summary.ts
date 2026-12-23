@@ -6,7 +6,11 @@ import { describeTool, type TranscriptEntry } from "./chat";
 
 /** Arquivo alterado na branch (linhas `null` = binário). */
 export type FileStat = { path: string; added: number | null; removed: number | null };
-export type BranchSummary = { base: string | null; ahead: number; behind: number; files: FileStat[] };
+export type BranchSummary = {
+  base: string | null; ahead: number; behind: number; files: FileStat[];
+  counted: boolean; branch: string | null; baseRef: string | null;
+  headSha: string | null; baseSha: string | null; remoteSha: string | null;
+};
 
 /** Faixas do contexto: o Claude compacta sozinho em 100%. */
 export const contextLevel = (pct: number): "ok" | "warn" | "high" => (pct >= 85 ? "high" : pct >= 65 ? "warn" : "ok");

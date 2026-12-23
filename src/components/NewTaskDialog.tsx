@@ -15,9 +15,9 @@ import { EDITION } from "../lib/edition";
 import { CODEX_EFFORTS, codexEffortLabel, validCodexModel } from "../lib/codex";
 import type { Agent, Launch } from "../types";
 import type { Settings } from "../lib/storage";
-import type { MeproCard } from "../lib/mepro";
+import { meproReadError, type MeproCard } from "../lib/mepro";
 import { displayTitle } from "../lib/projects";
-import { BUG_TASK_TOKEN, bugPlan, classifiedLabel, classifyCard, dialogAction, findBugTask, investigationPlan, investigationPrompt, meproApi, type Classified } from "../lib/work";
+import { BUG_TASK_TOKEN, bugPlan, classifiedLabel, readTaskCard, dialogAction, findBugTask, investigationPlan, investigationPrompt, meproApi, type Classified } from "../lib/work";
 
 type Props = {
   projects: Project[];
@@ -46,6 +46,15 @@ type Classification = { key: string; c: Classified; bugChildren: MeproCard[] };
 
 /** O que foi lido da origem: nada a ler, lendo, lido ou erro. */
 type Details = { key: string } & ({ loading: true } | { issue: IssueDetails | null } | { error: string });
+
+export function CardReadNotice({ error, retry, deferred }: { error: string; retry: () => void; deferred?: boolean }) {
+  return <div className="mepro-read-error" data-deferred={deferred || undefined} role="status">
+    <span>{error}</span>
+    <button type="button" className="btn btn-small btn-ghost" onClick={retry}>
+      {deferred ? "Atualizar agora" : "Tentar novamente"}
+    </button>
+  </div>;
+}
 
 export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnected, meproConnected, onCreate, onOpenMaestro, maestroKeys, cardKeys, investigations, onCancel }: Props) {
   const meproUrl = settings.meproUrl;
@@ -85,9 +94,21 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   const [templates, setTemplates] = useState<Partial<Record<TemplateOrigin | "maestro", string>>>({});
   useEffect(() => void invoke<Partial<Record<TemplateOrigin | "maestro", string>>>("templates_read").then(setTemplates, () => {}), []);
   const [myCards, setMyCards] = useState<MeproCard[]>([]);
+  const [myError, setMyError] = useState("");
+  const [myAttempt, setMyAttempt] = useState(0);
   useEffect(() => {
-    if (meproConnected) invoke<MeproCard[]>("mepro_my_cards").then(setMyCards).catch(() => {});
-  }, [meproConnected]);
+    let active = true;
+    if (!meproConnected) { setMyCards([]); setMyError(""); return; }
+    invoke<MeproCard[]>("mepro_my_cards").then(value => {
+      if (active) { setMyCards(value); setMyError(""); }
+    }).catch(error => {
+      if (!active) return;
+      const issue = meproReadError(error);
+      if (issue.denied) setMyCards([]);
+      setMyError(issue.text);
+    });
+    return () => { active = false; };
+  }, [meproConnected, myAttempt]);
 
   useEffect(() => {
     ref.current?.showModal();
@@ -160,19 +181,26 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
   // Card do ME.PRO: descobre o tipo (PDD, Bug…) para escolher o caminho.
   const cardKey = source?.kind === "card" && meproConnected ? source.key : null;
   const [classification, setClassification] = useState<Classification | null>(null);
+  const [cardError, setCardError] = useState("");
+  const [cardAttempt, setCardAttempt] = useState(0);
   useEffect(() => {
+    setCardError("");
+    setClassification(null);
     if (!cardKey) return;
     let alive = true;
     const timer = window.setTimeout(async () => {
-      const c = await classifyCard(cardKey, meproApi);
-      const bugChildren = c.kind === "bug" ? await meproApi.children(c.work.key).catch(() => []) : [];
-      if (alive) setClassification({ key: cardKey, c, bugChildren });
+      try {
+        const result = await readTaskCard(cardKey, meproApi);
+        if (alive) setClassification(result);
+      } catch (error) {
+        if (alive) setCardError(meproReadError(error).text);
+      }
     }, 350);
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [cardKey]);
+  }, [cardKey, cardAttempt]);
   const classified = classification && classification.key === cardKey ? classification.c : null;
   const classifying = !!cardKey && !classified;
   const action = dialogAction(classified);
@@ -405,6 +433,9 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
             />
           </div>
         </div>
+        {cardKey && cardError
+          ? <CardReadNotice error={cardError} retry={() => setCardAttempt(n => n + 1)} />
+          : myError && <CardReadNotice error={myError} retry={() => setMyAttempt(n => n + 1)} />}
         {source && source.kind !== "name" && (
           <p className="muted small hint source-hint">
             <span className="source-kind">{SOURCE_HINT[source.kind]}</span>{" "}
@@ -424,7 +455,7 @@ export function NewTaskDialog({ projects, defaultProjectId, settings, jiraConnec
               // O Primeiro pedido, logo abaixo, já mostra o que o Claude recebe: aqui fica só o que foi reconhecido.
               null
             )}
-            {classifying && <> · lendo o card no ME.PRO…</>}
+            {classifying && !cardError && <> · lendo o card no ME.PRO…</>}
             {source.kind === "jira" && !issue && !jiraConnected && <>· conecte o Jira nas Configurações para trazer o texto.</>}
             {issue && (
               <>

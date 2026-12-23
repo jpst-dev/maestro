@@ -1,3 +1,4 @@
+import { states as routineStates, useRoutineSchedule } from "./lib/useRoutineSchedule";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "./lib/diagnostics";
 import { listen } from "@tauri-apps/api/event";
@@ -5,7 +6,7 @@ import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, firstMessage, reuseTarget, type TaskPlan } from "./lib/source";
-import { bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, whereOf, workOf } from "./lib/work";
+import { backgroundMeproApi, bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, restoreWork, whereOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
 import { runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
 import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
@@ -27,7 +28,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar, type Filter } from "./components/Sidebar";
-import { decisionQueue, nextDecision, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
+import { PublicationReceipt } from "./components/ReviewPublishDialog";
+import type { Outcome as PublicationOutcome } from "./lib/reviewPublication";
+import { ReviewSession } from "./components/ReviewSession";
+import { useIncomingReviews } from "./lib/useIncomingReviews";
+import { composeInbox, filterReviews, needsReview, nextItem, type InboxItem } from "./lib/reviewInbox";
+import { useBaseNotices } from "./lib/useBaseNotices";
+import { decisionQueue, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
 import { matchesSearch } from "./lib/search";
 import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
@@ -50,7 +57,7 @@ import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
 import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
-import { NewTaskDialog } from "./components/NewTaskDialog";
+import { CardReadNotice, NewTaskDialog } from "./components/NewTaskDialog";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { newRisks, RISK_CHANGED, type Safety } from "./lib/safety";
 import { OpeningView } from "./components/OpeningView";
@@ -67,18 +74,24 @@ import { launchArgs } from "./lib/model";
 import { codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
 import { Board } from "./components/Board";
-import { acceptedStatus, evidencePrompt, meproKey, mrEvent, nextStatus, parentStatus, trackCard, WAITING_BUILD, type MeproCard, type MeproEvent } from "./lib/mepro";
+import { useTaskMoves } from "./lib/useTaskMoves";
+import { useRules } from "./lib/automationApi";
+import { Automations } from "./components/Automations";
+import { MeproReports } from "./components/MeproReports";
+import { listAutomations, recentActivity, reportActivity, updateLegacy, type Activity, type ReviewTarget } from "./lib/automations";
+import { clearReportFilters, type ReportDraft } from "./lib/reportFilters";
+import { evidencePrompt, meproKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { useFeedback } from "./lib/useFeedback";
-import type { FeedbackHandler } from "./components/FeedbackControls";
+import { RuleRequestDialog, type FeedbackHandler } from "./components/FeedbackControls";
 import { applyFeedbackAction } from "./lib/feedback";
 import { flushSync } from "react-dom";
 import { deliverDelegation, noteUserInput } from "./lib/feedbackDelivery";
 import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
-import { describeFact, lastFact } from "./lib/sessionHistory";
+import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
-import { cardStatus, crKind, crOf, crRef, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
+import { cardStatus, crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, threadsKey, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, ChatIcon, CloseIcon, SidePanelIcon, CopyIcon, FolderIcon, LinkIcon, TerminalIcon } from "./components/Icons";
 import { clamp, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag } from "./lib/layout";
 import { ActionMenu, type MenuItem } from "./components/ActionMenu";
@@ -115,6 +128,9 @@ function restartSession(s: Session): Session {
   };
 }
 
+type ReadIssue = ReturnType<typeof meproReadError>;
+const NO_CARDS: Record<string, MeproCard> = {};
+
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   /** Projetos mais o interno das abas maestro, para achar o projeto de qualquer sessão. */
@@ -149,25 +165,109 @@ export default function App() {
   useEffect(() => {
     if (loaded) setUpdateChannel(settings.updateChannel);
   }, [loaded, settings.updateChannel]);
-  const [view, setView] = useState<"sessions" | "board">("sessions");
+  const [baseView, setBaseView] = useState<"sessions" | "board">("sessions");
+  const [reviewRoute, setReviewRoute] = useState<string | ReviewTarget | null>(null);
+  const openedReview = typeof reviewRoute === "string" ? reviewRoute : reviewRoute?.review ?? null;
+  const reviewTrigger = useRef<HTMLElement | null>(null);
+  const restoreReviewFocus = useRef(false);
+  const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [reportsOpen, setReportsOpen] = useState(false);
+  const reportTrigger = useRef<HTMLElement | null>(null);
+  const routineRequested = useRef(false);
+  const scheduleRequested = useRef(false);
+  const openReports = (routine = false,schedule=false) => {
+    scheduleRequested.current=schedule;
+    routineRequested.current = routine;
+    reportTrigger.current = routine ? document.querySelector(".rule-new") :
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setReportsOpen(true);
+  };
+  const closeReports = () => {
+    setReportsOpen(false);
+    requestAnimationFrame(() => reportTrigger.current?.focus());
+  };
+  const view = openedReview ? "review" : automationsOpen ? "automations" : baseView;
+  const closeAutomations = () => {
+    setReportsOpen(false);
+    setAutomationsOpen(false);
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".sidebar .nav-automations")?.focus());
+  };
+  // A seleção pode mudar ao fechar uma sessão em segundo plano.
+  // Só uma navegação explícita deve sair da revisão e cancelar sua análise.
+  const setView: typeof setBaseView = next => {
+    setReportsOpen(false);
+    setAutomationsOpen(false);
+    setReviewRoute(null);
+    setBaseView(next);
+  };
+  const focusReview = (target: string | ReviewTarget | null) => {
+    if (target && document.activeElement instanceof HTMLElement) reviewTrigger.current = document.activeElement;
+    restoreReviewFocus.current = !target && !!openedReview;
+    if (target) setReportsOpen(false);
+    setReviewRoute(target);
+  };
+  // O terminal agenda o próprio foco ao voltar a ficar visível.
+  // Restaurar a linha que abriu a revisão depois desse efeito dos filhos.
+  useEffect(() => {
+    if (openedReview || !restoreReviewFocus.current) return;
+    restoreReviewFocus.current = false;
+    const trigger = reviewTrigger.current;
+    const frame = requestAnimationFrame(() => {
+      if (trigger?.isConnected && !trigger.matches(":disabled") && trigger.getClientRects().length) trigger.focus();
+      else document.querySelector<HTMLElement>(".incoming-toggle:not(:disabled), .incoming header .incoming-text, .nav-row[aria-pressed='true']")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [openedReview]);
+
   // GitLab: token guardado (undefined = ainda conferindo) e MR de cada sessão.
+  const [publicationReceipt,setPublicationReceipt]=useState<PublicationOutcome[]>();
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
+  const [gitlabFailed, setGitlabFailed] = useState(false);
+  const gitlabAttempt = useRef(0);
+  const checkGitlab = (baseUrl: string) => {
+    const attempt = ++gitlabAttempt.current;
+    void invoke<TokenInfo | null>("gitlab_status", { baseUrl }).then(info => {
+      if (gitlabAttempt.current !== attempt) return;
+      setGitlabFailed(false);
+      setGitlab(info);
+    }, () => {
+      if (gitlabAttempt.current !== attempt) return;
+      setGitlabFailed(true);
+      setGitlab(null);
+    });
+  };
   const [github, setGithub] = useState<TokenInfo | null | undefined>(undefined);
   const [jira, setJira] = useState<TokenInfo | null | undefined>(undefined);
   const [teamcity, setTeamcity] = useState<TokenInfo | null | undefined>(undefined);
   const [jenkins, setJenkins] = useState<TokenInfo | null | undefined>(undefined);
   // ME.PRO: token guardado e os cards das sessões (status e responsável).
-  const [mepro, setMepro] = useState(false);
-  const meproRef = useRef(mepro);
-  meproRef.current = mepro;
+  const [meproStored, setMepro] = useState(false);
+  const meproEnabled = EDITION.mepro || !!settings.meproUrl;
+  const mepro = meproEnabled && meproStored;
+  const [cardsAt, setCardsAt] = useState(0);
+  const [cardError, setCardError] = useState<ReadIssue | null>(null);
+  const [treeError, setTreeError] = useState<ReadIssue | null>(null);
+  const [retryTrees, setRetryTrees] = useState(0);
+  const manualTreeRead = useRef(false);
+  const [meproAccount, setMeproAccount] = useState(0);
+  const reports = useMemo<{ draft?: ReportDraft; runs: Activity[] }>(() => ({ runs: [] }),
+    [meproAccount, mepro, settings.meproUrl]);
+  const [cardConnection, setCardConnection] = useState(0);
+  const cardRead = useRef(0);
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
-  const meproCardsRef = useRef(meproCards);
-  meproCardsRef.current = meproCards;
+  // Conservar os cards na tela, mas suspender ações até confirmar a leitura.
+  const verifiedCards = cardError ? NO_CARDS : meproCards;
   const reviewSource = useMemo(() => ({
     connected: !!(github || gitlab), githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl,
     teamcity: !!teamcity, jenkins: !!jenkins, teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl,
   }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
   const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
+  const custom = useRules(gitlab, settings.gitlabUrl, gitlabFailed, () => checkGitlab(settings.gitlabUrl),
+    reason => { incoming.connectionLost(reason); }, projects.some(p=>settings.reviewProjects?.includes(p.id)));
+  const taskMoves = useTaskMoves({
+    book: custom.book,
+    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards,
+  }, setMeproCards);
   // Painel de código ao lado do terminal.
   // Coluna de arquivos sempre na direita (recolhida em trilho); o editor só
   // abre ao abrir um arquivo. O painel informa o que está aberto.
@@ -227,10 +327,7 @@ export default function App() {
       setSelectedId(restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
       setLoaded(true);
       loadArchived().then(setArchived).catch(() => {});
-      invoke<TokenInfo | null>("gitlab_status", { baseUrl: st.gitlabUrl })
-        .then(setGitlab)
-        .catch(() => setGitlab(null));
-      invoke<boolean>("mepro_status").then(setMepro).catch(() => {});
+      checkGitlab(st.gitlabUrl);
       invoke<TokenInfo | null>("github_status", { baseUrl: st.githubUrl })
         .then(setGithub)
         .catch(() => setGithub(null));
@@ -252,8 +349,20 @@ export default function App() {
     });
   }, []);
 
+  const savedOrigins = useRef<string | null>(null);
   useEffect(() => {
-    if (loaded) saveProjects(projects);
+    if (!loaded) return;
+    const paths = JSON.stringify(projects.map(p => [p.id, p.path]));
+    const changed = savedOrigins.current !== null && paths !== savedOrigins.current;
+    let current = true;
+    void saveProjects(projects).then(() => {
+      if (!current) return;
+      savedOrigins.current = paths;
+      if (changed && custom.book?.rules.some(r => r.mode === "ask" && (r.trigger === "qa" || r.trigger === "taskFlow"))) {
+        custom.reload();
+      }
+    });
+    return () => { current = false; };
   }, [projects, loaded]);
 
   // Abas abertas e a conversa de cada uma, para retomar ao reabrir o app.
@@ -345,7 +454,16 @@ export default function App() {
       }),
       // Clique numa notificação: abre a sessão dela.
       listen<string>("notification://open", ({ payload }) => {
-        if (sessionsRef.current.some((s) => s.id === payload)) setSelectedId(payload);
+        const show = () => {
+          if (!sessionsRef.current.some(s => s.id === payload)) return;
+          setSettingsOpen(false);
+          setOnboardingOpen(false);
+          setSelectedId(payload);
+          setView("sessions");
+          selectTab(payload, "claude");
+        };
+        if (settingsLeave.current) settingsLeave.current(show);
+        else show();
       }),
       listen<Omit<Usage, "receivedAt"> & { id: string }>("pty://usage", ({ payload }) => {
         const { id, ...usage } = payload;
@@ -415,6 +533,8 @@ export default function App() {
       return next;
     });
   const onGitlab = (info: TokenInfo | null, url: string) => {
+    gitlabAttempt.current++;
+    setGitlabFailed(false);
     patchSettings({ gitlabUrl: url });
     setGitlab(info);
   };
@@ -426,9 +546,24 @@ export default function App() {
     patchSettings({ jiraUrl: url });
     setJira(info);
   };
+  useEffect(() => {
+    if (!loaded || !meproEnabled) return;
+    let active = true;
+    invoke<boolean>("mepro_status").then(connected => { if (active) setMepro(connected); }).catch(() => {});
+    return () => { active = false; };
+  }, [loaded, meproEnabled, meproAccount]);
   const onMepro = (connected: boolean) => {
+    clearReportFilters();
     setMepro(connected);
-    if (!connected) setMeproCards({});
+    cardRead.current++;
+    triedWorkRef.current = new Map();
+    setMeproAccount(n => n + 1);
+    setCardError(null);
+    setTreeError(null);
+    setCardConnection(0);
+    setCardsAt(0);
+    setTrees({});
+    setMeproCards({});
   };
 
   // Pasta escolhida em "Adicionar projeto": um repositório vira projeto na hora;
@@ -457,6 +592,7 @@ export default function App() {
     let worktreePath: string | undefined;
     let root: string | undefined;
     let wtWarning: string | undefined;
+    let taskBase: Session["taskBase"];
     // Receita do repositório (.claude-workspace.json) vale mais que a do app.
     const repoConfig = await invoke<RepoConfig | null>("repo_config_read", { repo: project.path }).catch(() => null);
     const fromRepo = recipeFromRepo(repoConfig);
@@ -484,6 +620,7 @@ export default function App() {
       branch = wt.branch;
       root = wt.root;
       wtWarning = wt.warning;
+      if (!target.existing && branch && wt.base) taskBase = {branch, target:wt.base};
       opening?.step("worktree", { state: "done", label: "Worktree criada", detail: wt.branch ?? target.branch });
     } else if (target.kind === "existing") {
       cwd = worktreePath = target.path;
@@ -533,14 +670,13 @@ export default function App() {
     const links = worktreePath && allLinks.length ? allLinks : undefined;
     const prep: PrepState | undefined = prepare ? { step: "Preparando a worktree", done: false, problems: [] } : undefined;
     const waitForSetup = prepare && !!script && orca.waitForSetup;
-    const session: Session = { id, projectId, title, branch, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: launch?.agent === "codex" ? "terminal" : settings.defaultView, launch, permissionMode: launch?.mode ?? undefined, ...(launch?.agent === "codex" && { agent: "codex" as const }), ...(plan.investigation && { kind: "investigation" as const }) };
+    const session: Session = { id, projectId, title, branch, taskBase, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: launch?.agent === "codex" ? "terminal" : settings.defaultView, launch, permissionMode: launch?.mode ?? undefined, ...(launch?.agent === "codex" && { agent: "codex" as const }), ...(plan.investigation && { kind: "investigation" as const }) };
     // A aba provisória vira a de verdade (mesmo id); se ela foi fechada no meio, nada abre.
     if (opening) {
       if (!sessionsRef.current.some((s) => s.id === id)) return session;
       setSessions((prev) => prev.map((s) => (s.id === id ? session : s)));
     } else setSessions((prev) => [...prev, session]);
-    const key = meproKey(session);
-    if (key && meproRef.current) moveCard(key, "open");
+    taskMoves.opened(session, plan.investigation ? "investigation" : target.kind === "new-worktree" && !target.existing ? "new" : "reused");
     if (prepare) invoke("worktree_prepare", { id, main: project.path, worktree: cwd, recipe: backend });
     if (select) {
       setSelectedId(id);
@@ -619,7 +755,7 @@ export default function App() {
     const [pdd, docs, tree] = await Promise.all([
       invoke<MeproCard>("mepro_issue", { key }),
       invoke<string>("mepro_docs", { key }).catch(() => ""),
-      invoke<MeproCard[]>("mepro_tree", { key }).catch(() => []),
+      invoke<MeproCard[]>("mepro_tree", { key }),
     ]);
     const cwd = await invoke<string>("pdd_prepare", { key, content: pddMarkdown(pdd, docs, tree, sessionsRef.current) });
     // Aba que já existe só recebe foco (o PDD.md acima já foi atualizado): nada é copiado nem enviado de novo.
@@ -649,62 +785,14 @@ export default function App() {
     setDialogOpen(false);
   });
 
-  // Status do card no ME.PRO: abrir a aba tira de To Do; mergear o MR leva a
-  // Waiting for Build. Cada movimento é tentado uma vez por execução do app.
-  const movedRef = useRef(new Set<string>());
-  // Movimentos que falharam (o erro já foi mostrado).
-  const failedRef = useRef(new Set<string>());
-  // `manual`: o clique no quadro já é a confirmação, e vale mesmo com o automático desligado.
-  const moveCard = useCallback(async (key: string, event: MeproEvent, known?: MeproCard, manual = false) => {
-    const flow = manual ? "auto" : settingsRef.current.meproFlow;
-    const id = `${key}:${event}`;
-    if (manual) movedRef.current.delete(id);
-    // Depois de uma falha, só o mover manual tenta de novo (senão a pergunta e o erro voltariam a cada minuto).
-    if (flow === "off" || movedRef.current.has(id) || (!manual && failedRef.current.has(id))) return;
-    movedRef.current.add(id);
-    const card = known ?? (await invoke<MeproCard[]>("mepro_cards", { keys: [key] }).catch(() => []))[0];
-    const next = nextStatus(card, event);
-    if (!card || !next) return;
-    // O nome muda por projeto (Code Review no PD/PF): confere com o que o card aceita.
-    const destinos = await invoke<string[]>("mepro_transitions", { key }).catch(() => null);
-    const to = acceptedStatus(next, destinos);
-    if (!to) return;
-    if (flow === "ask") {
-      const why = { open: `Você abriu uma aba para o card ${key}.`, review: `O MR do card ${key} está aberto para revisão.`, merged: `O MR do card ${key} foi mergeado.`, deployed: `O código do card ${key} chegou ao trunk.` }[event];
-      const ok = await ask(`${why} Mover de "${card.status}" para "${to}" no ME.PRO?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
-      if (!ok) return;
-    }
-    try {
-      const status = await invoke<string>("mepro_transition", { key, status: to });
-      setMeproCards((prev) => ({ ...prev, [key]: { ...card, status, statusCategoria: "in_progress" } }));
-      failedRef.current.delete(id);
-      if (card.paiKey) moveParent(card.paiKey, key, status).catch(() => {});
-    } catch (e) {
-      movedRef.current.delete(id);
-      failedRef.current.add(id);
-      message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
-    }
-  }, []);
-
-  // O pai (Bug, tarefa do PD, história) acompanha quando todas as filhas chegaram
-  // ao mesmo status. Sempre pergunta, mesmo no "mover sozinho": é outro card.
-  const moveParent = async (parentKey: string, childKey: string, to: string) => {
-    if (settingsRef.current.meproFlow === "off") return;
-    const [parent, children] = await Promise.all([invoke<MeproCard>("mepro_issue", { key: parentKey }), invoke<MeproCard[]>("mepro_children", { key: parentKey })]);
-    const list = children.map((c) => (c.key === childKey ? { ...c, status: to, statusCategoria: "in_progress" } : c));
-    const next = parentStatus(parent, list, to);
-    if (!next) return;
-    const dest = acceptedStatus(next, await invoke<string[]>("mepro_transitions", { key: parentKey }).catch(() => null));
-    if (!dest) return;
-    const others = list.length > 1 ? `As ${list.length} tarefas de ${parentKey} estão` : `A tarefa ${childKey} está`;
-    const ok = await ask(`${others} em "${to}" ou adiante. Mover ${parentKey} de "${parent.status}" para "${dest}" também?`, { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
-    if (!ok) return;
-    await invoke<string>("mepro_transition", { key: parentKey, status: dest }).catch((e) => message(`Não deu para mover o card ${parentKey}: ${e}`, { title: "ME.PRO", kind: "error" }));
+  const visitMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => {
+    if (openedReview || automationsOpen) setView("sessions");
+    return openMaestro(key, focus, extra);
   };
 
   // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
   // é registrado uma vez; o estado atual vem por esta ref.
-  const [replying, setReplying] = useState<{ sessionId: string; replies: ThreadReplyInput[]; resolve: (text: string) => void } | null>(null);
+  const [replying, setReplying] = useState<{ sessionId: string; cr: ChangeRequest; source: typeof reviewSource; replies: ThreadReplyInput[]; resolve: (text: string) => void } | null>(null);
   const mcpRef = useRef<Omit<McpContext, "sessionId">>(null!);
   mcpRef.current = {
     projects: allProjects,
@@ -779,7 +867,7 @@ export default function App() {
     // Resposta aos fios do MR: sempre passa pela janela, com o texto editável.
     replyThreads: gitlab
       ? (sessionId, replies) =>
-          new Promise<string>((resolve) => setReplying({ sessionId, replies, resolve }))
+          new Promise<string>((resolve) => setReplying({ sessionId, cr: crOf(mrs[sessionId])!, source: reviewSource, replies, resolve }))
       : undefined,
     // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
     // (confere o que se perderia); sem, uma pergunta simples.
@@ -824,11 +912,26 @@ export default function App() {
 
   // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: 1 chamada só.
   const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent, s.work?.key]).filter((k): k is string => !!k))].sort().join(",");
-  const refreshCards = useCallback(async () => {
+  const refreshCards = useCallback(async (polling = true) => {
     if (!mepro || !meproKeys) return;
-    const list = await invoke<MeproCard[]>("mepro_cards", { keys: meproKeys.split(",") }).catch(() => null);
-    if (!list) return;
-    const byKey = Object.fromEntries(list.map((c) => [c.key, c]));
+    const read = ++cardRead.current;
+    const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys: meproKeys.split(","), polling }).catch(error => {
+      if (read !== cardRead.current) return null;
+      const issue = meproReadError(error);
+      setCardError(issue);
+      if (issue.denied) {
+        setMeproCards({});
+        setTrees({});
+        setCardConnection(0);
+        setCardsAt(0);
+      }
+      return null;
+    });
+    if (!batch || read !== cardRead.current) return;
+    setCardError(null);
+    setCardConnection(batch.connection);
+    setCardsAt(Date.now());
+    const byKey = Object.fromEntries(batch.cards.map((c) => [c.key, c]));
     setMeproCards(byKey);
     // Volta do QA ou card reaberto: marca a sessão, que vai para "Precisa de você".
     setSessions((prev) => {
@@ -843,74 +946,74 @@ export default function App() {
       });
       return changed ? next : prev;
     });
-  }, [mepro, meproKeys]);
+  }, [mepro, meproKeys, meproAccount]);
   useEffect(() => {
     refreshCards();
-    const timer = window.setInterval(refreshCards, 120_000);
+    const timer = window.setInterval(() => refreshCards(), 120_000);
     return () => window.clearInterval(timer);
   }, [refreshCards]);
-  useEffect(() => {
-    if (!mepro) return;
-    for (const s of sessionsRef.current) {
-      const key = meproKey(s);
-      const event = mrEvent(crOf(mrs[s.id]));
-      if (key && event && meproCards[key]) moveCard(key, event, meproCards[key]);
-    }
-  }, [mepro, mrs, meproCards, moveCard]);
-  // Card esperando o build: quando a aba Desenvolvimento do ME.PRO mostra o
-  // deploy no trunk depois do merge, o card vai para Ready for Testing.
-  const waitingKey = Object.values(meproCards).filter((c) => c.status === WAITING_BUILD && sessionsRef.current.some((s) => meproKey(s) === c.key)).map((c) => c.key).sort().join(",");
-  useEffect(() => {
-    if (!mepro || !waitingKey || settingsRef.current.meproFlow === "off") return;
-    const check = async () => {
-      for (const key of waitingKey.split(",")) {
-        if (movedRef.current.has(`${key}:deployed`)) continue;
-        const card = meproCardsRef.current[key];
-        if (card && (await invoke<boolean>("mepro_deployed", { key }).catch(() => false))) moveCard(key, "deployed", card);
-      }
-    };
-    check();
-    const timer = window.setInterval(check, 120_000);
-    return () => window.clearInterval(timer);
-  }, [mepro, waitingKey, moveCard]);
-
   // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral), a cada 2 minutos.
   const [trees, setTrees] = useState<Record<string, MeproCard[]>>({});
   const pddKeys = [...new Set(sessions.flatMap((s) => (s.work?.kind === "pdd" ? [s.work.key] : [])))].sort().join(",");
   useEffect(() => {
-    if (!mepro || !pddKeys) return;
+    if (!mepro || !pddKeys) { setTreeError(null); setTrees({}); return; }
+    let active = true;
     const load = async () => {
       const next: Record<string, MeproCard[]> = {};
+      const denied = new Set<string>();
+      const polling = !manualTreeRead.current;
+      manualTreeRead.current = false;
+      let warning: ReadIssue | null = null;
       for (const key of pddKeys.split(",")) {
-        const tree = await invoke<MeproCard[]>("mepro_tree", { key }).catch(() => null);
-        if (tree) next[key] = tree;
+        try {
+          next[key] = await invoke<MeproCard[]>("mepro_tree", { key, polling });
+        } catch (error) {
+          const issue = meproReadError(error);
+          if (issue.denied) denied.add(key);
+          if (!warning || warning.deferred || issue.denied) warning = issue;
+        }
+        if (!active) return;
       }
-      setTrees((prev) => mergeTrees(prev, next, pddKeys.split(",")));
+      setTreeError(warning);
+      setTrees((prev) => mergeTrees(prev, next, pddKeys.split(",").filter(key => !denied.has(key))));
     };
     load();
     const timer = window.setInterval(load, 120_000);
-    return () => window.clearInterval(timer);
-  }, [mepro, pddKeys]);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [mepro, pddKeys, meproAccount, retryTrees]);
+  const retryMepro = () => {
+    void refreshCards(false);
+    manualTreeRead.current = true;
+    setRetryTrees(n => n + 1);
+  };
+  const readIssue = cardError && !cardError.deferred ? cardError : treeError ?? cardError;
+  const readNotice = mepro && readIssue ? <CardReadNotice
+    deferred={readIssue.deferred}
+    error={readIssue.text + (cardsAt && Object.keys(meproCards).length ? " Os dados anteriores podem estar desatualizados." : "")}
+    retry={retryMepro} /> : null;
 
   // Sessões de antes do maestro (sem `work`): o PDD ou Bug vem da hierarquia do
-  // ME.PRO, uma classificação por chave (a mãe ou o próprio card), uma vez só.
-  const triedWorkRef = useRef(new Set<string>());
+  // ME.PRO. Uma leitura adiada só volta a concorrer após a atualização do quadro.
+  const triedWorkRef = useRef(new Map<string, number>());
   const workKey = (s: Session) => (s.work || s.kind === "maestro" ? null : (s.parent ?? meproKey(s)));
-  const missingWork = [...new Set(sessions.map(workKey).filter((k): k is string => !!k && !triedWorkRef.current.has(k)))].sort().join(",");
+  const missingWork = [...new Set(sessions.map(workKey).filter((k): k is string => !!k))].sort().join(",");
   useEffect(() => {
     if (!mepro || !missingWork) return;
+    const tried = triedWorkRef.current;
+    const current = () => tried === triedWorkRef.current;
+    const reader = backgroundMeproApi(current);
     (async () => {
       for (const key of missingWork.split(",")) {
-        if (triedWorkRef.current.has(key)) continue;
-        triedWorkRef.current.add(key);
-        const work = workOf(await classifyCard(key, meproApi));
+        if (!current()) return;
+        const work = await restoreWork(key, reader, tried, cardsAt);
+        if (!current()) return;
         if (work) setSessions((prev) => prev.map((s) => (workKey(s) === key ? { ...s, work } : s)));
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mepro, missingWork]);
+  }, [mepro, missingWork, meproAccount, cardsAt]);
 
-  const sendFeedback = useFeedback({ sessions, settings, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
+  const { sendFeedback, overrides, request, submitRequest, cancelRequest } = useFeedback({ book: custom.book, sessions, settings, meproAccount, cardsAt, cards: verifiedCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
 
   // Segunda linha da lateral: os comentários do MR esperando você.
   const mrNotes = useMemo(() => {
@@ -930,7 +1033,7 @@ export default function App() {
       if (!state || !("cr" in state)) continue;
       const watching = s.id === visibleClaudeRef.current && document.hasFocus();
       const project = projects.find((p) => p.id === s.projectId);
-      const note = threadNotice(threadSeen.current, s, state.cr, watching, project?.name);
+      const note = threadNotice(threadSeen.current, s, crOf(state), watching, project?.name);
       if (note && settings.notify) invoke("notify_session", { sessionId: s.id, ...note }).catch(() => {});
     }
   }, [mrs, sessions, projects, settings.notify]);
@@ -1198,17 +1301,18 @@ export default function App() {
     }).catch(() => false);
     if (ok) clearHistory();
   };
+  const bases = useBaseNotices(custom.book, sessions, mrs, checkedAt, settings.feedbackMode, view === "sessions" && !pageOpen ? selectedId : null);
   const previousRows = useRef<DecisionRow[]>([]);
   const decisions = useMemo(() =>
-    decisionQueue({ sessions, mrs, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
-    [sessions, mrs, builds, checkedAt, requests, overlap.comparison]);
+    decisionQueue({ sessions, mrs: bases.board, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
+    [sessions, bases.board, builds, checkedAt, requests, overlap.comparison]);
   useEffect(() => { previousRows.current = decisions; }, [decisions]);
   const visibleDecisions = filter === "attention" && query.trim()
     ? decisions.filter(({ session }) => matchesSearch(session, allProjects.find(p => p.id === session.projectId), query))
     : decisions;
 
   const openDecision = (id: string, key: string) => {
-    const row = visibleDecisions.find(item => item.sessionId === id);
+    const row = decisions.find(item => item.sessionId === id);
     const reason = row?.reasons.find(r => r.key === key);
     if (!reason || !sessionsRef.current.some(s => s.id === id)) return;
     const go = () => {
@@ -1218,16 +1322,89 @@ export default function App() {
       setView("sessions");
       selectTab(id, "claude");
       const { target } = reason;
-      if (target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
+      if (target === "base") bases.acknowledge(reason.key);
+      if (target === "base" || target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
       else if (target === "terminal" || target === "chat") setSessionView(id, target);
     };
     // Configurações abertas com um modelo de prompt não salvo: pergunta antes de sair de lá.
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
     else go();
   };
-  const next = nextDecision(visibleDecisions, visibleClaude);
+  const incoming = useIncomingReviews({
+    book: custom.book,
+    sessions, projects, settings, states: mrs, gitlab, mepro, meproAccount, cards: meproCards, trees, cardsAt,
+    save: reviewProjects => patchSettings({ reviewProjects }),
+    opened: openedReview, open: focusReview, onDenied: () => {
+      setView("board");
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".incoming header .btn")?.focus());
+    },
+  });
+  const agenda=useRoutineSchedule(mepro,meproAccount,custom.book,incoming.batches,projects,
+    JSON.stringify([settings.model,settings.effort,settings.meproUrl,settings.reviewProjects]));
+  const receipt=agenda.receipt;
+  const viewResult=(id:string)=>{
+    const open=()=>{
+      setSettingsOpen(false);
+      setOnboardingOpen(false);
+      setReviewRoute(null);
+      setReportsOpen(false);
+      setAutomationsOpen(true);
+      agenda.closeReceipt();
+      requestAnimationFrame(()=>{
+        const details=document.getElementById("result-"+id);
+        if(details instanceof HTMLDetailsElement){
+          details.open=true;
+          details.querySelector("summary")?.focus();
+        }
+      });
+    };
+    if(settingsOpen && settingsLeave.current)settingsLeave.current(open);
+    else open();
+  };
+  const proposals=agenda.proposals.filter(p=>!query || (p.title+" "+p.detail).toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const automationActivity = automationsOpen ? recentActivity(eventsOf(history), [
+    ...reports.runs,
+    ...agenda.jobs.filter(j=>j.at && j.state!=="ask").map(j=>({at:j.at,title:"Meus cards · Agenda",state:routineStates[j.state]} as Activity)),
+    ...incoming.items.flatMap(mr => mr.stale ? [] : incoming.activity.get(mr.id) ?? []),
+  ]).flatMap(row => {
+    const target = row.target;
+    if (!target) return [row];
+    if ("review" in target) {
+      const mr = incoming.items.find(m => m.id === target.review && m.revision === target.revision && !m.stale);
+      return mr ? [{ ...row, location: mr.projectName + " · !" + mr.iid }] : [];
+    }
+    const session = sessions.find(s => s.id === target.session);
+    const project = projects.find(p => p.id === session?.projectId);
+    if (!session || !project || history.sessions[session.id]?.projectId !== project.id) return [];
+    const key = session.card?.key;
+    const title = displayTitle(session.title, key, project.name);
+    return [{ ...row, location: [project.name, key !== title && key, title].filter(Boolean).join(" · ") }];
+  }) : [];
+  const pendingReviews = incoming.items.filter(needsReview);
+  const visibleReviews = filterReviews(pendingReviews, filter === "attention" ? query : "");
+  const inbox = composeInbox(visibleDecisions, visibleReviews, proposals);
+  const [lastReview, setLastReview] = useState<string | null>(null);
+  useEffect(() => setLastReview(null), [visibleClaude, filter, query]);
+  const openReview = (target: string | ReviewTarget) => {
+    setLastReview(typeof target === "string" ? target : target.review);
+    const go = () => { setSettingsOpen(false); setOnboardingOpen(false); focusReview(target); };
+    if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
+    else go();
+  };
+  const openInboxItem = (item: InboxItem) => {
+    if (item.kind==="routine") {
+      setCollapsedSaved(false);
+      setFilter("attention");
+      requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>(".agenda-proposal button")?.focus());
+    } else if (item.kind === "review") openReview(item.mr.id);
+    else {
+      setLastReview(null);
+      openDecision(item.row.sessionId, item.row.reasons[0].key);
+    }
+  };
+  const next = nextItem(inbox, visibleClaude, openedReview ?? lastReview);
   const goToNext = () => {
-    if (next) openDecision(next.sessionId, next.reasons[0].key);
+    if (next) openInboxItem(next);
   };
 
   /** Troca a aba entre o terminal e o chat (o Claude é o mesmo). */
@@ -1367,8 +1544,18 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e, isMac);
-      if (!action || anyDialog) return;
+      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
       e.preventDefault();
+      if (view === "review" || view === "automations" || reportsOpen) {
+        if (action.type === "close-session") {
+          if (view === "review") focusReview(null);
+          else if (reportsOpen) closeReports();
+          else closeAutomations();
+          return;
+        }
+        if (action.type === "toggle-board") { setView("board"); return; }
+        if (["new-terminal","cycle-tab","toggle-code","toggle-chat","find-file"].includes(action.type)) return;
+      }
       if (action.type === "new-task" && projects.length > 0) setDialogOpen(true);
       if (action.type === "close-session" && selectedId) {
         if (view === "sessions") closeTab(selectedId, centerOf(selectedId).active);
@@ -1398,7 +1585,7 @@ export default function App() {
       }
       if (action.type === "select-tab") {
         const target = sessions[action.index];
-        if (target) setSelectedId(target.id);
+        if (target) { setView("sessions"); setSelectedId(target.id); }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1411,8 +1598,9 @@ export default function App() {
   const onClaude = !!current && centerOf(current.id).active === "claude";
   const fileShown = !!current && view === "sessions" && centerOf(current.id).active.startsWith("file:") && codeLayout.editor;
   const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
-  const pending = decisions.length;
-  const nextProject = next ? allProjects.find((p) => p.id === next.session.projectId) : undefined;
+  const pending = decisions.length + pendingReviews.length + agenda.proposals.length;
+  const nextLabel = next?.kind === "review" ? next.mr.projectName + " · !" + next.mr.iid
+    : next?.kind==="routine" ? next.proposal.title : next ? (allProjects.find(p => p.id === next.row.session.projectId)?.name ?? "") + " · " + next.row.session.title : "";
   const tokenWarning =
     (gitlab ? expiryWarning(gitlab.expiresAt, Date.now(), "GitLab") : null) ?? (github ? expiryWarning(github.expiresAt, Date.now(), "GitHub") : null);
   const currentMr = current ? crOf(mrs[current.id]) : null;
@@ -1427,16 +1615,17 @@ export default function App() {
 
   // Esc sai do Quadro, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
-    if (view !== "board") return;
+    if ((view !== "board" && view !== "automations") || pageOpen || reportsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
-      setView("sessions");
+      if (view === "automations") closeAutomations();
+      else setView("sessions");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view]);
+  }, [view, pageOpen, reportsOpen]);
 
   // Menu da sessão: o "…" do cabeçalho e o clique direito na aba do Claude.
   /** Menu de opções de uma sessão: o mesmo no "…" do cabeçalho, na aba e na barra lateral. */
@@ -1470,6 +1659,12 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar
+        readNotice={<>{view === "sessions" ? readNotice : null}
+          {filter==="attention" && receipt && <div className="agenda-receipt" role="status" id={"receipt-"+receipt.id}>
+            <strong>Meus cards · {routineStates[receipt.state]}</strong>
+            {agenda.outputs[receipt.id] && <button className="btn btn-primary btn-small" onClick={()=>viewResult(receipt.id)}>Ver resultado</button>}
+            <button className="btn btn-ghost btn-small" onClick={()=>{agenda.closeReceipt();document.querySelector<HTMLButtonElement>(".nav-attention")?.focus();}}>Fechar aviso</button>
+          </div>}</>}
         mrNotes={mrNotes}
         railOnly={sidebarCollapsed}
         width={sidebarWidth}
@@ -1477,13 +1672,17 @@ export default function App() {
         sessions={sessions}
         cards={meproCards}
         trees={trees}
-        onOpenMaestro={(key) => openMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
-        selectedId={selectedId}
+        onOpenMaestro={(key) => visitMaestro(key, null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
+        selectedId={openedReview || automationsOpen ? null : selectedId}
+        activeReview={openedReview}
         filter={filter}
         onFilter={setFilter}
         query={query}
         onQuery={setQuery}
         decisions={visibleDecisions}
+        proposals={proposals}
+        reviews={visibleReviews}
+        onReview={openReview}
         pending={pending}
         onDecision={openDecision}
         lastFact={lastHistoryFact}
@@ -1508,8 +1707,21 @@ export default function App() {
           if (project) revealItemInDir(project.path);
         }}
         onRemoveProject={removeProject}
+        automationsOpen={view === "automations"}
+        onAutomations={() => {
+          const go = () => {
+            setSettingsOpen(false);
+            setOnboardingOpen(false);
+            if (view === "automations" && !pageOpen) { closeAutomations(); return; }
+            setReviewRoute(null);
+            setReportsOpen(false);
+            setAutomationsOpen(true);
+          };
+          if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
+          else go();
+        }}
         boardOpen={view === "board"}
-        onBoard={() => setView((v) => (v === "board" ? "sessions" : "board"))}
+        onBoard={() => setView(view === "board" ? "sessions" : "board")}
         onToggle={toggleSidebar}
         searchSignal={searchSignal}
       />
@@ -1552,15 +1764,18 @@ export default function App() {
               className="attention-pill"
               disabled={!next}
               onClick={goToNext}
-              data-tip={next ? `Ir para ${nextProject?.name ?? ""} · ${next.session.title} (${shortcutLabel("U")})` : "Nenhuma outra sessão precisa de você"}
+              data-tip={next ? `Ir para ${nextLabel} (${shortcutLabel("U")})` : "Nenhuma outra sessão precisa de você"}
             >
               <AttentionIcon />
-              <b>{visibleDecisions.length === pending ? pending : visibleDecisions.length + "/" + pending}</b> {visibleDecisions.length === 1 ? "precisa" : "precisam"} de você
+              <b>{inbox.length === pending ? pending : inbox.length + "/" + pending}</b> {inbox.length === 1 ? "precisa" : "precisam"} de você
             </button>
           )}
           {!isMac && <WindowControls />}
         </div>
 
+        {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
+          project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
+          onSubmit={submitRequest} onClose={cancelRequest} />}
         <main className="center-panel">
           {settingsOpen && (
             <SettingsDialog
@@ -1621,21 +1836,60 @@ export default function App() {
             />
           )}
 
-          {view === "board" && !pageOpen && (
+          {reportsOpen && !pageOpen && EDITION.mepro && <MeproReports agenda={agenda}
+            key={String(meproAccount) + mepro}
+            model={settings.model} effort={settings.effort} startRoutine={routineRequested.current && !scheduleRequested.current} startSchedule={scheduleRequested.current}
+            from={automationsOpen ? "Automações" : "Quadro"}
+            connected={mepro} meproUrl={settings.meproUrl} onBack={closeReports}
+            previous={reports.draft} remember={value => { reports.draft = value; }}
+            onResult={(kind, state) => {
+              reports.runs.unshift(reportActivity(kind, state));
+              reports.runs.length = Math.min(reports.runs.length, 50);
+            }} />}
+          {automationsOpen && !pageOpen && <Automations agenda={agenda}
+            custom={{ projects, settings, schedule:incoming.schedule, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
+            rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github) })}
+            reportsAvailable={mepro} onReports={() => openReports()} onRoutine={schedule => openReports(true,schedule)} onBack={closeAutomations}
+            activity={automationActivity}
+            onOpen={target => {
+              if ("review" in target) openReview(target);
+              else { setSelectedId(target.session); setView("sessions"); selectTab(target.session, "claude"); }
+            }}
+            onSave={async (rule, mode) => {
+              const patch = updateLegacy(rule.key, mode);
+              await saveSettings({ ...settingsRef.current, ...patch });
+              setSettings(previous => ({ ...previous, ...patch }));
+            }}
+          />}
+          {incoming.current && !pageOpen && <ReviewSession
+            key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale,incoming.historyEpoch])}
+            destination={typeof reviewRoute === "string" ? null : reviewRoute}
+            gitlab={incoming.reviewAccount} onInterrupted={setPublicationReceipt}
+            inbox={incoming} mr={incoming.current} fromBoard={!automationsOpen && baseView==="board"}
+            project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
+          {baseView === "board" && (
             <Board
+              hidden={pageOpen}
+              readNotice={readNotice}
+              reportsOpen={reportsOpen}
+              onReports={() => openReports()}
+              reviewOpen={!!incoming.current}
+              incoming={gitlab ? incoming : undefined}
               projects={projects}
               sessions={sessions.filter((s) => s.kind !== "maestro")}
               trees={trees}
-              states={mrs}
+              states={bases.board}
+              onBase={(id,key) => openDecision(id,key)}
               builds={builds}
               connected={connected}
               checkedAt={checkedAt}
               refreshing={refreshing}
               cards={meproCards}
-              onMoveCard={(key, event) => moveCard(key, event, meproCards[key], true)}
+              unconfirmedDeployments={settings.meproFlow === "off" ? undefined : taskMoves.unconfirmed}
+              onMoveCard={taskMoves.manualMove}
               onRefresh={() => {
                 refreshMrs();
-                refreshCards();
+                retryMepro();
               }}
               onOpen={(id) => {
                 setSelectedId(id);
@@ -1655,6 +1909,8 @@ export default function App() {
                   .catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))
               }
               feedbackMode={settings.feedbackMode}
+              book={custom.book}
+              feedbackOverrides={overrides}
               onFeedback={sendFeedback}
               onFeedbackAction={onFeedbackAction}
               onArchive={async (id) => {
@@ -1666,7 +1922,7 @@ export default function App() {
             />
           )}
 
-          <div className="session-area" style={view === "board" || pageOpen ? { display: "none" } : undefined}>
+          <div className="session-area" style={view !== "sessions" || pageOpen ? { display: "none" } : undefined}>
           {current && (
             <SessionTabs
               session={current}
@@ -1899,7 +2155,8 @@ export default function App() {
                           return {
                             projectId: current.projectId,
                             branch: current.branch,
-                            cr: currentMr,
+                            cr: observedCr(mrs[current.id]),
+                            ownsReview: !!currentMr,
                             sendBlocked: sendBlock(current.status),
                             sendToClaude: (text: string) => sendTerminalLine(current.id, agentPaste(text)),
                             commitMessage: () =>
@@ -1917,6 +2174,13 @@ export default function App() {
                   summary={
                     currentProject && (
                       <SessionSummary
+                        baseDetails={bases.details.get(current.id)}
+                        showSummary={bases.showSummary}
+                        retryBase={localChange => {
+                          const state = mrs[current.id];
+                          if (!state || !("cr" in state)) void refreshMrs(current.id);
+                          else bases.retry(localChange);
+                        }}
                         history={history.sessions[current.id]}
                         onHistory={() => setHistoryOf({ id: current.id })}
                         onMarkRead={(through) => markHistoryRead(current.id, through)}
@@ -1935,6 +2199,7 @@ export default function App() {
                         state={mrs[current.id]}
                         builds={builds[current.id]}
                         feedbackMode={settings.feedbackMode}
+                        feedbackOverride={overrides.get(current.id)}
                         onFeedback={(fb) => sendFeedback(current.id, fb)}
                         onFeedbackAction={onFeedbackAction}
                         connected={connected.length > 0}
@@ -1961,15 +2226,18 @@ export default function App() {
         </main>
       </div>
 
+      {publicationReceipt && <PublicationReceipt rows={publicationReceipt} close={()=>setPublicationReceipt(undefined)} />}
       {importRoot && <ImportReposDialog root={importRoot} projects={projects} onAdd={addProjects} onCancel={() => setImportRoot(null)} />}
       {dialogOpen && (
         <NewTaskDialog
+          key={meproAccount}
           projects={projects}
           defaultProjectId={dialogProjectId ?? (current?.kind === "maestro" ? undefined : currentProject?.id)}
           settings={settings}
           jiraConnected={!!jira}
           meproConnected={mepro}
           onCreate={async (projectId, plan, target) => {
+            if (openedReview || automationsOpen) setView("sessions");
             // Card que já tem aba, ou Bug que já tem a aba de investigação: foca ela, em vez de abrir um segundo Claude na mesma pasta.
             const open = plan.investigation && plan.work ? findInvestigation(sessions, plan.work.key) : plan.card && findCardTab(sessions, plan.card.key);
             if (open) {
@@ -1979,7 +2247,7 @@ export default function App() {
             }
             startTask(projectId, plan, target);
           }}
-          onOpenMaestro={openMaestro}
+          onOpenMaestro={visitMaestro}
           maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}
           cardKeys={sessions.flatMap((s) => (s.kind !== "maestro" && s.card ? [s.card.key] : []))}
           investigations={sessions.flatMap((s) => (s.kind === "investigation" && s.work ? [s.work.key] : []))}
@@ -2012,14 +2280,19 @@ export default function App() {
         };
         return (
           <ThreadReplyDialog
-            title={cr ? `${crKind(cr.provider)} ${crRef(cr)}${s ? ` · ${s.title}` : ""}` : (s?.title ?? "MR")}
+            title={`MR ${crRef(replying.cr)}${s ? ` · ${s.title}` : ""}`}
             replies={replying.replies}
-            threads={cr?.threads ?? []}
-            onCancel={() => finish("O usuário não enviou as respostas. Pergunte o que ajustar.")}
+            threads={replying.cr.threads ?? []}
+            onCancel={() => finish("Respostas não enviadas. Confira o estado dos fios antes de tentar de novo.")}
             onSend={async (replies) => {
-              if (!s?.branch) return "A sessão não está mais numa branch.";
+              if (!s?.branch || !cr?.gitlab || replying.source !== reviewSource || !sameReplyTarget(replying.cr, cr) ||
+                  cr.gitlab.branch !== s.branch || !gitlab?.scopes.includes("api")) {
+                return "A conta, a permissão ou o MR mudou. Cancele e atualize o quadro.";
+              }
               try {
-                const text = await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, replies });
+                const approved = replies.map(r => ({ ...r, lastNote: replying.cr.threads?.find(t => t.id === r.thread)?.lastNote }));
+                if (approved.some(r => !r.lastNote)) return "Fio não disponível. Ele pode estar resolvido ou aguardando o revisor. Atualize o quadro antes de responder.";
+                const text = await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, expected: replying.cr.gitlab, replies: approved });
                 const edited = replies.some((r, i) => r.body !== replying.replies[i]?.body.trim() || r.resolve !== replying.replies[i]?.resolve);
                 finish(edited ? `${text} O usuário ajustou o texto ou o "resolvido" antes de enviar.` : text);
                 refreshMrs();

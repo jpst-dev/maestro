@@ -12,6 +12,7 @@ export type ShipProps = {
   branch: string | null;
   /** PR/MR aberto da branch, se já existe. */
   cr: ChangeRequest | null;
+  ownsReview: boolean;
   /** null = dá para mandar ao Claude agora; senão, o motivo. */
   sendBlocked: string | null;
   sendToClaude: (text: string) => Promise<void>;
@@ -75,7 +76,7 @@ export function ShipFiles({ changes, expanded }: { changes: Change[]; expanded?:
 export function ShipDialog({ mode, root, ship, info, changes, unavailable, onClose, onDone, onStale }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [message, setMessage] = useState(() => ship.commitMessage());
-  const [push, setPush] = useState(ship.cr?.state === "open");
+  const [push, setPush] = useState(ship.ownsReview && ship.cr?.state === "open");
   const [title, setTitle] = useState(ship.title);
   const [body, setBody] = useState(ship.body);
   const [draft, setDraft] = useState(false);

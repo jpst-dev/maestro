@@ -377,7 +377,14 @@ pub struct FileStat {
 
 /// A branch comparada com a base: commits à frente/atrás e arquivos com +/−.
 #[derive(Serialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct BranchSummary {
+    pub counted: bool,
+    pub branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub base_ref: Option<String>,
+    pub base_sha: Option<String>,
+    pub remote_sha: Option<String>,
     /// Branch base usada na comparação (ex.: "develop"); None sem base.
     pub base: Option<String>,
     pub ahead: u32,
@@ -404,6 +411,12 @@ fn git_out(root: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
+// A background comparison must not download objects from a partial clone.
+fn local_git_out(root: &str, args: &[&str]) -> Option<String> {
+    let out = git_cmd(root).args(args).env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
 /// Linhas de um arquivo novo (fora do git); None se binário ou grande demais.
 fn untracked_lines(path: &Path) -> Option<u64> {
     let meta = std::fs::metadata(path).ok()?;
@@ -424,12 +437,12 @@ fn untracked_lines(path: &Path) -> Option<u64> {
 fn branch_base(root: &str, base: Option<&str>, head: &str) -> Option<(String, Option<String>)> {
     let candidates = match base {
         Some(b) => vec![format!("refs/remotes/origin/{b}"), format!("refs/heads/{b}")],
-        None => vec![git_out(root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?],
+        None => vec![local_git_out(root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?],
     };
     let mut found = None;
     for reference in candidates {
-        if git_out(root, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).is_some() {
-            let ancestor = git_out(root, &["merge-base", &reference, head]);
+        if local_git_out(root, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).is_some() {
+            let ancestor = local_git_out(root, &["merge-base", &reference, head]);
             if ancestor.is_some() {
                 return Some((reference, ancestor));
             }
@@ -507,28 +520,66 @@ pub async fn git_overlap(root: String, base: Option<String>) -> Result<OverlapSn
         .await.map_err(|e| e.to_string())?
 }
 
+fn parse_counts(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split_whitespace();
+    let pair = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    parts.next().is_none().then_some(pair)
+}
+
+// Pin both commits. A missing, shallow or changing checkout cannot prove a distance.
+fn branch_counts(root: &str, base: Option<&str>) -> (BranchSummary, Option<String>) {
+    let mut sum = BranchSummary::default();
+    let identity = || local_git_out(root, &["symbolic-ref", "--quiet", "HEAD"]);
+    let branch = identity();
+    sum.branch = branch.as_deref().and_then(|b| b.strip_prefix("refs/heads/")).map(str::to_owned);
+    let commit = |r: &str| local_git_out(root, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]);
+    sum.head_sha = commit("HEAD");
+    let Some(head) = sum.head_sha.as_deref() else { return (sum, None) };
+    let Some((reference, ancestor)) = branch_base(root, base, head) else { return (sum, None) };
+    sum.base = Some(branch_name(&reference).to_owned());
+    sum.base_sha = commit(&reference);
+    if let Some(sha) = sum.base_sha.as_deref()
+        && ancestor.is_some()
+        && branch.is_some()
+        && local_git_out(root, &["rev-parse", "--is-shallow-repository"]).as_deref() == Some("false")
+        && let Some((behind, ahead)) = local_git_out(root, &["rev-list", "--left-right", "--count", &format!("{sha}...{head}"), "--"])
+            .and_then(|text| parse_counts(&text))
+        && identity() == branch && commit("HEAD") == sum.head_sha && commit(&reference) == sum.base_sha
+    {
+        sum.behind = behind;
+        sum.ahead = ahead;
+        sum.counted = true;
+    }
+    sum.base_ref = Some(reference);
+    (sum, ancestor)
+}
+
+pub(crate) fn verified_base(root: &str, branch: &str, target: &str, remote: &str) -> Option<BranchSummary> {
+    let (mut sum, _) = branch_counts(root, Some(target));
+    if !sum.counted || sum.branch.as_deref() != Some(branch)
+        || sum.base_ref.as_deref()? != format!("refs/remotes/origin/{target}")
+    {
+        return None;
+    }
+    if sum.base_sha.as_deref() != Some(remote) {
+        // Return the mismatched pair for guidance, never a distance to an obsolete ref.
+        sum.counted = false;
+        sum.ahead = 0;
+        sum.behind = 0;
+    }
+    sum.remote_sha = Some(remote.to_owned());
+    Some(sum)
+}
+
 /// Resumo da branch para a aba Resumo: compara com `base` (a branch do PR) ou,
 /// sem ela, com a branch padrão do remoto. Os arquivos somam o que já foi
 /// commitado na branch e o que ainda não foi.
 #[tauri::command]
 pub async fn git_summary(root: String, base: Option<String>) -> Result<BranchSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(head) = git_out(&root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else {
-            return Ok(BranchSummary::default());
-        };
-        let mut sum = BranchSummary::default();
-        let mut from = "HEAD".to_string();
-        if let Some((r, ancestor)) = branch_base(&root, base.as_deref(), &head) {
-            sum.base = Some(branch_name(&r).to_owned());
-            if let Some(c) = git_out(&root, &["rev-list", "--left-right", "--count", &format!("{r}...HEAD")]) {
-                let mut n = c.split_whitespace().map(|x| x.parse().unwrap_or(0));
-                sum.behind = n.next().unwrap_or(0);
-                sum.ahead = n.next().unwrap_or(0);
-            }
-            if let Some(a) = ancestor {
-                from = a;
-            }
-        }
+        let (mut sum, ancestor) = branch_counts(&root, base.as_deref());
+        if sum.head_sha.is_none() { return Ok(sum); }
+        let from = ancestor.unwrap_or_else(|| "HEAD".into());
         let diff = git_out(&root, &["-c", "core.quotepath=off", "diff", "--numstat", "-z", "--no-renames", &from, "--"]).unwrap_or_default();
         sum.files = parse_numstat(&diff);
         let others = git_out(&root, &["-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
@@ -771,6 +822,65 @@ mod tests {
         assert_eq!(solo.base.as_deref(), Some("main"));
         assert!(!solo.complete);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn develop_not_main_stale_tracking_ref_and_detached_head() {
+        let dir = temp_dir("base-notice");
+        let root = dir.to_str().unwrap();
+        let run = |args: &[&str]| {
+            assert!(git_cmd(root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success());
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["commit", "--allow-empty", "-qm", "start"]);
+        run(&["branch", "topic"]);
+        run(&["checkout", "-qb", "develop"]);
+        run(&["commit", "--allow-empty", "-qm", "next"]);
+        let remote = git_out(root, &["rev-parse", "HEAD"]).unwrap();
+        run(&["checkout", "-q", "topic"]);
+        let head = git_out(root, &["rev-parse", "HEAD"]).unwrap();
+        let check = |sha: &str| verified_base(root, "topic", "develop", sha);
+        assert!(check(&remote).is_none());
+        run(&["update-ref", "refs/remotes/origin/develop", &remote]);
+        let stale = check(&head).expect("identify a mismatched tracking ref");
+        assert!(!stale.counted);
+        assert_eq!(stale.remote_sha.as_deref(), Some(head.as_str()));
+        assert_eq!(stale.base_sha.as_deref(), Some(remote.as_str()));
+        let s = check(&remote).unwrap();
+        assert_eq!((s.ahead, s.behind), (0, 1));
+        assert_eq!(s.head_sha.as_deref(), Some(head.as_str()));
+        assert!(verified_base(root, "other", "develop", &remote).is_none());
+        run(&["checkout", "-q", "--detach"]);
+        assert!(check(&remote).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn partial_clone_summary_can_read_missing_blobs() {
+        let dir = temp_dir("partial-summary");
+        let root = dir.to_str().unwrap();
+        let run = |args: &[&str]| git_out(root, args).unwrap();
+        run(&["init", "-q", "-b", "main", "source"]);
+        run(&["-C", "source", "config", "uploadpack.allowFilter", "true"]);
+        std::fs::write(dir.join("source/file.txt"), "original\n").unwrap();
+        run(&["-C", "source", "add", "file.txt"]);
+        run(&["-C", "source", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "initial"]);
+        // This fixture owns both paths. Limit local transport to the two commands that read its source.
+        run(&["-c", "protocol.file.allow=always", "clone", "-q", "--no-local", "--filter=blob:none", "--no-checkout", "source", "clone"]);
+        run(&["-C", "clone", "read-tree", "HEAD"]);
+        std::fs::write(dir.join("clone/file.txt"), "edited\n").unwrap();
+        assert!(run(&["-C", "clone", "rev-list", "--objects", "--missing=print", "HEAD"]).contains('?'));
+        let diff = git_out(root, &["-C", "clone", "-c", "protocol.file.allow=always", "diff", "--numstat", "-z", "--no-renames", "HEAD", "--"]);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(parse_numstat(&diff.unwrap_or_default()).len(), 1);
+    }
+
+    #[test]
+    fn invalid_counts_are_not_zero() {
+        for text in ["", "0", "0 error", "2 3 4", "-1 2"] {
+            assert_eq!(parse_counts(text), None);
+        }
+        assert_eq!(parse_counts("3\t1"), Some((3, 1)));
     }
 
     #[test]

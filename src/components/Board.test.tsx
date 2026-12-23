@@ -1,3 +1,4 @@
+import { EDITION } from "../lib/edition";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChangeRequest, ChangeState } from "../lib/board";
@@ -21,7 +22,7 @@ const cr = (extra: Partial<ChangeRequest>): ChangeRequest => ({
   conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...extra,
 });
 
-function render(sessions: Session[], states: Record<string, ChangeState> = {}, extra: { onReview?: (id: string) => void } = {}) {
+function render(sessions: Session[], states: Record<string, ChangeState> = {}, extra: Partial<React.ComponentProps<typeof Board>> = {}) {
   const noop = () => {};
   return renderToStaticMarkup(
     <Board projects={[project]} sessions={sessions} states={states} builds={{}} cards={{}} trees={{}} connected={["GitHub"]} checkedAt={{}} refreshing={false}
@@ -225,4 +226,65 @@ it("mostra o campo Filtrar com o atalho /", () => {
   expect(html).toContain('aria-label="Filtrar sessões por título, chave, branch ou projeto"');
   expect(html).toContain('placeholder="Filtrar"');
   expect(html).toContain('<kbd aria-hidden="true">/</kbd>');
+});
+
+it("shows an inconclusive deploy only after checking this exact task and owned merge", () => {
+  const gitlab = { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl",
+    iid: 7, branch: "feature/PF-1", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: "c".repeat(40) };
+  const card = { key: "PF-1", macro: "PF", profundidade: "tarefa", status: "Waiting for Build", statusCategoria: "in_progress",
+    paiKey: null, raizKey: null, titulo: null, responsavelNome: null, tipo: "Tarefa" };
+  const show = (role: "self" | "unknown" | "other", checked?: string) => {
+    const mr = cr({ provider: "gitlab", state: "merged", gitlab: { ...gitlab, role } });
+    return render([session(card.key)], { [card.key]: { cr: mr } }, {
+      cards: { [card.key]: card }, unconfirmedDeployments: checked ? { [card.key]: checked } : {},
+    }).includes("Deploy não confirmado");
+  };
+  const current = JSON.stringify([card.key, gitlab]);
+  expect(show("self")).toBe(false);
+  expect(show("self", current)).toBe(true);
+  expect(show("self", "previous")).toBe(false);
+  for (const role of ["other", "unknown"] as const) {
+    expect(show(role, JSON.stringify([card.key, { ...gitlab, role }]))).toBe(false);
+  }
+});
+
+it("board_without_sessions can consult incoming GitLab reviews", () => {
+  const html = render([], {}, { incoming: { items: [], selected: [], batches: [], loading: false,
+    consult: async () => {}, open: () => {} } });
+  expect(html).toContain("Para revisar");
+  expect(html).toContain("Consultar pedidos");
+});
+
+it("keeps task counts distinct from incoming requests when no session is open", () => {
+  const mr = { id: "one", iid: 42, title: "Test", projectName: "Loja", author: "ana", localProjectIds: ["p"],
+    cardMatch: { state: "none", keys: [] }, revision: "v1", done: false } as unknown as import("../lib/reviewInbox").ReviewItem;
+  const html = render([], {}, { incoming: { items: [mr], selected: ["p"], batches: [], loading: false,
+    consult: async () => {}, open: () => {} } });
+  expect(html).toContain("!42");
+  expect(html).not.toContain("Buscando no");
+  expect(html).not.toContain("Nenhuma sessão aberta");
+});
+
+it("shows one history warning and keeps unconfirmed completions visible outside both counts", () => {
+  const mr = { id: "one", iid: 42, title: "Test", projectName: "Loja", author: "ana", localProjectIds: ["p"],
+    cardMatch: { state: "none", keys: [] }, revision: "v1", done: false, historyUnavailable: true,
+    completionUnconfirmed: true } as unknown as import("../lib/reviewInbox").ReviewItem;
+  const batches = ["p", "q"].map(id => ({ localProjectIds: [id], scope: null, rows: [], checkedAt: 120,
+    state: "complete" as const, historyUnavailable: true, historyWarning: "Histórico indisponível",
+    message: id === "p" ? "Pedido de fork" : null }));
+  const html = render([], {}, { incoming: { items: [mr], selected: ["p", "q"], batches, loading: false,
+    consult: async () => {}, open: () => {} } });
+  expect(html.match(/Histórico indisponível/g)).toHaveLength(1);
+  expect(html).toContain("Pedido de fork");
+  expect(html).toContain("!42");
+  expect(html).toContain("Conclusão não confirmada");
+  expect(html).not.toContain("Para revisar<b>1");
+  expect(html).not.toContain("Concluídos (1)");
+});
+
+it("exposes manual reports only in ME without introducing decisions", () => {
+  const html = render([], {}, { onReports: () => {} });
+  expect(html.includes("Relatórios do ME.PRO")).toBe(EDITION.mepro);
+  expect(html).not.toContain("Gerar relatório");
+  expect(html).not.toContain("precisa de você");
 });

@@ -21,6 +21,23 @@ function harness() {
 }
 
 describe("consultas independentes por sessão", () => {
+  it("retries a base lookup only in the requested session", async () => {
+    const { sync, read, poll } = harness();
+    await sync([a,b]);
+    read.mockClear();
+    await poll.refresh("b");
+    await poll.refresh("removed");
+    expect(read.mock.calls.flat()).toEqual(["b"]);
+  });
+  it("does not inspect the main checkout while a task is opening or failed to open", async () => {
+    const { sync, branch, rows } = harness();
+    await sync([{ ...a, branch: null, opening: { steps: [], error: "failed" } }]);
+    expect(branch).not.toHaveBeenCalled();
+    expect(rows().size).toBe(0);
+    await sync([a]);
+    expect(rows().size).toBe(1);
+  });
+
   it("remove 25 sessões sem reler as demais e preserva revisão, CI e horário", async () => {
     const { sync, rows, branch, read } = harness();
     const all = Array.from({length: 25}, (_, i) => session(String(i)));

@@ -79,6 +79,8 @@ export type Session = {
   title: string;
   status: SessionStatus;
   branch: string | null;
+  /** Resolved starting branch of a new worktree, before it has an MR. */
+  taskBase?: { branch: string; target: string };
   /** Pasta onde o Claude Code roda: a do projeto ou a de uma worktree. */
   cwd: string;
   /** Preenchido quando a sessão roda numa worktree separada. */
@@ -177,7 +179,7 @@ export type Launch = { profileName?: string; model?: string | null; effort?: str
 /** CLI que roda na aba. Sem valor = Claude Code. */
 export type Agent = "claude" | "codex";
 
-export type Worktree = { path: string; branch: string | null; main: boolean; root?: string; warning?: string };
+export type Worktree = { path: string; branch: string | null; main: boolean; root?: string; warning?: string; base?: string };
 
 /** Onde a nova tarefa vai rodar. */
 export type TaskTarget =

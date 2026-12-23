@@ -1,5 +1,21 @@
 import type { MeproBack, MeproTrack, Session } from "../types";
 
+/** Somente leituras de fundo. Nunca se repete uma transição em caso de erro. */
+export function deferredMeproRead(error: unknown): boolean {
+  return error === "MEPRO_READ_DEFERRED";
+}
+
+export function meproReadError(error: unknown) {
+  const reason = String(error);
+  const denied = /Sem acesso ao ME.PRO|Token do ME.PRO inválido|Conecte o ME.PRO|conexão com o ME.PRO mudou|respondeu 40[13]/i.test(reason);
+  const deferred = deferredMeproRead(error);
+  const text = denied ? "Sem acesso aos cards. Confira a conexão com o ME.PRO."
+    : deferred ? "O ME.PRO será atualizado na próxima consulta automática."
+    : /Limite|Muitas chamadas/.test(reason) ? "Limite de leituras do ME.PRO. Aguarde antes de tentar novamente."
+    : "Leitura incompleta do ME.PRO.";
+  return { denied, deferred, text };
+}
+
 /** Card como a API do ME.PRO devolve (campos que o app pede). */
 export type MeproCard = {
   key: string;
@@ -93,7 +109,23 @@ export function nextStatus(card: MeproCard | undefined, event: MeproEvent): stri
   if (event === "review") return todo || DEV.includes(status) ? reviewStatus(card) : null;
   const built = todo || DEV.includes(status) || REVIEWS.includes(status);
   if (event === "merged") return built ? WAITING_BUILD : null;
-  return built || status === WAITING_BUILD ? READY_TESTING : null;
+  return status === WAITING_BUILD && (card.profundidade === "tarefa" || card.profundidade === "subtarefa") ? READY_TESTING : null;
+}
+
+export type Deployment = "confirmed" | "unconfirmed" | "unknown";
+
+/** A consulta de destinos já existente confere o status no servidor após o aceite. */
+export async function runDeployment(card: MeproCard, flow: MeproFlow, proof: Deployment, deps: {
+  valid: () => boolean;
+  approve: () => Promise<boolean>;
+  allowed: () => Promise<string[] | null>;
+  move: () => Promise<void>;
+}) {
+  if (flow === "off" || proof !== "confirmed" || !nextStatus(card, "deployed") || !deps.valid()) return;
+  if (flow === "ask" && !await deps.approve()) return;
+  if (!deps.valid()) return;
+  const targets = await deps.allowed();
+  if (targets?.includes(READY_TESTING) && deps.valid()) await deps.move();
 }
 
 /** Etapa de um card, para nunca levar o pai para trás. */
@@ -117,7 +149,7 @@ export function parentStatus(parent: MeproCard | undefined, children: Pick<Mepro
   if (!parent || !hasDevFlow(parent) || HANDS_OFF.includes(parent.status ?? "")) return null;
   const target = stage({ status: to, statusCategoria: "in_progress" });
   const live = children.filter((c) => c.status !== "Cancelado");
-  if (!live.length || live.some((c) => stage(c) < target)) return null;
+  if (!live.length || live.some((c) => c.status === RETURN_QA || stage(c) < target)) return null;
   return stage(parent) < target ? to : null;
 }
 
@@ -152,6 +184,12 @@ export function trackCard(prev: MeproTrack | undefined, card: Pick<MeproCard, "k
   const back: MeproBack | null =
     status === RETURN_QA ? "qa" : prev?.category === "done" && category !== null && category !== "done" ? "reopened" : null;
   return { key: card.key, status, category, returns: (prev?.returns ?? 0) + (back ? 1 : 0), back };
+}
+
+/** O histórico restaurado da sessão, sozinho, não confirma o retorno nesta conta. */
+export function currentReturn(s: Pick<Session, "mepro" | "card" | "branch" | "kind">, cards: Record<string, MeproCard>) {
+  const track = s.mepro;
+  return !!track?.back && meproKey(s) === track.key && cards[track.key]?.status === track.status;
 }
 
 /** Chave do aviso de uma volta: card + número da volta (a próxima reprovação gera outra). */
