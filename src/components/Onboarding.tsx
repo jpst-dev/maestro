@@ -14,6 +14,7 @@ import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "../lib/board";
 import { folderName, monogram, PROJECT_COLORS, samePath } from "../lib/projects";
+import { PageHeader } from "./PageHeader";
 import { ForgeConnect, Integration, JiraConnect, MeproToken } from "./SettingsDialog";
 import { CheckIcon, CopyIcon, FolderIcon, ForwardIcon, LinkIcon, MissingIcon, NewTaskIcon, OkIcon, OptionalIcon, RefreshIcon, TerminalIcon, WarnIcon } from "./Icons";
 
@@ -35,6 +36,7 @@ type Props = {
   onMepro: (connected: boolean) => void;
   /** Fecha a tela (concluída ou pulada); daí em diante ela só volta pelas Configurações. */
   onDone: (newTask: boolean) => void;
+  railOnly: boolean;
 };
 
 const STEPS = [
@@ -109,8 +111,9 @@ export function Onboarding(p: Props) {
 
   return (
     <div className="dialog settings-page onboarding">
-      <nav className="onb-steps" aria-label="Etapas da configuração inicial">
-        <h2>Configuração inicial</h2>
+      <PageHeader title="Configuração inicial" railOnly={p.railOnly} />
+      <div className="settings-body">
+      <nav className="settings-nav onb-steps" aria-label="Etapas da configuração inicial">
         {STEPS.map(([title, sub], i) => {
           const st = stepState(i);
           return (
@@ -127,7 +130,7 @@ export function Onboarding(p: Props) {
       </nav>
       <div className="onb-main">
         <div className="onb-content">
-          {step === 0 && <EnvStep env={env} error={envError} onRecheck={check} />}
+          {step === 0 && <EnvStep env={env} error={envError} checking={checking} onRecheck={check} />}
           {step === 1 && (
             <ProjectsStep
               projects={p.projects}
@@ -144,26 +147,11 @@ export function Onboarding(p: Props) {
           {step === 4 && <DoneStep {...p} env={env} envError={envError} checking={checking} onRecheck={check} />}
         </div>
         <div className="onb-actions">
-          {step === 0 ? (
-            <button type="button" className="btn btn-ghost" disabled={checking} onClick={check}>
-              <RefreshIcon /> {checking ? "Conferindo…" : "Verificar de novo"}
-            </button>
-          ) : step < 4 ? (
-            <button type="button" className="btn btn-ghost" onClick={() => p.onDone(false)}>
-              Pular por agora
-            </button>
-          ) : (
-            <button type="button" className="btn btn-ghost" onClick={() => p.onDone(false)}>
-              Concluir sem abrir tarefa
-            </button>
-          )}
+          <button type="button" className="btn btn-ghost" onClick={() => p.onDone(false)}>
+            {step < 4 ? "Pular" : "Concluir"}
+          </button>
           <span className="spacer" />
           {step === 0 && !canContinue(env) && env && <span className="muted small">Instale o Claude Code e o Git para continuar</span>}
-          {step === 0 && (
-            <button type="button" className="btn btn-ghost" onClick={() => p.onDone(false)}>
-              Pular por agora
-            </button>
-          )}
           {step > 0 && (
             <button type="button" className="btn btn-ghost" onClick={() => setStep(step - 1)}>
               Voltar
@@ -180,17 +168,17 @@ export function Onboarding(p: Props) {
           )}
         </div>
       </div>
+      </div>
     </div>
   );
 }
 
-function StepHead(p: { eyebrow: string; title: string; lead: React.ReactNode }) {
+function StepHead(p: { title: string; lead: React.ReactNode }) {
   return (
-    <>
-      <div className="onb-eyebrow">{p.eyebrow}</div>
-      <h1>{p.title}</h1>
-      <p className="onb-lead">{p.lead}</p>
-    </>
+    <header className="onb-head">
+      <h2>{p.title}</h2>
+      <p>{p.lead}</p>
+    </header>
   );
 }
 
@@ -211,7 +199,7 @@ function CheckRow(p: { check: Check; children?: React.ReactNode; action?: React.
   );
 }
 
-function EnvStep(p: { env: EnvReport | null; error: string | null; onRecheck: () => void }) {
+export function EnvStep(p: { env: EnvReport | null; error: string | null; checking: boolean; onRecheck: () => void }) {
   const [busy, setBusy] = useState<CheckAction | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -266,10 +254,10 @@ function EnvStep(p: { env: EnvReport | null; error: string | null; onRecheck: ()
     }
   };
 
+  const actions = p.env ? envChecks(p.env).map((c) => c.action) : [];
   return (
     <>
       <StepHead
-        eyebrow={`Boas-vindas ao ${EDITION.name}`}
         title="Vamos conferir o seu computador"
         lead={`O ${EDITION.name} roda o Claude Code de verdade, num terminal por tarefa. Antes de começar, ele confere o que precisa estar instalado.`}
       />
@@ -306,17 +294,11 @@ function EnvStep(p: { env: EnvReport | null; error: string | null; onRecheck: ()
         </div>
       )}
       {actionError && <p className="error hint">{actionError}</p>}
-      {p.env && (
-        <p className="onb-callout muted small">
-          "Fazer login" abre um terminal com <span className="mono">claude auth login</span>: termine no navegador e volte, a lista se atualiza sozinha.
-          {win && (
-            <>
-              {" "}
-              "Ligar" roda <span className="mono">git config --global core.longpaths true</span>.
-            </>
-          )}
-        </p>
-      )}
+      {actions.includes("login") && <p className="onb-callout muted small">"Fazer login" abre um terminal com <span className="mono">claude auth login</span>: termine no navegador e volte, a lista se atualiza sozinha.</p>}
+      {actions.includes("longpaths") && <p className="onb-callout muted small">"Ligar" roda <span className="mono">git config --global core.longpaths true</span>.</p>}
+      <button type="button" className="btn btn-ghost btn-small onb-recheck" disabled={p.checking} onClick={p.onRecheck}>
+        <RefreshIcon /> {p.checking ? "Conferindo…" : "Verificar de novo"}
+      </button>
     </>
   );
 }
@@ -361,7 +343,6 @@ function ProjectsStep(p: {
   return (
     <>
       <StepHead
-        eyebrow="Etapa 2 de 5"
         title="Seus projetos"
         lead="Escolha a pasta onde ficam os repositórios (ou um repositório só). O app procura até 3 níveis abaixo e cada projeto ganha uma cor e uma sigla."
       />
@@ -487,7 +468,6 @@ function IntegrationsStep(p: Props) {
   return (
     <>
       <StepHead
-        eyebrow="Etapa 3 de 5"
         title="Conexões"
         lead="Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo. Tudo aqui também está em Configurações › Conexões, junto com Jenkins e TeamCity."
       />
@@ -507,7 +487,7 @@ function PrefsStep(p: { settings: Settings; onSettings: (next: Settings) => void
   const set = (patch: Partial<Settings>) => p.onSettings({ ...s, ...patch });
   return (
     <>
-      <StepHead eyebrow="Etapa 4 de 5" title="Como você prefere trabalhar" lead="Padrões das tarefas novas. Cada tarefa pode escolher outro na hora de criar, e cada aba troca pelo cabeçalho." />
+      <StepHead title="Como você prefere trabalhar" lead="Padrões das tarefas novas. Cada tarefa pode escolher outro na hora de criar, e cada aba troca pelo cabeçalho." />
       <div className="field-row">
         <div className="field">
           <label htmlFor="onb-model">Modelo</label>
@@ -595,7 +575,7 @@ function DoneStep(p: Props & { env: EnvReport | null; envError: string | null; c
     envRow,
     p.projects.length > 0
       ? { id: "git", state: "ok", title: `${p.projects.length} ${p.projects.length === 1 ? "projeto" : "projetos"}`, detail: p.projects.map((x) => x.name).join(", ") }
-      : { id: "git", state: "warn", title: "Nenhum projeto", detail: "Adicione pelo + da barra lateral para abrir uma tarefa." },
+      : { id: "git", state: "warn", title: "Nenhum projeto", detail: "Adicione na etapa Projetos para abrir uma tarefa." },
     connected.length > 0
       ? { id: "gh", state: "ok", title: listPt(connected), detail: "Conectados. O resto fica em Configurações › Conexões." }
       : { id: "gh", state: "optional", title: "Nenhuma conexão", detail: "Dá para conectar depois em Configurações › Conexões." },
@@ -620,8 +600,7 @@ function DoneStep(p: Props & { env: EnvReport | null; envError: string | null; c
           {ready ? <CheckIcon /> : <WarnIcon />}
         </span>
         <div>
-          <div className="onb-eyebrow">{ready ? "Tudo pronto" : "Quase lá"}</div>
-          <h1>{ready ? "Pode abrir a primeira tarefa" : !envOk ? "Falta conferir o ambiente" : "Falta só um projeto"}</h1>
+          <h2>{ready ? "Tudo pronto. Pode abrir a primeira tarefa" : !envOk ? "Falta conferir o ambiente" : "Falta só um projeto"}</h2>
         </div>
       </div>
       <div className="onb-group">

@@ -34,7 +34,7 @@
 .mr-group h2 { margin: 0; font-size: var(--text-md); font-weight: 600; }
 .mr-group h2 span { margin-left: var(--space-1); color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .mr-group time { color: var(--muted); font-size: var(--text-sm); }
-.mr-ref, .mr-card { color: var(--text-secondary); font-size: var(--text-sm); }
+:is(.mr-ref, .mr-card):not(.mr-head > *) { color: var(--text-secondary); font-size: var(--text-sm); }
 .mr-what { display: flex; flex-direction: column; min-width: 0; line-height: 20px; }
 .mr-open { padding: 0; border: none; background: none; color: var(--text); font-size: var(--text-md); font-weight: 500; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 /* O alvo do clique é a linha inteira; o que tem ação própria fica por cima. */

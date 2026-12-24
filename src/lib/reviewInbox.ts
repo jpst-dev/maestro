@@ -94,19 +94,12 @@ export function inboxLook(item: InboxItem, request?: Pick<PermissionRequest, "to
   return { tone, icon: request.toolName === "AskUserQuestion" ? "question" : "permission", label: requestLabel(request) };
 }
 
-const COUNTED: [string, string, DecisionKind[]][] = [
-  ["decisão sua", "decisões suas", ["input", "uncertain"]],
-  ["quebrou", "quebraram", ["opening", "error", "failed", "qa", "ci", "conflict"]],
-  ["conversa de revisão", "conversas de revisão", ["review"]],
-  ["aviso", "avisos", ["base", "overlap"]],
-  ["resultado", "resultados", ["result"]],
-];
+const COUNTED: [InboxGroup, string, string][] = [["now", "para decidir", "para decidir"], ["review", "para revisar", "para revisar"], ["result", "resultado", "resultados"]];
 
-/** "3 decisões suas, 2 quebraram, 1 resultado": toda linha da fila entra em uma conta. */
+/** "3 para decidir, 2 para revisar, 1 resultado": as mesmas contas dos filtros. */
 export function inboxSummary(items: InboxItem[]): string {
-  const kinds = items.map((i): DecisionKind => (i.kind === "task" ? i.row.reasons[0].kind : i.kind === "review" ? "review" : "result"));
-  return COUNTED.flatMap(([one, many, of]) => {
-    const n = kinds.filter((k) => of.includes(k)).length;
+  return COUNTED.flatMap(([group, one, many]) => {
+    const n = items.filter((i) => inboxGroup(i) === group).length;
     return n ? [`${n} ${n === 1 ? one : many}`] : [];
   }).join(", ");
 }

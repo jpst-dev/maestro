@@ -67,6 +67,9 @@ export function MergeRequests(p: MergeRequestsProps) {
   const cur = tab !== "all" && tabs.some(([id]) => id === tab) ? tab : "all";
   const shown = p.rows.filter((r) => (cur === "all" || r.group === cur) && found(r));
 
+  // Um botão cheio só, no primeiro da fila: o resto da página fica no contorno.
+  const lead = shown.find((r) => r.action)?.id;
+
   useEffect(() => {
     if (p.hidden) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -106,7 +109,7 @@ export function MergeRequests(p: MergeRequestsProps) {
             <MrRow key={r.id} refText={r.ref} title={titleOf(r)} project={project} projectName={project?.name ?? ""} said={r.said} build={r.build} review={r.review}
               card={key && (s.card || p.cards[key]) && <button type="button" className="mr-key" aria-label={`Abrir o card ${key}`} data-tip={s.card?.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"} onClick={() => void openUrl(s.card?.url ?? p.cardUrl(key))}>{key}</button>}
               when={r.since != null ? ago(r.since, now) : undefined} onOpen={() => p.onOpen(s.id)}>
-              {r.action && <button type="button" className="btn btn-small btn-accent" onClick={() => p.onAction(s, r.action!)}>{r.action.label}</button>}
+              {r.action && <button type="button" className={`btn btn-small ${r.id === lead ? "btn-accent" : "btn-primary"}`} onClick={() => p.onAction(s, r.action!)}>{r.action.label}</button>}
               <button type="button" className="icon-btn" aria-label={`Abrir ${r.ref} no ${host}`} data-tip={`Abrir no ${host}`} onClick={() => void openUrl(cr.webUrl)}><LinkIcon /></button>
             </MrRow>
           );

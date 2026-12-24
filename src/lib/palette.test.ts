@@ -3,10 +3,10 @@ import { paletteItems, type PaletteInput } from "./palette";
 import type { TaskItem } from "./taskList";
 
 const project = { id: "p", name: "loja-web", path: "/p", color: "#88f", mono: "LW" };
-const task = (id: string, over: { title?: string; key?: string | null; situation?: string; branch?: string; label?: string; action?: string } = {}) => ({
+const task = (id: string, over: { title?: string; key?: string | null; situation?: string; branch?: string; label?: string; brief?: string; action?: string } = {}) => ({
   id, title: over.title ?? id, key: over.key ?? null, project, steps: [], stage: "code", origin: null,
   session: { id, title: id, projectId: "p", cwd: "x", status: "idle", branch: over.branch ?? null },
-  state: { situation: over.situation ?? "idle", tone: "calm", icon: "ready", label: over.label ?? "Pronta", brief: "Pronta" },
+  state: { situation: over.situation ?? "idle", tone: "calm", icon: "ready", label: over.label ?? "Pronta", brief: over.brief ?? "Pronta" },
   action: over.action ? { kind: "ask", label: over.action } : null,
 }) as unknown as TaskItem;
 const ACTIONS: PaletteInput["actions"] = [
@@ -18,9 +18,9 @@ const names = (query: string, over?: Partial<PaletteInput>) => find(query, over)
 
 describe("busca do Ctrl+K", () => {
   it("vazia, mostra até quatro tarefas que precisam de você e as ações principais", () => {
-    const tasks = [...["a", "b", "c", "d", "e"].map((id) => task(id, { situation: "you", action: "Responder" })), task("quieta")];
+    const tasks = [...["a", "b", "c", "d", "e"].map((id) => task(id, { situation: "you", key: "PF-1", brief: "Pede resposta" })), task("quieta")];
     const items = find("", { tasks });
-    expect(items.slice(0, 4).map((x) => [x.kind, x.label, x.note])).toEqual(["a", "b", "c", "d"].map((id) => ["task", id, "Responder"]));
+    expect(items.slice(0, 4).map((x) => [x.kind, x.label, x.note])).toEqual(["a", "b", "c", "d"].map((id) => ["task", id, "Pede resposta · PF-1 · loja-web"]));
     expect(items.slice(4).map((x) => x.label)).toEqual(["Nova tarefa", "Precisa de você", "Tarefas", "Configurações"]);
   });
 

@@ -4,7 +4,7 @@ import { observedCr, type BuildState, type ChangeState } from "../lib/board";
 import type { Step } from "../lib/deliverySteps";
 import type { Feedback, FeedbackMode } from "../lib/feedback";
 import { ago } from "../lib/glance";
-import type { MeproCard } from "../lib/mepro";
+import { taskKey, type MeproCard } from "../lib/mepro";
 import { taskTitle } from "../lib/projects";
 import { isArmed, openRequests } from "../lib/permissions";
 import { greeting, INBOX_FILTERS, inboxGroup, inboxKey, inboxLook, inboxSummary, successor, type InboxGroup, type InboxItem } from "../lib/reviewInbox";
@@ -194,7 +194,7 @@ export function Inbox(p: InboxProps) {
         <div className="empty inbox-empty">
           <Ponto calm size={72} />
           <h1>Nada esperando por você</h1>
-          <p className="muted">{p.working ? `${p.working} ${p.working === 1 ? "tarefa trabalhando" : "tarefas trabalhando"}. ` : ""}Quando alguma precisar de uma decisão, ela aparece aqui.</p>
+          <p className="muted">{p.working ? `${p.working} ${p.working === 1 ? "tarefa trabalhando" : "tarefas trabalhando"}. ` : ""}Quando alguma tarefa precisar de uma decisão, ela aparece aqui.</p>
           <button type="button" className="btn btn-primary" onClick={p.onBoard}>Ver as tarefas</button>
         </div>
       ) : (
@@ -226,6 +226,10 @@ export function Inbox(p: InboxProps) {
                   const title = titleOf(i, p);
                   const fact = row && p.lastFact?.(row.sessionId);
                   const more = row ? row.reasons.length - 1 : 0;
+                  // O card (o PDD, no maestro, e o MR, no pedido de um colega) e o projeto por extenso.
+                  const cardKey = row && taskKey(row.session);
+                  const ref = i.kind === "review" ? `!${i.mr.iid}` : cardKey && (row.session.card || p.cards[cardKey]) ? cardKey : row?.session.kind === "maestro" && row.session.work?.key;
+                  const where = [ref, i.kind === "review" ? i.mr.projectName : project?.name].filter(Boolean).join(" · ");
                   return (
                     <li key={key}>
                       <button type="button" className="inbox-item" data-tone={look.tone} aria-current={key === currentKey} onClick={() => { onSelect(key); setFocused(true); }} onDoubleClick={open}
@@ -233,8 +237,8 @@ export function Inbox(p: InboxProps) {
                         <span className="inbox-tile"><InboxIcon kind={look.icon} /></span>
                         <span className="inbox-item-title">{title}</span>
                         {row?.since != null && <time dateTime={new Date(row.since).toISOString()}>{ago(row.since, now)}</time>}
-                        <span className="inbox-item-why">{look.label}{more > 0 && <span className="muted"> · mais {more}</span>}</span>
-                        {project ? <Monogram project={project} size={20} /> : row?.session.work && <span className="mono inbox-item-key">{row.session.work.key}</span>}
+                        <span className="inbox-item-why">{look.label}{more > 0 && <span className="muted" title={`Mais ${more} ${more === 1 ? "motivo" : "motivos"}`}> · +{more}</span>}{where && <span className="muted"> · {where}</span>}</span>
+                        {project && <Monogram project={project} size={20} />}
                       </button>
                     </li>
                   );

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { MeproCard } from "./mepro";
-import { displayTitle, folderName, monogram, nextColor, PROJECT_COLORS, projectsFromPaths, samePath, slugify, taskTitle } from "./projects";
+import { displayTitle, folderName, monogram, nextColor, PROJECT_COLORS, projectsFromPaths, samePath, slugify, splitTags, taskTitle } from "./projects";
 
 describe("monogram", () => {
   it("usa a inicial das duas primeiras palavras", () => {
@@ -102,5 +102,14 @@ describe("taskTitle", () => {
     expect(taskTitle(tab({}), cards, "loja-web")).toBe("Alçada por nível");
     expect(taskTitle(tab({ title: "PI-6037 · Minha versão" }), cards, "loja-web")).toBe("Minha versão");
     expect(taskTitle(tab({ branch: "x", title: "x" }), {}, "loja-web")).toBe("x");
+  });
+});
+
+describe("splitTags", () => {
+  it("o título vem antes das etiquetas", () => {
+    expect(splitTags("[prefs] [BFF] Alçada por nível")).toEqual({ name: "Alçada por nível", tags: "prefs BFF" });
+    expect(splitTags("[Backend] Alçada")).toEqual({ name: "Alçada", tags: "Backend" });
+    expect(splitTags("Alçada [BFF]")).toEqual({ name: "Alçada [BFF]", tags: "" });
+    expect(splitTags("[BFF]")).toEqual({ name: "[BFF]", tags: "" });
   });
 });

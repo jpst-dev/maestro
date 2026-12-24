@@ -8,7 +8,7 @@ const base = { status: "idle" as const, tab: "chat" as const, steps: steps(), pr
 
 describe("ação sugerida da tarefa", () => {
   it("leva ao pedido do agente quando a pessoa está em outra aba", () => {
-    expect(nextAction({ ...base, status: "input", tab: "changes" })).toMatchObject({ id: "agent", label: "Responder pedido", urgent: true });
+    expect(nextAction({ ...base, status: "input", tab: "changes" })).toMatchObject({ id: "agent", label: "Responder", urgent: true });
     expect(nextAction({ ...base, status: "input", tab: "chat" })).toBeNull();
     expect(nextAction({ ...base, status: "input", tab: "terminal" })).toBeNull();
     expect(nextAction({ ...base, status: "input", tab: "terminal", extraShell: true })).toMatchObject({ id: "agent" });
@@ -19,7 +19,7 @@ describe("ação sugerida da tarefa", () => {
   });
   it("mostra comentários, CI e conflito do MR", () => {
     expect(nextAction({ ...base, steps: steps({ review: { state: "you", tone: "talk" } }) })).toMatchObject({ id: "review", label: "Ver comentários" });
-    expect(nextAction({ ...base, steps: steps({ ci: { state: "you" } }) })).toMatchObject({ id: "review", label: "Ver o que falhou" });
+    expect(nextAction({ ...base, steps: steps({ ci: { state: "you" } }) })).toMatchObject({ id: "review", label: "Ver o erro" });
     expect(nextAction({ ...base, steps: steps({ merge: { state: "you", hint: "Conflito" } }) })).toMatchObject({ id: "review", label: "Ver conflito" });
   });
   it("com mais de um motivo, segue a ordem da fila Precisa de você", () => {
@@ -28,7 +28,7 @@ describe("ação sugerida da tarefa", () => {
     expect(label({ ci: you, review: you, merge: you, qa: you })).toBe("Ver retorno");
     expect(label({ ci: you, review: you, merge: you })).toBe("Ver comentários");
     expect(label({ ci: you, merge: you })).toBe("Ver conflito");
-    expect(label({ ci: you })).toBe("Ver o que falhou");
+    expect(label({ ci: you })).toBe("Ver o erro");
   });
   it("com tudo aprovado, o merge é feito no GitLab ou no GitHub", () => {
     expect(nextAction({ ...base, provider: "gitlab", steps: steps({ merge: { state: "now" } }) })).toMatchObject({ id: "merge", label: "Fazer merge no GitLab" });

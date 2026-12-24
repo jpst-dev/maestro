@@ -32,7 +32,7 @@ describe("Cards", () => {
   it("agrupa por situação, com contagem, status e o próximo passo de cada card", () => {
     const back = tab("Exportar", "PF-1", { mepro: { key: "PF-1", status: "Return QA", category: "in_progress", returns: 1, back: "qa" } });
     const html = render([tab("Frete", "PF-2"), back], [card("PF-1", "Return QA"), card("PF-2", "In Development")], { mine: [card("PF-3", "To Do"), card("PF-4", "In Development")], states: { Frete: open } });
-    expect(text(html)).toContain("Todos 4 Voltaram do QA 1 Prontos para começar 1 Em desenvolvimento 2 Status atrasado 1");
+    expect(text(html)).toContain("Todos 4 Voltaram do QA 1 Prontos 1 Em desenvolvimento 2 Atrasados 1");
     const at = ["Título PF-3", "Título PF-4", "Frete"].map((x) => html.indexOf(x));
     expect(at).toEqual([...at].sort((a, b) => a - b));
     expect(html).toContain(">Tratar retorno<");
@@ -41,6 +41,27 @@ describe("Cards", () => {
     expect(html).toContain(">Mover card<");
     expect(text(html)).toContain("O MR !7 já está em revisão, mas o card não");
     expect(html).toContain("Sem tarefa aqui");
+  });
+
+  it("o retorno do QA é dito na etapa e no estado, sem repetir na linha", () => {
+    const back = (id: string, key: string) => tab(id, key, { mepro: { key, status: "Return QA", category: "in_progress", returns: 1, back: "qa" } });
+    const html = render([back("A", "PF-1"), back("B", "PF-5")], [card("PF-1", "Return QA"), card("PF-5", "Return QA")]);
+    const said = [...html.matchAll(/class="mr-said"[^>]*>(.*?)<\/span><\/div>/g)].map((m) => m[1].replace(/<[^>]+>/g, " "));
+    expect(said).toHaveLength(2);
+    for (const s of said) expect(s).not.toContain("Voltou do QA");
+    // Um botão cheio só, no primeiro.
+    expect(html.match(/btn-accent/g)).toHaveLength(1);
+  });
+
+  it("card reaberto continua dito na linha: o status não conta isso", () => {
+    const html = render([tab("A", "PF-1", { mepro: { key: "PF-1", status: "In Development", category: "in_progress", returns: 1, back: "reopened" } })], [card("PF-1", "In Development")]);
+    expect(html).toMatch(/class="card-back">Card reaberto/);
+  });
+
+  it("na visão por PDD, o status da história fica na coluna de status", () => {
+    const story = card("PI-2", "To Do", { paiKey: "PI-1", titulo: "Replicar" });
+    const html = render([tab("m", "PI-1", { kind: "maestro", work: { key: "PI-1", kind: "pdd" } })], [card("PI-1", "In Development")], { mine: [story], trees: { "PI-1": [story] }, byTree: true });
+    expect(html).toMatch(/data-kind="story">.*?<span class="card-stage"><span class="card-status"/);
   });
 
   it("só o card com tarefa aqui troca de status", () => {

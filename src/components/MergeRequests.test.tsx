@@ -68,3 +68,11 @@ it("mostra uma vez o aviso do histórico e deixa a conclusão não confirmada fo
 it("avisa quando não conseguiu ler o MR de uma tarefa", () => {
   expect(text(render([tab("A")], { A: { error: "x" } }, { failed: 1 }))).toContain("Não consegui ler o MR de 1 tarefa.");
 });
+
+it("um botão cheio só, no primeiro da fila; os outros ficam no contorno", () => {
+  const failed = { cr: cr({ ci: "failed" }) };
+  const html = render([tab("A"), tab("B"), tab("C")], { A: failed, B: { cr: cr({ number: 8, review: "approved" }) }, C: { cr: cr({ number: 9, ci: "failed" }) } });
+  expect(html.match(/btn-accent/g)).toHaveLength(1);
+  expect(html.match(/btn btn-small btn-primary/g)).toHaveLength(2);
+  expect(html.indexOf("btn-accent")).toBeLessThan(html.indexOf("btn btn-small btn-primary"));
+});

@@ -79,7 +79,7 @@ export function handledByCard(req: PermissionRequest): boolean {
 
 export const allowDecision = (): Decision => ({ behavior: "allow" });
 
-/** "Permitir nesta sessão": as regras que o próprio Claude Code sugeriu, só para esta sessão. */
+/** "Permitir sempre nesta tarefa": as regras que o próprio Claude Code sugeriu, só para esta sessão. */
 export const allowSessionDecision = (s: PermissionSuggestion[]): Decision => ({
   behavior: "allow",
   updatedPermissions: s.map((x) => ({ ...x, destination: "session" })),

@@ -168,3 +168,10 @@ it("o campo Filtrar diz o que procura e mostra o atalho", () => {
   expect(html).toContain('aria-label="Filtrar tarefas por título, card, branch ou projeto"');
   expect(html).toContain('<kbd aria-hidden="true">/</kbd>');
 });
+
+it("concluída não conta como parada", () => {
+  const html = render([session("a"), session("b")], { b: { cr: cr({ state: "merged" }) } });
+  const filter = (name: string) => html.replace(/<svg.*?<\/svg>/g, "").match(new RegExp(`>${name} <span>(\\d+)<`))?.[1];
+  expect(filter("Paradas")).toBe("1");
+  expect(filter("Concluídas")).toBe("1");
+});

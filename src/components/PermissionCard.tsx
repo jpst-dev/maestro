@@ -132,6 +132,11 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: ans
 
   const allow = () => onAnswer(allowDecision());
   const deny = () => onAnswer(denyDecision(note));
+  const always = rules && (
+    <button type="button" className="btn btn-small btn-primary" data-act onClick={() => onAnswer(allowSessionDecision(rules))} data-tip={`Não perguntar de novo nesta sessão: ${ruleText(rules)}`}>
+      Permitir sempre nesta tarefa
+    </button>
+  );
 
   return (
     <div
@@ -176,7 +181,7 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: ans
         ) : (
           <>
             <button type="button" className="btn btn-small btn-accent" data-act onClick={allow}>Permitir</button>
-            {rules && <button type="button" className="btn btn-small btn-primary" data-act onClick={() => onAnswer(allowSessionDecision(rules))} data-tip={`Não perguntar de novo nesta sessão: ${ruleText(rules)}`}>Permitir sempre nesta tarefa</button>}
+            {always}
             <button type="button" className="btn btn-small btn-primary" data-act onClick={() => setRefusing(true)}>Recusar…</button>
           </>
         ) : note.trim() ? (
@@ -186,16 +191,12 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: ans
         ) : (
           <>
             <button type="button" className="btn btn-small btn-accent" onClick={allow}>
-              Permitir uma vez <kbd>Enter</kbd>
+              Permitir <kbd>Enter</kbd>
             </button>
+            {always}
             <button type="button" className="btn btn-small btn-primary" onClick={() => onAnswer(denyDecision(""))} data-tip="O Claude para e espera você">
               Recusar <kbd>Esc</kbd>
             </button>
-            {rules && (
-              <button type="button" className="btn btn-small btn-primary" onClick={() => onAnswer(allowSessionDecision(rules))} data-tip={`Não perguntar de novo nesta sessão: ${ruleText(rules)}`}>
-                Permitir nesta sessão
-              </button>
-            )}
           </>
         )}
       </CardFoot>

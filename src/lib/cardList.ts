@@ -18,6 +18,9 @@ export const CARD_GROUPS: [CardGroup, string][] = [
   ["back", "Voltaram do QA"], ["ready", "Prontos para começar"], ["dev", "Em desenvolvimento"], ["review", "Em revisão"], ["qa", "Com o QA"], ["other", "Outras etapas"], ["done", "Concluídos"],
 ];
 
+/** No filtro, o nome curto: a lista inteira cabe em uma linha. */
+export const CARD_TAB: Partial<Record<CardGroup, string>> = { ready: "Prontos" };
+
 /** O MR andou e o card não: para onde ele deve ir, e por quê. */
 export type Late = { event: MeproEvent; to: string; why: string };
 

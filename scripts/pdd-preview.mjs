@@ -118,7 +118,7 @@ try {
   await tab("chat").getByLabel("O maestro espera sua resposta").waitFor();
   assert.equal(await page.locator(".pdd-todo").count(), 2);
   await page.getByRole("button", { name: "Abrir 2 tarefas" }).waitFor();
-  await page.getByRole("button", { name: "Responder pedido" }).click();
+  await page.getByRole("button", { name: "Responder", exact: true }).click();
   assert.equal(await tab("chat").getAttribute("aria-selected"), "true");
   console.log("Question from the maestro OK");
 
