@@ -32,7 +32,7 @@ function render(sessions: Session[], states: Record<string, ChangeState> = {}, o
   return renderToStaticMarkup(
     <Tasks hidden={false} projects={[project, other]} sessions={sessions} cards={{}} trees={{}} decisions={decisions} stepsOf={stepsOf}
       stateOf={(s) => taskState({ session: s, steps: stepsOf(s), decision: decisions.find((d) => d.sessionId === s.id) })}
-      ask={{ states, builds: {}, feedbackMode: "button", overrides: new Map(), request: "MR", onOpen: noop, onRetry: noop, onChanges: noop, onSeen: noop, onFeedback: noop, onFeedbackAction: noop }}
+      ask={{ states, builds: {}, feedbackMode: "button", overrides: new Map(), request: "MR", onOpen: noop, onTerminal: noop, onRetry: noop, onChanges: noop, onSeen: noop, onFeedback: noop, onFeedbackAction: noop }}
       connected checkedAt={null} refreshing={false} onRefresh={noop} onConnect={noop} onOpen={noop} onArchive={noop} onNewTask={noop} onOpenMaestro={noop} menuFor={() => []} railOnly={false} archivedSignal={0}
       archived={[]} onForget={noop} onHistory={() => undefined} {...over} />,
   );

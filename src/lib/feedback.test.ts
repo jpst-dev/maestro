@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import { applyFeedbackAction, canResumeWith, commentsTail, decideFeedback, feedbackFor, recordFeedback } from "./feedback";
+import { applyFeedbackAction, canResumeWith, commentsTail, decideFeedback, feedbackFor, feedbacksFor, recordFeedback } from "./feedback";
 import { cardStatus, ciKey, crOf, threadNotice, type Build, type ChangeRequest, type ReviewThread } from "./board";
 import { resumeLabel } from "../components/FeedbackControls";
 
@@ -46,6 +46,17 @@ describe("feedbackFor", () => {
   });
   it("push novo gera aviso novo", () => {
     expect(feedbackFor(cr({ ci: "failed", headSha: "def" }))!.key).not.toBe(feedbackFor(cr({ ci: "failed" }))!.key);
+  });
+});
+
+describe("feedbacksFor", () => {
+  it("traz cada pedido com a própria chave, na ordem do aviso", () => {
+    const open = cr({ ci: "failed", review: "changes", conflict: true });
+    const all = feedbacksFor(open, [], { key: "PF-1", status: "Return QA", category: "in_progress", returns: 1, back: "qa" });
+    expect(all.map((f) => f.kind)).toEqual(["mepro", "ci", "changes", "conflict"]);
+    expect(new Set(all.map((f) => f.key)).size).toBe(4);
+    expect(feedbackFor(open)).toEqual(feedbacksFor(open)[0]);
+    expect(feedbacksFor(null)).toEqual([]);
   });
 });
 

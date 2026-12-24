@@ -1,6 +1,6 @@
 import type { Session } from "../types";
 import { buildsOf, crOf, sameReview, type Build, type BuildState, type ChangeRequest, type ChangeState } from "./board";
-import { canSendNow, decideFeedback, feedbackFor, recordFeedback, type Feedback, type FeedbackMode } from "./feedback";
+import { canSendNow, decideFeedback, feedbacksFor, recordFeedback, type Feedback, type FeedbackMode } from "./feedback";
 import { deliverFeedback, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
 import { isPermissionPending } from "./permissions";
 import type { RuleBook } from "./automationApi";
@@ -15,7 +15,7 @@ export async function verifyFeedback(
   if (fb.kind === "mepro") return true;
   if (!s.branch || await readBranch() !== s.branch) return false;
   const fresh = await readReview();
-  return sameReview(expected, fresh) && feedbackFor(fresh, builds)?.key === fb.key;
+  return sameReview(expected, fresh) && feedbacksFor(fresh, builds).some((f) => f.key === fb.key);
 }
 
 export function pendingNews(
@@ -77,7 +77,7 @@ export function deliveryUpdate(s: Session, req: DeliveryRequest, result: Deliver
     : recordFeedback(s, req.key, req.origin === "auto", at);
 }
 
-type Transaction = Pick<DeliveryDeps, "prepare" | "write" | "enter" | "valid" | "screenDraft"> & {
+type Transaction = Pick<DeliveryDeps, "prepare" | "write" | "enter" | "refused" | "valid" | "screenDraft"> & {
   current: () => Session | undefined;
   mode: () => FeedbackMode;
   update: (change: (s: Session) => Session) => void;
@@ -101,6 +101,7 @@ export async function feedbackTransaction(req: DeliveryRequest, tx: Transaction)
     valid,
     write: tx.write,
     enter: tx.enter,
+    refused: tx.refused,
     screenDraft: tx.screenDraft,
     reserve: async () => {
       tx.update((s) => ({ ...s, pendingFeedback: req.key }));

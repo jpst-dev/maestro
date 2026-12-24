@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "./diagnostics";
 import type { FeedbackMode } from "./feedback";
+
+/** A recusa do Rust a uma escrita automática (`automation_pause.rs`). */
+export const PAUSED = "As automações estão pausadas.";
 
 type State = { paused: boolean; /** Usos automáticos do Claude hoje; `null` = não deu para ler. */ used: number | null };
 
@@ -21,44 +24,52 @@ export function pulse({ on, paused, resend }: { on: number; paused: boolean | un
     : { title: `${on} automações ligadas`, note: "Funcionam com o app aberto" };
 }
 
-/** Pausar tudo. A chave fica no Rust, que confere de novo antes de cada efeito; aqui a tela para de pedir. */
-export function useAutomationPause() {
-  const [state, setState] = useState<State>();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const ticket = useRef(0);
-  const read = useCallback(async () => {
-    const mine = ++ticket.current;
+export type PauseView = { state?: State; error: string; busy: boolean };
+
+/**
+ * Leitura e gravação da pausa, uma de cada vez: a gravação vale mais que
+ * qualquer leitura, e a que chegar no meio dela espera terminar.
+ */
+export function pauseSync(call: (cmd: string, args?: { value: boolean }) => Promise<State>, show: (view: PauseView) => void) {
+  let view: PauseView = { error: "", busy: false };
+  let ticket = 0;
+  let waiting = false;
+  const put = (next: Partial<PauseView>) => show(view = { ...view, ...next });
+  const read = async (keepError = false): Promise<void> => {
+    if (view.busy) { waiting = true; return; }
+    const mine = ++ticket;
     try {
-      const next = await invoke<State>("automation_state");
-      if (mine !== ticket.current) return;
-      setState(next);
-      setError("");
+      const state = await call("automation_state");
+      if (mine === ticket) put(keepError ? { state } : { state, error: "" });
     } catch {
-      if (mine === ticket.current) setError("Não foi possível conferir a pausa. As automações esperam essa conferência.");
-    }
-  }, []);
-  useEffect(() => { void read(); }, [read]);
-  const set = async (paused: boolean) => {
-    if (busy) return;
-    const mine = ++ticket.current;
-    const before = state;
-    setBusy(true);
-    setError("");
-    // Pausar vale na hora; retomar só depois de gravado.
-    if (paused) setState((s) => ({ paused: true, used: s?.used ?? null }));
-    try {
-      const next = await invoke<State>("automation_pause", { value: paused });
-      if (mine === ticket.current) setState(next);
-    } catch (reason) {
-      if (mine === ticket.current) {
-        setState(before);
-        setError(typeof reason === "string" ? reason : "Não foi possível gravar a pausa. Tente de novo.");
-      }
-    } finally {
-      setBusy(false);
+      if (mine === ticket) put({ error: "Não foi possível conferir a pausa. As automações esperam essa conferência." });
     }
   };
+  const set = async (paused: boolean) => {
+    if (view.busy) return;
+    ticket++;
+    const before = view.state;
+    // Pausar vale na hora; retomar só depois de gravado.
+    put({ busy: true, error: "", ...(paused && { state: { paused: true, used: before?.used ?? null } }) });
+    let failed = false;
+    try {
+      put({ state: await call("automation_pause", { value: paused }), busy: false });
+    } catch (reason) {
+      failed = true;
+      put({ state: before, busy: false, error: typeof reason === "string" ? reason : "Não foi possível gravar a pausa. Tente de novo." });
+    }
+    if (!waiting) return;
+    waiting = false;
+    await read(failed);
+  };
+  return { read: () => read(), set };
+}
+
+/** Pausar tudo. A chave fica no Rust, que confere de novo antes de cada efeito; aqui a tela para de pedir. */
+export function useAutomationPause() {
+  const [{ state, error, busy }, show] = useState<PauseView>({ error: "", busy: false });
+  const [{ read, set }] = useState(() => pauseSync((cmd, args) => invoke<State>(cmd, args), show));
+  useEffect(() => { void read(); }, [read]);
   // Enquanto não souber, nada age sozinho.
   return { paused: state?.paused, held: state?.paused !== false, used: state?.used ?? null, error, busy, read, set };
 }

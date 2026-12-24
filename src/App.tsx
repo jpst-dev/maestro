@@ -1728,7 +1728,7 @@ export default function App() {
   /** A caixa de resposta de uma pendência: a mesma em Precisa de você e na página Tarefas. */
   const askPage: AskPage = {
     states: bases.board, builds, feedbackMode: settings.feedbackMode, held: pause.held, overrides, request: requestName,
-    onOpen: openDecision, onChanges: openChanges, onRetry: retryOpening, onFeedback: sendFeedback, onFeedbackAction,
+    onOpen: openDecision, onTerminal: (id) => openTask(id, (x) => { showAgent(x); setSessionView(x, "terminal"); }), onChanges: openChanges, onRetry: retryOpening, onFeedback: sendFeedback, onFeedbackAction,
     onSeen: (id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s))),
   };
   const taskPage = view === "sessions" && !pageOpen && !!current;
@@ -2507,7 +2507,7 @@ export default function App() {
                 builds={builds[current.id]}
                 feedbackMode={settings.feedbackMode}
                 held={pause.held}
-                feedbackOverride={overrides.get(current.id)}
+                feedbackOverrides={overrides.get(current.id)}
                 onFeedback={(fb) => sendFeedback(current.id, fb)}
                 onFeedbackAction={onFeedbackAction}
                 connected={connected.length > 0}

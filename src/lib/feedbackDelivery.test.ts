@@ -276,6 +276,18 @@ describe("deliverFeedback", () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
+  it.each([["write", "cancelled", []], ["enter", "uncertain", [pasted]]] as const)("pausa que chega em %s: %s", async (step, expected, sent) => {
+    const { bytes, results, deps } = terminal();
+    deps[step] = async () => { throw "pausado"; };
+    deps.refused = (error) => error === "pausado";
+    const sending = deliverFeedback(request, deps);
+    await vi.advanceTimersByTimeAsync(150);
+    // Recusado antes de escrever, nada chegou ao terminal. Entre o texto e o Enter, a pessoa confere.
+    expect(await sending).toBe(expected);
+    expect(results).toEqual([expected]);
+    expect(bytes).toEqual(sent);
+  });
+
   it("mantém a sessão ocupada até persistir o resultado, mesmo se a persistência falhar", async () => {
     const { deps, bytes } = terminal();
     const persistence = gate();

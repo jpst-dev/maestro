@@ -15,6 +15,8 @@ export type DeliveryDeps = {
   valid: () => boolean;
   write: (data: string) => Promise<unknown>;
   enter: () => Promise<unknown>;
+  /** O terminal recusou antes de escrever (automações pausadas). */
+  refused?: (error: unknown) => boolean;
   reserve?: () => Promise<void>;
   finish?: (result: DeliveryResult) => Promise<void>;
   /** O que a tela mostra na caixa do Claude (`terminalDraft`). `null` = não deu para ler. */
@@ -92,7 +94,11 @@ async function attempt(deps: DeliveryDeps, valid: () => boolean): Promise<Delive
 
     // Uma rejeição do PTY pode ocorrer depois de aceitar parte do texto.
     writing = true;
-    await deps.write(agentPaste(data));
+    try {
+      await deps.write(agentPaste(data));
+    } catch (error) {
+      return deps.refused?.(error) ? "cancelled" : "uncertain";
+    }
     await new Promise<void>((resolve) => setTimeout(resolve, 150));
     if (!valid()) return "uncertain";
     await deps.enter();

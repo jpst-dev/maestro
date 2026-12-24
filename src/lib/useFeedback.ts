@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import type { Session } from "../types";
 import { buildsOf, crOf, currentBuilds, sameReview, type BuildState, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
-import { canResumeWith, commentsTail, decideFeedback, feedbackFor, type Feedback } from "./feedback";
+import { canResumeWith, commentsTail, decideFeedback, feedbacksFor, type Feedback } from "./feedback";
 import { feedbackTransaction, observeNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
 import { currentReturn, deferredMeproRead, type MeproCard } from "./mepro";
 import { DRAFT_MESSAGE } from "./feedbackDelivery";
@@ -14,7 +14,7 @@ import { terminalDraft } from "./terminals";
 
 import { message } from "@tauri-apps/plugin-dialog";
 import { confirmScope, type RuleBook } from "./automationApi";
-import { heldMode } from "./automationPause";
+import { heldMode, PAUSED } from "./automationPause";
 import { feedbackPolicy, handledInAnotherSession } from "./ruleRuntime";
 import { safeRequest, type Rule } from "./rulePolicy";
 
@@ -34,9 +34,13 @@ type Snapshot = {
   gitlabReply?: boolean;
 };
 
-function feedbackOf(s: Session, { mrs, builds }: Snapshot) {
-  return feedbackFor(crOf(mrs[s.id]), buildsOf(builds[s.id]), s.mepro);
+function feedbacksOf(s: Session, { mrs, builds }: Snapshot) {
+  return feedbacksFor(crOf(mrs[s.id]), buildsOf(builds[s.id]), s.mepro);
 }
+/** Sozinho, o app avisa um pedido por vez, sempre o primeiro. */
+const feedbackOf = (s: Session, snapshot: Snapshot): Feedback | null => feedbacksOf(s, snapshot)[0] ?? null;
+/** A pessoa escolhe qual pedido mandar: basta ele continuar valendo. */
+const stillAsked = (s: Session, snapshot: Snapshot, key: string) => feedbacksOf(s, snapshot).some((f) => f.key === key);
 
 /** O terminal recebe só o pedido e o caminho da nota, nunca os logs. */
 async function prepareFeedback(s: Session, fb: Feedback, snapshot: Snapshot, polling = false) {
@@ -119,6 +123,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     if (!start) return;
     const key = notice.origin === "pdd" ? notice.news.key : notice.fb.key;
     const automaticReturn = notice.origin === "auto" && notice.fb.kind === "mepro";
+    const automatic = notice.origin !== "manual";
     const attempt = JSON.stringify([id, key]);
     if (automaticReturn && deferred.has(attempt)) return;
     const custom = notice.origin !== "pdd" ? notice.custom : undefined;
@@ -180,11 +185,18 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
                 s.deliveryIssue || !stillCurrent(initial, now, start)) return false;
           } else if (decision.kind !== "legacy") return false;
         }
+        if (notice.origin === "manual") return stillAsked(s, now, key);
         const current = notice.origin === "pdd" ? pendingNews(s, now.sessions, now.mrs, now.builds, now.book) : feedbackOf(s, now);
         return current?.key === key;
       },
-      write: (data) => invoke("pty_write", { id, data }),
-      enter: () => invoke("pty_write", { id, data: "\r" }),
+      // O Rust confere a pausa de novo em cada escrita que ninguém clicou.
+      write: (data) => invoke("pty_write", { id, data, automatic }),
+      enter: () => invoke("pty_write", { id, data: "\r", automatic }),
+      refused: (error) => {
+        if (error !== PAUSED) return false;
+        verified = false;
+        return true;
+      },
       screenDraft: () => terminalDraft(id),
     }).then(result => {
       if (result === "draft") {
@@ -219,7 +231,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
   const resume = useCallback(async (id: string, fb: Feedback) => {
     const initial = latest.current;
     const start = initial.sessions.find((s) => s.id === id);
-    if (!start || policy(initial, start, fb).kind !== "legacy" || !canResumeWith(start) || feedbackOf(start, initial)?.key !== fb.key) return;
+    if (!start || policy(initial, start, fb).kind !== "legacy" || !canResumeWith(start) || !stillAsked(start, initial, fb.key)) return;
     let text: string;
     try {
       text = await prepareFeedback(start, fb, initial);
@@ -230,25 +242,23 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     const now = latest.current;
     if (now.book !== initial.book || !stillCurrent(initial, now, start) || now.settings.feedbackMode === "off" || openRequests(id).length) return;
     setSessions((prev) => prev.map((s) => s.id === id && canResumeWith(s) &&
-      s.claudeSession === start.claudeSession && s.branch === start.branch && feedbackOf(s, now)?.key === fb.key ? resumeWithFollowup(s, fb.key, text) : s));
+      s.claudeSession === start.claudeSession && s.branch === start.branch && stillAsked(s, now, fb.key) ? resumeWithFollowup(s, fb.key, text) : s));
   }, [setSessions]);
 
-  const overrides = new Map<string, FeedbackOverride>();
-  for (const s of sessions) {
-    const fb = feedbackOf(s, snapshot);
-    if (!fb) continue;
+  const overrides = new Map<string, FeedbackOverride[]>();
+  for (const s of sessions) for (const fb of feedbacksOf(s, snapshot)) {
     const decision = policy(snapshot, s, fb);
     if (decision.kind === "legacy") continue;
-    overrides.set(s.id, {
+    overrides.set(s.id, [...overrides.get(s.id) ?? [], {
       key: fb.key, request: decision.kind === "ask" && decision.rule.action === "sessionRequest",
       label: decision.kind === "ask" ? decision.rule.name : decision.kind === "skip" ? "Regra atendida" :
         decision.kind === "other" ? "Confira o envio na outra sessão" : "Confira o projeto e a conta em Automações",
-    });
+    }]);
   }
   const sendFeedback = (id: string, fb: Feedback) => {
     const initial = latest.current;
     const s = initial.sessions.find(x => x.id === id);
-    if (!s || feedbackOf(s, initial)?.key !== fb.key) return;
+    if (!s || !stillAsked(s, initial, fb.key)) return;
     const decision = policy(initial, s, fb);
     if (decision.kind === "ask" && decision.rule.action === "sessionRequest") {
       setRequest({ initial, session: s, rule: decision.rule, fb });
@@ -265,7 +275,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     const s = now.sessions.find(x => x.id === session.id);
     if (!s || now.book !== initial.book || now.meproAccount !== initial.meproAccount ||
         !stillCurrent(initial, now, session) || s.projectId !== session.projectId ||
-        s.claudeSession !== session.claudeSession || s.statusAt !== session.statusAt || feedbackOf(s, now)?.key !== fb.key) {
+        s.claudeSession !== session.claudeSession || s.statusAt !== session.statusAt || !stillAsked(s, now, fb.key)) {
       void message("A sessão ou a regra mudou. Confira o pedido de novo.", { title:"Automações" });
       return;
     }

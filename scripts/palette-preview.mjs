@@ -90,8 +90,11 @@ try {
   await search("pausar automacoes");
   await page.keyboard.press("Enter");
   await page.getByText("Tudo pausado").waitFor();
+  // A página relê a pausa ao abrir: a leitura não pode passar por cima de uma gravação lenta.
+  await page.evaluate(() => { window.__slowPause = 400; });
   await search("retomar automacoes");
   await page.keyboard.press("Enter");
+  await page.waitForTimeout(700);
   await page.getByRole("button", { name: "Pausar tudo", exact: true }).waitFor();
   await search("nova automacao");
   await page.keyboard.press("Enter");
