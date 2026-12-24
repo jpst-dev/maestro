@@ -1415,6 +1415,7 @@ export default function App() {
   }) : [];
   const pendingReviews = incoming.items.filter(needsReview);
   const inbox = composeInbox(decisions, pendingReviews, agenda.proposals);
+  const [askedCard, setAskedCard] = useState<string | null>(null);
   const [lastReview, setLastReview] = useState<string | null>(null);
   useEffect(() => setLastReview(null), [visibleClaude]);
   /** Sai das Configurações, que perguntam antes se houver texto não salvo, e só então segue. */
@@ -1787,6 +1788,12 @@ export default function App() {
   const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stateOf: (s) => states.get(s.id)!, unverified: !!cardError });
   /** Cards que ainda não viraram tarefa aqui: a Nova tarefa e o Ctrl+K oferecem. */
   const startable = cardList.flatMap((r) => (!r.session && r.card && r.group !== "done" ? [{ ...r, card: r.card }] : []));
+  const hasCards = cardTracker === "ME.PRO" || !!jira || cardList.length > 0;
+  const startCard = (key: string) => {
+    if (!projects.length) return void message("Adicione um projeto antes de começar a tarefa.", { title: "Maestro" });
+    setDialogSource(cardUrl(key, settings.meproUrl));
+    setDialogOpen(true);
+  };
   /** Lido só no clique em um card; o que falhar não apaga o que veio. */
   const readCard = async (key: string, fromJira: boolean): Promise<CardDetails> => {
     if (fromJira) {
@@ -1872,7 +1879,7 @@ export default function App() {
       { id: "inbox", label: "Precisa de você", icon: <InboxNavIcon />, run: () => showInbox() },
       { id: "tasks", label: "Tarefas", icon: <BoardIcon />, run: () => showPage("board") },
       { id: "mrs", label: mrsTitle, icon: <Brand of={mrsMark} />, run: () => showPage("mrs") },
-      ...(cardTracker === "ME.PRO" || jira || cardList.length ? [{ id: "cards", label: cardsTitle, icon: mark, run: openCards }] : []),
+      ...(hasCards ? [{ id: "cards", label: cardsTitle, icon: mark, run: openCards }] : []),
       { id: "automations", label: "Automações", icon: <AutomationIcon />, run: () => showAutomations() },
       { id: "new-automation", label: "Nova automação", icon: <PlusIcon />, quiet: true, run: () => { showAutomations(); setCreateRule(true); } },
       ...(pause.paused === undefined ? [] : [{ id: "pause", label: pause.paused ? "Retomar automações" : "Pausar automações", icon: pause.paused ? <PlayIcon /> : <PauseIcon />, quiet: !pause.paused, run: () => { showAutomations(); void pause.set(!pause.paused); } }]),
@@ -1967,7 +1974,7 @@ export default function App() {
         mrsCount={countOpen(mrRows, gitlab ? incoming.items : [])}
         mrsOpen={mrsPage}
         onMrs={() => (mrsPage ? setView("sessions") : showPage("mrs"))}
-        cardsPage={cardTracker === "ME.PRO" || jira || cardList.length > 0
+        cardsPage={hasCards
           ? { title: cardsTitle, tracker: cardTracker, count: countCards(cardList), open: cardsPage, onToggle: () => (cardsPage ? setView("sessions") : openCards()) }
           : undefined}
         boardOpen={view === "board" && !pageOpen}
@@ -2203,6 +2210,8 @@ export default function App() {
               loading={myCards.loading}
               error={myCards.error}
               checkedAt={myCards.at || null}
+              asked={askedCard}
+              onAsked={() => setAskedCard(null)}
               onRefresh={() => {
                 void myCards.read(false);
                 retryMepro();
@@ -2215,11 +2224,7 @@ export default function App() {
               readStatuses={taskMoves.statuses}
               onOpen={(id) => openTask(id)}
               onAgent={(id) => openTask(id, showAgent)}
-              onStart={(key) => {
-                if (!projects.length) return void message("Adicione um projeto antes de começar a tarefa.", { title: "Maestro" });
-                setDialogSource(cardUrl(key, settings.meproUrl));
-                setDialogOpen(true);
-              }}
+              onStart={startCard}
               onMove={taskMoves.manualMove}
               onStatus={(key, status) => taskMoves.setStatus(key, status).then((ok) => { retryMepro(); return ok; })}
               onParent={(parent, child, status) => void taskMoves.moveUp(parent, child, status).then(retryMepro)}
@@ -2243,6 +2248,15 @@ export default function App() {
               cards={meproCards}
               trees={trees}
               decisions={decisions}
+              inbox={inbox}
+              onInbox={showInbox}
+              reviews={pendingReviews}
+              onReview={openReview}
+              onMrs={() => showPage("mrs")}
+              titles={{ mrs: mrsTitle, cards: cardsTitle }}
+              cardRows={cardList}
+              onCards={hasCards ? (key) => { if (key) setAskedCard(key); openCards(); } : undefined}
+              onStartCard={startCard}
               stepsOf={stepsOf}
               stateOf={(s) => states.get(s.id)!}
               ask={askPage}

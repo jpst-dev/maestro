@@ -93,7 +93,7 @@ describe("Cards em quadro", () => {
 
   it("etapa sem card vira tira, e o botão do cartão é o mesmo da lista", () => {
     const html = render([qa("PF-1")], [card("PF-1", "Return QA")], { mine: [card("PF-3", "To Do")] });
-    expect(html).toMatch(/data-empty="true"[^>]*><i class="stage-dot"><\/i>Em revisão/);
+    expect(html).toMatch(/data-empty="true"[^>]*>(?!<span class="stage-icon").*?Em revisão/);
     expect(html).toMatch(/<article class="card-tile".*?PF-3.*?>Começar</);
     expect(html).toMatch(/<article class="card-tile".*?PF-1.*?>Tratar retorno</);
   });
@@ -167,8 +167,8 @@ describe("Cards em lista", () => {
     const html = render([tab("Frete", "PF-2")], [card("PF-2", "In Development")], { mine: [card("PF-3", "To Do", { paiKey: "PF-9" }), card("PF-4", "In Development")], parents: { "PF-9": bug }, states: { Frete: open } });
     expect(text(rowOf(html, "PF-3"))).toMatch(/PF-3 Tarefa .*Bug Frete errado .*To Do .*Começar/);
     const own = text(rowOf(html, "PF-2"));
-    expect(own).toMatch(/loja-web.* In Development .*Atrasado: MR em revisão .*!7 Esperando revisão .*Mover card/);
-    expect(text(rowOf(html, "PF-4"))).toMatch(/Sem tarefa aqui .*Abrir aqui/);
+    expect(own).toMatch(/loja-web.* In Development .*Atrasado: MR em revisão .*!7 Esperando revisão .*Mover para revisão/);
+    expect(text(rowOf(html, "PF-4"))).toMatch(/Sem tarefa aqui .*Criar tarefa/);
   });
 
   it("a linha diz a última mudança e não repete a etapa, que o status já conta", () => {
@@ -201,6 +201,44 @@ describe("Cards em lista", () => {
     expect(text(html)).toMatch(/Esperando o QA 1 .*build ou o teste/);
     expect(html.match(/class="stage-icon"/g)).toHaveLength(3);
     expect(html).not.toContain("stage-dot");
+  });
+
+  it("card com tarefa aberta leva até ela com um clique, na lista e no quadro", () => {
+    for (const layout of ["list", "board"]) {
+      saved.set("cardsLayout", layout);
+      const html = render([tab("Frete", "PF-2")], [card("PF-2", "Code Review")], { mine: [card("PF-5", "In Development")] });
+      expect(html).toMatch(/PF-2.*?>Abrir tarefa</);
+      expect(html).toMatch(/<button[^>]*class="card-task"[^>]*aria-label="Abrir a tarefa do PF-2/);
+      // Sem tarefa, o botão diz que vai criar uma.
+      expect(html).toMatch(/PF-5.*?>Criar tarefa</);
+    }
+  });
+
+  it("o botão diz para onde o card vai", () => {
+    const merged = { cr: { ...(open as { cr: object }).cr, state: "merged" } } as ChangeState;
+    expect(text(render([tab("Frete", "PF-2")], [card("PF-2", "Code Review")], { states: { Frete: merged } }))).toContain("Mover para o QA");
+  });
+
+  it("dentro do grupo, o atrasado vem antes e depois o que mudou por último", () => {
+    const at = (h: number) => ({ updatedAt: new Date(Date.now() - h * 3_600_000).toISOString() });
+    const html = render([tab("Frete", "PF-2")], [card("PF-2", "In Development")], { states: { Frete: open }, mine: [card("PF-3", "In Development", at(9)), card("PF-4", "In Development", at(1)), card("PF-2", "In Development", at(50))] });
+    expect([...html.matchAll(/data-card="([^"]+)"/g)].map((m) => m[1])).toEqual(["PF-2", "PF-4", "PF-3"]);
+  });
+
+  it("grupo recolhido continua recolhido na próxima vez, mas o filtro mostra o que achou", () => {
+    saved.set("cardsClosed", JSON.stringify(["stage:todo"]));
+    const html = render([], [], { mine: [card("PF-3", "To Do"), card("PF-4", "In Development")] });
+    expect(html).toContain('aria-label="Mostrar A fazer"');
+    expect(html).toContain('aria-label="Recolher Em desenvolvimento"');
+    expect(html).not.toContain('data-card="PF-3"');
+    expect(html).toContain('data-card="PF-4"');
+  });
+
+  it("o comentário novo diz de quem é também no cartão que voltou do QA", () => {
+    saved.set("cardsLayout", "board");
+    saved.set("cardsSeen", JSON.stringify({ from: "2026-12-20T00:00:00Z", cards: {} }));
+    const html = render([qa("PF-1")], [card("PF-1", "Return QA")], { news: { "PF-1": { key: "PF-1", author: "Paula Nunes", at: new Date(Date.now() - 3_600_000).toISOString(), comments: { n: 1, more: false }, files: { n: 0, more: false } } } });
+    expect(text(html)).toMatch(/Voltou do QA .*Paula comentou/);
   });
 
   it("só o primeiro retorno do QA tem o botão cheio", () => {

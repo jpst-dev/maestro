@@ -53,6 +53,9 @@ export type CardsProps = CardActions & {
   /** Lê a descrição e os comentários de um card. Só no clique. */
   read: (key: string, jira: boolean) => Promise<CardDetails>;
   publish: (key: string, text: string) => Promise<void>;
+  /** Card que outra página pediu para abrir; atendido, `onAsked` limpa o pedido. */
+  asked?: string | null;
+  onAsked?: () => void;
 };
 
 type Filter = CardSection | "all" | "late" | "bugs";
@@ -65,6 +68,14 @@ const SECTION_ICON: Record<CardSection, () => ReactNode> = {
 };
 const clock = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const keep = (key: string, value: string) => localStorage.setItem(key, value);
+function loadClosed(): ReadonlySet<string> {
+  try {
+    const all: unknown = JSON.parse(localStorage.getItem("cardsClosed") ?? "[]");
+    return new Set(Array.isArray(all) ? all.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
 // O texto não publicado de cada card sobrevive a trocar de página.
 const drafts = new Map<string, string>();
 
@@ -81,7 +92,7 @@ export function Cards(p: CardsProps) {
   const [scope, setScope] = useState(() => (localStorage.getItem("cardsScope") === "all" ? "all" : "sprint"));
   const [tab, setTab] = useState<Filter>("all");
   const [query, setQuery] = useState("");
-  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  const [closed, setClosed] = useState<ReadonlySet<string>>(loadClosed);
   const [selected, setSelected] = useState<string | null>(null);
   const [read, setRead] = useState<Record<string, Reading>>({});
   const [seen, setSeen] = useState(loadSeen);
@@ -164,6 +175,11 @@ export function Cards(p: CardsProps) {
     setSeen((s) => saveSeen(s, key));
     if (!read[key]?.reading) load(key, p.rows.find((r) => r.key === key)?.session?.card?.tracker === "jira");
   };
+  useEffect(() => {
+    if (!p.asked) return;
+    if (selected !== p.asked) select(p.asked);
+    p.onAsked?.();
+  }, [p.asked]);
   const close = useCallback(() => {
     setSelected((key) => {
       if (key) requestAnimationFrame(() => page.current?.querySelector<HTMLElement>(`[data-card="${key}"]`)?.focus());
@@ -235,7 +251,7 @@ export function Cards(p: CardsProps) {
   };
   const urlOf = (r: CardRow) => r.session?.card?.key === r.key ? r.session.card.url : p.cardUrl(r.key);
   const lead = rows.find((r) => r.session && r.back)?.key;
-  const steps = { onAgent: p.onAgent, onMove: p.onMove, onStart: p.onStart };
+  const steps = { onOpen: p.onOpen, onAgent: p.onAgent, onMove: p.onMove, onStart: p.onStart };
   const line = (r: CardRow) => (
     <CardLine key={r.key} {...steps} view={byKey.get(r.key)!} inLane={inLane} selected={selected === r.key} now={now} url={urlOf(r)} lead={r.key === lead} onSelect={() => select(r.key)}
       readStatuses={p.readStatuses} onStatus={canMove(r) ? (to) => setStatus(r.key, to) : undefined} />
@@ -252,15 +268,23 @@ export function Cards(p: CardsProps) {
       })}
     </div>
   );
-  const isOpen = (l: CardLane) => narrowed || !closed.has(l.work?.key ?? "");
+  // Com filtro ou busca, tudo o que foi achado fica à mostra.
+  const isOpen = (id: string) => narrowed || !closed.has(id);
+  const fold = (id: string, name: string) => (
+    <button type="button" className="icon-btn" aria-expanded={isOpen(id)} disabled={narrowed} aria-label={`${isOpen(id) ? "Recolher" : "Mostrar"} ${name}`} onClick={() => {
+      const next = new Set(closed);
+      if (!next.delete(id)) next.add(id);
+      setClosed(next);
+      keep("cardsClosed", JSON.stringify([...next]));
+    }}><ChevronIcon open={isOpen(id)} /></button>
+  );
   /** O PDD ou o Bug: o que é, quanto já está pronto e se ficou para trás das tarefas. */
   const laneHead = (l: CardLane) => {
     const id = l.work?.key ?? "";
     const late = l.work ? lateParents(id, p.cards, p.trees[id] ?? []) : [];
     return (
       <header className="card-lane">
-        <button type="button" className="icon-btn" aria-expanded={isOpen(l)} disabled={narrowed} aria-label={`${isOpen(l) ? "Recolher" : "Mostrar"} ${l.title}`}
-          onClick={() => setClosed((all) => { const next = new Set(all); if (!next.delete(id)) next.add(id); return next; })}><ChevronIcon open={isOpen(l)} /></button>
+        {fold(id, l.title)}
         {l.work && <span className="card-lane-type">{l.work.kind === "bug" ? <BugIcon /> : <PddIcon />}{l.work.kind === "bug" ? "Bug" : "PDD"}</span>}
         <h2>{l.work ? <button type="button" title={l.title} aria-expanded={selected === id} onClick={() => select(id)}>{l.title}</button> : l.title}</h2>
         {l.work && <span className="mono card-key">{id}</span>}
@@ -273,28 +297,29 @@ export function Cards(p: CardsProps) {
   const wide = stages.filter(has).length;
   // Etapa sem card vira uma tira, como em Tarefas; soltar um card nela continua valendo.
   const board = (
-    <div className="card-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(226px, 1fr)" : "84px")).join(" "), minWidth: wide * 226 + (stages.length - wide) * 84 + 24 } as CSSProperties}>
+    <div className="card-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(234px, 1fr)" : "96px")).join(" "), minWidth: wide * 234 + (stages.length - wide) * 96 + 24 } as CSSProperties}>
       <div className="task-columns task-heads" aria-hidden="true">
-        {stages.map((s) => <span key={s} data-stage={s} data-empty={!has(s) || undefined} data-tip={SECTION_HINT[s]}><i className="stage-dot" />{CARD_STAGE[s]} <span>{rows.filter((r) => placeOf(r) === s).length}</span></span>)}
+        {stages.map((s) => { const Icon = SECTION_ICON[s]; return <span key={s} data-stage={s} data-empty={!has(s) || undefined} data-tip={SECTION_HINT[s]}>{has(s) && <span className="stage-icon"><Icon /></span>}{CARD_STAGE[s]} <span>{rows.filter((r) => placeOf(r) === s).length}</span></span>; })}
       </div>
-      {lanes.map((l) => l ? <section key={l.work?.key ?? ""} className="card-lane-body" aria-label={l.title}>{laneHead(l)}{isOpen(l) && columns(l.rows)}</section> : <div key="all" className="card-lane-body">{columns(rows)}</div>)}
+      {lanes.map((l) => l ? <section key={l.work?.key ?? ""} className="card-lane-body" aria-label={l.title}>{laneHead(l)}{isOpen(l.work?.key ?? "") && columns(l.rows)}</section> : <div key="all" className="card-lane-body">{columns(rows)}</div>)}
     </div>
   );
   const list = (
     <div className="card-list" data-plain={!mepro || undefined}>
       <div className="card-row mr-head" aria-hidden="true"><span>{mepro ? "Card" : "Issue"}</span><span>Título</span><span className="card-track">Última mudança</span><span className="card-stage">Status no ME.PRO</span><span className="card-here">Tarefa no Maestro e {p.request ?? "MR"}</span><span /></div>
-      {inLane ? lanes.map((l) => l && <section key={l.work?.key ?? ""} aria-label={l.title}>{laneHead(l)}{isOpen(l) && l.rows.map(line)}</section>)
+      {inLane ? lanes.map((l) => l && <section key={l.work?.key ?? ""} aria-label={l.title}>{laneHead(l)}{isOpen(l.work?.key ?? "") && l.rows.map(line)}</section>)
         : CARD_SECTIONS.map((id) => {
           const here = rows.filter((r) => (moving[r.key] ?? sectionOf(r.group)) === id);
           const name = sectionName(id), Icon = SECTION_ICON[id];
           return here.length > 0 && (
             <section key={id} aria-label={name}>
               <header className="mr-group" data-stage={id}>
+                {fold(`stage:${id}`, name)}
                 <span className="stage-icon"><Icon /></span>
                 <h2>{name} <span>{here.length}</span></h2>
                 {mepro && <span className="card-hint">{SECTION_HINT[id]}</span>}
               </header>
-              {here.map(line)}
+              {isOpen(`stage:${id}`) && here.map(line)}
             </section>
           );
         })}
@@ -366,7 +391,7 @@ export function Cards(p: CardsProps) {
         </div>
         {row && (
           <CardPane key={row.key} {...actions} row={row} title={titleOf(row)} project={projectOf(row)} tracker={p.tracker} request={p.request ?? "MR"} url={urlOf(row)}
-            where={where && <><span>{where.work.kind === "bug" ? <BugIcon /> : <PddIcon />} {where.title ?? where.work.key}</span>{where.story && where.story.key !== row.key && <span><StoryIcon /> {where.story.title ?? where.story.key}</span>}</>}
+            where={where && <><span>{where.work.kind === "bug" ? <><BugIcon /><b>Bug</b></> : <><PddIcon /><b>PDD</b></>} {where.title ?? where.work.key}</span>{where.story && where.story.key !== row.key && <span><StoryIcon /><b>História</b> {where.story.title ?? where.story.key}</span>}</>}
             details={read[row.key]?.details ?? {}} reading={read[row.key]?.reading ?? false} error={read[row.key]?.error ?? null}
             draft={drafts.get(row.key) ?? ""} onDraft={(text) => { if (text) drafts.set(row.key, text); else drafts.delete(row.key); redraw((n) => n + 1); }}
             onRetry={() => load(row.key, row.session?.card?.tracker === "jira")} onClose={close}

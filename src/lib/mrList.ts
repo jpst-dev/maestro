@@ -4,7 +4,7 @@
  * da linha do tempo (`deliverySteps`) e do próximo passo (`nextAction`).
  */
 import type { Session } from "../types";
-import { crOf, crRef, currentBuilds, buildsOf, heldByReviewer, observedCr, worstCi, type BuildState, type ChangeRequest, type ChangeState } from "./board";
+import { BUILD_NAME, buildHint, crKind, crOf, crRef, currentBuilds, buildsOf, heldByReviewer, observedCr, worstCi, type Build, type BuildState, type ChangeRequest, type ChangeState, type Ci } from "./board";
 import type { DecisionRow } from "./decisionQueue";
 import type { Step } from "./deliverySteps";
 import { nextAction, type NextAction } from "./nextAction";
@@ -58,6 +58,49 @@ function reviewCell(cr: ChangeRequest, step: Step | undefined): Cell {
   if (heldByReviewer(cr)) return { tone: "calm", icon: "waiting", text: "Com o revisor" };
   if (cr.review === "approved") return { tone: "success", icon: "passed", text: "Aprovado" };
   return { tone: "calm", icon: "waiting", text: cr.draft ? "Rascunho" : "Esperando" };
+}
+
+/**
+ * Um ponto da linha do tempo do MR. todo: ainda não. now: é a vez. run: rodando.
+ * done: feito. seen: só informa. fail, warn e talk: quebrou, trava ou alguém pediu.
+ */
+export type TrackPoint = {
+  id: "ci" | "comments" | "approval" | "merge"; label: string;
+  state: "todo" | "now" | "run" | "done" | "seen" | "fail" | "warn" | "talk";
+  count?: number;
+  /** O mesmo por extenso. */
+  tip: string;
+  url?: string;
+};
+const CI_SAID: Record<Ci, string> = { none: "aguardando", passed: "passou", failed: "falhou", running: "rodando" };
+const countOf = (n: number) => `${n} ${n === 1 ? "comentário" : "comentários"}`;
+
+function ciPoint(cr: ChangeRequest, builds: Build[]): TrackPoint {
+  const kind = crKind(cr.provider);
+  // O resultado de outro commit não vale para este.
+  const seen = builds.map((b) => { const hint = buildHint(b, cr); return { b, ci: hint ? "none" as const : b.ci, more: hint ?? b.statusText }; });
+  const all: Ci[] = [...(cr.ci === "none" ? [] : [cr.ci]), ...seen.map((x) => x.ci)];
+  const worst = worstCi(...all);
+  const state = worst === "failed" ? "fail" : worst === "running" ? "run" : all.length && !all.includes("none") && !cr.ciUnconfirmed ? "done" : "todo";
+  const said = [...(cr.ci === "none" ? [] : [`CI ${CI_SAID[cr.ci]}`]), ...seen.map(({ b, ci, more }) => `${BUILD_NAME[b.provider]} ${CI_SAID[ci]} (${b.name} #${b.number}${more ? `: ${more}` : ""})`)];
+  return { id: "ci", label: "CI", state, tip: said.join(". ") || `Sem CI neste ${kind}`, url: (seen.find((x) => x.ci === worst) ?? seen[0])?.b.webUrl || undefined };
+}
+
+/** O acompanhamento do MR aberto em Tarefas: sempre os quatro pontos, na mesma ordem. Mergeado não tem mais o que acompanhar. */
+export function crTrack(cr: ChangeRequest, builds: BuildState | undefined, merge?: Step): TrackPoint[] {
+  if (cr.state !== "open") return [];
+  const open = cr.threads?.length ?? 0;
+  const held = open > 0 || (cr.blocker === "discussions" && !cr.threads);
+  const by = cr.approvedBy.join(", ");
+  const approved = by || cr.review === "approved";
+  return [
+    ciPoint(cr, buildsOf(builds)),
+    { id: "comments", label: "Comentários", state: held ? "talk" : cr.comments ? "seen" : "todo", count: open || cr.comments || undefined,
+      tip: open ? `${countOf(open)} a resolver, ${cr.comments} no total` : held ? "Discussões abertas" : cr.comments ? countOf(cr.comments) : "Sem comentários" },
+    { id: "approval", label: "Aprovação", state: cr.review === "changes" ? "talk" : approved ? "done" : "todo",
+      tip: cr.review === "changes" ? "Mudanças pedidas" : by ? `Aprovado por ${by}` : approved ? "Aprovado" : cr.draft ? "Rascunho, ainda sem aprovação" : "Sem aprovação" },
+    { id: "merge", label: "Merge", state: cr.conflict || cr.blocker === "rebase" ? (merge?.state === "run" ? "run" : "warn") : merge?.state === "now" ? "now" : "todo", tip: merge?.hint ?? (conflictSaid(cr) || "Ainda não") },
+  ];
 }
 
 /** Uma frase de cada motivo que o MR pode ter: quem comentou, o build que caiu e o conflito. */

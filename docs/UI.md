@@ -299,12 +299,16 @@ A lista de elementos que recebem o hover padrão fica no começo de
   etapa é a mesma no título e no status. O cabeçalho de cada grupo tem fundo `--raised`,
   título em `--text-lg`, contagem em pílula e espaço antes, e fica fixo enquanto o grupo
   rola; por etapa, o ícone (`stage-icon`) leva a cor e o título diz o que falta
-  (`sectionName`), com o nome curto só nos filtros e no quadro. Nada de
+  (`sectionName`), com o nome curto só nos filtros e no quadro. Todo grupo recolhe (`cardsClosed`), e
+  filtro ou busca mostra o que achou mesmo assim; dentro dele, o atrasado vem antes e
+  depois o que mudou por último. Nada de
   pontos ou quadradinhos sem nome: no card aberto, o caminho (`StagePath`) traz o nome das
   cinco etapas. O cartão do quadro usa as classes de Tarefas
   (`task-top`, `task-from`, `task-state`, `task-foot`; `.card-tile` divide as regras de
   `.task-card`), e etapa vazia vira tira. O próximo passo é o `CardStep`, igual nas duas
-  visões; só o primeiro retorno do QA tem o botão cheio. O aviso (voltou, status
+  visões; só o primeiro retorno do QA tem o botão cheio. O botão diz para onde leva: Mover para
+  revisão, Mover para o QA, Abrir tarefa, Criar tarefa; o estado da tarefa também a abre
+  (`CardTask`). O aviso (voltou, status
   atrasado, comentário novo) vem antes do estado da tarefa no cartão. As
   etapas estão em `lib/cardBoard.ts`, e `lib/cardList.ts` diz em que grupo cada status
   cai. Status que o app não conhece vai para "Outras etapas", que só aparece quando tem
@@ -317,11 +321,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `useTaskMoves`. A sprint atual é a da maioria dos meus cards em andamento, porque o
   ME.PRO não diz qual está aberta. As faixas de PDD e Bug sobem pelos pais lidos
   (`mepro_ancestors`); sem outro card à mostra, o PDD ou Bug vai para Cards avulsos. O
-  ponto azul é comentário de outra pessoa na última semana, depois da última abertura
+  aviso "Fulano comentou" é comentário de outra pessoa na última semana, depois da última abertura
   do card (`cardsSeen`). A lista do ME.PRO traz até cinco comentários e anexos por
   card: passou disso, o número aparece com um "+". Descrição e comentários são lidos no
   clique, um card por vez, e o rascunho fica no card ao trocar de página. O quadro rola
-  de lado abaixo de 226 px por coluna; ao estreitar, a lista perde a última mudança,
+  de lado abaixo de 234 px por coluna; ao estreitar, a lista perde a última mudança,
   depois a tarefa, o MR e as contagens. Com menos de 900 px o card cobre a página e recebe o foco. O Esc cancela o
   arrasto, depois fecha o card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
@@ -360,28 +364,45 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Configuração inicial (`Onboarding`):** mesma página das Configurações, com as etapas
   no menu e as ações no rodapé. O botão principal fica sempre à vista, à direita. Um
   botão só é explicado quando está na tela.
-- **Tarefas (`Tasks`, `TaskCard`, `styles/tasks.css`):** uma coluna por etapa da entrega
-  (Desenvolvendo, Em revisão, Pronta para merge, Com o QA, Concluída); etapa vazia vira
-  uma tira de 84 px. A situação (Precisam de você, Falta o merge, Trabalhando, Esperando,
-  Paradas, Concluídas) é filtro, não coluna; busca e filtros continuam ao voltar para a
-  página. Concluída não é parada (`taskFilter`). Etapa, situação, ordem, motivo e ação saem de
-  `lib/taskList.ts`, que só projeta `deliverySteps`, `taskState` e a `decisionQueue`:
-  não crie outra fila nem calcule etapa na página.
-- **Cartão de tarefa:** sigla e nome do projeto, tempo e "…"; título; número do card e
-  PDD ou Bug (o que o título do grupo já diz não se repete); estado
-  com ícone e uma frase do motivo; linha do tempo em miniatura e **uma ação só**. Parada
-  encolhe e vai para o fim da coluna. O título é o botão e o alvo dele cobre o cartão.
-  A ação que é uma pendência abre `TaskAsk` ali mesmo, a mesma caixa de Precisa de você:
-  o foco vai para a caixa, nunca para um botão de decisão, e volta à tarefa ao fechar.
-  Sem faixa, tom de coluna nem cor do projeto no fundo.
-- **Lista de tarefas (`TaskRow`)** alinha os símbolos sob Código, MR ou PR, CI, Revisão,
-  Merge e QA. Só reserve QA quando houver essa etapa em alguma tarefa da lista.
-  Mantenha o card e o projeto sob o título. Abaixo de 805 px úteis, esconda a trilha.
+- **Tarefas (`Tasks`, `TasksNow`, `TaskCard`, `TasksRail`, `styles/tasks.css`):** o trabalho
+  com o Claude de relance. **Tarefas mostra, Precisa de você resolve:** nada aqui responde
+  um pedido; o botão **Resolver** abre a fila já naquela tarefa. Ficam só as ações de um
+  clique: Revisar e abrir MR (leva às Alterações), Fazer merge, Retomar, Arquivar, Começar.
+  Só em cartões, sem troca para lista. De cima para baixo:
+  - **Desde ontem (`lib/sinceLast.ts`):** uma linha com o que andou desde o último dia em
+    que a página abriu (MRs que entraram, cards que o QA devolveu, conversas com fala nova
+    de outra pessoa). Dispensa no × e só volta em outro dia. Sem novidade, não aparece.
+  - **Agora:** a fila (a mesma conta da lateral, com `inboxSummary` embaixo e o único
+    `btn-accent` da página) e as sessões trabalhando, inclusive o maestro, com o que o
+    Claude foi corrigir (`fixingOf`) e os passos só quando ele tem uma lista. Até três; o resto em "Mostrar mais". Âmbar é só da fila.
+    Sem fila e sem ninguém trabalhando, some.
+  - **Etapas:** Desenvolvendo, Em revisão e Prontas para merge (`BOARD`). O que já entrou
+    sai do quadro; o que o QA devolveu volta para Desenvolvendo (`boardStage`). Em cada
+    coluna, a ordem é a da fila e as paradas ficam no fim, sem fundo. Uma linha fina
+    (`--border-strong`) separa as etapas, como em Cards; coluna vazia diz que está vazia.
+  - **Ao lado, só o que não está no quadro:** Para você revisar, Para começar (cards da
+    sprint sem tarefa, `startNext`) e Depois do merge (`afterSaid`), cada um com o link da
+    página dele. Até cinco por bloco; bloco vazio não aparece.
+  Com filtro, busca ou PDD escolhido, a página é só o que foi pedido: saem Desde ontem,
+  Agora e os blocos que não são tarefas. Os filtros são só o que as colunas não dizem:
+  Precisam de você, Paradas e Arquivadas. **Agrupar por** PDD e história ou Projeto repete
+  as colunas em cada grupo, com um título de etapas só; o título do grupo conta em palavras
+  ("6 tarefas · 4 precisam de você · 1 para abrir"). Abaixo de 1040 px úteis os blocos do
+  lado descem; abaixo de 760, uma etapa fica embaixo da outra.
+  Etapa, ordem, motivo e ação saem de `lib/taskList.ts`, que só projeta `deliverySteps`,
+  `taskState` e a `decisionQueue`: não crie outra fila nem calcule etapa na página.
+- **Cartão de tarefa:** sigla e nome do projeto e o tempo ("Trabalhando" no lugar dele);
+  título; PDD ou Bug (o que o título do grupo já diz não se repete); o motivo, com ícone; a
+  linha do tempo do MR (`CrTrack`); o número do card (abre em Cards), o do MR (`CrChip`) e
+  **uma ação só**. "Mais ações" aparece no lugar do tempo, ao passar o mouse ou com o foco.
+  A linha tem sempre os quatro pontos de `crTrack` (`lib/mrList.ts`), com o nome embaixo: CI
+  (vale o pior entre o CI e os builds de fora, e abre o build), Comentários (com a conta),
+  Aprovação e Merge. Só o que pede atenção ganha cor no nome; a dica diz por extenso. O
+  motivo que a linha ou a coluna já dizem não se escreve de novo (`isSaid`), nem o que a
+  tarefa faz quando Agora já mostra. Nenhum ponto ou quadradinho sem nome. O título é o
+  botão e o alvo dele cobre o cartão. Sem faixa, tom de coluna nem cor do projeto no fundo.
   Em Tarefas, Precisa de você e na tarefa, até 1140 px de janela, use o trilho da lateral.
   Abrir ou redimensionar a lateral nesse modo preserva as preferências das demais telas.
-  **Agrupar por** Etapa, PDD e história ou
-  Projeto vale para as duas vistas; os quadradinhos do grupo são uma tarefa cada, na cor
-  do estado (vazado = ainda sem aba).
 - **Escolha entre várias num botão (`PickMenu`):** agrupar e filtrar por PDD ou projeto.
   Mostra a escolha no próprio botão; até três opções curtas, prefira `.segmented`.
 

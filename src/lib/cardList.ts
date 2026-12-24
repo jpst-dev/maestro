@@ -78,7 +78,7 @@ type Input = {
   unverified?: boolean;
 };
 
-/** As linhas na ordem das etapas; em cada uma, os meus sem tarefa e depois as tarefas daqui. */
+/** As linhas na ordem das etapas; em cada uma, primeiro o atrasado e depois o que mudou por último. */
 export function cardRows({ sessions, cards, mine, trees, states, stateOf, unverified }: Input): CardRow[] {
   const rows = new Map<string, CardRow>();
   const row = (key: string, card: MeproCard | null, s: Session | null) => {
@@ -109,7 +109,8 @@ export function cardRows({ sessions, cards, mine, trees, states, stateOf, unveri
     // Chave só no nome da branch vale quando o ME.PRO a conhece.
     if (s.card || cards[key]) row(key, s.card?.tracker === "jira" ? null : known(key), s);
   }
-  const all = [...rows.values()];
+  const at = (r: CardRow) => Date.parse(r.card?.updatedAt ?? "") || 0;
+  const all = [...rows.values()].sort((a, b) => Number(!!b.late) - Number(!!a.late) || at(b) - at(a));
   return ORDER.flatMap((group) => all.filter((r) => r.group === group));
 }
 

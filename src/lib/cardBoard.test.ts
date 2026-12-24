@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardLanes, cardOrigin, cardStages, categoryOf, currentSprint, dropStatus, inScope, plainStatus, stageOfGroup, unseen } from "./cardBoard";
+import { cardLanes, cardOrigin, cardStages, categoryOf, currentSprint, dropStatus, inScope, plainStatus, stageOfGroup, startNext, unseen } from "./cardBoard";
 import type { CardRow } from "./cardList";
 import type { MeproCard } from "./mepro";
 
@@ -119,4 +119,13 @@ it("novidade é comentário de outra pessoa depois da última vez que o card foi
   expect(unseen(n, "Ana", { from: "2026-12-23T11:00:00Z", cards: {} }, NOW)).toBe(false);
   expect(unseen(n, "Ana", { from: "2026-12-23T09:00:00Z", cards: { "PF-1": "2026-12-23T10:30:00Z" } }, NOW)).toBe(false);
   expect(unseen(undefined, "Ana", { from: "", cards: {} }, NOW)).toBe(false);
+});
+
+it("para começar: cards da sprint sem tarefa aqui, o que voltou do QA primeiro", () => {
+  const S = "Sprint 2 - Q4/2026", in_ = (key: string, status: string, group: CardRow["group"], over: Partial<CardRow> = {}, sprint: string | null = S) => row(card(key, status, { sprint } as Partial<MeproCard>), { group, ...over });
+  const rows = [
+    in_("PF-1", "In Development", "dev", { session: { id: "a" } as never }), in_("PF-2", "In Development", "dev"), in_("PF-3", "To Do", "ready"),
+    in_("PF-4", "To Do", "ready", {}, "Sprint 1 - Q4/2026"), in_("PF-5", "Return QA", "back", {}, null), in_("PF-6", "Ready for Testing", "qa"), in_("PF-7", "Concluído", "done"),
+  ];
+  expect(startNext(rows, 0).map((r) => r.key)).toEqual(["PF-5", "PF-3", "PF-2"]);
 });

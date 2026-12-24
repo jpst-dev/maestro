@@ -8,7 +8,7 @@ import type { TaskState } from "../lib/taskState";
 import type { Project } from "../types";
 import { Brand } from "./Brand";
 import type { CardActions } from "./CardPane";
-import { AttachIcon, BugIcon, CellIcon, PddIcon, StoryIcon, ThreadIcon, TriggerIcon } from "./Icons";
+import { AttachIcon, CommentIcon, BugIcon, CellIcon, PddIcon, StoryIcon, ThreadIcon, TriggerIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { TaskCell } from "./MrRow";
 
@@ -26,13 +26,13 @@ export type CardView = {
   busy?: boolean;
 };
 
-/** Link para o MR (ou PR), com a cor de como ele está. `said`: também por extenso. */
-export function CrChip({ cr, said }: { cr: ChangeRequest; said?: boolean }) {
+/** Link para o MR (ou PR), com a cor de como ele está. `said`: também por extenso; "ref": só o número, quando o estado ao lado já disse. */
+export function CrChip({ cr, said }: { cr: ChangeRequest; said?: boolean | "ref" }) {
   const { tone, text } = crState(cr);
   const host = cr.provider === "gitlab" ? "GitLab" : "GitHub";
   return (
-    <button type="button" className="cr-chip" data-said={said || undefined} aria-label={`Abrir ${crRef(cr)} no ${host}. ${text}`} data-tip={`${text}. Abrir no ${host}`} onClick={() => void openUrl(cr.webUrl)}>
-      <Brand of={cr.provider} size={14} /><span className="mono">{crRef(cr)}</span>{said ? <span className="cr-said" data-tone={tone}>{text}</span> : <i data-tone={tone} aria-hidden="true" />}
+    <button type="button" className="cr-chip" data-said={!!said || undefined} aria-label={`Abrir ${crRef(cr)} no ${host}. ${text}`} data-tip={`${text}. Abrir no ${host}`} onClick={() => void openUrl(cr.webUrl)}>
+      <Brand of={cr.provider} size={14} /><span className="mono">{crRef(cr)}</span>{said === "ref" ? null : said ? <span className="cr-said" data-tone={tone}>{text}</span> : <i data-tone={tone} aria-hidden="true" />}
     </button>
   );
 }
@@ -43,11 +43,10 @@ export function CardKey({ row: { key, card } }: { row: CardRow }) {
 }
 
 /** O que o card pede e a etapa não diz. */
-function alertOf({ row, news }: CardView) {
+function alertOf(row: CardRow) {
   if (row.back) return { tone: "danger", icon: <TriggerIcon kind="qa" />, text: BACK_LABEL[row.back] };
   // A dica traz a frase inteira e para onde o card deve ir.
   if (row.late) return { tone: "attention", icon: <CellIcon kind="waiting" />, text: `Status atrasado: ${row.late.why.split(", mas")[0].replace(/^O /, "o ")}`, tip: lateTip(row.late) };
-  if (news) return { tone: "news", icon: <ThreadIcon />, text: commented(news) };
   return null;
 }
 const lateTip = (late: Late) => `${late.why}. Mover para ${late.to}`;
@@ -59,12 +58,19 @@ export function CardHere({ state, long }: { state: TaskState; long?: boolean }) 
   return <TaskCell state={{ ...state, label: said, brief: said }} />;
 }
 
+/** O mesmo estado, como atalho: o clique abre a tarefa. */
+export function CardTask({ row: { key, session, here }, long, onOpen }: { row: CardRow; long?: boolean; onOpen: (sessionId: string) => void }) {
+  if (!session || !here) return null;
+  const what = session.kind === "maestro" ? "Abrir o maestro" : "Abrir a tarefa";
+  return <button type="button" className="card-task" aria-label={`${what} do ${key}. ${here.label}`} data-tip={what} onClick={() => onOpen(session.id)}><CardHere state={here} long={long} /></button>;
+}
+
 /** O estado da tarefa é só o do MR: a linha do MR já diz, e diz de qual. */
 export const sameAsCr = ({ here, cr }: CardRow) => !!here && !!cr && crState(cr).text === here.brief;
 
 /** O aviso no cartão, com a cara do estado da tarefa em Tarefas. */
 export function CardNote({ view }: { view: CardView }) {
-  const say = alertOf(view);
+  const say = alertOf(view.row);
   return say && <span className="task-state card-note" data-tone={say.tone} title={say.tip}><span className="card-note-icon" aria-hidden="true">{say.icon}</span><span>{say.text}</span></span>;
 }
 
@@ -101,18 +107,18 @@ export function StagePath({ row }: { row: CardRow }) {
   );
 }
 
-export type CardSteps = Pick<CardActions, "onAgent" | "onMove" | "onStart">;
+export type CardSteps = Pick<CardActions, "onOpen" | "onAgent" | "onMove" | "onStart">;
 /** O próximo passo do card: um botão só, o mesmo no quadro e na lista. `lead`: o primeiro retorno da página. */
 export function CardStep({ row: { key, session: s, back, late, group }, lead, ...p }: CardSteps & { row: CardRow; lead?: boolean }) {
   if (s && back) return <button type="button" className={`btn btn-small ${lead ? "btn-accent" : "btn-primary"}`} onClick={() => p.onAgent(s.id)}>Tratar retorno</button>;
-  if (s && late) return <button type="button" className="btn btn-ghost btn-small" data-tip={`Mover para ${late.to}`} onClick={() => p.onMove(s.id, late.event)}>Mover card</button>;
-  if (s) return null;
+  if (s && late) return <button type="button" className="btn btn-ghost btn-small" data-tip={`${late.why}. Mover para ${late.to}`} onClick={() => p.onMove(s.id, late.event)}>{late.event === "merged" ? "Mover para o QA" : "Mover para revisão"}</button>;
+  if (s) return <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onOpen(s.id)}>{s.kind === "maestro" ? "Abrir maestro" : "Abrir tarefa"}</button>;
   if (group === "ready") return <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Começar</button>;
-  return ["back", "dev", "review"].includes(group) ? <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Abrir aqui</button> : null;
+  return ["back", "dev", "review"].includes(group) ? <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Criar tarefa</button> : null;
 }
 
-/** Comentário novo de outra pessoa. `said`: com o nome ao lado do ponto. */
-export const CardNewsDot = ({ news, said }: { news?: CardNews; said?: boolean }) => news ? <span className="card-news" role="img" aria-label={`Comentário novo de ${news.author || "alguém"}`} data-tip={`Comentário novo de ${news.author || "alguém"}`}><i />{said && <span>{commented(news)}</span>}</span> : null;
+/** Comentário novo de outra pessoa, com o nome de quem comentou. */
+export const CardNewsMark = ({ news }: { news?: CardNews }) => news ? <span className="card-news" role="img" aria-label={`Comentário novo de ${news.author || "alguém"}`} data-tip={`Comentário novo de ${news.author || "alguém"}`}><CommentIcon /><span>{commented(news)}</span></span> : null;
 
 const Count = ({ count, one, many, children }: { count?: CardCount; one: string; many: string; children: ReactNode }) => {
   if (!count?.n) return null;

@@ -1,25 +1,30 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { filterArchived, type ArchivedSession } from "../lib/archive";
 import type { DecisionRow } from "../lib/decisionQueue";
 import type { Step } from "../lib/deliverySteps";
 import { EDITION } from "../lib/edition";
 import { moveFocus } from "../lib/moveFocus";
 import { matchesSearch } from "../lib/search";
-import { STAGE_NAME, TASK_FILTERS, taskFilter, stagesFor, taskGroups, taskItems, type GroupBy, type Stage, type TaskGroup, type TaskItem, type TaskFilter } from "../lib/taskList";
+import type { CardRow } from "../lib/cardList";
+import { inboxKey, type InboxItem, type ReviewItem } from "../lib/reviewInbox";
+import { BOARD, boardStage, inFilter, TASK_FILTERS, taskGroups, taskItems, type BoardStage, type GroupBy, type TaskGroup, type TaskItem, type TaskFilter } from "../lib/taskList";
 import type { TaskState } from "../lib/taskState";
 import { useNow } from "../lib/useNow";
 import { groupByWork } from "../lib/work";
 import type { MeproCard } from "../lib/mepro";
 import type { Project, Session } from "../types";
 import { ArchivedList, type ArchivedActions } from "./ArchivedList";
-import { BoardIcon, BugIcon, ChevronIcon, FolderIcon, GroupRowsIcon, PddIcon, RefreshIcon, ReportIcon, SearchIcon, StoryIcon } from "./Icons";
+import { Brand, MeMark } from "./Brand";
+import { BugIcon, CardNavIcon, ChevronIcon, FolderIcon, PddIcon, RefreshIcon, ReportIcon, SearchIcon, StageDevIcon, StageReadyIcon, StageReviewIcon, StoryIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { PageHeader } from "./PageHeader";
 import { PickMenu, type PickOption } from "./PickMenu";
 import { LocalInvestigations } from "./ReviewInvestigationDialog";
-import { TaskCard, TaskRow, type TaskCardActions } from "./TaskCard";
+import { MergedTask, TaskCard, type TaskCardActions } from "./TaskCard";
+import { nowShown, SinceLast, TasksNow, useSinceLast } from "./TasksNow";
+import { RailBlock, reviewItems, startItems } from "./TasksRail";
 
-export type TasksProps = Omit<TaskCardActions, "onMerge"> & ArchivedActions & {
+export type TasksProps = Omit<TaskCardActions, "onMerge" | "onResolve"> & ArchivedActions & {
   hidden: boolean;
   /** Relatórios do ME.PRO abertos por cima: a página fica quieta embaixo. */
   reviewOpen?: boolean;
@@ -31,6 +36,19 @@ export type TasksProps = Omit<TaskCardActions, "onMerge"> & ArchivedActions & {
   trees: Record<string, MeproCard[]>;
   /** A fila única de Precisa de você. */
   decisions: DecisionRow[];
+  /** A mesma fila com as revisões e os lembretes, na ordem da página dela. */
+  inbox: InboxItem[];
+  /** Precisa de você, numa pendência se vier uma. */
+  onInbox: (key?: string) => void;
+  /** MRs de colegas que esperam a revisão da pessoa. */
+  reviews: ReviewItem[];
+  onReview: (id: string) => void;
+  onMrs: () => void;
+  /** Os nomes das páginas de MRs e de Cards: "MRs no GitLab", "Issues no Jira". */
+  titles: { mrs: string; cards: string };
+  /** Os cards da página de Cards; os que não têm tarefa entram em "Para começar". */
+  cardRows: CardRow[];
+  onStartCard: (key: string) => void;
   stepsOf: (s: Session) => Step[];
   stateOf: (s: Session) => TaskState;
   /** Algum serviço de código conectado (GitHub ou GitLab). */
@@ -50,6 +68,19 @@ export type TasksProps = Omit<TaskCardActions, "onMerge"> & ArchivedActions & {
 };
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** O que há no grupo, em palavras: "6 tarefas · 4 precisam de você · 1 depois do merge · 1 para abrir". */
+function groupSaid({ items, toOpen, split }: TaskGroup): ReactNode {
+  const you = items.filter((t) => t.state.situation === "you").length;
+  const merged = items.filter((t) => !boardStage(t)).length;
+  return (
+    <>
+      {items.length > 0 ? plural(items.length, "tarefa", "tarefas") : "Sem tarefas"}
+      {you > 0 && <> · <b>{you} {you === 1 ? "precisa" : "precisam"} de você</b></>}
+      {merged > 0 && ` · ${merged} depois do merge`}
+      {toOpen > 0 && !split && ` · ${toOpen} para abrir`}
+    </>
+  );
+}
 const clock = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
 const GROUPS: PickOption[] = [{ id: "stage", label: "Etapa" }, ...(EDITION.mepro ? [{ id: "work", label: "PDD e história" }] : []), { id: "project", label: "Projeto" }];
@@ -68,12 +99,17 @@ let kept: { situation: TaskFilter | "all" | "archived"; picked: string; query: s
 /** O último pedido de ver as arquivadas já atendido. */
 let seenArchived = 0;
 
+/** O mesmo desenho e a mesma cor de Cards. */
+const STAGE_ICON: Record<BoardStage, () => ReactNode> = { code: StageDevIcon, review: StageReviewIcon, ready: StageReadyIcon };
+const StageHead = ({ stage, name, n }: { stage: BoardStage; name: string; n: number }) => { const Icon = STAGE_ICON[stage]; return <><span className="stage-icon"><Icon /></span>{name} <span>{n}</span></>; };
+
 const TYPE = { pdd: { icon: <PddIcon />, name: "PDD" }, story: { icon: <StoryIcon />, name: "História" }, bug: { icon: <BugIcon />, name: "Bug" } };
 
 /**
- * Tarefas: tudo que está aberto, na etapa da entrega em que está. Só mostra o
- * que o app já calcula e usa as ações das outras telas: a fila e as respostas
- * são as de Precisa de você.
+ * Tarefas: o trabalho com o Claude de relance. Em cima, o que espera a pessoa e
+ * o que está andando; no meio, cada tarefa na etapa da entrega; ao lado, o que
+ * não está no quadro. Só mostra o que o app já calcula e leva às outras páginas:
+ * o que pede uma resposta se resolve em Precisa de você.
  */
 export function Tasks(p: TasksProps) {
   const now = useNow();
@@ -86,7 +122,7 @@ export function Tasks(p: TasksProps) {
   const [picked, setPicked] = useState(kept.picked);
   const [query, setQuery] = useState(kept.query);
   useEffect(() => { kept = { situation, picked, query }; }, [situation, picked, query]);
-  const [layout, setLayout] = useState(() => (localStorage.getItem("tasksLayout") === "list" ? "list" : "board"));
+  const [allWorking, setAllWorking] = useState(false);
   const [group, setGroup] = useState<GroupBy>(() => (GROUPS.find((g) => g.id === localStorage.getItem("tasksGroup"))?.id ?? "stage") as GroupBy);
   const [folded, setFolded] = useState(loadFolded);
   const search = useRef<HTMLInputElement>(null);
@@ -107,7 +143,8 @@ export function Tasks(p: TasksProps) {
 
   const tasks = p.sessions.filter((s) => s.kind !== "maestro");
   const maestros = p.sessions.filter((s) => s.kind === "maestro");
-  const all = taskItems({ sessions: tasks, projects: p.projects, cards: p.cards, states: p.ask.states, decisions: p.decisions, stepsOf: p.stepsOf, stateOf: p.stateOf });
+  const all = taskItems({ sessions: tasks, projects: p.projects, cards: p.cards, states: p.ask.states, decisions: p.decisions, stepsOf: p.stepsOf, stateOf: p.stateOf, request: p.ask.request });
+  const news = useSinceLast(p.sessions, p.ask.states, now);
 
   // PDDs e Bugs com aba, depois os projetos com tarefa. A escolha que sumiu volta para todos.
   const works = EDITION.mepro ? groupByWork(p.sessions, p.cards, p.trees, false) : { pdds: [], bugs: [] };
@@ -122,15 +159,14 @@ export function Tasks(p: TasksProps) {
   const inPick = (projectId: string, work?: string) => !pick || pick.id === projectId || pick.id === "w:" + work;
   const found = all.filter((t) => inPick(t.session.projectId, t.session.work?.key) && matchesSearch({ ...t.session, title: [t.session.title, t.title, t.key, t.origin?.title].join(" ") }, t.project, query));
   const archived = filterArchived(p.archived, query).filter((a) => inPick(a.projectId));
-  const count = (id: typeof situation) => (id === "all" ? found.length : id === "archived" ? archived.length : found.filter((t) => taskFilter(t) === id).length);
+  const count = (id: typeof situation) => (id === "all" ? found.length : id === "archived" ? archived.length : found.filter((t) => inFilter(t, id)).length);
   const tabs = ([["all", "Todas"], ...TASK_FILTERS, ["archived", "Arquivadas"]] as [typeof situation, string][]).filter(([id]) => id === "all" || id === situation || count(id) > 0);
 
   const showArchived = situation === "archived";
-  const items = situation === "all" ? found : found.filter((t) => taskFilter(t) === situation);
+  const items = situation === "all" ? found : found.filter((t) => inFilter(t, situation as TaskFilter));
   const narrowed = !!query || !!pick || situation !== "all";
-  const stages = stagesFor(EDITION.mepro);
   const by: GroupBy = group;
-  const groups = taskGroups(items, by, { cards: p.cards, trees: p.trees, projects: p.projects, stages, narrowed, maestros });
+  const groups = by === "stage" ? [] : taskGroups(items, by, { cards: p.cards, trees: p.trees, projects: p.projects, narrowed, maestros });
   const failed = tasks.filter((s) => { const x = p.ask.states[s.id]; return !!x && "error" in x; }).length;
   const clear = () => { setSituation("all"); setPicked(""); setQuery(""); };
   const choose = (key: string, value: string) => localStorage.setItem(key, value);
@@ -141,88 +177,87 @@ export function Tasks(p: TasksProps) {
     choose("tasksFolded", JSON.stringify([...next]));
   };
 
-  const actions: TaskCardActions = { ...p, onMerge: p.onMerge ?? p.onOpen };
-  const card = (t: TaskItem) => <TaskCard key={t.id} {...actions} task={t} by={by} now={now} />;
-  const rows = (list: TaskItem[]) => list.map((t) => <TaskRow key={t.id} {...actions} task={t} by={by} now={now} />);
+  const actions: TaskCardActions = { ...p, onMerge: p.onMerge ?? p.onOpen, onResolve: (id) => p.onInbox(inboxKey({ kind: "task", row: p.decisions.find((d) => d.sessionId === id)! })) };
+  // Com filtro ou busca, a página é só o que foi pedido: o resumo e os outros blocos dão lugar a ele.
+  const live = new Set(narrowed ? [] : nowShown(p.sessions, p.inbox, allWorking).map((s) => s.id));
+  const card = (t: TaskItem) => <TaskCard key={t.id} {...actions} task={t} by={by} now={now} live={live.has(t.id)} />;
 
-  /** Um PDD, uma história, um Bug ou um projeto: o mesmo título no quadro e na lista. */
-  const block = (g: TaskGroup, inside: (list: TaskItem[]) => ReactNode): ReactNode => {
+  const fold = (g: TaskGroup, shut: boolean) => <button type="button" className="icon-btn" aria-expanded={!shut} aria-label={`${shut ? "Mostrar" : "Recolher"} ${g.name}`} onClick={() => toggle(g.id)}><ChevronIcon open={!shut} /></button>;
+
+  /** Um PDD, uma história, um Bug ou um projeto, com as colunas dele. */
+  const block = (g: TaskGroup): ReactNode => {
     const shut = folded.has(g.id) && !narrowed;
     const type = g.kind === "pdd" || g.kind === "story" || g.kind === "bug" ? TYPE[g.kind] : null;
     return (
       <section key={g.id} aria-label={[type?.name, g.key, g.name].filter(Boolean).join(" ")}>
         <header className="task-group" data-kind={g.kind}>
-          <button type="button" className="icon-btn" aria-expanded={!shut} aria-label={`${shut ? "Mostrar" : "Recolher"} ${g.name}`} onClick={() => toggle(g.id)}><ChevronIcon open={!shut} /></button>
+          {fold(g, shut)}
           {g.project && <Monogram project={g.project} size={20} />}
           {type && <span className="task-type">{type.icon}{type.name} <span className="mono">{g.key}</span></span>}
           <h2 title={g.name}>{g.name}</h2>
-          <span className="task-squares" role="img" aria-label={[g.items.length && plural(g.items.length, "tarefa aberta", "tarefas abertas"), g.toOpen && `${g.toOpen} para abrir`].filter(Boolean).join(", ")}>
-            {g.items.map((t) => <i key={t.id} data-tone={t.state.tone} />)}
-            {Array.from({ length: g.toOpen }, (_, i) => <i key={i} data-open />)}
-          </span>
-          <span className="spacer" />
+          <span className="task-said">{groupSaid(g)}</span><span className="spacer" />
           {g.kind === "story" && g.toOpen > 0 && <button type="button" className="btn btn-small btn-primary" data-tip="Leva o pedido à conversa do maestro" onClick={() => p.onOpenMaestro(g.work!, g.key!)}>{g.split ? "Dividir em tarefas" : `Abrir ${plural(g.toOpen, "tarefa", "tarefas")}`}</button>}
         </header>
-        {!shut && (g.kids ? <>{!!g.direct?.length && inside(g.direct)}{g.kids.map((k) => block(k, inside))}</> : g.items.length > 0 && inside(g.items))}
+        {!shut && (g.kids ? <>{columns(g.direct ?? [])}{g.kids.map(block)}</> : columns(g.items))}
       </section>
     );
   };
 
-  const has = (stage: Stage) => items.some((t) => t.stage === stage);
-  const columns = (list: TaskItem[]) => (
-    <div className="task-columns">
-      {stages.map((stage) => {
-        const here = list.filter((t) => t.stage === stage);
-        const still = here.filter((t) => t.state.situation === "idle");
-        return (
-          <section key={stage} className="task-column" data-stage={stage} aria-label={`${STAGE_NAME[stage]}, ${here.length ? plural(here.length, "tarefa", "tarefas") : "nenhuma tarefa"}`}>
-            {here.filter((t) => t.state.situation !== "idle").map(card)}
-            {by === "stage" && stage !== "done" && still.length > 0 && <h3 className="task-still">Paradas <span>{still.length}</span></h3>}
-            {still.map(card)}
-          </section>
-        );
-      })}
-    </div>
-  );
-  const wide = stages.filter(has).length;
-  // Etapa sem tarefa vira uma tira e devolve o espaço para as outras.
-  const board = (
-    <div className="task-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(242px, 1fr)" : "84px")).join(" "), minWidth: wide * 242 + (stages.length - wide) * 84 + 40 } as CSSProperties}>
-      <div className="task-columns task-heads" aria-hidden="true">
-        {stages.map((s) => <span key={s} data-empty={!has(s) || undefined}>{STAGE_NAME[s]} <span>{items.filter((t) => t.stage === s).length}</span></span>)}
+  const at = (stage: BoardStage, list: TaskItem[]) => list.filter((t) => boardStage(t) === stage);
+  function columns(list: TaskItem[]): ReactNode {
+    if (by !== "stage" && !list.some(boardStage)) return null;
+    return (
+      <div className="task-columns">
+        {BOARD.map(([stage, name]) => {
+          const here = at(stage, list);
+          return (
+            <section key={stage} className="task-column" data-stage={stage} data-empty={!here.length || undefined} aria-label={`${name}, ${here.length ? plural(here.length, "tarefa", "tarefas") : "nenhuma tarefa"}`}>
+              <h2 className="task-head"><StageHead stage={stage} name={name} n={here.length} /></h2>
+              {here.map(card)}
+              {by === "stage" && !here.length && <p className="task-none">{narrowed ? "Nada com esse filtro" : { code: "Nada em desenvolvimento", review: `Nenhum ${p.ask.request} em revisão`, ready: `Nenhum ${p.ask.request} aprovado` }[stage]}</p>}
+            </section>
+          );
+        })}
       </div>
-      {by === "stage" ? columns(items) : groups.map((g) => block(g, columns))}
+    );
+  }
+  const merged = items.filter((t) => !boardStage(t));
+  const blank = !items.length && !groups.length;
+  const empty = showArchived ? !archived.length : blank && narrowed;
+  const board = blank ? (
+    <div className="empty">
+      <h1>Nenhuma tarefa aqui</h1><p className="muted">Abra uma tarefa e ela aparece na etapa em que está, do desenvolvimento ao merge.</p>
+      <button type="button" className={`btn ${p.inbox.length ? "btn-primary" : "btn-accent"}`} onClick={p.onNewTask}>Nova tarefa</button>
     </div>
-  );
-  const withQa = layout === "list" && items.some((item) => item.steps.some((s) => s.id === "qa"));
-  const list = (
+  ) : by === "stage" ? columns(items) : (
     <>
-      <div className="task-row task-head" aria-hidden="true">
-        <span /><span>Tarefa</span><span>Agora</span>
-        <span className="task-track">
-          <span>Código</span><span>{p.ask.request}</span><span>CI</span><span>Revisão</span><span>Merge</span>{withQa && <span>QA</span>}
-        </span>
-        <span className="task-when">Há</span><span />
-      </div>
-      {by === "stage" ? groups.map((g) => <section key={g.id} aria-label={g.name}><header className="task-group"><h2>{g.name} <span>{g.items.length}</span></h2></header>{rows(g.items)}</section>) : groups.map((g) => block(g, rows))}
+      <div className="task-columns task-heads" aria-hidden="true">{BOARD.map(([stage, name]) => <span key={stage} data-stage={stage}><StageHead stage={stage} name={name} n={at(stage, items).length} /></span>)}</div>
+      {groups.map(block)}
     </>
   );
-  const empty = showArchived ? !archived.length : !groups.length;
+  const gitlab = p.ask.request === "MR";
+  const mrsMark = <Brand of={gitlab ? "gitlab" : "github"} size={14} />;
+  const { onCards } = p;
+  const cardsMark = EDITION.mepro ? <MeMark size={14} /> : <CardNavIcon />;
+  const cardsLink = onCards && { mark: cardsMark, label: p.titles.cards.split(" ")[0], title: p.titles.cards, onClick: () => onCards() };
+  const rail = [
+    !narrowed && <RailBlock key="review" name="Para você revisar" items={reviewItems(p.reviews, p.onReview)} link={{ mark: mrsMark, label: p.titles.mrs.split(" ")[0], title: p.titles.mrs, onClick: p.onMrs }} />,
+    !narrowed && onCards && <RailBlock key="start" name="Para começar" items={startItems(p.cardRows, p.projects, now, onCards, p.onStartCard)} link={cardsLink} />,
+    <RailBlock key="merged" name="Depois do merge" items={merged.map((t) => <MergedTask key={t.id} {...actions} task={t} now={now} />)} link={cardsLink} />,
+  ];
 
   return (
     <div className="list-page tasks" ref={page} style={p.hidden ? { display: "none" } : undefined} onKeyDown={(e) => moveFocus(e, ".task-open")}>
       <PageHeader title="Tarefas" railOnly={p.railOnly}>
         {!showArchived && (
-          <>
-            <div className="segmented segmented-sm" role="group" aria-label="Visualização">
-              {([["board", "Quadro", <BoardIcon key="i" />], ["list", "Lista", <GroupRowsIcon key="i" />]] as const).map(([id, name, icon]) => (
-                <button key={id} type="button" aria-pressed={layout === id} onClick={() => { setLayout(id); choose("tasksLayout", id); }}>{icon}{name}</button>
-              ))}
-            </div>
-            <PickMenu label="Agrupar por" options={GROUPS} value={group} onPick={(id) => { setGroup(id as GroupBy); choose("tasksGroup", id); }}>
-              <span className="pick-label">Agrupar por</span>{GROUPS.find((g) => g.id === group)!.label}
-            </PickMenu>
-          </>
+          <PickMenu label="Agrupar por" options={GROUPS} value={group} onPick={(id) => { setGroup(id as GroupBy); choose("tasksGroup", id); }}>
+            <span className="pick-label">Agrupar por</span>{GROUPS.find((g) => g.id === group)!.label}
+          </PickMenu>
+        )}
+        {picks.length > 1 && (
+          <PickMenu label="PDD ou projeto" value={pick?.id ?? ""} active={!!pick} onPick={setPicked} options={[{ id: "", label: EDITION.mepro ? "Todos os PDDs e projetos" : "Todos os projetos", icon: <FolderIcon /> }, ...picks]}>
+            {pick?.icon}<span className="pick-value">{pick?.label ?? (EDITION.mepro ? "PDD ou projeto" : "Projeto")}</span>
+          </PickMenu>
         )}
       </PageHeader>
       {p.readNotice}
@@ -236,11 +271,6 @@ export function Tasks(p: TasksProps) {
           <button type="button" className="icon-btn" aria-label={p.refreshing ? "Atualizando" : "Atualizar"} disabled={p.refreshing} data-spin={p.refreshing || undefined} onClick={p.onRefresh}
             data-tip={p.refreshing ? "Atualizando…" : p.checkedAt ? `Atualizar. Última consulta às ${clock(p.checkedAt)}` : "Atualizar"}><RefreshIcon /></button>
         )}
-        {picks.length > 1 && (
-          <PickMenu label="PDD ou projeto" value={pick?.id ?? ""} active={!!pick} onPick={setPicked} options={[{ id: "", label: EDITION.mepro ? "Todos os PDDs e projetos" : "Todos os projetos", icon: <FolderIcon /> }, ...picks]}>
-            {pick?.icon ?? <FolderIcon />}<span className="pick-value">{pick?.label ?? (EDITION.mepro ? "PDD ou projeto" : "Projeto")}</span>
-          </PickMenu>
-        )}
         <label className="board-search" data-filled={!!query || undefined}>
           <SearchIcon />
           <input ref={search} type="search" value={query} placeholder="Filtrar" aria-label="Filtrar tarefas por título, card, branch ou projeto"
@@ -251,7 +281,7 @@ export function Tasks(p: TasksProps) {
                 if (query) setQuery("");
                 else e.currentTarget.blur();
               } else if (e.key === "ArrowDown" || e.key === "Enter") {
-                const to = page.current?.querySelector<HTMLElement>(".task-open");
+                const to = page.current?.querySelector<HTMLElement>(":is(.task-card, .rail-item) .task-open");
                 if (!to) return;
                 e.preventDefault();
                 to.focus();
@@ -263,13 +293,19 @@ export function Tasks(p: TasksProps) {
       {!p.connected && tasks.length > 0 && <p className="list-note">Sem o GitHub ou o GitLab, a página não sabe em que etapa cada tarefa está. <button type="button" className="link-btn" onClick={p.onConnect}>Conectar</button></p>}
       {failed > 0 && <p className="list-note" role="status">Não consegui ler o {p.ask.request} de {plural(failed, "tarefa", "tarefas")}. <button type="button" className="link-btn" disabled={p.refreshing} onClick={p.onRefresh}>Tentar de novo</button></p>}
       {!p.hidden && !p.reviewOpen && <LocalInvestigations backRef={first} />}
-      <div className="list-scroll" data-qa={withQa || undefined}>
+      <div className="list-scroll" data-by={by}>
         {empty ? (
-          <div className="empty">
-            {narrowed ? <><h1>Nenhuma tarefa com esses filtros</h1><button type="button" className="btn btn-ghost btn-small" onClick={clear}>Limpar filtros</button></>
-              : <><h1>Nenhuma tarefa aqui</h1><p className="muted">Abra uma tarefa e ela aparece na etapa em que está, do desenvolvimento à entrega.</p><button type="button" className="btn btn-accent" onClick={p.onNewTask}>Nova tarefa</button></>}
-          </div>
-        ) : showArchived ? <ArchivedList list={archived} projects={p.projects} onForget={p.onForget} onHistory={p.onHistory} /> : layout === "list" ? list : board}
+          <div className="empty"><h1>{showArchived && !query && !pick ? "Nenhuma tarefa arquivada" : "Nenhuma tarefa com esses filtros"}</h1><button type="button" className="btn btn-ghost btn-small" onClick={clear}>Limpar filtros</button></div>
+        ) : showArchived ? <ArchivedList list={archived} projects={p.projects} onForget={p.onForget} onHistory={p.onHistory} /> : (
+          <>
+            {!narrowed && news && <SinceLast news={news} request={p.ask.request} mark={mrsMark} onMrs={p.onMrs} onCards={onCards} />}
+            {!narrowed && <TasksNow inbox={p.inbox} sessions={p.sessions} projects={p.projects} cards={p.cards} stepsOf={p.stepsOf} now={now} all={allWorking} onAll={setAllWorking} onInbox={() => p.onInbox()} onOpen={p.onOpen} />}
+            <div className="task-body">
+              <div className="task-board">{board}</div>
+              <aside className="task-rail" aria-label="Fora do quadro">{rail}</aside>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

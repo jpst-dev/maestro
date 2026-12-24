@@ -61,7 +61,7 @@ export type InboxProps = {
   onBoard: () => void;
 };
 
-const titleOf = (item: InboxItem, p: Pick<InboxProps, "projects" | "cards">): string => {
+export const inboxTitle = (item: InboxItem, p: Pick<InboxProps, "projects" | "cards">): string => {
   if (item.kind === "review") return item.mr.title;
   if (item.kind === "routine") return item.proposal.title;
   const s = item.row.session;
@@ -179,7 +179,7 @@ export function Inbox(p: InboxProps) {
   }, []);
 
   const n = items.length;
-  const label = currentKey ? titleOf(current!, p) : "";
+  const label = currentKey ? inboxTitle(current!, p) : "";
   const decision = items.find((i) => inboxGroup(i) === "now");
   const nextDecision = decision && (() => {
     setFilter("all");
@@ -236,7 +236,7 @@ export function Inbox(p: InboxProps) {
                   const row = i.kind === "task" ? i.row : null;
                   const look = inboxLook(i, row ? openRequests(row.sessionId)[0] : undefined);
                   const project = p.projects.find((x) => (i.kind === "review" ? i.mr.localProjectIds.includes(x.id) : x.id === row?.session.projectId));
-                  const title = titleOf(i, p);
+                  const title = inboxTitle(i, p);
                   const fact = row && p.lastFact?.(row.sessionId);
                   const group = inboxGroup(i);
                   const heading = filter === "all" && (!index || inboxGroup(list[index - 1]) !== group);

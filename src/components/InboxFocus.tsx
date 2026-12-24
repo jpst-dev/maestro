@@ -33,7 +33,7 @@ function Box({ look, title, children, actions }: { look: Look; title: string; ch
   );
 }
 
-/** O que a resposta precisa do app: o mesmo em Precisa de você e na página Tarefas. */
+/** O que a resposta precisa do app. Tarefas usa o mesmo para os avisos do cartão. */
 export type AskPage = Pick<InboxProps, "states" | "builds" | "feedbackModes" | "held" | "overrides" | "request" | "onOpen" | "onTerminal" | "onRetry" | "onChanges" | "onSeen" | "onFeedback" | "onFeedbackAction">;
 
 /** A última coisa que o agente disse na conversa. */
@@ -42,8 +42,8 @@ function useLastWords(id: string): string | null {
   return said?.kind === "assistant" ? said.text : null;
 }
 
-/** A pendência com a resposta. `keys`: a tela responde pelo teclado e mostra as teclas. */
-export function TaskAsk({ row, look, page: p, keys, onNextDecision }: { row: DecisionRow; look: Look; page: AskPage; keys?: boolean; onNextDecision?: () => void }) {
+/** A pendência com a resposta. */
+function TaskAsk({ row, look, page: p, onNextDecision }: { row: DecisionRow; look: Look; page: AskPage; onNextDecision?: () => void }) {
   const { session } = row;
   const { id } = session;
   const [reason] = row.reasons;
@@ -109,7 +109,7 @@ export function TaskAsk({ row, look, page: p, keys, onNextDecision }: { row: Dec
       return (
         <Box look={look} title={`${reason.label}`} actions={<>
           {session.branch && session.kind !== "maestro" ? <button type="button" className="btn btn-small btn-accent" data-act onClick={() => p.onChanges(id)}>Ver alterações</button> : goTo("Abrir a conversa", true)}
-          <button type="button" className="btn btn-small btn-primary" data-act-done onClick={() => p.onSeen(id)}>Marcar como vista{keys && <> <kbd>E</kbd></>}</button>
+          <button type="button" className="btn btn-small btn-primary" data-act-done onClick={() => p.onSeen(id)}>Marcar como vista <kbd>E</kbd></button>
         </>}>
           {words ? <Markdown text={words} /> : session.summary && <p>{session.summary}</p>}
         </Box>
@@ -150,7 +150,7 @@ export function InboxTask({ row, title, look, page: p, onNextDecision }: { row: 
           <div><strong>{agentName(session)} trabalhando</strong>{session.summary && <p title={session.summary}>{session.summary}</p>}</div>
         </div>
       ) : words && reason.kind !== "result" && <div className="inbox-said"><Markdown text={words} /></div>}
-      <TaskAsk keys row={row} look={look} page={p} onNextDecision={working ? onNextDecision : undefined} />
+      <TaskAsk row={row} look={look} page={p} onNextDecision={working ? onNextDecision : undefined} />
       {others.length > 0 && (
         <div className="inbox-others">
           <h3>Também nesta tarefa</h3>

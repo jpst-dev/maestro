@@ -105,6 +105,14 @@ export function inScope(row: CardRow, sprint: string | null, now: number): boole
   return !!row.card.updatedAt && now - Date.parse(row.card.updatedAt) <= RECENT;
 }
 
+const NEXT: CardGroup[] = ["back", "ready", "dev"];
+/** O que dá para começar agora: os cards da sprint que ainda não viraram tarefa aqui. */
+export function startNext(rows: CardRow[], now: number): CardRow[] {
+  const sprint = currentSprint(rows);
+  const open = rows.filter((r) => !r.session && r.card && inScope(r, sprint, now));
+  return NEXT.flatMap((group) => open.filter((r) => r.group === group));
+}
+
 export type CardOrigin = { work: Work; title: string | null; story: { key: string; title: string | null } | null };
 
 /** Sobe pelos pais já lidos até o PDD ou o Bug. Pai que ainda não chegou: nada, em vez de um palpite. */

@@ -2,11 +2,10 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { saveFlag, storedFlag } from "../lib/layout";
 import { columnsFor, trackOf, type PddPage, type PddStory } from "../lib/pddPage";
 import { isMac } from "../lib/shortcuts";
-import type { TaskItem } from "../lib/taskList";
+import { STAGE_NAME, type TaskItem } from "../lib/taskList";
 import { DropdownIcon, PddIcon, StoryIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { Ponto } from "./Ponto";
-import { StepDots } from "./TaskCard";
 import { TaskGlyph } from "./TaskGlyph";
 import { WindowControls } from "./WindowControls";
 
@@ -76,13 +75,13 @@ export function PddStories({ page, loading, onOpen }: List) {
   );
 }
 
-function StoryTask({ task: { id, title, project, state, steps }, onOpen }: { task: TaskItem; onOpen: (id: string) => void }) {
+function StoryTask({ task: { id, title, project, state, stage }, onOpen }: { task: TaskItem; onOpen: (id: string) => void }) {
   return (
     <article className="pdd-task" data-tone={state.tone}>
       <button type="button" className="task-open" title={title} onClick={() => onOpen(id)}>{title}</button>
       {project && <span title={project.name}><Monogram project={project} size={20} /></span>}
       <span className="pdd-state"><TaskGlyph state={state} /><span title={state.label}>{state.brief}</span></span>
-      <StepDots steps={steps} />
+      {state.label !== STAGE_NAME[stage] && <span className="pdd-stage">{STAGE_NAME[stage]}</span>}
     </article>
   );
 }

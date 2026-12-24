@@ -43,7 +43,7 @@ try {
       await page.locator(".sidebar[data-collapsed]").waitFor();
     }
     if (me) {
-      await page.locator(".list-tools .pick").click();
+      await page.locator(".page-header .pick").last().click();
       await page.getByRole("menuitemradio",{name:/PI-5877/}).click();
       await notice.waitFor();
     }
@@ -129,14 +129,17 @@ try {
   url.search = "?retomar&baseNotice&merged-base";
   await page.goto(url.href);
   await button("Tarefas").press("Enter");
-  // Com QA no fluxo, o merge não encerra a tarefa; sem ele, sobra arquivar.
-  await page.locator(`[data-stage=${me ? "qa" : "done"}] .task-card`).filter({hasText:"PI-6037"}).waitFor();
+  // Com QA no fluxo, o merge não encerra a tarefa; sem ele, sobra arquivar. Nos dois, ela sai do quadro.
+  const merged = page.locator(".rail-item").filter({hasText:"PI-6037"});
+  await merged.waitFor();
+  assert.equal(await card.count(),0);
   if (me) {
-    await card.getByRole("button",{name:/^Mais ações/}).click();
+    await merged.hover();
+    await merged.getByRole("button",{name:/^Mais ações/}).click();
     await page.getByRole("menuitem",{name:/Arquivar/}).waitFor();
     await page.keyboard.press("Escape");
-  } else await card.getByRole("button",{name:"Arquivar",exact:true}).waitFor();
-  assert.equal(await card.getByText(/atrás de develop/).count(),0);
+  } else await merged.getByRole("button",{name:/^Arquivar/}).waitFor();
+  assert.equal(await merged.getByText(/atrás de develop/).count(),0);
   assert.equal(await calls("checkBase"),0);
   console.log("Stale base, manual retry and merged MR cleanup option OK");
   await page.clock.install();
@@ -262,7 +265,7 @@ try {
   await button("Tarefas").click();
   await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).waitFor();
   await page.evaluate(()=>window.preview.activity("r7","working"));
-  await page.locator(".task-card[data-tone=run]").getByText("Resolvendo conflito",{exact:true}).waitFor();
+  await page.locator(".now-tile").getByText("Resolvendo conflito",{exact:true}).waitFor();
   assert.equal(await card.getByRole("button",{name:/Abrir Detalhes ·/}).count(),0);
   await page.evaluate(()=>window.preview.activity("r7","idle"));
   await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).waitFor();

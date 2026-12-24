@@ -63,6 +63,7 @@
 .pdd-task > :not(.task-open, .pdd-state) { justify-self: end; }
 .pdd-state { display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--tone-text, var(--muted)); font-size: var(--text-md); }
 .pdd-state > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdd-stage { color: var(--muted); font-size: var(--text-sm); white-space: nowrap; }
 :is(.pdd-task, .pdd-track)[data-tone="attention"] { --tone-text: var(--attention-text); }
 :is(.pdd-task, .pdd-track)[data-tone="danger"] { --tone-text: var(--danger-text); }
 :is(.pdd-task, .pdd-track)[data-tone="talk"] { --tone-text: var(--merged); }
