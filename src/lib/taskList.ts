@@ -107,6 +107,7 @@ export function taskSaid({ session: s, row, state, key, steps }: TaskItem, chang
   // Sem resumo do agente, vale o que ele foi corrigir a pedido do app.
   if (!row) return state.situation === "work" ? doing || (steps.find((x) => x.state === "run" && FIXES.includes(x.hint ?? ""))?.hint ?? "") : "";
   const cr = crOf(change);
+  if (row.group === 1 && s.status === "working" && doing) return doing;
   switch (row.reasons[0].kind) {
     case "opening": return line(s.opening?.error ?? "");
     case "error": return line(s.error ?? "");

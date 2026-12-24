@@ -167,7 +167,7 @@ type Props = {
   /** Muda quando o atalho de busca é usado, para focar o campo. */
   searchSignal: number;
   /** Arquivo pedido de fora (ex.: "ver diferença" no chat); `n` muda a cada pedido. */
-  openRequest?: { path: string; diff: boolean; n: number } | null;
+  openRequest?: { path: string; diff: boolean; line?: number; n: number } | null;
   /** Pedido para abrir as diferenças (o "Ver alterações" de uma pendência); muda a cada pedido. */
   changesRequest?: number;
   /** A aba está na tela. */
@@ -456,8 +456,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   };
 
   /** Leva até a linha comentada, na diferença ou no editor. */
-  const goToComment = async (c: ReviewComment) => {
-    if (changeOf.has(c.path)) return goToDiff(c.path, c.line);
+  const goToComment = async (c: Pick<ReviewComment, "path" | "line">) => {
+    if (panel.changes.some(file => file.path === c.path)) return goToDiff(c.path, c.line);
     await openFile(c.path);
     requestAnimationFrame(() => {
       const view = viewRef.current;
@@ -698,6 +698,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     void (async () => {
       // O arquivo pode ter acabado de mudar: a lista é relida antes de escolher onde abrir.
       if (openRequest.diff) await refreshChanges();
+      if (lastOpenRequest.current !== openRequest.n) return;
+      if (openRequest.line) return goToComment({ path: openRequest.path, line: openRequest.line });
       if (openRequest.diff && panel.changes.some((c) => c.path === openRequest.path)) goToDiff(openRequest.path);
       else void openFile(openRequest.path, { diff: openRequest.diff });
     })();

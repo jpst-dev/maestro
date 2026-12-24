@@ -199,7 +199,8 @@ try {
       await page.locator(".tasks").waitFor();
       assert.equal(await search.inputValue(), "6034");
     }
-    await button("Recolher a barra lateral").click();
+    // Em 900 px a lateral de Tarefas já começa recolhida.
+    if (width !== 900) await button("Recolher a barra lateral").click();
     await page.locator(".sidebar[data-collapsed]").waitFor();
     await nav.press("Enter");
     await rules.first().waitFor();

@@ -91,10 +91,65 @@ try {
   await page.locator("dialog[open]").waitFor();
   console.log("Close shortcut with the diffs on screen OK");
 
+  // A consulta do código e dos detalhes nunca decide o pedido aberto.
+  await open(me ? "?demo" : "?vitrine&central");
+  await tab("chat").click();
+  const request = page.locator(".chat-perm[data-task-approval]");
+  const batch = page.locator(".chat-batch-toggle");
+  await request.waitFor();
+  await batch.waitFor();
+  assert.match(await batch.innerText(), /128 testes passaram/);
+  await page.keyboard.press("Control+f");
+  const find = page.locator(".chat-find input");
+  await find.fill("dotnet test");
+  await page.locator(".chat-tools").getByText("dotnet test", { exact: true }).first().waitFor();
+  await find.press("Escape");
+  assert.equal(await batch.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator(".chat-col").getByText(/git commit -am/).count(), 0);
+  assert.equal(await page.locator(".chat-dock .chat-todos").count(), 0);
+  assert.equal(await page.locator('.summary-fold[data-fold="data"] button').first().getAttribute("aria-expanded"), "false");
+  await page.locator('.summary-fold[data-fold="data"] button').first().click();
+  await page.locator(".details-rows .details-link[aria-label^='Copiar a branch']").waitFor();
+  await page.locator('.summary-fold[data-fold="data"] button').first().click();
+  const terminal = await page.evaluate(() => window.__calls.pty_write ?? 0);
+  await request.getByText("Mais opções").click();
+  await request.getByText("Permitir sempre nesta tarefa").waitFor();
+  await request.getByText("Recusar…").click();
+  const note = request.locator("textarea");
+  await note.fill("Reveja o desconto");
+  await request.getByText("Ver alterações").click();
+  await page.locator(".diff-card").first().waitFor();
+  await tab("chat").click();
+  await note.waitFor();
+  assert.equal(await note.inputValue(), "Reveja o desconto");
+  await request.getByText("Voltar").click();
+  await request.getByText("Permitir uma vez").waitFor();
+  if (me) {
+    await page.locator(".thread-code").first().click();
+    await page.locator(".code-editor .cm-content").getByText(/FreteCalculator.cs/).first().waitFor();
+    await tab("chat").click();
+    await request.waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.__calls.pty_write ?? 0), terminal);
+  assert.equal(await page.evaluate(() => window.__calls.permission_respond ?? 0), 0);
+  // A recusa vale só para este pedido. Nem o texto nem a autorização voltam no próximo.
+  if (await request.getByText("Recusar…").count()) await request.getByText("Recusar…").click();
+  await note.waitFor();
+  assert.equal(await note.inputValue(), "Reveja o desconto");
+  await page.waitForTimeout(450);
+  await note.press("Enter");
+  await request.waitFor({ state: "detached" });
+  await page.evaluate(id => window.preview.permission(id, "bash"), me ? "r1" : "v1");
+  await request.getByText("Permitir uma vez").waitFor();
+  assert.equal(await note.count(), 0);
+  assert.equal(await page.evaluate(() => window.__calls.permission_respond), 1);
+  console.log("Task permission, note and review links OK");
+
   if (me) {
     // "ver diferença" na Conversa leva à aba Alterações, e o pedido não se repete na volta à tarefa.
     await open("?demo");
     await tab("chat").click();
+    await batch.click();
     await page.locator(".chat-link", { hasText: "ver diferença" }).last().click();
     await page.waitForFunction(() => document.querySelector('.task-tab[data-tab="changes"]').getAttribute("aria-selected") === "true");
     await page.locator('.diff-card[data-path="src/Pedidos/PedidoController.cs"]').waitFor();
@@ -123,10 +178,17 @@ try {
   assert.equal(await tab("terminal").getAttribute("aria-selected"), "true");
   console.log("Terminals stay mounted OK");
 
-  // Janela mínima: nada passa da borda, e os Detalhes abrem por cima.
+  // Na janela mínima a conversa e os Detalhes cabem juntos.
   await page.setViewportSize({ width: 900, height: 600 });
   await open(me ? "?demo" : "?vitrine");
+  await tab("chat").click();
+  await page.locator(".sidebar[data-collapsed]").waitFor();
+  await page.locator(".details .task-summary").waitFor();
+  const chat = await page.locator(".chat").boundingBox();
+  assert(chat.x + chat.width <= (await page.locator(".details").boundingBox()).x + 1);
+  await button("Fechar detalhes").click();
   assert.equal(await page.locator(".details").count(), 0);
+  assert(await page.locator(".task-details-btn").evaluate(e => e === document.activeElement));
   for (const name of ["chat", "changes", "terminal", "browser"]) {
     await tab(name).click();
     const wide = await page.evaluate(() => [".task-header", ".task-tabs", ".code-panel"].filter((q) => { const e = document.querySelector(q); return e && e.scrollWidth > e.clientWidth + 1; }));

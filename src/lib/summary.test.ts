@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, backgroundShells, isFoldOpen, readFolds, recentActivity, toggleFold } from "./summary";
 import type { TranscriptEntry } from "./chat";
 
+it("mantém os dados recolhidos e o plano e a revisão abertos inicialmente", () => {
+  expect(isFoldOpen({}, "data")).toBe(false);
+  expect(isFoldOpen({}, "task")).toBe(true);
+  expect(isFoldOpen({}, "pr")).toBe(true);
+});
+
 describe("formatação", () => {
   it("tokens", () => {
     expect(formatTokens(950)).toBe("950");

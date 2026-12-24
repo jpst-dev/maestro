@@ -27,7 +27,7 @@ afterEach(() => { closeRequest(1); closeRequest(2); });
 
 it("lista cada pendência uma vez, com filtros e contagem, e abre a primeira", () => {
   const html = render([tab("Frete", { status: "input" }), tab("Cotação", { status: "finished", unseen: true })]);
-  expect(html).toContain("Bom dia! 3 coisas precisam de você");
+  expect(html).toContain("Precisa de você");
   expect(html).toContain("1 para decidir, 1 para revisar, 1 resultado");
   expect(html.match(/class="inbox-item"/g)).toHaveLength(3);
   expect(html.match(/aria-current="true"/g)).toHaveLength(1);
@@ -92,6 +92,32 @@ const reviewed = { provider: "gitlab", number: 7, title: "Frete", state: "open",
   threads: [{ id: "t", author: "Marina", body: "Falta o arredondamento", path: "a/Frete.cs", line: 3, replies: 0, lastNote: 1, webUrl: "https://x/7#1" }] };
 const failing = { Frete: { cr: reviewed } as unknown as ChangeState };
 
+it("expõe os dois motivos na mesma linha e oferece uma decisão durante o trabalho", () => {
+  const html = render([tab("Frete", { status: "working", summary: "Corrigindo os testes" }), tab("Outro", { status: "input" })], { selected: "task:Frete" }, failing);
+  const line = html.match(/<button[^>]*class="inbox-item"[^>]*aria-current="true".*?<\/button>/)?.[0];
+  expect(line).toContain("1 comentário");
+  expect(line).toContain("CI falhou");
+  expect(html).toContain("Corrigindo os testes");
+  expect(html).toContain("Próxima decisão");
+  expect(html).toContain("Aguarde o Claude terminar para pedir ajustes e push");
+  expect(html).not.toMatch(/<button[^>]*disabled[^>]*>Pedir ajustes e push/);
+  expect(html).not.toMatch(/data-act[^>]*>Próxima decisão/);
+});
+
+it("não oferece avançar para um resultado ou revisão sem outra decisão", () => {
+  const html = render([tab("Frete", { status: "working" }), tab("Fim", { status: "finished", unseen: true })], {}, failing);
+  expect(html).not.toContain("Próxima decisão");
+});
+
+it("com três motivos, mantém o pedido na frente e o acesso ao terceiro nos detalhes", () => {
+  const html = render([tab("Frete", { status: "input" })], {}, failing);
+  const line = html.match(/class="inbox-item-why">.*?<\/button>/)?.[0] ?? "";
+  expect(line.replace(/<[^>]+>/g, "")).toContain("Claude aguarda resposta · 1 comentário · +1");
+  expect(line).toContain('title="CI falhou"');
+  expect(html).toContain("Ver build");
+  expect(html).not.toContain("Pedir ajustes e push");
+});
+
 it("com o CI quebrado, os comentários continuam com o pedido deles", () => {
   const html = render([tab("Frete", { status: "finished" })], {}, failing);
   expect(html).toContain("1 comentário a resolver");
@@ -115,9 +141,9 @@ it("quando o Claude não pode receber, o pedido fica apagado e diz por quê", ()
 
 it("cada linha diz o card e o projeto por extenso", () => {
   const html = render([tab("Frete", { status: "input", card: { key: "PF-7", url: "u" } }), tab("Cotação", { status: "input" })]);
-  const lines = [...html.matchAll(/class="inbox-item-why">(.*?)<\/span><\/span>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
-  expect(lines.filter((x) => / · PF-7 · loja-web$/.test(x))).toHaveLength(1);
-  expect(lines.filter((x) => /resposta · loja-web$/.test(x))).toHaveLength(1);
+  const lines = [...html.matchAll(/class="inbox-origin">(.*?)<\/span><\/span>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
+  expect(lines.filter((x) => /PF-7 · loja-web$/.test(x))).toHaveLength(1);
+  expect(lines.filter((x) => x.endsWith("loja-web") && !x.includes(" · "))).toHaveLength(1);
   expect(html).toContain("!42 · loja-web");
 });
 

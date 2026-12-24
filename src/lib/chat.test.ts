@@ -7,6 +7,8 @@ import {
   describeChatTool,
   describeTool,
   groupTools,
+  completedTools,
+  type ToolCall,
   historyMarks,
   filterSlash,
   latestTodos,
@@ -31,6 +33,36 @@ import {
   type TranscriptEntry,
   sentMessage, speechStarts,
 } from "./chat";
+
+describe("resumo da conversa", () => {
+  const result = { text: "ok", error: false };
+  const edit = { id: "1", name: "Edit", input: { file_path: "a.cs" }, result };
+  const test = { id: "2", name: "Bash", input: { command: "dotnet test" }, result: { text: "Aprovado! Com falha: 0, Aprovado: 128", error: false } };
+  const summarize = (last: ToolCall) => completedTools([edit, { ...edit, id: "3" }, last]);
+  it("conta arquivos distintos e só informa o total de testes reconhecido", () => {
+    expect(summarize(test)).toEqual({ label: "1 arquivo editado", tests: "128 testes passaram", edited: true });
+    expect(summarize({ ...test, result })?.tests).toBeUndefined();
+    const output = (text: string) => summarize({ ...test, result: { text, error: false } })?.tests;
+    const suite = "Passed!  - Failed: 0, Passed: 12, Skipped: 0, Total: 12, Duration: 1 s";
+    expect(output("Building...\n" + suite)).toBe("12 testes passaram");
+    expect(output(suite + "\n" + suite)).toBeUndefined();
+    expect(output(suite + "\nFailed! - Failed: 2")).toBeUndefined();
+    expect(summarize({ ...test, input: { command: "dotnet test", run_in_background: true } })).toBeNull();
+    expect(summarize({ ...test, input: { command: "echo dotnet test" } })).toBeNull();
+  });
+  it("mantém erros, ações pendentes e ferramentas desconhecidas à vista", () => {
+    expect(summarize({ ...test, result: undefined })).toBeNull();
+    expect(summarize({ ...test, result: { text: "erro", error: true } })).toBeNull();
+    expect(summarize({ ...test, name: "SendMessage" })).toBeNull();
+    expect(completedTools([edit])).toBeNull();
+  });
+  it("usa o horário da primeira parte de cada mensagem sem inventar uma data", () => {
+    const timestamp = "2026-01-02T07:30:00Z";
+    const items = buildChat([{ type: "user", timestamp, message: { content: "Oi" } },
+      { type: "assistant", timestamp, message: { content: "Oi" } }, { type: "assistant", message: { content: "!" } }]);
+    expect(items.map(i => "timestamp" in i && i.timestamp)).toEqual([timestamp, timestamp]);
+  });
+});
 
 describe("estado do comando no Chat", () => {
   const call = { id: "x", name: "Bash", input: { command: "git status" } };

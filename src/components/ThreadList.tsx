@@ -1,11 +1,17 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ReviewThread } from "../lib/board";
 
+// Caminhos do MR são externos. O editor também valida a raiz no Rust.
+function localLine({ path, line }: ReviewThread) {
+  if (!path || !line || !Number.isSafeInteger(line) || line < 1 || /[\\:\x00-\x1f]/.test(path)) return false;
+  return path.split("/").every(part => part && !/[. ]$/.test(part) && part.toLowerCase() !== ".git");
+}
+
 /**
  * Fios abertos do MR esperando quem o abriu: quem comentou, onde e o começo
  * do comentário. Cada linha abre o fio no GitLab.
  */
-export function ThreadList({ threads, max }: { threads: ReviewThread[]; max: number }) {
+export function ThreadList({ threads, max, onCode }: { threads: ReviewThread[]; max: number; onCode?: (path: string, line: number) => void }) {
   return (
     <ul className="board-threads" aria-label="Comentários a resolver">
       {threads.slice(0, max).map((t) => (
@@ -27,6 +33,12 @@ export function ThreadList({ threads, max }: { threads: ReviewThread[]; max: num
             </span>
             <span className="board-thread-body">{t.body}</span>
           </button>
+          {onCode && localLine(t) && (
+            <button type="button" className="thread-code" onClick={() => onCode(t.path!, t.line!)}
+              aria-label={`Ver no código local · ${t.path}:${t.line}`} data-tip="Abrir a linha na cópia local. O arquivo pode ter mudado desde o comentário.">
+              Ver no código
+            </button>
+          )}
         </li>
       ))}
       {threads.length > max && <li className="board-thread-more small">e mais {threads.length - max}</li>}

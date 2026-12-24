@@ -41,9 +41,12 @@ try {
   await page.locator(".inbox-focus .chat-perm").waitFor();
   assert.equal(await page.locator(".topbar").count(), 0);
   assert.equal(await page.locator(".inbox-header .window-controls").count(), 1);
+  // A prévia ME emite os eventos das sete tarefas depois da montagem inicial.
+  if (me) await items.nth(6).waitFor();
   const total = await items.count();
   assert.equal(await page.locator(".nav-attention .nav-count").innerText(), String(total));
-  assert.match(await page.locator(".inbox-header h1").innerText(), new RegExp(`! ${total} coisas? precisam? de você`));
+  assert.equal(await page.locator(".inbox-header h1").innerText(), "Precisa de você");
+  assert.equal(await page.locator(".inbox-filters button[aria-pressed=true] span").innerText(), String(total));
   assert.equal(await page.locator(".terminal-host").count(), hosts);
   console.log("Queue, count and window header OK");
 
@@ -126,10 +129,35 @@ try {
   // Comentários e build quebrado no mesmo MR: cada um com o próprio pedido, e a tecla não repete o envio.
   if (me) {
     const box = page.locator(".inbox-focus .inbox-box");
-    const comments = page.locator(".inbox-item", { hasText: "2 comentários a resolver" }).first();
+    const comments = page.locator(".inbox-item", { hasText: "2 comentários" }).first();
     await comments.click();
-    await box.getByRole("button", { name: "Pedir ajustes e push" }).and(page.locator(":disabled")).waitFor();
-    await box.getByText("O Claude está trabalhando. Dá para pedir quando ele terminar.").waitFor();
+    assert.match(await comments.innerText(), /Build falhou/);
+    await page.getByText("Corrigindo os 2 testes do FrsService", { exact: true }).waitFor();
+    await page.locator(".inbox-others").getByText(/FrsServiceTests/).waitFor();
+    await page.locator(".inbox-filters").getByRole("button", { name: /^Revisar/ }).click();
+    const next = box.getByRole("button", { name: "Próxima decisão" });
+    await next.waitFor();
+    await armed();
+    const prior = answers.length;
+    await next.click();
+    await page.keyboard.press("1");
+    assert.equal(answers.length, prior);
+    assert(await current.evaluate((el) => el === document.activeElement));
+    assert.match(await page.locator(".inbox-filters button[aria-pressed=true]").innerText(), /^Tudo/);
+    await comments.click();
+    const width = () => page.locator(".sidebar").evaluate(el => el.offsetWidth);
+    const wideWidth = await width();
+    await page.setViewportSize({ width: 900, height: 600 });
+    await page.locator(".sidebar[data-collapsed]").waitFor();
+    await page.keyboard.press("Control+Shift+L");
+    await page.locator(".splitter-sidebar").press("ArrowRight");
+    assert.notEqual(await width(), wideWidth);
+    await armed();
+    await next.click();
+    await page.waitForFunction(() => document.activeElement?.classList.contains("inbox-focus"));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForFunction(w => document.querySelector(".sidebar").offsetWidth === w, wideWidth);
+    await comments.click();
     await page.evaluate(() => window.preview.activity("r6", "finished", "Ok"));
     await box.locator("[data-act]", { hasText: "Pedir ajustes e push" }).waitFor();
     assert.equal(await box.getByRole("button", { name: /build/ }).count(), 0);
@@ -149,6 +177,9 @@ try {
   await page.getByRole("button", { name: /^Tudo/ }).click();
   await items.first().click();
   await page.setViewportSize({ width: 900, height: 600 });
+  await page.locator(".sidebar[data-collapsed]").waitFor();
+  assert(await current.isVisible() && await page.locator(".inbox-focus").isVisible());
+  await page.keyboard.press("Control+Shift+L");
   await page.getByRole("button", { name: "Fila" }).click();
   assert.equal(await page.locator(".inbox-focus").isVisible(), false);
   assert(await current.evaluate((el) => el === document.activeElement));

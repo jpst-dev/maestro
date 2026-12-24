@@ -167,6 +167,20 @@ try {
   await button("Lista").click();
   assert(await fits());
   assert(await page.locator(".tasks .list-scroll").evaluate((el) => el.scrollWidth <= el.clientWidth), "a lista cabe sem rolar de lado");
+  const headings = page.locator(".task-head .task-track > span");
+  assert.deepEqual(await headings.allTextContents(), me ? ["Código", "MR", "CI", "Revisão", "Merge", "QA"] : ["Código", "PR", "CI", "Revisão", "Merge"]);
+  if (me) {
+    const backend = page.locator('.task-row[data-task="r6"]');
+    assert(await backend.locator(".task-why").isVisible());
+    assert.match(await backend.innerText(), /Corrigindo os 2 testes/);
+  }
+  for (const track of await rows.locator(".task-track").all()) {
+    const aligned = await track.evaluate(el => {
+      const titles = document.querySelectorAll(".task-head .task-track > span");
+      return [...el.children].every((step, n) => Math.abs(step.getBoundingClientRect().x - titles[n].getBoundingClientRect().x) < 1);
+    });
+    assert(aligned, "cada etapa fica sob a própria coluna");
+  }
   for (const theme of ["grafite", "noite", "cafe"]) {
     await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
     assert.notEqual(await page.locator(".task-head").evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");

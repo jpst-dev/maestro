@@ -18,6 +18,7 @@ import { InboxReview, InboxRoutine, InboxTask } from "./InboxFocus";
 import { Monogram } from "./Monogram";
 import { Ponto } from "./Ponto";
 import { WindowControls } from "./WindowControls";
+import { DecisionLabel } from "./DecisionLabel";
 
 export type InboxProps = {
   /** A fila única (`decisionQueue` + revisões + lembretes), já em ordem. */
@@ -85,6 +86,11 @@ export function Inbox(p: InboxProps) {
   const current = list.find((i) => inboxKey(i) === currentKey) ?? null;
   const root = useRef<HTMLDivElement>(null);
   const item = () => root.current?.querySelector<HTMLElement>('.inbox-item[aria-current="true"]');
+  const focusSelection = () => {
+    const row = item();
+    const target = row?.getClientRects().length ? row : root.current?.querySelector<HTMLElement>(".inbox-focus");
+    target?.focus({ preventScroll: true });
+  };
 
   useEffect(() => {
     const asked = last.current.selected !== selected;
@@ -95,7 +101,7 @@ export function Inbox(p: InboxProps) {
   });
   // A resposta tira a linha (e o botão que tinha o foco): o foco vai para a próxima, nunca para uma decisão.
   // O que está na tela para responder: muda com a pendência, com o motivo e com o pedido.
-  const asking = current?.kind === "task" ? [currentKey, current.row.reasons[0]?.key, openRequests(current.row.sessionId)[0]?.id].join() : currentKey;
+  const asking = current?.kind === "task" ? [currentKey, current.row.reasons[0]?.key, openRequests(current.row.sessionId)[0]?.id, current.row.session.status].join() : currentKey;
   const shownAt = useRef(0);
   useEffect(() => { shownAt.current = Date.now(); }, [asking, focused]);
   const shown = useRef(current);
@@ -103,7 +109,8 @@ export function Inbox(p: InboxProps) {
     // Lembrete respondido: a agenda leva o foco ao resultado dele, no aviso da página.
     const routine = shown.current?.kind === "routine";
     shown.current = current;
-    if (!routine && (!document.activeElement || document.activeElement === document.body)) item()?.focus({ preventScroll: true });
+    if (!routine && (!document.activeElement || document.activeElement === document.body)) focusSelection();
+    root.current?.querySelector(".inbox-focus")?.scrollTo(0, 0);
     item()?.scrollIntoView({ block: "nearest" });
   }, [currentKey]);
 
@@ -113,8 +120,7 @@ export function Inbox(p: InboxProps) {
     // O botão "Fila" some junto com a pendência e ainda conta como foco por um instante.
     const active = document.activeElement;
     if (active && active !== document.body && active.getClientRects().length) return;
-    const pane = root.current?.querySelector<HTMLElement>(".inbox-focus");
-    (item()?.getClientRects().length ? item() : pane)?.focus({ preventScroll: true });
+    focusSelection();
   }, [focused]);
 
   const session = current?.kind === "task" ? current.row.session : null;
@@ -128,7 +134,7 @@ export function Inbox(p: InboxProps) {
     const to = keys[Math.min(keys.length - 1, Math.max(0, keys.indexOf(currentKey ?? "") + step))];
     if (!to) return;
     onSelect(to);
-    requestAnimationFrame(() => item()?.focus());
+    requestAnimationFrame(focusSelection);
   };
   const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
   onKey.current = (e) => {
@@ -174,19 +180,36 @@ export function Inbox(p: InboxProps) {
 
   const n = items.length;
   const label = currentKey ? titleOf(current!, p) : "";
+  const decision = items.find((i) => inboxGroup(i) === "now");
+  const nextDecision = decision && (() => {
+    setFilter("all");
+    onSelect(inboxKey(decision));
+    requestAnimationFrame(focusSelection);
+  });
   const focus = !current ? null
-    : current.kind === "task" ? <InboxTask key={currentKey} row={current.row} title={label} look={inboxLook(current, openRequests(current.row.sessionId)[0])} page={p} />
+    : current.kind === "task" ? <InboxTask key={currentKey} row={current.row} title={label} look={inboxLook(current, openRequests(current.row.sessionId)[0])} page={p} onNextDecision={nextDecision} />
     : current.kind === "review" ? <InboxReview key={currentKey} mr={current.mr} look={inboxLook(current)} project={p.projects.find((x) => current.mr.localProjectIds.includes(x.id))} onOpen={open} />
     : <InboxRoutine key={currentKey} proposal={current.proposal} />;
 
   return (
     <div className="inbox" ref={root} data-focused={(focused && !!current) || undefined}>
       <header className="inbox-header" data-tauri-drag-region data-mac={(isMac && p.railOnly) || undefined}>
-        <Ponto calm={!n} />
+        <Ponto calm={!n} size={32} />
         <div className="inbox-hello" data-tauri-drag-region>
-          <h1 data-tauri-drag-region>{greeting(p.hour ?? new Date(now).getHours())}! {n ? `${n} ${n === 1 ? "coisa precisa" : "coisas precisam"} de você` : "Tudo em dia"}</h1>
-          <p data-tauri-drag-region>{inboxSummary(items) || "Nenhuma tarefa parada esperando você"}</p>
+          <h1 data-tauri-drag-region>{n ? "Precisa de você" : `${greeting(p.hour ?? new Date(now).getHours())}! Tudo em dia`}</h1>
         </div>
+        {n > 0 && (
+          <div className="inbox-filters" title={inboxSummary(items)}>
+            <button type="button" className="btn btn-quiet btn-small inbox-back" onClick={() => setFocused(false)}><BackIcon />Fila</button>
+            <div role="group" aria-label="Filtrar as pendências">
+              {INBOX_FILTERS.map(([id, name]) => (
+                <button key={id} type="button" className="btn btn-quiet btn-small" aria-pressed={filter === id} onClick={() => setFilter(id)}>
+                  {name} <span>{id === "all" ? n : items.filter((i) => inboxGroup(i) === id).length}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {!isMac && <WindowControls />}
       </header>
       {p.notice}
@@ -199,16 +222,6 @@ export function Inbox(p: InboxProps) {
         </div>
       ) : (
         <>
-          <div className="inbox-filters">
-            <button type="button" className="btn btn-quiet btn-small inbox-back" onClick={() => setFocused(false)}><BackIcon />Fila</button>
-            <div role="group" aria-label="Filtrar as pendências">
-              {INBOX_FILTERS.map(([id, name]) => (
-                <button key={id} type="button" className="btn btn-quiet btn-small" aria-pressed={filter === id} onClick={() => setFilter(id)}>
-                  {name} <span>{id === "all" ? n : items.filter((i) => inboxGroup(i) === id).length}</span>
-                </button>
-              ))}
-            </div>
-          </div>
           {!current ? (
             <div className="empty">
               <h1>Nada neste filtro</h1>
@@ -218,27 +231,29 @@ export function Inbox(p: InboxProps) {
           ) : (
             <div className="inbox-split">
               <ul className="inbox-list" aria-label="Pendências">
-                {list.map((i) => {
+                {list.map((i, index) => {
                   const key = inboxKey(i);
                   const row = i.kind === "task" ? i.row : null;
                   const look = inboxLook(i, row ? openRequests(row.sessionId)[0] : undefined);
                   const project = p.projects.find((x) => (i.kind === "review" ? i.mr.localProjectIds.includes(x.id) : x.id === row?.session.projectId));
                   const title = titleOf(i, p);
                   const fact = row && p.lastFact?.(row.sessionId);
-                  const more = row ? row.reasons.length - 1 : 0;
+                  const group = inboxGroup(i);
+                  const heading = filter === "all" && (!index || inboxGroup(list[index - 1]) !== group);
                   // O card (o PDD, no maestro, e o MR, no pedido de um colega) e o projeto por extenso.
                   const cardKey = row && taskKey(row.session);
                   const ref = i.kind === "review" ? `!${i.mr.iid}` : cardKey && (row.session.card || p.cards[cardKey]) ? cardKey : row?.session.kind === "maestro" && row.session.work?.key;
                   const where = [ref, i.kind === "review" ? i.mr.projectName : project?.name].filter(Boolean).join(" · ");
                   return (
                     <li key={key}>
+                      {heading && <h3>{INBOX_FILTERS.find(([id]) => id === group)?.[1]}</h3>}
                       <button type="button" className="inbox-item" data-tone={look.tone} aria-current={key === currentKey} onClick={() => { onSelect(key); setFocused(true); }} onDoubleClick={open}
                         title={[project?.name, title, row?.session.branch, i.kind === "review" && `!${i.mr.iid}`, look.label, fact && `Último fato: ${fact.text}, ${ago(fact.at, now)}`].filter(Boolean).join(" · ")}>
                         <span className="inbox-tile"><InboxIcon kind={look.icon} /></span>
                         <span className="inbox-item-title">{title}</span>
                         {row?.since != null && <time dateTime={new Date(row.since).toISOString()}>{ago(row.since, now)}</time>}
-                        <span className="inbox-item-why">{look.label}{more > 0 && <span className="muted" title={`Mais ${more} ${more === 1 ? "motivo" : "motivos"}`}> · +{more}</span>}{where && <span className="muted"> · {where}</span>}</span>
-                        {project && <Monogram project={project} size={20} />}
+                        <span className="inbox-item-why"><DecisionLabel label={look.label} row={row} /></span>
+                        {where && <span className="inbox-origin">{project && <Monogram project={project} size={16} />}<span>{where}</span></span>}
                       </button>
                     </li>
                   );

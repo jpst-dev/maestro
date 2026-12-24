@@ -155,7 +155,7 @@ export function backgroundShells(entries: TranscriptEntry[]): BgShell[] {
 export type Folds = Record<string, boolean>;
 
 /** Complementares: começam recolhidas. O resto responde "como está esta tarefa?" e começa aberto. */
-const CLOSED_BY_DEFAULT = ["overlap", "changes", "activity", "history"];
+const CLOSED_BY_DEFAULT = ["data", "overlap", "changes", "activity", "history"];
 
 export const isFoldOpen = (folds: Folds, id: string) => folds[id] ?? !CLOSED_BY_DEFAULT.includes(id);
 

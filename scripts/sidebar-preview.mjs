@@ -41,6 +41,8 @@ try {
     const pdd = page.locator(".work-group").first();
     assert.match(await pdd.locator(".work-toggle").innerText(), /PDD\s+PI-5877/);
     assert.match(await pdd.locator(".story-toggle").first().innerText(), /PI-6023/);
+    // A árvore já existe quando a prévia ainda está carregando os pedidos do agente.
+    await page.locator(".chat-perm").first().waitFor();
     assert.match(await row("PF-1234").innerText(), /Pede autorização/);
     assert.match(await row("PI-6037").innerText(), /Pede resposta/);
     await page.getByText("Dividir em tarefas").waitFor();
