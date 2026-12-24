@@ -13,14 +13,18 @@
 .pick-menu .menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ----- Quadro: uma coluna por etapa; a vazia vira uma tira ----- */
-.task-board { padding: 0 var(--space-3) var(--space-5); }
+.task-board { display: flex; flex-direction: column; min-height: 100%; box-sizing: border-box; padding: 0 var(--space-3) var(--space-5); }
+.task-board > :last-child { flex: 1; }
 .task-columns { display: grid; grid-template-columns: var(--cols); }
-.task-heads { position: sticky; top: 0; z-index: 3; height: 44px; align-items: center; background: var(--panel); font-family: var(--font-title); font-size: var(--text-md); font-weight: 600; }
-.task-heads > span { padding: 0 var(--space-3); white-space: nowrap; }
+/* Uma linha fina entre as etapas, do título ao fim do quadro; a etapa vazia também fica delimitada. */
+.task-columns > * { position: relative; }
+.task-columns > * + *::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 1px; background: var(--border-strong); pointer-events: none; }
+.task-heads { position: sticky; top: 0; z-index: 3; height: 44px; background: var(--panel); font-family: var(--font-title); font-size: var(--text-md); font-weight: 600; }
+.task-heads > span { display: flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2) 0 var(--space-4); white-space: nowrap; }
 .task-heads > span > span { margin-left: var(--space-1); color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.task-heads > [data-empty] { padding: 0 var(--space-1); overflow: hidden; color: var(--muted); font-family: var(--font-ui); font-size: var(--text-sm); font-weight: 400; line-height: 1.2; white-space: normal; }
+.task-heads > [data-empty] { padding: 0 var(--space-1) 0 var(--space-2); overflow: hidden; color: var(--muted); font-family: var(--font-ui); font-size: var(--text-sm); font-weight: 400; line-height: 1.2; white-space: normal; }
 /* Sobrou largura (só uma etapa com tarefas): os cartões andam lado a lado em vez de esticar. */
-.task-column { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); align-content: start; align-items: start; gap: var(--space-2); min-width: 0; padding: 0 var(--space-1) var(--space-3); }
+.task-column { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); align-content: start; align-items: start; gap: var(--space-2); min-width: 0; padding: 0 var(--space-2) var(--space-3); }
 .task-still { grid-column: 1 / -1; margin: var(--space-2) var(--space-2) 0; color: var(--muted); font-size: var(--text-sm); font-weight: 500; }
 .task-still span { font-weight: 400; }
 

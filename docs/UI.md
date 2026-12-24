@@ -305,8 +305,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   pontos ou quadradinhos sem nome: no card aberto, o caminho (`StagePath`) traz o nome das
   cinco etapas. O cartão do quadro usa as classes de Tarefas
   (`task-top`, `task-from`, `task-state`, `task-foot`; `.card-tile` divide as regras de
-  `.task-card`), e etapa vazia vira tira. Uma linha fina (`--border-strong`) separa as
-  etapas de cima a baixo. O próximo passo é o `CardStep`, igual nas duas
+  `.task-card`), e etapa vazia vira tira. O próximo passo é o `CardStep`, igual nas duas
   visões; só o primeiro retorno do QA tem o botão cheio. O botão diz para onde leva: Mover para
   revisão, Mover para o QA, Abrir tarefa, Criar tarefa; o estado da tarefa também a abre
   (`CardTask`). O aviso (voltou, status
@@ -367,7 +366,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   botão só é explicado quando está na tela.
 - **Tarefas (`Tasks`, `TaskCard`, `styles/tasks.css`):** uma coluna por etapa da entrega
   (Desenvolvendo, Em revisão, Pronta para merge, Com o QA, Concluída); etapa vazia vira
-  uma tira de 84 px. A situação (Precisam de você, Falta o merge, Trabalhando, Esperando,
+  uma tira de 96 px. Uma linha fina (`--border-strong`) separa as etapas de cima a baixo,
+  como em Cards. A situação (Precisam de você, Falta o merge, Trabalhando, Esperando,
   Paradas, Concluídas) é filtro, não coluna; busca e filtros continuam ao voltar para a
   página. Concluída não é parada (`taskFilter`). Etapa, situação, ordem, motivo e ação saem de
   `lib/taskList.ts`, que só projeta `deliverySteps`, `taskState` e a `decisionQueue`:

@@ -187,7 +187,7 @@ export function Tasks(p: TasksProps) {
   const wide = stages.filter(has).length;
   // Etapa sem tarefa vira uma tira e devolve o espaço para as outras.
   const board = (
-    <div className="task-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(242px, 1fr)" : "84px")).join(" "), minWidth: wide * 242 + (stages.length - wide) * 84 + 40 } as CSSProperties}>
+    <div className="task-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(250px, 1fr)" : "96px")).join(" "), minWidth: wide * 250 + (stages.length - wide) * 96 + 40 } as CSSProperties}>
       <div className="task-columns task-heads" aria-hidden="true">
         {stages.map((s) => <span key={s} data-empty={!has(s) || undefined}>{STAGE_NAME[s]} <span>{items.filter((t) => t.stage === s).length}</span></span>)}
       </div>
