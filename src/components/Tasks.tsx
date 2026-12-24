@@ -44,6 +44,8 @@ export type TasksProps = Omit<TaskCardActions, "onMerge"> & ArchivedActions & {
   onOpenMaestro: (pdd: string, story: string) => void;
   onNewTask: () => void;
   archived: ArchivedSession[];
+  /** Muda a cada pedido para mostrar as arquivadas. */
+  archivedSignal: number;
   railOnly: boolean;
 };
 
@@ -97,6 +99,7 @@ const TYPE = { pdd: { icon: <PddIcon />, name: "PDD" }, story: { icon: <StoryIco
 export function Tasks(p: TasksProps) {
   const now = useNow();
   const [situation, setSituation] = useState<Situation | "all" | "archived">("all");
+  useEffect(() => { if (p.archivedSignal) setSituation("archived"); }, [p.archivedSignal]);
   const [picked, setPicked] = useState("");
   const [query, setQuery] = useState("");
   const [layout, setLayout] = useState(() => (localStorage.getItem("tasksLayout") === "list" ? "list" : "board"));

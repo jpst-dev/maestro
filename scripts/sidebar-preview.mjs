@@ -53,11 +53,11 @@ try {
     await page.reload();
     await page.locator(".task-header h1").waitFor();
     assert.equal(await pdd.locator(".session-row").count(), 0);
-    // A busca abre o grupo para mostrar o que achou.
-    await page.keyboard.press("Control+Shift+F");
-    await page.locator(".sidebar-search input").fill("6037");
-    assert.equal(await page.locator(".session-row").count(), 1);
-    await page.locator(".sidebar-search input").press("Escape");
+    // A busca abre a tarefa de um grupo recolhido, e o grupo mostra que ela está ali.
+    await page.keyboard.press("Control+Shift+K");
+    await page.getByRole("combobox", { name: "Buscar ou executar" }).fill("6037");
+    await page.keyboard.press("Enter");
+    await pdd.locator(".work-toggle[data-holds]").waitFor();
     await pdd.locator(".work-toggle").click();
     console.log("Tree, numbers and folding OK");
   }

@@ -33,6 +33,14 @@ describe("matchShortcut", () => {
     expect(matchShortcut(key("Backquote", { ctrlKey: true, shiftKey: true }), true)).toEqual({ type: "new-terminal" });
     expect(matchShortcut(key("Tab", {}), false)).toBeNull();
   });
+  it("Ctrl+K busca em qualquer lugar, menos no terminal, onde apaga a linha", () => {
+    expect(matchShortcut(key("KeyK", { ctrlKey: true }), false)).toEqual({ type: "search" });
+    expect(matchShortcut(key("KeyK", { ctrlKey: true }), false, true)).toBeNull();
+    expect(matchShortcut(key("KeyK", { ctrlKey: true, shiftKey: true }), false, true)).toEqual({ type: "search" });
+    expect(matchShortcut(key("KeyK", { ctrlKey: true, altKey: true }), false)).toBeNull();
+    expect(matchShortcut(key("KeyK", { ctrlKey: true }), true)).toBeNull();
+    expect(matchShortcut(key("KeyK", { metaKey: true }), true, true)).toEqual({ type: "search" });
+  });
   it("ignora outras teclas", () => {
     expect(matchShortcut(key("KeyX", { metaKey: true }), true)).toBeNull();
     expect(matchShortcut(key("Digit0", { metaKey: true }), true)).toBeNull();
@@ -43,6 +51,8 @@ describe("shortcutLabel", () => {
   it("mostra o atalho de cada sistema", () => {
     expect(shortcutLabel("T", true)).toBe("⌘T");
     expect(shortcutLabel("T", false)).toBe("Ctrl+Shift+T");
+    expect(shortcutLabel("K", true)).toBe("⌘K");
+    expect(shortcutLabel("K", false)).toBe("Ctrl+K");
   });
 });
 

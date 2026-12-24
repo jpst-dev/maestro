@@ -111,7 +111,7 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
         if (e.type === "keydown") entry.term.input("\x1b\r");
         return false;
       }
-      return !(e.type === "keydown" && matchShortcut(e, isMac));
+      return !(e.type === "keydown" && matchShortcut(e, isMac, true));
     });
 
     // Print colado vira arquivo e entra como @caminho, igual ao chat (o xterm só cola texto).

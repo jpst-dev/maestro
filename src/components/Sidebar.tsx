@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { isCodex } from "../lib/codex";
 import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";
-import { matchesSearch } from "../lib/search";
 import { glanceOf, railLabel } from "../lib/glance";
 import { useNow } from "../lib/useNow";
 import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
@@ -14,7 +13,7 @@ import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
 import { Brand, MeMark } from "./Brand";
-import { AutomationIcon, BoardIcon, BugIcon, CardNavIcon, ChevronIcon, CloseIcon, EditIcon, FolderIcon, InboxNavIcon, PddIcon, PlusIcon, SearchIcon, SidebarIcon, StoryIcon } from "./Icons";
+import { AutomationIcon, BoardIcon, BugIcon, CardNavIcon, ChevronIcon, EditIcon, FolderIcon, InboxNavIcon, PddIcon, PlusIcon, SearchIcon, SidebarIcon, StoryIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { Ponto } from "./Ponto";
@@ -27,8 +26,6 @@ type Props = {
   projects: Project[];
   sessions: Session[];
   selectedId: string | null;
-  query: string;
-  onQuery: (query: string) => void;
   /** Página Precisa de você aberta no centro, e quantas pendências ela tem. */
   inboxOpen: boolean;
   pending: number;
@@ -58,8 +55,8 @@ type Props = {
   boardOpen: boolean;
   onBoard: () => void;
   onToggle: () => void;
-  /** Muda a cada atalho de busca: foca o campo. */
-  searchSignal: number;
+  /** Abre a busca do app (Ctrl+K). */
+  onSearch: () => void;
   /** Recolhida: só um trilho com a sigla e o estado de cada sessão. */
   railOnly?: boolean;
   width?: number;
@@ -86,12 +83,13 @@ const sessionsOf = (g: WorkGroup) => [...(g.maestro ? [g.maestro] : []), ...g.di
  * A árvore da lateral: trabalhos e tarefas soltas de um lado, paradas há dias do
  * outro. A aba aberta nunca some da árvore, nem o maestro de um PDD com tarefa viva.
  */
-function sidebarTree(p: Props, sessions: Session[], searching: boolean, now: number) {
-  const still = new Set(searching ? [] : sessions.filter((s) => s.id !== p.selectedId && isParked(s, p.stateOf(s), now)).map((s) => s.id));
+function sidebarTree(p: Props, now: number) {
+  const { sessions } = p;
+  const still = new Set(sessions.filter((s) => s.id !== p.selectedId && isParked(s, p.stateOf(s), now)).map((s) => s.id));
   const alive = new Set(sessions.filter((s) => !still.has(s.id)).map((s) => s.work?.key));
   for (const s of sessions) if (s.kind === "maestro" && alive.has(s.work?.key)) still.delete(s.id);
   const live = (l: Session[]) => l.filter((s) => !still.has(s.id));
-  const groups = groupByWork(sessions, p.cards, p.trees, searching);
+  const groups = groupByWork(sessions, p.cards, p.trees, false);
   const works = [...groups.pdds, ...groups.bugs]
     .filter((g) => live(sessionsOf(g)).length > 0)
     .map((g) => ({ ...g, direct: live(g.direct), stories: g.stories.map((h) => ({ ...h, sessions: live(h.sessions) })).filter((h) => h.sessions.length > 0 || h.toOpen > 0) }));
@@ -148,7 +146,6 @@ export function Sidebar(p: Props) {
       localStorage.setItem("collapsedProjects", JSON.stringify([...next]));
       return next;
     });
-  const { query, onQuery: setQuery } = p;
   const now = useNow();
   const [renaming, setRenaming] = useState<string | null>(null);
   const cancelRename = useRef(false);
@@ -161,19 +158,12 @@ export function Sidebar(p: Props) {
     setRenaming(null);
   };
   const [menuAt, setMenuAt] = useState<{ id: string; x: number; y: number } | null>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (p.searchSignal) searchRef.current?.focus();
-  }, [p.searchSignal]);
 
   if (p.railOnly) return <SidebarRail {...p} parkedOpen={collapsed.has("open:parked")} now={now} />;
 
-  const searching = query.trim() !== "";
   const projectOf = (s: Session) => (s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId));
-  const visible = p.sessions.filter(s => matchesSearch(s, projectOf(s), query));
-  const { works, loose, parked } = sidebarTree(p, visible, searching, now);
-  // A busca sempre mostra as tarefas achadas, mesmo em grupo recolhido.
-  const folded = (key: string) => collapsed.has(key) && !searching;
+  const { works, loose, parked } = sidebarTree(p, now);
+  const folded = (key: string) => collapsed.has(key);
   const parkedOpen = collapsed.has("open:parked");
   const projectsOpen = collapsed.has("open:projects");
 
@@ -275,7 +265,7 @@ export function Sidebar(p: Props) {
           <div className="work-kids">
             {g.maestro
               ? row(g.maestro, g)
-              : kind === "pdd" && !searching && (
+              : kind === "pdd" && (
                 <button type="button" className="tree-more" onClick={() => p.onOpenMaestro(key)} title={`Abrir a aba maestro de ${key}`}>
                   <PlusIcon /> Abrir o maestro
                 </button>
@@ -295,7 +285,7 @@ export function Sidebar(p: Props) {
                   {!hFold && (
                     <div className="story-kids">
                       {h.sessions.map((s) => row(s))}
-                      {h.toOpen > 0 && !searching && (
+                      {h.toOpen > 0 && (
                         <button type="button" className="tree-more" onClick={() => p.onOpenMaestro(key, h.key)} title={`Leva o pedido à conversa do maestro de ${key}`}>
                           <PlusIcon /> {h.split ? "Dividir em tarefas" : plural(h.toOpen, "tarefa para abrir", "tarefas para abrir")}
                         </button>
@@ -320,32 +310,9 @@ export function Sidebar(p: Props) {
         <button type="button" className="btn btn-primary nav-new" aria-label="Nova tarefa" data-tip={`Nova tarefa (${shortcutLabel("T")})`} data-tip-side="below-start" onClick={p.onNewTask} disabled={p.projects.length === 0}>
           <PlusIcon /> <span>Nova tarefa</span>
         </button>
-        <label className="sidebar-search">
-          <SearchIcon />
-          <input
-            ref={searchRef}
-            type="search"
-            value={query}
-            placeholder="Buscar"
-            aria-label="Buscar sessão por título, branch, chave ou projeto"
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                setQuery("");
-                e.currentTarget.blur();
-              }
-              if (e.key === "Enter" && visible[0]) {
-                p.onSelect(visible[0].id);
-                e.currentTarget.blur();
-              }
-            }}
-          />
-          {searching && (
-            <button type="button" className="icon-btn" aria-label="Limpar a busca" onClick={() => setQuery("")}>
-              <CloseIcon />
-            </button>
-          )}
-        </label>
+        <button type="button" className="btn btn-quiet sidebar-search" aria-label="Buscar" aria-haspopup="dialog" data-tip="Buscar tarefa, MR, card ou ação" onClick={p.onSearch}>
+          <SearchIcon /> <span>Buscar</span> <kbd>{isMac ? "⌘K" : "Ctrl K"}</kbd>
+        </button>
       </div>
 
       <div className="sidebar-nav">
@@ -387,8 +354,7 @@ export function Sidebar(p: Props) {
 
       <div className="project-list">
         {p.readNotice}
-        {searching && visible.length === 0 && <p className="muted small empty-filter">Nenhuma tarefa com esse nome.</p>}
-        {!searching && p.sessions.length === 0 && p.projects.length > 0 && <p className="muted small empty-filter">Nenhuma tarefa aberta.</p>}
+        {p.sessions.length === 0 && p.projects.length > 0 && <p className="muted small empty-filter">Nenhuma tarefa aberta.</p>}
         {works.map(workGroup)}
         {loose.length > 0 && (
           <section className="tree-section" aria-label={EDITION.mepro ? "Tarefas sem PDD ou Bug" : "Em andamento"}>
@@ -404,7 +370,7 @@ export function Sidebar(p: Props) {
             {parkedOpen && parked.map((s) => row(s))}
           </section>
         )}
-        {!searching && (p.projects.length === 0 ? (
+        {p.projects.length === 0 ? (
           <button type="button" className="nav-row" onClick={p.onAddProject}>
             <FolderIcon /> Adicionar projeto
           </button>
@@ -437,7 +403,7 @@ export function Sidebar(p: Props) {
               </div>
             ))}
           </section>
-        ))}
+        )}
       </div>
       <SidebarFoot sessions={p.sessions} onSettings={p.onSettings} />
     </nav>
@@ -446,7 +412,7 @@ export function Sidebar(p: Props) {
 
 /** Barra lateral recolhida: as páginas, uma sigla por tarefa na ordem da árvore e Configurações. */
 function SidebarRail(p: Props & { parkedOpen: boolean; now: number }) {
-  const tree = sidebarTree(p, p.sessions, false, p.now);
+  const tree = sidebarTree(p, p.now);
   const groups = [
     ...tree.works.map((g) => ({ label: g.work.key, sessions: sessionsOf(g) })),
     { label: "Outras tarefas", sessions: tree.loose.map((r) => r.session) },
@@ -465,6 +431,9 @@ function SidebarRail(p: Props & { parkedOpen: boolean; now: number }) {
         disabled={p.projects.length === 0}
       >
         <PlusIcon />
+      </button>
+      <button type="button" className="icon-btn" aria-label="Buscar" aria-haspopup="dialog" data-tip={`Buscar (${shortcutLabel("K")})`} data-tip-side="right" onClick={p.onSearch}>
+        <SearchIcon />
       </button>
       <button type="button" className="icon-btn nav-attention" aria-label={p.pending ? `Precisa de você, ${p.pending}` : "Precisa de você"} aria-pressed={p.inboxOpen}
         data-tip={`Precisa de você (${shortcutLabel("E")})`} data-tip-side="right" onClick={p.onInbox}>

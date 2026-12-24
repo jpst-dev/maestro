@@ -21,10 +21,10 @@ const noop = () => {};
 type Extra = Partial<React.ComponentProps<typeof Sidebar>> & { states?: Record<string, TaskState> };
 const html = (sessions: Session[], { states = {}, ...more }: Extra = {}) => renderToStaticMarkup(
   <Sidebar
-    projects={projects} sessions={sessions} selectedId={null} query="" onQuery={noop} inboxOpen={false} pending={0} onInbox={noop}
+    projects={projects} sessions={sessions} selectedId={null} inboxOpen={false} pending={0} onInbox={noop}
     mrsTitle="MRs no GitLab" mrsMark="gitlab" mrsCount={0} mrsOpen={false} onMrs={noop} onSelect={noop} onRename={noop} menuFor={() => []}
     onNewTask={noop} onNewTaskIn={noop} onAddProject={noop} onEditProject={noop} onRevealProject={noop} onRemoveProject={noop}
-    automationsOpen={false} onAutomations={noop} boardOpen={false} onBoard={noop} onToggle={noop} searchSignal={0} onSettings={noop}
+    automationsOpen={false} onAutomations={noop} boardOpen={false} onBoard={noop} onToggle={noop} onSearch={noop} onSettings={noop}
     cards={cards} trees={trees} onOpenMaestro={noop} stateOf={(x) => states[x.id] ?? taskState({ session: x, steps: [] })} {...more}
   />,
 );
@@ -74,8 +74,9 @@ describe("Sidebar", () => {
     expect(html([s("nova"), ...old])).toContain("velha");
   });
 
-  it("a busca acha a tarefa parada sem abrir o grupo", () => {
-    expect(html([s("velha", { status: "paused", statusAt: 1 })], { query: "velha" })).toContain('class="session-title">velha');
+  it("Buscar abre a busca do app e mostra o atalho, também no trilho", () => {
+    expect(text(html([]))).toContain("Buscar Ctrl K");
+    expect(html([], { railOnly: true })).toContain('aria-label="Buscar"');
   });
 
   it("os projetos ficam recolhidos, e abertos trazem as ações", () => {
