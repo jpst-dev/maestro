@@ -4,7 +4,7 @@
  * da linha do tempo (`deliverySteps`) e do próximo passo (`nextAction`).
  */
 import type { Session } from "../types";
-import { crOf, crRef, currentBuilds, buildsOf, heldByReviewer, observedCr, worstCi, type BuildState, type ChangeRequest, type ChangeState } from "./board";
+import { BUILD_NAME, buildHint, crOf, crRef, currentBuilds, buildsOf, heldByReviewer, observedCr, worstCi, type BuildState, type ChangeRequest, type ChangeState, type Ci } from "./board";
 import type { DecisionRow } from "./decisionQueue";
 import type { Step } from "./deliverySteps";
 import { nextAction, type NextAction } from "./nextAction";
@@ -58,6 +58,39 @@ function reviewCell(cr: ChangeRequest, step: Step | undefined): Cell {
   if (heldByReviewer(cr)) return { tone: "calm", icon: "waiting", text: "Com o revisor" };
   if (cr.review === "approved") return { tone: "success", icon: "passed", text: "Aprovado" };
   return { tone: "calm", icon: "waiting", text: cr.draft ? "Rascunho" : "Esperando" };
+}
+
+/** Um sinal do MR com o nome escrito: o CI, um build de fora, a aprovação ou os comentários. */
+export type CrSign = Cell & { id: string; part: "ci" | "review"; tip?: string; url?: string };
+const CI_SAID: Record<Exclude<Ci, "none">, Cell> = {
+  passed: { tone: "success", icon: "passed", text: "passou" }, failed: { tone: "danger", icon: "failed", text: "falhou" }, running: { tone: "working", icon: "running", text: "rodando" },
+};
+const countOf = (n: number) => `${n} ${n === 1 ? "comentário" : "comentários"}`;
+
+function approvalSign(cr: ChangeRequest): Cell & { tip?: string } {
+  const by = cr.approvedBy;
+  if (cr.review === "changes") return { tone: "talk", icon: "comments", text: "Mudanças pedidas" };
+  if (by.length || cr.review === "approved")
+    return { tone: "success", icon: "passed", text: !by.length ? "Aprovado" : by.length === 1 ? `Aprovado por ${by[0].split(/[ .]/)[0]}` : `${by.length} aprovações`, tip: by.length ? `Aprovado por ${by.join(", ")}` : undefined };
+  return { tone: "calm", icon: cr.draft ? "waiting" : "review", text: cr.draft ? "Rascunho" : "Sem aprovação" };
+}
+
+/** O acompanhamento do MR aberto em Tarefas, sempre na mesma ordem. Mergeado não tem mais o que acompanhar. */
+export function crSigns(cr: ChangeRequest, builds: BuildState | undefined): CrSign[] {
+  if (cr.state !== "open") return [];
+  const open = cr.threads?.length ?? 0;
+  return [
+    ...(cr.ci === "none" ? [] : [{ ...CI_SAID[cr.ci], id: "ci", part: "ci" as const, text: `CI ${CI_SAID[cr.ci].text}` }]),
+    ...buildsOf(builds).map((b): CrSign => {
+      // O resultado de outro commit não vale para este.
+      const hint = buildHint(b, cr);
+      const said: Cell = hint || b.ci === "none" ? { tone: "calm", icon: "waiting", text: "aguardando" } : CI_SAID[b.ci];
+      return { ...said, id: `${b.provider}:${b.config}`, part: "ci", text: `${BUILD_NAME[b.provider]} ${said.text}`, tip: `${b.name} #${b.number}${hint ?? b.statusText ? `: ${hint ?? b.statusText}` : ""}`, url: b.webUrl || undefined };
+    }),
+    { ...approvalSign(cr), id: "approval", part: "review" },
+    ...(open ? [{ id: "comments", part: "review" as const, tone: "talk" as const, icon: "comments" as const, text: countOf(open), tip: `${open} a resolver, ${cr.comments} no total` }]
+      : cr.comments ? [{ id: "comments", part: "review" as const, tone: "calm" as const, icon: "comments" as const, text: countOf(cr.comments) }] : []),
+  ];
 }
 
 /** Uma frase de cada motivo que o MR pode ter: quem comentou, o build que caiu e o conflito. */

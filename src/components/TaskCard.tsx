@@ -1,22 +1,22 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { taskPolicy, mergedSuggestion } from "../lib/ruleRuntime";
 import type { RuleBook } from "../lib/automationApi";
 import { buildsOf, crOf, observedCr } from "../lib/board";
 import { isCodex } from "../lib/codex";
 import { feedbacksFor, modeOf } from "../lib/feedback";
-import { crState } from "../lib/cardList";
 import { describeTool, toolDetail } from "../lib/chat";
 import { ago } from "../lib/glance";
 import { mrEvent, nextStatus, WAITING_BUILD, type MeproCard, type MeproEvent } from "../lib/mepro";
-import { line } from "../lib/mrList";
+import { crSigns, line, type CrSign } from "../lib/mrList";
 import { questionsOf, useRequests, type OpenRequest } from "../lib/permissions";
 import { inboxLook } from "../lib/reviewInbox";
-import { STAGE_NAME, taskSaid, type GroupBy, type Stage, type TaskItem } from "../lib/taskList";
+import { STAGE_NAME, taskSaid, type GroupBy, type TaskItem } from "../lib/taskList";
 import type { Session } from "../types";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
 import { CrChip } from "./CardParts";
 import { FeedbackControls } from "./FeedbackControls";
-import { BugIcon, CardNavIcon, PddIcon } from "./Icons";
+import { BugIcon, CardNavIcon, CellIcon, PddIcon } from "./Icons";
 import { DecisionLabel } from "./DecisionLabel";
 import { TaskAsk, type AskPage } from "./InboxFocus";
 import { Monogram } from "./Monogram";
@@ -86,16 +86,19 @@ function ActionButton(p: Props) {
   return <button type="button" className="btn btn-small btn-primary" aria-label={base ? `Abrir Detalhes · ${base}` : undefined} data-tip={action.kind === "merge" ? "Abre o MR para você fazer o merge lá" : undefined} onClick={run}>{action.label}</button>;
 }
 
-/** O que a própria etapa já diz do MR. */
-const STAGE_SAYS: Partial<Record<Stage, string>> = { review: "Esperando revisão", ready: "Aprovado", qa: "Mergeado", done: "Mergeado" };
-
-/** O MR (ou PR) da tarefa e como ele está. O que o estado ou a etapa já contou não se repete. */
-function TaskCr({ task: { id, row, state, stage }, states }: { task: TaskItem; states: AskPage["states"] }) {
-  const cr = observedCr(states[id]);
-  if (!cr || cr.state === "closed") return null;
-  const { text } = crState(cr);
-  const told = [state.label, ...(row?.reasons.slice(0, 2).map((r) => r.label) ?? [])].some((l) => l.startsWith(text));
-  return <CrChip cr={cr} said={told || STAGE_SAYS[stage] === text ? "ref" : true} />;
+/** Os sinais do MR por extenso. O build de fora abre a página dele. */
+export function CrSigns({ signs }: { signs: CrSign[] }) {
+  if (!signs.length) return null;
+  return (
+    <span className="task-signs">
+      {signs.map((x) => {
+        const said = <><CellIcon kind={x.icon} /><span>{x.text}</span></>;
+        return x.url
+          ? <button key={x.id} type="button" className="task-sign" data-tone={x.tone} data-tip={x.tip} onClick={() => void openUrl(x.url!)}>{said}</button>
+          : <span key={x.id} className="task-sign" data-tone={x.tone} title={x.tip}>{said}</span>;
+      })}
+    </span>
+  );
 }
 
 /** O que mais a tarefa tem a dizer: leitura que falhou, base atrasada, aviso em andamento e regra atendida. */
@@ -146,10 +149,16 @@ function useTask(p: Props) {
     <button type="button" className="task-open" title={task.title} aria-label={[task.key, task.title, state.label].filter(Boolean).join(", ")} onClick={() => (base ? p.ask.onOpen(task.id, base) : p.onOpen(task.id))}>{task.title}</button>
   );
   const why = said.text && <span className="task-why" title={said.text}>{said.mono ? <code>{said.text}</code> : said.text}</span>;
-  const look = <span className="task-state" data-tone={state.tone}><TaskGlyph state={state} /><span><DecisionLabel label={state.label} row={task.row} /></span></span>;
+  const seen = observedCr(p.ask.states[task.id]);
+  const cr = seen?.state === "closed" ? null : seen;
+  const signs = cr ? crSigns(cr, p.ask.builds[task.id]) : [];
+  // CI, build e revisão já estão nos sinais do MR: como segundo motivo, seriam repetição.
+  const row = task.row && { ...task.row, reasons: task.row.reasons.filter((r, i) => !i || (r.kind !== "ci" && r.kind !== "review")) };
+  const chip = cr && <CrChip cr={cr} said={cr.state === "merged" || "ref"} />;
+  const look = <span className="task-state" data-tone={state.tone}><TaskGlyph state={state} /><span><DecisionLabel label={state.label} row={row} /></span></span>;
   const { notes, menu } = extras(p);
   const more = <ActionMenu label={`Mais ações de ${task.title}`} tip="Mais ações" items={[...menu, ...p.menuFor(task.session)]} />;
-  return { state, open, why, look, when, notes, more };
+  return { state, open, why, look, when, notes, more, chip, signs };
 }
 
 const Key = ({ task }: { task: TaskItem }) => <span className={task.key ? "task-key mono" : "task-key"}>{task.key ?? "Sem card"}</span>;
@@ -166,7 +175,6 @@ export function TaskCard(p: Props) {
   const inProject = by === "project";
   const origin = by === "work" || calm ? null : task.origin;
   const from = (!inProject || origin) && <span className="task-from">{!inProject && <Key task={task} />}{origin && <Origin origin={origin} />}</span>;
-  const cr = calm ? null : TaskCr({ task, states: p.ask.states });
   return (
     <article className="task-card" data-task={task.id} data-calm={calm || undefined} data-tone={t.state.tone}>
       <span className="task-top">
@@ -181,7 +189,8 @@ export function TaskCard(p: Props) {
       {!calm && t.look}
       {t.why}
       {t.notes}
-      {!calm && (cr || task.action) && <span className="task-foot">{cr}<ActionButton {...p} /></span>}
+      {!calm && <CrSigns signs={t.signs} />}
+      {!calm && (t.chip || task.action) && <span className="task-foot">{t.chip}<ActionButton {...p} /></span>}
     </article>
   );
 }
@@ -205,7 +214,8 @@ export function TaskRow(p: Props) {
       </span>
       <span className="task-now">{t.look}{t.why}{t.notes}</span>
       {by !== "stage" && <span className="task-stage" data-stage={task.stage}>{STAGE_NAME[task.stage]}</span>}
-      <span className="task-cr"><TaskCr task={task} states={p.ask.states} /></span>
+      <span className="task-cr">{t.chip}</span>
+      <span className="task-checks">{(["ci", "review"] as const).map((part) => <span key={part} className={`task-${part}`}><CrSigns signs={t.signs.filter((x) => x.part === part)} /></span>)}</span>
       <span className="task-when">{t.when}</span>
       <span className="task-end"><ActionButton {...p} />{t.more}</span>
     </article>

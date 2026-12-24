@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { Build, BuildState, ChangeRequest, ChangeState } from "./board";
 import { deliverySteps } from "./deliverySteps";
-import { changeRows, MR_GROUPS, countOpen, requestCell, requestSteps, requestTitle } from "./mrList";
+import { changeRows, crSigns, MR_GROUPS, countOpen, requestCell, requestSteps, requestTitle } from "./mrList";
 import type { ReviewItem } from "./reviewInbox";
 
 const SHA = "a".repeat(40);
@@ -122,4 +122,31 @@ describe("requestSteps", () => {
     expect(of({ done: true })[2]).toMatchObject({ state: "done", hint: "Concluído aqui" });
   });
   it("pedido desatualizado não diz que é a vez da pessoa", () => expect(of({ stale: true })[2]).toMatchObject({ state: "now", hint: "Desatualizado" }));
+});
+
+describe("crSigns", () => {
+  const sha = "a".repeat(40);
+  const base = { provider: "gitlab", number: 1, title: "", state: "open", draft: false, webUrl: "", targetBranch: "main", headSha: sha, conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed" } as ChangeRequest;
+  const texts = (more: Partial<ChangeRequest>, builds?: BuildState) => crSigns({ ...base, ...more }, builds).map((x) => `${x.tone}:${x.text}`);
+  const thread = { id: "t", author: "Ana", path: null, line: null, body: "", replies: 0, lastNote: 1, webUrl: "" };
+
+  it("CI, aprovação e comentários, cada um com o nome escrito", () => {
+    expect(texts({})).toEqual(["success:CI passou", "calm:Sem aprovação"]);
+    expect(texts({ ci: "running", draft: true })).toEqual(["working:CI rodando", "calm:Rascunho"]);
+    expect(texts({ ci: "failed", review: "changes", comments: 1 })).toEqual(["danger:CI falhou", "talk:Mudanças pedidas", "calm:1 comentário"]);
+    expect(texts({ ci: "none", review: "approved", approvedBy: ["Marina Lopes"], comments: 4, threads: [thread, thread] })).toEqual(["success:Aprovado por Marina", "talk:2 comentários"]);
+    expect(texts({ ci: "none", review: "approved", approvedBy: ["a", "b"] })).toEqual(["success:2 aprovações"]);
+    expect(texts({ ci: "none", review: "approved" })).toEqual(["success:Aprovado"]);
+    // Uma aprovação já dada aparece mesmo quando o projeto pede mais de uma.
+    expect(texts({ ci: "none", approvedBy: ["rafa.costa"] })).toEqual(["success:Aprovado por rafa"]);
+  });
+
+  it("cada build de fora com o próprio nome; o de outro commit não conta como resultado", () => {
+    const build = (over: object) => ({ provider: "teamcity", config: "c", name: "API", id: "1", number: "9", ci: "failed", webUrl: "u", revision: sha, statusText: "2 testes", ...over }) as Build;
+    const signs = crSigns({ ...base, ci: "none" }, { builds: [build({}), build({ provider: "jenkins", ci: "passed", revision: "b".repeat(40) })], error: null });
+    expect(signs.map((x) => x.text)).toEqual(["TeamCity falhou", "Jenkins aguardando", "Sem aprovação"]);
+    expect(signs[0]).toMatchObject({ part: "ci", url: "u", tip: "API #9: 2 testes" });
+  });
+
+  it("depois do merge não há mais o que acompanhar", () => expect(texts({ state: "merged" })).toEqual([]));
 });

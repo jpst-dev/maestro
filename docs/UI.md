@@ -374,17 +374,21 @@ A lista de elementos que recebem o hover padrão fica no começo de
   não crie outra fila nem calcule etapa na página.
 - **Cartão de tarefa:** sigla e nome do projeto, tempo e "…"; título; número do card e
   PDD ou Bug (o que o título do grupo já diz não se repete); estado
-  com ícone e uma frase do motivo; o MR em palavras (`CrChip`, igual a Cards) e **uma ação só**.
-  O que o estado ou a etapa já disse do MR não se repete: fica o número. Nada de pontos ou
+  com ícone e uma frase do motivo; o acompanhamento do MR
+  (`CrSigns`), o número dele (`CrChip`) e **uma ação só**. O acompanhamento vem de
+  `crSigns` (`lib/mrList.ts`), sempre na mesma ordem e com o nome escrito: CI, cada build
+  de fora (abre a página dele), aprovação e comentários (roxo = a resolver). Por isso o
+  estado não repete CI nem revisão como segundo motivo. Nada de pontos ou
   quadradinhos sem nome; a linha do tempo inteira fica na página da tarefa. Parada
   encolhe e vai para o fim da coluna. O título é o botão e o alvo dele cobre o cartão.
   A ação que é uma pendência abre `TaskAsk` ali mesmo, a mesma caixa de Precisa de você:
   o foco vai para a caixa, nunca para um botão de decisão, e volta à tarefa ao fechar.
   Sem faixa, tom de coluna nem cor do projeto no fundo.
-- **Lista de tarefas (`TaskRow`):** Tarefa, Agora, MR ou PR e Há; agrupada por PDD ou
-  projeto, entra a coluna Etapa. Mantenha o card e o projeto sob o título. O título do
+- **Lista de tarefas (`TaskRow`):** Tarefa, Agora, MR ou PR, CI, Revisão e Há; agrupada
+  por PDD ou projeto, a coluna Etapa entra no lugar de Há. Abaixo de 1080 px, CI e Revisão
+  dividem uma coluna. Mantenha o card e o projeto sob o título. O título do
   grupo tem fundo `--raised`, recolhe e fica fixo ao rolar, como em Cards; por etapa,
-  ícone e cor (`stage-icon`) são os mesmos de lá. Abaixo de 805 px úteis, somem Etapa e MR.
+  ícone e cor (`stage-icon`) são os mesmos de lá. Abaixo de 805 px úteis, somem também Etapa e MR.
   Em Tarefas, Precisa de você e na tarefa, até 1140 px de janela, use o trilho da lateral.
   Abrir ou redimensionar a lateral nesse modo preserva as preferências das demais telas.
   **Agrupar por** Etapa, PDD e história ou
