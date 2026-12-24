@@ -9,7 +9,8 @@ import type { TokenInfo } from "../lib/board";
 import { EDITION } from "../lib/edition";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { BYPASS_WARNING, MODE_LABEL } from "../lib/chat";
-import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
+import { InlineConfirm } from "./AutomationRow";
+import { FEEDBACK_HINT, FEEDBACK_MODES, sameModes, type FeedbackMode } from "../lib/feedback";
 import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "../lib/board";
@@ -482,9 +483,16 @@ function IntegrationsStep(p: Props) {
   );
 }
 
-function PrefsStep(p: { settings: Settings; onSettings: (next: Settings) => void }) {
+export function PrefsStep(p: { settings: Settings; onSettings: (next: Settings) => void }) {
   const s = p.settings;
   const set = (patch: Partial<Settings>) => p.onSettings({ ...s, ...patch });
+  const [confirming, confirm] = useState(false);
+  const modes = Object.values(s.feedbackModes);
+  const feedback = modes.every((mode) => mode === modes[0]) ? modes[0] : "";
+  const setFeedback = (mode: FeedbackMode) => {
+    confirm(false);
+    set({ feedbackModes: sameModes(mode) });
+  };
   return (
     <>
       <StepHead title="Como você prefere trabalhar" lead="Padrões das tarefas novas. Cada tarefa pode escolher outro na hora de criar, e cada aba troca pelo cabeçalho." />
@@ -546,14 +554,22 @@ function PrefsStep(p: { settings: Settings; onSettings: (next: Settings) => void
       </label>
       <p className="muted small hint">Notificação do sistema, só para sessões que não estão na tela. Clicar nela abre a sessão.</p>
       <label htmlFor="onb-feedback">Quando o PR ou MR pedir algo (CI falhou, mudanças pedidas, conflito)</label>
-      <select id="onb-feedback" value={s.feedbackMode} onChange={(e) => set({ feedbackMode: e.target.value as FeedbackMode })}>
+      <select id="onb-feedback" value={confirming ? "auto" : feedback}
+        onChange={(e) => (e.target.value === "auto" ? confirm(true) : setFeedback(e.target.value as FeedbackMode))}>
+        {!feedback && <option value="" disabled>Um modo para cada assunto</option>}
         {FEEDBACK_MODES.map(([id, label]) => (
           <option key={id} value={id}>
             {label}
           </option>
         ))}
       </select>
-      <p className="muted small hint">{FEEDBACK_HINT}</p>
+      {confirming ? (
+        <InlineConfirm label="Ligar a correção automática" action="Ligar no automático" onYes={() => setFeedback("auto")} onNo={() => confirm(false)}>
+          <p className="small">{FEEDBACK_HINT}</p>
+        </InlineConfirm>
+      ) : (
+        <p className="muted small hint">Vale para todos os assuntos. Em Automações, cada um pode ter o próprio modo.</p>
+      )}
       <label htmlFor="onb-resume">Ao abrir o app</label>
       <select id="onb-resume" value={s.resumeMode} onChange={(e) => set({ resumeMode: e.target.value as ResumeMode })}>
         {RESUME_MODES.map(([id, label]) => (

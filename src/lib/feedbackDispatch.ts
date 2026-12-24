@@ -1,11 +1,11 @@
 import type { Session } from "../types";
 import { buildsOf, crOf, sameReview, type Build, type BuildState, type ChangeRequest, type ChangeState } from "./board";
-import { canSendNow, decideFeedback, feedbacksFor, recordFeedback, type Feedback, type FeedbackMode } from "./feedback";
+import { canSendNow, decideFeedback, feedbacksFor, recordFeedback, type Feedback, type FeedbackMode, type FeedbackModes } from "./feedback";
 import { deliverFeedback, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
 import { isPermissionPending } from "./permissions";
 import type { RuleBook } from "./automationApi";
 import { allowsCoordinatorEvent } from "./ruleRuntime";
-import { childNews, childrenOf, newsMessage } from "./maestroNews";
+import { childNews, childrenOf, newsMessage, type MaestroNews } from "./maestroNews";
 
 /** O Claude pode ter feito push entre a leitura do quadro e o fim da rodada. */
 export async function verifyFeedback(
@@ -18,9 +18,14 @@ export async function verifyFeedback(
   return sameReview(expected, fresh) && feedbacksFor(fresh, builds).some((f) => f.key === fb.key);
 }
 
+/** MR aberto e mergeado não têm modo próprio: vão com qualquer outro aviso que o coordenador receba sozinho. */
+const sendsNews = (subject: MaestroNews["subject"], modes: FeedbackModes) =>
+  subject ? modes[subject] === "auto" : modes.comments === "auto" || modes.ci === "auto" || modes.qa === "auto";
+
 export function pendingNews(
   m: Session, sessions: Session[], mrs: Record<string, ChangeState>, builds: Record<string, BuildState>, book: RuleBook | undefined,
-  excluded?: string[],
+  /** Só os assuntos no automático. Sem os modos, tudo o que aconteceu. */
+  modes?: FeedbackModes, excluded?: string[],
 ) {
   if (m.kind !== "maestro" || !m.work || !book) return null;
   const review = (s: Session) => crOf(mrs[s.id]);
@@ -31,7 +36,7 @@ export function pendingNews(
       return allowed;
     });
   const seen = new Set(m.news ?? []);
-  const fresh = news.filter((n) => !seen.has(n.key));
+  const fresh = news.filter((n) => !seen.has(n.key) && (!modes || sendsNews(n.subject, modes)));
   const text = newsMessage(m.work.key, fresh);
   if (!text) return null;
   const ids = fresh.map((n) => n.key);
@@ -48,10 +53,13 @@ export function initialNews(s: Session, news: ReturnType<typeof pendingNews>): S
  * Keep only its key so pausing a rule cannot turn it into new work. */
 export function observeNews(
   m: Session, sessions: Session[], mrs: Record<string, ChangeState>, builds: Record<string, BuildState>, book: RuleBook,
+  modes?: FeedbackModes,
 ) {
   const excluded: string[] = [];
-  const pending = pendingNews(m, sessions, mrs, builds, book, excluded);
-  const observed = initialNews(m, pending);
+  const all = pendingNews(m, sessions, mrs, builds, book, undefined, excluded);
+  // O que já existia ao abrir conta como visto em todos os assuntos, no automático ou não.
+  const observed = initialNews(m, all);
+  const pending = modes ? pendingNews(m, sessions, mrs, builds, book, modes) : all;
   if (!observed.news || !excluded.length) return { pending, observed };
   const previous = observed.news;
   const keys = [...new Set([...previous, ...excluded.slice(-200)])].slice(-200);

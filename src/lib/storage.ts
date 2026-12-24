@@ -9,7 +9,7 @@ import { DEFAULT_WORKTREE_TEMPLATE } from "./recipe";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL } from "./board";
 import { EDITION } from "./edition";
 import type { UpdateChannel } from "./update";
-import type { FeedbackMode } from "./feedback";
+import { readModes, sameModes, type FeedbackModes } from "./feedback";
 import { readTheme, type Theme } from "./theme";
 import { readHistory, type History } from "./sessionHistory";
 
@@ -50,8 +50,8 @@ export type Settings = {
   jenkinsUrl: string;
   /** Chave solta (ABC-123) no "Criar a partir de" é card do ME.PRO ou issue do Jira. */
   keySource: "mepro" | "jira";
-  /** Avisar o Claude quando o PR pede algo (CI falhou, mudanças, conflito). */
-  feedbackMode: FeedbackMode;
+  /** Avisar o Claude quando o PR ou o card pede algo, com um modo por assunto. */
+  feedbackModes: FeedbackModes;
   /** MCP oficial de cada serviço dado ao Claude das sessões. */
   mcp: { github: boolean; gitlab: boolean; jira: boolean };
   /** Abas ao reabrir o app: retomar ao abrir a aba, todas na hora, ou nenhuma. */
@@ -76,7 +76,7 @@ export type Settings = {
   updateChannel?: UpdateChannel;
 };
 
-export const DEFAULT_SETTINGS: Settings = { theme: "grafite", agentProfiles: readProfiles(undefined), claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackMode: "button", mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", codexArgs: "", codexModel: "", codexEffort: "", codexHookTrust: true, onboarded: false };
+export const DEFAULT_SETTINGS: Settings = { theme: "grafite", agentProfiles: readProfiles(undefined), claudeArgs: "", model: "", effort: "", maestroModel: "fable", maestroEffort: "", meproUrl: DEFAULT_MEPRO_URL, teamTag: EDITION.defaults.teamTag, meproFlow: "ask", worktreeTemplate: DEFAULT_WORKTREE_TEMPLATE, gitlabUrl: DEFAULT_GITLAB_URL, githubUrl: DEFAULT_GITHUB_URL, jiraUrl: "", teamcityUrl: "", jenkinsUrl: "", keySource: "mepro", feedbackModes: sameModes("button"), mcp: { github: false, gitlab: false, jira: false }, notify: true, resumeMode: "lazy", permissionMode: "default", defaultView: "terminal", codexArgs: "", codexModel: "", codexEffort: "", codexHookTrust: true, onboarded: false };
 
 const store = () => load(FILE, { autoSave: true, defaults: {} });
 
@@ -119,8 +119,9 @@ export function saveSessions(sessions: Session[], durable = false) {
 export async function loadSettings(): Promise<Settings> {
   const raw = await (await store()).get<unknown>("settings");
   if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) unexpected("settings");
-  const saved = (raw ?? {}) as Partial<Settings>;
-  return { ...DEFAULT_SETTINGS, ...saved, theme: readTheme(saved.theme), agentProfiles: readProfiles(saved.agentProfiles), mcp: { ...DEFAULT_SETTINGS.mcp, ...saved.mcp } };
+  // O modo único antigo não é regravado: uma versão antiga que abrir este arquivo volta a pedir o clique.
+  const { feedbackMode, ...saved } = (raw ?? {}) as Partial<Settings> & { feedbackMode?: unknown };
+  return { ...DEFAULT_SETTINGS, ...saved, theme: readTheme(saved.theme), agentProfiles: readProfiles(saved.agentProfiles), feedbackModes: readModes(saved.feedbackModes, feedbackMode), mcp: { ...DEFAULT_SETTINGS.mcp, ...saved.mcp } };
 }
 
 export async function saveSettings(settings: Settings) {

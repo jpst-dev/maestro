@@ -1,4 +1,5 @@
 import type { Launch } from "../types";
+import { modeOf, type FeedbackModes } from "./feedback";
 import { EFFORTS, MODELS, launchOverrides } from "./model";
 
 export type AgentProfile = { id: string; name: string; model: string; effort: string; instructions: string };
@@ -35,7 +36,7 @@ export function readProfiles(value: unknown): AgentProfile[] {
 }
 
 type ProfileInput = {
-  settings: { model: string; effort: string; permissionMode: string; claudeArgs: string; feedbackMode: string };
+  settings: { model: string; effort: string; permissionMode: string; claudeArgs: string; feedbackModes: FeedbackModes };
   profile?: AgentProfile;
   manual?: Launch;
 };
@@ -59,7 +60,7 @@ export function resolveProfile({ settings, profile, manual }: ProfileInput): Res
   if (cli.flags.length) warnings.push("Argumentos extras têm prioridade (" + cli.flags.join(", ") + ").");
   if (mode !== "default" && mode !== "plan")
     warnings.push("O modo de permissão pode autorizar ações sem aprovação individual. As instruções não limitam o acesso.");
-  if (settings.feedbackMode === "auto") warnings.push("O retorno automático pode corrigir código e fazer push.");
+  if (modeOf(settings.feedbackModes, null) === "auto") warnings.push("O retorno automático pode corrigir código e fazer push.");
   return {
     launch: {
       model: cli.model || manual?.model || profile?.model || settings.model || null,

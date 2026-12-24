@@ -23,11 +23,12 @@ function custom(rule: Partial<Rule>, me = EDITION.mepro) {
   };
 }
 
-it("agrupa por assunto e diz com quem cada regra geral divide o modo", () => {
+it("agrupa por assunto, com um modo em cada linha", () => {
   const html = render();
   expect(html).toContain("Todos os projetos");
-  expect(html).toContain("O CI falha ou aparece um conflito");
-  expect(html).toContain("Mesmo modo de");
+  expect(html).toContain("O CI falha");
+  expect(html).toContain("Aparece um conflito");
+  expect(html).not.toContain("Mesmo modo de");
   expect(html).toContain('aria-pressed="true">Perguntar');
   expect(html.includes("Nos meus cards")).toBe(EDITION.mepro);
   expect(html.includes("O QA devolve")).toBe(EDITION.mepro);

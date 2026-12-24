@@ -10,12 +10,15 @@ import { backKey, BACK_LABEL } from "./mepro";
 import { BUILD_NAME, ciKey, crKind, crRef, currentBuilds, feedbackKey, threadsKey, threadsLabel, threadWhere, type Build, type ChangeRequest } from "./board";
 
 export type FeedbackMode = "auto" | "button" | "off";
+/** Cada assunto tem o próprio modo, em Automações. */
+export type FeedbackSubject = "comments" | "ci" | "conflict" | "qa";
+export type FeedbackModes = Record<FeedbackSubject, FeedbackMode>;
 
 export const AUTO_LIMIT = 2;
 export const COOLDOWN_MS = 60_000;
 
 export function feedbackLimits(me: boolean) {
-  const limits = `Até ${AUTO_LIMIT} correções por sessão, com intervalo mínimo de ${COOLDOWN_MS / 1000} segundos.`;
+  const limits = `Até ${AUTO_LIMIT} correções por sessão, somando comentários, CI e conflitos, com intervalo mínimo de ${COOLDOWN_MS / 1000} segundos.`;
   return me ? limits + " Avisos de QA e do coordenador do PDD não entram nesse limite nem exigem esse intervalo." : limits;
 }
 
@@ -32,6 +35,29 @@ export const FEEDBACK_MODES: [FeedbackMode, string][] = [
  * botão pede ao Claude, com push quando o pedido inclui push.
  */
 export type Feedback = { kind: "ci" | "changes" | "conflict" | "comments" | "mepro"; key: string; label: string; action: string; message: string };
+
+/** O assunto de cada pedido: o modo dele e a linha dele em Automações. */
+export const SUBJECT: Record<Feedback["kind"], FeedbackSubject> = { comments: "comments", changes: "comments", ci: "ci", conflict: "conflict", mepro: "qa" };
+
+export const sameModes = (mode: FeedbackMode): FeedbackModes => ({ comments: mode, ci: mode, conflict: mode, qa: mode });
+
+/** Até a 0.5.0-beta.2 havia um modo só (`old`): cada assunto sem escolha própria começa com ele. */
+export function readModes(saved: unknown, old: unknown): FeedbackModes {
+  const valid = (mode: unknown): FeedbackMode => (mode === "auto" || mode === "off" ? mode : "button");
+  const own = (saved ?? {}) as Partial<Record<FeedbackSubject, unknown>>;
+  const read = (subject: FeedbackSubject) => valid(own[subject] ?? old);
+  return { comments: read("comments"), ci: read("ci"), conflict: read("conflict"), qa: read("qa") };
+}
+
+/** O modo do assunto do pedido. Sem pedido, o mais ativo entre todos. */
+export function modeOf(modes: FeedbackModes, fb: Pick<Feedback, "kind"> | null | undefined): FeedbackMode {
+  if (fb) return modes[SUBJECT[fb.kind]];
+  const all = Object.values(modes);
+  return all.includes("auto") ? "auto" : all.includes("button") ? "button" : "off";
+}
+
+/** O que o app avisa sozinho: um pedido por vez, o primeiro entre os assuntos no automático. */
+export const nextAuto = (list: Feedback[], modes: FeedbackModes): Feedback | null => list.find((fb) => modeOf(modes, fb) === "auto") ?? null;
 
 const TAIL = "Rode os testes do que mudou e faça push. Não use rebase nem force-push.";
 

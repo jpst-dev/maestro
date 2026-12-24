@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { filterActivity, lastTimes, listAutomations, recentActivity, reportActivity, reviewActivity, updateLegacy, waitingActivity } from "./automations";
+import { filterActivity, lastTimes, listAutomations, recentActivity, reportActivity, reviewActivity, modePatch, waitingActivity } from "./automations";
 import type { Session } from "../types";
 import { decideFeedback } from "./feedback";
 import { feedbackTransaction } from "./feedbackDispatch";
@@ -10,25 +10,21 @@ const me = { me: true, reviews: true, mepro: true };
 const projects = [{ id: "a" }, { id: "b" }];
 const list = (settings = DEFAULT_SETTINGS) => listAutomations(settings, projects, me);
 
-it("legacy_modes_roundtrip", () => {
-  for (const mode of ["ask", "off", "auto"] as const) {
-    const feedback = updateLegacy("feedbackMode", mode);
-    expect(feedback).toEqual({ feedbackMode: mode === "ask" ? "button" : mode });
-    expect(updateLegacy("meproFlow", mode)).toEqual({ meproFlow: mode });
-    expect(list({ ...DEFAULT_SETTINGS, ...feedback, meproFlow: mode }).map(row => row.mode)).toEqual([mode, mode, mode, mode]);
+it("cada assunto troca só o próprio modo", () => {
+  for (const mode of ["ask", "off", "auto"] as const) for (const row of list()) {
+    const next = { ...DEFAULT_SETTINGS, ...modePatch(DEFAULT_SETTINGS, row.id, mode) };
+    for (const other of list(next)) expect(other.mode).toBe(other.id === row.id ? mode : "ask");
   }
 });
 
-it("shared_scope_before_save", () => {
-  const [comments, ci, qa, status] = list();
-  expect([ci.key, qa.key]).toEqual([comments.key, comments.key]);
-  expect(status.key).not.toBe(qa.key);
-  // Trocar um troca os outros: cada linha diz com quem divide o modo.
-  expect(comments.shared).toContain("CI");
-  expect(ci.shared).toContain("QA");
-  expect(qa.shared).toContain("comentários");
-  expect(status.shared).toBeUndefined();
-  for (const term of ["QA", "CI", "conflito", "coordenador", "push"]) expect(qa.impact).toContain(term);
+it("CI e conflito são linhas separadas, e a confirmação diz o que vai junto", () => {
+  expect(list().map((r) => r.id)).toEqual(["comments", "ci", "conflict", "qa", "status"]);
+  const [comments, ci, conflict, qa] = list();
+  for (const row of [comments, ci, conflict]) expect(row.impact).toContain("push");
+  for (const row of [comments, ci, qa]) expect(row.impact).toContain("coordenador do PDD");
+  // O coordenador não recebe aviso de conflito.
+  expect(conflict.impact).not.toContain("deste assunto");
+  expect(qa.impact).toContain("plano");
 });
 
 it("legacy_has_no_second_dispatch", async () => {
@@ -38,7 +34,7 @@ it("legacy_has_no_second_dispatch", async () => {
   const events: string[] = [];
   const deliver = () => feedbackTransaction(request, {
     current: () => session,
-    mode: () => settings.feedbackMode,
+    mode: () => settings.feedbackModes.comments,
     update: change => { session = change(session); },
     valid: () => true,
     prepare: async () => "test",
@@ -48,14 +44,14 @@ it("legacy_has_no_second_dispatch", async () => {
   });
   vi.useFakeTimers();
   try {
-    settings = { ...settings, ...updateLegacy("feedbackMode", "auto") };
+    settings = { ...settings, ...modePatch(settings, "comments", "auto") };
     const first = deliver();
     await vi.advanceTimersByTimeAsync(150);
     expect(await first).toBe("sent");
     await vi.advanceTimersByTimeAsync(61_000);
     for (const mode of ["auto", "off", "auto"] as const) {
-      settings = { ...settings, ...updateLegacy("feedbackMode", mode) };
-      expect(decideFeedback(session, request, settings.feedbackMode, Date.now()).reason)
+      settings = { ...settings, ...modePatch(settings, "comments", mode) };
+      expect(decideFeedback(session, request, settings.feedbackModes.comments, Date.now()).reason)
         .toBe(mode === "off" ? "off" : "duplicate");
       expect(await deliver()).toBe("cancelled");
     }
@@ -67,9 +63,9 @@ it("legacy_has_no_second_dispatch", async () => {
 
 it("scope_all_projects", () => {
   expect(list().every(row => row.scope === "Todos os projetos")).toBe(true);
-  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, me: false }).map(r => r.id)).toEqual(["comments", "ci"]);
-  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, me: false })[0].shared).not.toMatch(/QA|PDD/);
-  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, mepro: false })[2].disabled).toContain("ME.PRO");
+  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, me: false }).map(r => r.id)).toEqual(["comments", "ci", "conflict"]);
+  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, me: false }).map(r => r.impact).join()).not.toMatch(/QA|PDD/);
+  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, mepro: false })[3].disabled).toContain("ME.PRO");
   expect(listAutomations(DEFAULT_SETTINGS, [], me)[0].disabled).toBeTruthy();
 });
 
@@ -98,7 +94,7 @@ const delivery = (at: number, kind: "ci" | "changes" | "conflict" | "comments" |
 it("cada assunto mostra a última vez que ele agiu", () => {
   const rows = recentActivity([delivery(1, "comments"), delivery(5, "changes"), delivery(3, "ci"), delivery(2, "conflict"), delivery(4, "mepro")],
     [{ at: 9, title: "Meus cards", state: "Concluído", source: "job" }]);
-  expect(lastTimes(rows)).toEqual({ comments: 5, ci: 3, qa: 4, job: 9 });
+  expect(lastTimes(rows)).toEqual({ comments: 5, ci: 3, conflict: 2, qa: 4, job: 9 });
 });
 
 it("filtra o que espera a pessoa e o que falhou, sem uma segunda fila", () => {

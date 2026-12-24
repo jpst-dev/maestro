@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import { canDispatch, deliveryUpdate, initialNews, observeNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
 import type { ChangeRequest } from "./board";
-import { feedbackFor, feedbacksFor } from "./feedback";
+import { feedbackFor, feedbacksFor, sameModes } from "./feedback";
 
 import { templateRule } from "./rulePolicy";
 import type { RuleBook } from "./automationApi";
@@ -146,5 +146,21 @@ describe("PDD coordinator and project rules", () => {
     const clean = {...tab, id:"b", work};
     expect(pendingNews(m,[m,clean],{b:{cr:{...cr,state:"merged"}}}, {},book)).toBeNull();
     expect(pendingNews(m,[m,clean],{b:{cr:{...cr,draft:false,threads:[],ci:"passed"}}}, {},book)?.keys).toEqual(["b:review:1"]);
+  });
+  it("o coordenador recebe só os assuntos no automático, e o resto espera sem se perder", () => {
+    const modes = {...sameModes("button"), ci:"auto" as const};
+    const { pending, observed } = observeNews(m,[m,child],{b:{cr}}, {},empty,modes);
+    expect(pending?.text).toContain("CI ou build falhando");
+    expect(pending?.text).not.toContain("Ana");
+    expect(pending?.text).not.toContain("Voltou do QA");
+    const sent = deliveryUpdate(observed,{id:m.id,key:pending!.key,origin:"pdd"},"sent",3,pending!.keys);
+    expect(pendingNews(sent,[sent,child],{b:{cr}}, {},empty,modes)).toBeNull();
+    expect(pendingNews(sent,[sent,child],{b:{cr}}, {},empty,{...modes,comments:"auto"})?.text).toContain("Ana");
+    expect(pendingNews(m,[m,child],{b:{cr}}, {},empty,sameModes("button"))).toBeNull();
+  });
+  it("o que já existia ao abrir não vira novidade quando o assunto passa ao automático", () => {
+    const first = {...m,news:undefined};
+    const { observed } = observeNews(first,[first,child],{b:{cr}}, {},empty,sameModes("button"));
+    expect(pendingNews(observed,[observed,child],{b:{cr}}, {},empty,sameModes("auto"))).toBeNull();
   });
 });

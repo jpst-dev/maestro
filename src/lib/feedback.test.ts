@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import { applyFeedbackAction, canResumeWith, commentsTail, decideFeedback, feedbackFor, feedbacksFor, recordFeedback } from "./feedback";
+import { applyFeedbackAction, canResumeWith, commentsTail, decideFeedback, feedbackFor, feedbacksFor, recordFeedback, modeOf, nextAuto, readModes, sameModes } from "./feedback";
 import { cardStatus, ciKey, crOf, threadNotice, type Build, type ChangeRequest, type ReviewThread } from "./board";
 import { resumeLabel } from "../components/FeedbackControls";
 
@@ -132,8 +132,7 @@ describe("decideFeedback", () => {
   });
 
   it("um modo desconhecido no arquivo salvo não autoriza envio automático", () => {
-    const saved = JSON.parse('{"feedbackMode":"unknown"}');
-    expect(decideFeedback(tab, a, saved.feedbackMode, 0).action).toBe("manual");
+    expect(readModes({ ci: "unknown" }, "auto").ci).toBe("button");
   });
 
   it("bloqueia até o clique se o terminal estiver ocupado, reservado ou sem confirmação", () => {
@@ -283,5 +282,26 @@ describe("comentários abertos do MR", () => {
     expect(note).toEqual({ title: "meweb · PI-6034", body: "2 comentários a resolver no MR !418: Rafael" });
     expect(threadNotice(seen, s, mr({ threads: [thread({ lastNote: 30 })] }), true)).toBeNull();
     expect(threadNotice(seen, s, mr({ threads: [] }), false)).toBeNull();
+  });
+});
+
+describe("um modo para cada assunto", () => {
+  const both = feedbacksFor(cr({ ci: "failed", review: "changes", conflict: true, headSha: "a" }), [], { key: "PI-1", category: "x", status: "QA", returns: 1, back: "qa" });
+
+  it("cada pedido segue o modo do assunto dele", () => {
+    const modes = { comments: "auto", ci: "off", conflict: "button", qa: "auto" } as const;
+    expect(both.map((fb) => [fb.kind, modeOf(modes, fb)])).toEqual([["mepro", "auto"], ["ci", "off"], ["changes", "auto"], ["conflict", "button"]]);
+  });
+
+  it("sem pedido na tela, vale o modo mais ativo", () => {
+    expect(modeOf({ ...sameModes("off"), qa: "auto" }, null)).toBe("auto");
+    expect(modeOf({ ...sameModes("off"), qa: "button" }, null)).toBe("button");
+    expect(modeOf(sameModes("off"), null)).toBe("off");
+  });
+
+  it("o assunto que espera o clique não segura o que está no automático", () => {
+    expect(nextAuto(both, { ...sameModes("button"), conflict: "auto" })?.kind).toBe("conflict");
+    expect(nextAuto(both, sameModes("auto"))?.kind).toBe("mepro");
+    expect(nextAuto(both, sameModes("button"))).toBeNull();
   });
 });

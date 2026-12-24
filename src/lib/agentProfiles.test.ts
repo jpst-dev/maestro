@@ -1,10 +1,11 @@
 import { expect, it } from "vitest";
+import { sameModes } from "./feedback";
 import { readProfiles, resolveProfile, savedLaunch } from "./agentProfiles";
 import { launchArgs } from "./model";
 import { firstMessage, planTask, withRequest, withTemplate } from "./source";
 import { restoreSessions, resumeRequest, toSaved } from "./restore";
 
-const settings = { model: "sonnet", effort: "low", claudeArgs: "", permissionMode: "default", feedbackMode: "button" };
+const settings = { model: "sonnet", effort: "low", claudeArgs: "", permissionMode: "default", feedbackModes: sameModes("button") };
 const profile = { id: "a", name: "Investigar", model: "opus", effort: "high", instructions: "Investigue antes de editar." };
 
 it("oferece sugestões só na ausência da coleção e preserva a lista vazia", () => {
@@ -34,7 +35,7 @@ it("respeita CLI, ajuste manual, perfil e padrão nessa ordem", () => {
 });
 
 it("avisa sobre permissões e push sem conceder acesso pelo perfil", () => {
-  const result = resolveProfile({ settings: { ...settings, claudeArgs: "--permission-mode=bypassPermissions", feedbackMode: "auto" }, profile });
+  const result = resolveProfile({ settings: { ...settings, claudeArgs: "--permission-mode=bypassPermissions", feedbackModes: { ...sameModes("off"), conflict: "auto" as const } }, profile });
   expect(result.launch.mode).toBe("bypassPermissions");
   expect(result.warnings.join(" ")).toMatch(/push/);
   expect(result.warnings.join(" ")).toMatch(/permiss|aprova/i);

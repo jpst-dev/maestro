@@ -50,7 +50,7 @@ button.auto-last:hover { color: var(--accent); }
 .auto-confirm { display: grid; gap: var(--space-2); margin-top: var(--space-2); padding: var(--space-3); border-radius: var(--radius); background: var(--raised); color: var(--text-secondary); }
 .auto-confirm:focus { outline: none; }
 .auto-confirm:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.auto-confirm p { max-width: 80ch; }
+.auto-confirm p { max-width: 80ch; margin: 0; }
 .auto-confirm details p { margin-top: var(--space-1); white-space: pre-wrap; }
 .auto-extra summary { width: fit-content; color: var(--accent); cursor: pointer; }
 .auto-extra blockquote { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--hover); white-space: pre-wrap; }

@@ -95,7 +95,7 @@ import { Automations, type AutomationsTab } from "./components/Automations";
 import { heldMode, useAutomationPause } from "./lib/automationPause";
 import type { FixedReport } from "./lib/teamReport";
 import { MeproReports } from "./components/MeproReports";
-import { listAutomations, recentActivity, reportActivity, REPORTS, updateLegacy, waitingActivity, type Activity, type ReviewTarget } from "./lib/automations";
+import { listAutomations, modePatch, recentActivity, reportActivity, REPORTS, waitingActivity, type Activity, type ReviewTarget } from "./lib/automations";
 import { clearReportFilters, type ReportDraft } from "./lib/reportFilters";
 import { evidencePrompt, meproKey, taskKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
@@ -1336,7 +1336,7 @@ export default function App() {
     }).catch(() => false);
     if (ok) clearHistory();
   };
-  const bases = useBaseNotices(custom.book, sessions, mrs, checkedAt, heldMode(settings.feedbackMode, pause.held), view === "sessions" && !pageOpen ? selectedId : null, pause.held);
+  const bases = useBaseNotices(custom.book, sessions, mrs, checkedAt, heldMode(settings.feedbackModes.conflict, pause.held), view === "sessions" && !pageOpen ? selectedId : null, pause.held);
   const previousRows = useRef<DecisionRow[]>([]);
   const decisions = useMemo(() =>
     decisionQueue({ sessions, mrs: bases.board, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
@@ -1732,7 +1732,7 @@ export default function App() {
   };
   /** A caixa de resposta de uma pendência: a mesma em Precisa de você e na página Tarefas. */
   const askPage: AskPage = {
-    states: bases.board, builds, feedbackMode: settings.feedbackMode, held: pause.held, overrides, request: requestName,
+    states: bases.board, builds, feedbackModes: settings.feedbackModes, held: pause.held, overrides, request: requestName,
     onOpen: openDecision, onTerminal: (id) => openTask(id, (x) => { showAgent(x); setSessionView(x, "terminal"); }), onChanges: openChanges, onRetry: retryOpening, onFeedback: sendFeedback, onFeedbackAction,
     onSeen: (id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s))),
   };
@@ -2088,9 +2088,8 @@ export default function App() {
               else { setSelectedId(target.session); setView("sessions"); showAgent(target.session); }
             }}
             onSave={async (rule, mode) => {
-              const patch = updateLegacy(rule.key, mode);
-              await saveSettings({ ...settingsRef.current, ...patch });
-              setSettings(previous => ({ ...previous, ...patch }));
+              await saveSettings({ ...settingsRef.current, ...modePatch(settingsRef.current, rule.id, mode) });
+              setSettings(previous => ({ ...previous, ...modePatch(previous, rule.id, mode) }));
             }}
           />}
           {incoming.current && reviewPage && <ReviewSession
@@ -2512,7 +2511,7 @@ export default function App() {
                 session={current}
                 state={mrs[current.id]}
                 builds={builds[current.id]}
-                feedbackMode={settings.feedbackMode}
+                feedbackModes={settings.feedbackModes}
                 held={pause.held}
                 feedbackOverrides={overrides.get(current.id)}
                 onFeedback={(fb) => sendFeedback(current.id, fb)}
