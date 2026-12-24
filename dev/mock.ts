@@ -107,13 +107,25 @@ if (params.has("baseNotice")) {
     trigger:"base",action:"notify",projectIds:["p1"],remoteIds:[101],where:{target:"develop"},profileId:"",
     instructions:"",comparePrevious:false,localTime:""}]};
 }
+// ?regras: uma regra de cada tipo, para ver a página de Automações cheia.
+if (params.has("regras")) {
+  const me = !params.has("vitrine");
+  const rule = (id: string, name: string, trigger: string, rest: object) => ({ id, version:1, name, trigger, action:"notify", mode:"off", projectIds:["p1","p2"], remoteIds:[101,102], where:{}, profileId:"", instructions:"", comparePrevious:false, localTime:"", ...rest });
+  demoRules={userId:7,version:1,rules:[
+    rule("base","Manter as branches em dia","base",{mode:"auto",where:{target:"develop"}}),
+    rule("plano","Plano antes de mexer","comment",{mode:"ask",action:"sessionRequest",projectIds:["p2"],remoteIds:[102],where:me?{pdd:"PI-5877"}:{prefix:"fix/"},instructions:"Apresente um plano curto antes de alterar o código."}),
+    rule("limpar","Limpar depois do merge","merged",{action:"suggestArchive",remoteIds:[]}),
+    rule("revisoes","Adiantar as revisões da API","reviewRequested",{mode:"auto",action:"privateReview",profileId:"review",projectIds:["p2"],remoteIds:[102]}),
+    rule("daily","Preparar a daily","weekday",{mode:"ask",localTime:"08:45",zone:Intl.DateTimeFormat().resolvedOptions().timeZone,projectIds:["p1"],remoteIds:[101]}),
+  ] as typeof demoRules.rules};
+}
 const firstRun = params.has("primeiro-uso");
 // ?demo: tudo preenchido com dados fictícios para apresentar o app (abas retomadas,
 // PDD e bug com várias abas, MRs com comentários, builds, limites de uso, Quadro e Arquivadas).
 // As abas acordam em estados diferentes: trabalhando, pedindo aprovação, terminada, com erro.
 const demo = params.has("demo") && !firstRun;
 const has = (flag: string) => params.has(flag) || (demo && ["retomar", "comentarios", "builds"].includes(flag));
-const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true, ...(draftQueue && !params.has("no-review-projects")?{reviewProjects:["p1","p2"]}:params.has("review-auto")?{reviewProjects:["p1"]}:{}) } };
+const store: Record<string, unknown> = firstRun ? { settings: {} } : { projects, settings: { onboarded: true, ...(draftQueue && !params.has("no-review-projects")?{reviewProjects:["p1","p2"]}:params.has("review-auto") || params.has("regras")?{reviewProjects:["p1","p2"].slice(0,params.has("regras")?2:1)}:{}) } };
 // Modelos do primeiro pedido "editados" (Configurações › Prompts): o "arquivo" de cada origem e a versão dele.
 const templates: Record<string, string> = {};
 const templateVersions: Record<string, number> = {};
@@ -182,7 +194,7 @@ if (params.has("baseNotice")) {
 }
 // ?demo: completa o que ?retomar, ?comentarios e ?builds já trazem.
 if (demo) {
-  store.settings = { onboarded: true, resumeMode: "all", teamcityUrl: "https://teamcity.exemplo.dev", jenkinsUrl: "https://jenkins.exemplo.dev" };
+  store.settings = { ...(store.settings as object), onboarded: true, resumeMode: "all", teamcityUrl: "https://teamcity.exemplo.dev", jenkinsUrl: "https://jenkins.exemplo.dev" };
   const sessions = store.sessions as any[];
   const usage = (model: string, modelId: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
   for (const s of sessions) s.usage ??= usage("Opus 5.5", "claude-opus-5-5", "medium");
@@ -339,6 +351,14 @@ if (vitrine) {
 // ?historico=sessao: o histórico sobrevive ao recarregar a página (como fechar e reabrir o app).
 const keepHistory = params.get("historico") === "sessao";
 if (keepHistory && sessionStorage.getItem("mock.history")) store.history = JSON.parse(sessionStorage.getItem("mock.history")!);
+// ?demo&regras: o que as automações já fizeram, para "Última vez" e a aba Atividade.
+if (params.has("regras") && !vitrine && !firstRun) {
+  const at = (min: number) => Date.now() - min * 60_000;
+  const sent = (seq: number, min: number, kind: string, result = "sent") => ({ seq, at: at(min), type: "delivery", origin: "app", result, kind });
+  const rows = (store.sessions as { id: string; projectId: string }[]).slice(0, 4);
+  const past = [[sent(1, 190, "ci"), sent(2, 38, "comments")], [sent(3, 51, "ci")], [sent(4, 1500, "conflict", "failed")], [sent(5, 26, "mepro")]];
+  store.history = { version: 1, seq: 5, sessions: Object.fromEntries(rows.map((s, i) => [s.id, { projectId: s.projectId, since: at(3000), events: past[i] }])) };
+}
 /** Arquivo de exemplo da vitrine, antes (HEAD) e depois da alteração do Claude. */
 const PEDIDO_HEAD = `using Loja.Models;
 
@@ -441,6 +461,7 @@ let scheduled:Scheduled[]=params.has("agenda")?[{
   plan:{mode:"ask",trigger:"time",days:[1,2,3,4,5],time:"09:00",zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
     request:{kind:"myHygiene",projectCodes:["DEMO"],types:{mode:"exclude",values:[]}}}
 }]:[];
+let automationsPaused = params.has("pausadas");
 /** Resposta (ou erro) depois de `window.__slow` ms; sem ele, na hora. */
 const later = <T,>(value: T, error?: string): Promise<T> =>
   new Promise((ok, fail) => setTimeout(() => (error ? fail(error) : ok(value)), (window as any).__slow ?? 0));
@@ -486,6 +507,12 @@ mockIPC(
         if (a.key === "history" && keepHistory) sessionStorage.setItem("mock.history", JSON.stringify(a.value));
         store[a.key] = a.value;
         return null;
+      // ?pausadas começa com tudo pausado; ?usos=N, com N usos do Claude no dia.
+      case "automation_state": return { paused: automationsPaused, used: params.has("usos") ? Number(params.get("usos")) : 0 };
+      case "automation_pause":
+        if ((window as any).__failPause) throw "Não foi possível gravar a pausa. Tente de novo.";
+        automationsPaused = a.value;
+        return { paused: automationsPaused, used: params.has("usos") ? Number(params.get("usos")) : 0 };
       case "automation_rules_inactive":
         if (params.has("rules-unreadable")) throw "Arquivo ilegível";
         return !params.has("rules-active") && demoRules.rules.every(r => r.mode === "off");

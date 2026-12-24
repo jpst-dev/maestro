@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { scheduleCost, type Blocked, localZone, nextLabel, weekdays, type Plan, type Scheduled } from "../lib/routineSchedule";
 import { scopeOf, states, scheduleMessage, triggers, type Agenda } from "../lib/useRoutineSchedule";
 import type { FixedReport } from "../lib/teamReport";
 import { exampleDrafts } from "../lib/routines";
-import { AutomationIcon, CloseIcon, PrivateIcon } from "./Icons";
+import { AutomationRow, InlineConfirm, useFocusBack } from "./AutomationRow";
+import { CloseIcon, HistoryIcon, PrivateIcon, TrashIcon, TriggerIcon } from "./Icons";
 
 type Props={initial?:boolean;opened?:()=>void;agenda:Agenda; revision:string;request:FixedReport;model:string;effort:string;reads?:number;scope:string};
 export function ScheduleButton(props:Props){
@@ -11,7 +12,7 @@ export function ScheduleButton(props:Props){
   useEffect(()=>{if(props.initial)props.opened?.();},[]);
   const ref=useRef<HTMLButtonElement>(null);
   return <><button className="btn btn-ghost btn-small" ref={ref} onClick={()=>show(true)} aria-haspopup="dialog">
-    <AutomationIcon/>Agendar</button>
+    <HistoryIcon/>Agendar…</button>
     {open && <ScheduleDialog {...props} close={()=>{show(false);ref.current?.focus();}}/>}</>;
 }
 function ScheduleDialog({agenda,revision,request,model,effort,reads,scope,close:onClose}:Props & {close:()=>void}){
@@ -44,7 +45,7 @@ function ScheduleDialog({agenda,revision,request,model,effort,reads,scope,close:
   };
   return <dialog ref={dialog} className="dialog auto-dialog agenda-editor" aria-labelledby="schedule-heading"
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();if(!busy)close();}}>
-    <div className="agenda-head"><AutomationIcon/><h2 id="schedule-heading">{saved?"Agenda ativada":team?"Simular agendamento":"Agendar meus cards"}</h2>
+    <div className="agenda-head"><HistoryIcon/><h2 id="schedule-heading">{saved?"Agenda ativada":team?"Simular agendamento":"Agendar meus cards"}</h2>
       <span className="spacer"/><button aria-label="Fechar" disabled={busy} className="icon-btn" onClick={close}><CloseIcon/></button></div>
     <div className="agenda-scroll">
       <p className="agenda-scope">{scope} · {request.types.mode==="exclude"?"Exceto":"Tipos"} {request.types.values.join(", ")||"nenhum"}</p>
@@ -85,58 +86,49 @@ function ScheduleDialog({agenda,revision,request,model,effort,reads,scope,close:
   </dialog>;
 }
 
-export function AgendaList({agenda}:{agenda:Agenda}){
-  const [confirm,select]=useState<Scheduled|Blocked>();
-  const heading=useRef<HTMLHeadingElement>(null);
-  const restore=useRef("");
-  useLayoutEffect(()=>{
-    if(!confirm && restore.current){
-      document.getElementById(restore.current)?.focus();
-      restore.current="";
-    }
-  },[confirm]);
-  const closeConfirmation=(entry:Scheduled|Blocked,remove=false)=>{
-    if(remove){
-      const target=agenda.jobs.length+agenda.blocked.length>1 ? heading.current : document.getElementById("global-rules");
-      target?.focus();
-      void agenda.stop(entry);
-    }else restore.current="stop-"+entry.id;
-    select(undefined);
-  };
-  const reasons={model:"o modelo ou esforço mudou",project:"confira a conta e o projeto do GitLab",zone:"o fuso mudou",source:"confira a origem no ME.PRO"};
-  return <>
-    {agenda.error && <p role="alert">{agenda.error} <button className="report-link" onClick={agenda.retry}>Conferir</button></p>}
-    {(agenda.jobs.length>0 || agenda.blocked.length>0) && <div className="auto-heading"><h2 tabIndex={-1} ref={heading}>Relatórios agendados</h2><span><PrivateIcon/> Privados</span></div>}
-    {agenda.blocked.map((item,index)=><div key={item.id} className="agenda-row" role="alert">
-      Agenda bloqueada {index+1} · Não foi possível verificar a autorização. Os dados foram ocultados.
-      {confirm?.id===item.id ? <div className="agenda-next">Remover só esta configuração local? Essa ação não pode ser desfeita.
-        <div><button className="btn btn-ghost" autoFocus onClick={()=>closeConfirmation(item)}>Cancelar</button>
-          <button className="btn btn-primary" onClick={()=>closeConfirmation(item,true)}>Confirmar remoção</button></div>
-      </div> : <button className="btn btn-ghost btn-small" id={"stop-"+item.id} onClick={()=>select(item)}>Remover agenda bloqueada</button>}
-    </div>)}
-    {!!agenda.jobs.length && <div className="auto-list">{agenda.jobs.map(job=>{
-        const plan=job.plan;
-        const output=agenda.outputs[job.id];
-        const reason=job.suspended ?? (plan.zone!==localZone()?"zone":null);
-        const when=reason?"Suspensa · "+reasons[reason]:plan.trigger==="time"?nextLabel(plan.days,plan.time,plan.zone):triggers[plan.trigger]+" · 5 min";
-        return <div key={job.id} className="agenda-row">
-          <div className="custom-rule"><div><strong>Meus cards · {scopeOf(plan)}</strong>
-            <small>{when} · {plan.writing?"Com Claude":"Sem modelo"}</small></div>
-            <span data-mode={plan.mode} className="auto-mode">{plan.mode==="auto"?"Automático":"Perguntar"}</span>
-            <button className="btn btn-ghost btn-small" id={"stop-"+job.id} onClick={()=>select(job)}>Desligar</button></div>
-          <small>{reason?"Desligue e agende de novo para confirmar as mudanças.":states[job.state]}{!reason && job.at>0?" · "+new Date(job.at).toLocaleString("pt-BR"):""}</small>
-          <details id={"result-"+job.id}><summary>{output?"Ver resultado privado":"Ver configuração"}</summary>
-            <p>{plan.request.types.mode==="exclude"?"Exceto":"Tipos"} {plan.request.types.values.join(", ")||"nenhum"} · {plan.zone} {plan.trigger==="time" && "· "+plan.days.map(d=>["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"][d]).join(", ")+" às "+plan.time}
-              {plan.source && " · GitLab #"+plan.source.remote}</p>
-            {plan.writing && <p>Claude {plan.writing.model||"padrão"} · {plan.writing.instructions}</p>}
-            {output && <div className="agenda-counts">{Object.entries(output.facts).map(([name,n])=><span key={name}>{name} <strong>{n}</strong></span>)}</div>}
-            {output?.brief?.lines.map(l=><p key={l.source}><strong>{l.source}</strong> · {l.text}</p>)}
-            {!!output?.brief?.omitted && <p>{output.brief.omitted} sugestões omitidas.</p>}
-          </details>
-          {confirm?.id===job.id && <div className="agenda-next">Desligar remove o agendamento e o resultado desta tela. Tokens já usados continuam contando.
-            <div><button className="btn btn-ghost" autoFocus onClick={()=>closeConfirmation(job)}>Cancelar</button>{" "}
-            <button className="btn btn-primary" onClick={()=>closeConfirmation(job,true)}>Desligar e remover</button></div></div>}
-        </div>;
-      })}</div>}
-  </>;
+const reasons = { model: "o modelo ou esforço mudou", project: "confira a conta e o projeto do GitLab", zone: "o fuso mudou", source: "confira a origem no ME.PRO" };
+const weekday = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+const daysText = (days: number[]) => days.length === 7 ? "Todos os dias" : String([...days].sort()) === String(weekdays) ? "Dias úteis" : days.map((d) => weekday[d]).join(", ");
+
+/** Um relatório agendado. O modo faz parte da autorização: para mudar, agende de novo. */
+export function AgendaRow({ job, agenda, onLast }: { job: Scheduled; agenda: Agenda; onLast: () => void }) {
+  const { plan } = job;
+  const output = agenda.outputs[job.id];
+  const reason = job.suspended ?? (plan.zone !== localZone() ? "zone" : null);
+  const when = plan.trigger === "time" ? `${daysText(plan.days)} às ${plan.time}` : `${triggers[plan.trigger]} · a cada 5 min`;
+  return (
+    <AutomationRow id={job.id} icon={<TriggerIcon kind="report" />} title={`Relatório Meus cards · ${scopeOf(plan)}`}
+      detail={reason ? `Suspenso · ${reasons[reason]}. Exclua e agende de novo.` : `${when} · ${plan.writing ? "Com redação do Claude" : "Só contagens, sem modelo"}`}
+      last={job.at && job.state !== "ask" ? job.at : undefined} onLast={onLast} modes={[]} mode={plan.mode}
+      menu={[{ icon: <TrashIcon />, label: "Excluir agendamento", danger: true, onClick: () => void agenda.stop(job),
+        confirm: { label: "Excluir este agendamento?", note: "O resultado sai desta tela. Tokens já usados contam." } }]}>
+      <details id={"result-" + job.id}>
+        <summary>{output ? "Ver resultado privado" : "Ver configuração"} · {states[job.state]}</summary>
+        <p>{plan.request.types.mode === "exclude" ? "Exceto" : "Tipos"} {plan.request.types.values.join(", ") || "nenhum"} · {plan.zone}{plan.source && " · GitLab #" + plan.source.remote}{!reason && plan.trigger === "time" && " · Próximo: " + nextLabel(plan.days, plan.time, plan.zone)}</p>
+        {plan.writing && <p>Claude {plan.writing.model || "padrão"} · {plan.writing.instructions}</p>}
+        {output && <div className="agenda-counts">{Object.entries(output.facts).map(([name, n]) => <span key={name}>{name} <strong>{n}</strong></span>)}</div>}
+        {output?.brief?.lines.map((l) => <p key={l.source}><strong>{l.source}</strong> · {l.text}</p>)}
+        {!!output?.brief?.omitted && <p>{output.brief.omitted} sugestões omitidas.</p>}
+      </details>
+    </AutomationRow>
+  );
+}
+
+/** Agenda que o app não consegue conferir: só dá para remover. */
+export function BlockedAgenda({ item, index, agenda }: { item: Blocked; index: number; agenda: Agenda }) {
+  const [asking, ask] = useState(false);
+  const row = useRef<HTMLDivElement>(null);
+  useFocusBack(row);
+  return (
+    <div ref={row} className="auto-row auto-blocked" role="alert">
+      <span className="auto-icon"><PrivateIcon /></span>
+      <div className="auto-what"><strong>Agenda bloqueada {index}</strong><p>Não foi possível verificar a autorização. Os dados foram ocultados.</p></div>
+      <div className="menu-anchor"><button type="button" className="btn btn-ghost btn-small" onClick={() => ask(true)}>Remover agenda bloqueada</button></div>
+      {asking && <div className="auto-extra">
+        <InlineConfirm label="Remover agenda bloqueada" action="Confirmar remoção" onYes={() => void agenda.stop(item)} onNo={() => ask(false)}>
+          <p>Remover só esta configuração local? Essa ação não pode ser desfeita.</p>
+        </InlineConfirm>
+      </div>}
+    </div>
+  );
 }

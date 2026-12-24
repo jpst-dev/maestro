@@ -14,6 +14,8 @@ import { confirmScope, type RuleBook } from "./automationApi";
 
 type Context = {
   book: RuleBook | undefined;
+  /** Automações pausadas: só o clique da pessoa move um card. */
+  held: boolean;
   connected: boolean;
   account: number;
   cardsAt: number;
@@ -120,6 +122,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
 
   const move = useCallback(async (id: string, event: MeproEvent, origin: TaskOrigin, manual = false) => {
     const start = latest.current;
+    if (!manual && start.held) return;
     const s = start.sessions.find(x => x.id === id);
     const key = s && meproKey(s);
     const card = key && start.cards[key];
@@ -141,7 +144,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       const now = latest.current;
       const session = now.sessions.find(x => x.id === id);
       const current = now.cards[key];
-      return (manual || now.book === start.book) && now.connected && now.account === start.account && now.connection === start.connection && now.source === start.source && now.flow === start.flow &&
+      return (manual || (now.book === start.book && !now.held)) && now.connected && now.account === start.account && now.connection === start.connection && now.source === start.source && now.flow === start.flow &&
         session?.branch === s.branch && session.cwd === s.cwd && session.projectId === s.projectId && !session.kind && !session.opening &&
         session.restarts === s.restarts && meproKey(session) === key && current?.key === key &&
         current.status === status && current.paiKey === card.paiKey && current.profundidade === card.profundidade &&
@@ -189,7 +192,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
           }
           return;
         }
-        const status = await invoke<string>("mepro_transition", { key, status: to, connection: start.connection });
+        const status = await invoke<string>("mepro_transition", { key, status: to, connection: start.connection, automatic: !manual });
         if (!valid() || status !== to) return;
         moved.current.add(op);
         failed.current.delete(op);
@@ -256,7 +259,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       const mrKey = taskMrKey(s, state);
       if (!s.kind && !s.opening && key && mrKey && cr?.state === "open") observedOpen.current.set(s.id, mrKey);
       else if (observedOpen.current.get(s.id) !== mrKey || cr?.state !== "merged") observedOpen.current.delete(s.id);
-      if (!key || !cards[key] || s.kind || s.opening) continue;
+      if (context.held || !key || !cards[key] || s.kind || s.opening) continue;
       const event = mrEvent(cr);
       if (opening.current.has(s.id) && first && ((first.origin === "new" && (!context.source.connected || (state && "unsupported" in state))) || (state && "cr" in state))) {
         opening.current.delete(s.id);
@@ -265,7 +268,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       if (event) void move(s.id, event, "reused");
       if (event === "merged" && nextStatus(cards[key], "deployed")) void move(s.id, "deployed", "reused");
     }
-  }, [connected, account, flow, context.book, mrs, cards, taskKey, move]);
+  }, [connected, account, flow, context.book, context.held, mrs, cards, taskKey, move]);
 
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
   /** Só vale enquanto a conta e o card forem os que estavam na tela. */

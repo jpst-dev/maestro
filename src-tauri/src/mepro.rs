@@ -567,8 +567,17 @@ pub async fn mepro_bug_task(bug: String, project: String, title: String) -> Resu
 }
 
 #[tauri::command]
-pub async fn mepro_transition(key: String, status: String, connection: u64) -> Result<String, String> {
+pub async fn mepro_transition(
+    app: tauri::AppHandle,
+    key: String,
+    status: String,
+    connection: u64,
+    automatic: Option<bool>,
+) -> Result<String, String> {
     blocking(move || {
+        if automatic.unwrap_or(false) {
+            crate::automation_pause::check(&app)?;
+        }
         transition(API, &token_for(connection)?, valid_key(&key)?, &status)
     }).await
 }

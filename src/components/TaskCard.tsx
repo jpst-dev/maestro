@@ -123,7 +123,7 @@ function extras(p: Props): { notes: ReactNode; menu: MenuItem[] } {
         {suggestion && <span className="task-note">{suggestion.name} · {suggestion.action === "notify" ? "MR mergeado" : "Confira se já pode arquivar"}</span>}
         {check && <span className="task-note">Confira o projeto e o status do card em Automações.</span>}
         {base && <button type="button" className="link-btn task-note" aria-label={`Abrir Detalhes · ${base.label}`} onClick={() => ask.onOpen(session.id, base.key)}>{base.label}</button>}
-        <FeedbackControls compact override={override} session={session} feedback={feedback} mode={ask.feedbackMode} onSend={(fb) => ask.onFeedback(session.id, fb)} onAction={ask.onFeedbackAction} />
+        <FeedbackControls compact override={override} session={session} feedback={feedback} mode={ask.feedbackMode} held={ask.held} onSend={(fb) => ask.onFeedback(session.id, fb)} onAction={ask.onFeedbackAction} />
       </>
     ),
   };

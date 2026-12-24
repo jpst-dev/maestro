@@ -13,7 +13,7 @@ import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
 import { Brand, MeMark } from "./Brand";
-import { AutomationIcon, BoardIcon, BugIcon, CardNavIcon, ChevronIcon, EditIcon, FolderIcon, InboxNavIcon, PddIcon, PlusIcon, SearchIcon, SidebarIcon, StoryIcon } from "./Icons";
+import { AutomationIcon, BoardIcon, BugIcon, CardNavIcon, ChevronIcon, EditIcon, FolderIcon, InboxNavIcon, PauseIcon, PddIcon, PlusIcon, SearchIcon, SidebarIcon, StoryIcon } from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { Ponto } from "./Ponto";
@@ -51,6 +51,7 @@ type Props = {
   onRevealProject: (id: string) => void;
   onRemoveProject: (id: string) => void;
   automationsOpen: boolean;
+  automationsPaused?: boolean;
   onAutomations: () => void;
   boardOpen: boolean;
   onBoard: () => void;
@@ -349,6 +350,7 @@ export function Sidebar(p: Props) {
         )}
         <button type="button" className="nav-row nav-automations" aria-pressed={p.automationsOpen} onClick={p.onAutomations}>
           <AutomationIcon /> Automações
+          {p.automationsPaused && <span className="nav-paused"><PauseIcon /> pausadas</span>}
         </button>
       </div>
 
@@ -451,9 +453,9 @@ function SidebarRail(p: Props & { parkedOpen: boolean; now: number }) {
           {p.cardsPage.tracker === "ME.PRO" ? <MeMark size={16} /> : <CardNavIcon />}
         </button>
       )}
-      <button type="button" className="icon-btn nav-automations" aria-label="Automações" aria-pressed={p.automationsOpen}
-        data-tip="Automações" data-tip-side="right" onClick={p.onAutomations}>
-        <AutomationIcon />
+      <button type="button" className="icon-btn nav-automations" aria-label={p.automationsPaused ? "Automações, pausadas" : "Automações"} aria-pressed={p.automationsOpen}
+        data-tip={p.automationsPaused ? "Automações pausadas" : "Automações"} data-tip-side="right" onClick={p.onAutomations}>
+        {p.automationsPaused ? <PauseIcon /> : <AutomationIcon />}
       </button>
       <div className="rail-scroll">
         {groups.map(({ label, sessions }) => (

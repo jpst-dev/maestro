@@ -86,6 +86,23 @@ try {
     await action.click();
     await page.getByRole("heading", { name: new RegExp(`^${heading}`), level: 1 }).waitFor();
   }
+  // Automações: pausar e montar uma regra direto da busca.
+  await search("pausar automacoes");
+  await page.keyboard.press("Enter");
+  await page.getByText("Tudo pausado").waitFor();
+  await search("retomar automacoes");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Pausar tudo", exact: true }).waitFor();
+  await search("nova automacao");
+  await page.keyboard.press("Enter");
+  await page.locator(".rule-editor").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".rule-editor").waitFor({ state: "detached" });
+  await search("relatorio impedimentos");
+  if (me) {
+    await page.keyboard.press("Enter");
+    await page.locator('.report-kinds [aria-pressed="true"]').getByText("Impedimentos").waitFor();
+  } else assert.equal(await palette.locator('[data-kind="action"]').count(), 0);
   await search("arquivadas");
   await page.keyboard.press("Enter");
   await page.locator(".tasks").waitFor();

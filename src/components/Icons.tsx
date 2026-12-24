@@ -63,12 +63,15 @@ import {
   GitCompare,
   Maximize2,
   MessageSquare,
+  MessageSquareReply,
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Pause,
   Pencil,
+  Play,
   Plus,
   RotateCw,
   Search,
@@ -130,6 +133,9 @@ export const GrantIcon = make(ShieldCheck, 14);
 export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);
+export const PauseIcon = make(Pause, 14);
+export const PlayIcon = make(Play, 14);
+export const HistoryIcon = make(Clock, 14);
 export const ReportIcon = make(ChartNoAxesColumn, 16);
 export const EvidenceIcon = make(FlaskConical, 14);
 export const PrivateIcon = make(LockKeyhole, 13);
@@ -266,6 +272,17 @@ const INBOX_ICONS = {
 } as const;
 export const InboxIcon = ({ kind }: { kind: keyof typeof INBOX_ICONS }) => {
   const Icon = INBOX_ICONS[kind];
+  return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
+};
+
+/** Automações: o que dispara cada regra. */
+const TRIGGER_ICONS = {
+  comment: MessageSquareReply, ci: TriangleAlert, conflict: GitMerge, base: GitBranch, merged: GitPullRequest,
+  qa: FlaskConical, cardChanged: Ticket, taskFlow: SquareKanban,
+  reviewRequested: Eye, newRevision: RotateCw, weekday: Bell, report: ChartNoAxesColumn,
+} as const;
+export const TriggerIcon = ({ kind }: { kind: keyof typeof TRIGGER_ICONS }) => {
+  const Icon = TRIGGER_ICONS[kind];
   return <Icon size={16} strokeWidth={STROKE} aria-hidden="true" />;
 };
 

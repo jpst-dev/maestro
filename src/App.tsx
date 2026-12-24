@@ -91,9 +91,11 @@ import { changeRows, countOpen } from "./lib/mrList";
 import { Tasks } from "./components/Tasks";
 import { useTaskMoves } from "./lib/useTaskMoves";
 import { useRules } from "./lib/automationApi";
-import { Automations } from "./components/Automations";
+import { Automations, type AutomationsTab } from "./components/Automations";
+import { heldMode, useAutomationPause } from "./lib/automationPause";
+import type { FixedReport } from "./lib/teamReport";
 import { MeproReports } from "./components/MeproReports";
-import { listAutomations, recentActivity, reportActivity, updateLegacy, type Activity, type ReviewTarget } from "./lib/automations";
+import { listAutomations, recentActivity, reportActivity, REPORTS, updateLegacy, waitingActivity, type Activity, type ReviewTarget } from "./lib/automations";
 import { clearReportFilters, type ReportDraft } from "./lib/reportFilters";
 import { evidencePrompt, meproKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
@@ -107,7 +109,7 @@ import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
 import { crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, type TokenInfo } from "./lib/board";
-import { ArchiveIcon, AttentionIcon, AutomationIcon, BoardIcon, CardNavIcon, CloseIcon, CommentIcon, CopyIcon, FolderIcon, GearIcon, InboxNavIcon, LinkIcon, PddIcon, PlusIcon, ReportIcon, ThemeIcon } from "./components/Icons";
+import { ArchiveIcon, AttentionIcon, AutomationIcon, BoardIcon, CardNavIcon, CloseIcon, CommentIcon, CopyIcon, FolderIcon, GearIcon, InboxNavIcon, LinkIcon, PauseIcon, PddIcon, PlayIcon, PlusIcon, ReportIcon, ThemeIcon } from "./components/Icons";
 import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag, storedFlag } from "./lib/layout";
 import type { MenuItem } from "./components/ActionMenu";
 
@@ -175,31 +177,19 @@ export default function App() {
   const reviewTrigger = useRef<HTMLElement | null>(null);
   const restoreReviewFocus = useRef(false);
   const [automationsOpen, setAutomationsOpen] = useState(false);
-  const [reportsOpen, setReportsOpen] = useState(false);
-  const reportTrigger = useRef<HTMLElement | null>(null);
-  const routineRequested = useRef(false);
-  const scheduleRequested = useRef(false);
-  const openReports = (routine = false,schedule=false) => {
-    scheduleRequested.current=schedule;
-    routineRequested.current = routine;
-    reportTrigger.current = routine ? document.querySelector(".rule-new") :
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setReportsOpen(true);
-  };
-  const closeReports = () => {
-    setReportsOpen(false);
-    requestAnimationFrame(() => reportTrigger.current?.focus());
-  };
+  const [automationsTab, setAutomationsTab] = useState<AutomationsTab>("rules");
+  /** O que abrir ao chegar em Relatórios; `n` muda a cada pedido. */
+  const [reportStart, setReportStart] = useState<{ n: number; kind?: FixedReport["kind"]; intent?: "schedule" | "write" }>({ n: 0 });
+  const [createRule, setCreateRule] = useState(false);
+  const pause = useAutomationPause();
   const view = openedReview ? "review" : automationsOpen ? "automations" : baseView;
   const closeAutomations = () => {
-    setReportsOpen(false);
     setAutomationsOpen(false);
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".sidebar .nav-automations")?.focus());
   };
   // A seleção pode mudar ao fechar uma sessão em segundo plano.
   // Só uma navegação explícita deve sair da revisão e cancelar sua análise.
   const setView: typeof setBaseView = next => {
-    setReportsOpen(false);
     setAutomationsOpen(false);
     setReviewRoute(null);
     setBaseView(next);
@@ -207,7 +197,6 @@ export default function App() {
   const focusReview = (target: string | ReviewTarget | null) => {
     if (target && document.activeElement instanceof HTMLElement) reviewTrigger.current = document.activeElement;
     restoreReviewFocus.current = !target && !!openedReview;
-    if (target) setReportsOpen(false);
     setReviewRoute(target);
   };
   // O terminal agenda o próprio foco ao voltar a ficar visível.
@@ -271,7 +260,7 @@ export default function App() {
     reason => { incoming.connectionLost(reason); }, projects.some(p=>settings.reviewProjects?.includes(p.id)));
   const taskMoves = useTaskMoves({
     book: custom.book,
-    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards,
+    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards, held: pause.held,
   }, setMeproCards);
   // Detalhes à direita da tarefa, em qualquer aba. Sem escolha salva, abre quando sobra espaço.
   const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= DETAILS.narrow && storedFlag("detailsOpen") !== false);
@@ -1065,7 +1054,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mepro, missingWork, meproAccount, cardsAt]);
 
-  const { sendFeedback, overrides, request, submitRequest, cancelRequest } = useFeedback({ book: custom.book, sessions, settings, meproAccount, cardsAt, cards: verifiedCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api") }, setSessions);
+  const { sendFeedback, overrides, request, submitRequest, cancelRequest } = useFeedback({ book: custom.book, sessions, settings, meproAccount, cardsAt, cards: verifiedCards, reviewSource, mrs, builds, gitlabReply: !!gitlab?.scopes.includes("api"), held: pause.held }, setSessions);
 
   // Comentário novo de revisão: aviso do sistema, como quando o Claude termina.
   const threadSeen = useRef(new Map<string, string | null>());
@@ -1344,7 +1333,7 @@ export default function App() {
     }).catch(() => false);
     if (ok) clearHistory();
   };
-  const bases = useBaseNotices(custom.book, sessions, mrs, checkedAt, settings.feedbackMode, view === "sessions" && !pageOpen ? selectedId : null);
+  const bases = useBaseNotices(custom.book, sessions, mrs, checkedAt, heldMode(settings.feedbackMode, pause.held), view === "sessions" && !pageOpen ? selectedId : null, pause.held);
   const previousRows = useRef<DecisionRow[]>([]);
   const decisions = useMemo(() =>
     decisionQueue({ sessions, mrs: bases.board, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
@@ -1371,7 +1360,7 @@ export default function App() {
     else go();
   };
   const incoming = useIncomingReviews({
-    book: custom.book,
+    book: custom.book, held: pause.held,
     sessions, projects, settings, states: mrs, gitlab, mepro, meproAccount, cards: meproCards, trees, cardsAt,
     save: reviewProjects => patchSettings({ reviewProjects }),
     opened: openedReview, open: focusReview, onDenied: () => {
@@ -1380,14 +1369,15 @@ export default function App() {
     },
   });
   const agenda=useRoutineSchedule(mepro,meproAccount,custom.book,incoming.batches,projects,
-    JSON.stringify([settings.model,settings.effort,settings.meproUrl,settings.reviewProjects]));
+    JSON.stringify([settings.model,settings.effort,settings.meproUrl,settings.reviewProjects]),pause.held);
   const receipt=agenda.receipt;
   const viewResult=(id:string)=>{
     const open=()=>{
       setSettingsOpen(false);
       setOnboardingOpen(false);
       setReviewRoute(null);
-      setReportsOpen(false);
+      setAutomationsTab("rules");
+      setReportStart(({ n }) => ({ n }));
       setAutomationsOpen(true);
       agenda.closeReceipt();
       requestAnimationFrame(()=>{
@@ -1403,11 +1393,12 @@ export default function App() {
   };
   const automationActivity = automationsOpen ? recentActivity(eventsOf(history), [
     ...reports.runs,
-    ...agenda.jobs.filter(j=>j.at && j.state!=="ask").map(j=>({at:j.at,title:"Meus cards · Agenda",state:routineStates[j.state]} as Activity)),
+    ...waitingActivity(agenda.proposals),
+    ...agenda.jobs.filter(j=>j.at && j.state!=="ask").map((j): Activity =>({at:j.at,title:"Relatório Meus cards",state:routineStates[j.state],source:j.id,failed:!["ready","running","done","partial","dismissed"].includes(j.state)||undefined})),
     ...incoming.items.flatMap(mr => mr.stale ? [] : incoming.activity.get(mr.id) ?? []),
   ]).flatMap(row => {
     const target = row.target;
-    if (!target) return [row];
+    if (!target || "inbox" in target) return [row];
     if ("review" in target) {
       const mr = incoming.items.find(m => m.id === target.review && m.revision === target.revision && !m.stale);
       return mr ? [{ ...row, location: mr.projectName + " · !" + mr.iid }] : [];
@@ -1435,11 +1426,16 @@ export default function App() {
   };
   /** Abre uma página no lugar da tarefa. */
   const showPage = (page: "inbox" | "mrs" | "cards" | "board") => leaveSettings(() => setView(page));
-  const showAutomations = () => leaveSettings(() => {
+  const showAutomations = (tab: AutomationsTab = "rules", start?: Omit<typeof reportStart, "n">) => leaveSettings(() => {
     setReviewRoute(null);
-    setReportsOpen(false);
+    setAutomationsTab(tab);
+    // Sem pedido, o anterior não se repete ao voltar.
+    setReportStart(({ n }) => ({ ...start, n: start ? n + 1 : n }));
     setAutomationsOpen(true);
   });
+  // Quantos usos do Claude restam hoje: relê ao abrir a página e quando uma análise ou redação avança.
+  const spending = JSON.stringify([agenda.jobs.map((j) => [j.id, j.state]), incoming.schedule]);
+  useEffect(() => { if (automationsOpen) void pause.read(); }, [automationsOpen, spending, pause.read]);
   /** Precisa de você, numa pendência se vier uma. */
   const showInbox = (key?: string) => {
     showPage("inbox");
@@ -1627,10 +1623,9 @@ export default function App() {
       }
       if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
       e.preventDefault();
-      if (view === "review" || view === "automations" || reportsOpen) {
+      if (view === "review" || view === "automations") {
         if (action.type === "close-session") {
           if (view === "review") focusReview(null);
-          else if (reportsOpen) closeReports();
           else closeAutomations();
           return;
         }
@@ -1726,7 +1721,7 @@ export default function App() {
   };
   /** A caixa de resposta de uma pendência: a mesma em Precisa de você e na página Tarefas. */
   const askPage: AskPage = {
-    states: bases.board, builds, feedbackMode: settings.feedbackMode, overrides, request: requestName,
+    states: bases.board, builds, feedbackMode: settings.feedbackMode, held: pause.held, overrides, request: requestName,
     onOpen: openDecision, onChanges: openChanges, onRetry: retryOpening, onFeedback: sendFeedback, onFeedbackAction,
     onSeen: (id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s))),
   };
@@ -1741,12 +1736,13 @@ export default function App() {
   const inboxPage = view === "inbox" && !pageOpen;
   const mrsPage = view === "mrs" && !pageOpen;
   const cardsPage = view === "cards" && !pageOpen;
-  // Os relatórios abrem por cima, com a barra da janela à vista.
-  const tasksPage = view === "board" && !pageOpen && !reportsOpen;
+  const tasksPage = view === "board" && !pageOpen;
+  const automationsPage = view === "automations" && !pageOpen;
   const reviewPage = !!incoming.current && !pageOpen;
   const deliverable = sessions.filter((s) => s.kind !== "maestro");
   const mrRows = changeRows({ sessions: deliverable, states: mrs, builds, stepsOf, decisions });
   const mrsMark = EDITION.id === "me" || (gitlab && !github) ? "gitlab" as const : "github" as const;
+  const automationRequest = mrsMark === "gitlab" ? "MR" : gitlab ? "PR ou MR" : "PR";
   const mrsTitle = mrsMark === "gitlab" ? "MRs no GitLab" : gitlab ? "PRs e MRs" : "PRs no GitHub";
   const cardTracker = EDITION.mepro || mepro ? "ME.PRO" as const : "Jira" as const;
   const cardsTitle = cardTracker === "ME.PRO" ? "Cards no ME.PRO" : "Issues no Jira";
@@ -1783,7 +1779,7 @@ export default function App() {
 
   // Esc sai de Tarefas e das outras páginas, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
-    if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs" && view !== "cards") || pageOpen || reportsOpen) return;
+    if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs" && view !== "cards") || pageOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
@@ -1793,7 +1789,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, pageOpen, reportsOpen]);
+  }, [view, pageOpen]);
 
   // Menu da sessão: o "…" do cabeçalho e o clique direito na aba do Claude.
   /** Menu de opções de uma sessão: o mesmo no "…" do cabeçalho, na aba e na barra lateral. */
@@ -1840,8 +1836,10 @@ export default function App() {
       { id: "tasks", label: "Tarefas", icon: <BoardIcon />, run: () => showPage("board") },
       { id: "mrs", label: mrsTitle, icon: <Brand of={mrsMark} />, run: () => showPage("mrs") },
       ...(cardTracker === "ME.PRO" || jira || cardList.length ? [{ id: "cards", label: cardsTitle, icon: mark, run: openCards }] : []),
-      { id: "automations", label: "Automações", icon: <AutomationIcon />, run: showAutomations },
-      ...(EDITION.mepro ? [{ id: "reports", label: "Relatórios do ME.PRO", icon: <ReportIcon />, run: () => leaveSettings(() => { setView("board"); openReports(); }) }] : []),
+      { id: "automations", label: "Automações", icon: <AutomationIcon />, run: () => showAutomations() },
+      { id: "new-automation", label: "Nova automação", icon: <PlusIcon />, quiet: true, run: () => { showAutomations(); setCreateRule(true); } },
+      ...(pause.paused === undefined ? [] : [{ id: "pause", label: pause.paused ? "Retomar automações" : "Pausar automações", icon: pause.paused ? <PlayIcon /> : <PauseIcon />, quiet: !pause.paused, run: () => { showAutomations(); void pause.set(!pause.paused); } }]),
+      ...(EDITION.mepro ? (Object.keys(REPORTS) as FixedReport["kind"][]).map((kind) => ({ id: `report-${kind}`, label: `Relatório: ${REPORTS[kind]}`, icon: <ReportIcon />, quiet: true, run: () => showAutomations("reports", { kind }) })) : []),
       { id: "archived", label: "Tarefas arquivadas", icon: <ArchiveIcon />, run: () => { showPage("board"); setArchivedSignal((n) => n + 1); } },
       { id: "settings", label: "Configurações", icon: <GearIcon />, run: settingsAt("general") },
       ...SETTINGS_SECTIONS.map(([id, label, Icon]) => ({ id: `settings-${id}`, label: `Configurações: ${label}`, icon: <Icon />, quiet: true, run: settingsAt(id) })),
@@ -1928,6 +1926,7 @@ export default function App() {
         }}
         onRemoveProject={removeProject}
         automationsOpen={view === "automations"}
+        automationsPaused={pause.paused}
         onAutomations={() => (view === "automations" && !pageOpen ? closeAutomations() : showAutomations())}
         mrsTitle={mrsTitle}
         mrsMark={mrsMark}
@@ -1968,7 +1967,7 @@ export default function App() {
 
       <div className="main-column">
         {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e nas páginas novas, quem faz isso é o cabeçalho delas. */}
-        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !tasksPage && !reviewPage && <div className="topbar" data-tauri-drag-region>
+        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !tasksPage && !automationsPage && !reviewPage && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
           {tokenWarning && (
             <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
@@ -1993,7 +1992,7 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || reviewPage || undefined}>
+        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || automationsPage || reviewPage || undefined}>
           {settingsOpen && (
             <SettingsDialog
               key={settingsStart.n}
@@ -2055,23 +2054,24 @@ export default function App() {
             />
           )}
 
-          {reportsOpen && !pageOpen && EDITION.mepro && <MeproReports agenda={agenda}
-            key={String(meproAccount) + mepro}
-            model={settings.model} effort={settings.effort} startRoutine={routineRequested.current && !scheduleRequested.current} startSchedule={scheduleRequested.current}
-            from={automationsOpen ? "Automações" : "Tarefas"}
-            connected={mepro} meproUrl={settings.meproUrl} onBack={closeReports}
-            previous={reports.draft} remember={value => { reports.draft = value; }}
-            onResult={(kind, state) => {
-              reports.runs.unshift(reportActivity(kind, state));
-              reports.runs.length = Math.min(reports.runs.length, 50);
-            }} />}
-          {automationsOpen && !pageOpen && <Automations agenda={agenda}
+          {/* Continua montada por baixo da revisão: ao voltar, a aba, o relatório e a linha estão onde ficaram. */}
+          {automationsOpen && !pageOpen && <Automations hidden={!automationsPage} railOnly={sidebarCollapsed} tab={automationsTab} onTab={setAutomationsTab}
+            pause={pause} agenda={agenda} create={createRule} onCreate={() => setCreateRule(false)}
             custom={{ projects, settings, schedule:incoming.schedule, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
-            rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github) })}
-            reportsAvailable={mepro} onReports={() => openReports()} onRoutine={schedule => openReports(true,schedule)} onBack={closeAutomations}
-            activity={automationActivity}
+            rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github), request: automationRequest })}
+            activity={automationActivity} request={automationRequest}
+            onReport={intent => showAutomations("reports", { intent })}
+            reports={mepro ? <MeproReports agenda={agenda} key={`${meproAccount}:${reportStart.n}`}
+              startKind={reportStart.kind} startRoutine={reportStart.intent === "write"} startSchedule={reportStart.intent === "schedule"}
+              model={settings.model} effort={settings.effort} connected={mepro} meproUrl={settings.meproUrl}
+              previous={reports.draft} remember={value => { reports.draft = value; }}
+              onResult={(kind, state) => {
+                reports.runs.unshift(reportActivity(kind, state));
+                reports.runs.length = Math.min(reports.runs.length, 50);
+              }} /> : undefined}
             onOpen={target => {
               if ("review" in target) openReview(target);
+              else if ("inbox" in target) showInbox(target.inbox);
               else { setSelectedId(target.session); setView("sessions"); showAgent(target.session); }
             }}
             onSave={async (rule, mode) => {
@@ -2194,9 +2194,8 @@ export default function App() {
           {baseView === "board" && (
             <Tasks
               hidden={pageOpen || view !== "board"}
-              reportsOpen={reportsOpen}
               reviewOpen={!!incoming.current}
-              onReports={() => openReports()}
+              onReports={() => showAutomations("reports")}
               readNotice={readNotice}
               projects={projects}
               sessions={sessions}
@@ -2500,6 +2499,7 @@ export default function App() {
                 state={mrs[current.id]}
                 builds={builds[current.id]}
                 feedbackMode={settings.feedbackMode}
+                held={pause.held}
                 feedbackOverride={overrides.get(current.id)}
                 onFeedback={(fb) => sendFeedback(current.id, fb)}
                 onFeedbackAction={onFeedbackAction}

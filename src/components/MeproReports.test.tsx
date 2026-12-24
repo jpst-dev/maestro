@@ -8,7 +8,7 @@ import { EDITION } from "../lib/edition";
 vi.mock("../lib/diagnostics", () => ({ invoke: vi.fn() }));
 
 it("no_read_on_open and no_owner_by_default", () => {
-  const html = renderToStaticMarkup(<MeproReports from="Tarefas" onResult={vi.fn()} connected onBack={vi.fn()} />);
+  const html = renderToStaticMarkup(<MeproReports onResult={vi.fn()} connected />);
   expect(html.includes("Gerar relatório")).toBe(EDITION.mepro);
   expect(invoke).not.toHaveBeenCalled();
   expect(html).not.toContain("Teste A");
@@ -57,7 +57,7 @@ it("the personal edition cannot discover ME.PRO options", async () => {
   }
 });
 it("offers guided controls and a manual alternative without automatic reads", () => {
-  const html = renderToStaticMarkup(<MeproReports from="Tarefas" onResult={vi.fn()} connected onBack={vi.fn()} />);
+  const html = renderToStaticMarkup(<MeproReports onResult={vi.fn()} connected />);
   if (EDITION.mepro) {
     expect(html).toContain("Buscar time");
     expect(html).toContain("Digitar manualmente");

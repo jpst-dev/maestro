@@ -923,6 +923,15 @@ pub(crate) fn stop_automatic(rule: &str) {
         run.flag.store(true, Ordering::Relaxed);
     }
 }
+/// "Pausar tudo": interrompe a análise ou redação automática em curso. Um pedido da pessoa segue.
+pub(crate) fn stop_all_automatic() {
+    if let Ok(active) = ACTIVE.lock()
+        && let Some(run) = active.as_ref()
+        && run.rule.is_some()
+    {
+        run.flag.store(true, Ordering::Relaxed);
+    }
+}
 pub(crate) fn write_brief(
     model: String,
     effort: String,
@@ -1280,7 +1289,13 @@ mod tests {
         assert!(check(&report.0).is_ok());
         drop(revoke);
         assert!(Reservation::take("other").is_err());
+        stop_all_automatic();
+        assert!(check(&report.0).is_ok());
         drop(report);
+        let paused = Reservation::claim("auto-paused", Some("rule".into())).unwrap();
+        stop_all_automatic();
+        assert_eq!(check(&paused.0).unwrap_err(), CANCEL);
+        drop(paused);
         let active = Reservation::claim("auto-a", Some("rule".into())).unwrap();
         stop_automatic("other");
         assert!(check(&active.0).is_ok());

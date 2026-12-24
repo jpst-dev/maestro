@@ -30,6 +30,8 @@ export type InboxProps = {
   cards: Record<string, MeproCard>;
   trees: Record<string, MeproCard[]>;
   feedbackMode: FeedbackMode;
+  /** Automações pausadas. */
+  held?: boolean;
   overrides: ReadonlyMap<string, FeedbackOverride>;
   stepsOf: (s: Session) => Step[];
   /** Quantas tarefas trabalham agora, para a fila vazia. */

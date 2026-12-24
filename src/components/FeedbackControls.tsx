@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { FeedbackOverride } from "../lib/useFeedback";
 import { safeRequest } from "../lib/rulePolicy";
 import type { Session } from "../types";
+import { heldMode } from "../lib/automationPause";
 import { AUTO_LIMIT, FEEDBACK_HINT, automationFor, canResumeWith, decideFeedback, type Feedback, type FeedbackAction, type FeedbackMode } from "../lib/feedback";
 
 export type FeedbackHandler = (id: string, action: FeedbackAction | "open") => void;
@@ -17,9 +18,11 @@ type Props = {
   /** Ação principal da área (Precisa de você): botão cheio, respondido pelo número. */
   primary?: boolean;
   override?: FeedbackOverride;
+  /** Pausar tudo, em Automações: nada sai sozinho e o clique continua valendo. */
+  held?: boolean;
 };
 
-export function FeedbackControls({ session, feedback, mode, onSend, onAction, compact, primary, override }: Props) {
+export function FeedbackControls({ session, feedback, mode, onSend, onAction, compact, primary, override, held }: Props) {
   const { id, deliveryIssue, pendingFeedback } = session;
   const { count, paused, keys } = automationFor(session);
   const rule = feedback && override?.key === feedback.key ? override : undefined;
@@ -28,7 +31,7 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
   const showPolicy = automatic && (!compact || feedback || count || paused);
   if (!deliveryIssue && !pendingFeedback && !session.followup && !showPolicy && (!feedback || mode === "off")) return null;
 
-  const decision = decideFeedback(session, feedback, mode, Date.now());
+  const decision = decideFeedback(session, feedback, heldMode(mode, !!held), Date.now());
   const sent = feedback && keys.includes(feedback.key);
   const at = feedback && session.feedback?.key === feedback.key ? session.feedback.at : null;
   const limit = count >= AUTO_LIMIT;
@@ -62,12 +65,12 @@ export function FeedbackControls({ session, feedback, mode, onSend, onAction, co
       {showPolicy && !deliveryIssue && (
         <div className="feedback-policy" title={FEEDBACK_HINT}>
           <span>
-            {!paused && limit ? `Correções automáticas esgotadas · ${count} de ${AUTO_LIMIT}`
+            {held && !paused ? "Correção automática pausada em Automações" : !paused && limit ? `Correções automáticas esgotadas · ${count} de ${AUTO_LIMIT}`
               : `Correção automática ${paused ? "pausada" : "do PR"} · ${count} de ${AUTO_LIMIT} usadas`}
           </span>
-          <button type="button" className="link-btn" onClick={() => onAction(id, paused ? "resume" : "pause")}>
+          {(!held || paused) && <button type="button" className="link-btn" onClick={() => onAction(id, paused ? "resume" : "pause")}>
             {paused ? "Retomar" : "Pausar"}
-          </button>
+          </button>}
           {limit && !pendingFeedback && <button type="button" className="link-btn" onClick={() => onAction(id, "reset")}>Reiniciar limite</button>}
         </div>
       )}

@@ -12,12 +12,21 @@ type Snapshot = {
   cardRemotes?: Record<string, number | null>;
 };
 export type RuleBook = Snapshot & { base:string };
-type Change = {op:"activateBaseAuto"; id:string} | {op:"activateAuto"; id:string; profile:NonNullable<ReturnType<typeof import("./reviewSchedule").reviewProfile>>} | { op:"save"; draft:Rule } | { op:"pause" | "delete" | "activate"; id:string } | {op:"check"; id:string; targetProjectId?:string};
+export type Change = {op:"activateBaseAuto"; id:string} | {op:"activateAuto"; id:string; profile:NonNullable<ReturnType<typeof import("./reviewSchedule").reviewProfile>>} | { op:"save"; draft:Rule } | { op:"pause" | "delete" | "activate"; id:string } | {op:"check"; id:string; targetProjectId?:string};
 const empty: Snapshot = { userId:0, version:0, rules:[] };
 const read = (base:string) => invoke<Snapshot>("automation_rules", { request:{ base, op:"load" } });
 function change(book:RuleBook, operation:Change) {
   const { base, userId, version:expectedVersion } = book;
   return invoke<Snapshot>("automation_rules", { request:{ base, userId, expectedVersion, ...operation } });
+}
+/** Aplica em ordem: cada passo usa a versão que o anterior gravou. */
+export async function chain<B extends { base: string }, O, D>(book: B, operations: O[], run: (book: B, op: O) => Promise<D>, done: (data: D) => void) {
+  let at = book;
+  for (const operation of operations) {
+    const data = await run(at, operation);
+    done(data);
+    at = { ...at, ...data, base: book.base };
+  }
 }
 export async function confirmScope(book:RuleBook, rule:Rule, targetProjectId?:string) {
   const result = await change(book,{op:"check",id:rule.id,targetProjectId}).catch(()=>null);
@@ -73,21 +82,22 @@ export function useRules(gitlab:TokenInfo | null | undefined, base:string, accou
   },[source]);
   const snapshot = cache?.source === source ? cache.data : undefined;
   const book = useMemo(()=>snapshot && { ...snapshot, base },[snapshot,base]);
-  const mutate = async (operation:Change) => {
+  const mutate = async (...operations:Change[]) => {
     if (!book?.userId || source!==current.current) throw Error("Confira a conta do GitLab.");
-    const data = await change(book, operation).catch(e=>{
+    await chain(book, operations, (at, operation) => change(at, operation).catch(e=>{
       if(source===current.current)connectionLost(e);
       if(e==="credential_unconfirmed")throw hasReviewProjects
         ? "Alteração não confirmada. Confira a conexão com o GitLab. Na página de MRs, em Para você revisar, escolha Tentar novamente."
         : "Alteração não confirmada. Confira a conexão com o GitLab e tente novamente.";
       if(e==="account_changed")throw "Alteração não confirmada. A conta mudou ou o GitLab recusou o acesso. Reabra Automações.";
       throw e;
+    }), data => {
+      if (source!==current.current || book.userId!==data.userId) {
+        if(source===current.current)connectionLost("account_changed");
+        throw "Alteração não confirmada. A conta mudou. Reabra Automações.";
+      }
+      setCache({source,data});
     });
-    if (source!==current.current || book.userId!==data.userId) {
-      if(source===current.current)connectionLost("account_changed");
-      throw "Alteração não confirmada. A conta mudou. Reabra Automações.";
-    }
-    setCache({source,data});
   };
   return { book, error:cache?.source===source ? cache.error : undefined,
     reload:() => {

@@ -46,7 +46,7 @@ export type Plan = {
 };
 export type Scheduled = {suspended?:"zone"|"source"|"model"|"project"|null;id:string;plan:Plan;pending?:string|null;state:string;at:number;last?:number;checked:number};
 export type Output = {facts:Facts;brief?:Brief};
-export type Proposal = {busy?:boolean;failure?:string;id:string; title:string; detail:string; run?:()=>void; dismiss:()=>void};
+export type Proposal = {/** Quando passou a esperar a pessoa. */at:number;busy?:boolean;failure?:string;id:string; title:string; detail:string; run?:()=>void; dismiss:()=>void};
 
 export type Blocked={id:string;blocked:true};
 export function dueJobs(jobs:Scheduled[],now:Date,last:number,running:Set<string>,waiting?:Map<string,number>){

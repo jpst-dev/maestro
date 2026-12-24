@@ -1,4 +1,5 @@
 mod activity;
+mod automation_pause;
 mod automation_policy;
 mod automation_store;
 mod builds;
@@ -181,6 +182,8 @@ pub fn run() {
             incoming::list_incoming_reviews,
             review_scheduler::reset_review_schedule,
             review_scheduler::poll_review_rules,
+            automation_pause::automation_state,
+            automation_pause::automation_pause,
             automation_store::automation_rules,
             automation_store::automation_rules_inactive,
             review_runner::read_review_diff,

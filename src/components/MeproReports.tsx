@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { EDITION } from "../lib/edition";
 import { ReportError, runFixedReport } from "../lib/reportApi";
 import { buildTeamReport, reportKey, type FixedReport, type TeamSnapshot, type ReportResult } from "../lib/teamReport";
-import { BackIcon, PrivateIcon, RefreshIcon } from "./Icons";
+import { RefreshIcon } from "./Icons";
 import { clearReportFilters, codes, loadFilters, requestFor, saveFilters, type ReportDraft } from "../lib/reportFilters";
 import { ReportFilters } from "./ReportFilters";
 import { verifiedFacts } from "../lib/routines";
@@ -20,23 +20,23 @@ const reports = {
 type Kind = keyof typeof reports;
 type Grouping = "stage" | "assignee";
 type Props = {
-  agenda?:Agenda; startSchedule?:boolean; startRoutine?: boolean; model?: string; effort?: string;
-  from: "Tarefas" | "Automações";
+  agenda?:Agenda; startSchedule?:boolean; startRoutine?: boolean; startKind?: Kind; model?: string; effort?: string;
   onResult: (kind: Kind, state: "Concluído" | "Parcial" | "Falha") => void;
   meproUrl?: string;
   connected: boolean;
-  onBack: () => void;
   previous?: ReportDraft;
   remember?: (s: ReportDraft) => void;
 };
 type Estimate = { id: string; reads: number; completed: number };
 type Reading = { request: FixedReport; data: TeamSnapshot; result: ReportResult };
 
-export function MeproReports({ agenda, startSchedule, startRoutine, model = "", effort = "", from, onResult, meproUrl, connected, onBack, previous, remember }: Props) {
+export function MeproReports({ agenda, startSchedule, startRoutine, startKind = "sprint", model = "", effort = "", onResult, meproUrl, connected, previous, remember }: Props) {
   const [pendingRoutine, setPendingRoutine] = useState(startRoutine);
   const [pendingSchedule,setPendingSchedule]=useState(startSchedule);
-  const [kind, setKind] = useState<Kind>(startSchedule?"myHygiene":"sprint");
+  const [kind, setKind] = useState<Kind>(startSchedule?"myHygiene":startKind);
   const [drafts, setDrafts] = useState<ReportDraft>(() => previous ?? { team:loadFilters(false), mine:loadFilters(true) });
+  // Os filtros voltam ao reabrir a página, mesmo sem gerar.
+  useEffect(() => { remember?.(drafts); }, [drafts]);
   const [reading, setReading] = useState<Reading | null>(null);
   const [editing, setEditing] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -44,23 +44,23 @@ export function MeproReports({ agenda, startSchedule, startRoutine, model = "", 
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [failure, setFailure] = useState("");
   const active = useRef<ReturnType<typeof runFixedReport> | null>(null);
-  const back = useRef<HTMLButtonElement>(null);
   const cache = useRef<Reading | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const first = useRef(true);
   useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;
   }, [editing]);
   useLayoutEffect(() => {
     // Gerar, Atualizar e Cancelar deixam a árvore ao trocar de estado.
-    if (document.activeElement === document.body || document.activeElement?.closest("[hidden]")) {
+    if (!first.current && (document.activeElement === document.body || document.activeElement?.closest("[hidden]"))) {
       (cancelButton.current ?? heading.current)?.focus();
     }
+    first.current = false;
   }, [busy, editing, reading]);
   useEffect(() => {
     if (!EDITION.mepro) return;
-    back.current?.focus();
     const stop = listen<Estimate>("mepro://report-estimate", ({ payload }) => {
       if (active.current?.id === payload.id) setEstimate(payload);
     });
@@ -76,10 +76,6 @@ export function MeproReports({ agenda, startSchedule, startRoutine, model = "", 
   const scope = drafts[section];
   const names = reading && reading.request.kind !== "myHygiene" && reading.request.groupBy === "assignee";
   const draft = requestFor(kind, scope);
-  const backToSource = () => {
-    remember?.(drafts);
-    onBack();
-  };
   const stop = () => {
     active.current?.cancel();
     active.current = null;
@@ -96,7 +92,6 @@ export function MeproReports({ agenda, startSchedule, startRoutine, model = "", 
     }
     setEditing(false);
     setFailure("");
-    remember?.(drafts);
     return result;
   };
   const reuse = (request: FixedReport) => {
@@ -112,7 +107,6 @@ export function MeproReports({ agenda, startSchedule, startRoutine, model = "", 
     resetFilters(version => version + 1);
     const empty = { team:{ ...loadFilters(false), team:"", projects:"", sprints:{} }, mine:{ ...loadFilters(true), projects:"" } };
     setDrafts(empty);
-    remember?.(empty);
     setReading(null);
     setEditing(true);
     setFailure(new ReportError("denied").message);
@@ -170,20 +164,16 @@ export function MeproReports({ agenda, startSchedule, startRoutine, model = "", 
   const facts = connected && !failure && reading && verifiedFacts(reading.result, personal, receipt?.facts);
   const inPreview = import.meta.env.DEV && typeof location !== "undefined" && location.pathname === "/dev/preview.html";
   return <section className="report-page" aria-label="Relatórios do ME.PRO" onKeyDown={e => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (busy) cancel(); else backToSource(); }
+    // Esc cancela a leitura em curso; parado, sai da página como nas outras.
+    if (e.key === "Escape" && busy) { e.preventDefault(); e.stopPropagation(); cancel(); }
   }}>
-    <header className="report-top">
-      <button ref={back} type="button" className="report-link" onClick={backToSource}><BackIcon />{from}</button>
-      <span className="muted">/</span><h2>Relatórios do ME.PRO</h2>
-      <span className="spacer" /><span className="report-private"><PrivateIcon />Privado</span>
-    </header>
-    <nav className="report-tabs" aria-label="Relatórios disponíveis">
-      {(Object.keys(reports) as Kind[]).map(k => <button key={k} type="button" aria-pressed={k === kind}
-        aria-label={reports[k][1]} onClick={() => { if (k !== kind) choose(k); }}>{reports[k][0]}</button>)}
-    </nav>
     <div className="report-scroll" key={kind} ref={scroll}>
+      <div className="segmented segmented-sm report-kinds" role="group" aria-label="Relatório">
+        {(Object.keys(reports) as Kind[]).map(k => <button key={k} type="button" aria-pressed={k === kind}
+          aria-label={reports[k][1]} onClick={() => { if (k !== kind) choose(k); }}>{reports[k][0]}</button>)}
+      </div>
       <div className="report-title">
-        <div><h1 tabIndex={-1} ref={heading}>{reports[kind][1]}</h1>
+        <div><h2 tabIndex={-1} ref={heading}>{reports[kind][1]}</h2>
           <p>{editing ? personal ? "Meus cards abertos, inclusive sem time ou sprint. Sem limite de data."
             : "Veja os cards abertos do time no ME.PRO."
             : source}</p>

@@ -305,6 +305,7 @@ try {
   await page.keyboard.press("Escape");
   await page.locator(".list-page").waitFor();
   await page.locator(".nav-automations").click();
+  await page.getByRole("tab",{name:/^Atividade/}).click();
   const activity = page.locator(".auto-event").filter({ hasText: "!4821" });
   await activity.filter({ hasText: "Análise privada" }).click();
   await page.locator(".review-findings article").first().waitFor();

@@ -21,7 +21,6 @@ import { TaskCard, TaskRow, type TaskCardActions } from "./TaskCard";
 export type TasksProps = Omit<TaskCardActions, "onMerge"> & ArchivedActions & {
   hidden: boolean;
   /** Relatórios do ME.PRO abertos por cima: a página fica quieta embaixo. */
-  reportsOpen?: boolean;
   reviewOpen?: boolean;
   onReports?: () => void;
   readNotice?: ReactNode;
@@ -219,7 +218,7 @@ export function Tasks(p: TasksProps) {
   const empty = showArchived ? !archived.length : !groups.length;
 
   return (
-    <div className="list-page tasks" ref={page} style={p.hidden ? { display: "none" } : undefined} inert={p.reportsOpen} onKeyDown={moveFocus}>
+    <div className="list-page tasks" ref={page} style={p.hidden ? { display: "none" } : undefined} onKeyDown={moveFocus}>
       <PageHeader title="Tarefas" railOnly={p.railOnly}>
         {!showArchived && (
           <>

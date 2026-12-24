@@ -66,13 +66,16 @@ try {
     await row.getByText("Conflito de merge").waitFor();
     assert.equal(await row.count(),1);
     await nav.press("Enter");
-    const rule = page.locator(".custom-rule").filter({hasText:"Base da minha branch"});
-    await rule.getByRole("button",{name:"Desligar"}).click();
-    await page.locator(".auto-dialog").getByRole("button",{name:"Desligar"}).press("Enter");
-    await rule.getByRole("button",{name:"Ativar"}).click();
-    assert.equal(await page.getByLabel("Modo de execução",{exact:true}).inputValue(),"ask");
-    await page.locator(".auto-dialog").getByRole("button",{name:"Ativar"}).press("Enter");
-    await rule.getByText("Perguntar").waitFor();
+    const rule = page.locator(".auto-row").filter({hasText:"Base da minha branch"});
+    const mode = name => rule.locator(".auto-modes").getByRole("button",{name,exact:true});
+    const turned = name => rule.locator('.auto-modes [aria-pressed="true"]').getByText(name,{exact:true}).waitFor();
+    // Só religar pede confirmação: nenhuma regra geral assume o lugar desta.
+    await mode("Desligada").click();
+    await turned("Desligada");
+    await mode("Perguntar").click();
+    await rule.locator(".auto-confirm").getByText(/Ao abrir os Detalhes/).waitFor();
+    await rule.locator(".auto-confirm").getByRole("button",{name:"Ligar"}).press("Enter");
+    await turned("Perguntar");
     // Automações volta para Precisa de você, de onde saiu; de lá, Esc volta para a tarefa.
     await page.keyboard.press("Escape");
     await row.waitFor();
@@ -81,14 +84,12 @@ try {
     assert.equal(await calls("pty_write"),0);
     assert.equal(await calls("poll_review_rules"),0);
     await nav.press("Enter");
-    await rule.getByRole("button",{name:"Desligar"}).click();
-    await page.locator(".auto-dialog").getByRole("button",{name:"Desligar"}).press("Enter");
-    await rule.getByRole("button",{name:"Ativar"}).click();
-    await page.getByLabel("Modo de execução",{exact:true}).selectOption("auto");
-    await page.locator(".auto-dialog").getByText(/5 minutos/).waitFor();
+    // De um modo para outro, sem passar por Desligada.
+    await mode("Automática").click();
+    await rule.locator(".auto-confirm").getByText(/5 minutos/).waitFor();
     const prior = await calls("checkBase");
-    await page.locator(".auto-dialog").getByRole("button",{name:"Ativar"}).press("Enter");
-    await rule.getByText("Automático").waitFor();
+    await rule.locator(".auto-confirm").getByRole("button",{name:"Ligar no automático"}).press("Enter");
+    await turned("Automática");
     await page.waitForFunction(n=>window.__calls.checkBase>n,prior);
     await button("Tarefas").click();
     await base.getByText("Conflito de merge",{exact:true}).waitFor();

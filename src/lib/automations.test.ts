@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { listAutomations, recentActivity, reviewActivity, updateLegacy } from "./automations";
+import { filterActivity, lastTimes, listAutomations, recentActivity, reportActivity, reviewActivity, updateLegacy, waitingActivity } from "./automations";
 import type { Session } from "../types";
 import { decideFeedback } from "./feedback";
 import { feedbackTransaction } from "./feedbackDispatch";
@@ -15,14 +15,19 @@ it("legacy_modes_roundtrip", () => {
     const feedback = updateLegacy("feedbackMode", mode);
     expect(feedback).toEqual({ feedbackMode: mode === "ask" ? "button" : mode });
     expect(updateLegacy("meproFlow", mode)).toEqual({ meproFlow: mode });
-    expect(list({ ...DEFAULT_SETTINGS, ...feedback, meproFlow: mode }).map(row => row.mode)).toEqual([mode, mode, mode]);
+    expect(list({ ...DEFAULT_SETTINGS, ...feedback, meproFlow: mode }).map(row => row.mode)).toEqual([mode, mode, mode, mode]);
   }
 });
 
 it("shared_scope_before_save", () => {
-  const [comments, qa, status] = list();
-  expect(qa.key).toBe(comments.key);
+  const [comments, ci, qa, status] = list();
+  expect([ci.key, qa.key]).toEqual([comments.key, comments.key]);
   expect(status.key).not.toBe(qa.key);
+  // Trocar um troca os outros: cada linha diz com quem divide o modo.
+  expect(comments.shared).toContain("CI");
+  expect(ci.shared).toContain("QA");
+  expect(qa.shared).toContain("comentários");
+  expect(status.shared).toBeUndefined();
   for (const term of ["QA", "CI", "conflito", "coordenador", "push"]) expect(qa.impact).toContain(term);
 });
 
@@ -62,8 +67,9 @@ it("legacy_has_no_second_dispatch", async () => {
 
 it("scope_all_projects", () => {
   expect(list().every(row => row.scope === "Todos os projetos")).toBe(true);
-  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, me: false })).toHaveLength(1);
-  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, mepro: false })[1].disabled).toContain("ME.PRO");
+  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, me: false }).map(r => r.id)).toEqual(["comments", "ci"]);
+  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, me: false })[0].shared).not.toMatch(/QA|PDD/);
+  expect(listAutomations(DEFAULT_SETTINGS, projects, { ...me, mepro: false })[2].disabled).toContain("ME.PRO");
   expect(listAutomations(DEFAULT_SETTINGS, [], me)[0].disabled).toBeTruthy();
 });
 
@@ -84,4 +90,25 @@ it("history_links_to_original", () => {
     { session: "s" }, { session: "s" },
   ]);
   expect(JSON.stringify(result)).not.toContain("secret");
+});
+
+const delivery = (at: number, kind: "ci" | "changes" | "conflict" | "comments" | "mepro", result: "sent" | "failed" = "sent"): HistoryEvent =>
+  ({ sessionId: "s", projectId: "p", at, seq: at, type: "delivery", origin: "app", result, kind });
+
+it("cada assunto mostra a última vez que ele agiu", () => {
+  const rows = recentActivity([delivery(1, "comments"), delivery(5, "changes"), delivery(3, "ci"), delivery(2, "conflict"), delivery(4, "mepro")],
+    [{ at: 9, title: "Meus cards", state: "Concluído", source: "job" }]);
+  expect(lastTimes(rows)).toEqual({ comments: 5, ci: 3, qa: 4, job: 9 });
+});
+
+it("filtra o que espera a pessoa e o que falhou, sem uma segunda fila", () => {
+  const rows = [
+    ...waitingActivity([{ id: "x", title: "Meus cards · LOJA", detail: "", at: 7, dismiss() {} }]),
+    ...recentActivity([delivery(1, "ci", "failed"), delivery(2, "comments")], [reportActivity("sprint", "Falha"), reportActivity("sprint", "Parcial")]),
+  ];
+  expect(rows[0]).toMatchObject({ state: "Aguardando você", target: { inbox: "routine:x" }, source: "x" });
+  expect(filterActivity(rows, "all")).toHaveLength(5);
+  expect(filterActivity(rows, "waiting").map(r => r.title)).toEqual(["Meus cards · LOJA"]);
+  expect(filterActivity(rows, "failed").map(r => r.title).sort()).toEqual(["Falha de CI", "Resumo da sprint"]);
+  expect(filterActivity(rows, "all", "ci")).toHaveLength(1);
 });

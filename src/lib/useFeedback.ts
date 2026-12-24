@@ -14,6 +14,7 @@ import { terminalDraft } from "./terminals";
 
 import { message } from "@tauri-apps/plugin-dialog";
 import { confirmScope, type RuleBook } from "./automationApi";
+import { heldMode } from "./automationPause";
 import { feedbackPolicy, handledInAnotherSession } from "./ruleRuntime";
 import { safeRequest, type Rule } from "./rulePolicy";
 
@@ -21,6 +22,8 @@ type Snapshot = {
   book: RuleBook | undefined;
   sessions: Session[];
   settings: Settings;
+  /** Automações pausadas: só sai o que a pessoa enviar. */
+  held: boolean;
   meproAccount: number;
   cardsAt: number;
   cards: Record<string, MeproCard>;
@@ -122,12 +125,17 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     let verified = true;
     void feedbackTransaction({ id, key, origin: notice.origin }, {
       current: () => latest.current.sessions.find((s) => s.id === id),
-      mode: () => custom ? "button" : latest.current.settings.feedbackMode,
+      mode: () => custom ? "button" : notice.origin === "manual" ? latest.current.settings.feedbackMode : heldMode(latest.current.settings.feedbackMode, latest.current.held),
       news: notice.origin === "pdd" ? notice.news.keys : undefined,
       // O snapshot salvo precisa incluir também as reservas das outras abas.
       update: (change) => flushSync(() => setSessions((prev) => prev.map((s) => s.id === id ? change(s) : s))),
       save: () => saveSessions(latest.current.sessions, true),
       prepare: async () => {
+        // A tela pode estar atrasada: o Rust diz se a pausa continua desligada.
+        if (notice.origin !== "manual" && !(await invoke<{ paused: boolean }>("automation_state").then((x) => !x.paused, () => false))) {
+          verified = false;
+          return "";
+        }
         if (notice.origin === "pdd") {
           verified = await verifyNews(start, notice.news, initial).catch(() => false);
           return notice.news.text;
@@ -190,10 +198,11 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
   const { sessions, settings, mrs, builds } = snapshot;
   useEffect(() => {
     if (settings.feedbackMode === "off") return;
+    const mode = heldMode(settings.feedbackMode, snapshot.held);
     for (const s of sessions) {
       const fb = feedbackOf(s, latest.current);
       const outdated = fb?.kind !== "mepro" && stale.current.has(mrs[s.id]);
-      if (!outdated && fb && policy(latest.current, s, fb).kind === "legacy" && decideFeedback(s, fb, settings.feedbackMode, Date.now()).action === "auto") send(s.id, { origin: "auto", fb });
+      if (!outdated && fb && policy(latest.current, s, fb).kind === "legacy" && decideFeedback(s, fb, mode, Date.now()).action === "auto") send(s.id, { origin: "auto", fb });
 
       if (s.kind !== "maestro" || !s.work || !snapshot.book) continue;
       const { pending: news, observed } = observeNews(s, sessions, mrs, builds, snapshot.book);
@@ -202,9 +211,9 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
           ? { ...m, news:observed.news } : m));
         continue;
       }
-      if (news && settings.feedbackMode === "auto" && s.status === "finished" && !s.deliveryIssue && !s.automation?.paused) send(s.id, { origin: "pdd", news });
+      if (news && mode === "auto" && s.status === "finished" && !s.deliveryIssue && !s.automation?.paused) send(s.id, { origin: "pdd", news });
     }
-  }, [sessions, mrs, builds, snapshot.book, settings.feedbackMode, send, setSessions]);
+  }, [sessions, mrs, builds, snapshot.book, snapshot.held, settings.feedbackMode, send, setSessions]);
 
   // Aba pausada não tem Claude para receber o texto: retoma a conversa já com o pedido.
   const resume = useCallback(async (id: string, fb: Feedback) => {

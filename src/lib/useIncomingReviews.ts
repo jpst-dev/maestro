@@ -18,6 +18,8 @@ import { accountChanged, preparePoll, reviewPollIds, reviewRefresh, strongerFail
 
 type Context = {
   book: RuleBook | undefined;
+  /** Automações pausadas: nenhuma consulta por regra. */
+  held: boolean;
   projects: Project[]; sessions: Session[]; settings: Settings; gitlab: TokenInfo | null | undefined;
   states: Record<string, ChangeState>; mepro: boolean; meproAccount: number;
   cardsAt: number; cards: Record<string, MeproCard>; trees: Record<string, MeproCard[]>;
@@ -141,7 +143,9 @@ export function useIncomingReviews(ctx: Context) {
   };
 
   // Manual queries and revocations always win over a pending timer.
-  const { book } = ctx;
+  const { book, held } = ctx;
+  const paused = useRef(held);
+  paused.current = held;
   const selection = JSON.stringify(selected);
 
   const autoKey=reviewGeneration(book);
@@ -154,7 +158,7 @@ export function useIncomingReviews(ctx: Context) {
   const [status,setStatus]=useState<{source:object; text:string}>();
   const auto=book?.rules.filter(r=>r.mode==="auto" && r.action==="privateReview") ?? [];
   const ready=auto.length>0 && auto.every(r=>r.projectIds.every(id=>selected.includes(id)));
-  const schedule=!auto.length ? undefined : blocked ? "Análise suspensa. Confira a conta e consulte os pedidos novamente." : !ready ? "Análise suspensa. Confira os projetos em Para você revisar." :
+  const schedule=!auto.length ? undefined : held ? "Pausado. Pedidos que chegarem agora ficam para você revisar." : blocked ? "Análise suspensa. Confira a conta e consulte os pedidos novamente." : !ready ? "Análise suspensa. Confira os projetos em Para você revisar." :
     status?.source===generation ? status.text : "Aguardando a consulta de revisão…";
   const hadAuto=useRef(false);
   useEffect(()=>{
@@ -163,7 +167,7 @@ export function useIncomingReviews(ctx: Context) {
   useEffect(()=>{hadAuto.current=auto.length>0;},[book]);
   const poll = useRef(async (_initial=false) => {});
   poll.current = async (initial=false) => {
-    if (!gitlab || !book || loading || blocked || reading.current) return;
+    if (!gitlab || !book || loading || blocked || paused.current || reading.current) return;
     const ids = reviewPollIds(book, selected);
     if (!ids.length) return;
     const rules = book.rules.filter(rule => rule.trigger === "reviewRequested" && rule.mode === "ask" &&
@@ -245,11 +249,11 @@ export function useIncomingReviews(ctx: Context) {
     }
   };
   useEffect(() => {
-    if (!reviewPollIds(book, selected).length) return;
+    if (held || !reviewPollIds(book, selected).length) return;
     if (ready) void poll.current(true);
     const timer = window.setInterval(() => void poll.current(), 300_000);
     return () => window.clearInterval(timer);
-  }, [generation, JSON.stringify(reviewPollIds(book, selected))]);
+  }, [generation, held, JSON.stringify(reviewPollIds(book, selected))]);
 
   // A leitura de revisão nunca alimenta o estado das tarefas, do PDD ou de trackCard.
   const matches = batches.flatMap(batch => batch.rows.map(mr => {
