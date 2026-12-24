@@ -1,3 +1,4 @@
+import { agoIso, looseMr, mrPage } from "./mrPages";
 import { FREIGHT, STORE_TEST } from "./changes";
 import type { Draft, Outcome } from "../src/lib/reviewPublication";
 import type { Scheduled } from "../src/lib/routineSchedule";
@@ -173,14 +174,14 @@ if (has("comentarios")) {
     conflict: false, blocker: "discussions", review: "pending", approvedBy: [], comments: 3, ci: "none", ...more,
   });
   const reviews: Record<string, unknown> = {
-    "feature/PI-6034": mr(418, "ME.PRO PI-6034 - FRS por nível", { threads: [
+    "feature/PI-6034": mr(418, "ME.PRO PI-6034 - FRS por nível", { reviewers: ["Marina Lopes", "Paula Reis"], updatedAt: agoIso(2), threads: [
       T("d1", "Marina Lopes", "src/Frs/FrsService.cs", 142, "O nível pode vir nulo quando a filial herda a regra. Trate antes do ToList(), senão estoura na tela de aprovação.", 7),
       T("d2", "Rafael Costa", null, null, "Falta um teste para o nível 3 obrigatório.", 9),
     ] }),
-    "feature/PF-1234-frete": mr(421, "ME.PRO PF-1234 - Arredondamento do frete", { comments: 2, threads: [
+    "feature/PF-1234-frete": mr(421, "ME.PRO PF-1234 - Arredondamento do frete", { reviewers: ["Marina Lopes"], updatedAt: agoIso(5), comments: 2, threads: [
       T("d3", "Marina Lopes", "src/Frete/FreteCalculator.cs", 88, "Use Math.Round com MidpointRounding.AwayFromZero, igual ao resto do módulo.", 14, 1),
     ] }),
-    "feature/PI-6037": mr(422, "ME.PRO PI-6037 - Tela de níveis", { blocker: null, comments: 0, threads: [] }),
+    "feature/PI-6037": mr(422, "ME.PRO PI-6037 - Tela de níveis", { reviewers: ["Marina Lopes"], updatedAt: agoIso(6), blocker: null, comments: 0, threads: [] }),
   };
   (window as any).__review = (branch: string) => reviews[branch] ?? null;
 }
@@ -210,10 +211,10 @@ if (demo) {
     conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...more,
   });
   const more: Record<string, unknown> = {
-    "feature/PF-94532": mr(430, "ME.PRO PF-94532 - Flag Emissor", { review: "approved", approvedBy: ["marina.lopes"], comments: 1 }),
-    "feature/PF-94533": mr(431, "ME.PRO PF-94533 - Flag Emissor (API)", { ci: "failed", blocker: "ci" }),
-    "feature/PI-6050": mr(433, "ME.PRO PI-6050 - Exportar pedidos em lote", { state: "merged", review: "approved", approvedBy: ["rafael.costa"] }),
-    "feature/paginacao": mr(427, "Paginação da API", { draft: true, ci: "running" }),
+    "feature/PF-94532": mr(430, "ME.PRO PF-94532 - Flag Emissor", { review: "approved", approvedBy: ["Marina Lopes"], reviewers: ["Marina Lopes"], updatedAt: agoIso(0.4), comments: 1 }),
+    "feature/PF-94533": mr(431, "ME.PRO PF-94533 - Flag Emissor (API)", { ci: "failed", blocker: "ci", reviewers: ["Marina Lopes"], updatedAt: agoIso(0.7) }),
+    "feature/PI-6050": mr(433, "ME.PRO PI-6050 - Exportar pedidos em lote", { state: "merged", review: "approved", approvedBy: ["Rafael Costa"], updatedAt: agoIso(28) }),
+    "feature/paginacao": mr(427, "Paginação da API", { draft: true, ci: "running", updatedAt: agoIso(0.2) }),
   };
   (window as any).__review = (branch: string) => more[branch] ?? base(branch);
   // Builds no TeamCity e no Jenkins: um falhou, um rodando e um aprovado.
@@ -302,7 +303,7 @@ if (vitrine) {
     A("a3", "p3", "APP-58", "Login com biometria", 58, 3 * day, { workedMs: 240 * 60_000 }),
     A("a4", "p4", "DS-27", "Cores de feedback", 27, 21 * day),
   ];
-  const cr = (number: number, title: string, more: Record<string, unknown>) => ({ provider: "github", number, title, state: "open", draft: false, webUrl: `https://github.com/exemplo/repo/pull/${number}`, targetBranch: "main", conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...more });
+  const cr = (number: number, title: string, more: Record<string, unknown>) => ({ provider: "github", number, title, state: "open", draft: false, updatedAt: agoIso(number % 9 + 1), webUrl: `https://github.com/exemplo/repo/pull/${number}`, targetBranch: "main", conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...more });
   const reviews: Record<string, unknown> = {
     "feature/LOJA-138-checkout": cr(87, "LOJA-138 Checkout em uma página", { draft: true, ci: "running" }),
     "feature/PAG-57-estorno": cr(212, "PAG-57 Webhook de estorno", { comments: 2 }),
@@ -898,6 +899,15 @@ mockIPC(
         if(failure==="gitlab_status:offline")throw "offline";
         if (params.has("account-error")) throw "Conta indisponível";
         return vitrine || params.has("disconnected") ? null : { userId:failure==="other-profile"?8:7, username: failure==="renewed"?"renewed":"joao", name: "João", scopes: [has("comentarios") ? "api" : "read_api"], expiresAt: null };
+      case "my_loose_mrs":
+        if (params.has("sem-mrs-soltos")) throw "offline";
+        return later({ list: demo ? [looseMr(MOCK_SHA)] : [], partial: false });
+      case "my_mr_page": {
+        if (params.has("mr-falha")) throw "GitLab respondeu 502";
+        const task = (store.sessions as any[]).find((x) => (window as any).__review?.(x.branch)?.number === a.iid);
+        const mr = a.iid === 409 ? looseMr(MOCK_SHA).change : { headSha: MOCK_SHA, ...(window as any).__review(task.branch) };
+        return later(mrPage(mr, task?.branch ?? "ajuste-log", "João Teixeira"));
+      }
       case "gitlab_reply":
         if (params.has("hold-reply")) return new Promise((resolve, reject) => {
           (window as any).__resolveReply = resolve;

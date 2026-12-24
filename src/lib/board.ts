@@ -62,6 +62,9 @@ export type ChangeRequest = {
   blocker: string | null;
   review: Review;
   approvedBy: string[];
+  /** Quem foi chamado para revisar. */
+  reviewers?: string[];
+  updatedAt?: string | null;
   comments: number;
   /**
    * Fios abertos com o último comentário de outra pessoa. `null`/ausente:
