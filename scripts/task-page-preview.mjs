@@ -137,6 +137,70 @@ try {
   assert(details && details.x + details.width <= 900);
   console.log("Minimum window OK");
 
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Commit recusado: passar por outra aba ou por outra tarefa não confirma a lista pela pessoa.
+  await open(me ? "?demo" : "?vitrine");
+  const footer = page.locator(".ship-footer");
+  const rows = page.locator(".session-row-wrap > button");
+  const here = await rows.evaluateAll((list) => list.findIndex((x) => x.matches('[aria-current="page"]')));
+  assert(here >= 0);
+  const away = async () => {
+    await rows.nth(here === 0 ? 1 : 0).click();
+    await page.waitForFunction((i) => !document.querySelectorAll(".session-row-wrap > button")[i].matches('[aria-current="page"]'), here);
+    await rows.nth(here).click();
+    await tab("changes").click();
+  };
+  await tab("changes").click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
+  await page.evaluate(() => { window.__shipStale = true; });
+  await button("Só commit").click();
+  await button("Conferi a nova lista").waitFor();
+  await page.evaluate(() => { window.__shipStale = false; });
+  await tab("chat").click();
+  await tab("changes").click();
+  await button("Conferi a nova lista").waitFor();
+  assert.equal(await button("Só commit").count(), 0);
+  await away();
+  await button("Conferi a nova lista").waitFor();
+  assert.equal(await button("Só commit").count(), 0);
+  await button("Conferi a nova lista").click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
+
+  // O commit que não foi enviado continua oferecendo o envio na volta.
+  await page.evaluate(() => { window.__pushFails = true; });
+  if (await button("Commit e push").count()) await button("Commit e push").click();
+  else {
+    await footer.getByRole("button", { name: "Mais opções de entrega" }).click();
+    await page.getByRole("menuitem", { name: /^Commit e push/ }).click();
+  }
+  await footer.getByText(/o envio falhou: sem conexão/).waitFor();
+  await away();
+  await footer.getByText(/o envio falhou: sem conexão/).waitFor();
+  await page.evaluate(() => { window.__pushFails = false; });
+  const commits = (await shipped("git_commit_all")).length;
+  await button("Tentar enviar de novo").click();
+  await button("Tentar enviar de novo").waitFor({ state: "detached" });
+  assert.equal((await shipped("git_commit_all")).length, commits);
+  assert.equal((await shipped("git_push")).at(-1).commit, "abc1234");
+  console.log("Refused commit and failed push survive tabs and tasks OK");
+
+  // O que não chegou ao terminal volta para o campo, sem apagar o que veio depois.
+  await open(me ? "?demo" : "?vitrine");
+  const field = page.getByRole("textbox", { name: "Mensagem para o Claude" });
+  if (me) await page.locator(".session-row", { hasText: "PI-6034" }).click();
+  await tab("chat").click();
+  await field.waitFor();
+  await page.evaluate(() => { window.__writeFails = true; });
+  await field.fill("Ajuste o teste do frete");
+  await field.press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll("textarea")].some((t) => t.value === "Ajuste o teste do frete"));
+  await page.evaluate(() => { window.__writeFails = false; });
+  await field.press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll("textarea")].every((t) => t.value !== "Ajuste o teste do frete"));
+  await page.waitForTimeout(300);
+  assert.equal(await field.inputValue(), "");
+  console.log("Text that never reached the terminal comes back OK");
+
   if (!me) {
     // O Codex só tem terminal.
     await page.setViewportSize({ width: 1440, height: 900 });

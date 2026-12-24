@@ -182,7 +182,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   "N paradas há dias", no fim; a que está aberta fica na árvore. A seção Projetos
   começa fechada e guarda adicionar, editar, abrir a pasta, remover e Nova tarefa.
 - **Estado da tarefa:** vem de `taskState` (`lib/taskState`), que lê a mesma fila de
-  Precisa de você e a linha do tempo. Não calcule estado em outro lugar. Cores: âmbar decidir,
+  Precisa de você e a linha do tempo. Lateral, Tarefas e Cards mostram esse mesmo estado
+  (`TaskGlyph` + `brief`). Não calcule estado em outro lugar. Cores: âmbar decidir,
   vermelho quebrou, lilás conversa, verde pronto, azul andando, cinza esperando.
 - **Ctrl+K (`CommandPalette`, regra em `lib/palette`):** um campo e uma lista de até
   12 linhas: ícone, nome, detalhe em cinza à direita. O foco fica no campo; setas
@@ -213,7 +214,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   e o ponto âmbar, de texto não salvo. As setas andam entre as abas e Enter
   abre. Ctrl+Tab / Ctrl+Shift+Tab trocam de aba; Ctrl+Shift+M alterna Conversa e
   Terminal; Ctrl+Shift+W (⌘W) fecha o terminal extra ou o arquivo na tela e, sem
-  eles, a tarefa. À direita, um só próximo passo (`src/lib/nextAction.ts`),
+  eles, a tarefa. À direita, um só próximo passo (`src/lib/nextAction.ts`,
+  na ordem da fila: com dois motivos, o botão fala do mesmo que o estado),
   Detalhes e o menu "…". Trocar de aba nunca desmonta os terminais.
 - **Página do PDD (`PddPage`, `styles/pdd.css`):** a aba do maestro. Abas
   Maestro (a conversa), Andamento, Arquivos e Terminal; as contas e os estados
@@ -235,7 +237,9 @@ A lista de elementos que recebem o hover padrão fica no começo de
   diferença por arquivo (`DiffCard`) ou o editor com os arquivos abertos em
   abas; embaixo, a entrega (`ShipFooter`): mensagem, "Só commit" e "Abrir MR" ou
   "Commit e push". Nada é commitado sem a conferência do conteúdo
-  (`useCommitCheck`): enquanto ela lê, falha ou fica velha, o botão não age.
+  (`useCommitCheck`): enquanto ela lê, falha ou fica velha, o botão não age. A
+  recusa do commit e o envio que falhou ficam no estado do painel (`PanelState`):
+  trocar de aba ou de tarefa não confirma nem esquece nada pela pessoa.
 - **Detalhes:** coluna à direita em qualquer aba (Ctrl+Shift+O, 264 a 480 px).
   Uma linha por fato: card, status, MR, PDD ou Bug, história, branch, base,
   pasta, modelo, perfil inicial, contexto, tempo e código. Valor que ainda não
@@ -273,7 +277,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   história saem de `lib/cardList.ts`, que só projeta o que o app já leu;
   descrição e comentários são lidos no clique, um card por vez. Status é sempre
   o `StatusMenu`: a cor é a da etapa do card e ele só vira botão quando há tarefa
-  aqui. Toda mudança passa por `useTaskMoves`. O rascunho do comentário fica no
+  aqui. A tarefa de um card é a criada dele ou a aberta na branch com a chave dele
+  (`taskKey`). Toda mudança passa por `useTaskMoves`. O rascunho do comentário fica no
   card ao trocar de linha ou de página. Com o card aberto a lista perde "No
   Maestro" e MR; com menos de 900 px o card cobre a lista e recebe o foco. O Esc
   fecha primeiro o card, depois a página.

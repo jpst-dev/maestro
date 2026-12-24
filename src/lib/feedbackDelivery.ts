@@ -66,14 +66,21 @@ export const DRAFT_MESSAGE = "Há um texto digitado e não enviado no terminal d
 
 type LineDeps = { exited: () => boolean; blocked: () => boolean; write: DeliveryDeps["write"] };
 
+/** Nada chegou ao terminal: dá para mandar de novo sem repetir o pedido. */
+export class NotSent extends Error {}
+
 /** Texto que a pessoa mandou pelo app. O Enter vai separado para a TUI não tratá-lo
  * como parte da colagem. Um pedido que chega nesse intervalo não pode receber esse Enter. */
 export async function typeLine(id: string, data: string, { exited, blocked, write }: LineDeps) {
   // Sem o Claude, o terminal da sessão é um shell: o texto rodaria como comando.
-  if (exited()) throw new Error("O Claude não está rodando nesta sessão. Nada foi enviado.");
-  if (blocked()) throw new Error("Responda ao pedido no terminal antes de enviar uma mensagem.");
+  if (exited()) throw new NotSent("O Claude não está rodando nesta sessão. Nada foi enviado.");
+  if (blocked()) throw new NotSent("Responda ao pedido no terminal antes de enviar uma mensagem.");
   noteUserInput(id);
-  await write(data);
+  try {
+    await write(data);
+  } catch (error) {
+    throw new NotSent(`Não deu para enviar ao terminal: ${error instanceof Error ? error.message : String(error)}`);
+  }
   await new Promise<void>((resolve) => setTimeout(resolve, 150));
   if (exited()) throw new Error("O Claude saiu durante o envio. Confira o terminal: o texto pode ter ficado na linha de comando.");
   if (blocked()) throw new Error("O texto chegou ao terminal. Confira o pedido antes de continuar.");

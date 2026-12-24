@@ -86,6 +86,9 @@ export function meproKey(s: Pick<Session, "card" | "branch" | "kind">): string |
   return s.branch?.match(/(?:^|\/)([A-Z][A-Z0-9]*-\d+)(?![\w])/)?.[1] ?? null;
 }
 
+/** Card da tarefa em qualquer tela: o de onde ela nasceu (também do Jira) ou o que está no nome da branch. */
+export const taskKey = (s: Pick<Session, "card" | "branch" | "kind">): string | null => s.card?.key ?? meproKey(s);
+
 /** O que aconteceu: aba aberta, MR aberto para revisão, MR mergeado ou deploy no trunk. */
 export type MeproEvent = "open" | "review" | "merged" | "deployed";
 

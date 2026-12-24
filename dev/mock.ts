@@ -434,6 +434,7 @@ const MY_CARDS = [
   mc("PF-8860", "Tarefa", "tarefa", null, "Máscara de CNPJ no cadastro de fornecedores com filial e matriz na mesma tela", "In Development"),
   mc("PF-8811", "Tarefa", "tarefa", null, "Aviso de prazo da cotação", "Ready for Testing"),
   mc("PF-8790", "Tarefa", "tarefa", null, "Paginação do extrato", "Devolvido N2"),
+  mc("PF-8801", "Tarefa", "tarefa", null, "Filtro por filial no extrato", "To Do"),
 ];
 // ?demo&pdd: uma história já dividida em tarefas que ninguém abriu, e o maestro perguntando se abre.
 if (params.has("pdd")) hierarchy.push(mc("PI-6041", "Tarefa", "subtarefa", "PI-6025", "[api] Copiar os níveis entre filiais"), mc("PI-6042", "Tarefa", "subtarefa", "PI-6025", "[prefs] Tela de filiais herdadas"));
@@ -1136,6 +1137,8 @@ mockIPC(
         setTimeout(() => emit("pty://exit", { id: a.id }), 30);
         return null;
       case "pty_write": {
+        // window.__writeFails = true recusa o que a pessoa manda ao terminal.
+        if (!a.automatic && (window as any).__writeFails) throw "sessão não encontrada";
         if (a.automatic && automationsPaused) throw "As automações estão pausadas.";
         if (params.has("automacoes")) ((window as any).__ruleWrites ??= []).push({ id: a.id, data: a.data });
         // Shift+Tab: avança o modo e redesenha o rodapé, como o Claude Code.
@@ -1301,6 +1304,8 @@ mockIPC(
         ((window as any).__ship ??= []).push({ cmd, ...a });
         // window.__shipStale = true simula um arquivo novo depois da conferência.
         if (cmd === "git_commit_all" && (window as any).__shipStale) throw "Os arquivos mudaram desde que você conferiu. Confira a lista de novo antes de commitar.";
+        // window.__pushFails = true recusa o envio: o commit fica só no computador.
+        if (cmd === "git_push" && (window as any).__pushFails) throw "sem conexão com o servidor";
         if (cmd === "git_commit_all") {
           for (const path of (a.paths as string[] | null) ?? Object.keys(changedFiles)) committed.add(`${a.root}:${path}`);
           return "abc1234";

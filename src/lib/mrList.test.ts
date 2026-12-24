@@ -36,6 +36,10 @@ describe("lista de MRs", () => {
     });
   });
 
+  it("aprovado com o merge preso no revisor espera os outros, sem botão de merge", () => {
+    expect(row(session("a"), cr({ review: "approved", approvedBy: ["Marina"], blocker: "discussions", threads: [] }))).toMatchObject({ group: "others", action: null, review: { text: "Com o revisor", tone: "calm" } });
+  });
+
   it("build com falha diz qual e o que falhou", () => {
     const r = row(session("a"), cr(), { builds: { builds: [build({})], error: null } });
     expect(r).toMatchObject({ group: "you", build: { text: "Falhou", tone: "danger" }, review: { text: "Esperando" }, said: "Core #984: 2 testes", action: { label: "Ver o que falhou" } });

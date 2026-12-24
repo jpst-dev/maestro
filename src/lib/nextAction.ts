@@ -3,8 +3,8 @@ import type { Provider } from "./board";
 import type { CenterTab } from "./centerTabs";
 import type { Step } from "./deliverySteps";
 
-/** agent: ir ao agente. review: Detalhes do MR. merge: abrir o MR lá fora. changes: aba Alterações. */
-export type NextAction = { id: "agent" | "review" | "merge" | "changes" | "archive"; label: string; urgent?: boolean };
+/** agent: ir ao agente. return: o retorno do QA nos Detalhes. review: Detalhes do MR. merge: abrir o MR lá fora. changes: aba Alterações. */
+export type NextAction = { id: "agent" | "return" | "review" | "merge" | "changes" | "archive"; label: string; urgent?: boolean };
 
 type Input = {
   status: SessionStatus;
@@ -31,9 +31,11 @@ export function nextAction({ status, tab, extraShell, steps, provider, changes, 
   }
   if (status === "working") return null;
   const step = (id: Step["id"]) => steps.find((s) => s.id === id);
+  // Na ordem de `decisionQueue`: o botão e o estado da tarefa falam do mesmo motivo.
+  if (step("qa")?.state === "you") return { id: "return", label: "Ver retorno" };
   if (step("review")?.state === "you") return { id: "review", label: "Ver comentários" };
-  if (step("ci")?.state === "you") return { id: "review", label: "Ver o que falhou" };
   if (step("merge")?.state === "you") return { id: "review", label: "Ver conflito" };
+  if (step("ci")?.state === "you") return { id: "review", label: "Ver o que falhou" };
   if (step("merge")?.state === "now" && provider) return { id: "merge", label: `Fazer merge no ${provider === "gitlab" ? "GitLab" : "GitHub"}` };
   if (canArchive) return { id: "archive", label: "Arquivar e limpar" };
   if (canShip && changes > 0 && tab !== "changes") return { id: "changes", label: provider ? "Revisar e enviar" : `Revisar e abrir ${request}` };

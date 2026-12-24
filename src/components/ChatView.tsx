@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { ReactNode } from "react";
 import type { Session } from "../types";
+import { restoreDraft } from "../lib/chatDraft";
 import {
   describeChatTool,
   describeTool,
@@ -51,7 +52,8 @@ type Props = {
   /** A aba está na tela, no modo chat. */
   active: boolean;
   /** Manda uma mensagem ou comando ao Claude (o app digita no terminal). */
-  onSend: (text: string) => void;
+  /** `false`: nada chegou ao terminal; o campo recebe o texto de volta. */
+  onSend: (text: string) => Promise<boolean>;
   /** Teclas cruas para o terminal (ex.: "1" no menu de aprovação, Esc para parar). */
   onKeys: (data: string) => void;
   onShowTerminal: () => void;
@@ -784,9 +786,16 @@ function Composer({
   const send = () => {
     const t = withAttachments(text.trim(), files.map((f) => attachmentRef(f.path, session.cwd)));
     if (!t || locked) return;
-    onSend(t);
+    const sent = files;
+    void onSend(t).then((delivered) => {
+      if (delivered) return sent.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+      setText(restoreDraft(text, drafts.get(session.id) ?? ""));
+      // Direto no guardado: a caixa pode ter saído da tela enquanto o envio falhava.
+      const back = [...sent, ...(draftFiles.get(session.id) ?? []).filter((f) => !sent.some((x) => x.path === f.path))];
+      draftFiles.set(session.id, back);
+      setFilesState(back);
+    });
     setText("");
-    files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
     updateFiles(() => []);
     setMenu(null);
   };

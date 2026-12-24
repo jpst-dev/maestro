@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import type { Build, BuildState, ChangeRequest, ChangeState } from "./board";
+import { cardStatus, type Build, type BuildState, type ChangeRequest, type ChangeState } from "./board";
 import type { MeproCard } from "./mepro";
 import { currentStep, deliverySteps, stepDetail, type Step, type StepId } from "./deliverySteps";
 
@@ -55,6 +55,14 @@ describe("linha do tempo da entrega", () => {
     expect(line({ cr: cr({ ci: "none" }), builds: { builds: [build("running")], error: null } })).toBe("code:done mr:done ci:run");
     expect(step({ cr: cr(), builds: { builds: [build("failed")], error: null } }, "ci")).toMatchObject({ state: "you", tone: "danger", hint: "Build falhou" });
     expect(step({ cr: cr(), builds: { builds: [build("passed", { revision: "b".repeat(40) })], error: null } }, "ci")).toMatchObject({ state: "now", hint: "Aguardando build atual" });
+  });
+
+  it("aprovado, mas com o merge preso no revisor, ainda não está pronto", () => {
+    const held = { cr: cr({ review: "approved", approvedBy: ["Marina"], blocker: "discussions", threads: [] }) };
+    expect(step(held, "review")).toMatchObject({ state: "now", hint: "Revisor precisa resolver" });
+    expect(step(held, "merge").state).toBe("todo");
+    expect(cardStatus(session(), held.cr).label).toBe("Revisor precisa resolver");
+    expect(step({ cr: cr({ ...held.cr, blocker: null }) }, "merge")).toMatchObject({ state: "now", hint: "Pronto para merge" });
   });
 
   it("CI, comentários e conflito pedem a pessoa, cada um na sua etapa", () => {

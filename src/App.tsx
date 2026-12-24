@@ -97,13 +97,13 @@ import type { FixedReport } from "./lib/teamReport";
 import { MeproReports } from "./components/MeproReports";
 import { listAutomations, recentActivity, reportActivity, REPORTS, updateLegacy, waitingActivity, type Activity, type ReviewTarget } from "./lib/automations";
 import { clearReportFilters, type ReportDraft } from "./lib/reportFilters";
-import { evidencePrompt, meproKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
+import { evidencePrompt, meproKey, taskKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { useFeedback } from "./lib/useFeedback";
 import { RuleRequestDialog, type FeedbackHandler } from "./components/FeedbackControls";
 import { applyFeedbackAction } from "./lib/feedback";
 import { flushSync } from "react-dom";
-import { deliverDelegation, DRAFT_MESSAGE, noteUserInput, typeLine } from "./lib/feedbackDelivery";
+import { deliverDelegation, DRAFT_MESSAGE, noteUserInput, typeLine, NotSent } from "./lib/feedbackDelivery";
 import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
@@ -944,9 +944,12 @@ export default function App() {
       blocked: () => isPermissionPending(id) || hasTrustCue(terminalScreen(id)),
       write: (text) => invoke("pty_write", { id, data: text }),
     });
-  const sendLine = (id: string, text: string) => {
-    sendTerminalLine(id, text).catch((e) => void message(e instanceof Error ? e.message : String(e), { title: "Maestro" }));
-  };
+  /** `false`: nada chegou ao terminal e o texto pode voltar para o campo. */
+  const sendLine = (id: string, text: string): Promise<boolean> =>
+    sendTerminalLine(id, text).then(() => true, (e) => {
+      void message(e instanceof Error ? e.message : String(e), { title: "Maestro" });
+      return !(e instanceof NotSent);
+    });
   const sendChatText = (id: string, text: string) => sendLine(id, typedText(text));
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
@@ -1478,7 +1481,7 @@ export default function App() {
   /** Mensagem do chat; comandos que abrem tela interativa mostram o terminal. */
   const sendFromChat = (id: string, text: string) => {
     if (opensTerminal(text, slashItems([]))) setSessionView(id, "terminal");
-    sendChatText(id, text);
+    return sendChatText(id, text);
   };
   /** Pedido do chat para abrir um arquivo (ou a diferença dele) no editor. */
   const [codeRequest, setCodeRequest] = useState<{ sessionId: string; path: string; diff: boolean; n: number } | null>(null);
@@ -1699,10 +1702,12 @@ export default function App() {
       })
     : null;
   const revealReview = (id: string) => setSummaryRequest({ id, section: "pr" });
+  const revealReturn = (id: string) => setSummaryRequest({ id, section: "task" });
   const onAction = async (s: Session, { id }: NextAction) => {
     if (id === "agent") showAgent(s.id);
     if (id === "changes") openTab(s.id, "changes");
     if (id === "review") revealReview(s.id);
+    if (id === "return") revealReturn(s.id);
     if (id === "merge" && currentMr) void openUrl(currentMr.webUrl);
     if (id === "archive" && (await confirmUnsaved([s.id], "Arquivar a sessão"))) setArchiving(s);
   };
@@ -1752,7 +1757,7 @@ export default function App() {
   const mrsTitle = mrsMark === "gitlab" ? "MRs no GitLab" : gitlab ? "PRs e MRs" : "PRs no GitHub";
   const cardTracker = EDITION.mepro || mepro ? "ME.PRO" as const : "Jira" as const;
   const cardsTitle = cardTracker === "ME.PRO" ? "Cards no ME.PRO" : "Issues no Jira";
-  const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stepsOf, unverified: !!cardError });
+  const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stateOf: (s) => states.get(s.id)!, unverified: !!cardError });
   /** Cards que ainda não viraram tarefa aqui: a Nova tarefa e o Ctrl+K oferecem. */
   const startable = cardList.flatMap((r) => (!r.session && r.card && r.group !== "done" ? [{ ...r, card: r.card }] : []));
   /** Lido só no clique em um card; o que falhar não apaga o que veio. */
@@ -2135,6 +2140,7 @@ export default function App() {
               cards={meproCards}
               request={mrsMark === "gitlab" ? "MR" : "PR"}
               title={mrsTitle}
+              cardUrl={(key) => cardUrl(key, settings.meproUrl)}
               connected={!!github || !!gitlab}
               loading={deliverable.filter((s) => { const x = mrs[s.id]; return !!x && "loading" in x; }).length}
               failed={deliverable.filter((s) => { const x = mrs[s.id]; return !!x && "error" in x; }).length}
@@ -2147,7 +2153,7 @@ export default function App() {
               onOpen={(id) => openTask(id)}
               onAction={(s, action) => {
                 if (action.id === "merge") return void openUrl(observedCr(mrs[s.id])!.webUrl);
-                openTask(s.id, action.id === "agent" ? showAgent : revealReview);
+                openTask(s.id, action.id === "agent" ? showAgent : action.id === "return" ? revealReturn : revealReview);
               }}
             />
           )}
@@ -2412,7 +2418,7 @@ export default function App() {
                   tools: <GrantMenu maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} onRetry={(id) => retryGrant(current, id)} />,
                   find: (ref) => {
                     const s = findSession(ref, sessions);
-                    return s && { id: s.id, title: taskTitle(s, meproCards, projects.find((x) => x.id === s.projectId)?.name), key: s.card?.key ?? meproKey(s) };
+                    return s && { id: s.id, title: taskTitle(s, meproCards, projects.find((x) => x.id === s.projectId)?.name), key: taskKey(s) };
                   },
                   onOpen: (id) => openTask(id),
                 } : undefined}

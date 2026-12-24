@@ -4,7 +4,7 @@
  * da linha do tempo (`deliverySteps`) e do próximo passo (`nextAction`).
  */
 import type { Session } from "../types";
-import { crOf, crRef, currentBuilds, buildsOf, observedCr, worstCi, type BuildState, type ChangeRequest, type ChangeState } from "./board";
+import { crOf, crRef, currentBuilds, buildsOf, heldByReviewer, observedCr, worstCi, type BuildState, type ChangeRequest, type ChangeState } from "./board";
 import type { DecisionRow } from "./decisionQueue";
 import type { Step } from "./deliverySteps";
 import { nextAction, type NextAction } from "./nextAction";
@@ -55,6 +55,7 @@ function reviewCell(cr: ChangeRequest, step: Step | undefined): Cell {
   if (n) return { tone: "talk", icon: "comments", text: n === 1 ? "1 comentário" : `${n} comentários` };
   if (cr.review === "changes") return { tone: "talk", icon: "comments", text: "Mudanças pedidas" };
   if (cr.blocker === "discussions" && !cr.threads) return { tone: "talk", icon: "comments", text: "Discussões" };
+  if (heldByReviewer(cr)) return { tone: "calm", icon: "waiting", text: "Com o revisor" };
   if (cr.review === "approved") return { tone: "success", icon: "passed", text: "Aprovado" };
   return { tone: "calm", icon: "waiting", text: cr.draft ? "Rascunho" : "Esperando" };
 }

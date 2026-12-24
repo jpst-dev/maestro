@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
 import type { FeedbackMode } from "./feedback";
-import { deliverDelegation, deliverFeedback, forgetDraft, noteTerminalData, noteUserInput, typeLine, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
+import { deliverDelegation, deliverFeedback, forgetDraft, noteTerminalData, noteUserInput, NotSent, typeLine, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
 import { hasTrustCue } from "./chat";
 import samples from "../../dev/fixtures/claude-code.json";
 import { canDispatch, deliveryUpdate, feedbackTransaction } from "./feedbackDispatch";
@@ -403,6 +403,20 @@ describe("typeLine", () => {
       await failed;
       expect(bytes).toEqual(["oi"]);
     }
+  });
+
+  it("diz quando nada chegou ao terminal, para o texto voltar ao campo", async () => {
+    const send = (over: Partial<Parameters<typeof typeLine>[2]>) => typeLine("a", "oi", { exited: () => false, blocked: () => false, write: async () => {}, ...over }).then(() => null, (e) => e);
+    expect(await send({ exited: () => true })).toBeInstanceOf(NotSent);
+    expect(await send({ blocked: () => true })).toBeInstanceOf(NotSent);
+    const refused = await send({ write: async () => { throw "sessão não encontrada"; } });
+    expect(refused).toBeInstanceOf(NotSent);
+    expect(refused.message).toContain("sessão não encontrada");
+    // O texto já está na linha do terminal: devolver ao campo faria mandar duas vezes.
+    let n = 0;
+    const late = send({ write: async () => { if (n++) throw "caiu"; } });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await late).not.toBeInstanceOf(NotSent);
   });
 
   it("com o Claude aberto manda o texto e depois o Enter", async () => {

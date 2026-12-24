@@ -8,7 +8,7 @@ import { canArchive } from "./archive";
 import { crOf, FIXING, observedCr, type BuildState, type ChangeState } from "./board";
 import type { DecisionKind, DecisionRow } from "./decisionQueue";
 import type { Step } from "./deliverySteps";
-import { meproKey, type MeproCard } from "./mepro";
+import { taskKey, type MeproCard } from "./mepro";
 import { buildSaid, conflictSaid, line, threadSaid } from "./mrList";
 import { taskTitle } from "./projects";
 import type { Situation, TaskState } from "./taskState";
@@ -82,7 +82,7 @@ export function taskItems({ sessions, projects, cards, states, decisions, stepsO
     const row = decisions[at.get(session.id) ?? -1];
     const [state, steps, project] = [stateOf(session), stepsOf(session), projects.find((x) => x.id === session.projectId)];
     const stage = stageOf(steps, states[session.id]);
-    const key = session.card?.key ?? meproKey(session);
+    const key = taskKey(session);
     const where = whereOf(session, cards, {});
     return {
       id: session.id, session, project, state, stage, steps, row, key,

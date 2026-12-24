@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { ChangeRequest, ChangeState } from "./board";
 import { cardRows, cardTree, countCards, crState, lateParent } from "./cardList";
+import { decisionQueue } from "./decisionQueue";
 import { deliverySteps } from "./deliverySteps";
 import type { MeproCard } from "./mepro";
+import { taskState } from "./taskState";
 
 const card = (key: string, status: string, over: Partial<MeproCard> = {}): MeproCard => ({
   key, titulo: `Título ${key}`, tipo: "Tarefa", status, statusCategoria: /To Do|Ready for Dev/.test(status) ? "todo" : status === "Concluído" ? "done" : "in_progress",
@@ -20,7 +22,10 @@ type More = { mine?: MeproCard[]; states?: Record<string, ChangeState>; trees?: 
 const byKey = (cards: MeproCard[]) => Object.fromEntries(cards.map((c) => [c.key, c]));
 const rowsOf = (sessions: Session[], cards: MeproCard[], { mine = [], states = {}, trees = {} }: More = {}) => cardRows({
   sessions, cards: byKey(cards), mine, trees, states,
-  stepsOf: (s) => deliverySteps({ session: s, state: states[s.id], card: byKey(cards)[s.card?.key ?? ""], qa: true }),
+  stateOf: (s) => taskState({
+    session: s, decision: decisionQueue({ sessions: [s], mrs: states })[0],
+    steps: deliverySteps({ session: s, state: states[s.id], card: byKey(cards)[s.card?.key ?? ""], qa: true }),
+  }),
 });
 
 describe("cardRows", () => {
@@ -51,7 +56,7 @@ describe("cardRows", () => {
     const back = (b: "qa" | "reopened", status: string) => task("a", "PF-1", { mepro: { key: "PF-1", status, category: "in_progress", returns: 1, back: b } });
     const list = rowsOf([task("b", "PF-2"), back("reopened", "In Development")], [card("PF-1", "In Development"), card("PF-2", "In Development")]);
     expect(list.map((r) => [r.key, r.group, r.back])).toEqual([["PF-1", "back", "reopened"], ["PF-2", "dev", null]]);
-    expect(rowsOf([back("qa", "Return QA")], [card("PF-1", "Return QA")])[0]).toMatchObject({ back: "qa", here: { text: "Voltou do QA", tone: "danger" } });
+    expect(rowsOf([back("qa", "Return QA")], [card("PF-1", "Return QA")])[0]).toMatchObject({ back: "qa", here: { brief: "Voltou do QA", tone: "danger" } });
     // O histórico salvo, sozinho, não confirma a volta.
     expect(rowsOf([back("qa", "Return QA")], [card("PF-1", "In Development")])[0]).toMatchObject({ back: null, group: "dev" });
   });
@@ -73,18 +78,28 @@ describe("cardRows", () => {
 
   it("com a leitura dos cards em falha, mostra o último status mas não oferece mudar", () => {
     const c = card("PF-1", "In Development");
-    const list = cardRows({ sessions: [task("a", "PF-1")], cards: { "PF-1": c }, mine: [], trees: {}, states: { a: { cr: cr() } }, stepsOf: () => [], unverified: true });
+    const list = cardRows({ sessions: [task("a", "PF-1")], cards: { "PF-1": c }, mine: [], trees: {}, states: { a: { cr: cr() } }, stateOf: (s) => taskState({ session: s, steps: [] }), unverified: true });
     expect(list[0]).toMatchObject({ card: c, late: null, movable: false });
   });
 
-  it("diz como a tarefa está aqui, pela linha do tempo", () => {
+  it("diz como a tarefa está aqui, com o mesmo estado de Tarefas", () => {
     const here = (s: Partial<Session>, c?: Partial<ChangeRequest>) => rowsOf([task("a", "PF-1", s)], [card("PF-1", "In Development")], c ? { states: { a: { cr: cr(c) } } } : {})[0].here;
-    expect(here({ status: "working" })).toMatchObject({ text: "Trabalhando", tone: "working" });
-    expect(here({ status: "input" })).toMatchObject({ text: "Precisa de você", tone: "attention" });
-    expect(here({}, { ci: "failed" })).toMatchObject({ text: "CI falhou", tone: "danger" });
-    expect(here({}, { review: "approved" })).toMatchObject({ text: "Pronto para merge" });
-    expect(here({})).toMatchObject({ text: "Pronta", tone: "calm" });
+    expect(here({ status: "working" })).toMatchObject({ brief: "Trabalhando", tone: "run" });
+    expect(here({ status: "input" })).toMatchObject({ brief: "Pede resposta", tone: "attention" });
+    expect(here({}, { ci: "failed" })).toMatchObject({ brief: "CI falhou", tone: "danger" });
+    expect(here({}, { review: "approved" })).toMatchObject({ brief: "Falta o merge" });
+    expect(here({})).toMatchObject({ brief: "Pronta", tone: "calm" });
+    // Com dois motivos, vale o primeiro da fila, como nas outras telas.
+    const thread = { id: "t", author: "Marina", path: "a.cs", line: 3, body: "x", replies: 0, lastNote: 1, webUrl: "u" };
+    expect(here({}, { ci: "failed", threads: [thread] })).toMatchObject({ brief: "1 comentário", tone: "talk" });
     expect(rowsOf([], [], { mine: [card("PF-1", "In Development")] })[0].here).toBeNull();
+  });
+
+  it("card com tarefa aberta só pela branch não oferece começar de novo", () => {
+    const s = task("a", null, { branch: "feature/PF-1" });
+    expect(rowsOf([s], [], { mine: [card("PF-1", "To Do")] })).toMatchObject([{ key: "PF-1", session: { id: "a" }, group: "dev" }]);
+    // A tarefa criada do card vale mais que a branch de outra.
+    expect(rowsOf([s, task("b", "PF-1")], [], { mine: [card("PF-1", "To Do")] })[0].session?.id).toBe("b");
   });
 
   it("issue do Jira entra pela tarefa, sem status: a etapa vem da entrega", () => {

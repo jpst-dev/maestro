@@ -31,6 +31,19 @@ export function commitBlock({ changes, reviewed, picked, snapshot, unavailable }
   return null;
 }
 
+/** A lista conferida quando o Git mostra outra. `null` = o commit recusou: só a pessoa confirma a próxima. */
+export function followList(reviewed: Change[] | null, changes: Change[], follow: boolean): Change[] | null {
+  if (!reviewed) return changes.length ? null : changes;
+  return follow && !sameChanges(reviewed, changes) ? changes : reviewed;
+}
+
+/** Commit feito cujo envio falhou, à espera de "Tentar enviar de novo". */
+export type PendingPush = { sha: string; root: string; branch: string | null; error: string };
+
+/** O envio só pode ser repetido onde o commit foi feito. */
+export const retryPush = (pending: PendingPush | null, root: string, branch: string | null) =>
+  pending && pending.root === root && pending.branch === branch ? pending : null;
+
 /** Argumentos do commit. Sem a conferência completa, falha em vez de commitar às cegas. */
 export function commitArgs(check: CommitCheck): { expected: string[]; tree: string; paths: string[] | null } {
   const block = commitBlock(check);

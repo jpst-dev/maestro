@@ -20,7 +20,7 @@ const reviews = (over: Partial<BoardReviews> = {}): BoardReviews => ({ items: []
 function render(sessions: Session[], states: Record<string, ChangeState>, over: Partial<MergeRequestsProps> = {}) {
   const rows = changeRows({ sessions, states, builds: {}, stepsOf: (s) => deliverySteps({ session: s, state: states[s.id], qa: false }) });
   const noop = () => {};
-  return renderToStaticMarkup(<MergeRequests hidden={false} rows={rows} projects={[project]} cards={{}} request="MR" title="MRs no GitLab" connected loading={0} failed={0} checkedAt={null} refreshing={false}
+  return renderToStaticMarkup(<MergeRequests hidden={false} rows={rows} projects={[project]} cards={{}} request="MR" title="MRs no GitLab" cardUrl={(key) => "u/" + key} connected loading={0} failed={0} checkedAt={null} refreshing={false}
     railOnly={false} onRefresh={noop} onConnect={noop} onOpen={noop} onAction={noop} {...over} />);
 }
 const text = (html: string) => html.replace(/<svg.*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
@@ -32,6 +32,13 @@ it("separa os MRs por quem precisa agir, com contagem por filtro", () => {
   expect(at).toEqual([...at].sort((a, b) => a - b));
   expect(html).toContain("Fazer merge no GitLab");
   expect(html).not.toContain("ME.PRO PI-1 - ");
+});
+
+it("mostra o card da tarefa aberta pela branch, quando o ME.PRO o conhece", () => {
+  const s = tab("Frete", { branch: "feature/PF-7" });
+  const states = { Frete: { cr: cr({}) } };
+  expect(render([s], states)).not.toContain("Abrir o card PF-7");
+  expect(render([s], states, { cards: { "PF-7": { key: "PF-7", titulo: "Frete" } as never } })).toContain("Abrir o card PF-7");
 });
 
 it("sem sessões, dá para consultar os pedidos de revisão", () => {
