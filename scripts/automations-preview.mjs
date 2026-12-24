@@ -57,7 +57,7 @@ try {
     await nav.waitFor();
     if (await page.locator(".sidebar[data-collapsed]").count()) await page.locator(".sidebar-top button").first().click();
     await button("Tarefas").click();
-    const picker = page.locator(".list-tools .pick");
+    const picker = page.locator(".page-header .pick").last();
     if (me) {
       await picker.click();
       await page.getByRole("menuitemradio", { name: /PI-5877/ }).click();
@@ -409,15 +409,11 @@ try {
     const controls = page.locator(".tasks .feedback-controls");
     const safe = scenario === "account-error";
     if (safe) {
-      // O pedido abre no próprio cartão, um de cada vez.
-      const asks = page.locator(".task-card").getByRole("button", { name: "Ver comentários", exact: true });
-      await asks.nth(1).waitFor();
-      assert.equal(await asks.count(), 2);
-      for (const ask of await asks.all()) {
-        await ask.click();
-        await page.locator(".task-ask").getByText("Retomar e pedir ajustes").waitFor();
-        await page.keyboard.press("Escape");
-        await page.locator(".task-ask").waitFor({ state: "detached" });
+      // O botão do cartão abre Precisa de você naquela tarefa, com o pedido dela.
+      for (const key of ["PF-1234", "PI-6034"]) {
+        await page.locator(".task-card").filter({ hasText: key }).getByRole("button", { name: /^Resolver/ }).click();
+        await page.locator(".inbox-focus").filter({ hasText: key }).getByText("Retomar e pedir ajustes").waitFor();
+        await button("Tarefas").click();
       }
     } else {
       await controls.getByText(/Confira o projeto e a conta/).nth(1).waitFor();
@@ -447,9 +443,9 @@ try {
       const controls = offline.locator(".tasks .feedback-controls");
       if (rules) await controls.getByText(/Confira o projeto e a conta/).first().waitFor();
       else {
-        await offline.getByRole("button", { name: "Ver retorno", exact: true }).click();
-        await offline.locator(".task-ask").getByText(/Retomar e analisar retorno do QA/).waitFor();
-        await offline.keyboard.press("Escape");
+        await offline.locator(".task-card").filter({ hasText: "Voltou do QA" }).getByRole("button", { name: /^Resolver/ }).click();
+        await offline.locator(".inbox-focus").getByText(/Retomar e analisar retorno do QA/).waitFor();
+        await offline.getByRole("button",{name:"Tarefas",exact:true}).click();
       }
       await offline.evaluate(()=>window.preview.activity("r1","finished","Ok"));
       if (!rules) await controls.getByText(/Pedido enviado ao terminal/).first().waitFor();

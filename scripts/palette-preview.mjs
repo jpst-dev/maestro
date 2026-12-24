@@ -80,7 +80,7 @@ try {
   console.log("Arrows, task and empty result OK");
 
   // Páginas e ações.
-  for (const [text, heading] of [["precisa de", "(Bom|Boa)"], ["tarefas", "Tarefas"], [me ? "mrs no" : "prs no", me ? "MRs no GitLab" : "PRs no GitHub"], ["automa", "Automações"]]) {
+  for (const [text, heading] of [["precisa de", "(Precisa de você|Bom|Boa)"], ["tarefas", "Tarefas"], [me ? "mrs no" : "prs no", me ? "MRs no GitLab" : "PRs no GitHub"], ["automa", "Automações"]]) {
     await search(text);
     const action = palette.locator('[data-kind="action"]').first();
     await action.click();

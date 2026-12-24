@@ -6,28 +6,40 @@
 import type { Project, Session } from "../types";
 import { canArchive } from "./archive";
 import { crOf, FIXING, observedCr, type BuildState, type ChangeState } from "./board";
-import type { DecisionKind, DecisionRow } from "./decisionQueue";
+import { groupOf } from "./cardList";
+import type { DecisionRow } from "./decisionQueue";
 import type { Step } from "./deliverySteps";
-import { taskKey, type MeproCard } from "./mepro";
+import { taskKey, WAITING_BUILD, type MeproCard } from "./mepro";
 import { buildSaid, conflictSaid, line, threadSaid } from "./mrList";
 import { taskTitle } from "./projects";
-import type { Situation, TaskState } from "./taskState";
+import type { TaskState } from "./taskState";
 import { groupByWork, whereOf, type WorkKind } from "./work";
 
 export type Stage = "code" | "review" | "ready" | "qa" | "done";
 export const STAGE_NAME: Record<Stage, string> = { code: "Desenvolvendo", review: "Em revisão", ready: "Pronta para merge", qa: "Com o QA", done: "Concluída" };
-export const stagesFor = (qa: boolean): Stage[] => ["code", "review", "ready", ...(qa ? ["qa" as const] : []), "done"];
 
-/** Os filtros da página. Concluída não é parada: não falta fazer nada nela. */
-export type TaskFilter = Situation | "done";
-export const TASK_FILTERS: [TaskFilter, string][] = [["you", "Precisam de você"], ["merge", "Falta o merge"], ["work", "Trabalhando"], ["wait", "Esperando"], ["idle", "Paradas"], ["done", "Concluídas"]];
-export const taskFilter = (t: Pick<TaskItem, "state" | "stage">): TaskFilter => (t.state.situation === "idle" && t.stage === "done" ? "done" : t.state.situation);
+/** As colunas da página Tarefas. O que já entrou fica ao lado, em "Depois do merge". */
+export type BoardStage = Exclude<Stage, "qa" | "done">;
+export const BOARD: [BoardStage, string][] = [["code", "Desenvolvendo"], ["review", "Em revisão"], ["ready", "Prontas para merge"]];
+/** A coluna da tarefa; `null` depois do merge. O que o QA devolveu está de novo em desenvolvimento. */
+export function boardStage({ stage, session }: Pick<TaskItem, "stage" | "session">): BoardStage | null {
+  if (stage !== "qa" && stage !== "done") return stage;
+  return session.mepro?.back ? "code" : null;
+}
+
+/** Os filtros da página: só o que as colunas não dizem. */
+export type TaskFilter = "you" | "idle";
+export const TASK_FILTERS: [TaskFilter, string][] = [["you", "Precisam de você"], ["idle", "Paradas"]];
+/** Entregue não é parada: não falta fazer nada nela. */
+export const inFilter = (t: Pick<TaskItem, "state" | "stage">, id: TaskFilter) => t.state.situation === id && !(id === "idle" && t.stage === "done");
 
 /**
- * ask: responde ali mesmo. go: abre a tarefa no ponto do motivo. merge: abre o
- * MR lá fora. open: abre a tarefa (e retoma a pausada). archive: arquivar e limpar.
+ * queue: abre a tarefa em Precisa de você, onde ela se resolve. details: a base
+ * atrasada, nos Detalhes da tarefa. changes: abre as
+ * alterações, de onde sai o MR. merge: abre o MR lá fora. open: abre a tarefa (e
+ * retoma a pausada). archive: arquivar e limpar.
  */
-export type TaskAction = { kind: "ask" | "go" | "merge" | "archive" | "open"; label: string };
+export type TaskAction = { kind: "queue" | "details" | "changes" | "merge" | "archive" | "open"; label: string };
 export type TaskItem = {
   id: string; session: Session; project?: Project;
   state: TaskState; stage: Stage; steps: Step[];
@@ -48,23 +60,31 @@ function stageOf(steps: Step[], state: ChangeState | undefined): Stage {
   return step("review")?.state === "done" && (merge === "now" || merge === "you") && !conflictSaid(cr) ? "ready" : "review";
 }
 
-const VERB: Record<Exclude<DecisionKind, "input">, TaskAction> = {
-  uncertain: { kind: "go", label: "Conferir" }, opening: { kind: "ask", label: "Ver o erro" }, error: { kind: "ask", label: "Ver o erro" }, failed: { kind: "ask", label: "Ver envio" },
-  qa: { kind: "ask", label: "Ver retorno" }, review: { kind: "ask", label: "Ver comentários" }, ci: { kind: "ask", label: "Ver o erro" }, conflict: { kind: "ask", label: "Ver conflito" },
-  base: { kind: "go", label: "Abrir Detalhes" }, overlap: { kind: "go", label: "Ver comparação" }, result: { kind: "ask", label: "Ver resultado" },
-};
+/** O código mudou e o app já conferiu que não há MR. */
+const unsent = ({ kind, branch, usage }: Session, change: ChangeState | undefined) =>
+  !kind && !!branch && !!change && "cr" in change && !change.cr && (usage?.linesAdded ?? 0) + (usage?.linesRemoved ?? 0) > 0;
 
-function actionOf(session: Session, state: TaskState, stage: Stage, change: ChangeState | undefined, row?: DecisionRow): TaskAction | null {
-  if (row) {
-    const { kind, target } = row.reasons[0];
-    if (kind !== "input") return VERB[kind];
-    // Sem pedido estruturado, a única resposta é no terminal.
-    return { kind: target === "chat" ? "ask" : "go", label: "Responder" };
-  }
+type Scene = { session: Session; state: TaskState; stage: Stage; change: ChangeState | undefined; row?: DecisionRow; card?: MeproCard; request: "MR" | "PR" };
+function actionOf({ session, state, stage, change, row, card, request }: Scene): TaskAction | null {
+  const ship: TaskAction | null = unsent(session, change) ? { kind: "changes", label: `Revisar e abrir ${request}` } : null;
+  const merge: TaskAction | null = stage === "ready" && crOf(change) ? { kind: "merge", label: "Fazer merge" } : null;
+  if (row?.reasons[0].kind === "base") return { kind: "details", label: "Abrir Detalhes" };
+  if (row) return row.reasons[0].kind !== "result" ? { kind: "queue", label: "Resolver" } : merge ?? ship ?? { kind: "queue", label: "Ver resultado" };
   if (state.situation === "work") return null;
-  if (state.situation === "merge") return crOf(change) ? { kind: "merge", label: "Fazer merge" } : null;
-  if (stage === "done") return canArchive(session, crOf(change)) ? { kind: "archive", label: "Arquivar" } : null;
-  return session.status === "paused" && state.situation === "idle" ? { kind: "open", label: "Retomar" } : null;
+  if (state.situation === "merge") return merge;
+  const over = stage === "done" || (stage === "qa" && !!card && groupOf(card, null, null) === "released");
+  if (over) return canArchive(session, crOf(change)) ? { kind: "archive", label: "Arquivar" } : null;
+  if (state.situation !== "idle") return null;
+  return session.status === "paused" ? { kind: "open", label: "Retomar" } : ship;
+}
+
+/** Depois do merge: o que a tarefa pede ou, sem isso, onde a entrega está pelo status do card. */
+export function afterSaid({ state, session }: Pick<TaskItem, "state" | "session">, card?: MeproCard): string {
+  if (state.situation === "you" || state.situation === "work") return state.label;
+  if (!card?.status || session.card?.tracker === "jira") return "Mergeada";
+  if (card.status === WAITING_BUILD) return "Falta chegar ao trunk";
+  const group = groupOf(card, null, null);
+  return group === "qa" ? "No trunk, falta o QA" : group === "released" ? "O QA aprovou" : group === "done" ? "Concluída" : `Card ainda em ${card.status}`;
 }
 
 type Input = {
@@ -76,10 +96,12 @@ type Input = {
   decisions: DecisionRow[];
   stepsOf: (s: Session) => Step[];
   stateOf: (s: Session) => TaskState;
+  /** Como se chama o pedido onde a tarefa vai entrar. */
+  request?: "MR" | "PR";
 };
 
 /** As tarefas na ordem da página: a fila de Precisa de você, o que anda há mais tempo e, no fim, as paradas. */
-export function taskItems({ sessions, projects, cards, states, decisions, stepsOf, stateOf }: Input): TaskItem[] {
+export function taskItems({ sessions, projects, cards, states, decisions, stepsOf, stateOf, request = "MR" }: Input): TaskItem[] {
   const at = new Map(decisions.map((d, i) => [d.sessionId, i]));
   const items = sessions.map((session): TaskItem => {
     const row = decisions[at.get(session.id) ?? -1];
@@ -92,7 +114,7 @@ export function taskItems({ sessions, projects, cards, states, decisions, stepsO
       title: taskTitle(session, cards, project?.name),
       origin: where && { ...where.work, title: where.workTitle ?? where.work.key },
       since: row ? row.since : (state.situation === "work" ? session.workingSince : undefined) ?? session.statusAt,
-      action: actionOf(session, state, stage, states[session.id], row),
+      action: actionOf({ session, state, stage, change: states[session.id], row, card: cards[key ?? ""], request }),
     };
   });
   const rank = (t: TaskItem) => (t.row ? at.get(t.id)! : t.state.situation === "idle" ? Infinity : decisions.length);
@@ -100,12 +122,14 @@ export function taskItems({ sessions, projects, cards, states, decisions, stepsO
 }
 
 const FIXES = Object.values(FIXING);
+/** O que o Claude foi corrigir a pedido do app: "Resolvendo conflito". */
+export const fixingOf = (steps: Step[]): string => steps.find((x) => x.state === "run" && FIXES.includes(x.hint ?? ""))?.hint ?? "";
 
 /** O motivo em uma frase, para decidir sem abrir. O pedido do agente vem de `askSaid`, na hora de desenhar. */
 export function taskSaid({ session: s, row, state, key, steps }: TaskItem, change: ChangeState | undefined, builds: BuildState | undefined): string {
   const doing = line([s.todos?.total ? `${s.todos.done}/${s.todos.total}` : "", s.summary ?? ""].filter(Boolean).join(" · "));
   // Sem resumo do agente, vale o que ele foi corrigir a pedido do app.
-  if (!row) return state.situation === "work" ? doing || (steps.find((x) => x.state === "run" && FIXES.includes(x.hint ?? ""))?.hint ?? "") : "";
+  if (!row) return state.situation === "work" ? doing || fixingOf(steps) : "";
   const cr = crOf(change);
   if (row.group === 1 && s.status === "working" && doing) return doing;
   switch (row.reasons[0].kind) {
@@ -124,7 +148,7 @@ export function taskSaid({ session: s, row, state, key, steps }: TaskItem, chang
 
 export type GroupBy = "stage" | "work" | "project";
 export type TaskGroup = {
-  id: string; kind: "stage" | "pdd" | "story" | "bug" | "project" | "loose";
+  id: string; kind: "pdd" | "story" | "bug" | "project" | "loose";
   name: string; key?: string; project?: Project;
   items: TaskItem[];
   /** Tarefas da história (ou do PDD) que ainda não têm aba. */
@@ -138,17 +162,16 @@ export type TaskGroup = {
 };
 
 type GroupInput = {
-  cards: Record<string, MeproCard>; trees: Record<string, MeproCard[]>; projects: Project[]; stages: Stage[];
+  cards: Record<string, MeproCard>; trees: Record<string, MeproCard[]>; projects: Project[];
   /** Com filtro ou busca: só o que tem tarefa à vista, sem "a abrir". */
   narrowed: boolean;
   /** Maestros abertos: o PDD aparece mesmo antes da primeira tarefa. */
   maestros: Session[];
 };
 
-export function taskGroups(items: TaskItem[], by: GroupBy, { cards, trees, projects, stages, narrowed, maestros }: GroupInput): TaskGroup[] {
+export function taskGroups(items: TaskItem[], by: Exclude<GroupBy, "stage">, { cards, trees, projects, narrowed, maestros }: GroupInput): TaskGroup[] {
   const pick = (list: Session[]) => { const ids = new Set(list.map((s) => s.id)); return items.filter((t) => ids.has(t.id)); };
   const full = (g: TaskGroup) => g.items.length > 0 || g.toOpen > 0;
-  if (by === "stage") return stages.map((id): TaskGroup => ({ id, kind: "stage", name: STAGE_NAME[id], items: items.filter((t) => t.stage === id), toOpen: 0 })).filter(full);
   if (by === "project") return projects.map((project): TaskGroup => ({ id: project.id, kind: "project", name: project.name, project, items: items.filter((t) => t.session.projectId === project.id), toOpen: 0 })).filter(full);
   const { pdds, bugs, loose } = groupByWork([...items.map((t) => t.session), ...(narrowed ? [] : maestros)], cards, trees, narrowed);
   return [

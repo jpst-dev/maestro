@@ -4,7 +4,7 @@ import { feedbackKey, type Build, type BuildState, type ChangeRequest, type Chan
 import { decisionQueue } from "./decisionQueue";
 import { deliverySteps } from "./deliverySteps";
 import type { MeproCard } from "./mepro";
-import { stagesFor, taskGroups, taskItems, taskSaid, type TaskItem } from "./taskList";
+import { afterSaid, boardStage, taskGroups, taskItems, taskSaid, type TaskItem } from "./taskList";
 import { taskState } from "./taskState";
 
 const SHA = "a".repeat(40);
@@ -48,9 +48,27 @@ describe("etapa da tarefa", () => {
     expect(one(session("a", { status: "input" }), { mrs: { a: cr({ review: "approved" }) } })).toMatchObject({ stage: "ready", state: { situation: "you" } });
   });
 
-  it("a coluna do QA só existe onde há QA", () => {
-    expect(stagesFor(true)).toEqual(["code", "review", "ready", "qa", "done"]);
-    expect(stagesFor(false)).toEqual(["code", "review", "ready", "done"]);
+  it("no quadro, a mergeada sai das colunas e a que o QA devolveu volta para Desenvolvendo", () => {
+    const at = (s: Partial<Session>, mr: Partial<ChangeRequest>) => boardStage(one(session("a", s), { mrs: { a: cr(mr) }, qa: true }));
+    expect(at({}, {})).toBe("review");
+    expect(at({}, { state: "merged" })).toBeNull();
+    expect(at({ status: "input" }, { state: "merged" })).toBeNull();
+    expect(at({ mepro: { back: "qa" } as never }, { state: "merged" })).toBe("code");
+  });
+
+  it("depois do merge, diz o que falta pelo status do card", () => {
+    const said = (status: string, statusCategoria = "in_progress") => {
+      const c = card("PF-1", { status, statusCategoria } as Partial<MeproCard>);
+      return afterSaid(one(session("a", { card: { key: "PF-1", url: "u" } }), { mrs: { a: cr({ state: "merged" }) }, cards: { "PF-1": c }, qa: true }), c);
+    };
+    expect(said("Waiting for Build")).toBe("Falta chegar ao trunk");
+    expect(said("Ready for Testing")).toBe("No trunk, falta o QA");
+    expect(said("LIBERADO EM STG")).toBe("O QA aprovou");
+    expect(said("Concluído", "done")).toBe("Concluída");
+    expect(said("In Review")).toBe("Card ainda em In Review");
+    expect(afterSaid(one(session("a"), { mrs: { a: cr({ state: "merged" }) } }))).toBe("Mergeada");
+    // O que pede a pessoa vem antes de onde o card está.
+    expect(afterSaid(one(session("a", { status: "error" }), { mrs: { a: cr({ state: "merged" }) } }))).toBe("Erro na sessão");
   });
 });
 
@@ -64,23 +82,38 @@ describe("ordem e ação", () => {
     expect(list.map((t) => t.since)).toEqual([90, 1, 10, 50, 1]);
   });
 
-  it("cada motivo tem um botão só, com o verbo do que fazer", () => {
+  it("o que pede a pessoa leva à fila; o resto se faz em um clique", () => {
     const label = (s: Partial<Session>, world?: World) => one(session("a", s), world).action;
-    expect(label({ status: "error" })).toEqual({ kind: "ask", label: "Ver o erro" });
-    expect(label({ status: "finished", unseen: true })).toEqual({ kind: "ask", label: "Ver resultado" });
-    expect(label({ mepro: { back: "qa" } as never }, { qa: true })).toEqual({ kind: "ask", label: "Ver retorno" });
-    expect(label({}, { mrs: { a: cr({ threads: [thread] }) } })).toEqual({ kind: "ask", label: "Ver comentários" });
-    expect(label({}, { mrs: { a: cr({ ci: "failed" }) } })).toEqual({ kind: "ask", label: "Ver o erro" });
+    const queue = { kind: "queue", label: "Resolver" };
+    expect(label({ status: "error" })).toEqual(queue);
+    expect(label({ status: "input", tool: "Bash" })).toEqual(queue);
+    expect(label({ mepro: { back: "qa" } as never }, { qa: true })).toEqual(queue);
+    expect(label({}, { mrs: { a: cr({ threads: [thread] }) } })).toEqual(queue);
+    expect(label({}, { mrs: { a: cr({ ci: "failed" }) } })).toEqual(queue);
+    expect(label({ status: "finished", unseen: true })).toEqual({ kind: "queue", label: "Ver resultado" });
+    // A base atrasada só se vê nos Detalhes: vai direto, sem passar pela fila.
+    expect(label({}, { states: { a: { cr: cr(), baseNotice: { key: "base:1", label: "2 commits atrás" } } } })).toEqual({ kind: "details", label: "Abrir Detalhes" });
     expect(label({}, { mrs: { a: cr({ review: "approved" }) } })).toEqual({ kind: "merge", label: "Fazer merge" });
+    // Aprovado, o próximo passo é o merge, mesmo com um resultado que ninguém abriu.
+    expect(label({ status: "finished", unseen: true }, { mrs: { a: cr({ review: "approved" }) } })).toEqual({ kind: "merge", label: "Fazer merge" });
     expect(label({}, { mrs: { a: cr({ state: "merged" }) } })).toEqual({ kind: "archive", label: "Arquivar" });
     expect(label({ status: "paused" })).toEqual({ kind: "open", label: "Retomar" });
     expect(label({ status: "working" })).toBeNull();
     expect(label({})).toBeNull();
   });
 
-  it("pedido que só o terminal responde leva até ele, sem caixa no cartão", () => {
-    // Sem pedido estruturado na fila, a única resposta é no terminal.
-    expect(one(session("a", { status: "input", tool: "Bash" })).action).toEqual({ kind: "go", label: "Responder" });
+  it("código pronto sem MR leva às alterações, só quando se sabe que não há MR", () => {
+    const usage = { linesAdded: 12, linesRemoved: 3 } as never;
+    const ship = { kind: "changes", label: "Revisar e abrir MR" };
+    const label = (s: Partial<Session>, state?: ChangeState) => one(session("a", { usage, ...s }), { states: state ? { a: state } : {} }).action;
+    expect(label({ status: "finished", unseen: true }, { cr: null })).toEqual(ship);
+    expect(label({}, { cr: null })).toEqual(ship);
+    expect(label({ status: "working" }, { cr: null })).toBeNull();
+    expect(label({ usage: undefined }, { cr: null })).toBeNull();
+    for (const state of [undefined, { loading: true } as const, { error: "401" }, { unsupported: true } as const]) expect(label({}, state)).toBeNull();
+    expect(label({ status: "error" }, { cr: null })).toEqual({ kind: "queue", label: "Resolver" });
+    expect(label({ kind: "investigation" }, { cr: null })).toBeNull();
+    expect(label({ status: "paused" }, { cr: null })).toEqual({ kind: "open", label: "Retomar" });
   });
 
   it("MR de outra pessoa não oferece merge nem arquivar", () => {
@@ -123,7 +156,7 @@ describe("agrupar", () => {
     session("a", { work: pdd, parent: "PI-2", card: { key: "PI-3", url: "u" } }),
     session("b", { work: { key: "PF-1", kind: "bug" }, projectId: "q" }), session("c"),
   ], { cards });
-  const by = (group: "stage" | "work" | "project", narrowed = false, maestros: Session[] = []) => taskGroups(list, group, { cards, trees, projects, stages: stagesFor(true), narrowed, maestros });
+  const by = (group: "work" | "project", narrowed = false, maestros: Session[] = []) => taskGroups(list, group, { cards, trees, projects, narrowed, maestros });
 
   it("por PDD e história, com o que falta abrir", () => {
     const [first, bug, loose] = by("work");
@@ -141,19 +174,18 @@ describe("agrupar", () => {
 
   it("PDD só com o maestro aberto mostra o que falta abrir", () => {
     const m = session("m", { kind: "maestro", work: pdd });
-    const groups = taskGroups([], "work", { cards, trees, projects, stages: stagesFor(true), narrowed: false, maestros: [m] });
+    const groups = taskGroups([], "work", { cards, trees, projects, narrowed: false, maestros: [m] });
     expect(groups).toMatchObject([{ key: "PI-1", items: [], toOpen: 3 }]);
   });
 
   it("tarefa do PDD fora das histórias aparece antes delas", () => {
     const direct = items([session("d", { work: pdd })], { cards });
-    const [g] = taskGroups(direct, "work", { cards, trees, projects, stages: stagesFor(true), narrowed: true, maestros: [] });
+    const [g] = taskGroups(direct, "work", { cards, trees, projects, narrowed: true, maestros: [] });
     expect(g.kids).toEqual([]);
     expect(g.direct!.map((t) => t.id)).toEqual(["d"]);
   });
 
-  it("por projeto e por etapa, sem grupo vazio", () => {
+  it("por projeto, sem grupo vazio", () => {
     expect(by("project").map((g) => [g.name, g.items.length])).toEqual([["loja-web", 2], ["api", 1]]);
-    expect(by("stage").map((g) => [g.name, g.items.length])).toEqual([["Desenvolvendo", 3]]);
   });
 });

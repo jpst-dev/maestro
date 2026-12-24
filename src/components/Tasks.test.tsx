@@ -3,12 +3,14 @@ import { sameModes } from "../lib/feedback";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ArchivedSession } from "../lib/archive";
-import type { ChangeRequest, ChangeState } from "../lib/board";
+import { feedbackKey, type ChangeRequest, type ChangeState } from "../lib/board";
 import { decisionQueue } from "../lib/decisionQueue";
 import { deliverySteps } from "../lib/deliverySteps";
 import { EDITION } from "../lib/edition";
 import type { MeproCard } from "../lib/mepro";
 import { addRequest, closeRequest } from "../lib/permissions";
+import type { CardRow } from "../lib/cardList";
+import { composeInbox, type ReviewItem } from "../lib/reviewInbox";
 import { taskState } from "../lib/taskState";
 import type { Project, Session } from "../types";
 import { Tasks } from "./Tasks";
@@ -29,88 +31,146 @@ const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
 function render(sessions: Session[], states: Record<string, ChangeState> = {}, over: Partial<ComponentProps<typeof Tasks>> = {}, requests?: ReadonlyMap<string, "card" | "terminal">) {
   const noop = () => {};
   const decisions = decisionQueue({ sessions, mrs: states, requests });
-  const stepsOf = (s: Session) => deliverySteps({ session: s, state: states[s.id], card: over.cards?.[s.id], qa: false });
+  const cardOf = (s: Session) => over.cards?.[s.card?.key ?? s.id];
+  const stepsOf = (s: Session) => (s.kind === "maestro" ? [] : deliverySteps({ session: s, state: states[s.id], card: cardOf(s), qa: !!cardOf(s) }));
   return renderToStaticMarkup(
-    <Tasks hidden={false} projects={[project, other]} sessions={sessions} cards={{}} trees={{}} decisions={decisions} stepsOf={stepsOf}
+    <Tasks hidden={false} projects={[project, other]} sessions={sessions} cards={{}} trees={{}} decisions={decisions} inbox={composeInbox(decisions, over.reviews ?? [])} reviews={[]} cardRows={[]} titles={{ mrs: "MRs no GitLab", cards: "Cards no ME.PRO" }}
+      onInbox={noop} onReview={noop} onMrs={noop} onCards={noop} onStartCard={noop} stepsOf={stepsOf}
       stateOf={(s) => taskState({ session: s, steps: stepsOf(s), decision: decisions.find((d) => d.sessionId === s.id) })}
       ask={{ states, builds: {}, feedbackModes: sameModes("button"), overrides: new Map(), request: "MR", onOpen: noop, onTerminal: noop, onRetry: noop, onChanges: noop, onSeen: noop, onFeedback: noop, onFeedbackAction: noop }}
       connected checkedAt={null} refreshing={false} onRefresh={noop} onConnect={noop} onOpen={noop} onArchive={noop} onNewTask={noop} onOpenMaestro={noop} menuFor={() => []} railOnly={false} archivedSignal={0}
       archived={[]} onForget={noop} onHistory={() => undefined} {...over} />,
   );
 }
-/** Texto de cada coluna do quadro, pela etapa. */
-const column = (html: string, name: string) => html.match(new RegExp(`<section[^>]*aria-label="${name}[^"]*".*?</section>`))?.[0] ?? "";
+/** Uma parte da página, pelo nome: coluna do quadro ou bloco ao lado. */
+const part = (html: string, name: string) => html.match(new RegExp(`<section[^>]*aria-label="${name}[^"]*".*?</section>`))?.[0] ?? "";
 const buttons = (html: string) => [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1].replace(/<[^>]+>/g, "").trim());
+const plain = (html: string) => html.replace(/<svg.*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+const cardOf = (html: string, id: string) => html.match(new RegExp(`<article[^>]*data-task="${id}".*?</article>`))?.[0] ?? "";
+const review = (id: string, over: Partial<ReviewItem> = {}): ReviewItem => ({ id, projectId: "p", projectName: "loja-web", iid: 40, title: `Revisão ${id}`, author: "Paula", url: "u", revision: "r", cardMatch: { keys: [] }, works: [], stale: false, done: false, ...over } as unknown as ReviewItem);
+const mine = (key: string, status: string, group: CardRow["group"], over: Partial<CardRow> = {}): CardRow => ({ key, group, card: { key, titulo: `Card ${key}`, status, statusCategoria: "todo", tipo: "Bug" } as MeproCard, session: null, back: null, late: null, movable: true, here: null, cr: null, ...over });
 
-it("cada tarefa fica na etapa da entrega; etapa vazia vira uma tira", () => {
-  const html = render([session("a", { status: "working" }), session("b"), session("c")], { b: { cr: cr() }, c: { cr: cr({ review: "approved" }) } });
-  expect(column(html, "Desenvolvendo")).toContain("Tarefa a");
-  expect(column(html, "Em revisão")).toContain("Tarefa b");
-  expect(column(html, "Pronta para merge")).toContain("Tarefa c");
-  expect(html).toContain('aria-label="Concluída, nenhuma tarefa"');
-  expect(html.includes("Com o QA")).toBe(EDITION.mepro);
+it("cada tarefa fica na coluna da etapa dela, e a coluna vazia diz que está vazia", () => {
+  const html = render([session("a", { status: "working" }), session("b")], { b: { cr: cr() } });
+  expect(part(html, "Desenvolvendo")).toContain("Tarefa a");
+  expect(part(html, "Em revisão")).toContain("Tarefa b");
+  expect(html).toContain('aria-label="Prontas para merge, nenhuma tarefa"');
+  expect(plain(part(html, "Prontas para merge"))).toContain("Nenhum MR aprovado");
 });
 
-it("o cartão diz o projeto por extenso, com o número do card embaixo do título", () => {
-  const html = render([session("a", { status: "working", card: { key: "LOJA-1", url: "u" } }), session("parada", { card: { key: "LOJA-2", url: "u" } })]);
-  const cards = html.match(/<article.*?<\/article>/g)!;
-  for (const [i, key] of ["LOJA-1", "LOJA-2"].entries()) {
-    expect(cards[i]).toMatch(/class="task-project"[^>]*>loja-web</);
-    expect(cards[i].indexOf(`mono">${key}<`)).toBeGreaterThan(cards[i].indexOf('class="task-open"'));
-  }
-});
-
-it("os filtros contam cada tarefa uma vez e escondem a situação vazia", () => {
-  const html = render([session("a", { status: "input" }), session("b", { status: "working" }), session("c")]);
-  expect(html).toMatch(/Todas <span>3</);
+it("depois do merge a tarefa sai do quadro e vai para o lado, com o que falta", () => {
+  const card = { key: "PF-1", status: "Waiting for Build", statusCategoria: "in_progress", titulo: null } as MeproCard;
+  const html = render([session("a", { card: { key: "PF-1", url: "u" } }), session("b"), session("c", { status: "input" })],
+    { a: { cr: cr({ state: "merged" }) }, b: { cr: cr({ state: "merged" }) }, c: { cr: cr({ state: "merged" }) } }, { cards: { "PF-1": card } });
+  const after = part(html, "Depois do merge");
+  expect(plain(after)).toMatch(/Tarefa a .*Falta chegar ao trunk/);
+  expect(plain(after)).toMatch(/Tarefa b .*Mergeada .*Arquivar/);
+  // O que pede a pessoa continua à vista e contado.
+  expect(plain(after)).toMatch(/Tarefa c .*Resolver/);
   expect(html).toMatch(/Precisam de você <span>1</);
-  expect(html).toMatch(/Trabalhando <span>1</);
-  expect(html).toMatch(/Paradas <span>1</);
-  expect(html).not.toContain("Falta o merge");
-  expect(html).not.toContain("Arquivadas");
+  expect(html).not.toContain('class="task-card"');
 });
 
-it("o pedido aparece no cartão, com o comando e um botão para responder ali", () => {
-  addRequest({ id: 1, session: "a", toolName: "Bash", toolInput: { command: "npm test\nnpm run build" }, suggestions: null });
+it("o cartão diz o projeto por extenso e leva ao card pelo número dele", () => {
+  const html = render([session("a", { card: { key: "LOJA-1", url: "u" } })]);
+  expect(cardOf(html, "a")).toMatch(/class="task-project"[^>]*>loja-web</);
+  expect(cardOf(html, "a")).toMatch(/<button[^>]*aria-label="Abrir o card LOJA-1"[^>]*>.*?LOJA-1/);
+});
+
+it("os filtros são só os que as colunas não dizem", () => {
+  const html = render([session("a", { status: "input" }), session("b", { status: "working" }), session("c"), session("d")], { d: { cr: cr({ state: "merged" }) } });
+  expect(html).toMatch(/Todas <span>4</);
+  expect(html).toMatch(/Precisam de você <span>1</);
+  // Entregue não conta como parada.
+  expect(html).toMatch(/Paradas <span>1</);
+  for (const gone of ["Trabalhando <span", "Falta o merge", "Concluídas", "Arquivadas", "Quadro", "Lista"]) expect(html).not.toContain(gone);
+});
+
+it("o cartão mostra o motivo e manda resolver em Precisa de você, sem responder ali", () => {
+  addRequest({ id: 1, session: "a", toolName: "Bash", toolInput: { command: "npm test" }, suggestions: null });
   const html = render([session("a", { status: "input" })], {}, {}, new Map([["a", "card"]]));
-  expect(html).toContain("Quer rodar um comando");
-  expect(html).toContain("<code>npm test npm run build</code>");
-  expect(buttons(html)).toContain("Autorizar");
-  // A decisão só existe dentro da caixa: nada no cartão aprova com um clique.
+  expect(plain(cardOf(html, "a"))).toContain("Quer rodar um comando");
+  expect(buttons(cardOf(html, "a"))).toContain("Resolver");
+  expect(html).not.toContain('aria-haspopup="dialog"');
   expect(html).not.toContain("Permitir");
 });
 
-it("pedido só do terminal não ganha caixa de resposta", () => {
-  const html = render([session("a", { status: "input", tool: "Bash" })]);
-  expect(buttons(html)).toContain("Responder");
-  expect(html).not.toContain('aria-haspopup="dialog"');
+it("Agora: a fila inteira com a mesma conta da lateral, e um botão só de destaque", () => {
+  const html = render([session("a", { status: "input" }), session("b")], {}, { reviews: [review("r1"), review("r2")] });
+  const now = part(html, "Agora");
+  expect(plain(now)).toMatch(/3 esperam você .*1 para decidir, 2 para revisar .*Tarefa a .*Resolver a fila/);
+  expect(html.match(/btn-accent/g)).toHaveLength(1);
+  expect(plain(part(render([session("a", { status: "input" })]), "Agora"))).toContain("1 espera você");
 });
 
-it("tarefa mergeada que pede algo continua à vista, na etapa dela", () => {
-  const html = render([session("a", { status: "input" })], { a: { cr: cr({ state: "merged" }) } });
-  expect(column(html, "Concluída")).toContain("Tarefa a");
-  expect(html).toMatch(/Precisam de você <span>1</);
+it("Agora: o que o Claude faz, com os passos só quando ele tem uma lista", () => {
+  const html = render([session("a", { status: "working", summary: "Editando frete.ts", todos: { done: 3, total: 5 }, usage: { linesAdded: 12, linesRemoved: 4 } as never }), session("b", { status: "working" }),
+    session("m", { kind: "maestro", status: "working", work: { key: "PI-1", kind: "pdd" } })], {}, { cards: { "PI-1": { key: "PI-1", titulo: "Alçada" } as MeproCard } });
+  const now = part(html, "Agora");
+  expect(plain(now)).toMatch(/Tarefa a .*Trabalhando .*Editando frete.ts .*3 de 5 passos .*\+12 −4/);
+  expect(now.match(/role="progressbar"/g)).toHaveLength(1);
+  expect(plain(now)).toContain("Maestro de Alçada");
+  // O que Agora já diz não se repete no cartão.
+  expect(cardOf(html, "a")).not.toContain("Editando frete.ts");
+  expect(plain(cardOf(html, "a"))).toContain("Trabalhando");
 });
 
-it("paradas ficam no fim da coluna, em cartão menor", () => {
-  const html = column(render([session("parada"), session("a", { status: "working", summary: "Editando frete.ts" })]), "Desenvolvendo");
+it("Agora diz o que o Claude foi corrigir, e não só que trabalha", () => {
+  const conflict = cr({ conflict: true });
+  const html = render([session("a", { status: "working", summary: "Lendo frete.ts", feedback: { key: feedbackKey("conflict", conflict), at: 1 } })], { a: { cr: conflict } });
+  expect(plain(part(html, "Agora"))).toMatch(/Resolvendo conflito .*Lendo frete.ts/);
+});
+
+it("sem fila e sem ninguém trabalhando, Agora não aparece", () => {
+  expect(render([session("a")])).not.toContain('aria-label="Agora"');
+});
+
+it("muita gente trabalhando: as primeiras e um botão para o resto", () => {
+  const html = render([1, 2, 3, 4, 5].map((n) => session(`w${n}`, { status: "working", workingSince: n })));
+  expect(part(html, "Agora").match(/class="now-tile"/g)).toHaveLength(3);
+  expect(buttons(html)).toContain("Mostrar mais 2");
+});
+
+it("código pronto sem MR oferece abrir", () => {
+  const html = render([session("a", { status: "finished", unseen: true, usage: { linesAdded: 9, linesRemoved: 0 } as never })], { a: { cr: null } });
+  expect(buttons(cardOf(html, "a"))).toContain("Revisar e abrir MR");
+});
+
+it("ao lado, os MRs de colegas e os cards da sprint sem tarefa", () => {
+  const html = render([session("a")], {}, { reviews: [review("r1")], cardRows: [mine("PF-1", "To Do", "ready"), mine("PF-2", "In Development", "dev"), mine("PF-3", "Ready for Testing", "qa")] });
+  expect(plain(part(html, "Para você revisar"))).toMatch(/1 .*Revisão r1 .*!40 .*de Paula .*Revisar/);
+  const next = plain(part(html, "Para começar"));
+  expect(next).toMatch(/2 .*Card PF-1 .*Começar .*Card PF-2 .*Criar tarefa/);
+  expect(next).not.toContain("PF-3");
+  // O link leva o nome da página de destino.
+  expect(part(html, "Para começar")).toContain('aria-label="Abrir Cards no ME.PRO"');
+  expect(part(render([session("a")], {}, { cardRows: [mine("LOJA-1", "To Do", "ready")], titles: { mrs: "PRs no GitHub", cards: "Issues no Jira" } }), "Para começar")).toContain(">Issues<");
+});
+
+it("bloco vazio ao lado não aparece", () => {
+  const html = render([session("a")]);
+  for (const name of ["Para você revisar", "Para começar", "Depois do merge"]) expect(part(html, name)).toBe("");
+});
+
+it("parada fica no fim da coluna, sem cor", () => {
+  const html = part(render([session("parada"), session("a", { status: "working" })]), "Desenvolvendo");
   expect(html.indexOf("Tarefa a")).toBeLessThan(html.indexOf("Tarefa parada"));
-  expect(html).toMatch(/Paradas <span>1</);
-  expect(html).toContain("Editando frete.ts");
+  expect(cardOf(html, "parada")).toContain('data-calm="true"');
+  // "Pronta", a palavra da lateral, aqui se leria como tarefa acabada.
+  expect(plain(cardOf(html, "parada"))).toMatch(/Parada .*Sem card/);
+  expect(cardOf(html, "parada")).not.toContain("Pronta");
 });
 
 it("a base atrasada continua à mão quando outro motivo vem antes", () => {
   const states: Record<string, ChangeState> = { a: { cr: cr(), baseNotice: { key: "base:1", label: "2 commits atrás de main" } } };
-  expect(render([session("a")], states)).toContain('aria-label="Abrir Detalhes · 2 commits atrás de main"');
-  const both = render([session("a", { status: "error", unseen: true, error: "Caiu" })], states);
-  expect(buttons(both)).toContain("Ver o erro");
-  expect(both).toContain('aria-label="Abrir Detalhes · 2 commits atrás de main"');
+  expect(plain(cardOf(render([session("a")], states), "a"))).toContain("2 commits atrás de main");
+  expect(render([session("a", { status: "error", unseen: true, error: "Caiu" })], states)).toContain('aria-label="Abrir Detalhes · 2 commits atrás de main"');
 });
 
 it("MR que não deu para ler não vira 'sem MR' em silêncio", () => {
   const html = render([session("a")], { a: { error: "401 Unauthorized" } });
   expect(html).toContain("Não consegui ler o MR de 1 tarefa");
-  expect(column(html, "Desenvolvendo")).toContain("MR não lido");
+  expect(part(html, "Desenvolvendo")).toContain("MR não lido");
 });
 
 it("deploy não confirmado só depois de conferir esta tarefa e este merge", () => {
@@ -136,56 +196,38 @@ it("sem tarefa, convida a abrir uma", () => {
   expect(buttons(html)).toContain("Nova tarefa");
 });
 
-it("em lista, uma linha por tarefa, com a etapa no título do grupo", () => {
-  saved.set("tasksLayout", "list");
-  const html = render([session("a", { status: "working" }), session("b")], { b: { cr: cr() } });
-  expect(html).toContain('aria-pressed="true">');
-  expect(html).toMatch(/<h2>Em revisão <span>1<\/span><\/h2>/);
-  expect(html).not.toContain("Pronta para merge");
-  expect(html).toContain("#7");
-});
-
-it("a Lista tem o acompanhamento do MR em uma coluna e só mostra a etapa quando o grupo não a diz", () => {
-  saved.set("tasksLayout", "list");
-  const side = { a: { cr: cr({ ci: "failed", review: "changes" }) }, b: { cr: cr({ number: 8, ci: "running", comments: 2 }) } };
-  const heads = (html: string) => [...html.match(/task-head.*?<section/)![0].matchAll(/<span[^>]*>([^<]+)</g)].map((m) => m[1]);
-  const html = render([session("a"), session("b", { status: "working" })], side);
-  expect(heads(html)).toEqual(["Tarefa", "Agora", "MR", "Acompanhamento", "Há"]);
-  expect(html).toMatch(/#8<.*?aria-label="CI: CI rodando".*?aria-label="Comentários: 2 comentários"/);
-  saved.set("tasksGroup", "project");
-  const grouped = render([session("a"), session("b")], side);
-  expect(heads(grouped)).toEqual(["Tarefa", "Agora", "Etapa", "MR", "Acompanhamento", "Há"]);
-  expect(grouped).toMatch(/class="task-stage"[^>]*>Em revisão</);
-});
-
-it("o cartão acompanha o MR: CI, aprovação e comentários, sempre no mesmo lugar", () => {
+it("o cartão acompanha o MR: CI, comentários, aprovação e merge, sempre com nome", () => {
   const html = render([session("a", { status: "working" }), session("b", { status: "working" }), session("c")],
     { a: { cr: cr({ ci: "passed", review: "approved", approvedBy: ["marina"], comments: 3 }) }, b: { cr: null }, c: { cr: cr({ ci: "failed", review: "changes" }) } });
-  const card = (id: string) => html.match(new RegExp(`<article[^>]*data-task="${id}".*?</article>`))![0];
-  for (const text of ["#7", "CI", "Comentários", "3", "Aprovação", "Merge"]) expect(card("a")).toContain(`>${text}<`);
-  expect(card("a")).toContain('aria-label="Aprovação: Aprovado por marina"');
-  expect(card("b")).not.toMatch(/cr-chip|cr-track|task-foot/);
-  // O segundo motivo já está nos sinais do MR: o estado fica com um só.
-  expect(card("c")).toContain('aria-label="CI: CI falhou"');
-  expect(card("c")).not.toContain("decision-extra");
+  for (const text of ["#7", "CI", "Comentários", "3", "Aprovação", "Merge"]) expect(cardOf(html, "a")).toContain(`>${text}<`);
+  expect(cardOf(html, "a")).toContain('aria-label="Aprovação: Aprovado por marina"');
+  expect(cardOf(html, "b")).not.toMatch(/cr-chip|cr-track/);
+  // A linha do tempo já diz que o CI falhou e que pediram mudanças: o cartão não repete.
+  expect(cardOf(html, "c")).toContain('aria-label="CI: CI falhou"');
+  expect(cardOf(html, "c")).not.toContain("task-state");
+  expect(buttons(cardOf(html, "c"))).toContain("Resolver");
   // Nada de símbolo sem nome.
   expect(html).not.toMatch(/task-dots|<i data-tone/);
 });
 
-it("na Lista, a etapa recolhe e um filtro mostra o que achou", () => {
-  saved.set("tasksLayout", "list");
-  saved.set("tasksFolded", '["review"]');
-  const html = render([session("a"), session("b")], { b: { cr: cr() } });
-  expect(html).toMatch(/aria-expanded="false" aria-label="Mostrar Em revisão"/);
-  expect(html).toContain("Tarefa a");
-  expect(html).not.toContain("Tarefa b");
+it("o que a linha do tempo não diz continua escrito", () => {
+  const said = (over: Partial<ChangeRequest>, s: Partial<Session> = {}) => plain(cardOf(render([session("a", s)], { a: { cr: cr(over) } }), "a"));
+  expect(said({ conflict: true })).toContain("Conflito");
+  expect(said({ draft: true })).toContain("Rascunho");
+  expect(said({ ci: "failed" }, { status: "error" })).toContain("Erro na sessão");
+  expect(cardOf(render([session("a")], { a: { cr: cr() } }), "a")).not.toContain("task-state");
 });
 
-it("o título do grupo conta as tarefas em palavras", () => {
+it("o título do grupo conta as tarefas em palavras, com as que já entraram", () => {
   saved.set("tasksGroup", "project");
-  const html = render([session("a", { status: "input" }), session("b"), session("c", { projectId: "q" })]);
+  const html = render([session("a", { status: "input" }), session("b"), session("d"), session("c", { projectId: "q" })], { d: { cr: cr({ state: "merged" }) } });
   const said = [...html.matchAll(/<span class="task-said">(.*?)<\/span><span class="spacer"/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
-  expect(said).toEqual(["2 tarefas · 1 precisa de você", "1 tarefa"]);
+  expect(said).toEqual(["3 tarefas · 1 precisa de você · 1 depois do merge", "1 tarefa"]);
+});
+
+it("no grupo do projeto, o cartão não repete o projeto", () => {
+  saved.set("tasksGroup", "project");
+  expect(cardOf(render([session("a")]), "a")).not.toContain("task-project");
 });
 
 it("por PDD e história no ME; por projeto nas duas edições", () => {
@@ -211,11 +253,4 @@ it("o campo Filtrar diz o que procura e mostra o atalho", () => {
   const html = render([session("a")]);
   expect(html).toContain('aria-label="Filtrar tarefas por título, card, branch ou projeto"');
   expect(html).toContain('<kbd aria-hidden="true">/</kbd>');
-});
-
-it("concluída não conta como parada", () => {
-  const html = render([session("a"), session("b")], { b: { cr: cr({ state: "merged" }) } });
-  const filter = (name: string) => html.replace(/<svg.*?<\/svg>/g, "").match(new RegExp(`>${name} <span>(\\d+)<`))?.[1];
-  expect(filter("Paradas")).toBe("1");
-  expect(filter("Concluídas")).toBe("1");
 });

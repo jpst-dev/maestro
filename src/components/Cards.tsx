@@ -53,6 +53,9 @@ export type CardsProps = CardActions & {
   /** Lê a descrição e os comentários de um card. Só no clique. */
   read: (key: string, jira: boolean) => Promise<CardDetails>;
   publish: (key: string, text: string) => Promise<void>;
+  /** Card que outra página pediu para abrir; atendido, `onAsked` limpa o pedido. */
+  asked?: string | null;
+  onAsked?: () => void;
 };
 
 type Filter = CardSection | "all" | "late" | "bugs";
@@ -172,6 +175,11 @@ export function Cards(p: CardsProps) {
     setSeen((s) => saveSeen(s, key));
     if (!read[key]?.reading) load(key, p.rows.find((r) => r.key === key)?.session?.card?.tracker === "jira");
   };
+  useEffect(() => {
+    if (!p.asked) return;
+    if (selected !== p.asked) select(p.asked);
+    p.onAsked?.();
+  }, [p.asked]);
   const close = useCallback(() => {
     setSelected((key) => {
       if (key) requestAnimationFrame(() => page.current?.querySelector<HTMLElement>(`[data-card="${key}"]`)?.focus());
