@@ -1,4 +1,3 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { taskPolicy, mergedSuggestion } from "../lib/ruleRuntime";
 import type { RuleBook } from "../lib/automationApi";
@@ -8,15 +7,16 @@ import { feedbacksFor, modeOf } from "../lib/feedback";
 import { describeTool, toolDetail } from "../lib/chat";
 import { ago } from "../lib/glance";
 import { mrEvent, nextStatus, WAITING_BUILD, type MeproCard, type MeproEvent } from "../lib/mepro";
-import { crSigns, line, type CrSign } from "../lib/mrList";
+import { crTrack, line } from "../lib/mrList";
 import { questionsOf, useRequests, type OpenRequest } from "../lib/permissions";
 import { inboxLook } from "../lib/reviewInbox";
 import { STAGE_NAME, taskSaid, type GroupBy, type TaskItem } from "../lib/taskList";
 import type { Session } from "../types";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
 import { CrChip } from "./CardParts";
+import { CrTrack } from "./CrTrack";
 import { FeedbackControls } from "./FeedbackControls";
-import { BugIcon, CardNavIcon, CellIcon, PddIcon } from "./Icons";
+import { BugIcon, CardNavIcon, PddIcon } from "./Icons";
 import { DecisionLabel } from "./DecisionLabel";
 import { TaskAsk, type AskPage } from "./InboxFocus";
 import { Monogram } from "./Monogram";
@@ -86,21 +86,6 @@ function ActionButton(p: Props) {
   return <button type="button" className="btn btn-small btn-primary" aria-label={base ? `Abrir Detalhes · ${base}` : undefined} data-tip={action.kind === "merge" ? "Abre o MR para você fazer o merge lá" : undefined} onClick={run}>{action.label}</button>;
 }
 
-/** Os sinais do MR por extenso. O build de fora abre a página dele. */
-export function CrSigns({ signs }: { signs: CrSign[] }) {
-  if (!signs.length) return null;
-  return (
-    <span className="task-signs">
-      {signs.map((x) => {
-        const said = <><CellIcon kind={x.icon} /><span>{x.text}</span></>;
-        return x.url
-          ? <button key={x.id} type="button" className="task-sign" data-tone={x.tone} data-tip={x.tip} onClick={() => void openUrl(x.url!)}>{said}</button>
-          : <span key={x.id} className="task-sign" data-tone={x.tone} title={x.tip}>{said}</span>;
-      })}
-    </span>
-  );
-}
-
 /** O que mais a tarefa tem a dizer: leitura que falhou, base atrasada, aviso em andamento e regra atendida. */
 function extras(p: Props): { notes: ReactNode; menu: MenuItem[] } {
   const { session, row, key } = p.task;
@@ -151,14 +136,14 @@ function useTask(p: Props) {
   const why = said.text && <span className="task-why" title={said.text}>{said.mono ? <code>{said.text}</code> : said.text}</span>;
   const seen = observedCr(p.ask.states[task.id]);
   const cr = seen?.state === "closed" ? null : seen;
-  const signs = cr ? crSigns(cr, p.ask.builds[task.id]) : [];
-  // CI, build e revisão já estão nos sinais do MR: como segundo motivo, seriam repetição.
+  const points = cr ? crTrack(cr, p.ask.builds[task.id], task.steps.find((x) => x.id === "merge")) : [];
+  // CI, build e revisão já estão na linha do tempo do MR: como segundo motivo, seriam repetição.
   const row = task.row && { ...task.row, reasons: task.row.reasons.filter((r, i) => !i || (r.kind !== "ci" && r.kind !== "review")) };
   const chip = cr && <CrChip cr={cr} said={cr.state === "merged" || "ref"} />;
   const look = <span className="task-state" data-tone={state.tone}><TaskGlyph state={state} /><span><DecisionLabel label={state.label} row={row} /></span></span>;
   const { notes, menu } = extras(p);
   const more = <ActionMenu label={`Mais ações de ${task.title}`} tip="Mais ações" items={[...menu, ...p.menuFor(task.session)]} />;
-  return { state, open, why, look, when, notes, more, chip, signs };
+  return { state, open, why, look, when, notes, more, chip, points };
 }
 
 const Key = ({ task }: { task: TaskItem }) => <span className={task.key ? "task-key mono" : "task-key"}>{task.key ?? "Sem card"}</span>;
@@ -189,7 +174,7 @@ export function TaskCard(p: Props) {
       {!calm && t.look}
       {t.why}
       {t.notes}
-      {!calm && <CrSigns signs={t.signs} />}
+      {!calm && <CrTrack points={t.points} />}
       {!calm && (t.chip || task.action) && <span className="task-foot">{t.chip}<ActionButton {...p} /></span>}
     </article>
   );
@@ -215,7 +200,7 @@ export function TaskRow(p: Props) {
       <span className="task-now">{t.look}{t.why}{t.notes}</span>
       {by !== "stage" && <span className="task-stage" data-stage={task.stage}>{STAGE_NAME[task.stage]}</span>}
       <span className="task-cr">{t.chip}</span>
-      <span className="task-checks">{(["ci", "review"] as const).map((part) => <span key={part} className={`task-${part}`}><CrSigns signs={t.signs.filter((x) => x.part === part)} /></span>)}</span>
+      <span className="task-track"><CrTrack points={t.points} /></span>
       <span className="task-when">{t.when}</span>
       <span className="task-end"><ActionButton {...p} />{t.more}</span>
     </article>

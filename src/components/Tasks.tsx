@@ -211,7 +211,7 @@ export function Tasks(p: TasksProps) {
     <div className="task-list">
       <div className="task-row task-head" aria-hidden="true">
         <span /><span>Tarefa</span><span>Agora</span>
-        {by !== "stage" && <span className="task-stage">Etapa</span>}<span className="task-cr">{p.ask.request}</span><span className="task-checks"><span className="task-ci">CI</span><span className="task-review">Revisão</span></span>
+        {by !== "stage" && <span className="task-stage">Etapa</span>}<span className="task-cr">{p.ask.request}</span><span className="task-track">Acompanhamento</span>
         <span className="task-when">Há</span><span />
       </div>
       {by === "stage" ? groups.map((g) => {

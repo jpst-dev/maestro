@@ -145,16 +145,16 @@ it("em lista, uma linha por tarefa, com a etapa no título do grupo", () => {
   expect(html).toContain("#7");
 });
 
-it("a Lista tem CI e Revisão em colunas e só mostra a etapa quando o grupo não a diz", () => {
+it("a Lista tem o acompanhamento do MR em uma coluna e só mostra a etapa quando o grupo não a diz", () => {
   saved.set("tasksLayout", "list");
   const side = { a: { cr: cr({ ci: "failed", review: "changes" }) }, b: { cr: cr({ number: 8, ci: "running", comments: 2 }) } };
   const heads = (html: string) => [...html.match(/task-head.*?<section/)![0].matchAll(/<span[^>]*>([^<]+)</g)].map((m) => m[1]);
   const html = render([session("a"), session("b", { status: "working" })], side);
-  expect(heads(html)).toEqual(["Tarefa", "Agora", "MR", "CI", "Revisão", "Há"]);
-  expect(html).toMatch(/#8<.*?>CI rodando<.*?>Sem aprovação<.*?>2 comentários</);
+  expect(heads(html)).toEqual(["Tarefa", "Agora", "MR", "Acompanhamento", "Há"]);
+  expect(html).toMatch(/#8<.*?aria-label="CI: CI rodando".*?aria-label="Comentários: 2 comentários"/);
   saved.set("tasksGroup", "project");
   const grouped = render([session("a"), session("b")], side);
-  expect(heads(grouped)).toEqual(["Tarefa", "Agora", "Etapa", "MR", "CI", "Revisão", "Há"]);
+  expect(heads(grouped)).toEqual(["Tarefa", "Agora", "Etapa", "MR", "Acompanhamento", "Há"]);
   expect(grouped).toMatch(/class="task-stage"[^>]*>Em revisão</);
 });
 
@@ -162,10 +162,11 @@ it("o cartão acompanha o MR: CI, aprovação e comentários, sempre no mesmo lu
   const html = render([session("a", { status: "working" }), session("b", { status: "working" }), session("c")],
     { a: { cr: cr({ ci: "passed", review: "approved", approvedBy: ["marina"], comments: 3 }) }, b: { cr: null }, c: { cr: cr({ ci: "failed", review: "changes" }) } });
   const card = (id: string) => html.match(new RegExp(`<article[^>]*data-task="${id}".*?</article>`))![0];
-  for (const text of ["#7", "CI passou", "Aprovado por marina", "3 comentários"]) expect(card("a")).toContain(`>${text}<`);
-  expect(card("b")).not.toMatch(/cr-chip|task-signs|task-foot/);
+  for (const text of ["#7", "CI", "Comentários", "3", "Aprovação", "Merge"]) expect(card("a")).toContain(`>${text}<`);
+  expect(card("a")).toContain('aria-label="Aprovação: Aprovado por marina"');
+  expect(card("b")).not.toMatch(/cr-chip|cr-track|task-foot/);
   // O segundo motivo já está nos sinais do MR: o estado fica com um só.
-  expect(card("c")).toContain(">CI falhou<");
+  expect(card("c")).toContain('aria-label="CI: CI falhou"');
   expect(card("c")).not.toContain("decision-extra");
   // Nada de símbolo sem nome.
   expect(html).not.toMatch(/task-dots|<i data-tone/);

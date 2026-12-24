@@ -101,20 +101,37 @@
 :is(.task-card, .card-tile, .task-row) .feedback-controls { padding: 0 0 0 calc(18px + var(--space-2)); border: none; background: none; }
 .task-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-2); min-height: var(--control-sm); margin-top: var(--space-1); }
 .task-foot .btn { margin-left: auto; padding-inline: var(--space-2); }
-/* O acompanhamento do MR: cada sinal com desenho, nome e cor. */
-.task-signs { display: flex; flex-wrap: wrap; gap: 2px var(--space-3); min-width: 0; margin-top: var(--space-1); padding-left: 2px; }
-.task-sign { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; height: 20px; padding: 0; border: none; border-radius: var(--radius-xs); background: none; color: var(--text-secondary); font: inherit; font-size: var(--text-sm); white-space: nowrap; }
-.task-sign svg { flex-shrink: 0; }
-.task-sign > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-button.task-sign { position: relative; z-index: 1; cursor: pointer; }
-button.task-sign:hover { text-decoration: underline; }
-.task-sign[data-tone="success"] { color: var(--success-text); }
-.task-sign[data-tone="danger"] { color: var(--danger-text); }
-.task-sign[data-tone="talk"] { color: var(--merged); }
-.task-sign[data-tone="working"] { color: var(--working); }
-/* Na Lista, um sinal embaixo do outro. */
-.task-row .task-signs { flex-direction: column; flex-wrap: nowrap; align-items: flex-start; gap: 0; margin: 0; padding: 0; }
-.task-checks { display: contents; }
+/* O acompanhamento do MR: uma linha fina, um ponto por etapa e o nome embaixo. */
+.cr-track { --dot: 16px; display: flex; min-width: 0; margin-top: var(--space-2); font-size: var(--text-xs); line-height: 14px; }
+.cr-point { --line: var(--border-strong); position: relative; flex: 1 1 auto; display: flex; justify-content: center; color: var(--muted); }
+/* As pontas encostam nas bordas do cartão; as do meio dividem o resto. */
+.cr-point:is(:first-child, :last-child) { flex: none; }
+.cr-point::before, .cr-point::after { content: ""; position: absolute; top: calc(var(--dot) / 2 - 0.5px); height: 1px; background: var(--border-strong); }
+.cr-point::before { left: 0; right: calc(50% + var(--dot) / 2 + 3px); }
+.cr-point::after { left: calc(50% + var(--dot) / 2 + 3px); right: 0; }
+.cr-point:first-child::before, .cr-point:last-child::after { display: none; }
+.cr-point > * { position: relative; z-index: 1; display: grid; min-width: var(--dot); justify-items: center; gap: 3px; padding: 0; border: none; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; white-space: nowrap; }
+.cr-point > button { cursor: pointer; }
+.cr-point > button:hover > span { text-decoration: underline; }
+.cr-point i { --dot-color: var(--faint); display: grid; place-items: center; box-sizing: border-box; min-width: var(--dot); height: var(--dot); border: 1.5px solid var(--dot-color); border-radius: var(--radius-pill); color: var(--dot-color); font-size: 10px; font-style: normal; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+.cr-point i svg { width: 10px; height: 10px; stroke-width: 3; }
+.cr-point[data-state="todo"] i { width: 10px; min-width: 0; height: 10px; margin: 3px 0; }
+.cr-point[data-state="seen"] i { --dot-color: var(--text-secondary); border-color: var(--border-strong); }
+.cr-point[data-state="now"] i { --dot-color: var(--accent); }
+.cr-point[data-state="run"] i { --dot-color: var(--working); border-color: color-mix(in srgb, var(--working) 30%, transparent); border-top-color: var(--working); animation: spin 1.4s linear infinite; }
+.cr-point[data-state="done"] i { --dot-color: var(--success); border-color: transparent; background: color-mix(in srgb, var(--success) 20%, transparent); }
+.cr-point[data-state="fail"] i { --dot-color: var(--danger-text); border-color: transparent; background: color-mix(in srgb, var(--danger) 26%, transparent); }
+.cr-point[data-state="warn"] i { --dot-color: var(--attention-text); border-color: transparent; background: color-mix(in srgb, var(--attention) 24%, transparent); }
+.cr-point[data-state="talk"] i { --dot-color: var(--merged); border-color: transparent; background: color-mix(in srgb, var(--merged) 24%, transparent); }
+.cr-point[data-state="done"]::after, .cr-point[data-state="done"] + .cr-point::before { background: color-mix(in srgb, var(--success) 45%, transparent); }
+/* Só o que pede atenção ganha cor no nome. */
+.cr-point[data-state="fail"] { color: var(--danger-text); }
+.cr-point[data-state="warn"] { color: var(--attention-text); }
+.cr-point[data-state="talk"] { color: var(--merged); }
+.cr-point[data-state="run"] { color: var(--working); }
+.cr-point[data-state="now"] { color: var(--text-secondary); }
+.task-row .cr-track { margin: 0; }
+@media (prefers-reduced-motion: reduce) { .cr-point[data-state="run"] i { animation: none; } }
 .task-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-sm); }
 .task-line .btn { flex-shrink: 0; }
 .task-line .task-what { gap: 2px; }
@@ -123,8 +140,8 @@ button.task-sign:hover { text-decoration: underline; }
 :is(.task-card, .card-tile)[data-calm] :is(.task-open, .card-open) { -webkit-line-clamp: 1; font-size: var(--text-md); font-weight: 400; color: var(--text-secondary); }
 
 /* ----- Lista ----- */
-.tasks .list-scroll { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 80px 132px 172px 48px 172px; }
-.tasks .list-scroll:not([data-by="stage"]) { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 108px 80px 132px 172px 172px; }
+.tasks .list-scroll { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 72px 216px 48px 172px; }
+.tasks .list-scroll:not([data-by="stage"]) { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 112px 72px 216px 172px; }
 .tasks .list-scroll:not([data-by="stage"]) .task-row > .task-when { display: none; }
 .task-row { position: relative; display: grid; grid-template-columns: var(--row); align-items: center; gap: 0 var(--space-3); min-height: 56px; padding: var(--space-2) var(--space-4) var(--space-2) var(--space-5); border-bottom: 1px solid var(--border); }
 .task-row:not(.task-head):hover { background-image: linear-gradient(var(--hover), var(--hover)); }
@@ -136,7 +153,7 @@ button.task-sign:hover { text-decoration: underline; }
 .task-row .task-state > span:last-child { white-space: normal; overflow-wrap: anywhere; }
 .task-row .task-from > .task-key { flex: none; }
 .task-row .task-from > .task-project { flex-shrink: 0; max-width: 44%; }
-:is(.task-stage, .task-cr, .task-ci, .task-review) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.task-stage, .task-cr) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-row:not(.task-head) .task-stage { color: var(--text-secondary); font-size: var(--text-sm); }
 .decision-extra[data-tone="danger"] { color: var(--danger-text); }
 .decision-extra[data-tone="talk"] { color: var(--merged); }
@@ -164,10 +181,8 @@ button.task-sign:hover { text-decoration: underline; }
 
 @container session-panel (max-width: 1080px) {
   .pick-label { display: none; }
-  .tasks .list-scroll { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 64px 160px 148px; }
-  .tasks .list-scroll:not([data-by="stage"]) { --row: 20px minmax(0, 1fr) minmax(0, 1fr) 92px 64px 160px 148px; }
-  .task-checks { display: flex; flex-direction: column; min-width: 0; }
-  .task-head .task-checks { flex-direction: row; gap: var(--space-3); }
+  .tasks .list-scroll { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 60px 200px 148px; }
+  .tasks .list-scroll:not([data-by="stage"]) { --row: 20px minmax(0, 1fr) minmax(0, 1fr) 92px 60px 192px 148px; }
   .task-row { gap: var(--space-2); padding-inline: var(--space-3); }
   .task-row > .task-when, .task-row .task-from > :is(svg, b, span:not(.task-project, .task-key)) { display: none; }
   .task-row .task-from > .task-project { flex-shrink: 1; max-width: none; }
@@ -179,7 +194,7 @@ button.task-sign:hover { text-decoration: underline; }
 }
 @container session-panel (max-width: 804px) {
   .tasks .list-scroll, .tasks .list-scroll:not([data-by="stage"]) { --row: 20px minmax(0, 1fr) minmax(0, 1fr) 148px; }
-  .task-row > :is(.task-stage, .task-cr, .task-checks) { display: none; }
+  .task-row > :is(.task-stage, .task-cr, .task-track) { display: none; }
 }
 @container session-panel (max-width: 760px) {
   .tasks .list-tools > div:first-child .btn { padding-inline: var(--space-2); }

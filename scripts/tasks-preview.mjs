@@ -96,8 +96,16 @@ try {
   }
   // O cartão e o botão dele cabem na coluna.
   assert(await cards.evaluateAll((all) => all.every((el) => el.scrollWidth <= el.clientWidth + 1)), "nada vaza do cartão");
+  // A linha do tempo do MR: sempre os quatro pontos, com o nome à vista e sem um nome em cima do outro.
+  const tidy = () => page.locator(".cr-track").evaluateAll((all) => all.every((track) => {
+    const names = [...track.querySelectorAll(".cr-point > * > span")];
+    const boxes = names.map((x) => x.getBoundingClientRect());
+    return names.map((x) => x.textContent).join() === "CI,Comentários,Aprovação,Merge" && boxes.every((b, i) => !i || b.left >= boxes[i - 1].right + 4);
+  }));
+  assert(await page.locator(".task-card .cr-track").count() > 0 && await tidy(), "linha do tempo no cartão");
   await button("Lista").click();
   assert.equal(await rows.count(), total);
+  assert(await tidy(), "linha do tempo na lista");
   // A escolha fica para a próxima abertura.
   await page.reload();
   await page.locator(".task-header h1").waitFor();

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { Build, BuildState, ChangeRequest, ChangeState } from "./board";
-import { deliverySteps } from "./deliverySteps";
-import { changeRows, crSigns, MR_GROUPS, countOpen, requestCell, requestSteps, requestTitle } from "./mrList";
+import { deliverySteps, type Step } from "./deliverySteps";
+import { changeRows, crTrack, MR_GROUPS, countOpen, requestCell, requestSteps, requestTitle } from "./mrList";
 import type { ReviewItem } from "./reviewInbox";
 
 const SHA = "a".repeat(40);
@@ -124,29 +124,30 @@ describe("requestSteps", () => {
   it("pedido desatualizado não diz que é a vez da pessoa", () => expect(of({ stale: true })[2]).toMatchObject({ state: "now", hint: "Desatualizado" }));
 });
 
-describe("crSigns", () => {
-  const sha = "a".repeat(40);
-  const base = { provider: "gitlab", number: 1, title: "", state: "open", draft: false, webUrl: "", targetBranch: "main", headSha: sha, conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed" } as ChangeRequest;
-  const texts = (more: Partial<ChangeRequest>, builds?: BuildState) => crSigns({ ...base, ...more }, builds).map((x) => `${x.tone}:${x.text}`);
-  const thread = { id: "t", author: "Ana", path: null, line: null, body: "", replies: 0, lastNote: 1, webUrl: "" };
+describe("crTrack", () => {
+  const track = (more: Partial<ChangeRequest>, builds?: BuildState, merge?: Partial<Step>) => crTrack(cr(more), builds, merge && ({ id: "merge", label: "Merge", state: "todo", ...merge } as Step));
+  const seen = (...args: Parameters<typeof track>) => track(...args).map((x) => `${x.label}:${x.state}${x.count ? `:${x.count}` : ""}`);
 
-  it("CI, aprovação e comentários, cada um com o nome escrito", () => {
-    expect(texts({})).toEqual(["success:CI passou", "calm:Sem aprovação"]);
-    expect(texts({ ci: "running", draft: true })).toEqual(["working:CI rodando", "calm:Rascunho"]);
-    expect(texts({ ci: "failed", review: "changes", comments: 1 })).toEqual(["danger:CI falhou", "talk:Mudanças pedidas", "calm:1 comentário"]);
-    expect(texts({ ci: "none", review: "approved", approvedBy: ["Marina Lopes"], comments: 4, threads: [thread, thread] })).toEqual(["success:Aprovado por Marina", "talk:2 comentários"]);
-    expect(texts({ ci: "none", review: "approved", approvedBy: ["a", "b"] })).toEqual(["success:2 aprovações"]);
-    expect(texts({ ci: "none", review: "approved" })).toEqual(["success:Aprovado"]);
-    // Uma aprovação já dada aparece mesmo quando o projeto pede mais de uma.
-    expect(texts({ ci: "none", approvedBy: ["rafa.costa"] })).toEqual(["success:Aprovado por rafa"]);
+  it("CI, Comentários, Aprovação e Merge, sempre os quatro e nessa ordem", () => {
+    expect(seen({})).toEqual(["CI:done", "Comentários:todo", "Aprovação:todo", "Merge:todo"]);
+    expect(seen({ ci: "running", comments: 3 })).toEqual(["CI:run", "Comentários:seen:3", "Aprovação:todo", "Merge:todo"]);
+    expect(seen({ ci: "failed", threads: [thread, thread], comments: 5, review: "changes" })).toEqual(["CI:fail", "Comentários:talk:2", "Aprovação:talk", "Merge:todo"]);
+    expect(seen({ review: "approved", approvedBy: ["marina"] }, undefined, { state: "now", hint: "Pronto para merge" })).toEqual(["CI:done", "Comentários:todo", "Aprovação:done", "Merge:now"]);
+    expect(seen({ conflict: true }, undefined, { state: "you", tone: "attention", hint: "Conflito" })[3]).toBe("Merge:warn");
   });
 
-  it("cada build de fora com o próprio nome; o de outro commit não conta como resultado", () => {
-    const build = (over: object) => ({ provider: "teamcity", config: "c", name: "API", id: "1", number: "9", ci: "failed", webUrl: "u", revision: sha, statusText: "2 testes", ...over }) as Build;
-    const signs = crSigns({ ...base, ci: "none" }, { builds: [build({}), build({ provider: "jenkins", ci: "passed", revision: "b".repeat(40) })], error: null });
-    expect(signs.map((x) => x.text)).toEqual(["TeamCity falhou", "Jenkins aguardando", "Sem aprovação"]);
-    expect(signs[0]).toMatchObject({ part: "ci", url: "u", tip: "API #9: 2 testes" });
+  it("a dica diz por extenso o que o ponto resume", () => {
+    const tips = (more: Partial<ChangeRequest>) => track(more).map((x) => x.tip);
+    expect(tips({ approvedBy: ["marina", "rafa"], review: "approved", comments: 1 })).toEqual(["CI passou", "1 comentário", "Aprovado por marina, rafa", "Ainda não"]);
+    expect(tips({ ci: "none", draft: true, threads: [thread], comments: 4 })).toEqual(["Sem CI neste MR", "1 comentário a resolver, 4 no total", "Rascunho, ainda sem aprovação", "Ainda não"]);
   });
 
-  it("depois do merge não há mais o que acompanhar", () => expect(texts({ state: "merged" })).toEqual([]));
+  it("os builds de fora entram no CI: vale o pior, e o ponto abre o build dele", () => {
+    const [ci] = track({ ci: "passed" }, { builds: [build({ provider: "teamcity", name: "API", webUrl: "tc" }), build({ config: "k", ci: "passed", webUrl: "jk" })], error: null });
+    expect(ci).toMatchObject({ state: "fail", url: "tc", tip: "CI passou. TeamCity falhou (API #984: 2 testes). Jenkins passou (Core #984: 2 testes)" });
+    // O resultado de outro commit não vale para este.
+    expect(track({ ci: "passed" }, { builds: [build({ revision: "b".repeat(40) })], error: null })[0]).toMatchObject({ state: "todo", tip: expect.stringContaining("Jenkins aguardando") });
+  });
+
+  it("depois do merge não há mais o que acompanhar", () => expect(seen({ state: "merged" })).toEqual([]));
 });
