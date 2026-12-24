@@ -9,12 +9,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Session } from "../types";
 import { statusLabel } from "../lib/attention";
 import { agentName, codexEffortLabel, isCodex } from "../lib/codex";
-import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, observedCr, crKind, crOf, crRef, type BuildState, type Ci, type ChangeState } from "../lib/board";
+import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, observedCr, crKind, crOf, crRef, type Build, type BuildState, type Ci, type ChangeState } from "../lib/board";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { ModelMenu } from "./ModelMenu";
 import { ThreadList } from "./ThreadList";
 import { feedbacksFor, modeOf, type Feedback, type FeedbackModes } from "../lib/feedback";
-import { CheckIcon, CopyIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
+import { CloseIcon, FilesIcon, HistoryIcon, TodoIcon, PddIcon, DiffIcon, CheckIcon, CopyIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
 import { footerShells, latestTodos } from "../lib/chat";
 import { terminalScreen } from "../lib/terminals";
 import { useChatItems, useTranscript } from "../lib/chatStore";
@@ -25,6 +25,8 @@ import { unread, type SessionLog } from "../lib/sessionHistory";
 import { SessionTimeline } from "./SessionHistory";
 
 type Props = {
+  onClose: () => void;
+  onCode: (path: string, line: number) => void;
   /** O que o Maestro viu mudar nesta sessão. */
   history: SessionLog | undefined;
   /** Abre o histórico completo, com o seletor das outras sessões. */
@@ -80,7 +82,7 @@ const FOLDS_KEY = "summary.folds";
 /** Formato antigo: só a lista das recolhidas. */
 const CLOSED_KEY = "summary.closed";
 
-function useFolds(reveal?: SummaryTarget): [Folds, (id: string) => void] {
+function useFolds(reveal?: SummaryTarget | "data"): [Folds, (id: string) => void] {
   const [folds, setFolds] = useState(() => readFolds(localStorage.getItem(FOLDS_KEY), localStorage.getItem(CLOSED_KEY)));
   // Abrir um destino da fila não altera a preferência salva pelo usuário.
   useEffect(() => {
@@ -97,13 +99,19 @@ function useFolds(reveal?: SummaryTarget): [Folds, (id: string) => void] {
   return [folds, toggle];
 }
 
+const FOLD_ICONS: Record<string, () => ReactElement> = {
+  pr: PullRequestIcon, task: TodoIcon, data: PddIcon, changes: DiffIcon, overlap: FilesIcon, activity: HistoryIcon, history: HistoryIcon,
+};
+
 /** Seção dos Detalhes que abre e fecha pelo título; `meta` fica visível mesmo fechada. */
 function Fold({ id, title, meta, hint, folds, onToggle, children }: { id: string; title: string; meta?: ReactNode; hint?: string; folds: Folds; onToggle: (id: string) => void; children: ReactNode }) {
   const open = isFoldOpen(folds, id);
+  const Icon = FOLD_ICONS[id];
   return (
     <section className="summary-fold" data-fold={id} data-open={open}>
       <button type="button" className="summary-fold-h" aria-expanded={open} onClick={() => onToggle(id)} data-tip={hint ?? (open ? "Recolher" : "Mostrar")}>
         <DropdownIcon />
+        {Icon && <Icon />}
         <h3 className="summary-h">{title}</h3>
         {meta != null && <span className="summary-fold-meta">{meta}</span>}
       </button>
@@ -230,11 +238,9 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
 }
 
 /**
- * Detalhes da tarefa: uma linha por fato (card, MR, branch, base, agente,
- * contexto, tempo) e, embaixo, o plano do agente, a revisão com CI, a correção
- * automática e o histórico. Cada seção recolhe pelo título.
+ * Revisão e CI antes do plano. Dados do projeto recolhidos, modelo e contexto sempre à mão.
  */
-export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
+export function SessionSummary({ onClose, onCode, baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -248,7 +254,8 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
   const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
   const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} modes={feedbackModes} held={held} onSend={onFeedback} onAction={onFeedbackAction} />;
-  const [folds, toggle] = useFolds(reveal);
+  const target = reveal === "task" && session.kind !== "maestro" ? "data" : reveal;
+  const [folds, toggle] = useFolds(target);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -260,14 +267,14 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   const lastSeq = history?.events[history.events.length - 1]?.seq ?? 0;
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!reveal || !isFoldOpen(folds, reveal)) return;
-    const selector = reveal === "feedback" ? ".details-fix" : reveal === "task" ? ".details-rows" : `[data-fold="${reveal}"]`;
+    if (!target || !isFoldOpen(folds, target)) return;
+    const selector = target === "feedback" ? ".details-fix" : target === "task" ? ".details-rows" : `[data-fold="${target}"]`;
     const section = root.current?.querySelector<HTMLElement>(selector);
     // TerminalView focuses the tab on the next frame when switching sessions.
     if (reveal === "base") requestAnimationFrame(() => section?.focus({preventScroll:true}));
     section?.scrollIntoView({ block: "start" });
     onRevealed?.();
-  }, [reveal, folds, onRevealed]);
+  }, [reveal, target, folds, onRevealed]);
   const items = useChatItems(session.id);
   const entries = useTranscript(session.id);
   const todos = latestTodos(items);
@@ -311,7 +318,7 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   const level = ctx == null ? undefined : contextLevel(ctx);
   const todoDone = todos?.filter((t) => t.status === "completed").length ?? 0;
   const canCompact = session.status === "idle" || session.status === "finished";
-  const review = cr?.review === "approved" ? `Aprovado${cr.approvedBy.length ? ` por ${cr.approvedBy.join(", ")}` : ""}` : cr?.review === "changes" ? "Mudanças pedidas" : "Esperando review";
+  const review = cr?.review === "approved" ? `Aprovado${cr.approvedBy.length ? ` por ${cr.approvedBy.join(", ")}` : ""}` : cr?.review === "changes" ? "Mudanças pedidas" : "Aguardando revisão";
 
   const doneBase = !!notice && !baseDetails.noBase && notice.kind === "current" && !changed;
   const branchDiff = totals ? <Diff {...totals} /> : null;
@@ -319,54 +326,144 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
     ? <span data-tip="Troque modelo e esforço no terminal do Codex, com /model.">{[u?.model ?? session.launch?.model ?? "Modelo padrão", codexEffortLabel(u?.effort ?? session.launch?.effort)].filter(Boolean).join(" · ")}</span>
     : session.status === "exited"
       ? <span>{u?.model ?? "Encerrado"}</span>
-      : <ModelMenu session={session} onCommand={onCommand} compact />;
+      : <ModelMenu session={session} onCommand={onCommand} compact up={!maestro} />;
 
-  return (
-    <div className="summary" ref={root}>
-      <dl className="details-rows">
-        {!maestro && session.card && (
-          <Row label="Card">
-            <button type="button" className="details-link mono" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
-              {session.card.key} <LinkIcon />
-            </button>
-          </Row>
-        )}
-        {!maestro && card?.status && <Row label="Status"><span className="details-pill">{card.status}</span></Row>}
-        {!maestro && session.branch && (
-          <Row label={cr ? crKind(cr.provider) : request}>
-            {cr ? (
-                <button type="button" className="details-link mono" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir no ${cr.provider === "gitlab" ? "GitLab" : "GitHub"}`}>
-                  {crRef(cr)} <LinkIcon />
-                </button>
-            ) : loading ? (
-              <span className="muted">Procurando…</span>
-            ) : error ? (
-              <span className="summary-warn">{error}</span>
-            ) : state && "unsupported" in state ? (
-              <span className="muted">Sem integração para este repositório</span>
-            ) : connected ? (
-              <span className="muted">Ainda não aberto</span>
-            ) : (
-              <button type="button" className="link-btn" data-tip="Conecte o GitHub ou o GitLab para ver o CI e a revisão aqui" onClick={onConnect}>Conectar GitHub ou GitLab</button>
-            )}
-          </Row>
-        )}
-        {where && where.work.key !== session.card?.key && (
-          <Row label={where.work.kind === "bug" ? "Bug" : "PDD"}><Keyed id={where.work.key} title={where.workTitle} /></Row>
-        )}
-        {where?.story && where.story.key !== session.card?.key && <Row label="História"><Keyed id={where.story.key} title={where.story.title} /></Row>}
-        {!maestro && (
-          <Row label="Branch">
-            {session.branch ? (
-              <button type="button" className="details-link mono" title={session.branch} aria-label={`Copiar a branch ${session.branch}`} onClick={() => void navigator.clipboard.writeText(session.branch!).then(() => setCopied(true), () => {})}>
-                <span>{session.branch}</span> {copied ? <CheckIcon /> : <CopyIcon />}
+  const context = ctx == null ? (
+    <span className="muted" data-tip="Aparece depois da primeira resposta">—</span>
+  ) : (
+    <>
+      <span className="details-meter" data-level={level} data-tip={`${u?.contextTokens ? `${formatTokens(u.contextTokens)}${u.contextSize ? ` de ${formatTokens(u.contextSize)}` : ""} tokens. ` : ""}Quanto da conversa cabe antes de o ${agent} compactar sozinho`}>
+        <span className="usage-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, ctx)}%` }} /></span>
+        {Math.round(ctx)}%
+      </span>
+      {level && level !== "ok" && !isCodex(session) && (
+        <button type="button" className="link-btn" disabled={!canCompact} data-tip={canCompact ? "Resumir a conversa agora, antes da compactação automática" : `Espere o ${agent} parar`} onClick={() => onCommand("/compact")}>
+          Compactar
+        </button>
+      )}
+    </>
+  );
+  const data = (
+    <dl className="details-rows">
+      {!maestro && session.card && (
+        <Row label="Card">
+          <button type="button" className="details-link mono" onClick={() => openUrl(session.card!.url)} data-tip={session.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"}>
+            {session.card.key} <LinkIcon />
+          </button>
+        </Row>
+      )}
+      {!maestro && card?.status && <Row label="Status"><span className="details-pill">{card.status}</span></Row>}
+      {!maestro && session.branch && (
+        <Row label={cr ? crKind(cr.provider) : request}>
+          {cr ? (
+              <button type="button" className="details-link mono" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir no ${cr.provider === "gitlab" ? "GitLab" : "GitHub"}`}>
+                <span>{crRef(cr)} → {cr.targetBranch}</span> <LinkIcon />
               </button>
-            ) : (
-              <span className="muted">Sem git</span>
-            )}
-          </Row>
+          ) : loading ? (
+            <span className="muted">Procurando…</span>
+          ) : error ? (
+            <span className="muted">Consulta indisponível</span>
+          ) : state && "unsupported" in state ? (
+            <span className="muted">Sem integração para este repositório</span>
+          ) : connected ? (
+            <span className="muted">Ainda não aberto</span>
+          ) : (
+            <button type="button" className="link-btn" data-tip="Conecte o GitHub ou o GitLab para ver o CI e a revisão aqui" onClick={onConnect}>Conectar GitHub ou GitLab</button>
+          )}
+        </Row>
+      )}
+      {where && where.work.key !== session.card?.key && (
+        <Row label={where.work.kind === "bug" ? "Bug" : "PDD"}><Keyed id={where.work.key} title={where.workTitle} /></Row>
+      )}
+      {where?.story && where.story.key !== session.card?.key && <Row label="História"><Keyed id={where.story.key} title={where.story.title} /></Row>}
+      {!maestro && (
+        <Row label="Branch">
+          {session.branch ? (
+            <button type="button" className="details-link mono" title={session.branch} aria-label={`Copiar a branch ${session.branch}`} onClick={() => void navigator.clipboard.writeText(session.branch!).then(() => setCopied(true), () => {})}>
+              <span>{session.branch}</span> {copied ? <CheckIcon /> : <CopyIcon />}
+            </button>
+          ) : (
+            <span className="muted">Sem git</span>
+          )}
+        </Row>
+      )}
+      <Row label="Pasta"><span className="muted" title={session.cwd}>{maestro ? "Pasta do PDD" : session.worktreePath ? "Worktree própria" : "Principal do projeto"}</span></Row>
+      {maestro && <Row label={agent}>{model}</Row>}
+      {session.launch?.profileName && <Row label="Perfil inicial"><span>{session.launch.profileName}</span></Row>}
+      {maestro && <Row label="Contexto">{context}</Row>}
+      <Row label="Tempo">
+        {u?.apiDurationMs == null && u?.durationMs == null ? (
+          <span className="muted" data-tip="Aparece depois da primeira resposta">—</span>
+        ) : (
+          <span data-tip={`${u.apiDurationMs != null ? `Tempo do ${agent} respondendo` : "Tempo com a sessão aberta"}${u.apiDurationMs != null && u.durationMs != null ? `; sessão aberta há ${formatDuration(u.durationMs)}` : ""}${u.costUsd != null ? ". Custo estimado com preço de API; no plano, não é cobrado à parte" : ""}`}>
+            {formatDuration(u.apiDurationMs ?? u.durationMs!)} {u.costUsd != null && <span className="muted">{formatCost(u.costUsd)}</span>}
+          </span>
         )}
-        {baseDetails && notice && (
+      </Row>
+      {!maestro && (branchDiff || branchSum) && (
+        <Row label="Código">
+          <span data-tip={showCounts && branchSum?.base ? `${branchSum.ahead} commit(s) à frente e ${branchSum.behind} atrás de ${branchSum.base}` : branchSum ? undefined : "Nesta conversa"}>
+            {branchDiff} {showCounts && <span className="muted">↑{branchSum!.ahead} ↓{branchSum!.behind}</span>}
+          </span>
+        </Row>
+      )}
+    </dl>
+  );
+
+  const failedBuilds = builds.filter(b => b.ci === "failed" && !buildHint(b, cr));
+  const standardBuilds = builds.filter(b => !failedBuilds.includes(b));
+  const buildLine = (b: Build) => {
+    const hint = buildHint(b, cr);
+    return (
+      <button type="button" key={`${b.provider}:${b.config}`} className="summary-link summary-build" onClick={() => openUrl(b.webUrl)}>
+        <CiLine ci={hint ? "none" : b.ci} text={`${b.name} · ${BUILD_NAME[b.provider]} #${b.number}${hint ? ` · ${hint}` : ""}`} />
+        {!hint && b.statusText && <span className="summary-sub">{b.statusText}</span>}
+      </button>
+    );
+  };
+
+  const sections = (
+    <div className="summary" ref={root}>
+      {maestro && data}
+      {!maestro && loading && session.branch && <div role="status" className="summary-sub">Procurando {request}…</div>}
+      {!maestro && error && <div role="status" className="summary-sub summary-warn">{error}</div>}
+      {feedbackInTask && <Fix>{feedbackControls}</Fix>}
+
+      {!maestro && (cr || builds.length > 0 || (buildState && "error" in buildState && buildState.error)) && (
+        <Fold id="pr" title={cr ? "Revisão e CI" : "Builds"} meta={cr && <span className="mono">{crKind(cr.provider)} {crRef(cr)}</span>} folds={folds} onToggle={toggle}>
+          {failedBuilds.map(buildLine)}
+          {cr && (
+            <div className="summary-box">
+              <button type="button" className="summary-link summary-request" onClick={() => openUrl(cr.webUrl)} title={cr.title}>
+                <span>{cr.title}</span> <LinkIcon />
+              </button>
+              {cr.provider === "gitlab" && !own && prStatus !== "Autoria não confirmada" && (
+                <div className="summary-sub">{cr.gitlab?.role === "other" ? "MR de outra pessoa" : "Autoria não confirmada"} · só leitura</div>
+              )}
+              {prStatus && !(prStatus === "Conflito" && notice?.kind === "conflict" && !changed) && (
+                <div className="summary-status" data-tone={status.tone}>
+                  {status.label === "Esperando review" ? "Aguardando revisão" : status.label}
+                </div>
+              )}
+              {cr.state === "open" && (
+                <>
+                  {!REVIEW_LABELS.has(prStatus ?? "") && <div className="summary-sub">{cr.draft ? "Rascunho" : review}</div>}
+                  {cr.conflict && (notice?.kind !== "conflict" || changed) && <div className="summary-sub summary-warn">Conflito com {cr.targetBranch}</div>}
+                  {cr.ci !== "none" && prStatus !== CI_TEXT[cr.ci] && <CiLine ci={cr.ci} text={CI_TEXT[cr.ci]} />}
+                  {!!cr.threads?.length && <ThreadList threads={cr.threads} max={5} onCode={onCode} />}
+                </>
+              )}
+            </div>
+          )}
+          {standardBuilds.map(buildLine)}
+          {buildState && "error" in buildState && buildState.error && <div className="summary-sub summary-warn">{buildState.error}</div>}
+        </Fold>
+      )}
+
+      {!maestro && !feedbackInTask && <Fix>{feedbackControls}</Fix>}
+
+      {baseDetails && notice && (
+        <dl className="details-rows task-base">
           <Row label="Base">
             <div className="base-notice" data-fold="base" data-ok={doneBase || undefined} tabIndex={-1} role="group" aria-label="Base da minha branch">
               {baseDetails.noBase ? <span className="summary-sub">Sem MR e sem base definida</span>
@@ -385,46 +482,8 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
               {baseDetails.automatic && <span className="summary-sub">O retorno de conflitos está em Automático e pode gerar push. Este aviso só abre os Detalhes.</span>}
             </div>
           </Row>
-        )}
-        <Row label="Pasta"><span className="muted" title={session.cwd}>{maestro ? "Pasta do PDD" : session.worktreePath ? "Worktree própria" : "Principal do projeto"}</span></Row>
-        <Row label={agent}>{model}</Row>
-        {session.launch?.profileName && <Row label="Perfil inicial"><span>{session.launch.profileName}</span></Row>}
-        <Row label="Contexto">
-          {ctx == null ? (
-            <span className="muted" data-tip="Aparece depois da primeira resposta">—</span>
-          ) : (
-            <>
-              <span className="details-meter" data-level={level} data-tip={`${u?.contextTokens ? `${formatTokens(u.contextTokens)}${u.contextSize ? ` de ${formatTokens(u.contextSize)}` : ""} tokens. ` : ""}Quanto da conversa cabe antes de o ${agent} compactar sozinho`}>
-                <span className="usage-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, ctx)}%` }} /></span>
-                {Math.round(ctx)}%
-              </span>
-              {level && level !== "ok" && !isCodex(session) && (
-                <button type="button" className="link-btn" disabled={!canCompact} data-tip={canCompact ? "Resumir a conversa agora, antes da compactação automática" : `Espere o ${agent} parar`} onClick={() => onCommand("/compact")}>
-                  Compactar
-                </button>
-              )}
-            </>
-          )}
-        </Row>
-        <Row label="Tempo">
-          {u?.apiDurationMs == null && u?.durationMs == null ? (
-            <span className="muted" data-tip="Aparece depois da primeira resposta">—</span>
-          ) : (
-            <span data-tip={`${u.apiDurationMs != null ? `Tempo do ${agent} respondendo` : "Tempo com a sessão aberta"}${u.apiDurationMs != null && u.durationMs != null ? `; sessão aberta há ${formatDuration(u.durationMs)}` : ""}${u.costUsd != null ? ". Custo estimado com preço de API; no plano, não é cobrado à parte" : ""}`}>
-              {formatDuration(u.apiDurationMs ?? u.durationMs!)} {u.costUsd != null && <span className="muted">{formatCost(u.costUsd)}</span>}
-            </span>
-          )}
-        </Row>
-        {!maestro && (branchDiff || branchSum) && (
-          <Row label="Código">
-            <span data-tip={showCounts && branchSum?.base ? `${branchSum.ahead} commit(s) à frente e ${branchSum.behind} atrás de ${branchSum.base}` : branchSum ? undefined : "Nesta conversa"}>
-              {branchDiff} {showCounts && <span className="muted">↑{branchSum!.ahead} ↓{branchSum!.behind}</span>}
-            </span>
-          </Row>
-        )}
-      </dl>
-
-      {feedbackInTask && <Fix>{feedbackControls}</Fix>}
+        </dl>
+      )}
 
       {!!todos?.length && (
         <Fold id="task" title={`Plano do ${agent}`} meta={`${todoDone} de ${todos.length}`} folds={folds} onToggle={toggle}>
@@ -439,49 +498,9 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
         </Fold>
       )}
 
-      {!maestro && (cr || builds.length > 0 || (buildState && "error" in buildState && buildState.error)) && (
-      <Fold id="pr" title={cr ? "Revisão e CI" : "Builds"} folds={folds} onToggle={toggle}>
-        {cr && (
-          <div className="summary-box">
-            <button type="button" className="summary-title summary-link" onClick={() => openUrl(cr.webUrl)} data-tip={`Abrir no ${cr.provider === "gitlab" ? "GitLab" : "GitHub"}`}>
-              {cr.title}
-            </button>
-            <div className="summary-sub mono">
-              <PullRequestIcon /> {crRef(cr)} → {cr.targetBranch}
-              {cr.comments > 0 && ` · ${cr.comments} comentário${cr.comments > 1 ? "s" : ""}`}
-            </div>
-            <div className="summary-sep" />
-            {cr.provider === "gitlab" && !own && prStatus !== "Autoria não confirmada" && (
-              <div className="summary-sub">{cr.gitlab?.role === "other" ? "MR de outra pessoa" : "Autoria não confirmada"} · só leitura</div>
-            )}
-            {prStatus && !(prStatus === "Conflito" && notice?.kind === "conflict" && !changed) && (
-              <div className="summary-status" data-tone={status.tone}>
-                {status.label}
-              </div>
-            )}
-            {cr.state === "open" && (
-              <>
-                {!REVIEW_LABELS.has(prStatus ?? "") && <div className="summary-sub">{cr.draft ? "Rascunho" : review}</div>}
-                {cr.conflict && (notice?.kind !== "conflict" || changed) && <div className="summary-sub summary-warn">Conflito com {cr.targetBranch}</div>}
-                {!!cr.threads?.length && <ThreadList threads={cr.threads} max={5} />}
-                {cr.ci !== "none" && prStatus !== CI_TEXT[cr.ci] && <CiLine ci={cr.ci} text={CI_TEXT[cr.ci]} />}
-              </>
-            )}
-          </div>
-        )}
-        {builds.map((b) => {
-          const hint = buildHint(b, cr);
-          return (
-            <button type="button" key={`${b.provider}:${b.config}`} className="summary-link" onClick={() => openUrl(b.webUrl)}>
-              <CiLine ci={hint ? "none" : b.ci} text={`${b.name} · ${BUILD_NAME[b.provider]} #${b.number}${hint ? ` · ${hint}` : ""}`} />
-            </button>
-          );
-        })}
-        {buildState && "error" in buildState && buildState.error && <div className="summary-sub summary-warn">{buildState.error}</div>}
-      </Fold>
-      )}
-
-      {!maestro && !feedbackInTask && <Fix>{feedbackControls}</Fix>}
+      {!maestro && <Fold id="data" title="Dados da tarefa" meta={session.card?.key} folds={folds} onToggle={toggle}>
+        {data}
+      </Fold>}
 
       {!maestro && count > 1 && (
         <Fold id="overlap" title="Arquivos em comum" meta={matches.length ? `com ${matches.length} ${matches.length === 1 ? "tarefa" : "tarefas"}` : undefined} folds={folds} onToggle={toggle}>
@@ -580,6 +599,21 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
           {fresh > 0 && <button type="button" className="btn btn-ghost btn-xs" onClick={() => onMarkRead(lastSeq)}>Marcar como visto</button>}
         </div>
       </Fold>
+    </div>
+  );
+  if (maestro) return sections;
+
+  return (
+    <div className="task-summary">
+      <div className="task-summary-head">
+        <h2>Detalhes</h2>
+        <button type="button" className="icon-btn" aria-label="Fechar detalhes" onClick={onClose}><CloseIcon /></button>
+      </div>
+      {sections}
+      <div className="task-summary-footer">
+        {model}
+        <div className="task-context">Contexto {context}</div>
+      </div>
     </div>
   );
 }

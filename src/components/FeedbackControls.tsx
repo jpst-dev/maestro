@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { FeedbackOverride } from "../lib/useFeedback";
 import { safeRequest } from "../lib/rulePolicy";
 import type { Session } from "../types";
+import { agentName } from "../lib/codex";
+import { ForwardIcon } from "./Icons";
 import { heldMode } from "../lib/automationPause";
 import { AUTO_LIMIT, FEEDBACK_HINT, automationFor, canResumeWith, decideFeedback, modeOf, type Feedback, type FeedbackAction, type FeedbackModes } from "../lib/feedback";
 
@@ -17,6 +19,8 @@ type Props = {
   compact?: boolean;
   /** Ação principal da área (Precisa de você): botão cheio, respondido pelo número. */
   primary?: boolean;
+  /** Só navega na fila. Não responde ao pedido. */
+  onNextDecision?: () => void;
   override?: FeedbackOverride;
   /** Pausar tudo, em Automações: nada sai sozinho e o clique continua valendo. */
   held?: boolean;
@@ -30,7 +34,7 @@ function whyNot({ status }: Session): string {
   return "O Claude ainda não respondeu nesta conversa. Abra a tarefa para pedir por lá.";
 }
 
-export function FeedbackControls({ session, feedback, modes, onSend, onAction, compact, primary, override, held }: Props) {
+export function FeedbackControls({ session, feedback, modes, onSend, onAction, compact, primary, override, held, onNextDecision }: Props) {
   const { id, deliveryIssue, pendingFeedback } = session;
   const { count, paused, keys } = automationFor(session);
   const rule = feedback && override?.key === feedback.key ? override : undefined;
@@ -65,7 +69,12 @@ export function FeedbackControls({ session, feedback, modes, onSend, onAction, c
       {rule && <span>{rule.label}{rule.request && session.status === "paused" ? " · Retome a sessão para conferir" : ""}</span>}
       {status && <span role="status">{status}</span>}
       {issue && <button className={primary ? "btn btn-accent btn-small" : "btn btn-ghost btn-xs"} data-act={primary || undefined} type="button" onClick={() => onAction(id, "open")}>Abrir terminal</button>}
-      {blocked && <><button className="btn btn-accent btn-small" type="button" disabled>{feedback.action}</button><span>{whyNot(session)}</span></>}
+      {blocked && (onNextDecision && session.status === "working" ? (
+        <>
+          <button type="button" className="btn btn-accent btn-small" onClick={onNextDecision}>Próxima decisão <ForwardIcon /></button>
+          <span>Aguarde o {agentName(session)} terminar para {feedback.action[0].toLowerCase() + feedback.action.slice(1)}.</span>
+        </>
+      ) : <><button className="btn btn-accent btn-small" type="button" disabled>{feedback.action}</button><span>{whyNot(session)}</span></>)}
       {canSend && (!compact || rule) && (
         // O nome diz o pedido que sai (com push, quando tem); a dica mostra o texto inteiro.
         // Repetir só com o clique: o número que acabou de enviar não envia de novo.

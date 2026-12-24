@@ -199,15 +199,15 @@ A lista de elementos que recebem o hover padrão fica no começo de
   dica), Configurações e, quando há versão nova, uma linha "Atualizar para X" em cima.
 - **Página da tarefa:** cabeçalho, abas, conteúdo e Detalhes, sem margem em
   volta. O cabeçalho faz o papel da faixa de cima (`TaskHeader`, 64 px): arrasta
-  a janela e guarda os botões dela. Mostra sigla, título, chave do card, projeto
-  e o PDD ou Bug; à direita, a linha do tempo. Nenhuma ação importante fica ao
+  a janela e guarda os botões dela. Mostra sigla, título, branch e projeto.
+  Card, PDD e história ficam em Dados da tarefa. À direita fica a linha do tempo. Nenhuma ação importante fica ao
   lado dos botões da janela: elas vão na linha de baixo.
 - **Linha do tempo (`DeliveryTrack`):** Código, MR, CI, Revisão, Merge e, com
   card do ME.PRO, QA. As etapas saem de `src/lib/deliverySteps.ts`, uma função
-  pura que segue as regras de `cardStatus`; não calcule etapa em outro lugar. Nota
-  vazada = ainda não chegou; contorno = a vez dela; pulsando = andando; cheia =
-  feita; com halo = pede você (âmbar para decidir, vermelho para falha, roxo
-  para comentário). O motivo fica na dica. Cada etapa leva ao que existe nela.
+  pura que segue as regras de `cardStatus`; não calcule etapa em outro lugar. O cabeçalho
+  da tarefa usa os mesmos símbolos da Lista. Círculo vazio indica uma etapa futura,
+  barras indicam trabalho e o visto marca uma etapa concluída. A interrogação
+  indica decisão, o X indica falha e os balões indicam comentários. O motivo fica na dica. Cada etapa leva ao que existe nela.
   Sem espaço, só a etapa atual mostra o nome.
 - **Abas da tarefa (`TaskTabs`, 42 px):** Conversa, Alterações, Terminal e
   Navegador; o Codex não tem Conversa. Sublinhado de 2 px na escolhida; o número é de arquivos alterados
@@ -240,21 +240,33 @@ A lista de elementos que recebem o hover padrão fica no começo de
   (`useCommitCheck`): enquanto ela lê, falha ou fica velha, o botão não age. A
   recusa do commit e o envio que falhou ficam no estado do painel (`PanelState`):
   trocar de aba ou de tarefa não confirma nem esquece nada pela pessoa.
-- **Detalhes:** coluna à direita em qualquer aba (Ctrl+Shift+O, 264 a 480 px).
-  Uma linha por fato: card, status, MR, PDD ou Bug, história, branch, base,
-  pasta, modelo, perfil inicial, contexto, tempo e código. Valor que ainda não
-  existe vira "—". Contexto a partir de 65% ganha "Compactar". Embaixo, seções
-  que recolhem pelo título e ficam como você deixou: plano do agente, revisão e
-  CI com builds, correção automática, arquivos em comum, arquivos da branch,
-  atividade (com os terminais em segundo plano) e histórico. Janela com menos de
-  1200 px começa sem os Detalhes; sem espaço ao lado, eles abrem por cima.
+- **Conversa da tarefa** mostra horário quando disponível e identifica quem fala.
+  Recolha em uma linha só blocos concluídos de ferramentas conhecidas.
+  Preserve erros, recibos e pedidos. Ctrl+F abre os resumos durante a busca.
+  O plano fica nos Detalhes. No PDD, preserve o plano acima do campo.
+- **Autorizações na tarefa** mostram o comando e a branch. "Permitir uma vez"
+  é a ação principal. "Mais opções" contém a regra para a sessão, se houver,
+  e o terminal. "Recusar…" abre o motivo opcional. Ir ao código preserva o
+  rascunho em memória só para aquele pedido. A fila mantém os atalhos numéricos.
+- **Detalhes** ficam à direita em qualquer aba (Ctrl+Shift+O, 264 a 480 px).
+  Mostre revisão e CI antes do plano, com os builds atuais que falharam primeiro.
+  O comentário abre o fio original. "Ver no código" abre a linha na cópia local.
+  Preserve os avisos da base e a correção automática fora de Dados da tarefa,
+  que começa recolhido. O rodapé mantém modelo, esforço e contexto à vista.
+  A partir de 65% aparece "Compactar" para o Claude. Sem o painel, a caixa de
+  mensagem volta a mostrar o seletor de modelo.
+  Abaixo de 1200 px, comece sem o painel, exceto na conversa com o trilho
+  entre 900 e 1140 px. Sem espaço ao lado, o painel abre por cima.
 - **Precisa de você (`Inbox`):** página no lugar do conteúdo central, com o
   cabeçalho fazendo o papel da faixa de cima. A fila à esquerda e a pendência
   escolhida à direita (`InboxFocus`). Há uma fila só: a página lê
   `decisionQueue` + `composeInbox`, como a contagem da lateral, e usa os mesmos
   executores das outras telas; não calcule fila nem resposta em outro lugar.
-  Cada linha diz o motivo, o card e o projeto por extenso, e o resumo do cabeçalho
-  repete as contas dos filtros (`inboxSummary`).
+  Cada linha diz os dois primeiros motivos, o card e o projeto. O excedente aparece
+  na dica e em **Também nesta tarefa**. Em Tudo, os títulos separam os três grupos.
+  Se o agente trabalha durante a revisão, mostre a atividade atual e, quando
+  disponível, o build que falhou na versão atual. **Próxima decisão** volta a Tudo
+  e seleciona o primeiro item de Decidir, sem enviar o pedido bloqueado.
   Tom, ícone e frase de cada motivo saem de `inboxLook`: âmbar decide, vermelho
   quebrou, roxo é gente falando, verde terminou. Botão de resposta leva
   `data-act`; o número ao lado sai da ordem na tela e a tecla aciona o mesmo
@@ -265,7 +277,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   (`isArmed`), então o segundo toque não responde a próxima.
 - **Um pedido por motivo:** o botão que pede algo ao Claude sai do motivo que a
   caixa mostra (`feedbacksFor`, mesma chave da fila), nunca do primeiro problema
-  do MR. Quando o pedido não pode sair, ele fica desligado com o motivo ao lado.
+  do MR. Se o pedido está bloqueado, explique por quê. Enquanto o agente trabalha,
+  se houver uma decisão, ofereça a navegação no lugar do botão desativado.
   "Repetir pedido" não leva `data-act`: só o clique repete.
 - **Páginas de lista (`MergeRequests`, `styles/lists.css`):** `PageHeader` com a
   marca do serviço (`Brand`), filtros com contagem, `.board-search` à direita e
@@ -337,8 +350,12 @@ A lista de elementos que recebem o hover padrão fica no começo de
   A ação que é uma pendência abre `TaskAsk` ali mesmo, a mesma caixa de Precisa de você:
   o foco vai para a caixa, nunca para um botão de decisão, e volta à tarefa ao fechar.
   Sem faixa, tom de coluna nem cor do projeto no fundo.
-- **Lista de tarefas (`TaskRow`):** as mesmas informações em colunas fixas; ao estreitar
-  somem Andamento, MR e Há, depois Card. **Agrupar por** Etapa, PDD e história ou
+- **Lista de tarefas (`TaskRow`)** alinha os símbolos sob Código, MR ou PR, CI, Revisão,
+  Merge e QA. Só reserve QA quando houver essa etapa em alguma tarefa da lista.
+  Mantenha o card e o projeto sob o título. Abaixo de 805 px úteis, esconda a trilha.
+  Em Tarefas, Precisa de você e na tarefa, até 1140 px de janela, use o trilho da lateral.
+  Abrir ou redimensionar a lateral nesse modo preserva as preferências das demais telas.
+  **Agrupar por** Etapa, PDD e história ou
   Projeto vale para as duas vistas; os quadradinhos do grupo são uma tarefa cada, na cor
   do estado (vazado = ainda sem aba).
 - **Escolha entre várias num botão (`PickMenu`):** agrupar e filtrar por PDD ou projeto.
@@ -391,5 +408,6 @@ Movimento só onde há trabalho acontecendo, e tudo some com
 `prefers-reduced-motion`:
 
 - `.meter` (barras que sobem e descem): tarefas trabalhando, na lateral e em Tarefas.
-- Brilho lento (`glow-attention`) no cartão que precisa de você, no chat.
-- Nota da etapa em andamento, na linha do tempo da tarefa.
+- Mantenha estável o cartão de autorização da tarefa. O brilho lento
+  (`glow-attention`) continua nos cartões de perguntas do chat.
+- A linha do tempo da tarefa também usa `.meter` para execução.

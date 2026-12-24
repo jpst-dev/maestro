@@ -84,6 +84,9 @@ const LOOKS: Record<DecisionKind, [InboxTone, InboxIcon]> = {
   overlap: ["calm", "files"], result: ["success", "result"],
 };
 
+/** Mesma cor para o motivo principal e os demais avisos da tarefa. */
+export const reasonTone = (kind: DecisionKind): InboxTone => LOOKS[kind][0];
+
 /** Cada tipo de pendência tem sempre o mesmo ícone, o mesmo tom e o mesmo nome. */
 export function inboxLook(item: InboxItem, request?: Pick<PermissionRequest, "toolName">): { tone: InboxTone; icon: InboxIcon; label: string } {
   if (item.kind === "review") return { tone: "talk", icon: "review", label: item.mr.attention || item.mr.automatic ? reviewLabel(item.mr) : `${item.mr.author} pediu sua revisão` };

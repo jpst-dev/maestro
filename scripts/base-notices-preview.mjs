@@ -40,7 +40,6 @@ try {
     await notice.waitFor();
     assert.equal(await base.count(),1);
     if (width === 900) {
-      await page.keyboard.press("Control+Shift+l");
       await page.locator(".sidebar[data-collapsed]").waitFor();
     }
     if (me) {

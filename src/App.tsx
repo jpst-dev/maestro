@@ -263,12 +263,12 @@ export default function App() {
     connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards, held: pause.held,
   }, setMeproCards);
   // Detalhes à direita da tarefa, em qualquer aba. Sem escolha salva, abre quando sobra espaço.
-  const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= DETAILS.narrow && storedFlag("detailsOpen") !== false);
-  const [detailsWidth, setDetailsWidth] = useState(() => clamp(loadNumber("detailsWidth", DETAILS.initial), DETAILS.min, DETAILS.max));
-  // Janela estreita: os Detalhes cobrem o conteúdo, então começam fechados. Ao alargar, volta a escolha salva.
+  const [detailsChoice, setDetailsOpen] = useState<boolean | null>(() => window.innerWidth >= DETAILS.narrow ? storedFlag("detailsOpen") !== false : null);
+  const [savedDetailsWidth, setDetailsWidth] = useState(() => loadNumber("detailsWidth", 0));
+  // Na janela estreita, a abertura inicial depende do espaço da conversa.
   useEffect(() => {
     const narrow = window.matchMedia(`(max-width: ${DETAILS.narrow - 1}px)`);
-    const follow = () => setDetailsOpen(!narrow.matches && storedFlag("detailsOpen") !== false);
+    const follow = () => setDetailsOpen(narrow.matches ? null : storedFlag("detailsOpen") !== false);
     narrow.addEventListener("change", follow);
     return () => narrow.removeEventListener("change", follow);
   }, []);
@@ -1484,7 +1484,7 @@ export default function App() {
     return sendChatText(id, text);
   };
   /** Pedido do chat para abrir um arquivo (ou a diferença dele) no editor. */
-  const [codeRequest, setCodeRequest] = useState<{ sessionId: string; path: string; diff: boolean; n: number } | null>(null);
+  const [codeRequest, setCodeRequest] = useState<{ sessionId: string; path: string; diff: boolean; line?: number; n: number } | null>(null);
   /** "Ver alterações": abre a tarefa na aba Alterações, já na lista do que mudou. */
   const [changesRequest, setChangesRequest] = useState<{ sessionId: string; n: number } | null>(null);
   // O painel nasce de novo a cada troca de sessão: o pedido vale só até sair dela.
@@ -1492,11 +1492,40 @@ export default function App() {
     if (changesRequest && changesRequest.sessionId !== selectedId) setChangesRequest(null);
     if (codeRequest && codeRequest.sessionId !== selectedId) setCodeRequest(null);
   }, [selectedId, changesRequest, codeRequest]);
-  const openFromChat = (sessionId: string, path: string, diff: boolean) => {
+  const openFromChat = (sessionId: string, path: string, diff: boolean, line?: number) => {
     openTab(sessionId, "changes");
-    setCodeRequest((r) => ({ sessionId, path, diff, n: (r?.n ?? 0) + 1 }));
+    setCodeRequest((r) => ({ sessionId, path, diff, line, n: (r?.n ?? 0) + 1 }));
   };
 
+  const centerOf = (id: string): Center => centers[id] ?? NEW_CENTER;
+  const current = sessions.find((s) => s.id === selectedId) ?? null;
+  const onClaude = !!current && centerOf(current.id).active === "agent";
+  const currentTab = current ? tabOf(centerOf(current.id), current) : "chat";
+  /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
+  const [savedWidth, setSavedWidth] = useState(() => clamp(loadNumber("sidebarWidth", SIDEBAR.initial), SIDEBAR.min, SIDEBAR.max));
+  const [savedRail, setSavedRail] = useState(() => loadFlag("sidebarCollapsed"));
+  // Na fila, em Tarefas e na tarefa, ganhar espaço sem mudar a escolha para as demais telas.
+  const [narrowLists, setNarrowLists] = useState(() => window.innerWidth <= 1140);
+  const [listRail, setListRail] = useState(true);
+  const [taskRail, setTaskRail] = useState(true);
+  const [compactWidth, setCompactWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const narrow = window.matchMedia("(max-width: 1140px)");
+    const follow = () => {
+      setNarrowLists(narrow.matches);
+      setListRail(true);
+      setTaskRail(true);
+      setCompactWidth(null);
+    };
+    narrow.addEventListener("change", follow);
+    return () => narrow.removeEventListener("change", follow);
+  }, []);
+  const regularTask = view === "sessions" && !!current && current.kind !== "maestro";
+  const detailsWidth = clamp(savedDetailsWidth || (regularTask ? DETAILS.task : DETAILS.initial), DETAILS.min, DETAILS.max);
+  const compactRail = regularTask ? taskRail : listRail;
+  const setCompactRail = regularTask ? setTaskRail : setListRail;
+  const compactList = narrowLists && !pageOpen && (view === "inbox" || view === "board" || regularTask);
+  const detailsOpen = detailsChoice ?? (regularTask && currentTab === "chat" && compactList && compactRail && window.innerWidth >= 900 && storedFlag("detailsOpen") !== false);
   const showDetails = (open: boolean) => {
     setDetailsOpen(open);
     if (window.innerWidth >= DETAILS.narrow) saveFlag("detailsOpen", open);
@@ -1508,16 +1537,16 @@ export default function App() {
     showDetails(view !== "sessions" || !detailsOpen);
   };
   const startDetailsDrag = (e: React.MouseEvent) => {
-    let width = detailsWidth;
+    const start = e.currentTarget.parentElement?.offsetWidth ?? detailsWidth;
+    let width = start;
     startDrag(
       e,
-      (dx) => setDetailsWidth((width = clamp(detailsWidth - dx, DETAILS.min, DETAILS.max))),
+      (dx) => setDetailsWidth((width = clamp(start - dx, DETAILS.min, DETAILS.max))),
       () => localStorage.setItem("detailsWidth", String(width)),
     );
   };
 
   /** O que está no centro de uma tarefa. */
-  const centerOf = (id: string): Center => centers[id] ?? NEW_CENTER;
   const patchCenter = (id: string, fn: (c: Center) => Center) =>
     setCenters((prev) => ({ ...prev, [id]: fn(prev[id] ?? NEW_CENTER) }));
   /** Mostra o agente, na visão (Conversa ou Terminal) em que ele estava. */
@@ -1582,18 +1611,19 @@ export default function App() {
     if (opened > was) patchCenter(id, (c) => selectTab(c, "changes"));
   };
 
-  /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
-  const [sidebarWidth, setSidebarWidth] = useState(() => clamp(loadNumber("sidebarWidth", SIDEBAR.initial), SIDEBAR.min, SIDEBAR.max));
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => loadFlag("sidebarCollapsed"));
+  const sidebarWidth = compactList ? compactWidth ?? savedWidth : savedWidth;
+  const setSidebarWidth = compactList ? setCompactWidth : setSavedWidth;
+  const sidebarCollapsed = compactList ? compactRail : savedRail;
+  const setSidebarCollapsed = compactList ? setCompactRail : setSavedRail;
   const setCollapsedSaved = (value: boolean) => {
     setSidebarCollapsed(value);
-    saveFlag("sidebarCollapsed", value);
+    if (!compactList) saveFlag("sidebarCollapsed", value);
   };
   const toggleSidebar = () => setCollapsedSaved(!sidebarCollapsed);
   const resizeSidebar = (width: number) => {
     const next = clamp(width, SIDEBAR.min, SIDEBAR.max);
     setSidebarWidth(next);
-    localStorage.setItem("sidebarWidth", String(next));
+    if (!compactList) localStorage.setItem("sidebarWidth", String(next));
   };
   const startSidebarDrag = (e: React.MouseEvent) => {
     const start = sidebarCollapsed ? 0 : sidebarWidth;
@@ -1604,7 +1634,7 @@ export default function App() {
         raw = start + dx;
         // Arrastar até quase sumir recolhe; puxar o trilho para fora abre.
         if (raw < SIDEBAR.collapseBelow) {
-          if (!sidebarCollapsed) setSidebarCollapsed(true);
+          setSidebarCollapsed(true);
         } else {
           setSidebarCollapsed(false);
           setSidebarWidth(clamp(raw, SIDEBAR.min, SIDEBAR.max));
@@ -1612,8 +1642,8 @@ export default function App() {
       },
       () => {
         const collapse = raw < SIDEBAR.collapseBelow;
-        saveFlag("sidebarCollapsed", collapse);
-        if (!collapse) localStorage.setItem("sidebarWidth", String(clamp(raw, SIDEBAR.min, SIDEBAR.max)));
+        setCollapsedSaved(collapse);
+        if (!collapse) resizeSidebar(raw);
       },
     );
   };
@@ -1675,9 +1705,6 @@ export default function App() {
 
   const editingProject = projects.find((p) => p.id === editingId);
 
-  const current = sessions.find((s) => s.id === selectedId) ?? null;
-  const onClaude = !!current && centerOf(current.id).active === "agent";
-  const currentTab = current ? tabOf(centerOf(current.id), current) : "chat";
   const currentProject = current ? allProjects.find((p) => p.id === current.projectId) : undefined;
   const pending = inbox.length;
   const nextLabel = next?.kind === "review" ? next.mr.projectName + " · !" + next.mr.iid
@@ -2263,9 +2290,6 @@ export default function App() {
               session={current}
               project={currentProject}
               title={taskTitle(current, meproCards, currentProject.name)}
-              work={currentWhere && currentWhere.work.key !== current.card?.key
-                ? { ...currentWhere.work, title: currentWhere.workTitle && displayTitle(currentWhere.workTitle, null, currentProject.name) }
-                : null}
               steps={steps}
               onStep={(step) => onStep(current, step)}
               railOnly={sidebarCollapsed}
@@ -2408,8 +2432,9 @@ export default function App() {
                   invoke("pty_write", { id: current.id, data }).catch(() => {});
                 }}
                 onShowTerminal={() => setSessionView(current.id, "terminal")}
+                onChanges={() => openChanges(current.id)}
                 onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
-                onCommand={(command) => sendLine(current.id, command)}
+                onCommand={pdd || !detailsOpen ? (command) => sendLine(current.id, command) : undefined}
                 onMode={(mode) => setSessions((prev) => prev.map((s) => (s.id === current.id ? { ...s, permissionMode: mode } : s)))}
                 draft={maestroDraft?.id === current.id ? maestroDraft : null}
                 maestro={pdd ? {
@@ -2488,6 +2513,11 @@ export default function App() {
               <div className="splitter details-splitter" role="separator" aria-orientation="vertical" aria-label="Largura dos detalhes" onMouseDown={startDetailsDrag} />
               <PddSide page={pdd} context={current.usage?.contextPercent} loading={pddLoading} onOpen={(id) => openTask(id)} reveal={summaryRequest?.id === current.id}>
               <SessionSummary
+                onClose={() => {
+                  showDetails(false);
+                  document.querySelector<HTMLButtonElement>(".task-details-btn")?.focus();
+                }}
+                onCode={(path, line) => openFromChat(current.id, path, true, line)}
                 baseDetails={bases.details.get(current.id)}
                 showSummary={bases.showSummary}
                 retryBase={localChange => {
@@ -2520,7 +2550,7 @@ export default function App() {
                 onConnect={() => openSettings("connections")}
                 request={requestName}
                 card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
-                where={whereOf(current, meproCards, trees)}
+                where={currentWhere}
                 onCommand={(command) => sendLine(current.id, command)}
               />
               </PddSide>

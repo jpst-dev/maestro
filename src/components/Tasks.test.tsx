@@ -145,6 +145,20 @@ it("em lista, uma linha por tarefa, com a etapa no título do grupo", () => {
   expect(html).toContain("#7");
 });
 
+it("alinha as etapas da Lista, inclusive com tarefas sem QA, e mostra motivos simultâneos", () => {
+  saved.set("tasksLayout", "list");
+  const side = { a: { cr: cr({ ci: "failed", review: "changes" }) } };
+  const rows = [session("a"), session("b")];
+  const renderList = (qa: boolean) => render(rows, side, {
+    stepsOf: (s) => deliverySteps({ session: s, state: side.a, qa: qa && s.id === "b" }),
+  });
+  const html = renderList(true);
+  expect(html).toMatch(/task-head.*?>Código<.*?>MR<.*?>CI<.*?>Revisão<.*?>Merge<.*?>QA</);
+  expect(html.match(/data-step="qa"/g)).toHaveLength(1);
+  expect(html).toMatch(/task-now.*?Mudanças pedidas.*?CI falhou/);
+  expect(renderList(false)).not.toContain(">QA<");
+});
+
 it("por PDD e história no ME; por projeto nas duas edições", () => {
   saved.set("tasksGroup", "work");
   const tree = [["PI-2", "PI-1", "Níveis"], ["PI-3", "PI-2", "Tela"], ["PI-4", "PI-2", "API"]].map(([key, paiKey, titulo]) => ({ key, paiKey, titulo, status: "To Do", statusCategoria: "todo" }) as MeproCard);

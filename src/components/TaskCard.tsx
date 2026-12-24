@@ -14,9 +14,10 @@ import { inboxLook } from "../lib/reviewInbox";
 import { taskSaid, type GroupBy, type TaskItem } from "../lib/taskList";
 import type { Session } from "../types";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
-import { stepText } from "./DeliveryTrack";
+import { StepSymbol, stepText } from "./DeliveryTrack";
 import { FeedbackControls } from "./FeedbackControls";
 import { BugIcon, CardNavIcon, PddIcon } from "./Icons";
+import { DecisionLabel } from "./DecisionLabel";
 import { TaskAsk, type AskPage } from "./InboxFocus";
 import { Monogram } from "./Monogram";
 import { Popover } from "./Popover";
@@ -144,7 +145,7 @@ function useTask(p: Props) {
     <button type="button" className="task-open" title={task.title} aria-label={[task.key, task.title, state.label].filter(Boolean).join(", ")} onClick={() => (base ? p.ask.onOpen(task.id, base) : p.onOpen(task.id))}>{task.title}</button>
   );
   const why = said.text && <span className="task-why" title={said.text}>{said.mono ? <code>{said.text}</code> : said.text}</span>;
-  const look = <span className="task-state" data-tone={state.tone}><TaskGlyph state={state} /><span>{state.label}</span></span>;
+  const look = <span className="task-state" data-tone={state.tone}><TaskGlyph state={state} /><span><DecisionLabel label={state.label} row={task.row} /></span></span>;
   const { notes, menu } = extras(p);
   const more = <ActionMenu label={`Mais ações de ${task.title}`} tip="Mais ações" items={[...menu, ...p.menuFor(task.session)]} />;
   return { state, open, why, look, when, notes, more };
@@ -183,6 +184,19 @@ export function TaskCard(p: Props) {
   );
 }
 
+/** Na Lista, a posição de cada símbolo corresponde ao título da coluna. QA é sempre a última. */
+function TaskTrack({ steps }: { steps: Step[] }) {
+  return (
+    <span className="task-track" role="img" aria-label={steps.length ? steps.map(stepText).join(". ") : "Sem etapas"}>
+      {steps.map((s) => (
+        <span key={s.id} data-step={s.id} data-tone={s.tone} data-state={s.state} title={stepText(s)}>
+          <i><StepSymbol step={s} /></i>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 /** A mesma tarefa na visão em lista. */
 export function TaskRow(p: Props) {
   const { task, by } = p;
@@ -193,11 +207,17 @@ export function TaskRow(p: Props) {
   return (
     <article className="task-row" data-task={task.id} data-tone={t.state.tone}>
       {task.project ? <Monogram project={task.project} size={20} /> : <span />}
-      <Key task={task} />
-      <span className="task-what">{t.open}{(project || origin) && <span className="task-from">{project && <span className="task-project" title={project}>{project}</span>}{origin && <Origin origin={origin} />}</span>}</span>
+      <span className="task-what">
+        {t.open}
+        <span className="task-from">
+          {task.key && <Key task={task} />}
+          {project && <span className="task-project" title={project}>{project}</span>}
+          {cr && cr.state !== "closed" && <span className="task-mr mono">{crRef(cr)}</span>}
+          {origin && <Origin origin={origin} />}
+        </span>
+      </span>
       <span className="task-now">{t.look}{t.why}{t.notes}</span>
-      <span className="task-track"><StepDots steps={task.steps} /></span>
-      <span className="task-mr mono">{cr && cr.state !== "closed" ? crRef(cr) : ""}</span>
+      <TaskTrack steps={task.steps} />
       <span className="task-when">{t.when}</span>
       <span className="task-end"><ActionButton {...p} />{t.more}</span>
     </article>

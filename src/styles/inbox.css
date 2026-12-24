@@ -2,13 +2,12 @@
    Os tons seguem o guia: âmbar decide, vermelho quebrou, roxo é gente falando, verde terminou. */
 
 .inbox { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.inbox-header { display: flex; align-items: center; gap: var(--space-3); height: 72px; flex-shrink: 0; padding-left: var(--space-5); user-select: none; -webkit-user-select: none; }
+.inbox-header { display: flex; align-items: center; gap: var(--space-3); min-height: 64px; flex-shrink: 0; padding-left: var(--space-5); user-select: none; -webkit-user-select: none; }
 .inbox-header[data-mac] { padding-left: 40px; }
-.inbox-header .window-controls { align-self: flex-start; height: var(--titlebar-h); }
-.inbox-hello { flex: 1; min-width: 0; }
-.inbox-hello h1, .inbox-hello p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-header .window-controls { margin-left: auto; align-self: flex-start; height: var(--titlebar-h); }
+.inbox-hello { flex: 0 1 auto; min-width: 0; }
+.inbox-hello h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-hello h1 { font-size: var(--text-xl); font-weight: 700; line-height: 1.25; }
-.inbox-hello p { color: var(--muted); font-size: var(--text-md); }
 .ponto { flex-shrink: 0; }
 .ponto-eyes { transform-origin: 24px 22px; animation: ponto-blink 5s infinite; }
 @keyframes ponto-blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.1); } }
@@ -16,14 +15,14 @@
 
 .inbox-notices { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); padding: 0 var(--space-5) var(--space-2); }
 .inbox-notices .agenda-receipt { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: 0; }
-.inbox-filters { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; padding: 0 var(--space-3) var(--space-2); }
+.inbox-filters { display: flex; align-items: center; gap: var(--space-2); margin-inline: var(--space-3) var(--space-6); }
 .inbox-filters > div { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .inbox-filters .btn span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .inbox-filters .btn[aria-pressed="true"] { background-color: var(--accent-soft); }
 .inbox-back { display: none; }
 .inbox-empty { border-top: 1px solid var(--border); }
 
-.inbox-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); border-top: 1px solid var(--border); }
+.inbox-split { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(300px, 35%, 400px) minmax(0, 1fr); border-top: 1px solid var(--border); }
 .inbox-list { list-style: none; margin: 0; padding: var(--space-2); overflow-y: auto; border-right: 1px solid var(--border); }
 
 :is(.inbox-item, .inbox-box, .inbox-focus .chat-perm, .task-ask .chat-perm) { --tone: var(--muted); --tone-text: var(--muted); }
@@ -40,9 +39,15 @@
 .inbox-item .inbox-tile { grid-row: 1 / 3; }
 .inbox-item-title, .inbox-item-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
 .inbox-item-title { font-size: var(--text-md); font-weight: 500; }
-.inbox-item-why { grid-column: 2; color: var(--tone-text); font-size: var(--text-sm); }
+.inbox-item-why { grid-column: 2 / -1; color: var(--tone-text); font-size: var(--text-md); white-space: normal; overflow-wrap: anywhere; }
 .inbox-item time { grid-column: 3; justify-self: end; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.inbox-item > .monogram { grid-area: 2 / 3; justify-self: end; }
+.inbox-list h3 { color: var(--text-secondary); font-size: var(--text-md); font-weight: 600; margin: 0; padding: var(--space-3) var(--space-2) var(--space-1); }
+.inbox-list li + li h3 { border-top: 1px solid var(--border); margin-top: var(--space-2); }
+.inbox-origin { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-1); font-size: var(--text-sm); color: var(--muted); }
+.inbox-origin > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-activity { display: flex; gap: var(--space-3); align-items: center; padding-block: var(--space-3); border-block: 1px solid var(--border); }
+.inbox-activity strong { color: var(--working); font-size: var(--text-md); font-weight: 500; }
+.inbox-activity p { margin: var(--space-1) 0 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 .inbox-focus { min-width: 0; overflow-y: auto; counter-reset: act; }
 .inbox-focus:focus { outline: none; }
@@ -95,8 +100,32 @@
 .inbox .agenda-proposal button { margin-top: 0; }
 .inbox .agenda-proposal > div { display: flex; flex-wrap: nowrap; }
 
+.inbox-others button > span:first-child { overflow-wrap: anywhere; }
+.inbox-others button > :is(.muted, svg) { flex-shrink: 0; }
+.inbox-others small { display: block; font-size: var(--text-md); color: var(--text-secondary); }
+
+@container session-panel (max-width: 1000px) {
+  .inbox-header { min-height: 56px; padding-left: var(--space-4); gap: var(--space-2); }
+  .inbox-filters { margin-inline: var(--space-2); }
+  .inbox-focus-in .track[data-wide] { background: none; padding: 0; border: 0; }
+  .inbox-focus-in .track[data-wide] button { height: 44px; gap: var(--space-1); }
+  .inbox-focus-in .track[data-wide] li + li::before { top: 12px; }
+  .inbox-focus-in .track-detail { display: none; }
+  .inbox-focus-in .track[data-wide] .track-note { margin: 0; }
+  .inbox-focus-in .inbox-box > h3 .inbox-tile { width: 24px; height: 24px; }
+  .inbox-focus-in .inbox-box .board-threads button { padding: var(--space-1) var(--space-2); }
+  .inbox-item { grid-template-columns: 24px minmax(0, 1fr) auto; column-gap: var(--space-2); }
+  .inbox-item .inbox-tile { width: 24px; height: 24px; }
+  .inbox-item-title { font-size: var(--text-md); }
+  .inbox-item-why { font-size: var(--text-sm); }
+  .inbox-focus-in { padding: var(--space-3) var(--space-4); gap: var(--space-2); }
+  .inbox-box { padding: var(--space-3); gap: var(--space-2); }
+  .inbox-activity { padding-block: var(--space-2); }
+}
 @container session-panel (max-width: 760px) {
-  .inbox-header { padding-left: var(--space-4); }
+  .inbox-header { flex-wrap: wrap; padding-block: 0 var(--space-2); }
+  .inbox-header .inbox-hello { flex: 1; padding-block: var(--space-3); }
+  .inbox-filters { flex: 1 0 100%; order: 1; margin: 0; }
   .inbox-split { grid-template-columns: minmax(0, 1fr); }
   .inbox-list { border-right: none; }
   .inbox-focus, .inbox[data-focused] .inbox-list { display: none; }

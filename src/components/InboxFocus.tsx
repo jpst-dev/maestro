@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BUILD_NAME, buildsOf, crKind, crOf, crRef, currentBuilds, observedCr } from "../lib/board";
 import { taskKey } from "../lib/mepro";
+import { agentName } from "../lib/codex";
+import { buildSaid } from "../lib/mrList";
 import { useChatItems } from "../lib/chatStore";
 import type { DecisionRow } from "../lib/decisionQueue";
 import { feedbacksFor, modeOf } from "../lib/feedback";
@@ -41,7 +43,7 @@ function useLastWords(id: string): string | null {
 }
 
 /** A pendência com a resposta. `keys`: a tela responde pelo teclado e mostra as teclas. */
-export function TaskAsk({ row, look, page: p, keys }: { row: DecisionRow; look: Look; page: AskPage; keys?: boolean }) {
+export function TaskAsk({ row, look, page: p, keys, onNextDecision }: { row: DecisionRow; look: Look; page: AskPage; keys?: boolean; onNextDecision?: () => void }) {
   const { session } = row;
   const { id } = session;
   const [reason] = row.reasons;
@@ -58,7 +60,7 @@ export function TaskAsk({ row, look, page: p, keys }: { row: DecisionRow; look: 
   const fb = !about || (modeOf(p.feedbackModes, about) === "off" && !override) ? null : about;
   const mr = link ? `${crKind(link.provider)} ${crRef(link)}` : p.request;
   const goTo = (text: string, main = false) => <button type="button" className={`btn btn-small ${main ? "btn-accent" : "btn-primary"}`} data-act onClick={() => p.onOpen(id, reason.key)}>{text}</button>;
-  const ask = <FeedbackControls primary override={override} session={session} feedback={fb} modes={p.feedbackModes} held={p.held} onSend={(f) => p.onFeedback(id, f)} onAction={p.onFeedbackAction} />;
+  const ask = <FeedbackControls primary onNextDecision={onNextDecision} override={override} session={session} feedback={fb} modes={p.feedbackModes} held={p.held} onSend={(f) => p.onFeedback(id, f)} onAction={p.onFeedbackAction} />;
   const outside = (text: string, url: string) => <button type="button" className="btn btn-small btn-quiet" onClick={() => void openUrl(url)}>{text} <LinkIcon /></button>;
   const cardLink = session.card && outside("Abrir o card", session.card.url);
 
@@ -116,7 +118,7 @@ export function TaskAsk({ row, look, page: p, keys }: { row: DecisionRow; look: 
 }
 
 /** Tarefa que pede algo: de onde veio, em que etapa está, o que o agente disse e a resposta. */
-export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; title: string; look: Look; page: InboxProps }) {
+export function InboxTask({ row, title, look, page: p, onNextDecision }: { row: DecisionRow; title: string; look: Look; page: InboxProps; onNextDecision?: () => void }) {
   const { session } = row;
   const { id } = session;
   const [reason, ...others] = row.reasons;
@@ -125,6 +127,9 @@ export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; tit
   const where = whereOf(session, p.cards, p.trees);
   const key = taskKey(session);
   const steps = p.stepsOf(session);
+  const working = session.status === "working" && row.group === 1;
+  const cr = crOf(p.states[id]);
+  const build = cr && others.some((r) => r.kind === "ci") ? buildSaid(cr, p.builds[id]) : "";
   const { linesAdded, linesRemoved } = session.usage ?? {};
 
   return (
@@ -139,12 +144,17 @@ export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; tit
         <button type="button" className="btn btn-quiet btn-small" onClick={() => p.onTask(id)}>Abrir tarefa <ForwardIcon /> <kbd>↵</kbd></button>
       </div>
       {steps.length > 0 && <DeliveryTrack wide steps={steps} lines={linesAdded != null ? { added: linesAdded, removed: linesRemoved ?? 0 } : null} onStep={(step) => p.onStep(session, step)} />}
-      {words && reason.kind !== "result" && <div className="inbox-said"><Markdown text={words} /></div>}
-      <TaskAsk keys row={row} look={look} page={p} />
+      {working ? (
+        <div className="inbox-activity">
+          <span className="meter" aria-hidden="true"><i /><i /><i /></span>
+          <div><strong>{agentName(session)} trabalhando</strong>{session.summary && <p title={session.summary}>{session.summary}</p>}</div>
+        </div>
+      ) : words && reason.kind !== "result" && <div className="inbox-said"><Markdown text={words} /></div>}
+      <TaskAsk keys row={row} look={look} page={p} onNextDecision={working ? onNextDecision : undefined} />
       {others.length > 0 && (
         <div className="inbox-others">
           <h3>Também nesta tarefa</h3>
-          {others.map((r) => <button type="button" key={r.key} onClick={() => p.onOpen(id, r.key)}><span>{r.label}</span><span className="muted">{r.action}</span><ForwardIcon /></button>)}
+          {others.map((r) => <button type="button" key={r.key} onClick={() => p.onOpen(id, r.key)}><span>{r.label}{r.kind === "ci" && build && <small>{build}</small>}</span><span className="muted">{r.action}</span><ForwardIcon /></button>)}
         </div>
       )}
     </>

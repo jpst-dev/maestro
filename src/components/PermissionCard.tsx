@@ -18,7 +18,7 @@ import {
   type Question,
   type QuestionPick,
 } from "../lib/permissions";
-import { AttentionIcon, InboxIcon } from "./Icons";
+import { AttentionIcon, BranchIcon, DiffIcon, DropdownIcon, GrantIcon, InboxIcon } from "./Icons";
 
 type Props = {
   req: OpenRequest;
@@ -31,6 +31,7 @@ type Props = {
   lastKeyAt: number;
   /** Em Precisa de você: os botões respondem pelo número (`data-act`) e o cartão não disputa o foco. */
   inbox?: boolean;
+  task?: { branch?: string | null; onChanges: () => void };
   onAnswer: (d: Decision) => void;
   onShowTerminal: () => void;
 };
@@ -113,20 +114,36 @@ export function NoteField({ value, onChange, onSubmit, placeholder, autoFocus }:
 
 const SHOWN_LINES = 3;
 
-function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: answerNow, onShowTerminal }: Props) {
+// O pedido continua o mesmo ao ir ao código. A nota expira junto com ele.
+const refusalDrafts = new WeakMap<OpenRequest, string>();
+
+// Só descreve a forma literal conhecida. Nunca avalia nem altera o comando.
+const simpleCommit = /^git commit -(?:am|a -m) "[\p{L}\p{N} .,():_/#-]+"$/u;
+
+function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, task, onAnswer: answerNow, onShowTerminal }: Props) {
   const { ref, armed } = useCardFocus(active, lastKeyAt);
   const onAnswer = (d: Decision) => armed() && answerNow(d);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(() => task ? refusalDrafts.get(req) ?? "" : "");
+  const editNote = (value: string) => {
+    if (task) {
+      if (value) refusalDrafts.set(req, value);
+      else refusalDrafts.delete(req);
+    }
+    setNote(value);
+  };
   const [full, setFull] = useState(false);
-  const [refusing, setRefusing] = useState(false);
+  const [refusing, setRefusing] = useState(!!note);
   const tool = { id: "", name: req.toolName, input: req.toolInput };
   const v = describeTool(tool, root);
+  const [options, setOptions] = useState(false);
+  const refuseButton = useRef<HTMLButtonElement>(null);
+  const commit = task && req.toolName === "Bash" && typeof req.toolInput.command === "string" && simpleCommit.test(req.toolInput.command);
   const what = requestLabel(req);
-  const title = inbox && what.startsWith("Quer") ? `Claude ${what.charAt(0).toLowerCase()}${what.slice(1)}` : approvalTitle(req, root);
+  const title = commit ? "Permitir este commit?" : inbox && what.startsWith("Quer") ? `Claude ${what.charAt(0).toLowerCase()}${what.slice(1)}` : approvalTitle(req, root);
   const why = inbox && typeof req.toolInput.description === "string" ? req.toolInput.description : null;
   const detail = toolDetail(tool);
   const lines = detail.split("\n");
-  const long = lines.length > SHOWN_LINES;
+  const long = lines.length > SHOWN_LINES && !(task && req.toolName === "Bash");
   const rules = req.suggestions?.length ? req.suggestions : null;
   const fileTarget = v.icon !== "run" && v.mono && v.target;
 
@@ -142,11 +159,19 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: ans
     <div
       ref={ref}
       className="chat-card chat-perm"
+      data-task-approval={!!task || undefined}
       role="group"
       aria-label={title}
       tabIndex={-1}
       onKeyDown={(e) => {
-        if (inbox || !onCard(e)) return;
+        if (task && refusing && e.key === "Escape" && !e.defaultPrevented) {
+          e.preventDefault();
+          e.stopPropagation();
+          setRefusing(false);
+          requestAnimationFrame(() => refuseButton.current?.focus());
+          return;
+        }
+        if (inbox || !onCard(e) || (task && refusing)) return;
         if (e.key === "Enter") {
           e.preventDefault();
           allow();
@@ -157,7 +182,13 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: ans
         }
       }}
     >
-      <CardHead title={title} more={more} icon={inbox && "permission"} />
+      {task ? (
+        <div className="chat-card-title">
+          <GrantIcon /><span className="chat-perm-title">{title}</span>
+          {more > 0 && <span className="chat-perm-more">+{more} aguardando</span>}
+          {task.branch && <span className="task-branch mono" title={task.branch}><BranchIcon /><span>{task.branch}</span></span>}
+        </div>
+      ) : <CardHead title={title} more={more} icon={inbox && "permission"} />}
       {fileTarget && <div className="chat-card-target mono">{v.target}</div>}
       {detail && (
         <div className="chat-perm-detail">
@@ -170,9 +201,30 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: ans
         </div>
       )}
       {why && <p className="chat-perm-why">{why}</p>}
-      {inbox ? refusing && <NoteField autoFocus value={note} onChange={setNote} onSubmit={deny} placeholder="Diga o que fazer em vez disso (opcional)" />
+      {commit && <p className="task-command-hint">Inclui alterações já preparadas e de arquivos rastreados. Sem push explícito.</p>}
+      {task || inbox ? refusing && <NoteField autoFocus value={note} onChange={editNote} onSubmit={deny} placeholder="Diga o que fazer em vez disso (opcional)" />
         : <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ao recusar, diga ao Claude o que fazer (opcional)" />}
-      <CardFoot onShowTerminal={onShowTerminal}>
+      {task ? <>
+        <div className="chat-card-actions">
+          {refusing ? <>
+            <button type="button" className="btn btn-small btn-accent" onClick={deny}>{note.trim() ? "Recusar e enviar" : "Confirmar recusa"}</button>
+            <button type="button" className="btn btn-small btn-ghost" onClick={() => {
+              setRefusing(false);
+              requestAnimationFrame(() => refuseButton.current?.focus());
+            }}>Voltar</button>
+          </> : <>
+            <button type="button" className="btn btn-small btn-accent" onClick={allow} data-tip="Enter com foco no pedido">Permitir uma vez</button>
+            <button ref={refuseButton} type="button" className="btn btn-small btn-primary" onClick={() => { setOptions(false); setRefusing(true); }} data-tip="Esc com foco no pedido recusa sem mensagem">Recusar…</button>
+            <button type="button" className="btn btn-small btn-ghost" aria-expanded={options} onClick={() => setOptions(!options)}>Mais opções <DropdownIcon /></button>
+          </>}
+          <span className="spacer" />
+          <button type="button" className="btn btn-small btn-ghost" onClick={task.onChanges}><DiffIcon /> Ver alterações</button>
+        </div>
+        {options && <CardFoot onShowTerminal={onShowTerminal}>
+          {always}
+          {rules && <span className="task-command-hint">{ruleText(rules)}</span>}
+        </CardFoot>}
+      </> : <CardFoot onShowTerminal={onShowTerminal}>
         {inbox ? refusing ? (
           <>
             <button type="button" className="btn btn-small btn-accent" onClick={deny}>{note.trim() ? "Recusar e enviar" : "Recusar"}</button>
@@ -199,7 +251,7 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, onAnswer: ans
             </button>
           </>
         )}
-      </CardFoot>
+      </CardFoot>}
     </div>
   );
 }

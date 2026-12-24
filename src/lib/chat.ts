@@ -33,8 +33,8 @@ export type ToolCall = {
 };
 
 export type ChatItem =
-  | { kind: "user"; key: string; text: string; images: number }
-  | { kind: "assistant"; key: string; text: string }
+  | { kind: "user"; key: string; timestamp?: string; text: string; images: number }
+  | { kind: "assistant"; key: string; timestamp?: string; text: string }
   | { kind: "thinking"; key: string; text: string }
   | { kind: "tools"; key: string; tools: ToolCall[] }
   | { kind: "command"; key: string; name: string; args: string }
@@ -105,6 +105,7 @@ export function buildChat(entries: TranscriptEntry[]): ChatItem[] {
       if (typeof content === "string") {
         const add = userTextItems(content, key);
         if (add.length) lastTools = null;
+        for (const item of add) if (item.kind === "user" && e.timestamp) item.timestamp = e.timestamp;
         items.push(...add);
         return;
       }
@@ -125,6 +126,7 @@ export function buildChat(entries: TranscriptEntry[]): ChatItem[] {
           else add.push({ kind: "user", key, text: "", images });
         }
         if (add.length) lastTools = null;
+        for (const item of add) if (item.kind === "user" && e.timestamp) item.timestamp = e.timestamp;
         items.push(...add);
       }
       return;
@@ -139,7 +141,7 @@ export function buildChat(entries: TranscriptEntry[]): ChatItem[] {
         // Texto que é continuação do anterior (mesma mensagem) vai junto.
         const prev = items[items.length - 1];
         if (prev && prev.kind === "assistant") prev.text += "\n\n" + b.text;
-        else items.push({ kind: "assistant", key: k, text: b.text });
+        else items.push({ kind: "assistant", key: k, text: b.text, timestamp: e.timestamp });
         lastTools = null;
       } else if (b.type === "thinking") {
         items.push({ kind: "thinking", key: k, text: b.text });
@@ -789,6 +791,41 @@ export async function cycleTo(
 
 /** Ferramentas só de leitura, juntadas numa linha "Explorou…". */
 const EXPLORE = new Set(["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch"]);
+
+/** Só contamos uma suíte identificada com segurança no final da saída. */
+function passedTests(output: string) {
+  const lines = output.trim().split(/\r?\n/);
+  const last = lines.pop() ?? "";
+  if (lines.some(line => /^(Passed|Aprovado|Failed|Falha|Reprovado)!/i.test(line))) return;
+  const count = /^(?:Aprovado|Passed)!\s*[-–]?\s*(?:Com falha|Failed):\s*0,\s*(?:Aprovado|Passed):\s*([1-9]\d*)(?:,|$)/i.exec(last)?.[1];
+  if (count) return count === "1" ? "1 teste passou" : count + " testes passaram";
+}
+
+/** Compacta somente blocos concluídos de operações conhecidas. */
+export function completedTools(tools: ToolCall[]) {
+  if (tools.length < 2) return null;
+  const files = new Set<string>();
+  let reads = 0;
+  let tests: string | undefined;
+  let runs = 0;
+  for (const t of tools) {
+    if (!t.result || t.result.error !== false || t.input.run_in_background) return null;
+    if (EXPLORE.has(t.name)) reads++;
+    else if (["Edit", "MultiEdit", "Write"].includes(t.name) && typeof t.input.file_path === "string" && t.input.file_path)
+      files.add(t.input.file_path);
+    else if (t.name === "Bash" && typeof t.input.command === "string" && /^(dotnet test|npm test|cargo test|pytest)$/.test(t.input.command)) {
+      runs++;
+      if (t.input.command === "dotnet test") tests = passedTests(t.result.text);
+    } else if (t.name !== "TodoWrite") return null;
+  }
+  if (!files.size && !runs) return null; // groupTools já resume a exploração.
+  const label = [
+    files.size === 1 ? "1 arquivo editado" : files.size ? files.size + " arquivos editados" : "",
+    !files.size && reads ? (reads === 1 ? "1 consulta" : reads + " consultas") : "",
+    runs > 1 ? runs + " execuções de testes" : runs && !tests ? "Testes executados" : "",
+  ].filter(Boolean).join(" · ");
+  return { label, tests: runs === 1 ? tests : undefined, edited: files.size > 0 };
+}
 
 export type ToolGroup = { kind: "explore"; key: string; tools: ToolCall[]; label: string } | { kind: "tool"; key: string; tool: ToolCall };
 

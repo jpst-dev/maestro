@@ -219,9 +219,16 @@ export function Tasks(p: TasksProps) {
       {by === "stage" ? columns(items) : groups.map((g) => block(g, columns))}
     </div>
   );
+  const withQa = layout === "list" && items.some((item) => item.steps.some((s) => s.id === "qa"));
   const list = (
     <>
-      <div className="task-row task-head" aria-hidden="true"><span /><span>Card</span><span>Tarefa</span><span>Agora</span><span className="task-track">Andamento</span><span className="task-mr">{p.ask.request}</span><span className="task-when">Há</span><span /></div>
+      <div className="task-row task-head" aria-hidden="true">
+        <span /><span>Tarefa</span><span>Agora</span>
+        <span className="task-track">
+          <span>Código</span><span>{p.ask.request}</span><span>CI</span><span>Revisão</span><span>Merge</span>{withQa && <span>QA</span>}
+        </span>
+        <span className="task-when">Há</span><span />
+      </div>
       {by === "stage" ? groups.map((g) => <section key={g.id} aria-label={g.name}><header className="task-group"><h2>{g.name} <span>{g.items.length}</span></h2></header>{rows(g.items)}</section>) : groups.map((g) => block(g, rows))}
     </>
   );
@@ -281,7 +288,7 @@ export function Tasks(p: TasksProps) {
       {!p.connected && tasks.length > 0 && <p className="list-note">Sem o GitHub ou o GitLab, a página não sabe em que etapa cada tarefa está. <button type="button" className="link-btn" onClick={p.onConnect}>Conectar</button></p>}
       {failed > 0 && <p className="list-note" role="status">Não consegui ler o {p.ask.request} de {plural(failed, "tarefa", "tarefas")}. <button type="button" className="link-btn" disabled={p.refreshing} onClick={p.onRefresh}>Tentar de novo</button></p>}
       {!p.hidden && !p.reviewOpen && <LocalInvestigations backRef={first} />}
-      <div className="list-scroll">
+      <div className="list-scroll" data-qa={withQa || undefined}>
         {empty ? (
           <div className="empty">
             {narrowed ? <><h1>Nenhuma tarefa com esses filtros</h1><button type="button" className="btn btn-ghost btn-small" onClick={clear}>Limpar filtros</button></>
