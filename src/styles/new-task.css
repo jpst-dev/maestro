@@ -1,0 +1,60 @@
+/* Nova tarefa: um campo só; abaixo dele, o que foi reconhecido e como abrir. Presa no topo, a janela só cresce para baixo. */
+.dialog.new-task-dialog { width: min(720px, calc(100vw - 32px)); max-width: none; max-height: min(720px, calc(92vh - var(--space-4))); margin-top: min(8vh, 72px); padding: 0; overflow: hidden; background: var(--raised); }
+.new-task-dialog form { min-height: 0; max-height: inherit; }
+.new-task-body { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; padding-bottom: var(--space-4); overflow-y: auto; }
+.new-task-body > * { flex-shrink: 0; margin-inline: var(--space-4); }
+.dialog textarea.new-task-entry { width: 100%; min-height: 64px; max-height: 240px; margin: 0; padding: var(--space-4) var(--space-5) 0; border: none; border-radius: 0; outline: none; background: transparent; color: var(--text); font: var(--text-lg)/1.5 var(--font-ui); resize: none; field-sizing: content; }
+.new-task-dialog ::placeholder { color: var(--muted); }
+
+.found { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--bg-deep); }
+.found-head { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.found-code { flex-shrink: 0; color: var(--text-secondary); font-size: var(--text-sm); white-space: nowrap; }
+.found-title { flex: 1 1 auto; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.found-note { flex-shrink: 0; margin-left: auto; color: var(--muted); font-size: var(--text-sm); white-space: nowrap; }
+.found-text { display: -webkit-box; margin: 0; overflow: hidden; color: var(--muted); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.found-text.source-error { color: var(--danger-text); }
+.found .mepro-read-error { margin: 0; }
+.found > .link-btn { align-self: flex-start; }
+.found-pick { display: flex; align-items: center; gap: var(--space-1); }
+.found-pick .pick { max-width: 60%; }
+.found-stories { display: flex; flex-direction: column; gap: var(--space-1); max-height: 180px; margin: 0; padding: 0; border: none; overflow-y: auto; }
+.dialog .found-stories label.check { align-items: center; min-height: var(--control-xs); margin: 0; }
+.new-task-dialog input[type="checkbox"] { margin: 0; }
+.found-story { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.new-task-list { display: flex; flex-direction: column; gap: var(--space-1); }
+.new-task-list > [role="listbox"] { display: flex; flex-direction: column; }
+.new-task-list button { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); padding: 0 var(--space-3); border: none; border-radius: var(--radius); background-color: transparent; color: var(--text); font-size: var(--text-md); text-align: left; cursor: pointer; }
+.new-task-list button[aria-selected="true"] { background-color: var(--selected); }
+
+.new-task-dialog .new-task-line, .new-task-dialog label.check.new-task-line { margin: 0 var(--space-5); font-size: var(--text-sm); line-height: 1.5; }
+.new-task-prompt > .btn { gap: var(--space-1); padding-left: var(--space-1); }
+.new-task-prompt .btn .muted { margin-left: var(--space-1); font-weight: 400; }
+.new-task-prompt .prompt-editor { padding: 0 var(--space-1); }
+/* O botão que abre já diz "Primeiro pedido"; o rótulo fica para o leitor de tela. */
+.new-task-prompt .prompt-editor-head label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.new-task-prompt .prompt-editor-text { margin-top: var(--space-1); }
+
+.new-task-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.new-task-dialog .pick { padding: 0 var(--space-2); border-color: var(--border); }
+/* A borda já diz que é um botão: sem a seta, as cinco escolhas cabem numa linha. */
+.new-task-chips .pick > svg:last-child { display: none; }
+.new-task-dialog .pick[data-warn] { color: var(--attention-text); }
+.new-task-files { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.pick-warning { max-width: 320px; margin: var(--space-1) 0 0; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); color: var(--attention-text); font-size: var(--text-sm); line-height: 1.45; }
+.pick-warning p { margin: 0; }
+.pick-warning p + p { margin-top: var(--space-1); }
+.new-task-dialog .popover.menu > div { display: flex; flex-direction: column; }
+.new-task-dialog .menu [role="radiogroup"]:not(.effort-row) { display: flex; flex-direction: column; }
+.new-task-dialog .menu-model button[role="radio"] { min-height: 40px; }
+.new-task-dialog .menu-model .effort-row button { min-height: var(--control-sm); }
+.new-task-dialog .menu-model .menu-heading { max-width: 340px; }
+.dialog .where-pop { width: min(380px, calc(100vw - 32px)); max-height: min(440px, calc(100vh - 32px)); padding: var(--space-3); overflow-y: auto; }
+.dialog .where-pop > div > label, .dialog .codex-model { margin: 0 0 var(--space-1) !important; }
+.dialog .codex-model { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-3); }
+.where-pop .link-btn { align-self: flex-start; min-height: var(--control-xs); padding: 0; }
+
+.new-task-dialog form > :is(.error, .note) { flex-shrink: 0; margin: 0 var(--space-4) var(--space-3); }
+.new-task-foot { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); }
+.new-task-foot .btn:not(.btn-small) { height: 36px; }
+.new-task-foot kbd { padding: 0 var(--space-1); border-radius: var(--radius-xs); background: color-mix(in srgb, currentColor 14%, transparent); font-family: var(--font-ui); font-size: var(--text-xs); font-weight: 500; line-height: 16px; }

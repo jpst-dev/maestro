@@ -67,7 +67,8 @@ import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
 import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
-import { CardReadNotice, NewTaskDialog } from "./components/NewTaskDialog";
+import { NewTaskDialog } from "./components/NewTaskDialog";
+import { CardReadNotice } from "./components/NewTaskParts";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { newRisks, RISK_CHANGED, type Safety } from "./lib/safety";
 import { OpeningView } from "./components/OpeningView";
@@ -1750,6 +1751,8 @@ export default function App() {
   const cardTracker = EDITION.mepro || mepro ? "ME.PRO" as const : "Jira" as const;
   const cardsTitle = cardTracker === "ME.PRO" ? "Cards no ME.PRO" : "Issues no Jira";
   const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stepsOf, unverified: !!cardError });
+  /** Cards que ainda não viraram tarefa aqui: a Nova tarefa e o Ctrl+K oferecem. */
+  const startable = cardList.flatMap((r) => (!r.session && r.card && r.group !== "done" ? [{ ...r, card: r.card }] : []));
   /** Lido só no clique em um card; o que falhar não apaga o que veio. */
   const readCard = async (key: string, fromJira: boolean): Promise<CardDetails> => {
     if (fromJira) {
@@ -1825,6 +1828,7 @@ export default function App() {
     setDialogProjectId(projectId);
     setDialogSource(source);
     setDialogOpen(true);
+    if (mepro && !myCards.at) void myCards.read(false);
   });
   /** Ctrl+K: o que dá para achar e executar agora, com os dados que as páginas já têm. */
   const palette = () => {
@@ -1880,7 +1884,7 @@ export default function App() {
         input={{
           tasks, links, actions, reviews: gitlab ? incoming.items : [],
           pdds: sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [{ id: s.id, key: s.work.key, title: meproCards[s.work.key]?.titulo ?? s.title }] : [])),
-          cards: projects.length ? cardList.flatMap((r) => (!r.session && r.card && r.group !== "done" ? [{ key: r.key, title: r.card.titulo ?? r.key, note: r.card.status ?? "" }] : [])) : [],
+          cards: projects.length ? startable.map((r) => ({ key: r.key, title: r.card.titulo ?? r.key, note: r.card.status ?? "" })) : [],
         }}
         sourceOf={(text) => (projects.length ? parseSource(text, [], { meproUrl: settings.meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource }) : null)}
         placeholder={`Buscar tarefa, ${requestName} ou ação. Ou cole ${cardTracker === "ME.PRO" ? "um card" : "uma issue"}`}
@@ -2526,6 +2530,9 @@ export default function App() {
           settings={settings}
           jiraConnected={!!jira}
           meproConnected={mepro}
+          cards={startable.map((r) => ({ key: r.key, title: r.card.titulo ?? r.key, type: r.card.tipo, status: r.card.status, ready: r.group === "ready" }))}
+          cardsError={myCards.error}
+          onRetryCards={() => void myCards.read(false)}
           onCreate={async (projectId, plan, target) => {
             if (openedReview || automationsOpen || view === "cards") setView("sessions");
             // Card que já tem aba, ou Bug que já tem a aba de investigação: foca ela, em vez de abrir um segundo Claude na mesma pasta.

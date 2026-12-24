@@ -285,8 +285,8 @@ try {
   await page.goto(url.href);
   await page.locator("button.tree-heading").filter({ hasText: "Projetos" }).click();
   await button("Nova tarefa em meweb").press("Enter");
-  await page.locator("#task-title").fill("Conferir estoque");
-  await button("Abrir sessão").click();
+  await page.locator("#task-entry").fill("Conferir estoque");
+  await page.locator(".new-task-dialog .btn-accent").click();
   await page.waitForFunction(()=>window.__calls.worktree_create === 1);
   await openDetails();
   await page.locator(".base-notice").getByText("2 commits atrás de develop",{exact:true}).waitFor();

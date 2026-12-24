@@ -146,10 +146,7 @@ const shots = {
     await page.getByRole("tab", { name: "Conversa" }).click();
     await page.keyboard.press("Control+Shift+T");
     await page.waitForTimeout(600);
-    await page.locator("#task-from").fill("https://github.com/exemplo/loja-web/issues/151");
-    await page.waitForTimeout(800);
-    await page.locator("#task-title").fill("Exportar faturas em CSV");
-    await page.locator("#task-request").fill("Adiciona o botão Exportar na lista de faturas, respeitando os filtros da tela. Roda os testes antes de commitar.");
+    await page.locator("#task-entry").fill("https://github.com/exemplo/loja-web/issues/151 Adiciona o botão Exportar na lista de faturas, respeitando os filtros da tela. Roda os testes antes de commitar.");
     await page.waitForTimeout(400);
     return page;
   },

@@ -138,7 +138,7 @@ try {
     await page.locator(".card-row").filter({ hasText: "PI-6050" }).getByRole("button", { name: "Começar" }).click();
     const dialog = page.locator("dialog[open]");
     await dialog.waitFor();
-    assert((await dialog.locator("input").evaluateAll((all) => all.map((x) => x.value))).some((v) => /PI-6050/i.test(v)));
+    assert((await dialog.locator("textarea").evaluateAll((all) => all.map((x) => x.value))).some((v) => /PI-6050/i.test(v)));
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     console.log("New task from a card OK");

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CardReadNotice } from "./NewTaskDialog";
+import { CardReadNotice } from "./NewTaskParts";
 
 it("failed card selection has a retry instead of an empty result", () => {
   const html = renderToStaticMarkup(<CardReadNotice error="Leitura incompleta" retry={() => {}} />);
