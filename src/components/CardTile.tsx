@@ -1,6 +1,6 @@
 import type { PointerEvent } from "react";
 import { plainStatus } from "../lib/cardBoard";
-import { CardFrom, CardNewsDot, CardNote, CardProject, CardType, type CardView } from "./CardParts";
+import { CardCounts, CardFrom, CardNewsDot, CardNote, CardProject, CardType, type CardView } from "./CardParts";
 
 type Props = { view: CardView; inLane: boolean; selected: boolean; onSelect: () => void; onGrab?: (e: PointerEvent<HTMLElement>) => void };
 
@@ -14,11 +14,11 @@ export function CardTile({ view, inLane, selected, onSelect, onGrab }: Props) {
         <CardNewsDot news={news} />
       </div>
       {busy ? <span className="card-sub" role="status">Movendo…</span> : <>
-        <CardNote row={row} />
+        <CardNote view={view} />
         {!plainStatus(row) && <span className="card-sub">{row.card!.status}</span>}
       </>}
       <CardFrom view={view} inLane={inLane} />
-      <div className="card-foot"><CardType row={row} /><span className="mono card-key">{row.key}</span></div>
+      <div className="card-foot"><CardType row={row} /><span className="mono card-key">{row.key}</span><span className="spacer" /><CardCounts view={view} /></div>
       <CardProject project={project} />
     </article>
   );

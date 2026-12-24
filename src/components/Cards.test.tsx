@@ -70,7 +70,15 @@ describe("Cards em quadro", () => {
 
   it("ponto de novidade só para comentário de outra pessoa", () => {
     saved.set("cardsSeen", JSON.stringify({ from: "2026-12-20T00:00:00Z", cards: {} }));
-    const news = (author: string) => ({ "PF-3": { key: "PF-3", author, at: "2026-12-23T10:00:00Z" } });
+    const news = (author: string) => ({ "PF-3": { key: "PF-3", author, at: new Date(Date.now() - 3_600_000).toISOString(), comments: { n: 5, more: true }, files: { n: 2, more: false } } });
+    for (const layout of ["board", "list"]) {
+      saved.set("cardsLayout", layout);
+      const html = render([], [], { mine: [card("PF-3", "To Do")], news: news("Paula Nunes") });
+      expect(html).toContain("Paula comentou");
+      expect(html).toContain('aria-label="5 comentários ou mais"');
+      expect(html).toContain('aria-label="2 anexos"');
+    }
+    saved.delete("cardsLayout");
     expect(render([], [], { mine: [card("PF-3", "To Do")], news: news("Paula") })).toContain("Comentário novo de Paula");
     expect(render([], [], { mine: [card("PF-3", "To Do")], news: news("Ana") })).not.toContain("Comentário novo");
   });

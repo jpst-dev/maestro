@@ -7,9 +7,9 @@ import { CODE_REVIEW, IN_DEV, IN_REVIEW, READY_TESTING, WAITING_BUILD, reviewSta
 import { fold } from "./search";
 import { BUG_TYPES, isInitiative, type Work } from "./work";
 
-export type CardStage = "todo" | "dev" | "review" | "qa" | "other" | "done";
+export type CardStage = "todo" | "dev" | "review" | "qa" | "done" | "other";
 export const CARD_STAGE: Record<CardStage, string> = {
-  todo: "A fazer", dev: "Em desenvolvimento", review: "Em revisão", qa: "Com o QA", other: "Outras etapas", done: "Prontos",
+  todo: "A fazer", dev: "Em desenvolvimento", review: "Em revisão", qa: "Com o QA", done: "Prontos", other: "Outras etapas",
 };
 
 /** O que voltou do QA está de novo com o dev; o que o QA aprovou só espera a produção. */
@@ -74,6 +74,7 @@ export function currentSprint(rows: CardRow[]): string | null {
 }
 
 const RECENT = 14 * 86_400_000;
+const WEEK = 7 * 86_400_000;
 /** `sprint` nulo: todos os meus, com os concluídos das últimas duas semanas. */
 export function inScope(row: CardRow, sprint: string | null, now: number): boolean {
   if (sprint) return row.card?.sprint === sprint || row.group === "back";
@@ -119,13 +120,15 @@ export function cardLanes(rows: CardRow[], originOf: (row: CardRow) => CardOrigi
   return [...lanes.values()].sort((a, b) => place(a) - place(b) || (a.work?.key ?? "").localeCompare(b.work?.key ?? "", undefined, { numeric: true }));
 }
 
-/** O último comentário de um card meu (`mepro_card_news`). */
-export type CardNews = { key: string; author: string; at: string };
+/** `more`: o ME.PRO tem mais do que mandou. */
+export type CardCount = { n: number; more: boolean };
+/** O último comentário de um card meu e quantos comentários e anexos ele tem (`mepro_card_news`). */
+export type CardNews = { key: string; author: string; at: string; comments: CardCount; files: CardCount };
 /** `from`: desde quando o app acompanha; `cards`: a última vez que cada um foi aberto. */
 export type SeenCards = { from: string; cards: Record<string, string> };
 
-export function unseen(news: CardNews | undefined, me: string | null, seen: SeenCards): boolean {
-  return !!news && news.author !== me && Date.parse(news.at) > Date.parse(seen.cards[news.key] ?? seen.from);
+export function unseen(news: CardNews | undefined, me: string | null, seen: SeenCards, now: number): boolean {
+  return !!news && news.author !== me && now - Date.parse(news.at) < WEEK && Date.parse(news.at) > Date.parse(seen.cards[news.key] ?? seen.from);
 }
 
 const SEEN = "cardsSeen";
@@ -138,7 +141,7 @@ export function loadSeen(): SeenCards {
   localStorage.setItem(SEEN, JSON.stringify(first));
   return first;
 }
-/** A lista só traz comentários da última semana: marca mais antiga que duas não serve mais. */
+/** Só comentário da última semana é novidade: marca mais antiga que duas não serve mais. */
 export function saveSeen(seen: SeenCards, key: string, now = Date.now()): SeenCards {
   const cards = Object.fromEntries(Object.entries(seen.cards).filter(([, at]) => now - Date.parse(at) < RECENT));
   const next = { ...seen, cards: { ...cards, [key]: new Date(now).toISOString() } };

@@ -280,7 +280,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   o card no ME.PRO, em quadro ou em lista, com ele aberto ao lado. Aqui só entra o
   que é do card: o que o Claude faz, CI e comentários do MR ficam em Tarefas. As
   colunas são as etapas de `lib/cardBoard.ts`, e `lib/cardList.ts` diz em que grupo
-  cada status cai. Status que o app não conhece vai para "Outras etapas", que só
+  cada status cai. Status que o app não conhece vai para "Outras etapas", a última, que só
   aparece quando tem card, nunca para uma etapa inventada; o cartão mostra o status
   quando ele conta algo além da coluna (`plainStatus`). O que voltou do QA fica no
   topo de Em desenvolvimento. Arrastar usa eventos de ponteiro (`lib/useCardDrag.ts`),
@@ -291,9 +291,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
   maioria dos meus cards em andamento, porque o ME.PRO não diz qual está aberta. As
   faixas de PDD e Bug sobem pelos pais lidos (`mepro_ancestors`); sem outro card à
   mostra, o PDD ou Bug vai para Cards avulsos. O ponto azul é comentário de outra
-  pessoa depois da última abertura do card (`cardsSeen`). Descrição e comentários
+  pessoa na última semana, depois da última abertura do card (`cardsSeen`). A
+  lista do ME.PRO traz até cinco comentários e anexos por card: passou disso, o
+  número aparece com um "+". Descrição e comentários
   são lidos no clique, um card por vez, e o rascunho fica no card ao trocar de
-  página. O quadro rola de lado abaixo de 184 px por coluna. Com menos de 900 px o
+  página. O quadro rola de lado abaixo de 220 px por coluna. Com menos de 900 px o
   card cobre a página e recebe o foco. O Esc cancela o arrasto, depois fecha o
   card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças

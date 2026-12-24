@@ -17,7 +17,7 @@ describe("etapas", () => {
 
   it("Outras etapas só aparece quando existe card nela", () => {
     expect(cardStages([row(card("PF-1"))])).toEqual(["todo", "dev", "review", "qa", "done"]);
-    expect(cardStages([row(card("PF-1"), { group: "other" })])).toEqual(["todo", "dev", "review", "qa", "other", "done"]);
+    expect(cardStages([row(card("PF-1"), { group: "other" })])).toEqual(["todo", "dev", "review", "qa", "done", "other"]);
   });
 });
 
@@ -111,10 +111,12 @@ describe("de onde o card vem", () => {
 });
 
 it("novidade é comentário de outra pessoa depois da última vez que o card foi aberto", () => {
-  const n = { key: "PF-1", author: "Paula", at: "2026-12-23T10:00:00Z" };
-  expect(unseen(n, "Ana", { from: "2026-12-23T09:00:00Z", cards: {} })).toBe(true);
-  expect(unseen(n, "Paula", { from: "2026-12-23T09:00:00Z", cards: {} })).toBe(false);
-  expect(unseen(n, "Ana", { from: "2026-12-23T11:00:00Z", cards: {} })).toBe(false);
-  expect(unseen(n, "Ana", { from: "2026-12-23T09:00:00Z", cards: { "PF-1": "2026-12-23T10:30:00Z" } })).toBe(false);
-  expect(unseen(undefined, "Ana", { from: "", cards: {} })).toBe(false);
+  const n = { key: "PF-1", author: "Paula", at: "2026-12-23T10:00:00Z", comments: { n: 1, more: false }, files: { n: 0, more: false } };
+  expect(unseen(n, "Ana", { from: "2026-12-23T09:00:00Z", cards: {} }, NOW)).toBe(true);
+  // Depois de uma semana deixa de ser novidade, mesmo sem abrir.
+  expect(unseen(n, "Ana", { from: "2026-12-01T09:00:00Z", cards: {} }, NOW + 8 * 86_400_000)).toBe(false);
+  expect(unseen(n, "Paula", { from: "2026-12-23T09:00:00Z", cards: {} }, NOW)).toBe(false);
+  expect(unseen(n, "Ana", { from: "2026-12-23T11:00:00Z", cards: {} }, NOW)).toBe(false);
+  expect(unseen(n, "Ana", { from: "2026-12-23T09:00:00Z", cards: { "PF-1": "2026-12-23T10:30:00Z" } }, NOW)).toBe(false);
+  expect(unseen(undefined, "Ana", { from: "", cards: {} }, NOW)).toBe(false);
 });

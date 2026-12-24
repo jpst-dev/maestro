@@ -994,7 +994,9 @@ mockIPC(
       }
       // O último comentário de cada card: um de outra pessoa vira novidade.
       case "mepro_card_news":
-        return params.has("cards") ? [{ key: "PF-94533", author: "Paula Nunes", at: (newsAt ||= new Date().toISOString()) }, { key: "PF-8811", author: "João Teixeira", at: (newsAt ||= new Date().toISOString()) }] : [];
+        newsAt ||= new Date().toISOString();
+        return params.has("cards") ? ([["PF-94533", "Paula Nunes", 3, 2], ["PF-8811", "João Teixeira", 1, 0], ["PF-1234", "João Teixeira", 2, 0], ["PI-6037", "João Teixeira", 5, 1], ["PF-8902", "", 0, 1], ["PF-8770", "João Teixeira", 4, 3]] as const)
+          .map(([key, author, n, files]) => ({ key, author, at: author && newsAt, comments: { n, more: n === 5 }, files: { n: files, more: false } })) : [];
       case "mepro_deployed":
         return "unknown";
       case "mepro_transitions":

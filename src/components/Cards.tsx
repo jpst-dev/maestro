@@ -113,7 +113,7 @@ export function Cards(p: CardsProps) {
   const me = p.rows.find((r) => r.card?.updatedAt)?.card?.responsavelNome ?? p.rows.find((r) => !r.session && r.card)?.card?.responsavelNome ?? null;
   const viewOf = (r: CardRow): CardView => ({
     row: r, title: titleOf(r), project: projectOf(r), origin: originOf(r), busy: r.key in moving,
-    news: unseen(p.news[r.key], me, seen) ? p.news[r.key] : undefined,
+    news: unseen(p.news[r.key], me, seen, now) ? p.news[r.key] : undefined, comments: p.news[r.key]?.comments, files: p.news[r.key]?.files,
   });
 
   const sprint = mepro ? currentSprint(p.rows) : null;

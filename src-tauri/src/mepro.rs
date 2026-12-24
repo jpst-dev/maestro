@@ -169,6 +169,11 @@ fn card_batch(read: impl FnMut(Option<&str>) -> Result<Value, String>, keys: &[&
     Ok(selected)
 }
 
+/// O servidor não aceitou o pedido, com ou sem explicação. Falha de rede, cota e acesso não entram.
+fn refusal(error: &str) -> bool {
+    error.starts_with("ME.PRO: ") || matches!(error, "ME.PRO respondeu 400" | "ME.PRO respondeu 422")
+}
+
 /// Cards do usuário mexidos nos últimos 60 dias, com a sprint e os concluídos.
 pub fn my_cards(base: &str, token: &str) -> Result<Vec<Card>, String> {
     let known = format!("/issues?responsavel=eu&atualizado_desde=-60d&limit=100&fields={}", FIELDS.join(","));
@@ -179,7 +184,7 @@ pub fn my_cards(base: &str, token: &str) -> Result<Vec<Card>, String> {
         // Se o servidor recusar um dos campos extras, a lista vem sem eles.
         let refused = match &page {
             Ok(p) => pages::page_total(p).is_err(),
-            Err(e) => e.starts_with("ME.PRO: "),
+            Err(e) => refusal(e),
         };
         if cursor.is_none() && refused {
             path = &known;
@@ -219,20 +224,41 @@ pub fn ancestors(base: &str, token: &str, keys: &[String]) -> Result<Vec<Card>, 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct News {
     key: String,
+    /// Autor e data do último comentário; vazios quando só há anexos.
     author: String,
     at: String,
+    comments: Count,
+    files: Count,
 }
 
-/// Último comentário dos cards do usuário mexidos na última semana. Uma leitura só: o que passar da página fica sem aviso.
+/// Quantos vieram na leitura. `more`: o ME.PRO tem mais do que mandou.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Count {
+    n: usize,
+    more: bool,
+}
+
+/// A lista traz no máximo os cinco mais recentes de cada card.
+fn count(tab: &Value) -> Count {
+    let n = tab["itens"].as_array().map_or(0, Vec::len);
+    let more = tab.get("next_cursor").map_or(n >= 5, |c| !c.is_null());
+    Count { n, more }
+}
+
+/// Último comentário dos cards do usuário e quantos comentários e anexos cada um tem. Uma página só: o que passar dela fica sem os números.
 pub fn card_news(base: &str, token: &str) -> Result<Vec<News>, String> {
-    let path = "/issues?responsavel=eu&atualizado_desde=-7d&limit=100&fields=titulo&abas=comentarios";
-    let page = call(base, token, reqwest::Method::GET, path, None)?;
+    let read = |tabs: &str| call(base, token, reqwest::Method::GET, &format!("/issues?responsavel=eu&atualizado_desde=-60d&limit=100&fields=titulo&abas={tabs}"), None);
+    // Se o servidor recusar os anexos, ficam os comentários.
+    let page = match read("comentarios,anexos") {
+        Err(e) if refusal(&e) => read("comentarios")?,
+        page => page?,
+    };
     let text = |c: &Value, f: &str| c[f].as_str().unwrap_or("").trim().to_string();
     let list = page["items"].as_array().ok_or(pages::INVALID)?;
     Ok(list.iter().filter_map(|card| {
-        let latest = card["comentarios"]["itens"].as_array()?.iter().max_by_key(|c| c["criado_em"].as_str())?;
-        let at = text(latest, "criado_em");
-        (!at.is_empty()).then(|| News { key: text(card, "key"), author: text(latest, "autor"), at })
+        let (comments, files) = (count(&card["comentarios"]), count(&card["anexos"]));
+        let latest = card["comentarios"]["itens"].as_array().and_then(|l| l.iter().max_by_key(|c| c["criado_em"].as_str())).unwrap_or(&Value::Null);
+        (comments.n + files.n > 0).then(|| News { key: text(card, "key"), author: text(latest, "autor"), at: text(latest, "criado_em"), comments, files })
     }).collect())
 }
 
@@ -848,18 +874,38 @@ mod tests {
     }
 
     #[test]
-    fn card_news_keep_only_the_latest_comment() {
-        let (base, log) = page_server(|_| (200, json!({"items":[
+    fn card_news_bring_the_latest_comment_and_the_counts() {
+        let old = json!({"criado_em":"2026-12-01T10:00:00Z","autor":"Ana"});
+        let (base, log) = page_server(move |_| (200, json!({"items":[
             {"key":"PF-1","comentarios":{"itens":[
                 {"autor":"Ana","criado_em":"2026-12-22T10:00:00Z","corpo":"antes"},
                 {"autor":"Paula","criado_em":"2026-12-23T10:00:00Z","corpo":"depois"}
-            ]}},
+            ],"next_cursor":null},"anexos":{"itens":[{"nome":"a.png"}],"next_cursor":"mais"}},
             {"key":"PF-2","comentarios":{"itens":[]}},
-            {"key":"PF-3"}
+            {"key":"PF-3"},
+            // Cinco é o máximo por card: sem cursor, pode haver mais.
+            {"key":"PF-4","comentarios":{"itens":[old,old,old,old,old]}}
         ],"next_cursor":"mais"})));
         let list = card_news(&base, "tok").unwrap();
-        assert_eq!(serde_json::to_value(&list).unwrap(), json!([{"key":"PF-1","author":"Paula","at":"2026-12-23T10:00:00Z"}]));
+        let count = |n: u32, more: bool| json!({"n": n, "more": more});
+        assert_eq!(serde_json::to_value(&list).unwrap(), json!([
+            {"key":"PF-1","author":"Paula","at":"2026-12-23T10:00:00Z","comments":count(2, false),"files":count(1, true)},
+            {"key":"PF-4","author":"Ana","at":"2026-12-01T10:00:00Z","comments":count(5, true),"files":count(0, false)}
+        ]));
         assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn card_news_come_without_the_files_when_the_server_refuses_them() {
+        let (base, log) = page_server(|n| if n == 1 {
+            (422, json!({"mensagem":"aba desconhecida"}))
+        } else {
+            (200, json!({"items":[{"key":"PF-1","comentarios":{"itens":[{"autor":"Paula","criado_em":"2026-12-23T10:00:00Z"}]}}]}))
+        });
+        let list = card_news(&base, "tok").unwrap();
+        assert_eq!((list.len(), list[0].comments.n, list[0].files.n), (1, 1, 0));
+        let log = log.lock().unwrap();
+        assert!(log[0].contains("abas=comentarios,anexos") && log[1].contains("abas=comentarios ") , "{log:?}");
     }
 
     fn page_server(reply: impl Fn(usize) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
