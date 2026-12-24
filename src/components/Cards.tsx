@@ -18,7 +18,7 @@ import { CardLine } from "./CardLine";
 import { CardPane, type CardActions, type CardDetails } from "./CardPane";
 import type { CardView } from "./CardParts";
 import { CardTile } from "./CardTile";
-import { BoardIcon, BugIcon, CardNavIcon, ChevronIcon, CloseIcon, GroupRowsIcon, PddIcon, RefreshIcon, SearchIcon, StoryIcon } from "./Icons";
+import { BoardIcon, BugIcon, CardNavIcon, ChevronIcon, CloseIcon, GroupRowsIcon, MoreIcon, PddIcon, RefreshIcon, SearchIcon, StageBackIcon, StageDevIcon, StageDoneIcon, StageQaIcon, StageReviewIcon, StageTodoIcon, StoryIcon } from "./Icons";
 import { PageHeader } from "./PageHeader";
 import { PickMenu, type PickOption } from "./PickMenu";
 
@@ -60,6 +60,9 @@ type Reading = { details: CardDetails; reading: boolean; error: string | null };
 type Toast = { text: string; undo?: { key: string; to: string } };
 const GROUPS: PickOption[] = [{ id: "stage", label: "Etapa" }, { id: "work", label: "PDD e Bug" }];
 const SCOPES: PickOption[] = [{ id: "sprint", label: "Sprint atual" }, { id: "all", label: "Todos os meus" }];
+const SECTION_ICON: Record<CardSection, () => ReactNode> = {
+  back: StageBackIcon, todo: StageTodoIcon, dev: StageDevIcon, review: StageReviewIcon, qa: StageQaIcon, other: MoreIcon, done: StageDoneIcon,
+};
 const clock = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const keep = (key: string, value: string) => localStorage.setItem(key, value);
 // O texto não publicado de cada card sobrevive a trocar de página.
@@ -283,8 +286,17 @@ export function Cards(p: CardsProps) {
       {inLane ? lanes.map((l) => l && <section key={l.work?.key ?? ""} aria-label={l.title}>{laneHead(l)}{isOpen(l) && l.rows.map(line)}</section>)
         : CARD_SECTIONS.map((id) => {
           const here = rows.filter((r) => (moving[r.key] ?? sectionOf(r.group)) === id);
-          const name = sectionName(id);
-          return here.length > 0 && <section key={id} aria-label={name}><header className="mr-group" data-stage={id}><i className="stage-dot" aria-hidden="true" /><h2>{name} <span>{here.length}</span></h2>{mepro && <span className="card-hint">{SECTION_HINT[id]}</span>}</header>{here.map(line)}</section>;
+          const name = sectionName(id), Icon = SECTION_ICON[id];
+          return here.length > 0 && (
+            <section key={id} aria-label={name}>
+              <header className="mr-group" data-stage={id}>
+                <span className="stage-icon"><Icon /></span>
+                <h2>{name} <span>{here.length}</span></h2>
+                {mepro && <span className="card-hint">{SECTION_HINT[id]}</span>}
+              </header>
+              {here.map(line)}
+            </section>
+          );
         })}
     </div>
   );

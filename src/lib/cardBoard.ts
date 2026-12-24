@@ -23,14 +23,16 @@ export function stageOfGroup(group: CardGroup): CardStage {
 export type CardSection = "back" | CardStage;
 export const CARD_SECTIONS: CardSection[] = ["back", "todo", "dev", "review", "qa", "other", "done"];
 export const sectionOf = (group: CardGroup): CardSection => (group === "back" ? "back" : stageOfGroup(group));
-export const sectionName = (id: CardSection) => (id === "back" ? "Voltaram do QA" : CARD_STAGE[id]);
-/** O que a etapa quer dizer: com quem o card está e o que falta. */
+/** Na lista há espaço para o título dizer o que falta; no quadro e nos filtros vai o nome curto. */
+const SECTION_NAME: Partial<Record<CardSection, string>> = { back: "Voltaram do QA para corrigir", review: "Esperando revisão", qa: "Esperando o QA" };
+export const sectionName = (id: CardSection) => SECTION_NAME[id] ?? CARD_STAGE[id as CardStage];
+/** Completa o título: com quem o card está. */
 export const SECTION_HINT: Record<CardSection, string> = {
-  back: "O QA achou um problema. Está com você de novo",
-  todo: "Ainda não começaram",
-  dev: "Sendo feitos agora",
-  review: "Código pronto, esperando a revisão do MR",
-  qa: "Código entregue, esperando o build ou o teste do QA",
+  back: "O QA achou um problema",
+  todo: "Você ainda não começou",
+  dev: "Você está fazendo agora",
+  review: "O código está pronto, falta aprovar o MR",
+  qa: "O código foi entregue, falta o build ou o teste",
   other: "Status do ME.PRO que não entram nas outras etapas",
   done: "Aprovados pelo QA ou concluídos",
 };
@@ -38,7 +40,7 @@ export const SECTION_HINT: Record<CardSection, string> = {
 export const CARD_PATH: CardStage[] = ["todo", "dev", "review", "qa", "done"];
 
 /** No filtro, o nome curto: a lista inteira cabe em uma linha. */
-export const SECTION_TAB: Partial<Record<CardSection, string>> = { back: "Voltaram", dev: "Desenvolvendo", other: "Outras" };
+export const SECTION_TAB: Partial<Record<CardSection, string>> = { back: "Voltaram", dev: "Desenvolvendo", review: "Em revisão", qa: "Com o QA", other: "Outras" };
 
 export function cardStages(rows: CardRow[]): CardStage[] {
   const odd = rows.some((r) => r.group === "other");

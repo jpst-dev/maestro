@@ -153,7 +153,7 @@ describe("Cards em lista", () => {
   it("é como a página abre, separada por situação, com o que voltou do QA primeiro", () => {
     const html = render([qa("PF-1"), tab("Frete", "PF-2")], [card("PF-1", "Return QA"), card("PF-2", "In Development")], { mine: [card("PF-3", "To Do")] });
     expect(html.match(/<article class="card-row"/g)).toHaveLength(3);
-    expect([...html.matchAll(/<h2>([^<]+) <span>/g)].map((m) => m[1])).toEqual(["Voltaram do QA", "A fazer", "Em desenvolvimento"]);
+    expect([...html.matchAll(/<h2>([^<]+) <span>/g)].map((m) => m[1])).toEqual(["Voltaram do QA para corrigir", "A fazer", "Em desenvolvimento"]);
   });
 
   it("o que o QA liberou e o concluído ficam juntos em Prontos, como no quadro", () => {
@@ -194,10 +194,13 @@ describe("Cards em lista", () => {
     expect(text(html)).not.toMatch(/Pronta/);
   });
 
-  it("cada grupo diz o que quer dizer", () => {
-    const html = render([qa("PF-1")], [card("PF-1", "Return QA")], { mine: [card("PF-3", "Ready for Testing")] });
-    expect(text(html)).toMatch(/Voltaram do QA 1 .*QA achou um problema/);
-    expect(text(html)).toMatch(/Com o QA 1 .*build ou o teste/);
+  it("cada grupo da lista diz pelo título o que falta e tem o ícone da etapa", () => {
+    const html = render([qa("PF-1")], [card("PF-1", "Return QA")], { mine: [card("PF-3", "Ready for Testing"), card("PF-4", "Code Review")] });
+    expect(text(html)).toMatch(/Voltaram do QA para corrigir 1 .*QA achou um problema/);
+    expect(text(html)).toMatch(/Esperando revisão 1 .*código está pronto/);
+    expect(text(html)).toMatch(/Esperando o QA 1 .*build ou o teste/);
+    expect(html.match(/class="stage-icon"/g)).toHaveLength(3);
+    expect(html).not.toContain("stage-dot");
   });
 
   it("só o primeiro retorno do QA tem o botão cheio", () => {

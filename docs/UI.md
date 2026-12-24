@@ -283,7 +283,10 @@ A lista de elementos que recebem o hover padrão fica no começo de
   ele quer dizer (`SECTION_HINT`; no quadro, é a dica do título). A linha tem ainda o
   há quanto tempo ele mudou, o status (que já diz a etapa pela cor: a linha não a
   repete), com o atraso embaixo, a tarefa daqui (`CardHere`) e um botão só. A cor da
-  etapa é a mesma no título e no status. Nada de
+  etapa é a mesma no título e no status. O cabeçalho de cada grupo tem fundo `--raised`,
+  título em `--text-lg`, contagem em pílula e espaço antes, e fica fixo enquanto o grupo
+  rola; por etapa, o ícone (`stage-icon`) leva a cor e o título diz o que falta
+  (`sectionName`), com o nome curto só nos filtros e no quadro. Nada de
   pontos ou quadradinhos sem nome: no card aberto, o caminho (`StagePath`) traz o nome das
   cinco etapas. O cartão do quadro usa as classes de Tarefas
   (`task-top`, `task-from`, `task-state`, `task-foot`; `.card-tile` divide as regras de

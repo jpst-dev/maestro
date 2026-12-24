@@ -70,6 +70,17 @@ try {
   const total = await items.count();
   // Nada do card é lido antes do clique.
   assert.equal(await calls("mepro_comments"), 0);
+  // Ao rolar, os nomes das colunas e o cabeçalho do grupo ficam à vista, um embaixo do outro.
+  const gap = await page.locator(".cards-body .list-scroll").evaluate((el) => {
+    const top = el.getBoundingClientRect().top;
+    const at = (sel) => el.querySelector(sel).getBoundingClientRect();
+    el.scrollTop = 40;
+    const said = [el.scrollTop, at(".mr-head").top - top, at(".mr-group").top - at(".mr-head").bottom];
+    el.scrollTop = 0;
+    return said;
+  });
+  if (gap[0]) assert(Math.abs(gap[1]) <= 1 && Math.abs(gap[2]) <= 1, `cabeçalhos fora do lugar: ${gap}`);
+  if (me) assert(gap[0] > 0);
   console.log("Stages, sprint and window header OK");
 
   await page.keyboard.press("/");
