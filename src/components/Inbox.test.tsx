@@ -27,7 +27,7 @@ afterEach(() => { closeRequest(1); closeRequest(2); });
 it("lista cada pendência uma vez, com filtros e contagem, e abre a primeira", () => {
   const html = render([tab("Frete", { status: "input" }), tab("Cotação", { status: "finished", unseen: true })]);
   expect(html).toContain("Bom dia! 3 coisas precisam de você");
-  expect(html).toContain("1 decisão sua, 1 conversa de revisão, 1 resultado");
+  expect(html).toContain("1 para decidir, 1 para revisar, 1 resultado");
   expect(html.match(/class="inbox-item"/g)).toHaveLength(3);
   expect(html.match(/aria-current="true"/g)).toHaveLength(1);
   expect(html).toMatch(/Tudo <span[^>]*>3</);
@@ -110,4 +110,16 @@ it("quando o Claude não pode receber, o pedido fica apagado e diz por quê", ()
   expect(html).toMatch(/<button[^>]*disabled[^>]*>Pedir ajustes e push/);
   expect(html).toContain("O Claude ainda não respondeu nesta conversa");
   expect(html).not.toMatch(/data-act[^>]*>Pedir ajustes/);
+});
+
+it("cada linha diz o card e o projeto por extenso", () => {
+  const html = render([tab("Frete", { status: "input", card: { key: "PF-7", url: "u" } }), tab("Cotação", { status: "input" })]);
+  const lines = [...html.matchAll(/class="inbox-item-why">(.*?)<\/span><\/span>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
+  expect(lines.filter((x) => / · PF-7 · loja-web$/.test(x))).toHaveLength(1);
+  expect(lines.filter((x) => /resposta · loja-web$/.test(x))).toHaveLength(1);
+  expect(html).toContain("!42 · loja-web");
+});
+
+it("fila vazia fala de tarefa", () => {
+  expect(render([], { items: [] })).toContain("Quando alguma tarefa precisar de uma decisão, ela aparece aqui.");
 });

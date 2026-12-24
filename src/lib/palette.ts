@@ -50,7 +50,7 @@ export function paletteItems({ query, tasks, pdds, reviews, links, cards, source
   const action = ({ id, label }: PaletteAction): PaletteItem => ({ kind: "action", id, label, note: "" });
   if (!query.trim())
     return [
-      ...tasks.filter((t) => t.state.situation === "you").slice(0, 4).map((t): PaletteItem => ({ kind: "task", id: t.id, label: t.title, note: t.action?.label ?? t.state.brief })),
+      ...tasks.filter((t) => t.state.situation === "you").slice(0, 4).map((t): PaletteItem => ({ kind: "task", id: t.id, label: t.title, note: [t.state.brief, t.key, t.project?.name].filter(Boolean).join(" · ") })),
       ...actions.filter((a) => !a.quiet).map(action),
     ];
 

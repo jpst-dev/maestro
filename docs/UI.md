@@ -176,7 +176,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Árvore da lateral:** cada nível traz o número do card. PDD e Bug (`.work-toggle`): título em
   cima, tipo e número embaixo; clicar só recolhe. História (`.story-toggle`): uma linha,
   com o número na frente. Tarefa (`.session-row`, 42 px): `TaskGlyph`, título
-  (`taskTitle`), número (ou "Sem card") com o estado em uma ou duas palavras, e a
+  (`taskTitle`, com as etiquetas `[Backend]` do card depois do nome, em cinza: `splitTags`), número (ou "Sem card") com o estado em uma ou duas palavras, e a
   sigla do projeto à direita, que dá lugar ao "…" no hover. Grupo recolhido mostra quantas
   precisam de você. Tarefa sem mexer há 3 dias, sem MR nem pedido (`isParked`), vai para
   "N paradas há dias", no fim; a que está aberta fica na árvore. A seção Projetos
@@ -186,7 +186,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   (`TaskGlyph` + `brief`). Não calcule estado em outro lugar. Cores: âmbar decidir,
   vermelho quebrou, lilás conversa, verde pronto, azul andando, cinza esperando.
 - **Ctrl+K (`CommandPalette`, regra em `lib/palette`):** um campo e uma lista de até
-  12 linhas: ícone, nome, detalhe em cinza à direita. O foco fica no campo; setas
+  12 linhas: ícone, nome, detalhe em cinza à direita (na tarefa: estado, card e projeto). O foco fica no campo; setas
   escolhem, Enter abre, Esc fecha. Página ou ação nova do app entra na lista de ações.
 - **Nova tarefa (`NewTaskDialog`, `new-task.css`):** um campo de texto só, sem rótulo
   por cima; o que foi reconhecido aparece em `.found` (número, título, tipo e status).
@@ -253,6 +253,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   escolhida à direita (`InboxFocus`). Há uma fila só: a página lê
   `decisionQueue` + `composeInbox`, como a contagem da lateral, e usa os mesmos
   executores das outras telas; não calcule fila nem resposta em outro lugar.
+  Cada linha diz o motivo, o card e o projeto por extenso, e o resumo do cabeçalho
+  repete as contas dos filtros (`inboxSummary`).
   Tom, ícone e frase de cada motivo saem de `inboxLook`: âmbar decide, vermelho
   quebrou, roxo é gente falando, verde terminou. Botão de resposta leva
   `data-act`; o número ao lado sai da ordem na tela e a tecla aciona o mesmo
@@ -271,13 +273,16 @@ A lista de elementos que recebem o hover padrão fica no começo de
   linhas; ao estreitar somem Há, depois Build e Card. O título é o botão e o alvo
   dele cobre a linha (`::after`); o que tem ação própria fica por cima. Grupo,
   frases e tons saem de `lib/mrList.ts`, que só projeta `deliverySteps` e
-  `nextAction`: não consulte nada nem calcule próximo passo na página.
+  `nextAction`: não consulte nada nem calcule próximo passo na página. Só a primeira
+  linha que pede ação tem o botão cheio (`btn-accent`); as outras usam o contorno
+  (`btn-primary`). O mesmo passo tem o mesmo nome em MRs, Tarefas e Precisa de você.
 - **Cards (`Cards`, `CardLine`, `CardPane`, `styles/cards.css`):** página de lista
-  com o card aberto ao lado. Grupos, "status atrasado" e a árvore de PDD e
+  com o card aberto ao lado. Grupos, atrasados e a árvore de PDD e
   história saem de `lib/cardList.ts`, que só projeta o que o app já leu;
   descrição e comentários são lidos no clique, um card por vez. Status é sempre
   o `StatusMenu`: a cor é a da etapa do card e ele só vira botão quando há tarefa
-  aqui. A tarefa de um card é a criada dele ou a aberta na branch com a chave dele
+  aqui. PDD, Bug e história usam as mesmas colunas das linhas. O que o grupo, o status e
+  o estado já dizem não se repete embaixo do título. A tarefa de um card é a criada dele ou a aberta na branch com a chave dele
   (`taskKey`). Toda mudança passa por `useTaskMoves`. O rascunho do comentário fica no
   card ao trocar de linha ou de página. Com o card aberto a lista perde "No
   Maestro" e MR; com menos de 900 px o card cobre a lista e recebe o foco. O Esc
@@ -313,10 +318,14 @@ A lista de elementos que recebem o hover padrão fica no começo de
   precisa de formulário (perfil, conexão, relato) abre embaixo da própria linha, no
   botão que vira "Fechar". O modo de uma automação nunca se repete aqui: a linha leva a
   Automações.
+- **Configuração inicial (`Onboarding`):** mesma página das Configurações, com as etapas
+  no menu e as ações no rodapé. O botão principal fica sempre à vista, à direita. Um
+  botão só é explicado quando está na tela.
 - **Tarefas (`Tasks`, `TaskCard`, `styles/tasks.css`):** uma coluna por etapa da entrega
   (Desenvolvendo, Em revisão, Pronta para merge, Com o QA, Concluída); etapa vazia vira
   uma tira de 84 px. A situação (Precisam de você, Falta o merge, Trabalhando, Esperando,
-  Paradas) é filtro, não coluna. Etapa, situação, ordem, motivo e ação saem de
+  Paradas, Concluídas) é filtro, não coluna; busca e filtros continuam ao voltar para a
+  página. Concluída não é parada (`taskFilter`). Etapa, situação, ordem, motivo e ação saem de
   `lib/taskList.ts`, que só projeta `deliverySteps`, `taskState` e a `decisionQueue`:
   não crie outra fila nem calcule etapa na página.
 - **Cartão de tarefa:** sigla e nome do projeto, tempo e "…"; título; número do card e

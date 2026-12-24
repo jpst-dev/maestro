@@ -159,6 +159,14 @@ try {
   await page.locator(".onboarding").waitFor();
   const [steps, main] = await Promise.all([page.locator(".onb-steps").boundingBox(), page.locator(".onb-main").boundingBox()]);
   assert(main.x >= steps.x + steps.width - 1 && main.y === steps.y, "etapas ao lado do conteúdo");
+  // Na janela mínima, o botão principal de cada etapa continua à vista.
+  await page.setViewportSize({ width: 900, height: 600 });
+  for (const step of await page.locator(".onb-step").all()) {
+    await step.click();
+    const [box, area] = await Promise.all([page.locator(".onb-actions .btn-accent").boundingBox(), page.locator(".onb-main").boundingBox()]);
+    assert(box.x >= area.x && box.x + box.width <= area.x + area.width && box.y + box.height <= 600, "botão principal à vista");
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
   console.log("Support OK");
 
   // Janela mínima: nada corta nem rola de lado, com tudo que abre aberto.

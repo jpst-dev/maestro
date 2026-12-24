@@ -54,6 +54,12 @@ describe("Sidebar", () => {
     expect(h).toContain('aria-label="1 precisa de você"');
   });
 
+  it("o título vem antes das etiquetas do card, e a dica guarda o nome inteiro", () => {
+    const h = html([s("[prefs] [BFF] Alçada por nível")]);
+    expect(text(h)).toMatch(/Alçada por nível prefs BFF Sem card/);
+    expect(h).toContain('title="[prefs] [BFF] Alçada por nível');
+  });
+
   it("tarefa sem card diz isso e fica fora do PDD", () => {
     expect(text(html([s("Atualizar dependências")]))).toMatch(/Atualizar dependências Sem card Pronta/);
   });

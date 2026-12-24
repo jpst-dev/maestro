@@ -18,7 +18,10 @@ export type Stage = "code" | "review" | "ready" | "qa" | "done";
 export const STAGE_NAME: Record<Stage, string> = { code: "Desenvolvendo", review: "Em revisão", ready: "Pronta para merge", qa: "Com o QA", done: "Concluída" };
 export const stagesFor = (qa: boolean): Stage[] => ["code", "review", "ready", ...(qa ? ["qa" as const] : []), "done"];
 
-export const SITUATIONS: [Situation, string][] = [["you", "Precisam de você"], ["merge", "Falta o merge"], ["work", "Trabalhando"], ["wait", "Esperando"], ["idle", "Paradas"]];
+/** Os filtros da página. Concluída não é parada: não falta fazer nada nela. */
+export type TaskFilter = Situation | "done";
+export const TASK_FILTERS: [TaskFilter, string][] = [["you", "Precisam de você"], ["merge", "Falta o merge"], ["work", "Trabalhando"], ["wait", "Esperando"], ["idle", "Paradas"], ["done", "Concluídas"]];
+export const taskFilter = (t: Pick<TaskItem, "state" | "stage">): TaskFilter => (t.state.situation === "idle" && t.stage === "done" ? "done" : t.state.situation);
 
 /**
  * ask: responde ali mesmo. go: abre a tarefa no ponto do motivo. merge: abre o

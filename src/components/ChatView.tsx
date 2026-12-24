@@ -636,7 +636,7 @@ function TodoDock({ todos }: { todos: { content: string; status: string; activeF
       <button type="button" className="chat-todos-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <TodoIcon />
         <span>
-          Tarefas {done}/{todos.length}
+          Plano {done}/{todos.length}
         </span>
         {current && !open && <span className="muted chat-todos-current">{current.activeForm ?? current.content}</span>}
         <span className="spacer" />

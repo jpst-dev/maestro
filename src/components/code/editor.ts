@@ -26,7 +26,7 @@ const theme = EditorView.theme(
     ".cm-content": { caretColor: "var(--accent)" },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": { backgroundColor: "var(--border-strong)" },
-    ".cm-gutters": { backgroundColor: "var(--code)", color: "var(--faint)", border: "none" },
+    ".cm-gutters": { backgroundColor: "var(--code)", color: "var(--muted)", border: "none" },
     ".cm-activeLine": { backgroundColor: "var(--code-active)" },
     ".cm-activeLineGutter": { backgroundColor: "var(--code-active)", color: "var(--muted)" },
     ".cm-selectionMatch": { backgroundColor: "var(--accent-soft-border)" },

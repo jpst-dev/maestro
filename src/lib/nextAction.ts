@@ -27,7 +27,7 @@ export function nextAction({ status, tab, extraShell, steps, provider, changes, 
   const onAgent = tab === "chat" || (tab === "terminal" && !extraShell);
   if (status === "input" || status === "error") {
     if (onAgent) return null;
-    return { id: "agent", label: status === "input" ? "Responder pedido" : "Ver o erro", urgent: status === "input" };
+    return { id: "agent", label: status === "input" ? "Responder" : "Ver o erro", urgent: status === "input" };
   }
   if (status === "working") return null;
   const step = (id: Step["id"]) => steps.find((s) => s.id === id);
@@ -35,7 +35,7 @@ export function nextAction({ status, tab, extraShell, steps, provider, changes, 
   if (step("qa")?.state === "you") return { id: "return", label: "Ver retorno" };
   if (step("review")?.state === "you") return { id: "review", label: "Ver comentários" };
   if (step("merge")?.state === "you") return { id: "review", label: "Ver conflito" };
-  if (step("ci")?.state === "you") return { id: "review", label: "Ver o que falhou" };
+  if (step("ci")?.state === "you") return { id: "review", label: "Ver o erro" };
   if (step("merge")?.state === "now" && provider) return { id: "merge", label: `Fazer merge no ${provider === "gitlab" ? "GitLab" : "GitHub"}` };
   if (canArchive) return { id: "archive", label: "Arquivar e limpar" };
   if (canShip && changes > 0 && tab !== "changes") return { id: "changes", label: provider ? "Revisar e enviar" : `Revisar e abrir ${request}` };

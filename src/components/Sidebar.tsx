@@ -7,7 +7,7 @@ import { useNow } from "../lib/useNow";
 import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
 import { isParked, type TaskState } from "../lib/taskState";
 import { MAESTRO_PROJECT } from "../lib/maestro";
-import { taskTitle } from "../lib/projects";
+import { splitTags, taskTitle } from "../lib/projects";
 import { taskKey, type MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
@@ -202,6 +202,7 @@ export function Sidebar(p: Props) {
       </div>
     );
     const { age } = glanceOf(s, now);
+    const { name, tags } = splitTags(title);
     const key = taskKey(s);
     const how = state.situation === "idle" ? statusLabel(s) : state.label;
     return (
@@ -222,7 +223,7 @@ export function Sidebar(p: Props) {
         >
           {glyph}
           <span className="session-main">
-            <span className="session-title">{title}</span>
+            <span className="session-name"><span className="session-title">{name}</span>{tags && <span className="session-tags">{tags}</span>}</span>
             <span className="session-sub">
               {!maestro && <span className={key ? "session-key mono" : "session-key"}>{key ?? "Sem card"}</span>}
               {isCodex(s) && <span className="session-agent">Codex</span>}

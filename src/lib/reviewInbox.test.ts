@@ -68,7 +68,7 @@ it("ao resolver, sobe a próxima; no fim da fila, a anterior", () => {
 
 it("o resumo conta tudo o que está na fila", () => {
   expect(inboxSummary([task("input", "a"), task("qa", "b", 1), task("ci", "c", 1), review, task("review", "d", 1), task("base", "e", 1), routine, task("result", "f", 2)]))
-    .toBe("1 decisão sua, 2 quebraram, 2 conversas de revisão, 1 aviso, 2 resultados");
+    .toBe("1 para decidir, 5 para revisar, 2 resultados");
   expect(inboxSummary([])).toBe("");
 });
 

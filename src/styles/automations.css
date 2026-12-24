@@ -33,7 +33,7 @@
 .auto-what p { color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
 .auto-row[data-off] .auto-what strong { color: var(--text-secondary); }
 /* Pausadas: continuam legíveis e editáveis, só saem do primeiro plano. */
-.auto-body[data-paused] :is(.auto-icon, .auto-what, .auto-last) { opacity: 0.6; }
+.auto-body[data-paused] .auto-icon { opacity: 0.6; }
 .auto-what .auto-scope { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-1); color: var(--text-secondary); }
 .auto-mark { display: inline-flex; }
 .auto-last { border: none; background: none; padding: 0; color: var(--muted); font-size: var(--text-sm); text-align: right; white-space: nowrap; }

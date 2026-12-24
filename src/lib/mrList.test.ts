@@ -42,7 +42,7 @@ describe("lista de MRs", () => {
 
   it("build com falha diz qual e o que falhou", () => {
     const r = row(session("a"), cr(), { builds: { builds: [build({})], error: null } });
-    expect(r).toMatchObject({ group: "you", build: { text: "Falhou", tone: "danger" }, review: { text: "Esperando" }, said: "Core #984: 2 testes", action: { label: "Ver o que falhou" } });
+    expect(r).toMatchObject({ group: "you", build: { text: "Falhou", tone: "danger" }, review: { text: "Esperando" }, said: "Core #984: 2 testes", action: { label: "Ver o erro" } });
   });
 
   it("aprovado com CI em dia: o merge é no GitLab, com um clique seu", () => {
@@ -56,7 +56,7 @@ describe("lista de MRs", () => {
   });
 
   it("pedido do agente também precisa de você", () => {
-    expect(row(session("a", { status: "input" }), cr())).toMatchObject({ group: "you", action: { id: "agent", label: "Responder pedido" } });
+    expect(row(session("a", { status: "input" }), cr())).toMatchObject({ group: "you", action: { id: "agent", label: "Responder" } });
   });
 
   it("esperando revisão, rascunho, CI rodando e correção em curso são dos outros", () => {
@@ -67,7 +67,7 @@ describe("lista de MRs", () => {
   });
 
   it("falha nova com o agente ocupado em outra coisa continua sendo sua", () => {
-    expect(row(session("a", { status: "working" }), cr({ ci: "failed" }))).toMatchObject({ group: "you", action: { label: "Ver o que falhou" } });
+    expect(row(session("a", { status: "working" }), cr({ ci: "failed" }))).toMatchObject({ group: "you", action: { label: "Ver o erro" } });
   });
 
   it("MR de outra pessoa, visto por uma tarefa, não pede nada", () => {

@@ -82,6 +82,13 @@ export function displayTitle(title: string, key: string | null | undefined, proj
   return key && shown === key && cardTitle?.trim() ? cardTitle.trim() : shown;
 }
 
+/** "[prefs] [BFF] Alçada por nível": o nome e, à parte, as etiquetas do começo. Na lateral elas vão depois do nome, que é o que distingue as linhas. */
+export function splitTags(title: string): { name: string; tags: string } {
+  const [head] = title.match(/^(\[[^\]]+\]\s*)+/) ?? [""];
+  const name = title.slice(head.length).trim();
+  return name ? { name, tags: [...head.matchAll(/\[([^\]]+)\]/g)].map((m) => m[1].trim()).join(" ") } : { name: title, tags: "" };
+}
+
 /** O nome da tarefa em toda tela. Aberta pela branch, a sessão se chama como ela: o título do card diz mais. */
 export function taskTitle(s: Session, cards: Record<string, MeproCard | undefined>, projectName: string | undefined): string {
   const key = taskKey(s);

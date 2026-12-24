@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CARD_GROUPS, cardTree, lateParent, type CardGroup, type CardRow, type StoryCards, type WorkCards } from "../lib/cardList";
+import { CARD_GROUPS, CARD_TAB, cardTree, lateParent, type CardGroup, type CardRow, type StoryCards, type WorkCards } from "../lib/cardList";
 import type { MeproCard } from "../lib/mepro";
 import { displayTitle } from "../lib/projects";
 import { matchesSearch } from "../lib/search";
@@ -87,7 +87,7 @@ export function Cards(p: CardsProps) {
   const late = p.rows.filter((r) => r.late);
   const groupName = (id: Filter, name: string) => (id === "done" && !mepro ? "Concluídas" : name);
   const count = (id: CardGroup) => p.rows.filter((r) => r.group === id).length;
-  const tabs: [Filter, string, number][] = [...CARD_GROUPS.map(([id, name]): [Filter, string, number] => [id, name, count(id)]), ["late", "Status atrasado", late.length]];
+  const tabs: [Filter, string, number][] = [...CARD_GROUPS.map(([id, name]): [Filter, string, number] => [id, CARD_TAB[id] ?? name, count(id)]), ["late", "Atrasados", late.length]];
   const offered = tabs.filter(([, , n]) => n > 0);
   const cur = offered.some(([id]) => id === tab) ? tab : "all";
   const shown = (cur === "late" ? late : p.rows.filter((r) => cur === "all" || r.group === cur)).filter(found);
@@ -156,8 +156,9 @@ export function Cards(p: CardsProps) {
     onOpen: p.onOpen, onAgent: p.onAgent, onStart: p.onStart, onMove: p.onMove, onStatus: p.onStatus, onParent: p.onParent, onMaestro: p.onMaestro, onEvidence: p.onEvidence, readStatuses: p.readStatuses,
   };
   const urlOf = (r: CardRow) => r.session?.card?.key === r.key ? r.session.card.url : p.cardUrl(r.key);
+  const lead = shown.find((r) => r.session && r.back)?.key;
   const line = (r: CardRow, path = true) => (
-    <CardLine key={r.key} {...actions} row={r} title={titleOf(r)} project={projectOf(r)} context={contextOf(r, path)} selected={selected === r.key} url={urlOf(r)} onSelect={() => select(r.key)} />
+    <CardLine key={r.key} {...actions} row={r} title={titleOf(r)} project={projectOf(r)} context={contextOf(r, path)} selected={selected === r.key} url={urlOf(r)} lead={r.key === lead} onSelect={() => select(r.key)} />
   );
 
   /** Cabeçalho de um PDD, Bug ou história: o que é, como estão as tarefas e o status dele. */
@@ -169,16 +170,19 @@ export function Cards(p: CardsProps) {
     const label = n.title ?? key;
     return (
       <div className="card-node" data-kind={kind}>
-        <button type="button" className="icon-btn" aria-expanded={isOpen} disabled={narrowed} aria-label={`${isOpen ? "Recolher" : "Abrir"} ${name} ${label}`} onClick={() => setClosed((all) => { const next = new Set(all); if (!next.delete(key)) next.add(key); return next; })}><ChevronIcon open={isOpen} /></button>
-        <span className="card-node-kind"><Icon /> {name}</span>
-        <span className="mono mr-ref">{key}</span>
-        <button type="button" className="card-node-title" data-card={key} aria-expanded={selected === key} title={label} onClick={() => select(key)}>{label}</button>
-        {rows.length > 0 && <span className="card-dots" role="img" aria-label={plural(rows.length, "card", "cards")}>{rows.map((r) => <i key={r.key} data-group={r.group} title={`${r.key} · ${r.card?.status ?? ""}`} />)}</span>}
-        <span className="spacer" />
-        {extra}
-        {behind && <button type="button" className="btn btn-ghost btn-small" data-tip={`Todas as tarefas já chegaram a ${behind.to}`} onClick={() => p.onParent(key, behind.child, behind.to)}>Mover card</button>}
-        {n.card?.status && <StatusMenu card={n.card} read={p.readStatuses} />}
-        <button type="button" className="icon-btn" aria-label={`Abrir ${key} no ME.PRO`} data-tip="Abrir no ME.PRO" onClick={() => void openUrl(p.cardUrl(key))}><LinkIcon /></button>
+        <span className="card-node-name">
+          <button type="button" className="icon-btn" aria-expanded={isOpen} disabled={narrowed} aria-label={`${isOpen ? "Recolher" : "Abrir"} ${name} ${label}`} onClick={() => setClosed((all) => { const next = new Set(all); if (!next.delete(key)) next.add(key); return next; })}><ChevronIcon open={isOpen} /></button>
+          <span className="card-node-kind"><Icon /> {name}</span>
+          <span className="mono mr-ref">{key}</span>
+          <button type="button" className="card-node-title" data-card={key} aria-expanded={selected === key} title={label} onClick={() => select(key)}>{label}</button>
+        </span>
+        <span className="card-stage">{n.card?.status && <StatusMenu card={n.card} read={p.readStatuses} />}</span>
+        <span className="card-here">{rows.length > 0 && <span className="card-dots" role="img" aria-label={plural(rows.length, "card", "cards")}>{rows.map((r) => <i key={r.key} data-group={r.group} title={`${r.key} · ${r.card?.status ?? ""}`} />)}</span>}</span>
+        <span className="mr-end">
+          {extra}
+          {behind && <button type="button" className="btn btn-ghost btn-small" data-tip={`Todas as tarefas já chegaram a ${behind.to}`} onClick={() => p.onParent(key, behind.child, behind.to)}>Mover card</button>}
+          <button type="button" className="icon-btn" aria-label={`Abrir ${key} no ME.PRO`} data-tip="Abrir no ME.PRO" onClick={() => void openUrl(p.cardUrl(key))}><LinkIcon /></button>
+        </span>
       </div>
     );
   };

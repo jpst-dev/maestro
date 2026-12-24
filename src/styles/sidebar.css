@@ -67,6 +67,8 @@ button.tree-heading:hover { color: var(--text); }
 .session-row[aria-current="page"] { background-color: var(--selected); }
 .session-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .session-title { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--text-md); font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.session-name { display: flex; align-items: baseline; gap: var(--space-1); min-width: 0; }
+.session-tags { flex: 0 1 auto; max-width: 45%; overflow: hidden; color: var(--muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .session-row input.session-title { flex: 1; height: 24px; padding: 0 var(--space-1); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--bg); font: inherit; font-size: var(--text-md); }
 .session-sub { display: flex; gap: 6px; min-width: 0; font-size: var(--text-sm); line-height: 17px; white-space: nowrap; }
 .session-key { flex-shrink: 0; color: var(--text-secondary); }

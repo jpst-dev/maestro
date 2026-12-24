@@ -31,12 +31,15 @@ type Props = CardActions & {
   selected: boolean;
   url: string;
   onSelect: () => void;
+  /** O primeiro da página que pede ação: só ele tem o botão cheio. */
+  lead?: boolean;
 };
 
 /** Uma linha da página de Cards. O clique abre o card ao lado; o que tem ação própria fica por cima. */
-export function CardLine({ row, title, project, context, selected, url, onSelect, ...p }: Props) {
+export function CardLine({ row, title, project, context, selected, url, onSelect, lead, ...p }: Props) {
   const { key, card, session: s, late, back } = row;
-  const said: ReactNode = back ? <span className="card-back">{BACK_LABEL[back]}{context && ` · ${context}`}</span> : late ? <span className="card-behind">{late.why}</span> : <span>{context}</span>;
+  // Return QA já está no status, na etapa e no estado da tarefa.
+  const said: ReactNode = back === "reopened" ? <span className="card-back">{BACK_LABEL[back]}{context && ` · ${context}`}</span> : late ? <span className="card-behind">{late.why}</span> : <span>{context}</span>;
   return (
     <div className="card-row" data-selected={selected || undefined}>
       <span className="mono mr-ref" aria-hidden="true">{key}</span>
@@ -50,7 +53,7 @@ export function CardLine({ row, title, project, context, selected, url, onSelect
       <span className="card-here">{row.here ? <TaskCell state={row.here} /> : row.group !== "ready" && <span className="mr-cell">Sem tarefa aqui</span>}</span>
       <span className="card-cr">{row.cr && <CrChip cr={row.cr} />}</span>
       <span className="mr-end">
-        {s && back ? <button type="button" className="btn btn-small btn-accent" onClick={() => p.onAgent(s.id)}>Tratar retorno</button>
+        {s && back ? <button type="button" className={`btn btn-small ${lead ? "btn-accent" : "btn-primary"}`} onClick={() => p.onAgent(s.id)}>Tratar retorno</button>
           : s && late ? <button type="button" className="btn btn-ghost btn-small" data-tip={`Mover para ${late.to}`} onClick={() => p.onMove(s.id, late.event)}>Mover card</button>
           : !s && row.group === "ready" ? <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Começar</button>
           : !s && ["back", "dev", "review"].includes(row.group) && <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Abrir aqui</button>}

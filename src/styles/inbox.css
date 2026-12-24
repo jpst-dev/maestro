@@ -23,7 +23,7 @@
 .inbox-back { display: none; }
 .inbox-empty { border-top: 1px solid var(--border); }
 
-.inbox-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 368px) minmax(0, 1fr); border-top: 1px solid var(--border); }
+.inbox-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); border-top: 1px solid var(--border); }
 .inbox-list { list-style: none; margin: 0; padding: var(--space-2); overflow-y: auto; border-right: 1px solid var(--border); }
 
 :is(.inbox-item, .inbox-box, .inbox-focus .chat-perm, .task-ask .chat-perm) { --tone: var(--muted); --tone-text: var(--muted); }
@@ -42,8 +42,7 @@
 .inbox-item-title { font-size: var(--text-md); font-weight: 500; }
 .inbox-item-why { grid-column: 2; color: var(--tone-text); font-size: var(--text-sm); }
 .inbox-item time { grid-column: 3; justify-self: end; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.inbox-item > :is(.monogram, .inbox-item-key) { grid-area: 2 / 3; justify-self: end; }
-.inbox-item-key { color: var(--muted); font-size: var(--text-xs); }
+.inbox-item > .monogram { grid-area: 2 / 3; justify-self: end; }
 
 .inbox-focus { min-width: 0; overflow-y: auto; counter-reset: act; }
 .inbox-focus:focus { outline: none; }

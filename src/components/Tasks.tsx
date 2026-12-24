@@ -4,8 +4,8 @@ import type { DecisionRow } from "../lib/decisionQueue";
 import type { Step } from "../lib/deliverySteps";
 import { EDITION } from "../lib/edition";
 import { matchesSearch } from "../lib/search";
-import { STAGE_NAME, SITUATIONS, stagesFor, taskGroups, taskItems, type GroupBy, type Stage, type TaskGroup, type TaskItem } from "../lib/taskList";
-import type { Situation, TaskState } from "../lib/taskState";
+import { STAGE_NAME, TASK_FILTERS, taskFilter, stagesFor, taskGroups, taskItems, type GroupBy, type Stage, type TaskGroup, type TaskItem, type TaskFilter } from "../lib/taskList";
+import type { TaskState } from "../lib/taskState";
 import { useNow } from "../lib/useNow";
 import { groupByWork } from "../lib/work";
 import type { MeproCard } from "../lib/mepro";
@@ -88,6 +88,11 @@ function moveFocus(e: ReactKeyboardEvent<HTMLElement>) {
   best.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
+/** Abrir uma tarefa e voltar não desfaz a busca nem os filtros. Só enquanto o app está aberto. */
+let kept: { situation: TaskFilter | "all" | "archived"; picked: string; query: string } = { situation: "all", picked: "", query: "" };
+/** O último pedido de ver as arquivadas já atendido. */
+let seenArchived = 0;
+
 const TYPE = { pdd: { icon: <PddIcon />, name: "PDD" }, story: { icon: <StoryIcon />, name: "História" }, bug: { icon: <BugIcon />, name: "Bug" } };
 
 /**
@@ -97,10 +102,15 @@ const TYPE = { pdd: { icon: <PddIcon />, name: "PDD" }, story: { icon: <StoryIco
  */
 export function Tasks(p: TasksProps) {
   const now = useNow();
-  const [situation, setSituation] = useState<Situation | "all" | "archived">("all");
-  useEffect(() => { if (p.archivedSignal) setSituation("archived"); }, [p.archivedSignal]);
-  const [picked, setPicked] = useState("");
-  const [query, setQuery] = useState("");
+  const [situation, setSituation] = useState<TaskFilter | "all" | "archived">(kept.situation);
+  useEffect(() => {
+    if (p.archivedSignal === seenArchived) return;
+    seenArchived = p.archivedSignal;
+    setSituation("archived");
+  }, [p.archivedSignal]);
+  const [picked, setPicked] = useState(kept.picked);
+  const [query, setQuery] = useState(kept.query);
+  useEffect(() => { kept = { situation, picked, query }; }, [situation, picked, query]);
   const [layout, setLayout] = useState(() => (localStorage.getItem("tasksLayout") === "list" ? "list" : "board"));
   const [group, setGroup] = useState<GroupBy>(() => (GROUPS.find((g) => g.id === localStorage.getItem("tasksGroup"))?.id ?? "stage") as GroupBy);
   const [folded, setFolded] = useState(loadFolded);
@@ -137,11 +147,11 @@ export function Tasks(p: TasksProps) {
   const inPick = (projectId: string, work?: string) => !pick || pick.id === projectId || pick.id === "w:" + work;
   const found = all.filter((t) => inPick(t.session.projectId, t.session.work?.key) && matchesSearch({ ...t.session, title: [t.session.title, t.title, t.key, t.origin?.title].join(" ") }, t.project, query));
   const archived = filterArchived(p.archived, query).filter((a) => inPick(a.projectId));
-  const count = (id: typeof situation) => (id === "all" ? found.length : id === "archived" ? archived.length : found.filter((t) => t.state.situation === id).length);
-  const tabs = ([["all", "Todas"], ...SITUATIONS, ["archived", "Arquivadas"]] as [typeof situation, string][]).filter(([id]) => id === "all" || id === situation || count(id) > 0);
+  const count = (id: typeof situation) => (id === "all" ? found.length : id === "archived" ? archived.length : found.filter((t) => taskFilter(t) === id).length);
+  const tabs = ([["all", "Todas"], ...TASK_FILTERS, ["archived", "Arquivadas"]] as [typeof situation, string][]).filter(([id]) => id === "all" || id === situation || count(id) > 0);
 
   const showArchived = situation === "archived";
-  const items = situation === "all" ? found : found.filter((t) => t.state.situation === situation);
+  const items = situation === "all" ? found : found.filter((t) => taskFilter(t) === situation);
   const narrowed = !!query || !!pick || situation !== "all";
   const stages = stagesFor(EDITION.mepro);
   const by: GroupBy = group;

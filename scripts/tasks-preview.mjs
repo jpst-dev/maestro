@@ -64,6 +64,12 @@ try {
   assert(await focused(search));
   await search.fill(me ? "PF-94532" : "PAG-51");
   assert.equal(await cards.count(), 1);
+  // Abrir a tarefa e voltar não desfaz a busca.
+  await page.locator(".task-open").first().click();
+  await page.locator(".task-header h1").waitFor();
+  await page.locator(".sidebar").getByRole("button", { name: /^Tarefas/ }).click();
+  assert.equal(await search.inputValue(), me ? "PF-94532" : "PAG-51");
+  assert.equal(await cards.count(), 1);
   await search.fill("nada parecido");
   await button("Limpar filtros").waitFor();
   await search.press("Escape");

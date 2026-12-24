@@ -1974,7 +1974,7 @@ export default function App() {
 
       <div className="main-column">
         {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e nas páginas novas, quem faz isso é o cabeçalho delas. */}
-        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !tasksPage && !automationsPage && !reviewPage && !settingsOpen && <div className="topbar" data-tauri-drag-region>
+        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !tasksPage && !automationsPage && !reviewPage && !pageOpen && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
           {tokenWarning && (
             <button type="button" className="token-warning" onClick={() => openSettings("connections")}>
@@ -1999,7 +1999,7 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || automationsPage || reviewPage || settingsOpen || undefined}>
+        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || automationsPage || reviewPage || pageOpen || undefined}>
           {settingsOpen && (
             <SettingsDialog
               key={settingsStart.n}
@@ -2043,6 +2043,7 @@ export default function App() {
 
           {onboardingOpen && !settingsOpen && (
             <Onboarding
+              railOnly={sidebarCollapsed}
               settings={settings}
               onSettings={(next) => {
                 setSettings(next);
