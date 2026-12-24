@@ -33,7 +33,7 @@
 .cards-page [data-stage="qa"] { --stage: var(--attention); }
 .cards-page [data-stage="done"] { --stage: var(--success); }
 .cards-page [data-stage="back"] { --stage: var(--danger); }
-.cards-page .task-heads .stage-icon { display: inline-grid; color: var(--stage); width: 24px; height: 24px; margin-right: var(--space-2); vertical-align: middle; }
+.cards-page .task-heads .stage-icon { display: inline-grid; color: var(--stage); width: 24px; height: 24px; margin-right: var(--space-1); vertical-align: middle; }
 .card-hint { color: var(--muted); font-size: var(--text-sm); }
 
 /* ----- Quadro: colunas e cartões de Tarefas; a coluna é a etapa no ME.PRO ----- */
@@ -43,6 +43,14 @@
 .card-lane-body:last-child { flex: 1; }
 .card-lane-body > .card-columns { flex: 1; }
 .card-column { min-height: 48px; border-radius: var(--radius-lg); }
+/* Uma linha fina entre as etapas, do título ao fim do quadro; a etapa vazia também fica delimitada. */
+.card-board .task-columns > * { position: relative; }
+.card-board .task-columns > * + *::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 1px; background: var(--border-strong); pointer-events: none; }
+.card-board .card-column { padding-inline: var(--space-2); }
+.card-board .task-heads { align-items: stretch; }
+.card-board .task-heads > span { display: flex; align-items: center; gap: var(--space-1); }
+.card-board .task-heads > :not([data-empty]) { padding-inline: var(--space-4) var(--space-2); }
+.card-board .task-heads > [data-empty] { padding-left: var(--space-2); }
 /* Só durante o arrasto as etapas mostram onde dá para soltar. */
 body[data-card-drag] .card-column[data-drop] { box-shadow: inset 0 0 0 1px var(--border); }
 body[data-card-drag] .card-column[data-over] { box-shadow: inset 0 0 0 2px var(--accent); }

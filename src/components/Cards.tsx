@@ -289,7 +289,7 @@ export function Cards(p: CardsProps) {
   const wide = stages.filter(has).length;
   // Etapa sem card vira uma tira, como em Tarefas; soltar um card nela continua valendo.
   const board = (
-    <div className="card-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(226px, 1fr)" : "84px")).join(" "), minWidth: wide * 226 + (stages.length - wide) * 84 + 24 } as CSSProperties}>
+    <div className="card-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(234px, 1fr)" : "96px")).join(" "), minWidth: wide * 234 + (stages.length - wide) * 96 + 24 } as CSSProperties}>
       <div className="task-columns task-heads" aria-hidden="true">
         {stages.map((s) => { const Icon = SECTION_ICON[s]; return <span key={s} data-stage={s} data-empty={!has(s) || undefined} data-tip={SECTION_HINT[s]}>{has(s) && <span className="stage-icon"><Icon /></span>}{CARD_STAGE[s]} <span>{rows.filter((r) => placeOf(r) === s).length}</span></span>; })}
       </div>
