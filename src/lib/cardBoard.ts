@@ -24,6 +24,19 @@ export type CardSection = "back" | CardStage;
 export const CARD_SECTIONS: CardSection[] = ["back", "todo", "dev", "review", "qa", "other", "done"];
 export const sectionOf = (group: CardGroup): CardSection => (group === "back" ? "back" : stageOfGroup(group));
 export const sectionName = (id: CardSection) => (id === "back" ? "Voltaram do QA" : CARD_STAGE[id]);
+/** O que a etapa quer dizer: com quem o card está e o que falta. */
+export const SECTION_HINT: Record<CardSection, string> = {
+  back: "O QA achou um problema. Está com você de novo",
+  todo: "Ainda não começaram",
+  dev: "Sendo feitos agora",
+  review: "Código pronto, esperando a revisão do MR",
+  qa: "Código entregue, esperando o build ou o teste do QA",
+  other: "Status do ME.PRO que não entram nas outras etapas",
+  done: "Aprovados pelo QA ou concluídos",
+};
+/** O caminho de um card, na ordem. "Outras etapas" fica fora: não se sabe em que ponto está. */
+export const CARD_PATH: CardStage[] = ["todo", "dev", "review", "qa", "done"];
+
 /** No filtro, o nome curto: a lista inteira cabe em uma linha. */
 export const SECTION_TAB: Partial<Record<CardSection, string>> = { back: "Voltaram", dev: "Desenvolvendo", other: "Outras" };
 

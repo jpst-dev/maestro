@@ -55,13 +55,20 @@ describe("Cards em quadro", () => {
     expect(text(html)).toContain("Devolvido N2");
   });
 
-  it("mostra o MR que andou, o PDD ou Bug, o projeto e nada do que o Claude faz", () => {
+  it("mostra o MR que andou, o PDD ou Bug, o projeto e como está a tarefa daqui", () => {
     const bug = card("PF-9", "In Development", { tipo: "Bug", titulo: "Frete errado" });
     const html = render([tab("Frete", "PF-2", { status: "working" })], [card("PF-2", "In Development", { paiKey: "PF-9" })], { states: { Frete: open }, parents: { "PF-9": bug } });
-    expect(html).toMatch(/class="task-state card-note" data-tone="attention".*?O MR !7 já está em revisão/);
-    expect(text(html)).toContain("Frete errado");
+    expect(html).toMatch(/class="task-state card-note" data-tone="attention".*?Status atrasado: o MR !7 já está em revisão/);
+    expect(text(html)).toContain("PF-2 Tarefa");
+    expect(text(html)).toContain("Bug Frete errado");
     expect(text(html)).toContain("loja-web");
-    expect(text(html)).not.toContain("Trabalhando");
+    expect(text(html)).toContain("Trabalhando");
+  });
+
+  it("sem atraso, o cartão diz o MR e como ele está; de volta do QA, não repete o estado", () => {
+    const html = render([tab("Frete", "PF-2")], [card("PF-2", "Code Review")], { states: { Frete: open } });
+    expect(text(html)).toContain("!7 Esperando revisão");
+    expect(text(render([qa("PF-1")], [card("PF-1", "Return QA")])).match(/Voltou do QA/g)).toHaveLength(1);
   });
 
   it("o projeto do card sem tarefa sai da etiqueta do título", () => {
@@ -86,7 +93,7 @@ describe("Cards em quadro", () => {
 
   it("etapa sem card vira tira, e o botão do cartão é o mesmo da lista", () => {
     const html = render([qa("PF-1")], [card("PF-1", "Return QA")], { mine: [card("PF-3", "To Do")] });
-    expect(html).toMatch(/data-empty="true">Em revisão/);
+    expect(html).toMatch(/data-empty="true"[^>]*><i class="stage-dot"><\/i>Em revisão/);
     expect(html).toMatch(/<article class="card-tile".*?PF-3.*?>Começar</);
     expect(html).toMatch(/<article class="card-tile".*?PF-1.*?>Tratar retorno</);
   });
@@ -98,6 +105,7 @@ describe("Cards em quadro", () => {
     const html = render([], [], { mine: [card("PI-3", "Code Review", { paiKey: "PI-2" }), card("PI-4", "Concluído", { paiKey: "PI-2", updatedAt: new Date().toISOString() }), card("PF-3", "To Do")], parents: { "PI-1": pdd, "PI-2": story } });
     const said = text(html);
     expect(said).toMatch(/PDD Alçada PI-1 1 de 2 prontos/);
+    expect(html).toContain('aria-label="1 em revisão, 1 pronto"');
     expect(said).toContain("Cards avulsos");
     // Na faixa do PDD, o cartão diz a história.
     expect(said).toContain("Replicar");
@@ -158,10 +166,31 @@ describe("Cards em lista", () => {
   it("a linha diz de onde vem, o status, a tarefa daqui, o MR e o próximo passo", () => {
     const bug = card("PF-9", "In Development", { tipo: "Bug", titulo: "Frete errado" });
     const html = render([tab("Frete", "PF-2")], [card("PF-2", "In Development")], { mine: [card("PF-3", "To Do", { paiKey: "PF-9" }), card("PF-4", "In Development")], parents: { "PF-9": bug }, states: { Frete: open } });
-    expect(text(rowOf(html, "PF-3"))).toMatch(/Frete errado .*To Do .*Começar/);
+    expect(text(rowOf(html, "PF-3"))).toMatch(/PF-3 Tarefa .*Bug Frete errado .*To Do .*Começar/);
     const own = text(rowOf(html, "PF-2"));
-    expect(own).toMatch(/loja-web .*O MR !7 já está em revisão.* In Development .*No Maestro: .* !7 Mover card/);
+    expect(own).toMatch(/loja-web.* In Development .*Atrasado: MR em revisão .*!7 Esperando revisão .*Mover card/);
     expect(text(rowOf(html, "PF-4"))).toMatch(/Sem tarefa aqui .*Abrir aqui/);
+  });
+
+  it("a etapa de cada card aparece numa linha do tempo, com há quanto tempo ele mudou", () => {
+    const at = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    const html = render([], [], { mine: [card("PF-3", "Code Review", { updatedAt: at }), card("PF-4", "Return QA"), card("PF-5", "Devolvido N2")] });
+    expect(rowOf(html, "PF-3")).toContain('aria-label="Etapa 3 de 5: Em revisão"');
+    expect(text(rowOf(html, "PF-3"))).toContain("mudou há 3 h");
+    expect(rowOf(html, "PF-4")).toContain('aria-label="Voltou do QA para o desenvolvimento"');
+    expect(rowOf(html, "PF-5")).not.toContain("Etapa ");
+  });
+
+  it("tarefa aberta e parada não parece card pronto", () => {
+    const html = render([tab("Frete", "PF-2")], [card("PF-2", "To Do")]);
+    expect(text(html)).toContain("Aberta, parada");
+    expect(text(html)).not.toMatch(/Pronta/);
+  });
+
+  it("cada grupo diz o que quer dizer", () => {
+    const html = render([qa("PF-1")], [card("PF-1", "Return QA")], { mine: [card("PF-3", "Ready for Testing")] });
+    expect(text(html)).toMatch(/Voltaram do QA 1 .*QA achou um problema/);
+    expect(text(html)).toMatch(/Com o QA 1 .*build ou o teste/);
   });
 
   it("só o primeiro retorno do QA tem o botão cheio", () => {
@@ -184,7 +213,7 @@ describe("Cards em lista", () => {
 
   it("card reaberto é dito na linha: o status não conta isso", () => {
     const html = render([tab("A", "PF-1", { mepro: { key: "PF-1", status: "In Development", category: "in_progress", returns: 1, back: "reopened" } })], [card("PF-1", "In Development")]);
-    expect(html).toMatch(/class="card-said-now" data-tone="danger"[^>]*>Card reaberto/);
+    expect(html).toMatch(/class="card-under" data-tone="danger"[^>]*>Card reaberto/);
   });
 });
 
@@ -218,6 +247,10 @@ describe("Cards", () => {
 describe("CardPane", () => {
   const row = (over: Partial<CardPaneProps["row"]> = {}): CardPaneProps["row"] => ({ key: "PF-2", card: card("PF-2", "In Development"), session: tab("Frete", "PF-2"), group: "dev", back: null, late: null, movable: true, here: { situation: "idle", tone: "calm", icon: "ready", label: "Pronta", brief: "Pronta" }, cr: null, ...over });
   const pane = (over: Partial<CardPaneProps> = {}) => renderToStaticMarkup(<CardPane row={row()} title="Frete" where={null} project={project} tracker="ME.PRO" request="MR" url="u" details={{}} reading={false} error={null} draft="" onDraft={noop} onRetry={noop} onClose={noop} publish={async () => {}} {...actions} {...over} />);
+
+  it("diz a etapa por extenso", () => {
+    expect(text(pane())).toMatch(/Andamento .*Em desenvolvimento, etapa 2 de 5/);
+  });
 
   it("mostra a descrição como está e os comentários um a um", () => {
     const html = pane({ details: { description: "Linha 1\nh3. Critérios", comments: { list: [{ author: "Paula", at: "2026-12-14T18:35:36Z", body: "Com vírgula, quebra." }, { author: "Ana", at: "", body: "Ok" }], more: true } } });

@@ -278,12 +278,17 @@ A lista de elementos que recebem o hover padrão fica no começo de
   (`btn-primary`). O mesmo passo tem o mesmo nome em MRs, Tarefas e Precisa de você.
 - **Cards (`Cards`, `CardLine`, `CardTile`, `CardParts`, `CardPane`, `styles/cards.css`):**
   os cards do ME.PRO em lista (como a página abre) ou em quadro, com o card aberto ao
-  lado. A linha tem número, título, projeto e PDD ou Bug, status, estado da tarefa
-  (`TaskCell`), MR e um botão só. O cartão do quadro usa as classes de Tarefas
+  lado. Nada depende de adivinhar um ícone: número com o tipo do card, "PDD", "Bug" ou
+  "História" antes do nome, MR com o estado por extenso e cada grupo com uma frase do que
+  ele quer dizer (`SECTION_HINT`; no quadro, é a dica do título). A linha tem ainda o
+  andamento (`StageTrack`, a linha do tempo de cinco etapas do card, com há quanto tempo
+  ele mudou), o status, com o atraso embaixo, a tarefa daqui (`CardHere`) e um botão só. A
+  cor da etapa é a mesma no título, nos quadradinhos da faixa (`StageSquares`) e no
+  status. O cartão do quadro usa as classes de Tarefas
   (`task-top`, `task-from`, `task-state`, `task-foot`; `.card-tile` divide as regras de
   `.task-card`), e etapa vazia vira tira. O próximo passo é o `CardStep`, igual nas duas
-  visões; só o primeiro retorno do QA tem o botão cheio. O aviso (voltou, MR que andou,
-  comentário novo) ocupa o lugar do PDD na linha e uma linha própria no cartão. As
+  visões; só o primeiro retorno do QA tem o botão cheio. O aviso (voltou, status
+  atrasado, comentário novo) vem antes do estado da tarefa no cartão. As
   etapas estão em `lib/cardBoard.ts`, e `lib/cardList.ts` diz em que grupo cada status
   cai. Status que o app não conhece vai para "Outras etapas", que só aparece quando tem
   card, nunca para uma etapa inventada; o cartão mostra o status quando ele conta algo
@@ -299,8 +304,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   do card (`cardsSeen`). A lista do ME.PRO traz até cinco comentários e anexos por
   card: passou disso, o número aparece com um "+". Descrição e comentários são lidos no
   clique, um card por vez, e o rascunho fica no card ao trocar de página. O quadro rola
-  de lado abaixo de 226 px por coluna; ao estreitar, a lista perde No Maestro, MR e as
-  contagens. Com menos de 900 px o card cobre a página e recebe o foco. O Esc cancela o
+  de lado abaixo de 226 px por coluna; ao estreitar, a lista perde o andamento, depois a
+  tarefa, o MR e as contagens. Com menos de 900 px o card cobre a página e recebe o foco. O Esc cancela o
   arrasto, depois fecha o card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
   da página da tarefa (`.task-header`, `DeliveryTrack`, `.task-tabs`, `.details`)

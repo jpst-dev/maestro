@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { CARD_PATH, CARD_STAGE, stageOfGroup } from "../lib/cardBoard";
 import type { CardRow } from "../lib/cardList";
 import type { MeproCard, MeproEvent } from "../lib/mepro";
 import type { Project } from "../types";
 import { MeMark } from "./Brand";
-import { CrChip } from "./CardParts";
+import { CardHere, CrChip, StageTrack } from "./CardParts";
 import { CardIcon, CheckIcon, CloseIcon, CopyIcon, EvidenceIcon, LinkIcon } from "./Icons";
 import { Monogram } from "./Monogram";
-import { TaskCell } from "./MrRow";
 import { StatusMenu } from "./StatusMenu";
 
 export type CardComment = { author: string; at: string; body: string };
@@ -82,6 +82,8 @@ export function CardPane(p: CardPaneProps) {
       setSending(false);
     }
   };
+  const stage = stageOfGroup(row.group);
+  const step = CARD_PATH.indexOf(stage) + 1;
   const main = back || late ? "btn btn-ghost btn-small" : "btn btn-small btn-accent";
   const description = (details.description !== undefined || p.reading) && (
     <section key="description">
@@ -139,11 +141,12 @@ export function CardPane(p: CardPaneProps) {
         </div>
       )}
       <dl className="details-rows">
+        {card && step > 0 && <><dt>Andamento</dt><dd className="card-pane-track"><StageTrack row={row} /><span>{back ? "Voltou do QA" : `${CARD_STAGE[stage]}, etapa ${step} de ${CARD_PATH.length}`}</span></dd></>}
         {status && <><dt>Status</dt><dd>{card ? <StatusMenu card={card} read={p.readStatuses} onPick={row.movable ? (to) => void p.onStatus(key, to) : undefined} /> : <span className="card-status">{status}</span>}</dd></>}
         {card?.responsavelNome && <><dt>Responsável</dt><dd><span title={card.responsavelNome}>{card.responsavelNome}</span></dd></>}
         {p.project && <><dt>Projeto</dt><dd><Monogram project={p.project} size={18} /><span title={p.project.name}>{p.project.name}</span></dd></>}
-        <dt>{s?.kind === "maestro" ? "Maestro" : "Tarefa"}</dt><dd>{row.here ? <TaskCell state={row.here} /> : <span className="muted">Ainda não aberta aqui</span>}</dd>
-        {row.cr && <><dt>{p.request}</dt><dd><CrChip cr={row.cr} /></dd></>}
+        <dt>{s?.kind === "maestro" ? "Maestro" : "Tarefa"}</dt><dd>{row.here ? <CardHere state={row.here} /> : <span className="muted">Ainda não aberta aqui</span>}</dd>
+        {row.cr && <><dt>{p.request}</dt><dd><CrChip cr={row.cr} said /></dd></>}
       </dl>
       {p.error && <p className="card-failed" role="status">{p.error} <button type="button" className="link-btn" disabled={p.reading} onClick={p.onRetry}>Tentar de novo</button></p>}
       {back ? [comments, description] : [description, comments]}
