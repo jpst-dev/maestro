@@ -26,7 +26,7 @@
 .card-id { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); }
 .card-type { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
 .cards-page .task-key { flex-shrink: 0; overflow: visible; }
-/* A cor da etapa é a mesma no título, na linha e no status. */
+/* A cor da etapa é a mesma no título e no status. */
 .cards-page [data-stage] { --stage: var(--faint); }
 .cards-page [data-stage="dev"] { --stage: var(--working); }
 .cards-page [data-stage="review"] { --stage: var(--merged); }
@@ -35,7 +35,6 @@
 .cards-page [data-stage="back"] { --stage: var(--danger); }
 .stage-dot { display: inline-block; flex-shrink: 0; width: 8px; height: 8px; margin-right: var(--space-2); border-radius: 50%; background: var(--stage); }
 .task-heads [data-empty] .stage-dot { display: none; }
-.stage-name { max-width: 100%; overflow: hidden; color: var(--text); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
 .card-hint { color: var(--muted); font-size: var(--text-sm); }
 
 /* ----- Quadro: colunas e cartões de Tarefas; a coluna é a etapa no ME.PRO ----- */
@@ -77,7 +76,6 @@ body[data-card-drag] * { cursor: grabbing !important; }
 /* ----- Lista ----- */
 /* As colunas de cada caso; o :where deixa a ordem decidir, também nas larguras menores. */
 .card-list { --row: 84px minmax(0, 1fr) 96px 176px 184px 160px; }
-.card-list:where([data-lanes]) { --row: 84px minmax(0, 1fr) 148px 176px 184px 160px; }
 .card-list:where([data-plain]) { --row: 84px minmax(0, 1fr) 184px 40px; }
 .card-list .card-lane { padding-inline: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
 .card-row { position: relative; display: grid; grid-template-columns: var(--row); align-items: center; gap: 0 var(--space-3); min-height: 56px; padding: var(--space-1) var(--space-4) var(--space-1) var(--space-5); border-bottom: 1px solid var(--border); }
@@ -173,9 +171,8 @@ button.card-status:hover, button.card-status[aria-expanded="true"] { background-
 
 @container card-list (max-width: 960px) {
   .card-list { --row: 76px minmax(0, 1fr) 160px 164px 152px; }
-  .card-list:where([data-lanes]) { --row: 76px minmax(0, 1fr) 148px 160px 152px; }
   .card-list:where([data-plain]) { --row: 76px minmax(0, 1fr) 164px 40px; }
-  .card-list:not([data-lanes]) .card-row > .card-track, .card-list[data-lanes] .card-row > .card-here { display: none !important; }
+  .card-list .card-row > .card-track { display: none !important; }
 }
 /* Com o card aberto ao lado, a lista fica com o essencial. */
 @container card-list (max-width: 820px) {

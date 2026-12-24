@@ -171,20 +171,21 @@ describe("Cards em lista", () => {
     expect(text(rowOf(html, "PF-4"))).toMatch(/Sem tarefa aqui .*Abrir aqui/);
   });
 
-  it("por etapa, o grupo já diz onde o card está: a coluna traz só a última mudança", () => {
+  it("a linha diz a última mudança e não repete a etapa, que o status já conta", () => {
     const at = new Date(Date.now() - 3 * 3_600_000).toISOString();
-    const html = render([], [], { mine: [card("PF-3", "Code Review", { updatedAt: at })] });
-    expect(text(html)).toContain("Última mudança");
-    expect(text(rowOf(html, "PF-3"))).toContain("há 3 h");
-    expect(text(rowOf(html, "PF-3"))).not.toContain("Em revisão");
+    for (const group of ["stage", "work"]) {
+      saved.set("cardsGroup", group);
+      const html = render([], [], { mine: [card("PF-3", "Code Review", { updatedAt: at })] });
+      expect(text(html)).toContain("Última mudança");
+      expect(text(rowOf(html, "PF-3"))).toMatch(/há 3 h .*Code Review/);
+      expect(text(rowOf(html, "PF-3"))).not.toContain("Em revisão");
+    }
   });
 
-  it("por PDD e Bug, cada linha diz a etapa por escrito", () => {
-    saved.set("cardsGroup", "work");
-    const html = render([], [], { mine: [card("PF-3", "Code Review"), card("PF-4", "Return QA"), card("PF-5", "Devolvido N2")] });
-    expect(text(rowOf(html, "PF-3"))).toContain("Em revisão");
-    expect(text(rowOf(html, "PF-4"))).toContain("Voltou do QA");
-    expect(text(rowOf(html, "PF-5"))).toContain("Outras etapas");
+  it("o retorno do QA também é dito uma vez só: no status", () => {
+    const html = render([qa("PF-1")], [card("PF-1", "Return QA")], { states: { Exportar: open } });
+    expect(text(rowOf(html, "PF-1"))).toMatch(/Return QA .*!7 Esperando revisão/);
+    expect(text(rowOf(html, "PF-1"))).not.toContain("Voltou do QA");
   });
 
   it("tarefa aberta e parada não parece card pronto", () => {

@@ -278,8 +278,8 @@ export function Cards(p: CardsProps) {
     </div>
   );
   const list = (
-    <div className="card-list" data-lanes={inLane || undefined} data-plain={!mepro || undefined}>
-      <div className="card-row mr-head" aria-hidden="true"><span>{mepro ? "Card" : "Issue"}</span><span>Título</span><span className="card-track">{inLane ? "Etapa" : "Última mudança"}</span><span className="card-stage">Status no ME.PRO</span><span className="card-here">Tarefa no Maestro e {p.request ?? "MR"}</span><span /></div>
+    <div className="card-list" data-plain={!mepro || undefined}>
+      <div className="card-row mr-head" aria-hidden="true"><span>{mepro ? "Card" : "Issue"}</span><span>Título</span><span className="card-track">Última mudança</span><span className="card-stage">Status no ME.PRO</span><span className="card-here">Tarefa no Maestro e {p.request ?? "MR"}</span><span /></div>
       {inLane ? lanes.map((l) => l && <section key={l.work?.key ?? ""} aria-label={l.title}>{laneHead(l)}{isOpen(l) && l.rows.map(line)}</section>)
         : CARD_SECTIONS.map((id) => {
           const here = rows.filter((r) => (moving[r.key] ?? sectionOf(r.group)) === id);

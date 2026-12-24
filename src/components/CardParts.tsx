@@ -88,12 +88,6 @@ export function CardSaid({ view, inLane }: { view: CardView; inLane: boolean }) 
   );
 }
 
-/** Em que etapa o card está, por escrito e na cor dela. */
-export function StageName({ row }: { row: CardRow }) {
-  const id = row.back ? "back" : stageOfGroup(row.group);
-  return <span className="stage-name" data-stage={id}><i className="stage-dot" aria-hidden="true" />{row.back ? BACK_LABEL[row.back] : CARD_STAGE[stageOfGroup(row.group)]}</span>;
-}
-
 /** Nome curto: as cinco cabem lado a lado no card aberto. */
 const PATH_NAME: Partial<Record<CardStage, string>> = { dev: "Desenvolvendo", done: "Pronto" };
 /** O caminho até a entrega, com o nome de cada etapa e a do card marcada. */
