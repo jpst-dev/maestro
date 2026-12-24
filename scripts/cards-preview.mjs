@@ -184,9 +184,22 @@ try {
     assert(await items.count() < total);
     await filter(/^Todos/).click();
     assert.equal(await items.count(), total);
+    // Grupo recolhido continua assim ao voltar; o filtro mostra o que achou mesmo assim.
+    await button("Recolher A fazer").click();
+    assert.equal(await card("PF-8801").count(), 0);
     await page.reload();
     await nav.click();
     await page.locator(".card-list").waitFor();
+    await button("Mostrar A fazer").waitFor();
+    await filter(/^A fazer/).click();
+    await card("PF-8801").waitFor();
+    await filter(/^Todos/).click();
+    await button("Mostrar A fazer").click();
+    await card("PF-8801").waitFor();
+    // O estado da tarefa, na linha, leva até ela.
+    await page.locator(".card-row", { hasText: "PI-6024" }).getByRole("button", { name: /^Abrir a tarefa/ }).click();
+    await page.locator(".task-header h1").waitFor();
+    await nav.click();
     console.log("List, status menu and saved view OK");
 
     // Comentário: o rascunho fica no card, a falha não apaga o texto e publicar relê a lista.

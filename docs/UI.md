@@ -299,12 +299,16 @@ A lista de elementos que recebem o hover padrão fica no começo de
   etapa é a mesma no título e no status. O cabeçalho de cada grupo tem fundo `--raised`,
   título em `--text-lg`, contagem em pílula e espaço antes, e fica fixo enquanto o grupo
   rola; por etapa, o ícone (`stage-icon`) leva a cor e o título diz o que falta
-  (`sectionName`), com o nome curto só nos filtros e no quadro. Nada de
+  (`sectionName`), com o nome curto só nos filtros e no quadro. Todo grupo recolhe (`cardsClosed`), e
+  filtro ou busca mostra o que achou mesmo assim; dentro dele, o atrasado vem antes e
+  depois o que mudou por último. Nada de
   pontos ou quadradinhos sem nome: no card aberto, o caminho (`StagePath`) traz o nome das
   cinco etapas. O cartão do quadro usa as classes de Tarefas
   (`task-top`, `task-from`, `task-state`, `task-foot`; `.card-tile` divide as regras de
   `.task-card`), e etapa vazia vira tira. O próximo passo é o `CardStep`, igual nas duas
-  visões; só o primeiro retorno do QA tem o botão cheio. O aviso (voltou, status
+  visões; só o primeiro retorno do QA tem o botão cheio. O botão diz para onde leva: Mover para
+  revisão, Mover para o QA, Abrir tarefa, Criar tarefa; o estado da tarefa também a abre
+  (`CardTask`). O aviso (voltou, status
   atrasado, comentário novo) vem antes do estado da tarefa no cartão. As
   etapas estão em `lib/cardBoard.ts`, e `lib/cardList.ts` diz em que grupo cada status
   cai. Status que o app não conhece vai para "Outras etapas", que só aparece quando tem
@@ -317,7 +321,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `useTaskMoves`. A sprint atual é a da maioria dos meus cards em andamento, porque o
   ME.PRO não diz qual está aberta. As faixas de PDD e Bug sobem pelos pais lidos
   (`mepro_ancestors`); sem outro card à mostra, o PDD ou Bug vai para Cards avulsos. O
-  ponto azul é comentário de outra pessoa na última semana, depois da última abertura
+  aviso "Fulano comentou" é comentário de outra pessoa na última semana, depois da última abertura
   do card (`cardsSeen`). A lista do ME.PRO traz até cinco comentários e anexos por
   card: passou disso, o número aparece com um "+". Descrição e comentários são lidos no
   clique, um card por vez, e o rascunho fica no card ao trocar de página. O quadro rola

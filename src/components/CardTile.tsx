@@ -1,7 +1,7 @@
 import type { PointerEvent } from "react";
 import { plainStatus } from "../lib/cardBoard";
 import { since } from "./CardLine";
-import { CardCounts, CardFrom, CardHere, CardKey, CardNewsDot, CardNote, CardStep, CrChip, sameAsCr, type CardSteps, type CardView } from "./CardParts";
+import { CardCounts, CardFrom, CardKey, CardNewsMark, CardNote, CardStep, CardTask, CrChip, sameAsCr, type CardSteps, type CardView } from "./CardParts";
 import { Monogram } from "./Monogram";
 
 type Props = CardSteps & { view: CardView; inLane: boolean; selected: boolean; now: number; lead?: boolean; onSelect: () => void; onGrab?: (e: PointerEvent<HTMLElement>) => void };
@@ -16,7 +16,6 @@ export function CardTile({ view, inLane, selected, now, lead, onSelect, onGrab, 
       <span className="task-top">
         {project ? <><Monogram project={project} size={20} /><span className="task-project" title={project.name}>{project.name}</span></> : <span className="card-id"><CardKey row={row} /></span>}
         <span className="spacer" />
-        <CardNewsDot news={news} />
         {!Number.isNaN(at) && <time className="task-when" dateTime={row.card!.updatedAt!} title={`Mudou em ${new Date(at).toLocaleString("pt-BR")}`}>{since(at, now)}</time>}
       </span>
       <button type="button" className="card-open" data-card={row.key} title={title} aria-expanded={selected} onClick={onSelect}>{title}</button>
@@ -25,7 +24,8 @@ export function CardTile({ view, inLane, selected, now, lead, onSelect, onGrab, 
       {busy ? <span className="card-sub" role="status">Movendo…</span> : <>
         {!plainStatus(row) && <span className="card-sub">{row.card!.status}</span>}
         <CardNote view={view} />
-        {row.here && !row.back && (row.late || !sameAsCr(row)) && <CardHere state={row.here} long />}
+        <CardNewsMark news={news} />
+        {row.here && !row.back && (row.late || !sameAsCr(row)) && <CardTask row={row} long onOpen={steps.onOpen} />}
         {row.cr && !row.late && <CrChip cr={row.cr} said />}
       </>}
       {(step || !!comments?.n || !!files?.n) && <span className="task-foot"><span className="card-counts"><CardCounts view={view} /></span>{step}</span>}

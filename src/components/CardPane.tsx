@@ -130,7 +130,7 @@ export function CardPane(p: CardPaneProps) {
       <div className="card-acts">
         {s && back && <button type="button" className="btn btn-small btn-accent" onClick={() => p.onAgent(s.id)}>Tratar retorno</button>}
         {s ? <button type="button" className={main} onClick={() => p.onOpen(s.id)}>{s.kind === "maestro" ? "Abrir o maestro" : "Abrir a tarefa"}</button>
-          : row.group !== "done" && <button type="button" className="btn btn-small btn-accent" onClick={() => p.onStart(key)}>{row.group === "ready" ? "Começar a tarefa" : "Abrir a tarefa aqui"}</button>}
+          : row.group !== "done" && <button type="button" className="btn btn-small btn-accent" onClick={() => p.onStart(key)}>{row.group === "ready" ? "Começar a tarefa" : "Criar tarefa"}</button>}
       </div>
       {late && s && (
         <div className="card-late">
