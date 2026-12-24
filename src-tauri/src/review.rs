@@ -62,6 +62,10 @@ pub struct ChangeRequest {
     pub ci: Ci,
     /// Falta uma consulta de CI ou a revisão do pipeline não confere.
     pub ci_unconfirmed: bool,
+    /// Quem foi chamado para revisar.
+    pub reviewers: Vec<String>,
+    /// Última mudança no MR, em ISO 8601.
+    pub updated_at: Option<String>,
 }
 
 /// Fio de revisão aberto, como a API do GitLab devolve em `discussions`.

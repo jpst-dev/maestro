@@ -36,6 +36,8 @@ export type TaskCardActions = {
   /** Página de Cards com o card aberto; ausente quando a edição não tem a página. */
   onCards?: (key?: string) => void;
   onMerge: (id: string) => void;
+  /** Página de MRs com o MR da tarefa aberto. */
+  onMr?: (id: string) => void;
   onArchive: (id: string) => void;
   /** Move o card no ME.PRO para o status que o MR pede (revisão ou merge). */
   onMoveCard?: (sessionId: string, event: MeproEvent) => void;
@@ -145,7 +147,7 @@ export function TaskCard({ by, live, ...p }: Props & { by: GroupBy; live?: boole
       <span className="task-foot">
         {!key ? <span className="task-key">Sem card</span>
           : p.onCards ? <button type="button" className="cr-chip mono" aria-label={`Abrir o card ${key}`} data-tip="Abrir em Cards" onClick={() => p.onCards!(key)}>{key}</button> : <span className="task-key mono">{key}</span>}
-        {cr && <CrChip cr={cr} said={cr.state === "merged" || "ref"} />}
+        {cr && <CrChip cr={cr} said={cr.state === "merged" || "ref"} onOpen={p.onMr && (() => p.onMr!(task.id))} />}
         <ActionButton {...p} />
       </span>
     </article>

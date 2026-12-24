@@ -39,16 +39,19 @@ try {
   assert.equal(await page.locator(".topbar").count(), 0);
   assert.equal(await page.locator(".page-header .window-controls").count(), 1);
   assert.equal(await page.locator(".terminal-host").count(), hosts);
-  // A contagem da lateral são os abertos: o total menos os mergeados.
   const count = async (name) => Number((await filters.filter({ hasText: name }).innerText()).match(/\d+$/)[0]);
-  const total = await count("Todos");
+  if (me) await page.getByText("Ajuste no log de integração").waitFor();
+  const total = await count("Abertos");
   assert.equal(await rows.count(), total);
-  assert.equal(Number(await nav.locator(".nav-count").innerText()), total - await count("Mergeados"));
+  assert.equal(Number(await nav.locator(".nav-count").innerText()), total);
+  if (me) assert.deepEqual(await page.locator(".mr-group h2").evaluateAll((all) => all.map((x) => x.firstChild.textContent.trim())), ["Devolvidos para você", "Para você revisar", "Prontos para merge", "Esperando revisão"]);
   console.log("Groups, counts and window header OK");
 
   await filters.filter({ hasText: "Precisam de você" }).click();
   assert.equal(await rows.count(), await count("Precisam de você"));
-  await filters.filter({ hasText: "Todos" }).click();
+  await filters.filter({ hasText: "Mergeados" }).click();
+  assert.equal(await rows.count(), await count("Mergeados"));
+  await filters.filter({ hasText: "Abertos" }).click();
   await page.keyboard.press("/");
   const search = page.locator(".list-page .board-search input");
   assert(await focused(search));
@@ -66,19 +69,72 @@ try {
   console.log("Filters, search and arrow keys OK");
 
   // O merge é no GitLab ou no GitHub: o botão só abre a página de lá.
-  const merge = button(me ? "Fazer merge no GitLab" : "Fazer merge no GitHub").first();
+  const merge = page.getByRole("button", { name: /^Fazer merge:/ }).first();
   await merge.click();
   assert.equal(await page.locator(".list-page").isVisible(), true);
   assert.equal(await calls("pty_write"), 0);
+  // O MR abre ao lado e a lista encolhe; Esc fecha primeiro ele, só depois a página.
+  const pane = page.locator(".mr-pane");
   await rows.first().press("Enter");
+  await pane.waitFor();
+  assert.equal(await page.locator(".mr-item").count() > 0 && await page.locator(".mr-row").count(), 0);
+  const first = await pane.locator("h2").first().innerText();
+  await pane.getByRole("button", { name: /de baixo$/ }).click();
+  assert.notEqual(await pane.locator(".mr-bar .mono").innerText(), "");
+  await pane.getByRole("button", { name: /de cima$/ }).click();
+  assert.equal(await pane.locator("h2").first().innerText(), first);
+  assert.equal(await page.locator(".mrs-page .btn-accent:visible").count() <= 1, true);
+  await page.keyboard.press("Escape");
+  await pane.waitFor({ state: "detached" });
+  await page.waitForFunction(() => document.activeElement?.matches(".mr-open"));
+  await rows.first().press("Enter");
+  await pane.getByRole("button", { name: "Abrir tarefa" }).click();
   await page.locator(".task-header h1").waitFor();
   await nav.click();
   await page.keyboard.press("Escape");
   await page.locator(".list-page").waitFor({ state: "detached" });
-  console.log("Merge stays outside, row opens the task and Escape goes back OK");
+  console.log("Merge stays outside, the MR opens beside the list and Escape closes it first OK");
 
   if (me) {
-    await nav.click();
+    // O número no cartão de Tarefas abre o MR na página de MRs.
+    await page.locator(".nav-row", { hasText: "Tarefas" }).click();
+    await page.getByRole("button", { name: /^Abrir !418\./ }).click();
+    await pane.getByText("Aplica a configuração de FRS por nível").waitFor();
+    assert.equal(await pane.locator(".mr-bar .mono").innerText(), "!418");
+    assert.match(await pane.locator(".mr-box footer").innerText(), /Libera quando o CI passar, as conversas forem resolvidas e alguém aprovar/);
+    assert.equal(await pane.locator(".mr-thread .review-line[data-sign='+']").count() > 0, true);
+    // Só dá para responder onde a última fala é de outra pessoa; a resposta sai com o número dela.
+    assert.equal(await pane.getByRole("button", { name: "Responder", exact: true }).count(), 2);
+    await pane.getByRole("button", { name: "Responder", exact: true }).first().click();
+    const field = pane.locator("textarea");
+    await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+    assert.equal(await button("Enviar resposta").isDisabled(), true);
+    await field.fill("Trato o nulo antes de salvar.");
+    await field.press("Escape");
+    assert.equal(await pane.count(), 1);
+    await pane.getByRole("button", { name: "Responder", exact: true }).first().click();
+    assert.equal(await field.inputValue(), "Trato o nulo antes de salvar.");
+    await pane.getByLabel("Resolver conversa").check();
+    await button("Enviar resposta").click();
+    await field.waitFor({ state: "detached" });
+    assert.equal(await calls("gitlab_reply"), 1);
+    const reads = await calls("my_mr_page");
+    await pane.getByRole("tab", { name: /^Visão geral/ }).focus();
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await pane.locator(".review-file").count(), 2);
+    await page.keyboard.press("ArrowRight");
+    await pane.getByText("TeamCity · MeWeb Build #981").waitFor();
+    assert.equal(await calls("my_mr_page"), reads);
+    await page.keyboard.press("Escape");
+    // Sem tarefa aqui, o MR abre do mesmo jeito e a resposta fica no GitLab.
+    await filters.filter({ hasText: "Sem tarefa" }).click();
+    await rows.first().click();
+    await pane.getByText("Sem tarefa aqui").waitFor();
+    assert.equal(await pane.getByRole("button", { name: "Abrir tarefa" }).count(), 0);
+    await page.keyboard.press("Escape");
+    await filters.filter({ hasText: "Abertos" }).click();
+    console.log("Whole MR: merge box, reply, tabs and MR without a task OK");
+
     await button("Consultar pedidos").click();
     const picker = page.getByRole("dialog", { name: "Projetos para revisar" });
     for (const box of await picker.locator("input").all()) await box.check();
@@ -112,8 +168,12 @@ try {
   await page.goto(url.href);
   await nav.click();
   await rows.first().waitFor();
-  const overflow = () => page.evaluate(() => [...document.querySelectorAll(".list-page, .list-scroll, .mr-row, .review-session, .task-tabs, .task-header")].filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className));
+  const overflow = () => page.evaluate(() => [...document.querySelectorAll(".list-page, .list-scroll, .mr-row, .mr-pane, .mr-scroll, .mr-main, .review-session, .task-tabs, .task-header")].filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className));
   assert.deepEqual(await overflow(), []);
+  await rows.first().press("Enter");
+  await page.locator(".mr-pane").waitFor();
+  assert.deepEqual(await overflow(), []);
+  await page.keyboard.press("Escape");
   if (me) {
     await button("Consultar pedidos").click();
     const picker = page.getByRole("dialog", { name: "Projetos para revisar" });

@@ -212,6 +212,9 @@ pub fn pull_request(base_url: &str, token: &str, repo: &str, branch: &str) -> Re
         threads: None,
         ci,
         ci_unconfirmed: ci_unconfirmed || !one.is_object(),
+        reviewers: pr["requested_reviewers"].as_array()
+            .map(|a| a.iter().filter_map(|x| x["login"].as_str().map(String::from)).collect()).unwrap_or_default(),
+        updated_at: pr["updated_at"].as_str().map(String::from),
     }))
 }
 

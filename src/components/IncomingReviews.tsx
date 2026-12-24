@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project } from "../types";
 import type { BoardReviews } from "../lib/useIncomingReviews";
 import { filterReviews, needsReview } from "../lib/reviewInbox";
 import { requestCell, requestTitle } from "../lib/mrList";
 import { Monogram } from "./Monogram";
-import { CloseIcon, LinkIcon, RefreshIcon } from "./Icons";
-import { MrRow } from "./MrRow";
+import { CloseIcon, FindingsIcon, RefreshIcon } from "./Icons";
+import { MrItem, MrLine } from "./MrRow";
 
 function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -58,7 +57,12 @@ function ProjectPicker({ projects, inbox, close }: { projects: Project[]; inbox:
 const time = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
 /** Pedidos de revisão de colegas, na página de MRs. Consultar é sempre um clique da pessoa ou uma regra ativa. */
-export function IncomingReviews({ inbox, projects, query }: { inbox: BoardReviews; projects: Project[]; query: string }) {
+export function IncomingReviews({ inbox, projects, query, hint, compact, open = true, fold }: {
+  inbox: BoardReviews; projects: Project[]; query: string; hint?: string;
+  /** Ao lado de um MR aberto: só os pedidos, sem os controles. */
+  compact?: boolean;
+  open?: boolean; fold?: ReactNode;
+}) {
   const [picking, setPicking] = useState(false);
   const [history, setHistory] = useState(false);
   const { selected, loading, batches } = inbox;
@@ -71,10 +75,27 @@ export function IncomingReviews({ inbox, projects, query }: { inbox: BoardReview
   const checked = Math.max(0, ...batches.map(b => b.checkedAt ?? 0));
   const incomplete = batches.some(b => b.state !== "complete" || b.historyUnavailable);
   const consult = () => selected.length ? void inbox.consult(selected) : setPicking(true);
+  const rows = items.map(mr => {
+    const { state, keys } = mr.cardMatch;
+    const said = requestCell(mr);
+    const base = { id: mr.id, refText: "!" + mr.iid, title: requestTitle(mr.title), onOpen: () => inbox.open(mr.id) };
+    if (compact) return <MrItem key={mr.id} {...base} brief={said.text === "Com você" ? { tone: "calm", text: `de ${mr.author}` } : said} />;
+    return (
+      <MrLine key={mr.id} {...base} project={projects.find(p => mr.localProjectIds.includes(p.id))} projectName={mr.projectName}
+        card={state === "ambiguous" ? "Conferir card" : keys[0] && <span className="mono" title={state === "suggested" ? "Sugestão pelo título ou pela branch. Confirme na revisão." : undefined}>{keys[0]}{state === "suggested" && " ?"}</span>}
+        review={said.text === "Com você" ? { who: mr.author, said: "Pediu a sua revisão", tone: "calm" } : { who: mr.author, said: said.text, tone: said.tone }} talk={null} ci={null}>
+        <button type="button" className="btn btn-small btn-primary" tabIndex={-1} aria-hidden="true" onClick={() => inbox.open(mr.id)}>{!needsReview(mr) || mr.stale ? "Ver detalhes" : "Revisar"}</button>
+      </MrLine>
+    );
+  });
+  if (compact) return rows.length > 0 && <section aria-label="Para você revisar"><h2 className="mr-head-small">{past ? "Revisões concluídas" : "Para você revisar"} <span>{rows.length}</span></h2>{rows}</section>;
   return (
     <section className="incoming" aria-label="Para você revisar">
-      <header className="mr-group">
+      <header className="mr-group" data-stage="review">
+        {fold}
+        <span className="stage-icon"><FindingsIcon /></span>
         <h2>{past ? "Revisões concluídas" : "Para você revisar"} <span>{past ? done : count}</span></h2>
+        {hint && !past && <span className="card-hint">{hint}</span>}
         {!!done && <button type="button" className="incoming-text" aria-pressed={past}
           onClick={() => setHistory(!past)}>{past ? "Ver pendentes" : "Concluídos (" + done + ")"}</button>}
         <span className="spacer" />
@@ -87,7 +108,7 @@ export function IncomingReviews({ inbox, projects, query }: { inbox: BoardReview
           <RefreshIcon />{loading ? "Consultando…" : incomplete ? "Tentar novamente" : "Consultar pedidos"}
         </button>
       </header>
-      <div className="incoming-list">
+      {open && <div className="incoming-list">
         {inbox.suspended && <p role="status">Há rascunhos ocultos nesta janela. Consulte os pedidos novamente para conferir o acesso.</p>}
         {historyWarning && <p role="status">{historyWarning}</p>}
         {batches.filter(b => b.message).map(b => (
@@ -99,19 +120,8 @@ export function IncomingReviews({ inbox, projects, query }: { inbox: BoardReview
         {!all.length && !loading && !batches.some(b => b.message) && <p>{query ? "Nenhum pedido com esse filtro."
           : checked ? "Nenhum pedido de revisão nos projetos escolhidos."
           : selected.length ? "Consulte os pedidos para ver o que espera sua revisão." : "Escolha os projetos em que você revisa MRs. O app busca os pedidos no GitLab."}</p>}
-        {items.map(mr => {
-          const { state, keys } = mr.cardMatch;
-          return (
-            <MrRow key={mr.id} refText={"!" + mr.iid} title={requestTitle(mr.title)} project={projects.find(p => mr.localProjectIds.includes(p.id))} projectName={mr.projectName}
-              said={"de " + mr.author} build={null} review={requestCell(mr)}
-              card={state === "ambiguous" ? "Conferir card" : keys[0] && <span title={state === "suggested" ? "Sugestão pelo título ou pela branch. Confirme na revisão." : undefined}>{keys[0]}{state === "suggested" && " ?"}</span>}
-              onOpen={() => inbox.open(mr.id)}>
-              <button type="button" className="btn btn-small btn-primary" tabIndex={-1} aria-hidden="true" onClick={() => inbox.open(mr.id)}>{!needsReview(mr) || mr.stale ? "Ver detalhes" : "Revisar"}</button>
-              <button type="button" className="icon-btn" aria-label={`Abrir !${mr.iid} no GitLab`} data-tip="Abrir no GitLab" onClick={() => void openUrl(mr.url)}><LinkIcon /></button>
-            </MrRow>
-          );
-        })}
-      </div>
+        {rows}
+      </div>}
       {picking && <ProjectPicker projects={projects} inbox={inbox} close={() => setPicking(false)} />}
     </section>
   );

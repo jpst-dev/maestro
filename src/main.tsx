@@ -21,6 +21,7 @@ import "./styles/new-task.css";
 import "./styles/inbox.css";
 import "./styles/lists.css";
 import "./styles/cards.css";
+import "./styles/mrs.css";
 import "./styles/automations.css";
 import "./styles/settings.css";
 import "./styles/review.css";

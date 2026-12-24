@@ -303,7 +303,7 @@ fn profile(base_url: &str, token: &str, me: Value) -> Result<GitlabAccount, Stri
 }
 
 /// Estado do pipeline do GitLab no formato comum.
-fn ci_of(status: &str) -> Ci {
+pub(crate) fn ci_of(status: &str) -> Ci {
     match status {
         "success" => Ci::Passed,
         "failed" => Ci::Failed,
@@ -375,7 +375,7 @@ struct CachedUser {
     username: Option<String>,
 }
 
-fn account(base: &str, token: &str, polling: bool) -> (u64, Option<String>) {
+pub(crate) fn account(base: &str, token: &str, polling: bool) -> (u64, Option<String>) {
     static HASH: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
     static CACHE: Mutex<Option<CachedUser>> = Mutex::new(None);
     let key = HASH.get_or_init(Default::default).hash_one((base, token));
@@ -393,10 +393,10 @@ fn account(base: &str, token: &str, polling: bool) -> (u64, Option<String>) {
     (id, username)
 }
 
-struct Lookup {
-    mr: Value,
-    identity: MrIdentity,
-    username: Option<String>,
+pub(crate) struct Lookup {
+    pub mr: Value,
+    pub identity: MrIdentity,
+    pub username: Option<String>,
 }
 
 // Nunca promover leitura incompleta a "sem MR" nem escolher o primeiro alvo.
@@ -434,8 +434,15 @@ fn lookup(base: &str, token: &str, project: &str, branch: &str, polling: bool) -
             }
         }
     };
+    detail(base, token, project, &item, branch, polling, ambiguous_history).map(Some)
+}
+
+/// Lê o MR de uma linha da lista e confere de quem ele é.
+pub(crate) fn detail(
+    base: &str, token: &str, project: &str, item: &Value, branch: &str, polling: bool, ambiguous_history: bool,
+) -> Result<Lookup, String> {
     let iid = item["iid"].as_u64().filter(|n| *n > 0).ok_or("MR sem IID válido")?;
-    let mr = get(base, token, &format!("{path}/{iid}"))?;
+    let mr = get(base, token, &format!("/projects/{}/merge_requests/{iid}", encode(project)))?;
     let (account_id, username) = account(base, token, polling);
     let author = mr["author"]["id"].as_u64().unwrap_or(0);
     let project_id = mr["project_id"].as_u64().unwrap_or(0);
@@ -450,7 +457,7 @@ fn lookup(base: &str, token: &str, project: &str, branch: &str, polling: bool) -
         .filter(|path| path.eq_ignore_ascii_case(project));
     let verified = !ambiguous_history && canonical.is_some() && project_id > 0 && !target.is_empty() && !branch.is_empty() && full_sha(head)
         && matches!(mr["state"].as_str(), Some("opened" | "merged" | "closed"))
-        && item["state"] == mr["state"] && [&item, &mr].iter().all(|m| {
+        && item["state"] == mr["state"] && [item, &mr].iter().all(|m| {
             m["iid"] == iid && m["project_id"] == project_id && m["source_project_id"] == project_id
                 && m["target_project_id"] == project_id && m["author"]["id"] == author
                 && m["source_branch"] == branch && m["target_branch"] == target && web_url(m) == url
@@ -465,7 +472,7 @@ fn lookup(base: &str, token: &str, project: &str, branch: &str, polling: bool) -
             None
         },
     };
-    Ok(Some(Lookup { mr, identity, username }))
+    Ok(Lookup { mr, identity, username })
 }
 
 fn current_conversation(base: &str, token: &str, project: &str, branch: &str, expected: &MrIdentity) -> Result<Lookup, String> {
@@ -528,7 +535,7 @@ pub(crate) fn open_threads(discussions: &[Value], me: Option<&str>, mr_url: &str
 }
 
 /// Discussões do MR, até 500 (5 páginas de 100).
-fn discussions(base_url: &str, token: &str, project: &str, iid: u64) -> Result<Vec<Value>, String> {
+pub(crate) fn discussions(base_url: &str, token: &str, project: &str, iid: u64) -> Result<Vec<Value>, String> {
     let mut all = Vec::new();
     for page in 1..=5 {
         let v = get(base_url, token, &format!("/projects/{}/merge_requests/{iid}/discussions?per_page=100&page={page}", encode(project)))?;
@@ -544,7 +551,16 @@ fn discussions(base_url: &str, token: &str, project: &str, iid: u64) -> Result<V
 
 /// MR inequívoco da branch no projeto (`grupo/repo`), com aprovações e pipeline.
 pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str, polling: bool) -> Result<Option<ChangeRequest>, String> {
-    let Some(Lookup { mr, identity, username }) = lookup(base_url, token, project, branch, polling)? else { return Ok(None) };
+    Ok(lookup(base_url, token, project, branch, polling)?.map(|found| change_of(base_url, token, project, found)))
+}
+
+/// O nome de uma pessoa do GitLab, ou o usuário quando ela não tem nome.
+pub(crate) fn person(user: &Value) -> Option<String> {
+    ["name", "username"].iter().find_map(|k| user[*k].as_str().filter(|t| !t.trim().is_empty())).map(String::from)
+}
+
+/// O MR no formato comum, com aprovações e os fios que esperam resposta.
+pub(crate) fn change_of(base_url: &str, token: &str, project: &str, Lookup { mr, identity, username }: Lookup) -> ChangeRequest {
     let iid = identity.iid;
     let s = |k: &str| mr.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let approvals = get(base_url, token, &format!("/projects/{}/merge_requests/{iid}/approvals", encode(project))).unwrap_or(Value::Null);
@@ -574,7 +590,7 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str, p
             discussions(base_url, token, project, iid).ok().map(|d| open_threads(&d, username.as_deref(), &s("web_url")))
         })
         .flatten();
-    Ok(Some(ChangeRequest {
+    ChangeRequest {
         provider: "gitlab",
         gitlab: Some(identity),
         number: iid,
@@ -603,7 +619,9 @@ pub fn merge_request(base_url: &str, token: &str, project: &str, branch: &str, p
         threads,
         ci,
         ci_unconfirmed,
-    }))
+        reviewers: mr["reviewers"].as_array().map(|a| a.iter().filter_map(person).collect()).unwrap_or_default(),
+        updated_at: mr["updated_at"].as_str().map(String::from),
+    }
 }
 
 fn keyring_entry(base_url: &str) -> Result<keyring::Entry, String> {
@@ -797,6 +815,7 @@ mod tests {
                         "iid":iid, "title":"PF-1 login", "state":"opened", "draft":false, "has_conflicts":true,
                         "web_url":format!("http://127.0.0.1:{port}/meweb/meweb/-/merge_requests/{iid}"),
                         "source_branch":format!("feature/PF-{n}"), "target_branch":"master", "author":{"id":7,"username":"joao"},
+                        "updated_at":"2026-12-24T10:00:00Z", "reviewers":[{"name":"Paula","username":"paula"},{"name":"","username":"rafa"}],
                         "project_id":17, "source_project_id":17, "target_project_id":17, "user_notes_count":3,
                         "detailed_merge_status":"conflict", "sha":"a".repeat(40), "head_pipeline":{"sha":"a".repeat(40),"status":"failed"}
                     });
@@ -949,6 +968,8 @@ mod tests {
         assert_eq!(mr.review, Review::Approved);
         assert_eq!(mr.comments, 3);
         assert_eq!(mr.approved_by, ["Maria"]);
+        assert_eq!(mr.reviewers, ["Paula", "rafa"]);
+        assert_eq!(mr.updated_at.as_deref(), Some("2026-12-24T10:00:00Z"));
         let threads = mr.threads.as_deref().unwrap();
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].author, "Marina");

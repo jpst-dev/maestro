@@ -280,15 +280,27 @@ A lista de elementos que recebem o hover padrão fica no começo de
   do MR. Se o pedido está bloqueado, explique por quê. Enquanto o agente trabalha,
   se houver uma decisão, ofereça a navegação no lugar do botão desativado.
   "Repetir pedido" não leva `data-act`: só o clique repete.
-- **Páginas de lista (`MergeRequests`, `styles/lists.css`):** `PageHeader` com a
-  marca do serviço (`Brand`), filtros com contagem, `.board-search` à direita e
-  uma linha por item (`MrRow`). As colunas têm largura fixa para alinhar entre as
-  linhas; ao estreitar somem Há, depois Build e Card. O título é o botão e o alvo
-  dele cobre a linha (`::after`); o que tem ação própria fica por cima. Grupo,
-  frases e tons saem de `lib/mrList.ts`, que só projeta `deliverySteps` e
-  `nextAction`: não consulte nada nem calcule próximo passo na página. Só a primeira
-  linha que pede ação tem o botão cheio (`btn-accent`); as outras usam o contorno
-  (`btn-primary`). O mesmo passo tem o mesmo nome em MRs, Tarefas e Precisa de você.
+- **MRs (`MergeRequests`, `MrRow`, `MrPane`, `IncomingReviews`, `styles/lists.css` e
+  `styles/mrs.css`):** os MRs da pessoa, com ou sem tarefa aqui, e os pedidos de colegas,
+  com cada coisa onde o GitLab põe e as cores do Maestro. Só em lista. `PageHeader` com a
+  marca do serviço (`Brand`) e o filtro de projeto; embaixo, os filtros com contagem, que
+  não repetem os grupos (Abertos, Precisam de você, Sem tarefa, Mergeados), e `.board-search`.
+  - **Grupos (`MR_GROUPS`):** Devolvidos para você, Para você revisar, Prontos para merge e
+    Esperando revisão, com o cabeçalho de Cards. A página fala **só do MR**: o que o Claude
+    pede na conversa é de Precisa de você e não muda o grupo.
+  - **Linha (`MrLine`):** título, projeto, número e card; Revisão (quem e o que fez),
+    Comentários (quantos a resolver e quem falou), CI (com o build) e Mudou. O título é o
+    botão e o alvo dele cobre a linha (`::after`). Ao estreitar somem Mudou, Comentários e
+    Revisão, nessa ordem. Só a primeira linha com ação tem o botão cheio (`btn-accent`).
+  - **MR aberto (`MrPane`):** a lista encolhe à esquerda (`MrItem`) e o Esc fecha primeiro o
+    MR. De cima para baixo: origem e destino, o pedido ao Claude (`FeedbackControls`) e
+    Abrir tarefa, as abas Visão geral, Alterações e Pipelines, a descrição, o quadro do merge
+    (`mergeBox`: os pontos da linha do tempo de Tarefas por extenso e o que ainda falta) e as
+    conversas com o trecho do código. Responder só aparece onde a última fala é de outra
+    pessoa; sem tarefa ou sem o escopo `api`, a resposta é no GitLab. O MR inteiro só é lido
+    ao abrir; o que não veio diz que não veio. O de um colega abre em `ReviewSession`.
+  Grupos, frases e tons saem de `lib/mrList.ts` e `lib/mrPage.ts`, que só projetam
+  `deliverySteps`: não consulte nada nem calcule próximo passo na página.
 - **Cards (`Cards`, `CardLine`, `CardTile`, `CardParts`, `CardPane`, `styles/cards.css`):**
   os cards do ME.PRO em lista (como a página abre) ou em quadro, com o card aberto ao
   lado. Nada depende de adivinhar um ícone: número com o tipo do card, "PDD", "Bug" ou

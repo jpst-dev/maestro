@@ -88,6 +88,8 @@ import type { CardComment, CardDetails } from "./components/CardPane";
 import { cardRows, countCards } from "./lib/cardList";
 import { useMyCards } from "./lib/useMyCards";
 import { changeRows, countOpen } from "./lib/mrList";
+import type { MrPage } from "./lib/mrPage";
+import { useLooseMrs } from "./lib/useLooseMrs";
 import { Tasks } from "./components/Tasks";
 import { useTaskMoves } from "./lib/useTaskMoves";
 import { useRules } from "./lib/automationApi";
@@ -1416,6 +1418,7 @@ export default function App() {
   const pendingReviews = incoming.items.filter(needsReview);
   const inbox = composeInbox(decisions, pendingReviews, agenda.proposals);
   const [askedCard, setAskedCard] = useState<string | null>(null);
+  const [askedMr, setAskedMr] = useState<string | null>(null);
   const [lastReview, setLastReview] = useState<string | null>(null);
   useEffect(() => setLastReview(null), [visibleClaude]);
   /** Sai das Configurações, que perguntam antes se houver texto não salvo, e só então segue. */
@@ -1779,7 +1782,8 @@ export default function App() {
   const automationsPage = view === "automations" && !pageOpen;
   const reviewPage = !!incoming.current && !pageOpen;
   const deliverable = sessions.filter((s) => s.kind !== "maestro");
-  const mrRows = changeRows({ sessions: deliverable, states: mrs, builds, stepsOf, decisions });
+  const loose = useLooseMrs({ visible: mrsPage, gitlabUrl: settings.gitlabUrl, account: gitlab ? String(gitlab.userId ?? gitlab.username) : null, projects, states: mrs });
+  const mrRows = changeRows({ sessions: deliverable, states: mrs, builds, projects, loose: loose.list });
   const mrsMark = EDITION.id === "me" || (gitlab && !github) ? "gitlab" as const : "github" as const;
   const automationRequest = mrsMark === "gitlab" ? "MR" : gitlab ? "PR ou MR" : "PR";
   const mrsTitle = mrsMark === "gitlab" ? "MRs no GitLab" : gitlab ? "PRs e MRs" : "PRs no GitHub";
@@ -2167,6 +2171,7 @@ export default function App() {
           {/* Continua montada por baixo da revisão: ao voltar, a linha, o filtro e a rolagem estão onde ficaram. */}
           {baseView === "mrs" && (
             <MergeRequests
+              key={`${settings.gitlabUrl} ${gitlab?.userId ?? ""}`}
               hidden={!mrsPage}
               rows={mrRows}
               incoming={gitlab ? incoming : undefined}
@@ -2179,15 +2184,30 @@ export default function App() {
               loading={deliverable.filter((s) => { const x = mrs[s.id]; return !!x && "loading" in x; }).length}
               failed={deliverable.filter((s) => { const x = mrs[s.id]; return !!x && "error" in x; }).length}
               checkedAt={Math.max(0, ...deliverable.map((s) => checkedAt[s.id] ?? 0)) || null}
-              refreshing={refreshing}
-              onRefresh={() => void refreshMrs()}
+              refreshing={refreshing || loose.reading}
+              onRefresh={() => { void refreshMrs(); void loose.read(); }}
               onConnect={() => openSettings("connections")}
               railOnly={sidebarCollapsed}
               readNotice={readNotice}
               onOpen={(id) => openTask(id)}
-              onAction={(s, action) => {
-                if (action.id === "merge") return void openUrl(observedCr(mrs[s.id])!.webUrl);
-                openTask(s.id, action.id === "agent" ? showAgent : action.id === "return" ? revealReturn : revealReview);
+              onCard={hasCards ? (key) => { setAskedCard(key); openCards(); } : undefined}
+              ask={askPage}
+              looseNote={loose.note}
+              canReply={!!gitlab?.scopes.includes("api")}
+              asked={askedMr}
+              onAsked={() => setAskedMr(null)}
+              read={(project, iid) => invoke<MrPage>("my_mr_page", { gitlabUrl: settings.gitlabUrl, project, iid })}
+              onReply={async (s, reply) => {
+                const cr = crOf(mrs[s.id]);
+                if (!cr?.gitlab || cr.gitlab.branch !== s.branch) return "O MR desta tarefa mudou. Atualize a página antes de responder.";
+                try {
+                  await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, expected: cr.gitlab, replies: [reply] });
+                  void refreshMrs(s.id);
+                  return null;
+                } catch (e) {
+                  void refreshMrs(s.id);
+                  return String(e).replace(/^Error: /, "").replace("gitlab_write_uncertain:", "");
+                }
               }}
             />
           )}
@@ -2253,6 +2273,7 @@ export default function App() {
               reviews={pendingReviews}
               onReview={openReview}
               onMrs={() => showPage("mrs")}
+              onMr={(id) => { setAskedMr(id); showPage("mrs"); }}
               titles={{ mrs: mrsTitle, cards: cardsTitle }}
               cardRows={cardList}
               onCards={hasCards ? (key) => { if (key) setAskedCard(key); openCards(); } : undefined}

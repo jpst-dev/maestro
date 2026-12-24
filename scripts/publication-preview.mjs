@@ -197,7 +197,7 @@ try {
     await target.press("Enter");
     const project=await page.locator(".review-top .task-header-project").innerText();
     const iid=(await page.locator(".review-session").getAttribute("aria-label")).replace("Revisão ","");
-    assert(label.startsWith(project+" "+iid+" · "),label+" opened "+project+" "+iid);
+    assert(label.includes(", "+project+" "+iid+". "),label+" opened "+project+" "+iid);
   };
   const editDraft = async (target,text,card=false) => {
     await openTarget(target);
@@ -748,7 +748,7 @@ try {
       else if(proof==="scoped")await page.getByText(/Desatualizado desde/).first().waitFor();
       else{
         await row(4900).waitFor();
-        assert.match(await main.textContent(),/ · Com você$/);
+        assert.match(await main.textContent(),/\. Pediu a sua revisão$/);
       }
     }else if(proof==="query"){
       await query();

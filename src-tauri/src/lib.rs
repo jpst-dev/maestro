@@ -19,6 +19,7 @@ mod mepro_budget;
 mod mepro_options;
 mod mepro_pages;
 mod mepro_reports;
+mod my_mrs;
 mod routine_runner;
 mod notify;
 mod orca;
@@ -176,6 +177,8 @@ pub fn run() {
             gitlab::gitlab_disconnect,
             gitlab::gitlab_status,
             gitlab::gitlab_reply,
+            my_mrs::my_loose_mrs,
+            my_mrs::my_mr_page,
             github::github_connect,
             github::github_disconnect,
             github::github_status,

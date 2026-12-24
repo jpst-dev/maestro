@@ -121,7 +121,7 @@ function Fold({ id, title, meta, hint, folds, onToggle, children }: { id: string
 }
 
 /** `+12 −3`; `hideZero` tira o lado zerado (linha de arquivo). */
-function Diff({ added, removed, hideZero }: { added: number; removed: number; hideZero?: boolean }) {
+export function Diff({ added, removed, hideZero }: { added: number; removed: number; hideZero?: boolean }) {
   return (
     <span className="summary-diff">
       {(!hideZero || added > 0) && <span className="summary-add">+{added}</span>}
