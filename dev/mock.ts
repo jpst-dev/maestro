@@ -9,6 +9,7 @@ import examples from "./fixtures/incoming-reviews.json";
 import demoClaude from "./fixtures/claude-code.json";
 import { readProfiles } from "../src/lib/agentProfiles";
 import type { ReviewRun, ReviewSnapshot } from "../src/lib/reviewSession";
+import { categoryOf } from "../src/lib/cardBoard";
 import { EDITION } from "../src/lib/edition";
 import { maestroPrompt } from "../src/lib/maestro";
 import { newsMessage } from "../src/lib/maestroNews";
@@ -435,7 +436,16 @@ const MY_CARDS = [
   mc("PF-8811", "Tarefa", "tarefa", null, "Aviso de prazo da cotação", "Ready for Testing"),
   mc("PF-8790", "Tarefa", "tarefa", null, "Paginação do extrato", "Devolvido N2"),
   mc("PF-8801", "Tarefa", "tarefa", null, "Filtro por filial no extrato", "To Do"),
+  mc("PF-8770", "Bug", "tarefa", null, "Total errado na segunda página do extrato", "LIBERADO EM STG"),
+  mc("PF-8755", "Tarefa", "tarefa", "PF-94400", "Log da integração com o ERP", "Concluído", { statusCategoria: "done" }),
 ];
+// A sprint e a data de cada card meu; os que faltam aqui estão sem sprint.
+const SPRINT = "[Compras] Sprint 2 - Q4/2026";
+const MY_READ: Record<string, { sprint?: string; hours: number }> = {
+  "PF-1234": { sprint: SPRINT, hours: 1 }, "PF-94533": { sprint: SPRINT, hours: 3 }, "PI-6050": { sprint: SPRINT, hours: 26 }, "PI-6024": { sprint: SPRINT, hours: 50 },
+  "PF-8902": { sprint: SPRINT, hours: 5 }, "PF-8860": { sprint: SPRINT, hours: 9 }, "PF-8811": { sprint: SPRINT, hours: 30 }, "PF-8770": { sprint: SPRINT, hours: 70 }, "PF-8755": { sprint: SPRINT, hours: 90 },
+  "PF-8790": { sprint: "[Compras] Sprint 1 - Q4/2026", hours: 400 }, "PF-8801": { hours: 200 }, "PI-5900": { hours: 300 }, "PI-6025": { hours: 120 },
+};
 // ?demo&pdd: uma história já dividida em tarefas que ninguém abriu, e o maestro perguntando se abre.
 if (params.has("pdd")) hierarchy.push(mc("PI-6041", "Tarefa", "subtarefa", "PI-6025", "[api] Copiar os níveis entre filiais"), mc("PI-6042", "Tarefa", "subtarefa", "PI-6025", "[prefs] Tela de filiais herdadas"));
 if (params.has("cards")) hierarchy.push(mc("PF-94533", "Tarefa", "tarefa", "PF-94400", "[service-sheet-api] Flag Emissor", "Return QA"), ...MY_CARDS.slice(2));
@@ -451,6 +461,7 @@ const byKey = Object.fromEntries([...OWN_CARDS, ...hierarchy].map((c) => [c.key,
 mockWindows("main");
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
+let newsAt = "";
 const posted: Record<string, { author: string; at: string; body: string }[]> = {};
 let pendingLists=0,attempts=0,reminderChecks=0;
 // ?paradas: duas tarefas sem mexer há 5 dias, que a lateral junta no fim.
@@ -968,17 +979,31 @@ mockIPC(
       case "mepro_my_cards": {
         const cards = [
           ...OWN_CARDS,
-          ...(a.keys ? hierarchy : [byKey["PI-6024"], ...(params.has("cards") ? MY_CARDS : [])]),
+          ...(a.keys ? hierarchy : [byKey["PI-6024"], ...(params.has("cards") ? [...MY_CARDS, byKey["PF-94533"]] : [])]),
         ]
           .map((c) => ({ ...c, status: params.has("qa-auto") && c.key === "PF-1234" ? "Return QA" : moved[c.key] ?? c.status }))
+          .map((c) => (moved[c.key] ? { ...c, statusCategoria: categoryOf(c.status) } : c))
           .filter((c) => !a.keys || a.keys.includes(c.key));
-        return cmd === "mepro_cards" ? { connection: 1, cards } : cards;
+        if (cmd === "mepro_cards") return { connection: 1, cards };
+        return { connection: 1, cards: cards.map((c) => ({ ...c, sprint: MY_READ[c.key]?.sprint ?? null, updatedAt: MY_READ[c.key] ? new Date(Date.now() - MY_READ[c.key].hours * 3_600_000).toISOString() : null })) };
       }
+      case "mepro_ancestors": {
+        const out: any[] = [];
+        for (let next = a.keys as string[]; next.length; next = out.flatMap((c) => (c.paiKey && !out.some((x) => x.key === c.paiKey) ? [c.paiKey] : []))) out.push(...next.map((k) => byKey[k]).filter((c) => c && !out.includes(c)));
+        return out;
+      }
+      // O último comentário de cada card: um de outra pessoa vira novidade.
+      case "mepro_card_news":
+        newsAt ||= new Date().toISOString();
+        return params.has("cards") ? ([["PF-94533", "Paula Nunes", 3, 2], ["PF-8811", "João Teixeira", 1, 0], ["PF-1234", "João Teixeira", 2, 0], ["PI-6037", "João Teixeira", 5, 1], ["PF-8902", "", 0, 1], ["PF-8770", "João Teixeira", 4, 3]] as const)
+          .map(([key, author, n, files]) => ({ key, author, at: author && newsAt, comments: { n, more: n === 5 }, files: { n: files, more: false } })) : [];
       case "mepro_deployed":
         return "unknown";
       case "mepro_transitions":
-        return ["In Development", "Code Review", "Revisão de Código", "Waiting for Build", "Ready for Testing"];
+        return ["To Do", "In Development", "Code Review", "Revisão de Código", "Waiting for Build", "Ready for Testing", "Return QA", ...(a.key === "PF-8902" ? [] : ["Concluído"])];
+      // window.__failMove = "msg": o ME.PRO recusa a mudança.
       case "mepro_transition":
+        if ((window as any).__failMove) throw (window as any).__failMove;
         return (moved[a.key] = a.status);
       case "mepro_issue":
         if (!byKey[a.key]) throw `ME.PRO: card ${a.key} não encontrado`;

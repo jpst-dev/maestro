@@ -80,6 +80,8 @@ import {
   Trash2,
   X,
   type LucideIcon,
+  SquareCheck,
+  Undo2,
 } from "lucide-react";
 
 const STROKE = 1.75;
@@ -117,6 +119,14 @@ export const CheckIcon = make(Check, 14);
 export const PddIcon = make(Layers, 14);
 export const BugIcon = make(Bug, 14);
 export const StoryIcon = make(BookOpen, 14);
+export const TaskTypeIcon = make(SquareCheck, 14);
+// Em que etapa o card está.
+export const StageBackIcon = make(Undo2);
+export const StageTodoIcon = make(CircleDashed);
+export const StageDevIcon = make(Code);
+export const StageReviewIcon = make(GitPullRequest);
+export const StageQaIcon = make(FlaskConical);
+export const StageDoneIcon = make(Check);
 // Abas da tarefa.
 export const ConversationIcon = make(MessageSquare);
 export const DiffIcon = make(FileDiff);

@@ -1,64 +1,43 @@
-import type { ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { crRef, type ChangeRequest } from "../lib/board";
-import { crState, type CardRow } from "../lib/cardList";
-import { BACK_LABEL } from "../lib/mepro";
-import type { Project } from "../types";
-import { Brand } from "./Brand";
-import type { CardActions } from "./CardPane";
+import { ago } from "../lib/glance";
+import type { MeproCard } from "../lib/mepro";
+import { CardHere, CardKey, CardNewsDot, CardSaid, CardStep, CardUnder, CrChip, sameAsCr, type CardSteps, type CardView } from "./CardParts";
 import { LinkIcon } from "./Icons";
-import { Monogram } from "./Monogram";
-import { TaskCell } from "./MrRow";
 import { StatusMenu } from "./StatusMenu";
 
-/** Link para o MR (ou PR), com a cor de como ele está. */
-export function CrChip({ cr }: { cr: ChangeRequest }) {
-  const { tone, text } = crState(cr);
-  const host = cr.provider === "gitlab" ? "GitLab" : "GitHub";
-  return (
-    <button type="button" className="cr-chip mono" aria-label={`Abrir ${crRef(cr)} no ${host}. ${text}`} data-tip={`${text}. Abrir no ${host}`} onClick={() => void openUrl(cr.webUrl)}>
-      <Brand of={cr.provider} size={14} />{crRef(cr)}<i data-tone={tone} aria-hidden="true" />
-    </button>
-  );
-}
-
-type Props = CardActions & {
-  row: CardRow;
-  title: string;
-  project?: Project;
-  /** Projeto, tipo e onde o card está. */
-  context: string;
-  selected: boolean;
+type Props = CardSteps & {
+  view: CardView; inLane: boolean; selected: boolean; now: number; onSelect: () => void;
   url: string;
-  onSelect: () => void;
-  /** O primeiro da página que pede ação: só ele tem o botão cheio. */
+  /** O primeiro retorno da página: só ele tem o botão cheio. */
   lead?: boolean;
+  readStatuses: (card: MeproCard) => Promise<string[] | null>;
+  onStatus?: (status: string) => void;
 };
 
-/** Uma linha da página de Cards. O clique abre o card ao lado; o que tem ação própria fica por cima. */
-export function CardLine({ row, title, project, context, selected, url, onSelect, lead, ...p }: Props) {
-  const { key, card, session: s, late, back } = row;
-  // Return QA já está no status, na etapa e no estado da tarefa.
-  const said: ReactNode = back === "reopened" ? <span className="card-back">{BACK_LABEL[back]}{context && ` · ${context}`}</span> : late ? <span className="card-behind">{late.why}</span> : <span>{context}</span>;
+/** "há 3 h", "ontem", "agora". */
+export const since = (at: number, now: number) => ago(at, now).replace(/^(?=\d)/, "há ");
+
+/** Um card na lista. O clique abre o card ao lado; o que tem ação própria fica por cima. */
+export function CardLine({ view, inLane, selected, now, onSelect, url, lead, readStatuses, onStatus, ...steps }: Props) {
+  const { row, title, news, busy } = view;
+  const { key, card, session, here, cr, group } = row;
+  const site = session?.card?.tracker === "jira" ? "Jira" : "ME.PRO";
+  const at = card?.updatedAt ? Date.parse(card.updatedAt) : NaN;
+  const over = group === "done" || group === "released";
   return (
-    <div className="card-row" data-selected={selected || undefined}>
-      <span className="mono mr-ref" aria-hidden="true">{key}</span>
+    <article className="card-row" data-selected={selected || undefined} aria-busy={busy || undefined}>
+      <span className="card-id" aria-hidden="true"><CardKey row={row} /></span>
       <div className="mr-what">
-        <button type="button" className="mr-open" data-card={key} title={title} aria-expanded={selected} onClick={onSelect}>
-          <span className="sr-only">{key} · </span>{title}<span className="sr-only">{card?.status ? ` · ${card.status}` : ""}</span>
-        </button>
-        <span className="mr-said" title={late ? `${late.why}. Mover para ${late.to}` : context || undefined}>{project && <Monogram project={project} size={18} />}{said}</span>
+        <span className="card-top"><button type="button" className="card-open" data-card={key} title={title} aria-expanded={selected} onClick={onSelect}><span className="sr-only">{key} · </span>{title}</button><CardNewsDot news={news} said /></span>
+        <CardSaid view={view} inLane={inLane} />
       </div>
-      <span className="card-stage">{card?.status && <StatusMenu card={card} read={p.readStatuses} onPick={row.movable && s ? (to) => p.onStatus(s.id, to) : undefined} />}</span>
-      <span className="card-here">{row.here ? <TaskCell state={row.here} /> : row.group !== "ready" && <span className="mr-cell">Sem tarefa aqui</span>}</span>
-      <span className="card-cr">{row.cr && <CrChip cr={row.cr} />}</span>
+      <span className="card-track">{!Number.isNaN(at) && <time className="card-sub" dateTime={card!.updatedAt!} title={new Date(at).toLocaleString("pt-BR")}>{since(at, now)}</time>}</span>
+      <span className="card-stage">{busy ? <span className="card-sub" role="status">Movendo…</span> : card?.status && <StatusMenu card={card} read={readStatuses} onPick={onStatus} />}{!busy && <CardUnder row={row} />}</span>
+      <span className="card-here">{here ? !(cr && row.back) && !sameAsCr(row) && <CardHere state={here} /> : group !== "ready" && !over && <span className="mr-cell">Sem tarefa aqui</span>}{cr && <CrChip cr={cr} said />}</span>
       <span className="mr-end">
-        {s && back ? <button type="button" className={`btn btn-small ${lead ? "btn-accent" : "btn-primary"}`} onClick={() => p.onAgent(s.id)}>Tratar retorno</button>
-          : s && late ? <button type="button" className="btn btn-ghost btn-small" data-tip={`Mover para ${late.to}`} onClick={() => p.onMove(s.id, late.event)}>Mover card</button>
-          : !s && row.group === "ready" ? <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Começar</button>
-          : !s && ["back", "dev", "review"].includes(row.group) && <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Abrir aqui</button>}
-        <button type="button" className="icon-btn" aria-label={`Abrir ${key} no ${s?.card?.tracker === "jira" ? "Jira" : "ME.PRO"}`} data-tip={`Abrir no ${s?.card?.tracker === "jira" ? "Jira" : "ME.PRO"}`} onClick={() => void openUrl(url)}><LinkIcon /></button>
+        <CardStep row={row} lead={lead} {...steps} />
+        <button type="button" className="icon-btn" aria-label={`Abrir ${key} no ${site}`} data-tip={`Abrir no ${site}`} onClick={() => void openUrl(url)}><LinkIcon /></button>
       </span>
-    </div>
+    </article>
   );
 }

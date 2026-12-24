@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import type { Session } from "../types";
+import { categoryOf } from "./cardBoard";
 import { crOf, sameReview, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
 import {
@@ -25,6 +26,8 @@ type Context = {
   sessions: Session[];
   mrs: Record<string, ChangeState>;
   cards: Record<string, MeproCard>;
+  /** Meus cards, com ou sem tarefa aqui, e a conexão em que foram lidos. */
+  mine: { cards: MeproCard[]; connection: number };
 };
 type Opening = { branch: string | null; origin: TaskOrigin; key: string };
 type Check = () => Promise<boolean>;
@@ -82,7 +85,7 @@ export async function pickStatus(card: MeproCard, to: string, connection: number
   return invoke<string>("mepro_transition", { key: card.key, status: to, connection });
 }
 
-export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction<Context["cards"]>>) {
+export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction<Context["cards"]>>, onMoved: (key: string, status: string, category: string) => void) {
   const latest = useRef(context);
   latest.current = context;
   const opening = useRef(new Map<string, Opening>());
@@ -271,29 +274,34 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
   }, [connected, account, flow, context.book, context.held, mrs, cards, taskKey, move]);
 
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const linked = (now: Context) => now.connection || now.mine.connection;
+  const cardIn = (now: Context, key: string) => now.cards[key] ?? now.mine.cards.find(c => c.key === key);
   /** Só vale enquanto a conta e o card forem os que estavam na tela. */
   const sameCard = (start: Context, card: MeproCard) => () => {
     const now = latest.current;
-    const seen = now.cards[card.key];
-    return now.connected && now.account === start.account && now.connection === start.connection && seen?.status === card.status && seen.paiKey === card.paiKey;
+    const seen = cardIn(now, card.key);
+    return now.connected && now.account === start.account && linked(now) === linked(start) && seen?.status === card.status && seen.paiKey === card.paiKey;
   };
-  const setStatus = async (id: string, to: string) => {
+  /** Muda o status do card, com ou sem tarefa aqui. Diz se o ME.PRO confirmou. */
+  const setStatus = async (key: string, to: string): Promise<boolean> => {
     const start = latest.current;
-    const s = start.sessions.find(x => x.id === id);
-    const key = s && meproKey(s);
-    const card = key && start.cards[key];
-    if (!key || !card || s.kind || s.opening || !start.connected || !start.connection || pending.current.has(key)) return;
+    const connection = linked(start);
+    const card = cardIn(start, key);
+    if (!card || !start.connected || !connection || pending.current.has(key)) return false;
     pending.current.add(key);
     try {
-      const status = await pickStatus(card, to, start.connection, sameCard(start, card));
-      const next = { ...card, status, statusCategoria: status === "To Do" ? "todo" : "in_progress" };
-      setCards(prev => (prev[key] === card ? { ...prev, [key]: next } : prev));
+      const status = await pickStatus(card, to, connection, sameCard(start, card));
+      const category = categoryOf(status);
+      setCards(prev => (prev[key] === card ? { ...prev, [key]: { ...card, status, statusCategoria: category } } : prev));
+      onMoved(key, status, category);
       if (card.paiKey && start.flow !== "off") {
-        const valid = () => { const now = latest.current; return now.account === start.account && now.connection === start.connection && now.cards[key]?.status === status; };
-        void moveParent(card.paiKey, key, status, start.connection, async () => valid(), valid, latest.current.cards).catch(() => {});
+        const valid = () => { const now = latest.current; return now.account === start.account && linked(now) === connection && cardIn(now, key)?.status === status; };
+        void moveParent(card.paiKey, key, status, connection, async () => valid(), valid, latest.current.cards).catch(() => {});
       }
+      return true;
     } catch (error) {
       void message(`O card ${key} não foi movido. ${reason(error)}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
+      return false;
     } finally {
       pending.current.delete(key);
     }
@@ -301,11 +309,11 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
   /** O Bug ou a história, quando todas as tarefas já avançaram: confere as filhas e pergunta antes. */
   const moveUp = async (parent: string, child: string, to: string) => {
     const start = latest.current;
-    if (!start.connected || !start.connection || pending.current.has(parent)) return;
+    if (!start.connected || !linked(start) || pending.current.has(parent)) return;
     pending.current.add(parent);
-    const same = () => { const now = latest.current; return now.connected && now.account === start.account && now.connection === start.connection; };
+    const same = () => { const now = latest.current; return now.connected && now.account === start.account && linked(now) === linked(start); };
     try {
-      if (await moveParent(parent, child, to, start.connection, async () => same(), same, start.cards) === "ineligible") {
+      if (await moveParent(parent, child, to, linked(start), async () => same(), same, start.cards) === "ineligible") {
         await message(`O ${parent} não foi movido: nem todas as tarefas dele chegaram a "${to}".`, { title: "ME.PRO" });
       }
     } catch (error) {
@@ -321,7 +329,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     setStatus,
     moveUp,
     /** Status que o card aceita agora; `null` se não deu para confirmar. */
-    statuses: (card: MeproCard) => destinations(card, latest.current.connection),
+    statuses: (card: MeproCard) => destinations(card, linked(latest.current)),
     manualMove: (id: string, event: MeproEvent) => void move(id, event, "reused", true),
   };
 }

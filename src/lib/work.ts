@@ -46,8 +46,8 @@ export function backgroundMeproApi(current: () => boolean): MeproApi {
   return { issue: key => read<MeproCard>("mepro_issue", key), children: key => read<MeproCard[]>("mepro_children", key) };
 }
 
-const BUG_TYPES = ["Bug", "Incidente", "Bug Improcedente"];
-const isInitiative = (c: MeproCard) => c.profundidade === "iniciativa" || c.tipo === "Iniciativa";
+export const BUG_TYPES = ["Bug", "Incidente", "Bug Improcedente"];
+export const isInitiative = (c: MeproCard) => c.profundidade === "iniciativa" || c.tipo === "Iniciativa";
 const pdd = (key: string): Work => ({ key, kind: "pdd" });
 
 /** Raiz de uma história: no PI, o pai; no PD, o primeiro subprojeto acima (ou a raiz). */

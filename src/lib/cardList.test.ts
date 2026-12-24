@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { ChangeRequest, ChangeState } from "./board";
-import { cardRows, cardTree, countCards, crState, lateParent } from "./cardList";
+import { cardRows, countCards, crState, lateParent, lateParents } from "./cardList";
 import { decisionQueue } from "./decisionQueue";
 import { deliverySteps } from "./deliverySteps";
 import type { MeproCard } from "./mepro";
@@ -44,12 +44,31 @@ describe("cardRows", () => {
     expect(group("Revisão de Código")).toBe("review");
     expect(group("Waiting for Build")).toBe("qa");
     expect(group("Ready for Testing")).toBe("qa");
+    expect(group("Tests QA")).toBe("qa");
+    expect(group("EM TESTES")).toBe("qa");
+    // O QA já aprovou: só falta ir para produção.
+    expect(group("LIBERADO EM STG")).toBe("released");
+    expect(group("Preparation For Production")).toBe("released");
     expect(group("Devolvido N2")).toBe("other");
     expect(group("Concluído")).toBe("done");
   });
 
-  it("card a fazer com tarefa aberta já está em desenvolvimento", () => {
-    expect(rowsOf([task("a", "PF-1")], [card("PF-1", "To Do")])[0].group).toBe("dev");
+  it("a etapa é a do ME.PRO, mesmo com tarefa aberta aqui", () => {
+    expect(rowsOf([task("a", "PF-1")], [card("PF-1", "To Do")])[0].group).toBe("ready");
+  });
+
+  it("card meu sem tarefa aqui também muda de status; o PDD com maestro não", () => {
+    expect(rowsOf([], [], { mine: [card("PF-1", "To Do")] })[0].movable).toBe(true);
+    expect(rowsOf([task("a", "PF-1", { opening: true } as never)], [card("PF-1", "To Do")])[0].movable).toBe(false);
+  });
+
+  it("a sprint e a data vêm da leitura dos meus cards; o status, da mais recente", () => {
+    const mine = [card("PF-1", "To Do", { sprint: "Sprint 2 - Q4/2026", updatedAt: "2026-12-23T10:00:00Z" })];
+    expect(rowsOf([task("a", "PF-1")], [card("PF-1", "In Development")], { mine })[0].card).toMatchObject({ status: "In Development", sprint: "Sprint 2 - Q4/2026", updatedAt: "2026-12-23T10:00:00Z" });
+  });
+
+  it("cancelado não é entrega: sai da página", () => {
+    expect(rowsOf([], [], { mine: [card("PF-1", "Cancelado", { statusCategoria: "done" })] })).toEqual([]);
   });
 
   it("voltou do QA ou foi reaberto: precisa de você, na frente de todos", () => {
@@ -97,7 +116,7 @@ describe("cardRows", () => {
 
   it("card com tarefa aberta só pela branch não oferece começar de novo", () => {
     const s = task("a", null, { branch: "feature/PF-1" });
-    expect(rowsOf([s], [], { mine: [card("PF-1", "To Do")] })).toMatchObject([{ key: "PF-1", session: { id: "a" }, group: "dev" }]);
+    expect(rowsOf([s], [], { mine: [card("PF-1", "To Do")] })).toMatchObject([{ key: "PF-1", session: { id: "a" }, group: "ready" }]);
     // A tarefa criada do card vale mais que a branch de outra.
     expect(rowsOf([s, task("b", "PF-1")], [], { mine: [card("PF-1", "To Do")] })[0].session?.id).toBe("b");
   });
@@ -119,30 +138,7 @@ describe("cardRows", () => {
   });
 });
 
-describe("cardTree", () => {
-  const story = card("PI-2", "In Development", { paiKey: "PI-1", profundidade: "subprojeto" });
-  const tree = [story, card("PI-9", "To Do", { paiKey: "PI-1", profundidade: "subprojeto" }), card("PI-3", "Code Review", { paiKey: "PI-2" }), card("PI-4", "To Do", { paiKey: "PI-2" }), card("PI-5", "To Do", { paiKey: "PI-9" })];
-  const work = { key: "PI-1", kind: "pdd" as const };
-  const sessions = [task("a", "PI-3", { work, parent: "PI-2" }), task("b", "PF-8", { work: { key: "PF-7", kind: "bug" } }), task("c", "PF-20")];
-  const cards = [card("PI-1", "Em Andamento", { titulo: "Alçada", profundidade: null }), card("PI-3", "Code Review", { paiKey: "PI-2" }), card("PF-7", "In Development", { titulo: "Frete" }), card("PF-8", "In Development", { paiKey: "PF-7" }), card("PF-20", "In Development")];
-  const rows = rowsOf(sessions, cards, { mine: [card("PI-4", "To Do", { paiKey: "PI-2" }), card("PF-30", "To Do")], trees: { "PI-1": tree } });
-  const all = cardTree(rows, sessions, byKey(cards), { "PI-1": tree }, false);
-
-  it("PDD, história e tarefa; card meu sem tarefa aqui fica na história dele", () => {
-    expect(all.works.map((w) => [w.work.key, w.title, w.direct.map((r) => r.key), w.stories.map((s) => [s.key, s.rows.map((r) => r.key), s.left])])).toEqual([
-      ["PI-1", "Alçada", [], [["PI-2", ["PI-4", "PI-3"], 0], ["PI-9", [], 1]]],
-      ["PF-7", "Frete", ["PF-8"], []],
-    ]);
-    expect(all.loose.map((r) => r.key)).toEqual(["PF-20"]);
-    expect(all.free.map((r) => r.key)).toEqual(["PF-30"]);
-  });
-
-  it("com filtro, só o que tem card à mostra", () => {
-    const some = cardTree(rows.filter((r) => r.key === "PI-3"), sessions, byKey(cards), { "PI-1": tree }, true);
-    expect(some.works.map((w) => [w.work.key, w.stories.map((s) => [s.key, s.left])])).toEqual([["PI-1", [["PI-2", 0]]]]);
-    expect(some.loose).toEqual([]);
-  });
-
+describe("lateParent", () => {
   it("o pai ficou para trás quando todas as filhas já avançaram", () => {
     const bug = card("PF-7", "In Development");
     const kid = (key: string, status: string) => card(key, status, { paiKey: "PF-7" });
@@ -153,6 +149,14 @@ describe("cardTree", () => {
     // Status sem etapa conhecida não vira destino do pai.
     expect(lateParent(bug, [kid("PF-8", "LIBERADO EM STG")])).toBeNull();
   });
+});
+
+it("numa faixa, diz se quem ficou para trás é o Bug ou uma história", () => {
+  const story = card("PI-2", "In Development", { paiKey: "PI-1" });
+  const tree = [story, card("PI-3", "Code Review", { paiKey: "PI-2" })];
+  expect(lateParents("PI-1", byKey([card("PI-1", "Em Andamento", { profundidade: "iniciativa" })]), tree)).toEqual([{ key: "PI-2", title: "Título PI-2", child: "PI-3", to: "Code Review" }]);
+  expect(lateParents("PF-7", byKey([card("PF-7", "In Development"), card("PF-8", "Code Review", { paiKey: "PF-7" })]), [])).toMatchObject([{ key: "PF-7", child: "PF-8" }]);
+  expect(lateParents("PF-7", {}, [])).toEqual([]);
 });
 
 it("o ponto do MR resume o estado dele em uma cor e uma palavra", () => {
