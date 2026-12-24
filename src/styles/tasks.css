@@ -42,16 +42,34 @@
 .task-board .task-group { padding-inline: 0 var(--space-2); }
 .task-board .task-group[data-kind="story"] { padding-left: var(--space-5); }
 .task-board > section + section { border-top: 1px solid var(--border); }
+/* A cor da etapa é a de Cards. */
+.tasks [data-stage] { --stage: var(--working); }
+.tasks [data-stage="review"] { --stage: var(--merged); }
+.tasks [data-stage="ready"] { --stage: var(--accent); }
+.tasks [data-stage="qa"] { --stage: var(--attention); }
+.tasks [data-stage="done"] { --stage: var(--success); }
+.task-heads .stage-icon { width: 24px; height: 24px; margin: 0 var(--space-1) 0 0; color: var(--stage); font-weight: inherit; }
+/* Na Lista, o título do grupo se destaca das linhas e fica à vista enquanto o grupo rola. */
+.task-list .task-group { z-index: 2; top: 32px; min-height: 48px; box-sizing: border-box; border-bottom: 1px solid var(--border); background: var(--raised); }
+.task-list .task-group h2 { font-family: var(--font-title); font-size: var(--text-lg); }
+.task-list .task-group[data-stage] { padding-left: var(--space-2); }
+.task-list .task-group[data-stage] h2 { display: inline-flex; align-items: center; gap: var(--space-2); }
+.task-list .task-group[data-stage] h2 span { min-width: 22px; box-sizing: border-box; margin: 0; padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--neutral-soft); color: var(--text-secondary); font: 600 var(--text-sm)/22px var(--font-ui); text-align: center; }
+/* A história fica logo abaixo do PDD dela. */
+.task-list .task-group[data-kind="story"] { z-index: 1; top: 80px; }
+.task-list section section .task-open { scroll-margin-top: 144px; }
+.task-list .task-group[data-kind="story"] h2 { font-family: inherit; font-size: var(--text-base); }
+.task-list > section + section { margin-top: var(--space-5); border-top: 1px solid var(--border); }
+.task-list .task-open { scroll-margin-top: 96px; }
 .task-type { display: inline-flex; align-items: center; gap: var(--space-1); flex-shrink: 0; color: var(--muted); font-size: var(--text-sm); }
-.task-squares { display: inline-flex; flex-wrap: wrap; gap: 3px; margin-left: var(--space-1); }
-.task-squares i { --tone: var(--faint); width: 9px; height: 9px; border-radius: 3px; background: var(--tone); }
-.task-squares i[data-open] { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.task-said { flex-shrink: 0; margin-left: var(--space-1); color: var(--muted); font-size: var(--text-sm); }
+.task-said b { color: var(--attention-text); font-weight: 400; }
 
-:is(.task-card, .task-row, .task-state, .task-squares i)[data-tone="attention"] { --tone: var(--attention); --tone-text: var(--attention-text); }
-:is(.task-card, .task-row, .task-state, .task-squares i)[data-tone="danger"] { --tone: var(--danger); --tone-text: var(--danger-text); }
-:is(.task-card, .task-row, .task-state, .task-squares i)[data-tone="talk"] { --tone: var(--merged); --tone-text: var(--merged); }
-:is(.task-card, .task-row, .task-state, .task-squares i)[data-tone="success"] { --tone: var(--success); --tone-text: var(--success-text); }
-:is(.task-card, .task-row, .task-state, .task-squares i)[data-tone="run"] { --tone: var(--working); --tone-text: var(--working); }
+:is(.task-card, .task-row, .task-state)[data-tone="attention"] { --tone: var(--attention); --tone-text: var(--attention-text); }
+:is(.task-card, .task-row, .task-state)[data-tone="danger"] { --tone: var(--danger); --tone-text: var(--danger-text); }
+:is(.task-card, .task-row, .task-state)[data-tone="talk"] { --tone: var(--merged); --tone-text: var(--merged); }
+:is(.task-card, .task-row, .task-state)[data-tone="success"] { --tone: var(--success); --tone-text: var(--success-text); }
+:is(.task-card, .task-row, .task-state)[data-tone="run"] { --tone: var(--working); --tone-text: var(--working); }
 
 /* ----- Cartão: o mesmo em Tarefas (.task-card) e no quadro de Cards (.card-tile) ----- */
 :is(.task-card, .card-tile) { position: relative; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background-color: var(--raised); transition: border-color var(--fast), background-color var(--fast); }
@@ -72,6 +90,7 @@
 .task-from { display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--muted); font-size: var(--text-sm); }
 .task-from svg { flex-shrink: 0; width: 14px; height: 14px; }
 .task-from > :is(.task-key, .task-project) { flex-shrink: 0; max-width: 60%; margin-right: var(--space-1); color: inherit; }
+.task-from b { flex-shrink: 0; color: var(--text-secondary); font-weight: 400; }
 .task-from > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-state { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin-top: var(--space-1); color: var(--tone-text, var(--muted)); font-size: var(--text-md); }
 .task-state > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -80,7 +99,7 @@
 .task-note { align-self: flex-start; max-width: 100%; padding-left: calc(18px + var(--space-2)); overflow: hidden; color: var(--muted); font-size: var(--text-sm); text-align: left; text-overflow: ellipsis; }
 .task-note[data-tone="danger"] { color: var(--danger-text); }
 :is(.task-card, .card-tile, .task-row) .feedback-controls { padding: 0 0 0 calc(18px + var(--space-2)); border: none; background: none; }
-.task-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-sm); margin-top: var(--space-1); }
+.task-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-2); min-height: var(--control-sm); margin-top: var(--space-1); }
 .task-foot .btn { margin-left: auto; padding-inline: var(--space-2); }
 .task-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-sm); }
 .task-line .btn { flex-shrink: 0; }
@@ -89,22 +108,10 @@
 :is(.task-card, .card-tile)[data-calm] { padding-block: var(--space-2); background-color: transparent; }
 :is(.task-card, .card-tile)[data-calm] :is(.task-open, .card-open) { -webkit-line-clamp: 1; font-size: var(--text-md); font-weight: 400; color: var(--text-secondary); }
 
-/* A linha do tempo da tarefa, em miniatura. */
-.task-dots { display: inline-flex; align-items: center; flex-shrink: 0; }
-.task-dots i { --note: var(--accent); position: relative; width: 10px; height: 8px; border-radius: 50%; transform: rotate(-22deg); box-shadow: inset 0 0 0 1.5px var(--faint); }
-.task-dots i + i { margin-left: 6px; }
-.task-dots i + i::before { content: ""; position: absolute; top: 3px; right: 10px; width: 6px; height: 1.5px; background: var(--border-strong); transform: rotate(22deg); transform-origin: right center; }
-.task-dots i[data-state="done"] { background: var(--note); box-shadow: none; }
-.task-dots i:is([data-state="now"], [data-state="run"]) { box-shadow: inset 0 0 0 1.75px var(--note); }
-.task-dots i[data-state="you"] { background: var(--note); box-shadow: none; }
-.task-dots i[data-tone="attention"] { --note: var(--attention); }
-.task-dots i[data-tone="danger"] { --note: var(--danger); }
-.task-dots i[data-tone="talk"] { --note: var(--merged); }
-
 /* ----- Lista ----- */
-.tasks .list-scroll { --step-count: 5; }
-.tasks .list-scroll[data-qa] { --step-count: 6; }
-.task-row { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1.1fr) minmax(0, 1fr) calc(var(--step-count) * 56px) 56px 172px; align-items: center; gap: 0 var(--space-3); min-height: 56px; padding: var(--space-2) var(--space-4) var(--space-2) var(--space-5); border-bottom: 1px solid var(--border); }
+.tasks .list-scroll { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 176px 56px 172px; }
+.tasks .list-scroll:not([data-by="stage"]) { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 112px 176px 56px 172px; }
+.task-row { position: relative; display: grid; grid-template-columns: var(--row); align-items: center; gap: 0 var(--space-3); min-height: 56px; padding: var(--space-2) var(--space-4) var(--space-2) var(--space-5); border-bottom: 1px solid var(--border); }
 .task-row:not(.task-head):hover { background-image: linear-gradient(var(--hover), var(--hover)); }
 .task-head { position: sticky; top: 0; z-index: 3; min-height: 32px; padding-block: 0; background: var(--panel); color: var(--muted); font-size: var(--text-sm); }
 .task-what, .task-now { display: flex; flex-direction: column; min-width: 0; }
@@ -112,25 +119,16 @@
 .task-row .task-open:focus-visible::after { border-radius: 0; }
 .task-row .task-state { margin: 0; font-size: var(--text-md); }
 .task-row .task-state > span:last-child { white-space: normal; overflow-wrap: anywhere; }
-.task-row .task-from > :is(.task-key, .task-mr) { flex: none; }
+.task-row .task-from > .task-key { flex: none; }
 .task-row .task-from > .task-project { flex-shrink: 0; max-width: 44%; }
-.task-track { display: grid; grid-template-columns: repeat(var(--step-count), 1fr); text-align: center; }
-.task-track > [data-step] { display: grid; place-items: center; position: relative; height: var(--control-sm); color: var(--accent); }
-.task-track > [data-step] + span::before { content: ""; position: absolute; right: calc(50% + 10px); width: calc(100% - 20px); height: 1px; background: var(--border-strong); }
-.task-track > [data-step] > i { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; font-style: normal; font-size: var(--text-sm); }
-.task-track [data-state="done"] > i { color: var(--accent-ink); background: var(--accent); }
-.task-track [data-state="you"] > i { background: color-mix(in srgb, currentColor 15%, transparent); box-shadow: inset 0 0 0 1px currentColor; }
-.task-track [data-step] > i:empty { width: 12px; height: 12px; box-shadow: inset 0 0 0 2px currentColor; }
-.task-track [data-state="todo"] > i:empty { color: var(--faint); box-shadow: inset 0 0 0 1.5px currentColor; }
-.task-track svg { width: 12px; height: 12px; stroke-width: 2.5; }
-:is(.task-track > span, .decision-extra)[data-tone="danger"] { color: var(--danger-text); }
-:is(.task-track > span, .decision-extra)[data-tone="talk"] { color: var(--merged); }
-:is(.task-track > span, .decision-extra)[data-tone="attention"] { color: var(--attention-text); }
+:is(.task-stage, .task-cr) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-row:not(.task-head) .task-stage { color: var(--text-secondary); font-size: var(--text-sm); }
+.decision-extra[data-tone="danger"] { color: var(--danger-text); }
+.decision-extra[data-tone="talk"] { color: var(--merged); }
+.decision-extra[data-tone="attention"] { color: var(--attention-text); }
 .decision-extra[data-tone="success"] { color: var(--success-text); }
 .decision-extra[data-tone="calm"] { color: var(--text-secondary); }
 .task-row .task-why { -webkit-line-clamp: 1; }
-.task-row:not(.task-head) .task-mr { color: var(--text-secondary); }
-.task-mr { font-size: var(--text-sm); }
 .task-end { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); }
 
 /* ----- A resposta no próprio cartão ----- */
@@ -151,8 +149,10 @@
 
 @container session-panel (max-width: 1080px) {
   .pick-label { display: none; }
-  .task-row { grid-template-columns: 20px minmax(0, 1.1fr) minmax(0, 1fr) calc(var(--step-count) * 52px) 148px; gap: var(--space-2); padding-inline: var(--space-3); }
-  .task-row > .task-when, .task-row .task-from > :is(svg, span:not(.task-project, .task-key)) { display: none; }
+  .tasks .list-scroll { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 164px 148px; }
+  .tasks .list-scroll:not([data-by="stage"]) { --row: 20px minmax(0, 1.1fr) minmax(0, 1fr) 104px 164px 148px; }
+  .task-row { gap: var(--space-2); padding-inline: var(--space-3); }
+  .task-row > .task-when, .task-row .task-from > :is(svg, b, span:not(.task-project, .task-key)) { display: none; }
   .task-row .task-from > .task-project { flex-shrink: 1; max-width: none; }
   .task-row .decision-extra { display: block; }
   .task-row .decision-extra > span { display: none; }
@@ -161,8 +161,8 @@
   .task-end .btn { padding-inline: var(--space-2); }
 }
 @container session-panel (max-width: 804px) {
-  .task-row { grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1fr) 148px; }
-  .task-track { display: none; }
+  .tasks .list-scroll, .tasks .list-scroll:not([data-by="stage"]) { --row: 20px minmax(0, 1fr) minmax(0, 1fr) 148px; }
+  .task-row > :is(.task-stage, .task-cr) { display: none; }
 }
 @container session-panel (max-width: 760px) {
   .tasks .list-tools > div:first-child .btn { padding-inline: var(--space-2); }

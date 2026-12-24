@@ -12,7 +12,7 @@ import { groupByWork } from "../lib/work";
 import type { MeproCard } from "../lib/mepro";
 import type { Project, Session } from "../types";
 import { ArchivedList, type ArchivedActions } from "./ArchivedList";
-import { BoardIcon, BugIcon, ChevronIcon, FolderIcon, GroupRowsIcon, PddIcon, RefreshIcon, ReportIcon, SearchIcon, StoryIcon } from "./Icons";
+import { BoardIcon, BugIcon, ChevronIcon, FolderIcon, GroupRowsIcon, PddIcon, RefreshIcon, ReportIcon, SearchIcon, StageDevIcon, StageDoneIcon, StageQaIcon, StageReadyIcon, StageReviewIcon, StoryIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { PageHeader } from "./PageHeader";
 import { PickMenu, type PickOption } from "./PickMenu";
@@ -50,6 +50,17 @@ export type TasksProps = Omit<TaskCardActions, "onMerge"> & ArchivedActions & {
 };
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** O que há no grupo, em palavras: "6 tarefas · 4 precisam de você · 1 para abrir". */
+function groupSaid({ items, toOpen, split }: TaskGroup): ReactNode {
+  const you = items.filter((t) => t.state.situation === "you").length;
+  return (
+    <>
+      {items.length > 0 ? plural(items.length, "tarefa", "tarefas") : "Sem tarefas"}
+      {you > 0 && <> · <b>{you} {you === 1 ? "precisa" : "precisam"} de você</b></>}
+      {toOpen > 0 && !split && ` · ${toOpen} para abrir`}
+    </>
+  );
+}
 const clock = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
 const GROUPS: PickOption[] = [{ id: "stage", label: "Etapa" }, ...(EDITION.mepro ? [{ id: "work", label: "PDD e história" }] : []), { id: "project", label: "Projeto" }];
@@ -67,6 +78,10 @@ function loadFolded(): Set<string> {
 let kept: { situation: TaskFilter | "all" | "archived"; picked: string; query: string } = { situation: "all", picked: "", query: "" };
 /** O último pedido de ver as arquivadas já atendido. */
 let seenArchived = 0;
+
+/** O mesmo desenho e a mesma cor de Cards. */
+const STAGE_ICON: Record<Stage, () => ReactNode> = { code: StageDevIcon, review: StageReviewIcon, ready: StageReadyIcon, qa: StageQaIcon, done: StageDoneIcon };
+const StageMark = ({ stage }: { stage: Stage }) => { const Icon = STAGE_ICON[stage]; return <span className="stage-icon"><Icon /></span>; };
 
 const TYPE = { pdd: { icon: <PddIcon />, name: "PDD" }, story: { icon: <StoryIcon />, name: "História" }, bug: { icon: <BugIcon />, name: "Bug" } };
 
@@ -145,6 +160,8 @@ export function Tasks(p: TasksProps) {
   const card = (t: TaskItem) => <TaskCard key={t.id} {...actions} task={t} by={by} now={now} />;
   const rows = (list: TaskItem[]) => list.map((t) => <TaskRow key={t.id} {...actions} task={t} by={by} now={now} />);
 
+  const fold = (g: TaskGroup, shut: boolean) => <button type="button" className="icon-btn" aria-expanded={!shut} aria-label={`${shut ? "Mostrar" : "Recolher"} ${g.name}`} onClick={() => toggle(g.id)}><ChevronIcon open={!shut} /></button>;
+
   /** Um PDD, uma história, um Bug ou um projeto: o mesmo título no quadro e na lista. */
   const block = (g: TaskGroup, inside: (list: TaskItem[]) => ReactNode): ReactNode => {
     const shut = folded.has(g.id) && !narrowed;
@@ -152,15 +169,11 @@ export function Tasks(p: TasksProps) {
     return (
       <section key={g.id} aria-label={[type?.name, g.key, g.name].filter(Boolean).join(" ")}>
         <header className="task-group" data-kind={g.kind}>
-          <button type="button" className="icon-btn" aria-expanded={!shut} aria-label={`${shut ? "Mostrar" : "Recolher"} ${g.name}`} onClick={() => toggle(g.id)}><ChevronIcon open={!shut} /></button>
+          {fold(g, shut)}
           {g.project && <Monogram project={g.project} size={20} />}
           {type && <span className="task-type">{type.icon}{type.name} <span className="mono">{g.key}</span></span>}
           <h2 title={g.name}>{g.name}</h2>
-          <span className="task-squares" role="img" aria-label={[g.items.length && plural(g.items.length, "tarefa aberta", "tarefas abertas"), g.toOpen && `${g.toOpen} para abrir`].filter(Boolean).join(", ")}>
-            {g.items.map((t) => <i key={t.id} data-tone={t.state.tone} />)}
-            {Array.from({ length: g.toOpen }, (_, i) => <i key={i} data-open />)}
-          </span>
-          <span className="spacer" />
+          <span className="task-said">{groupSaid(g)}</span><span className="spacer" />
           {g.kind === "story" && g.toOpen > 0 && <button type="button" className="btn btn-small btn-primary" data-tip="Leva o pedido à conversa do maestro" onClick={() => p.onOpenMaestro(g.work!, g.key!)}>{g.split ? "Dividir em tarefas" : `Abrir ${plural(g.toOpen, "tarefa", "tarefas")}`}</button>}
         </header>
         {!shut && (g.kids ? <>{!!g.direct?.length && inside(g.direct)}{g.kids.map((k) => block(k, inside))}</> : g.items.length > 0 && inside(g.items))}
@@ -189,23 +202,28 @@ export function Tasks(p: TasksProps) {
   const board = (
     <div className="task-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(250px, 1fr)" : "96px")).join(" "), minWidth: wide * 250 + (stages.length - wide) * 96 + 40 } as CSSProperties}>
       <div className="task-columns task-heads" aria-hidden="true">
-        {stages.map((s) => <span key={s} data-empty={!has(s) || undefined}>{STAGE_NAME[s]} <span>{items.filter((t) => t.stage === s).length}</span></span>)}
+        {stages.map((s) => <span key={s} data-stage={s} data-empty={!has(s) || undefined}>{has(s) && <StageMark stage={s} />}{STAGE_NAME[s]} <span>{items.filter((t) => t.stage === s).length}</span></span>)}
       </div>
       {by === "stage" ? columns(items) : groups.map((g) => block(g, columns))}
     </div>
   );
-  const withQa = layout === "list" && items.some((item) => item.steps.some((s) => s.id === "qa"));
   const list = (
-    <>
+    <div className="task-list">
       <div className="task-row task-head" aria-hidden="true">
         <span /><span>Tarefa</span><span>Agora</span>
-        <span className="task-track">
-          <span>Código</span><span>{p.ask.request}</span><span>CI</span><span>Revisão</span><span>Merge</span>{withQa && <span>QA</span>}
-        </span>
+        {by !== "stage" && <span className="task-stage">Etapa</span>}<span className="task-cr">{p.ask.request}</span>
         <span className="task-when">Há</span><span />
       </div>
-      {by === "stage" ? groups.map((g) => <section key={g.id} aria-label={g.name}><header className="task-group"><h2>{g.name} <span>{g.items.length}</span></h2></header>{rows(g.items)}</section>) : groups.map((g) => block(g, rows))}
-    </>
+      {by === "stage" ? groups.map((g) => {
+        const shut = folded.has(g.id) && !narrowed;
+        return (
+          <section key={g.id} aria-label={g.name}>
+            <header className="task-group" data-stage={g.id}>{fold(g, shut)}<StageMark stage={g.id as Stage} /><h2>{g.name} <span>{g.items.length}</span></h2></header>
+            {!shut && rows(g.items)}
+          </section>
+        );
+      }) : groups.map((g) => block(g, rows))}
+    </div>
   );
   const empty = showArchived ? !archived.length : !groups.length;
 
@@ -263,7 +281,7 @@ export function Tasks(p: TasksProps) {
       {!p.connected && tasks.length > 0 && <p className="list-note">Sem o GitHub ou o GitLab, a página não sabe em que etapa cada tarefa está. <button type="button" className="link-btn" onClick={p.onConnect}>Conectar</button></p>}
       {failed > 0 && <p className="list-note" role="status">Não consegui ler o {p.ask.request} de {plural(failed, "tarefa", "tarefas")}. <button type="button" className="link-btn" disabled={p.refreshing} onClick={p.onRefresh}>Tentar de novo</button></p>}
       {!p.hidden && !p.reviewOpen && <LocalInvestigations backRef={first} />}
-      <div className="list-scroll" data-qa={withQa || undefined}>
+      <div className="list-scroll" data-by={by}>
         {empty ? (
           <div className="empty">
             {narrowed ? <><h1>Nenhuma tarefa com esses filtros</h1><button type="button" className="btn btn-ghost btn-small" onClick={clear}>Limpar filtros</button></>

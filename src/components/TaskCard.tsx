@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { taskPolicy, mergedSuggestion } from "../lib/ruleRuntime";
 import type { RuleBook } from "../lib/automationApi";
-import { buildsOf, crOf, crRef, observedCr } from "../lib/board";
+import { buildsOf, crOf, observedCr } from "../lib/board";
 import { isCodex } from "../lib/codex";
 import { feedbacksFor, modeOf } from "../lib/feedback";
-import { currentStep, type Step } from "../lib/deliverySteps";
+import { crState } from "../lib/cardList";
 import { describeTool, toolDetail } from "../lib/chat";
 import { ago } from "../lib/glance";
 import { mrEvent, nextStatus, WAITING_BUILD, type MeproCard, type MeproEvent } from "../lib/mepro";
 import { line } from "../lib/mrList";
 import { questionsOf, useRequests, type OpenRequest } from "../lib/permissions";
 import { inboxLook } from "../lib/reviewInbox";
-import { taskSaid, type GroupBy, type TaskItem } from "../lib/taskList";
+import { STAGE_NAME, taskSaid, type GroupBy, type Stage, type TaskItem } from "../lib/taskList";
 import type { Session } from "../types";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
-import { StepSymbol, stepText } from "./DeliveryTrack";
+import { CrChip } from "./CardParts";
 import { FeedbackControls } from "./FeedbackControls";
 import { BugIcon, CardNavIcon, PddIcon } from "./Icons";
 import { DecisionLabel } from "./DecisionLabel";
@@ -86,15 +86,16 @@ function ActionButton(p: Props) {
   return <button type="button" className="btn btn-small btn-primary" aria-label={base ? `Abrir Detalhes · ${base}` : undefined} data-tip={action.kind === "merge" ? "Abre o MR para você fazer o merge lá" : undefined} onClick={run}>{action.label}</button>;
 }
 
-/** Linha do tempo em miniatura: uma nota por etapa. */
-export function StepDots({ steps }: { steps: Step[] }) {
-  const now = currentStep(steps);
-  if (!steps.length) return null;
-  return (
-    <span className="task-dots" role="img" aria-label={now ? `Etapa ${stepText(now)}` : "Todas as etapas feitas"}>
-      {steps.map((s) => <i key={s.id} data-state={s.state} data-tone={s.tone} />)}
-    </span>
-  );
+/** O que a própria etapa já diz do MR. */
+const STAGE_SAYS: Partial<Record<Stage, string>> = { review: "Esperando revisão", ready: "Aprovado", qa: "Mergeado", done: "Mergeado" };
+
+/** O MR (ou PR) da tarefa e como ele está. O que o estado ou a etapa já contou não se repete. */
+function TaskCr({ task: { id, row, state, stage }, states }: { task: TaskItem; states: AskPage["states"] }) {
+  const cr = observedCr(states[id]);
+  if (!cr || cr.state === "closed") return null;
+  const { text } = crState(cr);
+  const told = [state.label, ...(row?.reasons.slice(0, 2).map((r) => r.label) ?? [])].some((l) => l.startsWith(text));
+  return <CrChip cr={cr} said={told || STAGE_SAYS[stage] === text ? "ref" : true} />;
 }
 
 /** O que mais a tarefa tem a dizer: leitura que falhou, base atrasada, aviso em andamento e regra atendida. */
@@ -154,7 +155,7 @@ function useTask(p: Props) {
 const Key = ({ task }: { task: TaskItem }) => <span className={task.key ? "task-key mono" : "task-key"}>{task.key ?? "Sem card"}</span>;
 
 /** O PDD ou Bug de onde a tarefa vem. */
-const Origin = ({ origin }: { origin: NonNullable<TaskItem["origin"]> }) => <>{origin.kind === "bug" ? <BugIcon /> : <PddIcon />}<span title={origin.title}>{origin.title}</span></>;
+const Origin = ({ origin }: { origin: NonNullable<TaskItem["origin"]> }) => <>{origin.kind === "bug" ? <BugIcon /> : <PddIcon />}<b>{origin.kind === "bug" ? "Bug" : "PDD"}</b><span title={origin.title}>{origin.title}</span></>;
 
 /** Uma tarefa no quadro: de quem é, o que é, como está, por quê, e um botão só. Parada, encolhe. */
 export function TaskCard(p: Props) {
@@ -165,6 +166,7 @@ export function TaskCard(p: Props) {
   const inProject = by === "project";
   const origin = by === "work" || calm ? null : task.origin;
   const from = (!inProject || origin) && <span className="task-from">{!inProject && <Key task={task} />}{origin && <Origin origin={origin} />}</span>;
+  const cr = calm ? null : TaskCr({ task, states: p.ask.states });
   return (
     <article className="task-card" data-task={task.id} data-calm={calm || undefined} data-tone={t.state.tone}>
       <span className="task-top">
@@ -179,21 +181,8 @@ export function TaskCard(p: Props) {
       {!calm && t.look}
       {t.why}
       {t.notes}
-      {!calm && <span className="task-foot"><StepDots steps={task.steps} /><ActionButton {...p} /></span>}
+      {!calm && (cr || task.action) && <span className="task-foot">{cr}<ActionButton {...p} /></span>}
     </article>
-  );
-}
-
-/** Na Lista, a posição de cada símbolo corresponde ao título da coluna. QA é sempre a última. */
-function TaskTrack({ steps }: { steps: Step[] }) {
-  return (
-    <span className="task-track" role="img" aria-label={steps.length ? steps.map(stepText).join(". ") : "Sem etapas"}>
-      {steps.map((s) => (
-        <span key={s.id} data-step={s.id} data-tone={s.tone} data-state={s.state} title={stepText(s)}>
-          <i><StepSymbol step={s} /></i>
-        </span>
-      ))}
-    </span>
   );
 }
 
@@ -201,7 +190,6 @@ function TaskTrack({ steps }: { steps: Step[] }) {
 export function TaskRow(p: Props) {
   const { task, by } = p;
   const t = useTask(p);
-  const cr = observedCr(p.ask.states[task.id]);
   const project = by !== "project" && task.project?.name;
   const origin = by !== "work" && task.origin;
   return (
@@ -212,12 +200,12 @@ export function TaskRow(p: Props) {
         <span className="task-from">
           {task.key && <Key task={task} />}
           {project && <span className="task-project" title={project}>{project}</span>}
-          {cr && cr.state !== "closed" && <span className="task-mr mono">{crRef(cr)}</span>}
           {origin && <Origin origin={origin} />}
         </span>
       </span>
       <span className="task-now">{t.look}{t.why}{t.notes}</span>
-      <TaskTrack steps={task.steps} />
+      {by !== "stage" && <span className="task-stage" data-stage={task.stage}>{STAGE_NAME[task.stage]}</span>}
+      <span className="task-cr"><TaskCr task={task} states={p.ask.states} /></span>
       <span className="task-when">{t.when}</span>
       <span className="task-end"><ActionButton {...p} />{t.more}</span>
     </article>

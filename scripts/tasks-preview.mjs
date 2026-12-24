@@ -94,6 +94,8 @@ try {
     assert(await cards.count() < total);
     await choose(page.locator(".list-tools .pick"), /^Todos/);
   }
+  // O cartão e o botão dele cabem na coluna.
+  assert(await cards.evaluateAll((all) => all.every((el) => el.scrollWidth <= el.clientWidth + 1)), "nada vaza do cartão");
   await button("Lista").click();
   assert.equal(await rows.count(), total);
   // A escolha fica para a próxima abertura.
@@ -167,20 +169,20 @@ try {
   await button("Lista").click();
   assert(await fits());
   assert(await page.locator(".tasks .list-scroll").evaluate((el) => el.scrollWidth <= el.clientWidth), "a lista cabe sem rolar de lado");
-  const headings = page.locator(".task-head .task-track > span");
-  assert.deepEqual(await headings.allTextContents(), me ? ["Código", "MR", "CI", "Revisão", "Merge", "QA"] : ["Código", "PR", "CI", "Revisão", "Merge"]);
+  assert.equal(await page.locator(".task-head .task-cr").innerText(), me ? "MR" : "PR");
   if (me) {
     const backend = page.locator('.task-row[data-task="r6"]');
     assert(await backend.locator(".task-why").isVisible());
     assert.match(await backend.innerText(), /Corrigindo os 2 testes/);
   }
-  for (const track of await rows.locator(".task-track").all()) {
-    const aligned = await track.evaluate(el => {
-      const titles = document.querySelectorAll(".task-head .task-track > span");
-      return [...el.children].every((step, n) => Math.abs(step.getBoundingClientRect().x - titles[n].getBoundingClientRect().x) < 1);
-    });
-    assert(aligned, "cada etapa fica sob a própria coluna");
-  }
+  const at = (locator) => locator.evaluate((el) => el.getBoundingClientRect().x);
+  const crs = rows.locator(".task-cr");
+  const x = await at(page.locator(".task-head .task-cr"));
+  for (const cell of await crs.all()) assert(Math.abs((await at(cell)) - x) < 1, "o MR fica sob a própria coluna");
+  // O cabeçalho das colunas e o do grupo ficam à vista ao rolar.
+  await page.locator(".tasks .list-scroll").evaluate((el) => el.scrollTo(0, 120));
+  const top = (selector) => page.evaluate((s) => document.querySelector(s).getBoundingClientRect().top - document.querySelector(".tasks .list-scroll").getBoundingClientRect().top, selector);
+  assert(await top(".task-head") < 2);
   for (const theme of ["grafite", "noite", "cafe"]) {
     await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
     assert.notEqual(await page.locator(".task-head").evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");

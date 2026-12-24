@@ -145,18 +145,51 @@ it("em lista, uma linha por tarefa, com a etapa no título do grupo", () => {
   expect(html).toContain("#7");
 });
 
-it("alinha as etapas da Lista, inclusive com tarefas sem QA, e mostra motivos simultâneos", () => {
+it("a Lista diz o MR por extenso e só mostra a etapa quando o grupo não a diz", () => {
   saved.set("tasksLayout", "list");
-  const side = { a: { cr: cr({ ci: "failed", review: "changes" }) } };
-  const rows = [session("a"), session("b")];
-  const renderList = (qa: boolean) => render(rows, side, {
-    stepsOf: (s) => deliverySteps({ session: s, state: side.a, qa: qa && s.id === "b" }),
-  });
-  const html = renderList(true);
-  expect(html).toMatch(/task-head.*?>Código<.*?>MR<.*?>CI<.*?>Revisão<.*?>Merge<.*?>QA</);
-  expect(html.match(/data-step="qa"/g)).toHaveLength(1);
+  const side = { a: { cr: cr({ ci: "failed", review: "changes" }) }, b: { cr: cr({ number: 8, ci: "running" }) } };
+  const heads = (html: string) => [...html.match(/task-head.*?<section/)![0].matchAll(/<span[^>]*>([^<]+)</g)].map((m) => m[1]);
+  const html = render([session("a"), session("b", { status: "working" })], side);
+  expect(heads(html)).toEqual(["Tarefa", "Agora", "MR", "Há"]);
   expect(html).toMatch(/task-now.*?Mudanças pedidas.*?CI falhou/);
-  expect(renderList(false)).not.toContain(">QA<");
+  expect(html).toMatch(/#8<.*?class="cr-said"[^>]*>CI rodando</);
+  saved.set("tasksGroup", "project");
+  const grouped = render([session("a"), session("b")], side);
+  expect(heads(grouped)).toEqual(["Tarefa", "Agora", "Etapa", "MR", "Há"]);
+  expect(grouped).toMatch(/class="task-stage"[^>]*>Em revisão</);
+});
+
+it("o cartão diz o MR em palavras, sem repetir o que o estado já contou", () => {
+  const html = render([session("a", { status: "working" }), session("b", { status: "working" }), session("c")],
+    { a: { cr: cr({ ci: "failed" }) }, b: { cr: null }, c: { cr: cr({ number: 9, ci: "running" }) } });
+  const card = (id: string) => html.match(new RegExp(`<article[^>]*data-task="${id}".*?</article>`))![0];
+  expect(card("a")).toContain("#7<");
+  expect(card("a").replace(/<[^>]+>/g, "").match(/CI falhou/g)).toHaveLength(1);
+  expect(card("b")).not.toContain("cr-chip");
+  expect(card("c").replace(/<[^>]+>/g, "").match(/CI rodando/g)).toHaveLength(1);
+  // "Em revisão" já diz que espera revisão: fica só o número. Sem MR nem ação, sem rodapé vazio.
+  const waiting = render([session("d", { status: "working" })], { d: { cr: cr() } });
+  expect(waiting).toContain("#7<");
+  expect(waiting.replace(/<[^>]+>/g, "")).not.toContain("Esperando revisão");
+  expect(card("b")).not.toContain("task-foot");
+  // Nada de símbolo sem nome.
+  expect(html).not.toMatch(/task-dots|<i data-tone/);
+});
+
+it("na Lista, a etapa recolhe e um filtro mostra o que achou", () => {
+  saved.set("tasksLayout", "list");
+  saved.set("tasksFolded", '["review"]');
+  const html = render([session("a"), session("b")], { b: { cr: cr() } });
+  expect(html).toMatch(/aria-expanded="false" aria-label="Mostrar Em revisão"/);
+  expect(html).toContain("Tarefa a");
+  expect(html).not.toContain("Tarefa b");
+});
+
+it("o título do grupo conta as tarefas em palavras", () => {
+  saved.set("tasksGroup", "project");
+  const html = render([session("a", { status: "input" }), session("b"), session("c", { projectId: "q" })]);
+  const said = [...html.matchAll(/<span class="task-said">(.*?)<\/span><span class="spacer"/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
+  expect(said).toEqual(["2 tarefas · 1 precisa de você", "1 tarefa"]);
 });
 
 it("por PDD e história no ME; por projeto nas duas edições", () => {

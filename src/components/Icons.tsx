@@ -125,6 +125,7 @@ export const StageBackIcon = make(Undo2);
 export const StageTodoIcon = make(CircleDashed);
 export const StageDevIcon = make(Code);
 export const StageReviewIcon = make(GitPullRequest);
+export const StageReadyIcon = make(GitMerge);
 export const StageQaIcon = make(FlaskConical);
 export const StageDoneIcon = make(Check);
 // Abas da tarefa.

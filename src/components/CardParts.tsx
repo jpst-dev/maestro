@@ -26,13 +26,13 @@ export type CardView = {
   busy?: boolean;
 };
 
-/** Link para o MR (ou PR), com a cor de como ele está. `said`: também por extenso. */
-export function CrChip({ cr, said }: { cr: ChangeRequest; said?: boolean }) {
+/** Link para o MR (ou PR), com a cor de como ele está. `said`: também por extenso; "ref": só o número, quando o estado ao lado já disse. */
+export function CrChip({ cr, said }: { cr: ChangeRequest; said?: boolean | "ref" }) {
   const { tone, text } = crState(cr);
   const host = cr.provider === "gitlab" ? "GitLab" : "GitHub";
   return (
-    <button type="button" className="cr-chip" data-said={said || undefined} aria-label={`Abrir ${crRef(cr)} no ${host}. ${text}`} data-tip={`${text}. Abrir no ${host}`} onClick={() => void openUrl(cr.webUrl)}>
-      <Brand of={cr.provider} size={14} /><span className="mono">{crRef(cr)}</span>{said ? <span className="cr-said" data-tone={tone}>{text}</span> : <i data-tone={tone} aria-hidden="true" />}
+    <button type="button" className="cr-chip" data-said={!!said || undefined} aria-label={`Abrir ${crRef(cr)} no ${host}. ${text}`} data-tip={`${text}. Abrir no ${host}`} onClick={() => void openUrl(cr.webUrl)}>
+      <Brand of={cr.provider} size={14} /><span className="mono">{crRef(cr)}</span>{said === "ref" ? null : said ? <span className="cr-said" data-tone={tone}>{text}</span> : <i data-tone={tone} aria-hidden="true" />}
     </button>
   );
 }
