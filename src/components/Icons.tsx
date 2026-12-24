@@ -2,7 +2,7 @@
 // Os nomes daqui são os usados no app; para um ícone novo, escolha em
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
-  Cpu, Paperclip, UserRound,
+  Cpu, LifeBuoy, Paperclip, UserRound,
   ChartNoAxesColumn, LockKeyhole, Workflow,
   BookOpen,
   Bell,
@@ -48,7 +48,6 @@ import {
   Ticket,
   ListTodo,
   MessagesSquare,
-  Info,
   Plug,
   Square,
   SquareTerminal,
@@ -179,7 +178,9 @@ export function CodexMark({ size = 22 }: { size?: number }) {
 export const SummaryIcon = make(List);
 export const BrowserIcon = make(Globe);
 export const IntegrationsIcon = make(Plug);
-export const InfoIcon = make(Info);
+export const AgentsIcon = make(Cpu);
+export const PromptsIcon = make(FileText);
+export const SupportIcon = make(LifeBuoy);
 export const KeyboardIcon = make(Keyboard);
 export const BackIcon = make(ArrowLeft, 14);
 export const ForwardIcon = make(ArrowRight, 14);

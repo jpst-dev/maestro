@@ -104,11 +104,13 @@ try {
     await button("Pausar tudo").waitFor();
     assert.equal(await page.locator(".nav-paused").count(), 0);
     await button("Configurações").click();
-    await page.locator(".settings-nav").getByRole("button", { name: "Tarefas" }).click();
-    assert.equal(await page.locator("#feedback-mode").inputValue(), "off");
-    await page.locator("#feedback-mode").selectOption("button");
-    await nav.click();
+    // As Configurações não repetem o modo: levam até aqui.
+    await page.locator(".settings-nav").getByRole("button", { name: "Agentes e perfis" }).click();
+    await button("Ver Automações").click();
     await rules.first().waitFor();
+    assert.deepEqual(await pressed(comments), ["Desligada"]);
+    await mode(comments, "Perguntar").click();
+    await comments.locator('[aria-pressed="true"]').getByText("Perguntar").waitFor();
     assert.deepEqual(await pressed(comments), ["Perguntar"]);
     if (me) {
       if (width === 900) {

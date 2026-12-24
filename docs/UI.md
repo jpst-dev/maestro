@@ -163,7 +163,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Diálogos:** `<dialog>` com `.dialog`; título em `h2`; ações à direita,
   principal por último; Esc cancela. Opções avançadas recolhidas em
   `details.advanced`.
-- **Integrações:** uma linha por serviço (`Integration` em SettingsDialog):
+- **Conexões:** uma linha por serviço (`Integration` em SettingsDialog):
   nome, para que serve em poucas palavras, estado com bolinha + texto e um
   botão que abre os detalhes embaixo. Detalhes: o jeito mais fácil de conectar
   primeiro; servidor próprio e MCP em "Avançado".
@@ -292,9 +292,16 @@ A lista de elementos que recebem o hover padrão fica no começo de
   Precisa de você. Não decide nada ali.
 - **Diálogos longos:** dividir em seções com `segmented` em vez de rolar.
   16 px entre grupos de campos.
-- **Configurações:** página no lugar do conteúdo central (as sessões seguem
-  rodando), seções à esquerda com "Voltar" (ou Esc). Cada mudança salva na
-  hora; não há Salvar/Cancelar. Abre em Geral (Tema, abas ao abrir, avisos).
+- **Configurações (`SettingsDialog`, `SettingRow`, `styles/settings.css`):** página com
+  o cabeçalho das outras (Voltar ao lado do título, ou Esc) e sete seções à esquerda:
+  Geral, Agentes e perfis, Prompts, Projetos e worktrees, Conexões, Atalhos, Suporte.
+  Cada mudança salva na hora; só Prompts tem Salvar, e sair de lá com texto não salvo
+  pergunta antes. Quem precisa de uma conexão abre direto em Conexões (`openSettings`).
+- **Linha de configuração (`Row`):** nome à esquerda, controle à direita, só um traço
+  embaixo, sem cartão. `hint` é para o que muda a escolha; o resto vai em `tip`. O que
+  precisa de formulário (perfil, conexão, relato) abre embaixo da própria linha, no
+  botão que vira "Fechar". O modo de uma automação nunca se repete aqui: a linha leva a
+  Automações.
 - **Tarefas (`Tasks`, `TaskCard`, `styles/tasks.css`):** uma coluna por etapa da entrega
   (Desenvolvendo, Em revisão, Pronta para merge, Com o QA, Concluída); etapa vazia vira
   uma tira de 84 px. A situação (Precisam de você, Falta o merge, Trabalhando, Esperando,

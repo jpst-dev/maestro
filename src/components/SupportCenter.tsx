@@ -1,23 +1,68 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   diagnosticsText, hasSensitiveData, invoke, supportText,
   type EnvReport, type IntegrationStatus, type SupportKind,
 } from "../lib/diagnostics";
+import { Row } from "./SettingRow";
 
 type Props = {
   version: string;
   integrations: IntegrationStatus;
+  /** Linhas depois dos registros (configuração inicial). */
+  children?: ReactNode;
 };
 
-export function SupportCenter({ version, integrations }: Props) {
-  const [kind, setKind] = useState<SupportKind>("diagnostic");
+const KINDS: { kind: SupportKind; label: string; hint: string; action: string }[] = [
+  { kind: "problem", label: "Relatar um problema", hint: "Pode levar um diagnóstico sem nomes, código ou tokens.", action: "Relatar…" },
+  { kind: "suggestion", label: "Sugerir uma melhoria", hint: "Conte o que facilitaria o seu dia.", action: "Sugerir…" },
+  { kind: "diagnostic", label: "Gerar um diagnóstico", hint: "Versões, login e conexões configuradas neste computador.", action: "Gerar…" },
+];
+
+/** Configurações › Suporte: cada pedido abre embaixo da própria linha. O app monta o texto; quem envia é a pessoa. */
+export function SupportCenter({ version, integrations, children }: Props) {
+  const [kind, setKind] = useState<SupportKind | null>(null);
+  const [logError, setLogError] = useState(false);
+
+  async function openLogs() {
+    setLogError(false);
+    try {
+      await revealItemInDir(await invoke<string>("log_path"));
+    } catch {
+      setLogError(true);
+    }
+  }
+
+  return (
+    <section className="set-group">
+      <div className="set-rows">
+        {KINDS.map((k) => (
+          <Row key={k.kind} label={k.label} hint={k.hint} body={kind === k.kind && <SupportForm kind={k.kind} version={version} integrations={integrations} />}>
+            <button type="button" className="btn btn-small btn-ghost" aria-expanded={kind === k.kind} aria-label={kind === k.kind ? `Fechar: ${k.label}` : undefined}
+              onClick={() => setKind(kind === k.kind ? null : k.kind)}>
+              {kind === k.kind ? "Fechar" : k.action}
+            </button>
+          </Row>
+        ))}
+        <Row label="Registros do app" hint={logError
+          ? <span role="alert" className="error">Não foi possível abrir a pasta dos registros.</span>
+          : "Podem ter informações privadas. Revise o arquivo antes de compartilhar."}>
+          <button type="button" className="btn btn-small btn-ghost" onClick={openLogs}>Abrir a pasta</button>
+        </Row>
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function SupportForm({ kind, version, integrations }: { kind: SupportKind; version: string; integrations: IntegrationStatus }) {
   const [description, setDescription] = useState("");
   const [include, setInclude] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
-  const [logError, setLogError] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => field.current?.focus(), []);
   const diagnostic = kind === "diagnostic";
   const sensitive = hasSensitiveData(preview ?? (diagnostic ? "" : description));
 
@@ -46,96 +91,88 @@ export function SupportCenter({ version, integrations }: Props) {
     }
   }
 
-  async function openLogs() {
-    setLogError(false);
-    try {
-      await revealItemInDir(await invoke<string>("log_path"));
-    } catch {
-      setLogError(true);
-    }
-  }
-
   return (
     <>
-      <div className="set-group">
-        <h2 className="set-group-title">Diagnóstico e feedback</h2>
-        <div className="set-rows">
-          <div className="set-row stack">
-            {preview === null ? (
-              <>
-                <label className="set-label" htmlFor="support-kind">O que você quer fazer?</label>
-                <select id="support-kind" value={kind} disabled={busy} onChange={(e) => setKind(e.target.value as SupportKind)}>
-                  <option value="diagnostic">Gerar diagnóstico</option>
-                  <option value="problem">Relatar problema</option>
-                  <option value="suggestion">Sugerir melhoria</option>
-                </select>
-                {!diagnostic && (
-                  <>
-                    <label className="set-label" htmlFor="support-description">
-                      {kind === "problem" ? "O que aconteceu?" : "O que você gostaria de melhorar?"}
-                    </label>
-                    <textarea
-                      id="support-description" className="task-request" rows={5} value={description}
-                      disabled={busy} spellCheck={false} autoComplete="off"
-                      placeholder={kind === "problem" ? "Conte os passos, o resultado esperado e o que aconteceu." : "Descreva a ideia e como ela ajudaria no seu trabalho."}
-                      onChange={(e) => setDescription(e.target.value)}
-                    />
-                    <label className="check">
-                      <input type="checkbox" checked={include} disabled={busy} onChange={(e) => setInclude(e.target.checked)} />
-                      Incluir diagnóstico local
-                    </label>
-                  </>
-                )}
-                {(diagnostic || include) && (
-                  <p className="set-hint">Inclui versão do app, sistema, ferramentas, estado do login e integrações configuradas. Os logs, caminhos e dados da conta ficam de fora.</p>
-                )}
-              </>
-            ) : (
-              <>
-                <label className="set-label" htmlFor="support-preview">Prévia editável</label>
-                <textarea
-                  id="support-preview" rows={Math.min(20, Math.max(6, preview.split("\n").length))}
-                  value={preview} readOnly={busy} spellCheck={false} autoComplete="off"
-                  onChange={(e) => { setPreview(e.target.value); setCopyState("idle"); }}
-                />
-              </>
-            )}
-            <p className="set-hint">Revise e remova dados pessoais e confidenciais. Nada é enviado automaticamente. O rascunho é descartado ao fechar as configurações.</p>
-            {sensitive && <p role="alert" className="error small">Remova possíveis e-mails, links, caminhos ou credenciais para continuar.</p>}
-            <div className="set-buttons">
-              {preview === null ? (
-                <button type="button" className="btn btn-accent" disabled={busy || sensitive || (!diagnostic && !description.trim())} onClick={prepare}>
-                  {busy ? "Conferindo…" : "Preparar prévia"}
-                </button>
-              ) : (
-                <>
-                  <button type="button" className="btn btn-accent" disabled={busy || sensitive || !preview.trim()} onClick={copy}>
-                    Copiar relatório
-                  </button>
-                  <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setPreview(null)}>
-                    Descartar prévia
-                  </button>
-                </>
-              )}
-            </div>
-            {preview !== null && copyState !== "idle" && (
-              <p className="set-hint" role="status">
-                {copyState === "copied" ? "Relatório copiado. Cole onde quiser compartilhar." : "Não foi possível copiar. Selecione o texto da prévia e copie manualmente."}
-              </p>
-            )}
-          </div>
-        </div>
+      {preview === null ? (
+        <>
+          {!diagnostic && (
+            <>
+              <label htmlFor="support-description">{kind === "problem" ? "O que aconteceu?" : "O que você gostaria de melhorar?"}</label>
+              <textarea
+                ref={field} id="support-description" className="task-request" rows={5} value={description}
+                disabled={busy} spellCheck={false} autoComplete="off"
+                placeholder={kind === "problem" ? "Conte os passos, o resultado esperado e o que aconteceu." : "Descreva a ideia e como ela ajudaria no seu trabalho."}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+              <label className="check">
+                <input type="checkbox" checked={include} disabled={busy} onChange={(e) => setInclude(e.target.checked)} />
+                Incluir diagnóstico local
+              </label>
+            </>
+          )}
+          {(diagnostic || include) && (
+            <p className="set-hint">Inclui versão do app, sistema, ferramentas, estado do login e conexões configuradas. Os registros, caminhos e dados da conta ficam de fora.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <label htmlFor="support-preview">Prévia editável</label>
+          <textarea
+            id="support-preview" rows={Math.min(20, Math.max(6, preview.split("\n").length))}
+            value={preview} readOnly={busy} spellCheck={false} autoComplete="off"
+            onChange={(e) => { setPreview(e.target.value); setCopyState("idle"); }}
+          />
+        </>
+      )}
+      <p className="set-hint">Revise e remova dados pessoais e confidenciais. Nada é enviado automaticamente. O rascunho é descartado ao fechar.</p>
+      {sensitive && <p role="alert" className="error small">Remova possíveis e-mails, links, caminhos ou credenciais para continuar.</p>}
+      <div className="set-buttons">
+        {preview === null ? (
+          <button type="button" className="btn btn-small btn-accent" disabled={busy || sensitive || (!diagnostic && !description.trim())} onClick={prepare}>
+            {busy ? "Conferindo…" : "Preparar prévia"}
+          </button>
+        ) : (
+          <>
+            <button type="button" className="btn btn-small btn-accent" disabled={busy || sensitive || !preview.trim()} onClick={copy}>
+              Copiar relatório
+            </button>
+            <button type="button" className="btn btn-small btn-ghost" disabled={busy} onClick={() => setPreview(null)}>
+              Descartar prévia
+            </button>
+          </>
+        )}
       </div>
-      <div className="set-rows">
-        <div className="set-row">
-          <div className="set-text">
-            <span className="set-label">Logs locais</span>
-            <p className="set-hint">Podem conter informações privadas. Revise o arquivo antes de compartilhar.</p>
-            {logError && <span role="alert" className="error small">Não foi possível abrir a pasta de logs.</span>}
-          </div>
-          <button type="button" className="btn btn-small btn-ghost" onClick={openLogs}>Abrir logs</button>
-        </div>
-      </div>
+      {preview !== null && copyState !== "idle" && (
+        <p className="set-hint" role="status">
+          {copyState === "copied" ? "Relatório copiado. Cole onde quiser compartilhar." : "Não foi possível copiar. Selecione o texto da prévia e copie manualmente."}
+        </p>
+      )}
     </>
+  );
+}
+
+/** Versão do Claude Code neste computador, lida quando a seção aparece. */
+export function ClaudeVersion({ active }: { active: boolean }) {
+  const [state, setState] = useState<"reading" | "error" | EnvReport>("reading");
+  useEffect(() => {
+    if (!active) return;
+    let alive = true;
+    invoke<EnvReport>("env_check").then((env) => alive && setState(env), () => alive && setState("error"));
+    return () => {
+      alive = false;
+    };
+  }, [active]);
+  const claude = typeof state === "string" ? null : state.claude;
+  const text = state === "reading" ? "Conferindo…"
+    : state === "error" ? "Não deu para conferir"
+      : !claude ? "Não encontrado"
+        : claude.needsRestart ? "Reabra o app para usar" : (claude.version ?? "").replace(/\s*\(.*\)$/, "") || "Instalado";
+  return (
+    <Row label="Claude Code" hint="A versão que o app encontrou neste computador.">
+      <span className="set-value">
+        {typeof state !== "string" && <span className={`set-dot${claude && !claude.needsRestart ? " ok" : ""}`} aria-hidden="true" />}
+        {text}
+      </span>
+    </Row>
   );
 }

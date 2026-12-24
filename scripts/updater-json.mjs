@@ -130,7 +130,7 @@ async function main() {
             tag_name: BETA_TAG,
             name: "Canal beta",
             prerelease: true,
-            body: "Arquivos que o Maestro lê no canal Beta (Configurações › Sobre). Não instale daqui: as versões ficam nas releases v….",
+            body: "Arquivos que o Maestro lê no canal Beta (Configurações › Suporte). Não instale daqui: as versões ficam nas releases v….",
           }),
         }),
         "falha ao criar o canal beta",

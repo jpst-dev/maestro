@@ -259,7 +259,7 @@ export function Cards(p: CardsProps) {
           {empty && (
             <div className="empty">
               {query ? <><h1>{mepro ? "Nenhum card" : "Nenhuma issue"} com “{query}”</h1><button type="button" className="btn btn-ghost btn-small" onClick={() => setQuery("")}>Limpar o filtro</button></>
-                : mepro && !p.connected ? <><h1>Conecte o ME.PRO</h1><p className="muted">Com a conexão, os seus cards aparecem aqui, com o status e a tarefa de cada um.</p><button type="button" className="btn btn-primary" onClick={p.onConnect}>Abrir Integrações</button></>
+                : mepro && !p.connected ? <><h1>Conecte o ME.PRO</h1><p className="muted">Com a conexão, os seus cards aparecem aqui, com o status e a tarefa de cada um.</p><button type="button" className="btn btn-primary" onClick={p.onConnect}>Abrir Conexões</button></>
                 : p.loading ? <h1 role="status">Buscando seus cards…</h1>
                 : mepro ? <><h1>Nenhum card aberto</h1><p className="muted">Aparecem aqui os seus cards atualizados nos últimos 60 dias e os das tarefas abertas.</p></>
                 : <><h1>Nenhuma issue nas tarefas abertas</h1><p className="muted">Quando uma tarefa nascer de uma issue do Jira, ela aparece aqui.</p></>}

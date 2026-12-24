@@ -4,24 +4,27 @@ import { PromptTemplates, type LeaveGuard } from "./PromptTemplates";
 import { useEffect, useRef, useState } from "react";
 import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import type { Settings } from "../lib/storage";
+import type { Project } from "../types";
 import { shortcutLabel } from "../lib/shortcuts";
 import { DEFAULT_MEPRO_URL } from "../lib/source";
 import { CODEX_EFFORTS } from "../lib/codex";
 import { EDITION } from "../lib/edition";
 import { DEFAULT_WORKTREE_TEMPLATE } from "../lib/recipe";
 import { invoke } from "../lib/diagnostics";
-import { SupportCenter } from "./SupportCenter";
+import { ClaudeVersion, SupportCenter } from "./SupportCenter";
+import { Group, Row } from "./SettingRow";
+import { Monogram } from "./Monogram";
+import { PageHeader } from "./PageHeader";
 import { ThemePicker } from "./ThemePicker";
 import { applyTheme } from "../lib/theme";
 import { EFFORTS, LAUNCH_MODES, MODELS } from "../lib/model";
 import { BYPASS_WARNING, MODE_LABEL } from "../lib/chat";
-import { FEEDBACK_HINT, FEEDBACK_MODES, type FeedbackMode } from "../lib/feedback";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { UPDATE_CHANNELS, checkUpdate, effectiveChannel, useUpdate, type UpdateChannel } from "../lib/update";
-import { AgentIcon, AttentionIcon, BackIcon, ClaudeIcon, FileIcon, InfoIcon, IntegrationsIcon, KeyboardIcon, NewTaskIcon, ThemeIcon } from "./Icons";
+import { AgentsIcon, BackIcon, FolderIcon, IntegrationsIcon, KeyboardIcon, PlusIcon, PromptsIcon, SupportIcon, ThemeIcon } from "./Icons";
 import { ReviewPrivacySettings } from "./ReviewContext";
-import { CODE_REVIEW, IN_DEV, IN_REVIEW, MEPRO_FLOWS, READY_TESTING, WAITING_BUILD, type MeproFlow } from "../lib/mepro";
+import { CODE_REVIEW, IN_DEV, IN_REVIEW, READY_TESTING, WAITING_BUILD } from "../lib/mepro";
 import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo } from "../lib/board";
 
 type Props = {
@@ -30,6 +33,13 @@ type Props = {
   /** Seção em que as Configurações abrem. */
   start?: Section;
   settings: Settings;
+  /** Barra lateral recolhida (cabeçalho da página). */
+  railOnly: boolean;
+  projects: Project[];
+  onEditProject: (id: string) => void;
+  onAddProject: () => void;
+  /** Abre Automações, onde ficam os modos de correção e de status do card. */
+  onAutomations: () => void;
   /** Tokens guardados (null = não conectado). */
   gitlab: TokenInfo | null;
   onGitlab: (info: TokenInfo | null, url: string) => void;
@@ -73,31 +83,29 @@ const FIXED_SHORTCUTS: [string, string][] = [
   ["Ctrl+Shift+`", "Novo terminal na pasta da sessão"],
 ];
 
-export type Section = "general" | "profiles" | "prompts" | "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
+export type Section = "general" | "agents" | "prompts" | "projects" | "connections" | "shortcuts" | "support";
 export const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["general", "Geral", ThemeIcon],
-  ["sessions", "Sessões", ClaudeIcon],
-  ["tasks", "Tarefas", NewTaskIcon],
-  ["prompts", "Prompts", FileIcon],
-  ["profiles", "Perfis de agentes", AgentIcon],
-  ["integrations", "Integrações", IntegrationsIcon],
+  ["agents", "Agentes e perfis", AgentsIcon],
+  ["prompts", "Prompts", PromptsIcon],
+  ["projects", "Projetos e worktrees", FolderIcon],
+  ["connections", "Conexões", IntegrationsIcon],
   ["shortcuts", "Atalhos", KeyboardIcon],
-  ["support", "Suporte", AttentionIcon],
-  ["about", "Sobre", InfoIcon],
+  ["support", "Suporte", SupportIcon],
 ];
 
 /** Uma linha sob o título de cada seção: para que serve e quando a mudança vale. É o único lugar que diz isso. */
-const SECTION_NOTE: Partial<Record<Section, string>> = {
+const SECTION_NOTE: Record<Section, string> = {
   general: "Vale na hora, no app inteiro.",
-  sessions: "Salvas na hora. Valem para as próximas sessões; as abertas não mudam.",
-  tasks: "Salvas na hora. Valem para as próximas tarefas.",
-  prompts: "O texto que abre cada tarefa, por origem. Só muda ao clicar em Salvar e vale para as próximas aberturas.",
-  profiles: "Escolha um perfil na Nova tarefa para orientar o primeiro pedido. As mudanças são salvas na hora.",
-  integrations: "Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo.",
+  agents: "Vale para as tarefas novas. As abertas continuam como estão.",
+  prompts: "O texto que abre cada tarefa nova. Só muda ao clicar em Salvar.",
+  projects: "Vale para as worktrees novas.",
+  connections: "Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo.",
+  shortcuts: "Valem também com o cursor no terminal.",
+  support: "Nada é enviado pelo app: você confere, copia e compartilha.",
 };
 
-export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef, start = "general" }: Props) {
-  const ref = useRef<HTMLDivElement>(null);
+export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef, start = "general", railOnly, projects, onEditProject, onAddProject, onAutomations }: Props) {
   const [section, setSection] = useState<Section>(start);
   const [agentProfiles, setAgentProfiles] = useState(settings.agentProfiles);
   const [theme, setTheme] = useState(settings.theme);
@@ -115,13 +123,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const [maestroEffort, setMaestroEffort] = useState(settings.maestroEffort);
   const [meproUrl, setMeproUrl] = useState(settings.meproUrl);
   const [teamTag, setTeamTag] = useState(settings.teamTag);
-  const [meproFlow, setMeproFlow] = useState(settings.meproFlow);
   const [worktreeTemplate, setWorktreeTemplate] = useState(settings.worktreeTemplate);
   const [gitlabUrl, setGitlabUrl] = useState(settings.gitlabUrl);
   const [githubUrl, setGithubUrl] = useState(settings.githubUrl);
   const [jiraUrl, setJiraUrl] = useState(settings.jiraUrl);
   const [keySource, setKeySource] = useState(settings.keySource);
-  const [feedbackMode, setFeedbackMode] = useState(settings.feedbackMode);
   const [resumeMode, setResumeMode] = useState(settings.resumeMode);
   const [mcp, setMcp] = useState(settings.mcp);
   const [notify, setNotify] = useState(settings.notify);
@@ -170,13 +176,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             maestroEffort,
             meproUrl: meproUrl.trim() || DEFAULT_MEPRO_URL,
             teamTag: teamTag.trim().replace(/^\[|\]$/g, ""),
-            meproFlow,
             worktreeTemplate: worktreeTemplate.trim() || DEFAULT_WORKTREE_TEMPLATE,
             gitlabUrl: clean(gitlabUrl, DEFAULT_GITLAB_URL),
             githubUrl: clean(githubUrl, DEFAULT_GITHUB_URL),
             jiraUrl: jira ? settings.jiraUrl : clean(jiraUrl, ""),
             keySource,
-            feedbackMode,
             mcp,
             resumeMode,
             notify,
@@ -199,7 +203,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
       onSave(buildRef.current());
     }, 400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme, agentProfiles, claudeArgs, codexArgs, codexModel, codexEffort, codexHookTrust, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, meproFlow, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, feedbackMode, mcp, resumeMode, notify, defaultView, updateChannel]);
+  }, [theme, agentProfiles, claudeArgs, codexArgs, codexModel, codexEffort, codexHookTrust, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, mcp, resumeMode, notify, defaultView, updateChannel]);
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
   const promptGuard = useRef<LeaveGuard | null>(null);
   const leave = (proceed: () => void) => {
@@ -228,18 +232,127 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   // Esc volta, como fechava o diálogo.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !(e.target as HTMLElement).closest("input, select, textarea")) back();
+      // Uma janela aberta por cima (Editar projeto) ou uma pergunta da própria seção ficam com o Esc.
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]") && !(e.target as HTMLElement).closest("input, select, textarea")) back();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  const connections = {
+    github: (
+            <ForgeConnect
+              kind="github"
+              open={open === "github"}
+              onToggle={() => toggle("github")}
+              url={githubUrl}
+              onUrl={setGithubUrl}
+              savedUrl={settings.githubUrl}
+              info={github}
+              onChange={(info) => onGithub(info, clean(githubUrl, DEFAULT_GITHUB_URL))}
+              mcp={mcpCheck(
+                "github",
+                "Dar o MCP do GitHub ao Claude das sessões",
+                <>Só se você ainda não tem um no Claude Code (o seu sempre vale mais). Usa este token; para comentar ou abrir PR, ele precisa de escrita.</>,
+              )}
+            />
+    ),
+    gitlab: (
+            <ForgeConnect
+              kind="gitlab"
+              open={open === "gitlab"}
+              onToggle={() => toggle("gitlab")}
+              url={gitlabUrl}
+              onUrl={setGitlabUrl}
+              savedUrl={settings.gitlabUrl}
+              info={gitlab}
+              onChange={(info) => onGitlab(info, clean(gitlabUrl, DEFAULT_GITLAB_URL))}
+              mcp={mcpCheck(
+                "gitlab",
+                "Dar o MCP do GitLab ao Claude das sessões",
+                <>Só se você ainda não tem um no Claude Code. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">gitlab</span> e autorize no navegador.</>,
+              )}
+            />
+    ),
+    builds: (
+      <>
+            <BuildServerConnect kind="teamcity" open={open === "teamcity"} onToggle={() => toggle("teamcity")} savedUrl={settings.teamcityUrl} info={teamcity} onChange={onTeamcity} />
+            <BuildServerConnect kind="jenkins" open={open === "jenkins"} onToggle={() => toggle("jenkins")} savedUrl={settings.jenkinsUrl} info={jenkins} onChange={onJenkins} />
+      </>
+    ),
+    jira: (
+            <JiraConnect
+              open={open === "jira"}
+              onToggle={() => toggle("jira")}
+              url={jiraUrl}
+              onUrl={setJiraUrl}
+              savedUrl={settings.jiraUrl}
+              info={jira}
+              onChange={(info) => onJira(info, clean(jiraUrl, ""))}
+              advanced={
+                <>
+                  {mcpCheck(
+                    "jira",
+                    "Dar o MCP do Jira ao Claude das sessões",
+                    <>Só Jira Cloud, e só se você ainda não tem um. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">atlassian</span> e autorize no navegador.</>,
+                  )}
+                  {keySourceField}
+                </>
+              }
+            />
+    ),
+    // ME.PRO é o tracker da ME: no Maestro pessoal só aparece se já tiver endereço salvo.
+    mepro: (EDITION.mepro || settings.meproUrl) && (
+            <Integration
+              id="mepro"
+              name="ME.PRO"
+              purpose="Cards, status na página Tarefas e commits"
+              status={mepro ? { ok: true, text: "Conectado" } : { ok: false, text: "Sem token" }}
+              action="Editar"
+              open={open === "mepro"}
+              onToggle={() => toggle("mepro")}
+            >
+              <MeproToken connected={mepro} onChange={onMepro} />
+              {EDITION.mepro && <ReviewPrivacySettings />}
+              {mepro && <>
+              <p className="muted small hint">
+                Mover o card sozinho ou perguntar antes é escolha sua, em{" "}
+                <button type="button" className="link-btn" onClick={onAutomations}>
+                  Automações
+                </button>
+                . No GitLab, só MRs de sua autoria movem o card, e o app pede confirmação quando não encontra o MR da branch reutilizada ou o encontra já mergeado.
+              </p>
+              <details className="hint-more">
+                <summary>Ver os status de cada passo</summary>
+                <p className="muted small hint">
+                  Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando o ME.PRO comprova que o trunk recebeu a versão integrada do MR da tarefa, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
+                </p>
+              </details>
+              </>}
+              <label htmlFor="mepro-url">Endereço</label>
+              <input id="mepro-url" className="mono" placeholder={DEFAULT_MEPRO_URL} value={meproUrl} onChange={(e) => setMeproUrl(e.target.value)} />
+              <p className="muted small hint">O Claude lê o card pelo conector ME.PRO da conta dele; o token acima é só do app.</p>
+              <label htmlFor="team-tag">Sigla do time nos commits</label>
+              <input id="team-tag" className="mono" placeholder="Ex.: APIA" value={teamTag} onChange={(e) => setTeamTag(e.target.value)} />
+              <p className="muted small hint">
+                Os commits de card saem como <span className="mono">[{teamTag.trim().replace(/^\[|\]$/g, "") || "SIGLA"}] ME.PRO PI-123 - Tempo 02h00 - descrição</span>, com o tempo que o Claude da aba trabalhou.
+              </p>
+              {!jira && keySourceField}
+            </Integration>
+            ),
+  };
+  const c = connections;
+  const [, title] = SECTIONS.find(([id]) => id === section)!;
+
   return (
-    <div ref={ref} className="dialog settings-page">
-      <nav className="settings-nav" aria-label="Seções das configurações">
-        <button type="button" className="settings-nav-item settings-back" onClick={back}>
-          <BackIcon /> Voltar
+    <div className="dialog settings-page">
+      <PageHeader title="Configurações" railOnly={railOnly} mark={
+        <button type="button" className="icon-btn" aria-label="Voltar" data-tip="Voltar (Esc)" data-tip-side="below-start" onClick={back}>
+          <BackIcon />
         </button>
+      } />
+      <div className="settings-body">
+      <nav className="settings-nav" aria-label="Seções das configurações">
         {SECTIONS.map(([id, label, Icon]) => (
           <button key={id} type="button" className="settings-nav-item" aria-current={section === id || undefined} onClick={() => id !== section && leave(() => setSection(id))}>
             <Icon /> {label}
@@ -247,13 +360,12 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
         ))}
       </nav>
       <form className="settings-content" onSubmit={(e) => e.preventDefault()}>
-        <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
-        {SECTION_NOTE[section] && <p className="muted small settings-note">{SECTION_NOTE[section]}</p>}
+        <header>
+          <h2>{title}</h2>
+          <p>{SECTION_NOTE[section]}</p>
+        </header>
 
-        {section === "profiles" && <AgentProfiles profiles={agentProfiles} onChange={setAgentProfiles} />}
-        {section === "prompts" && <PromptTemplates guard={promptGuard} mepro={EDITION.mepro || !!settings.meproUrl} />}
-
-        <div className="dialog-section" role="tabpanel" hidden={section !== "general"}>
+        {section === "general" && <>
           <ThemePicker
             value={theme}
             onChange={(next) => {
@@ -274,10 +386,24 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             <Row label="Notificações" htmlFor="notify" hint="Quando uma sessão fora da tela terminar ou precisar de você.">
               <input id="notify" type="checkbox" className="switch" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
             </Row>
+            <Row label="Abrir tarefa nova em" labelId="default-view-label" tip={`O mesmo Claude nos dois. Troque em cada aba com ${shortcutLabel("M")}.`}>
+              <div className="segmented" role="group" aria-labelledby="default-view-label">
+                {(
+                  [
+                    ["chat", "Conversa"],
+                    ["terminal", "Terminal"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button key={id} type="button" aria-pressed={defaultView === id} onClick={() => setDefaultView(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Row>
           </Group>
-        </div>
+        </>}
 
-        <div className="dialog-section" role="tabpanel" hidden={section !== "sessions"}>
+        {section === "agents" && <>
           <Group title="Claude">
             <Row label="Modelo" htmlFor="default-model" tip="Numa sessão aberta, troque pelo cabeçalho.">
               <select id="default-model" value={model} onChange={(e) => setModel(e.target.value)}>
@@ -299,7 +425,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ))}
               </select>
             </Row>
-            <Row label="Modo" htmlFor="default-mode" tip="A Nova tarefa troca por tarefa; numa aba aberta, troque pelo cabeçalho.">
+            <Row label="Permissões" htmlFor="default-mode" hint="O que o Claude faz sem perguntar." tip="A Nova tarefa troca por tarefa; numa aba aberta, troque pelo cabeçalho.">
               <select id="default-mode" value={permissionMode} onChange={(e) => setPermissionMode(e.target.value)}>
                 {LAUNCH_MODES.map((m) => (
                   <option key={m} value={m}>
@@ -309,19 +435,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               </select>
             </Row>
             {permissionMode === "bypassPermissions" && <p className="small hint warning-text">{BYPASS_WARNING}</p>}
-            <Row label="Abrir em" labelId="default-view-label" tip={`O mesmo Claude nos dois. Troque em cada aba com ${shortcutLabel("M")}.`}>
-              <div className="segmented" role="group" aria-labelledby="default-view-label">
-                {(
-                  [
-                    ["terminal", "Terminal"],
-                    ["chat", "Conversa"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button key={id} type="button" aria-pressed={defaultView === id} onClick={() => setDefaultView(id)}>
-                    {label}
-                  </button>
-                ))}
-              </div>
+            <Row label="Correção automática" hint={`Comentários, CI${EDITION.mepro ? ", QA" : ""} e conflitos seguem as regras de Automações.`}>
+              <button type="button" className="btn btn-small btn-ghost" onClick={onAutomations}>Ver Automações</button>
             </Row>
           </Group>
 
@@ -374,6 +489,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             </Group>
           )}
 
+
+          <AgentProfiles profiles={agentProfiles} onChange={setAgentProfiles} />
           <Advanced>
             <div className="set-rows">
               <Row label="Argumentos extras do Claude Code" htmlFor="claude-args" hint="Entram em toda sessão nova." stack>
@@ -386,10 +503,25 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               )}
             </div>
           </Advanced>
-        </div>
+        </>}
 
-        <div className="dialog-section" role="tabpanel" hidden={section !== "tasks"}>
-          <Group>
+        {section === "prompts" && <PromptTemplates guard={promptGuard} mepro={EDITION.mepro || !!settings.meproUrl} />}
+
+        {section === "projects" && <>
+          <section className="set-group">
+            <div className="set-rows">
+              {projects.map((p) => (
+                <Row key={p.id} label={<span className="set-project"><Monogram project={p} size={20} /> {p.name}</span>} hint={<span className="mono set-clip" title={p.path}>{p.path}</span>}>
+                  <button type="button" className="btn btn-small btn-ghost" aria-label={`Editar o projeto ${p.name}`} onClick={() => onEditProject(p.id)}>Editar</button>
+                </Row>
+              ))}
+              {projects.length === 0 && <p className="set-empty">Nenhum projeto ainda. Adicione a pasta de um repositório, ou uma pasta com vários.</p>}
+            </div>
+            <div className="set-buttons">
+              <button type="button" className="btn btn-small btn-ghost" onClick={onAddProject}><PlusIcon /> Adicionar projetos…</button>
+            </div>
+          </section>
+          <Group title="Worktrees">
             <Row
               label="Pasta das worktrees"
               htmlFor="wt-template"
@@ -398,25 +530,47 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                   <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome) e <span className="mono">{"{repo}"}</span> o repositório.
                 </>
               }
-              tip={'Cada projeto pode ter a sua em "…" › Configurações do projeto.'}
+              tip="Cada projeto pode ter a sua, em Editar."
               stack
             >
               <input id="wt-template" className="mono" placeholder={DEFAULT_WORKTREE_TEMPLATE} value={worktreeTemplate} onChange={(e) => setWorktreeTemplate(e.target.value)} />
             </Row>
-            <Row label="Quando o PR pedir algo" htmlFor="feedback-mode" hint={EDITION.mepro ? "Mesmo modo de Automações para revisão, CI, conflitos, QA e coordenador do PDD. No automático, o Claude pode corrigir e fazer push." : "Mesmo modo de Automações para revisão, CI e conflitos. No automático, o Claude pode corrigir e fazer push."} tip={FEEDBACK_HINT}>
-              <select id="feedback-mode" value={feedbackMode} onChange={(e) => setFeedbackMode(e.target.value as FeedbackMode)}>
-                {FEEDBACK_MODES.map(([id, label]) => (
-                  <option key={id} value={id}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </Row>
           </Group>
+        </>}
+
+        {/* Conexões e Suporte continuam montadas: um token ou um relato começado não se perde ao olhar outra seção. */}
+        <div hidden={section !== "connections"}>
+          <div className="integrations">
+            {EDITION.mepro
+              ? <>{c.gitlab}{c.mepro}{c.builds}{c.jira}{c.github}</>
+              : <>{c.github}{c.gitlab}{c.jira}{c.builds}{c.mepro}</>}
+          </div>
         </div>
 
-        <div className="dialog-section" role="tabpanel" hidden={section !== "about"}>
-          <Group>
+        {section === "shortcuts" && (
+          <dl className="shortcuts">
+            {[...SHORTCUTS.map(([key, label]) => [shortcutLabel(key), label]), ...FIXED_SHORTCUTS].map(([key, label]) => (
+              <div key={key}>
+                <dt>{label}</dt>
+                <dd><kbd>{key}</kbd></dd>
+              </div>
+            ))}
+          </dl>
+        )}
+
+        <div hidden={section !== "support"}>
+          <SupportCenter
+            version={version}
+            integrations={{
+              github: !!github, gitlab: !!gitlab, jira: !!jira, teamcity: !!teamcity, jenkins: !!jenkins,
+              mepro: EDITION.mepro || settings.meproUrl || mepro ? mepro : undefined,
+            }}
+          >
+            <Row label="Configuração inicial" hint="Ambiente, conexões, projetos e preferências.">
+              <button type="button" className="btn btn-small btn-ghost" onClick={onOnboarding}>Abrir de novo</button>
+            </Row>
+          </SupportCenter>
+          <Group title="Versão">
             <Row
               label={`${EDITION.name} ${version}`}
               hint={
@@ -433,7 +587,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 </span>
               }
             >
-              <button type="button" className="btn-small" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
+              <button type="button" className="btn btn-small btn-ghost" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
                 {update.kind === "checking" ? "Procurando…" : "Procurar atualização"}
               </button>
             </Row>
@@ -451,144 +605,11 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ))}
               </select>
             </Row>
-            <Row label="Configuração inicial" hint="Refaz o passo a passo do primeiro uso." tip="Confere o Claude Code e o Git, adiciona projetos e conecta as integrações.">
-              <button type="button" className="btn-small" onClick={onOnboarding}>
-                Abrir
-              </button>
-            </Row>
+            <ClaudeVersion active={section === "support"} />
           </Group>
         </div>
-
-        <div className="dialog-section" role="tabpanel" hidden={section !== "support"}>
-          <SupportCenter
-            version={version}
-            integrations={{
-              github: !!github, gitlab: !!gitlab, jira: !!jira, teamcity: !!teamcity, jenkins: !!jenkins,
-              mepro: EDITION.mepro || settings.meproUrl || mepro ? mepro : undefined,
-            }}
-          />
-        </div>
-
-        <div className="dialog-section" role="tabpanel" hidden={section !== "integrations"}>
-          <div className="integrations">
-            <ForgeConnect
-              kind="github"
-              open={open === "github"}
-              onToggle={() => toggle("github")}
-              url={githubUrl}
-              onUrl={setGithubUrl}
-              savedUrl={settings.githubUrl}
-              info={github}
-              onChange={(info) => onGithub(info, clean(githubUrl, DEFAULT_GITHUB_URL))}
-              mcp={mcpCheck(
-                "github",
-                "Dar o MCP do GitHub ao Claude das sessões",
-                <>Só se você ainda não tem um no Claude Code (o seu sempre vale mais). Usa este token; para comentar ou abrir PR, ele precisa de escrita.</>,
-              )}
-            />
-            <ForgeConnect
-              kind="gitlab"
-              open={open === "gitlab"}
-              onToggle={() => toggle("gitlab")}
-              url={gitlabUrl}
-              onUrl={setGitlabUrl}
-              savedUrl={settings.gitlabUrl}
-              info={gitlab}
-              onChange={(info) => onGitlab(info, clean(gitlabUrl, DEFAULT_GITLAB_URL))}
-              mcp={mcpCheck(
-                "gitlab",
-                "Dar o MCP do GitLab ao Claude das sessões",
-                <>Só se você ainda não tem um no Claude Code. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">gitlab</span> e autorize no navegador.</>,
-              )}
-            />
-            <BuildServerConnect kind="teamcity" open={open === "teamcity"} onToggle={() => toggle("teamcity")} savedUrl={settings.teamcityUrl} info={teamcity} onChange={onTeamcity} />
-            <BuildServerConnect kind="jenkins" open={open === "jenkins"} onToggle={() => toggle("jenkins")} savedUrl={settings.jenkinsUrl} info={jenkins} onChange={onJenkins} />
-            <JiraConnect
-              open={open === "jira"}
-              onToggle={() => toggle("jira")}
-              url={jiraUrl}
-              onUrl={setJiraUrl}
-              savedUrl={settings.jiraUrl}
-              info={jira}
-              onChange={(info) => onJira(info, clean(jiraUrl, ""))}
-              advanced={
-                <>
-                  {mcpCheck(
-                    "jira",
-                    "Dar o MCP do Jira ao Claude das sessões",
-                    <>Só Jira Cloud, e só se você ainda não tem um. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">atlassian</span> e autorize no navegador.</>,
-                  )}
-                  {keySourceField}
-                </>
-              }
-            />
-            {/* ME.PRO é o tracker da ME: no Maestro pessoal só aparece se já tiver endereço salvo. */}
-            {(EDITION.mepro || settings.meproUrl) && (
-            <Integration
-              id="mepro"
-              name="ME.PRO"
-              purpose="Cards, status na página Tarefas e commits"
-              status={mepro ? { ok: true, text: "Conectado" } : { ok: false, text: "Sem token" }}
-              action="Editar"
-              open={open === "mepro"}
-              onToggle={() => toggle("mepro")}
-            >
-              <MeproToken connected={mepro} onChange={onMepro} />
-              {EDITION.mepro && <ReviewPrivacySettings />}
-              {mepro && (
-                <>
-                  <label htmlFor="mepro-flow">Quando a aba abre e o MR anda</label>
-                  <select id="mepro-flow" value={meproFlow} onChange={(e) => setMeproFlow(e.target.value as MeproFlow)}>
-                    {MEPRO_FLOWS.map(([id, label]) => (
-                      <option key={id} value={id}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                  {meproFlow !== "off" && (
-                    <>
-                      <p className="muted small hint">No GitLab, só MRs de sua autoria movem o card. Mesmo no automático, o Maestro pede confirmação se a consulta não encontrar MR na branch reutilizada ou se encontrar o MR já mergeado.</p>
-                      <details className="hint-more">
-                        <summary>Ver os status de cada passo</summary>
-                        <p className="muted small hint">
-                          Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando o ME.PRO comprova que o trunk recebeu a versão integrada do MR da tarefa, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
-                        </p>
-                      </details>
-                    </>
-                  )}
-                </>
-              )}
-              <label htmlFor="mepro-url">Endereço</label>
-              <input id="mepro-url" className="mono" placeholder={DEFAULT_MEPRO_URL} value={meproUrl} onChange={(e) => setMeproUrl(e.target.value)} />
-              <p className="muted small hint">O Claude lê o card pelo conector ME.PRO da conta dele; o token acima é só do app.</p>
-              <label htmlFor="team-tag">Sigla do time nos commits</label>
-              <input id="team-tag" className="mono" placeholder="Ex.: APIA" value={teamTag} onChange={(e) => setTeamTag(e.target.value)} />
-              <p className="muted small hint">
-                Os commits de card saem como <span className="mono">[{teamTag.trim().replace(/^\[|\]$/g, "") || "SIGLA"}] ME.PRO PI-123 - Tempo 02h00 - descrição</span>, com o tempo que o Claude da aba trabalhou.
-              </p>
-              {!jira && keySourceField}
-            </Integration>
-            )}
-          </div>
-        </div>
-
-        <div className="dialog-section" role="tabpanel" hidden={section !== "shortcuts"}>
-        <dl className="shortcuts">
-          {SHORTCUTS.map(([key, label]) => (
-            <div key={key}>
-              <dt className="mono">{shortcutLabel(key)}</dt>
-              <dd>{label}</dd>
-            </div>
-          ))}
-          {FIXED_SHORTCUTS.map(([key, label]) => (
-            <div key={key}>
-              <dt className="mono">{key}</dt>
-              <dd>{label}</dd>
-            </div>
-          ))}
-        </dl>
-        </div>
       </form>
+      </div>
     </div>
   );
 }
@@ -638,41 +659,6 @@ export function Integration(p: {
 }
 
 /** Opções que quase ninguém mexe ficam recolhidas. */
-/** Grupo de configurações num cartão, com título opcional. */
-function Group(p: { title?: string; children: React.ReactNode }) {
-  return (
-    <section className="set-group">
-      {p.title && <h2 className="set-group-title">{p.title}</h2>}
-      <div className="set-rows">{p.children}</div>
-    </section>
-  );
-}
-
-/**
- * Uma configuração: nome à esquerda, o controle à direita (ou embaixo, com `stack`).
- * `hint` fica à vista e é só para o que muda a escolha; o resto vai em `tip`, a dica de mouse do nome.
- */
-function Row(p: { label: string; hint?: React.ReactNode; tip?: string; htmlFor?: string; labelId?: string; stack?: boolean; children: React.ReactNode }) {
-  const tip = p.tip ? { "data-tip": p.tip, "data-tip-side": "below-start" } : {};
-  return (
-    <div className={`set-row${p.stack ? " stack" : ""}`}>
-      <div className="set-text">
-        {p.htmlFor ? (
-          <label className="set-label" htmlFor={p.htmlFor} {...tip}>
-            {p.label}
-          </label>
-        ) : (
-          <span className="set-label" id={p.labelId} {...tip}>
-            {p.label}
-          </span>
-        )}
-        {p.hint && <p className="set-hint">{p.hint}</p>}
-      </div>
-      <div className="set-control">{p.children}</div>
-    </div>
-  );
-}
-
 function Advanced(p: { children: React.ReactNode }) {
   return (
     <details className="advanced">
@@ -1053,7 +1039,7 @@ function BuildServerConnect(p: {
               Desconectar
             </button>
           </div>
-          <p className="muted small hint">Diga quais {jenkins ? "jobs" : "configurações de build"} acompanhar em cada projeto: "…" do projeto › Configurações do projeto.</p>
+          <p className="muted small hint">Diga quais {jenkins ? "jobs" : "configurações de build"} acompanhar em cada projeto, em Projetos e worktrees › Editar.</p>
         </>
       ) : (
         <>

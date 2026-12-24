@@ -1000,63 +1000,6 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .swatch-custom { position: relative; overflow: hidden; margin: 0 !important; border: 1px dashed var(--border-strong) !important; background: conic-gradient(#f29b6b, #f5d76e, #5fd3a0, #6fd0e0, #8fa8ff, #c9a2ff, #f28fb8, #f29b6b); }
 .swatch-custom input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100% !important; cursor: pointer; }
 
-/* Configurações: seções e atalhos */
-/* Configurações como página (no lugar do conteúdo central), com seções à esquerda. */
-.settings-page { flex: 1; min-height: 0; width: auto; display: flex; padding: 0; border: none; border-radius: 0; box-shadow: none; background: transparent; container: settings / inline-size; }
-.settings-nav { width: 220px; flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-0); padding: var(--space-3) var(--space-2); border-right: 1px solid var(--border); }
-.settings-nav-item { display: flex; align-items: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-3); border: none; border-radius: var(--radius); background-color: transparent; color: var(--muted); font-size: var(--text-md); text-align: left; cursor: pointer; }
-.settings-nav-item:hover { color: var(--text); background-image: linear-gradient(var(--hover), var(--hover)); }
-.settings-nav-item[aria-current] { background-color: var(--selected); color: var(--text); }
-.settings-back { margin-bottom: var(--space-2); }
-.settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--space-6) var(--space-8) var(--space-8); container: settings-content / inline-size; }
-.settings-content > * { max-width: 680px; }
-.settings-content h1 { margin: 0 0 var(--space-5); font-size: var(--text-xl); font-weight: 600; }
-/* Uma linha sob o título: para que serve a seção e quando a mudança vale. */
-.settings-content h1:has(+ .settings-note) { margin-bottom: var(--space-1); }
-.settings-note { margin: 0 0 var(--space-5); line-height: 1.45; }
-.settings-page .dialog-section { min-height: 0; }
-.settings-page .dialog-section:has(.shortcuts) { padding: var(--space-5); border-radius: var(--radius-lg); background: var(--raised); }
-/* O form é coluna flex: sem isto as seções encolhem e o texto de baixo cobre o fim. */
-.settings-content > * { flex-shrink: 0; }
-
-/* Configurações: grupos em cartão, uma linha por configuração (como Integrações) */
-.set-group { margin: 0 0 var(--space-5); }
-.dialog .set-group-title { margin: 0 0 var(--space-2); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
-/* Tema: um cartão por opção, com a miniatura nas cores do próprio tema. */
-.theme-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); margin: 0 0 var(--space-6); padding: 0; border: none; }
-.dialog .theme-picker legend { margin: 0; padding: 0; }
-.dialog .theme-card { position: relative; display: grid; margin: 0; padding-bottom: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--raised); overflow: hidden; cursor: pointer; transition: border-color var(--fast); }
-.theme-card:hover { border-color: var(--faint); }
-.theme-card:has(:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.theme-card:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
-.dialog .theme-card input { position: absolute; right: var(--space-3); bottom: var(--space-3); width: 16px; height: 16px; margin: 0; padding: 0; outline: none; accent-color: var(--accent); cursor: pointer; }
-.theme-name, .theme-hint { padding: 0 calc(var(--space-8) + var(--space-1)) 0 var(--space-3); }
-.theme-name { margin-top: var(--space-2); font-size: var(--text-md); font-weight: 600; color: var(--text); }
-.theme-hint { font-size: var(--text-sm); font-weight: 400; color: var(--muted); }
-.theme-mini { display: flex; height: 96px; border-bottom: 1px solid var(--border); background: var(--panel); }
-.theme-mini-side { display: grid; align-content: start; gap: var(--space-2); width: 30%; padding: var(--space-3) var(--space-2); border-right: 1px solid var(--border); background: var(--bg-deep); }
-.theme-mini-side i { height: 5px; border-radius: var(--radius-pill); background: var(--selected); }
-.theme-mini-side i[data-on] { background: var(--accent); }
-.theme-mini-main { display: grid; align-content: start; gap: var(--space-2); flex: 1; padding: var(--space-3); }
-.theme-mini-main b { width: 46%; height: 6px; border-radius: var(--radius-pill); background: var(--text-secondary); }
-.theme-mini-card { display: flex; align-items: center; height: 16px; padding: 0 var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); background: var(--raised); }
-.theme-mini-card::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--attention); }
-.theme-mini-card[data-tone="merged"]::before { background: var(--merged); }
-.theme-mini-main u { justify-self: end; width: 26%; height: 8px; border-radius: var(--radius-xs); background: var(--accent); }
-.set-rows { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--raised); }
-.set-row { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); }
-.set-row + .set-row { border-top: 1px solid var(--border); }
-.set-row.stack { flex-direction: column; align-items: stretch; gap: var(--space-2); }
-.set-text { display: flex; flex-direction: column; gap: var(--space-0); flex: 1; min-width: 0; }
-.dialog .set-label { margin: 0; font-size: var(--text-md); font-weight: 600; color: var(--text); }
-.set-hint { margin: 0; font-size: var(--text-sm); line-height: 1.45; color: var(--muted); }
-.set-hint .error { color: var(--danger-text); }
-.set-control { flex-shrink: 0; display: flex; align-items: center; min-width: 0; max-width: 100%; }
-.set-control select, .set-control input:not(.switch) { min-width: 0; max-width: 100%; }
-.set-row:not(.stack) .set-control select { width: 220px; }
-.dialog .set-label[data-tip] { align-self: flex-start; cursor: help; text-decoration: underline dotted var(--faint); text-underline-offset: 3px; }
-.set-row.stack .set-control > * { flex: 1; }
-.set-buttons { display: flex; gap: var(--space-2); }
 .dialog input.switch { width: 18px; height: 18px; padding: 0; accent-color: var(--accent); cursor: pointer; }
 /* Detalhe complementar: recolhido, abre no lugar. */
 .dialog details.hint-more { margin-top: var(--space-2); }
@@ -1066,49 +1009,8 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .dialog details.hint-more > summary::before { content: "▸"; transition: transform var(--fast); }
 .dialog details.hint-more[open] > summary::before { transform: rotate(90deg); }
 
-/* Janela estreita (o mínimo é 900 px, com a barra lateral aberta): o menu das
-   seções encolhe, e cada linha empilha o controle sob o nome em vez de espremer o texto. */
-@container settings (max-width: 760px) {
-  .settings-nav { width: 184px; }
-  .settings-content { padding: var(--space-5) var(--space-5) var(--space-6); }
-}
-@container settings-content (max-width: 520px) {
-  .set-row:not(:has(.switch)) { flex-direction: column; align-items: stretch; gap: var(--space-2); }
-  .set-row:not(.stack) .set-control select { width: 100%; }
-  .set-row .set-control > select, .set-row .set-control > input:not(.switch) { flex: 1; }
-  .integration-head { flex-wrap: wrap; }
-  .integration-text { flex-basis: 100%; }
-  .integration-status { max-width: none; flex: 1; min-width: 0; }
-  .shortcuts div { flex-direction: column; gap: 0; }
-}
 .dialog-section { min-height: 300px; display: flex; flex-direction: column; }
 .dialog-section[hidden] { display: none; }
-.shortcuts { margin: 0; display: grid; gap: var(--space-3); }
-.shortcuts div { display: flex; gap: var(--space-3); font-size: var(--text-md); }
-.shortcuts dt { min-width: 140px; color: var(--accent); }
-.shortcuts dd { margin: 0; }
-
-/* Configurações › Integrações: uma linha por serviço, detalhes abrem embaixo */
-.integrations { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
-.integration + .integration { border-top: 1px solid var(--border); }
-.integration.open { background: var(--bg); }
-.integration-head { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
-.integration-text { display: flex; flex-direction: column; gap: var(--space-0); flex-grow: 1; min-width: 0; }
-.integration-name { font-size: var(--text-md); font-weight: 600; }
-.integration-status { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 200px; font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.integration-status .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.integration-status.ok { color: var(--success-text); }
-.integration-status.ok .dot { background: var(--success); }
-.integration-status.off { color: var(--muted); }
-.integration-status.off .dot { border: 1.5px solid var(--faint); }
-.integration-head .btn { flex-shrink: 0; min-width: 84px; height: var(--control-sm); padding: 0 var(--space-3); font-size: var(--text-sm); }
-.integration-body { display: flex; flex-direction: column; padding: 0 var(--space-4) var(--space-4); }
-.integration-body > .forge-status:first-child { margin-top: 0; }
-.integration-cta { align-self: flex-start; }
-.integration-body details.advanced > summary { padding-top: var(--space-4); }
-.forge-status { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-2) 0 0; font-size: var(--text-sm); }
-.forge-status .ok { color: var(--success-text); }
-
 /* Adicionar vários projetos de uma pasta (ImportReposDialog) */
 .import-dialog { width: 520px; }
 .import-dialog > form > p { margin: 0 0 var(--space-2); line-height: 1.5; font-size: var(--text-md); }
@@ -1162,15 +1064,9 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 ::highlight(chat-find-current) { background-color: rgba(251, 191, 74, 0.75); color: #1a1a1a; }
 
 /* Nova tarefa: pedido e como abrir */
-.profiles-editor > p { margin: 0; line-height: 1.5; }
 .profiles-list { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
 .profiles-list .btn { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
 .profiles-list [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-soft-text); border-color: var(--accent); }
-.profile-fields { margin-top: var(--space-4); padding: var(--space-4); background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-lg); }
-.profile-fields > label { display: block; margin: var(--space-3) 0 var(--space-1); }
-.profile-fields > input, .profile-fields > textarea { width: 100%; }
-.profile-fields > label:first-child { margin-top: 0; }
-.profile-fields textarea { line-height: 1.55; }
 .profile-prompt { margin-top: var(--space-2); padding: var(--space-3); background: var(--bg-deep); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; line-height: 1.5; }
 .dialog textarea.task-request { min-height: 72px; font-family: var(--font-ui); }
 /* Primeiro pedido da Nova tarefa: editor único, com contador, restaurar e expandir. */
@@ -1186,18 +1082,6 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .dialog .task-launch label { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 !important; font-weight: 400 !important; }
 .dialog .task-launch select { width: 100%; min-width: 0; }
 .dialog .update-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--text-sm); }
-.dialog .support-row { justify-content: flex-start; gap: var(--space-2); }
-/* Uma grade só para as linhas: os botões ficam alinhados mesmo sem o "Restaurar padrão". */
-/* Configurações › Prompts: modelo por origem, variáveis, prévia e salvar explícito. */
-.prompt-templates .profiles-list .tag { margin-left: var(--space-2); }
-.prompt-templates .prompt-vars { margin-top: var(--space-2); }
-.prompt-templates .prompt-group-label { margin: var(--space-4) 0 0; }
-.prompt-templates .prompt-group-label + .profiles-list { margin-top: var(--space-1); }
-.prompt-templates .prompt-preview { margin-top: var(--space-4); }
-.prompt-templates .profiles-list:first-child, .profiles-editor > .profiles-list:first-child { margin-top: 0; }
-.prompt-templates .profile-prompt { margin-top: var(--space-1); font-size: var(--text-sm); }
-.prompt-templates .prompt-editor-head label { margin-top: 0; }
-
 /* Configuração inicial (Onboarding.tsx): etapas à esquerda, conteúdo e ações à direita */
 .onboarding .onb-steps { width: 248px; flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-6) var(--space-3); border-right: 1px solid var(--border); }
 .onb-steps h2 { margin: 0 var(--space-3) var(--space-3); font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }

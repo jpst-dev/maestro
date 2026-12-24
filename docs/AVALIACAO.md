@@ -52,4 +52,4 @@ Com acesso autorizado, conecte os serviços em **Configurações**. Cole uma cha
 - Antes de responder ao Claude, estava claro o que o comando faria e em qual projeto?
 - Que parte do seu fluxo ainda exigiu sair do Maestro?
 
-Em **Configurações › Suporte**, escolha **Relatar problema** ou **Sugerir melhoria**. Revise a prévia, retire informações sensíveis e copie o relato para o canal interno da equipe. O app não envia o texto automaticamente. Evite publicar dados corporativos em issues públicas.
+Em **Configurações › Suporte**, escolha **Relatar um problema** ou **Sugerir uma melhoria**. Revise a prévia, retire informações sensíveis e copie o relato para o canal interno da equipe. O app não envia o texto automaticamente. Evite publicar dados corporativos em issues públicas.

@@ -162,7 +162,7 @@ export function ShipFooter({ root, ship, info, changes, picked, unavailable, vis
                   type="button"
                   className="btn btn-accent btn-small"
                   disabled={!ready || !ship.branch || !info?.provider}
-                  data-tip={!ship.branch ? "A sessão não está numa branch" : info && !info.provider ? "O remoto não é do GitHub nem do GitLab das Integrações" : undefined}
+                  data-tip={!ship.branch ? "A sessão não está numa branch" : info && !info.provider ? "O remoto não é do GitHub nem do GitLab de Conexões" : undefined}
                   onClick={() => onOpenRequest(message)}
                 >
                   Abrir {kind} com {files}
