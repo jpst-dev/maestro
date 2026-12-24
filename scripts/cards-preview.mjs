@@ -108,9 +108,8 @@ try {
     // A página abre em lista; o quadro é a outra visão, com o mesmo próximo passo.
     assert.equal(await page.locator(".card-list").count(), 1);
     await page.locator(".card-row", { hasText: "PF-8801" }).getByRole("button", { name: "Começar" }).waitFor();
-    // O caminho do card e o MR dizem por extenso como estão.
+    // O atraso e o MR dizem por extenso como estão.
     const row = page.locator(".card-row", { hasText: "PF-1234" });
-    await row.getByRole("img", { name: "Etapa 2 de 5: Em desenvolvimento" }).waitFor();
     await row.getByText("Atrasado: MR em revisão").waitFor();
     await row.getByText("1 comentário", { exact: true }).waitFor();
     await button("Quadro").click();
@@ -217,7 +216,6 @@ try {
     await button("Quadro").click();
     const lane = page.getByRole("region", { name: "Obrigatoriedade FRS", exact: true });
     await lane.getByText(/de \d+ prontos/).waitFor();
-    await lane.locator(".card-squares[aria-label]").waitFor();
     assert.equal(await lane.locator('[data-card="PI-6037"]').count(), 1);
     await button("Recolher Obrigatoriedade FRS").click();
     assert.equal(await card("PI-6037").count(), 0);

@@ -16,7 +16,7 @@ import type { Project, Session } from "../types";
 import { MeMark } from "./Brand";
 import { CardLine } from "./CardLine";
 import { CardPane, type CardActions, type CardDetails } from "./CardPane";
-import { StageSquares, type CardView } from "./CardParts";
+import type { CardView } from "./CardParts";
 import { CardTile } from "./CardTile";
 import { BoardIcon, BugIcon, CardNavIcon, ChevronIcon, CloseIcon, GroupRowsIcon, PddIcon, RefreshIcon, SearchIcon, StoryIcon } from "./Icons";
 import { PageHeader } from "./PageHeader";
@@ -261,7 +261,6 @@ export function Cards(p: CardsProps) {
         {l.work && <span className="card-lane-type">{l.work.kind === "bug" ? <BugIcon /> : <PddIcon />}{l.work.kind === "bug" ? "Bug" : "PDD"}</span>}
         <h2>{l.work ? <button type="button" title={l.title} aria-expanded={selected === id} onClick={() => select(id)}>{l.title}</button> : l.title}</h2>
         {l.work && <span className="mono card-key">{id}</span>}
-        <StageSquares rows={l.rows} />
         <span className="card-lane-count">{l.done} de {l.rows.length} prontos</span>
         {late.map((x) => <button key={x.key} type="button" className="btn btn-ghost btn-small" data-tip={`As tarefas de ${x.title ?? x.key} já chegaram a ${x.to}`} onClick={() => p.onParent(x.key, x.child, x.to)}>Mover {x.key}</button>)}
       </header>
@@ -279,8 +278,8 @@ export function Cards(p: CardsProps) {
     </div>
   );
   const list = (
-    <div className="card-list" data-plain={!mepro || undefined}>
-      <div className="card-row mr-head" aria-hidden="true"><span>{mepro ? "Card" : "Issue"}</span><span>Título</span><span className="card-track">Andamento</span><span className="card-stage">Status no ME.PRO</span><span className="card-here">Tarefa no Maestro e {p.request ?? "MR"}</span><span /></div>
+    <div className="card-list" data-lanes={inLane || undefined} data-plain={!mepro || undefined}>
+      <div className="card-row mr-head" aria-hidden="true"><span>{mepro ? "Card" : "Issue"}</span><span>Título</span><span className="card-track">{inLane ? "Etapa" : "Última mudança"}</span><span className="card-stage">Status no ME.PRO</span><span className="card-here">Tarefa no Maestro e {p.request ?? "MR"}</span><span /></div>
       {inLane ? lanes.map((l) => l && <section key={l.work?.key ?? ""} aria-label={l.title}>{laneHead(l)}{isOpen(l) && l.rows.map(line)}</section>)
         : CARD_SECTIONS.map((id) => {
           const here = rows.filter((r) => (moving[r.key] ?? sectionOf(r.group)) === id);

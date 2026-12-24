@@ -88,24 +88,23 @@ export function CardSaid({ view, inLane }: { view: CardView; inLane: boolean }) 
   );
 }
 
-/** A etapa do card no caminho até a entrega, com o desenho da linha do tempo da tarefa. */
-export function StageTrack({ row }: { row: CardRow }) {
-  if (row.back) {
-    return <span className="task-dots" role="img" aria-label="Voltou do QA para o desenvolvimento" data-tip="Voltou do QA para o desenvolvimento">{CARD_PATH.map((s) => <i key={s} data-state={s === "todo" ? "done" : s === "dev" ? "you" : "todo"} data-tone={s === "dev" ? "danger" : undefined} />)}</span>;
-  }
-  const at = CARD_PATH.indexOf(stageOfGroup(row.group));
-  if (at < 0) return null;
-  const last = at === CARD_PATH.length - 1;
-  const label = `Etapa ${at + 1} de ${CARD_PATH.length}: ${CARD_STAGE[CARD_PATH[at]]}`;
-  return <span className="task-dots" role="img" aria-label={label} data-tip={label}>{CARD_PATH.map((s, i) => <i key={s} data-state={i < at || last ? "done" : i === at ? "now" : "todo"} />)}</span>;
+/** Em que etapa o card está, por escrito e na cor dela. */
+export function StageName({ row }: { row: CardRow }) {
+  const id = row.back ? "back" : stageOfGroup(row.group);
+  return <span className="stage-name" data-stage={id}><i className="stage-dot" aria-hidden="true" />{row.back ? BACK_LABEL[row.back] : CARD_STAGE[stageOfGroup(row.group)]}</span>;
 }
 
-/** Um quadradinho por card da faixa, na cor da etapa. */
-export function StageSquares({ rows }: { rows: CardRow[] }) {
-  const all = [...CARD_PATH, "other" as const].map((stage) => ({ stage, n: rows.filter((r) => stageOfGroup(r.group) === stage).length })).filter((x) => x.n);
-  const name = (stage: CardStage, n: number) => (stage === "done" ? (n === 1 ? "pronto" : "prontos") : stage === "other" ? "em outras etapas" : CARD_STAGE[stage].toLowerCase().replace(" qa", " QA"));
-  const label = all.map(({ stage, n }) => `${n} ${name(stage, n)}`).join(", ");
-  return <span className="card-squares" role="img" aria-label={label} data-tip={label}>{all.flatMap(({ stage, n }) => Array.from({ length: n }, (_, i) => <i key={stage + i} data-stage={stage} />))}</span>;
+/** Nome curto: as cinco cabem lado a lado no card aberto. */
+const PATH_NAME: Partial<Record<CardStage, string>> = { dev: "Desenvolvendo", done: "Pronto" };
+/** O caminho até a entrega, com o nome de cada etapa e a do card marcada. */
+export function StagePath({ row }: { row: CardRow }) {
+  const at = CARD_PATH.indexOf(stageOfGroup(row.group));
+  if (at < 0) return null;
+  return (
+    <ol className="stage-path" aria-label="Caminho do card">
+      {CARD_PATH.map((s, i) => <li key={s} data-state={i < at ? "done" : i > at ? "todo" : row.back ? "back" : "now"} aria-current={i === at ? "step" : undefined}>{PATH_NAME[s] ?? CARD_STAGE[s]}</li>)}
+    </ol>
+  );
 }
 
 export type CardSteps = Pick<CardActions, "onAgent" | "onMove" | "onStart">;

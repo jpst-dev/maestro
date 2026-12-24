@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CARD_PATH, CARD_STAGE, stageOfGroup } from "../lib/cardBoard";
 import type { CardRow } from "../lib/cardList";
 import type { MeproCard, MeproEvent } from "../lib/mepro";
 import type { Project } from "../types";
 import { MeMark } from "./Brand";
-import { CardHere, CrChip, StageTrack } from "./CardParts";
+import { CardHere, CrChip, StagePath } from "./CardParts";
 import { CardIcon, CheckIcon, CloseIcon, CopyIcon, EvidenceIcon, LinkIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { StatusMenu } from "./StatusMenu";
@@ -82,8 +81,6 @@ export function CardPane(p: CardPaneProps) {
       setSending(false);
     }
   };
-  const stage = stageOfGroup(row.group);
-  const step = CARD_PATH.indexOf(stage) + 1;
   const main = back || late ? "btn btn-ghost btn-small" : "btn btn-small btn-accent";
   const description = (details.description !== undefined || p.reading) && (
     <section key="description">
@@ -129,6 +126,7 @@ export function CardPane(p: CardPaneProps) {
         <h2>{p.title}</h2>
         {p.where && <p className="card-where">{p.where}</p>}
       </div>
+      {card && <StagePath row={row} />}
       <div className="card-acts">
         {s && back && <button type="button" className="btn btn-small btn-accent" onClick={() => p.onAgent(s.id)}>Tratar retorno</button>}
         {s ? <button type="button" className={main} onClick={() => p.onOpen(s.id)}>{s.kind === "maestro" ? "Abrir o maestro" : "Abrir a tarefa"}</button>
@@ -141,7 +139,6 @@ export function CardPane(p: CardPaneProps) {
         </div>
       )}
       <dl className="details-rows">
-        {card && step > 0 && <><dt>Andamento</dt><dd className="card-pane-track"><StageTrack row={row} /><span>{back ? "Voltou do QA" : `${CARD_STAGE[stage]}, etapa ${step} de ${CARD_PATH.length}`}</span></dd></>}
         {status && <><dt>Status</dt><dd>{card ? <StatusMenu card={card} read={p.readStatuses} onPick={row.movable ? (to) => void p.onStatus(key, to) : undefined} /> : <span className="card-status">{status}</span>}</dd></>}
         {card?.responsavelNome && <><dt>Responsável</dt><dd><span title={card.responsavelNome}>{card.responsavelNome}</span></dd></>}
         {p.project && <><dt>Projeto</dt><dd><Monogram project={p.project} size={18} /><span title={p.project.name}>{p.project.name}</span></dd></>}

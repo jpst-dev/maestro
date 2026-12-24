@@ -281,10 +281,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
   lado. Nada depende de adivinhar um ícone: número com o tipo do card, "PDD", "Bug" ou
   "História" antes do nome, MR com o estado por extenso e cada grupo com uma frase do que
   ele quer dizer (`SECTION_HINT`; no quadro, é a dica do título). A linha tem ainda o
-  andamento (`StageTrack`, a linha do tempo de cinco etapas do card, com há quanto tempo
-  ele mudou), o status, com o atraso embaixo, a tarefa daqui (`CardHere`) e um botão só. A
-  cor da etapa é a mesma no título, nos quadradinhos da faixa (`StageSquares`) e no
-  status. O cartão do quadro usa as classes de Tarefas
+  há quanto tempo ele mudou (no agrupamento por PDD e Bug, também a etapa por escrito,
+  `StageName`), o status, com o atraso embaixo, a tarefa daqui (`CardHere`) e um botão só. A
+  cor da etapa é a mesma no título, na linha e no status. Nada de
+  pontos ou quadradinhos sem nome: no card aberto, o caminho (`StagePath`) traz o nome das
+  cinco etapas. O cartão do quadro usa as classes de Tarefas
   (`task-top`, `task-from`, `task-state`, `task-foot`; `.card-tile` divide as regras de
   `.task-card`), e etapa vazia vira tira. O próximo passo é o `CardStep`, igual nas duas
   visões; só o primeiro retorno do QA tem o botão cheio. O aviso (voltou, status
@@ -304,8 +305,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   do card (`cardsSeen`). A lista do ME.PRO traz até cinco comentários e anexos por
   card: passou disso, o número aparece com um "+". Descrição e comentários são lidos no
   clique, um card por vez, e o rascunho fica no card ao trocar de página. O quadro rola
-  de lado abaixo de 226 px por coluna; ao estreitar, a lista perde o andamento, depois a
-  tarefa, o MR e as contagens. Com menos de 900 px o card cobre a página e recebe o foco. O Esc cancela o
+  de lado abaixo de 226 px por coluna; ao estreitar, a lista perde a última mudança
+  (por PDD, a tarefa daqui), depois a tarefa, o MR e as contagens. Com menos de 900 px o card cobre a página e recebe o foco. O Esc cancela o
   arrasto, depois fecha o card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
   da página da tarefa (`.task-header`, `DeliveryTrack`, `.task-tabs`, `.details`)

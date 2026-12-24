@@ -105,7 +105,6 @@ describe("Cards em quadro", () => {
     const html = render([], [], { mine: [card("PI-3", "Code Review", { paiKey: "PI-2" }), card("PI-4", "Concluído", { paiKey: "PI-2", updatedAt: new Date().toISOString() }), card("PF-3", "To Do")], parents: { "PI-1": pdd, "PI-2": story } });
     const said = text(html);
     expect(said).toMatch(/PDD Alçada PI-1 1 de 2 prontos/);
-    expect(html).toContain('aria-label="1 em revisão, 1 pronto"');
     expect(said).toContain("Cards avulsos");
     // Na faixa do PDD, o cartão diz a história.
     expect(said).toContain("Replicar");
@@ -172,13 +171,20 @@ describe("Cards em lista", () => {
     expect(text(rowOf(html, "PF-4"))).toMatch(/Sem tarefa aqui .*Abrir aqui/);
   });
 
-  it("a etapa de cada card aparece numa linha do tempo, com há quanto tempo ele mudou", () => {
+  it("por etapa, o grupo já diz onde o card está: a coluna traz só a última mudança", () => {
     const at = new Date(Date.now() - 3 * 3_600_000).toISOString();
-    const html = render([], [], { mine: [card("PF-3", "Code Review", { updatedAt: at }), card("PF-4", "Return QA"), card("PF-5", "Devolvido N2")] });
-    expect(rowOf(html, "PF-3")).toContain('aria-label="Etapa 3 de 5: Em revisão"');
-    expect(text(rowOf(html, "PF-3"))).toContain("mudou há 3 h");
-    expect(rowOf(html, "PF-4")).toContain('aria-label="Voltou do QA para o desenvolvimento"');
-    expect(rowOf(html, "PF-5")).not.toContain("Etapa ");
+    const html = render([], [], { mine: [card("PF-3", "Code Review", { updatedAt: at })] });
+    expect(text(html)).toContain("Última mudança");
+    expect(text(rowOf(html, "PF-3"))).toContain("há 3 h");
+    expect(text(rowOf(html, "PF-3"))).not.toContain("Em revisão");
+  });
+
+  it("por PDD e Bug, cada linha diz a etapa por escrito", () => {
+    saved.set("cardsGroup", "work");
+    const html = render([], [], { mine: [card("PF-3", "Code Review"), card("PF-4", "Return QA"), card("PF-5", "Devolvido N2")] });
+    expect(text(rowOf(html, "PF-3"))).toContain("Em revisão");
+    expect(text(rowOf(html, "PF-4"))).toContain("Voltou do QA");
+    expect(text(rowOf(html, "PF-5"))).toContain("Outras etapas");
   });
 
   it("tarefa aberta e parada não parece card pronto", () => {
@@ -248,8 +254,12 @@ describe("CardPane", () => {
   const row = (over: Partial<CardPaneProps["row"]> = {}): CardPaneProps["row"] => ({ key: "PF-2", card: card("PF-2", "In Development"), session: tab("Frete", "PF-2"), group: "dev", back: null, late: null, movable: true, here: { situation: "idle", tone: "calm", icon: "ready", label: "Pronta", brief: "Pronta" }, cr: null, ...over });
   const pane = (over: Partial<CardPaneProps> = {}) => renderToStaticMarkup(<CardPane row={row()} title="Frete" where={null} project={project} tracker="ME.PRO" request="MR" url="u" details={{}} reading={false} error={null} draft="" onDraft={noop} onRetry={noop} onClose={noop} publish={async () => {}} {...actions} {...over} />);
 
-  it("diz a etapa por extenso", () => {
-    expect(text(pane())).toMatch(/Andamento .*Em desenvolvimento, etapa 2 de 5/);
+  it("mostra o caminho do card com o nome de cada etapa e onde ele está", () => {
+    const said = text(pane());
+    expect(said).toMatch(/A fazer .*Desenvolvendo .*Em revisão .*Com o QA .*Pronto/);
+    expect(pane()).toMatch(/data-state="now" aria-current="step"[^>]*>Desenvolvendo/);
+    expect(pane({ row: row({ back: "qa", group: "back" }) })).toMatch(/data-state="back" aria-current="step"[^>]*>Desenvolvendo/);
+    expect(pane({ row: row({ group: "other" }) })).not.toContain("aria-current");
   });
 
   it("mostra a descrição como está e os comentários um a um", () => {

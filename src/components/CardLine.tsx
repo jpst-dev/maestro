@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ago } from "../lib/glance";
 import type { MeproCard } from "../lib/mepro";
-import { CardHere, CardKey, CardNewsDot, CardSaid, CardStep, CardUnder, CrChip, StageTrack, sameAsCr, type CardSteps, type CardView } from "./CardParts";
+import { CardHere, CardKey, CardNewsDot, CardSaid, CardStep, CardUnder, CrChip, StageName, sameAsCr, type CardSteps, type CardView } from "./CardParts";
 import { LinkIcon } from "./Icons";
 import { StatusMenu } from "./StatusMenu";
 
@@ -31,7 +31,7 @@ export function CardLine({ view, inLane, selected, now, onSelect, url, lead, rea
         <span className="card-top"><button type="button" className="card-open" data-card={key} title={title} aria-expanded={selected} onClick={onSelect}><span className="sr-only">{key} · </span>{title}</button><CardNewsDot news={news} said /></span>
         <CardSaid view={view} inLane={inLane} />
       </div>
-      <span className="card-track"><StageTrack row={row} />{!Number.isNaN(at) && <time className="card-sub" dateTime={card!.updatedAt!} title={new Date(at).toLocaleString("pt-BR")}>mudou {since(at, now)}</time>}</span>
+      <span className="card-track">{inLane && <StageName row={row} />}{!Number.isNaN(at) && <time className="card-sub" dateTime={card!.updatedAt!} title={new Date(at).toLocaleString("pt-BR")}>{inLane && "mudou "}{since(at, now)}</time>}</span>
       <span className="card-stage">{busy ? <span className="card-sub" role="status">Movendo…</span> : card?.status && <StatusMenu card={card} read={readStatuses} onPick={onStatus} />}{!busy && <CardUnder row={row} />}</span>
       <span className="card-here">{here ? !sameAsCr(row) && <CardHere state={here} /> : group !== "ready" && !over && <span className="mr-cell">Sem tarefa aqui</span>}{cr && <CrChip cr={cr} said />}</span>
       <span className="mr-end">
