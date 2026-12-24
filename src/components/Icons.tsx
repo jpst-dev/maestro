@@ -2,6 +2,7 @@
 // Os nomes daqui são os usados no app; para um ícone novo, escolha em
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
+  Cpu, Paperclip, UserRound,
   ChartNoAxesColumn, LockKeyhole, Workflow,
   BookOpen,
   Bell,
@@ -183,6 +184,9 @@ export const PullRequestIcon = make(GitPullRequest, 14);
 export const BranchIcon = make(GitBranch, 14);
 export const CardIcon = make(Ticket, 14);
 export const CardNavIcon = make(Ticket);
+export const AttachIcon = make(Paperclip, 14);
+export const ModelIcon = make(Cpu, 14);
+export const ProfileIcon = make(UserRound, 14);
 export const FileIcon = make(FileText, 14);
 export const UpdateIcon = make(CircleArrowDown, 14);
 /** Estados da verificação do ambiente (tela de primeiro uso). */

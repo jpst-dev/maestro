@@ -1,17 +1,20 @@
 import { states as routineStates, useRoutineSchedule } from "./lib/useRoutineSchedule";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "./lib/diagnostics";
 import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
-import { cardUrl, firstMessage, reuseTarget, type IssueDetails, type TaskPlan } from "./lib/source";
+import { cardUrl, firstMessage, parseSource, reuseTarget, type IssueDetails, type TaskPlan } from "./lib/source";
 import { backgroundMeproApi, bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, restoreWork, whereOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
 import { ASKS, pddPage, storyRequest } from "./lib/pddPage";
 import { taskItems } from "./lib/taskList";
+import type { PaletteAction, PaletteItem, PaletteLink } from "./lib/palette";
+import { CommandPalette } from "./components/CommandPalette";
+import { TaskGlyph } from "./components/TaskGlyph";
 import { childrenOf } from "./lib/maestroNews";
-import { MeMark } from "./components/Brand";
+import { Brand, MeMark } from "./components/Brand";
 import { findSession, handleThreadReplyError, runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
 import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
@@ -21,7 +24,7 @@ import { displayTitle, projectsFromPaths, taskTitle } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
 import { applyActivity, notificationFor } from "./lib/attention";
 import { setUpdateChannel, useUpdateCheck } from "./lib/update";
-import { applyTheme } from "./lib/theme";
+import { applyTheme, THEMES } from "./lib/theme";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
@@ -64,13 +67,14 @@ import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
 import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
-import { CardReadNotice, NewTaskDialog } from "./components/NewTaskDialog";
+import { NewTaskDialog } from "./components/NewTaskDialog";
+import { CardReadNotice } from "./components/NewTaskParts";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { newRisks, RISK_CHANGED, type Safety } from "./lib/safety";
 import { OpeningView } from "./components/OpeningView";
 import { EditProjectDialog } from "./components/EditProjectDialog";
 import { ImportReposDialog } from "./components/ImportReposDialog";
-import { SettingsDialog } from "./components/SettingsDialog";
+import { SECTIONS as SETTINGS_SECTIONS, SettingsDialog, type Section as SettingsSection } from "./components/SettingsDialog";
 import { Onboarding } from "./components/Onboarding";
 import { shouldOnboard } from "./lib/onboarding";
 import { launchArgs } from "./lib/model";
@@ -103,7 +107,7 @@ import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
 import { crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, type TokenInfo } from "./lib/board";
-import { ArchiveIcon, AttentionIcon, CloseIcon, CopyIcon, FolderIcon, LinkIcon } from "./components/Icons";
+import { ArchiveIcon, AttentionIcon, AutomationIcon, BoardIcon, CardNavIcon, CloseIcon, CommentIcon, CopyIcon, FolderIcon, GearIcon, InboxNavIcon, LinkIcon, PddIcon, PlusIcon, ReportIcon, ThemeIcon } from "./components/Icons";
 import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag, storedFlag } from "./lib/layout";
 import type { MenuItem } from "./components/ActionMenu";
 
@@ -129,7 +133,6 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
   const [summaryRequest, setSummaryRequest] = useState<{ id: string; section: SummaryTarget } | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   // Projeto já escolhido ao abrir a nova tarefa pelo "+" do projeto.
@@ -147,6 +150,9 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Seção pedida pelo Ctrl+K; sem pedido, as Configurações abrem em Geral. */
+  const [settingsStart, setSettingsStart] = useState<{ section: SettingsSection; n: number }>({ section: "general", n: 0 });
+  useEffect(() => { if (!settingsOpen) setSettingsStart(({ n }) => ({ section: "general", n })); }, [settingsOpen]);
   // As Configurações registram aqui a pergunta de saída (alterações não salvas em Prompts).
   const settingsLeave = useRef<LeaveGuard | null>(null);
   // Configuração inicial: na primeira abertura sem projetos, ou pelas Configurações.
@@ -309,7 +315,8 @@ export default function App() {
   const openedRef = useRef<Record<string, number>>({});
   const [localUrls, setLocalUrls] = useState<Record<string, string[]>>({});
   const [findSignal, setFindSignal] = useState(0);
-  const [searchSignal, setSearchSignal] = useState(0);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [archivedSignal, setArchivedSignal] = useState(0);
 
   useEffect(() => {
     // Uma parte que não abre segue vazia, mas com aviso e com o arquivo anterior guardado.
@@ -1416,22 +1423,23 @@ export default function App() {
   const inbox = composeInbox(decisions, pendingReviews, agenda.proposals);
   const [lastReview, setLastReview] = useState<string | null>(null);
   useEffect(() => setLastReview(null), [visibleClaude]);
+  /** Sai das Configurações, que perguntam antes se houver texto não salvo, e só então segue. */
+  const leaveSettings = (then: () => void) => {
+    const go = () => { setSettingsOpen(false); setOnboardingOpen(false); then(); };
+    if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
+    else go();
+  };
   const openReview = (target: string | ReviewTarget) => {
     setLastReview(typeof target === "string" ? target : target.review);
-    const go = () => { setSettingsOpen(false); setOnboardingOpen(false); focusReview(target); };
-    if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
-    else go();
+    leaveSettings(() => focusReview(target));
   };
-  /** Abre uma página no lugar da tarefa. As Configurações perguntam antes de sair. */
-  const showPage = (page: "inbox" | "mrs" | "cards") => {
-    const go = () => {
-      setSettingsOpen(false);
-      setOnboardingOpen(false);
-      setView(page);
-    };
-    if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
-    else go();
-  };
+  /** Abre uma página no lugar da tarefa. */
+  const showPage = (page: "inbox" | "mrs" | "cards" | "board") => leaveSettings(() => setView(page));
+  const showAutomations = () => leaveSettings(() => {
+    setReviewRoute(null);
+    setReportsOpen(false);
+    setAutomationsOpen(true);
+  });
   /** Precisa de você, numa pendência se vier uma. */
   const showInbox = (key?: string) => {
     showPage("inbox");
@@ -1605,12 +1613,18 @@ export default function App() {
     );
   };
 
-  const anyDialog = dialogOpen || closing !== null || editingId !== null || pageOpen || importRoot !== null;
+  const anyDialog = dialogOpen || paletteOpen || closing !== null || editingId !== null || pageOpen || importRoot !== null;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const action = matchShortcut(e, isMac);
+      const action = matchShortcut(e, isMac, !!(e.target as Element | null)?.closest?.(".xterm"));
+      // A busca vale também nas Configurações, mas nunca por cima de outro diálogo.
+      if (action?.type === "search") {
+        e.preventDefault();
+        if (!onboardingOpen && !document.querySelector("dialog[open]")) setPaletteOpen(true);
+        return;
+      }
       if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
       e.preventDefault();
       if (view === "review" || view === "automations" || reportsOpen) {
@@ -1641,10 +1655,6 @@ export default function App() {
       if (action.type === "toggle-code") toggleDetails();
       if (action.type === "toggle-chat") toggleChat();
       if (action.type === "toggle-sidebar") toggleSidebar();
-      if (action.type === "search") {
-        if (sidebarCollapsed) setCollapsedSaved(false);
-        setSearchSignal((n) => n + 1);
-      }
       if (action.type === "find-file" && selectedId) {
         setView("sessions");
         openTab(selectedId, "changes");
@@ -1741,6 +1751,8 @@ export default function App() {
   const cardTracker = EDITION.mepro || mepro ? "ME.PRO" as const : "Jira" as const;
   const cardsTitle = cardTracker === "ME.PRO" ? "Cards no ME.PRO" : "Issues no Jira";
   const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stepsOf, unverified: !!cardError });
+  /** Cards que ainda não viraram tarefa aqui: a Nova tarefa e o Ctrl+K oferecem. */
+  const startable = cardList.flatMap((r) => (!r.session && r.card && r.group !== "done" ? [{ ...r, card: r.card }] : []));
   /** Lido só no clique em um card; o que falhar não apaga o que veio. */
   const readCard = async (key: string, fromJira: boolean): Promise<CardDetails> => {
     if (fromJira) {
@@ -1812,6 +1824,77 @@ export default function App() {
   };
   const sessionMenu: MenuItem[] = current ? menuFor(current) : [];
 
+  const newTask = (projectId: string | null, source: string | null = null) => leaveSettings(() => {
+    setDialogProjectId(projectId);
+    setDialogSource(source);
+    setDialogOpen(true);
+    if (mepro && !myCards.at) void myCards.read(false);
+  });
+  /** Ctrl+K: o que dá para achar e executar agora, com os dados que as páginas já têm. */
+  const palette = () => {
+    const mark = cardTracker === "ME.PRO" ? <MeMark size={14} /> : <CardNavIcon />;
+    const settingsAt = (section: SettingsSection) => () => leaveSettings(() => { setSettingsStart(({ n }) => ({ section, n: n + 1 })); setSettingsOpen(true); });
+    const actions: (PaletteAction & { icon: ReactNode; run: () => void })[] = [
+      ...(projects.length ? [{ id: "new", label: "Nova tarefa", icon: <PlusIcon />, run: () => newTask(null) }] : []),
+      { id: "inbox", label: "Precisa de você", icon: <InboxNavIcon />, run: () => showInbox() },
+      { id: "tasks", label: "Tarefas", icon: <BoardIcon />, run: () => showPage("board") },
+      { id: "mrs", label: mrsTitle, icon: <Brand of={mrsMark} />, run: () => showPage("mrs") },
+      ...(cardTracker === "ME.PRO" || jira || cardList.length ? [{ id: "cards", label: cardsTitle, icon: mark, run: openCards }] : []),
+      { id: "automations", label: "Automações", icon: <AutomationIcon />, run: showAutomations },
+      ...(EDITION.mepro ? [{ id: "reports", label: "Relatórios do ME.PRO", icon: <ReportIcon />, run: () => leaveSettings(() => { setView("board"); openReports(); }) }] : []),
+      { id: "archived", label: "Tarefas arquivadas", icon: <ArchiveIcon />, run: () => { showPage("board"); setArchivedSignal((n) => n + 1); } },
+      { id: "settings", label: "Configurações", icon: <GearIcon />, run: settingsAt("general") },
+      ...SETTINGS_SECTIONS.map(([id, label, Icon]) => ({ id: `settings-${id}`, label: `Configurações: ${label}`, icon: <Icon />, quiet: true, run: settingsAt(id) })),
+      ...THEMES.map(({ id, label }) => ({ id: `theme-${id}`, label: `Tema ${label}`, icon: <ThemeIcon />, quiet: true, run: () => patchSettings({ theme: id }) })),
+    ];
+    const tasks = taskItems({ sessions: deliverable, projects, cards: meproCards, states: bases.board, decisions, stepsOf, stateOf: (s) => states.get(s.id)! });
+    const urls = new Map<string, string>();
+    const links = tasks.flatMap(({ id, session }): PaletteLink[] => {
+      const cr = observedCr(mrs[id]);
+      if (cr) urls.set(`mr:${id}`, cr.webUrl);
+      if (session.card) urls.set(`card:${id}`, session.card.url);
+      return [
+        ...(cr ? [{ id: `mr:${id}`, kind: "mr" as const, task: id, label: `Abrir ${crKind(cr.provider)} ${crRef(cr)} no ${cr.provider === "gitlab" ? "GitLab" : "GitHub"}`, words: crRef(cr) }] : []),
+        ...(session.card ? [{ id: `card:${id}`, kind: "card" as const, task: id, label: `Abrir ${session.card.key} no ${session.card.tracker === "jira" ? "Jira" : "ME.PRO"}`, words: "" }] : []),
+      ];
+    });
+    const stateOfTask = new Map(tasks.map((t) => [t.id, t.state]));
+    const icon = ({ kind, id }: PaletteItem): ReactNode => {
+      switch (kind) {
+        case "task": return <TaskGlyph state={stateOfTask.get(id)!} />;
+        case "pdd": return <PddIcon />;
+        case "review": return <CommentIcon />;
+        case "mr": return <Brand of={observedCr(mrs[id.slice(3)])?.provider ?? mrsMark} />;
+        case "card": return mark;
+        case "new": return <PlusIcon />;
+        case "action": return actions.find((a) => a.id === id)!.icon;
+      }
+    };
+    const pick = ({ kind, id }: PaletteItem) => {
+      switch (kind) {
+        case "task": case "pdd": return leaveSettings(() => openTask(id));
+        case "review": return openReview(id);
+        case "mr": case "card": return void openUrl(urls.get(id)!);
+        case "new": return newTask(null, id);
+        case "action": return actions.find((a) => a.id === id)!.run();
+      }
+    };
+    return (
+      <CommandPalette
+        input={{
+          tasks, links, actions, reviews: gitlab ? incoming.items : [],
+          pdds: sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [{ id: s.id, key: s.work.key, title: meproCards[s.work.key]?.titulo ?? s.title }] : [])),
+          cards: projects.length ? startable.map((r) => ({ key: r.key, title: r.card.titulo ?? r.key, note: r.card.status ?? "" })) : [],
+        }}
+        sourceOf={(text) => (projects.length ? parseSource(text, [], { meproUrl: settings.meproUrl, jiraUrl: settings.jiraUrl, keys: settings.keySource }) : null)}
+        placeholder={`Buscar tarefa, ${requestName} ou ação. Ou cole ${cardTracker === "ME.PRO" ? "um card" : "uma issue"}`}
+        icon={icon}
+        onPick={pick}
+        onClose={() => setPaletteOpen(false)}
+      />
+    );
+  };
+
   return (
     <div className="app">
       <Sidebar
@@ -1826,8 +1909,6 @@ export default function App() {
         trees={trees}
         onOpenMaestro={(key, story) => visitMaestro(key, story ?? null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
         selectedId={view === "sessions" ? selectedId : null}
-        query={query}
-        onQuery={setQuery}
         inboxOpen={inboxPage}
         pending={pending}
         onInbox={toggleInbox}
@@ -1837,14 +1918,8 @@ export default function App() {
         }}
         menuFor={menuFor}
         onRename={(id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)))}
-        onNewTask={() => {
-          setDialogProjectId(null);
-          setDialogOpen(true);
-        }}
-        onNewTaskIn={(projectId) => {
-          setDialogProjectId(projectId);
-          setDialogOpen(true);
-        }}
+        onNewTask={() => newTask(null)}
+        onNewTaskIn={(projectId) => newTask(projectId)}
         onAddProject={addProject}
         onEditProject={setEditingId}
         onRevealProject={(id) => {
@@ -1853,18 +1928,7 @@ export default function App() {
         }}
         onRemoveProject={removeProject}
         automationsOpen={view === "automations"}
-        onAutomations={() => {
-          const go = () => {
-            setSettingsOpen(false);
-            setOnboardingOpen(false);
-            if (view === "automations" && !pageOpen) { closeAutomations(); return; }
-            setReviewRoute(null);
-            setReportsOpen(false);
-            setAutomationsOpen(true);
-          };
-          if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
-          else go();
-        }}
+        onAutomations={() => (view === "automations" && !pageOpen ? closeAutomations() : showAutomations())}
         mrsTitle={mrsTitle}
         mrsMark={mrsMark}
         mrsCount={countOpen(mrRows, gitlab ? incoming.items : [])}
@@ -1876,7 +1940,7 @@ export default function App() {
         boardOpen={view === "board"}
         onBoard={() => setView(view === "board" ? "sessions" : "board")}
         onToggle={toggleSidebar}
-        searchSignal={searchSignal}
+        onSearch={() => setPaletteOpen(true)}
       />
       <div
         className="splitter splitter-sidebar"
@@ -1932,6 +1996,8 @@ export default function App() {
         <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || reviewPage || undefined}>
           {settingsOpen && (
             <SettingsDialog
+              key={settingsStart.n}
+              start={settingsStart.section}
               leaveRef={settingsLeave}
               settings={settings}
               gitlab={gitlab ?? null}
@@ -2168,6 +2234,7 @@ export default function App() {
                 setDialogOpen(true);
               }}
               archived={archived}
+              archivedSignal={archivedSignal}
               onForget={forgetArchived}
               onHistory={(id) => (history.sessions[id] ? () => setHistoryOf({ id }) : undefined)}
               railOnly={sidebarCollapsed}
@@ -2453,6 +2520,7 @@ export default function App() {
 
       {publicationReceipt && <PublicationReceipt rows={publicationReceipt} close={()=>setPublicationReceipt(undefined)} />}
       {importRoot && <ImportReposDialog root={importRoot} projects={projects} onAdd={addProjects} onCancel={() => setImportRoot(null)} />}
+      {paletteOpen && palette()}
       {dialogOpen && (
         <NewTaskDialog
           key={meproAccount}
@@ -2462,6 +2530,9 @@ export default function App() {
           settings={settings}
           jiraConnected={!!jira}
           meproConnected={mepro}
+          cards={startable.map((r) => ({ key: r.key, title: r.card.titulo ?? r.key, type: r.card.tipo, status: r.card.status, ready: r.group === "ready" }))}
+          cardsError={myCards.error}
+          onRetryCards={() => void myCards.read(false)}
           onCreate={async (projectId, plan, target) => {
             if (openedReview || automationsOpen || view === "cards") setView("sessions");
             // Card que já tem aba, ou Bug que já tem a aba de investigação: foca ela, em vez de abrir um segundo Claude na mesma pasta.

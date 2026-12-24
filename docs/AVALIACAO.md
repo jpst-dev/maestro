@@ -29,7 +29,7 @@ Abra o ME.Maestro e confira [a verificação de ambiente](../site/src/assets/pri
 
 Use um repositório Git descartável com pelo menos um commit e um README de exemplo. Evite dados da empresa. Mantenha as automações de envio desativadas durante a avaliação e confira as permissões antes de abrir cada sessão.
 
-1. Adicione o projeto. Em **Nova tarefa**, dê o nome “Entender o projeto”. Em **Avançado**, escolha **Planejar**. Em **Onde trabalhar**, confira a nova worktree e a branch. Use o pedido abaixo.
+1. Adicione o projeto. Em **Nova tarefa**, cole o pedido abaixo. No botão da branch (**Onde trabalhar**), dê o nome “Entender o projeto” e confira a nova worktree. No botão do modo (**Pedir aprovação**), escolha **Planejar**.
 
    > Leia o README e resuma o objetivo do projeto em três linhas. Não altere arquivos.
 
@@ -44,7 +44,7 @@ Use um repositório Git descartável com pelo menos um commit e um README de exe
 
 ## 4. Avaliar a integração da equipe
 
-Com acesso autorizado, conecte os serviços em **Configurações**. Cole uma chave de card de teste do ME.PRO em **Nova tarefa**. Confira o projeto, o primeiro pedido e a branch sugerida. Cancele antes de abrir a sessão se quiser apenas validar o preenchimento.
+Com acesso autorizado, conecte os serviços em **Configurações**. Cole uma chave de card de teste do ME.PRO em **Nova tarefa**. Confira o card encontrado, o projeto, o primeiro pedido e a branch sugerida. Cancele antes de abrir a sessão se quiser apenas validar o preenchimento.
 
 ## O que vale registrar
 

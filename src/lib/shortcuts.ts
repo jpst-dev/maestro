@@ -19,15 +19,18 @@ export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.p
 
 /**
  * Atalhos do app. No macOS usam Cmd; no Windows/Linux, Ctrl+Shift, para não
- * roubar atalhos do terminal (Ctrl+W apaga palavra, Ctrl+T etc.).
+ * roubar atalhos do terminal (Ctrl+W apaga palavra, Ctrl+T etc.). A busca é a
+ * exceção: Ctrl+K vale em qualquer lugar, menos com o foco no terminal, onde
+ * ele apaga até o fim da linha.
  */
-export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
+export function matchShortcut(e: KeyLike, mac: boolean, terminal = false): ShortcutAction | null {
   // Abas da sessão, iguais nos dois sistemas: Ctrl+Tab e Ctrl+Shift+Tab
   // trocam de aba, Ctrl+Shift+` abre um terminal (como no VS Code).
   if (e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.code === "Tab") return { type: "cycle-tab", step: e.shiftKey ? -1 : 1 };
     if (e.shiftKey && e.code === "Backquote") return { type: "new-terminal" };
   }
+  if (!mac && !terminal && e.code === "KeyK" && e.ctrlKey && !e.shiftKey && !e.metaKey && !e.altKey) return { type: "search" };
   const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey && !e.metaKey;
   if (!mod || e.altKey) return null;
   if (e.code === "KeyT") return { type: "new-task" };
@@ -47,7 +50,8 @@ export function matchShortcut(e: KeyLike, mac: boolean): ShortcutAction | null {
 
 /** Texto do atalho para mostrar na interface. */
 export function shortcutLabel(key: string, mac = isMac): string {
-  return mac ? `⌘${key}` : `Ctrl+Shift+${key}`;
+  if (mac) return `⌘${key}`;
+  return key === "K" ? "Ctrl+K" : `Ctrl+Shift+${key}`;
 }
 
 /**

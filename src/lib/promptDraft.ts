@@ -1,4 +1,5 @@
 import type { Launch } from "../types";
+import { attachmentRef, withAttachments } from "./chat";
 import type { TaskPlan } from "./source";
 
 /**
@@ -7,9 +8,8 @@ import type { TaskPlan } from "./source";
  * a sugestão nova que chegou depois de uma edição e espera a escolha dela.
  * Nada daqui é salvo: vale só para aquela abertura.
  *
- * O texto nunca é reescrito enquanto a pessoa digita. Ele só muda sozinho
- * quando está intocado, ou quando a origem ou o perfil mudam e a sugestão nova
- * leva junto tudo o que ela escreveu (ver `requestFor`).
+ * O pedido da pessoa vem do campo principal e entra na sugestão. Intocado, o
+ * texto acompanha a sugestão; editado, só muda quando a pessoa manda.
  */
 
 /** Texto sugerido para uma origem e um perfil. */
@@ -30,8 +30,6 @@ export type PromptDraft = {
   base: Suggestion;
   /** A pessoa mexeu no texto. Vale também para o texto apagado de propósito. */
   edited: boolean;
-  /** O texto é só o pedido livre da pessoa (digitado sem origem nem perfil). */
-  own: boolean;
   /** Sugestão mais nova que o texto editado, esperando a escolha. */
   pending: Suggestion | null;
   /** A pessoa já escolheu manter o texto para esta origem e este perfil: novas versões da sugestão não avisam de novo. */
@@ -49,42 +47,19 @@ export type DraftAction =
   /** Restaurar a sugestão mais recente. */
   | { type: "restore" };
 
-export const emptyDraft: PromptDraft = { text: "", base: { origin: "", profile: "", text: "", request: "" }, edited: false, own: true, pending: null, kept: false };
+export const emptyDraft: PromptDraft = { text: "", base: { origin: "", profile: "", text: "", request: "" }, edited: false, pending: null, kept: false };
 
 const same = (a: Suggestion, b: Suggestion) => a.origin === b.origin && a.profile === b.profile && a.text === b.text && a.request === b.request;
 const sameSource = (a: Suggestion, b: { origin: string; profile: string }) => a.origin === b.origin && a.profile === b.profile;
-const fill = (s: Suggestion): PromptDraft => ({ text: s.text, base: s, edited: false, own: s.text === s.request, pending: null, kept: false });
+/** Só o texto gerado mudou (issue lida, modelo carregado): nada que a pessoa escolheu ou escreveu. */
+const sameChoice = (a: Suggestion, b: Suggestion) => sameSource(a, b) && a.request === b.request;
+const fill = (s: Suggestion): PromptDraft => ({ text: s.text, base: s, edited: false, pending: null, kept: false });
 
-/**
- * O que a pessoa escreveu por conta própria e dá para levar a outra sugestão
- * sem perder nada: o pedido livre inteiro, ou o que ela acrescentou no fim da
- * sugestão. Edição no meio do texto não dá para separar: `null`.
- */
-function carried(d: PromptDraft): string | null {
-  if (d.own) return d.text.trim();
-  if (d.base.text && d.text.startsWith(d.base.text)) return (d.base.request + d.text.slice(d.base.text.length)).trim();
-  return null;
-}
+/** A origem, o perfil ou o pedido mudou depois da edição: a pessoa escolhe antes de abrir. */
+export const mustChoose = (d: PromptDraft): boolean => !!d.pending && !sameChoice(d.pending, d.base);
 
-/**
- * Pedido da pessoa para montar a sugestão de `origin` e `profile`. Com os
- * mesmos do texto atual, o pedido que a sugestão já levou (assim nada muda
- * enquanto ela digita). Trocando o perfil, o que ela escreveu vai junto;
- * trocando a origem, só o pedido livre (um acréscimo ao pedido do card A foi
- * escrito para A e não segue sozinho para B).
- */
-export function requestFor(d: PromptDraft, origin: string, profile: string): string {
-  if (sameSource(d.base, { origin, profile })) return d.base.request;
-  if (d.own) return d.text.trim();
-  if (origin === d.base.origin) return carried(d) ?? d.base.request;
-  return d.base.request;
-}
-
-/** A origem ou o perfil mudou depois da edição: a pessoa escolhe antes de abrir. */
-export const mustChoose = (d: PromptDraft): boolean => !!d.pending && !sameSource(d.pending, d.base);
-
-/** Há uma sugestão diferente do texto para voltar (o pedido livre é o próprio texto da pessoa). */
-export const canRestore = (d: PromptDraft): boolean => !!d.pending || (d.edited && !d.own);
+/** Há uma sugestão diferente do texto para voltar. */
+export const canRestore = (d: PromptDraft): boolean => !!d.pending || d.edited;
 
 /** Texto do editor; null se está vazio. */
 export const finalPrompt = (d: PromptDraft): string | null => d.text.trim() || null;
@@ -98,8 +73,15 @@ export function promptToSend(d: PromptDraft, originPrompt: boolean): string | nu
   return finalPrompt(d);
 }
 
-/** Plano da tarefa com o texto do editor no lugar de modelo, perfil e pedido. */
-export const draftPlan = (plan: TaskPlan, d: PromptDraft, launch: Launch): TaskPlan => ({ ...plan, launch, firstPrompt: promptToSend(d, !!plan.prompt) });
+/**
+ * Plano da tarefa com o texto do editor no lugar de modelo, perfil e pedido.
+ * Os anexos entram no fim pelo caminho inteiro: a pasta da tarefa ainda não
+ * existe, e um arquivo do projeto pode não estar na worktree nova.
+ */
+export function draftPlan(plan: TaskPlan, d: PromptDraft, launch: Launch, files: string[] = []): TaskPlan {
+  const text = files.length ? finalPrompt(d) : promptToSend(d, !!plan.prompt);
+  return { ...plan, launch, firstPrompt: files.length ? withAttachments(text ?? "", files.map((f) => attachmentRef(f, f))) : text };
+}
 
 /** Acima disto o pedido chega perto do limite da linha de comando do Windows (~32 mil caracteres com o resto do comando). */
 export const PROMPT_SOFT_LIMIT = 24_000;
@@ -114,19 +96,13 @@ export function promptDraft(d: PromptDraft, action: DraftAction): PromptDraft {
       if (!sameSource(s, action)) return d;
       if (same(s, d.base)) return d.pending ? { ...d, pending: null } : d;
       if (!d.edited) return fill(s);
-      if (sameSource(s, d.base)) {
-        // Mesma origem e mesmo perfil (nome digitado, issue lida, modelo carregado): o texto fica.
-        if (d.kept) return { ...d, base: s, edited: d.text !== s.text, pending: null };
-      } else {
-        // A sugestão nova já leva tudo o que a pessoa escreveu: nada se perde, não há o que escolher.
-        const own = carried(d);
-        if (own !== null && s.request === own && (d.own || s.origin === d.base.origin)) return fill(s);
-      }
+      // Aqui não há escolha: o texto já é o da sugestão nova, ou só o texto gerado mudou e a pessoa já disse que fica com o dela.
+      if (d.text === s.text) return fill(s);
+      if (d.kept && sameChoice(s, d.base)) return { ...d, base: s, pending: null };
       return d.pending && same(s, d.pending) ? d : { ...d, pending: s };
     }
     case "keep":
-      // O texto mantido é uma edição da sugestão antiga, não um pedido livre.
-      return d.pending ? { ...d, base: d.pending, pending: null, edited: d.text !== d.pending.text, own: false, kept: true } : d;
+      return d.pending ? { ...d, base: d.pending, pending: null, edited: d.text !== d.pending.text, kept: true } : d;
     case "use":
       return d.pending ? fill(d.pending) : d;
     case "restore":

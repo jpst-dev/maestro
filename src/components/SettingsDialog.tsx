@@ -27,6 +27,8 @@ import { DEFAULT_GITHUB_URL, DEFAULT_GITLAB_URL, expiryWarning, type TokenInfo }
 type Props = {
   /** Onde registrar a pergunta de saída, para quem fecha as Configurações por fora. */
   leaveRef?: React.MutableRefObject<LeaveGuard | null>;
+  /** Seção em que as Configurações abrem. */
+  start?: Section;
   settings: Settings;
   /** Tokens guardados (null = não conectado). */
   gitlab: TokenInfo | null;
@@ -52,7 +54,7 @@ type Props = {
 
 const SHORTCUTS: [string, string][] = [
   ["T", "Nova tarefa"],
-  ["K", "Buscar sessão"],
+  ["K", "Buscar tarefa, MR, card ou ação (no terminal, Ctrl+Shift+K)"],
   ["W", "Fechar a aba (na do Claude, a sessão)"],
   ["1…9", "Ir para a sessão 1 a 9"],
   ["M", "Alternar entre Conversa e Terminal"],
@@ -71,8 +73,8 @@ const FIXED_SHORTCUTS: [string, string][] = [
   ["Ctrl+Shift+`", "Novo terminal na pasta da sessão"],
 ];
 
-type Section = "general" | "profiles" | "prompts" | "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
-const SECTIONS: [Section, string, () => React.ReactElement][] = [
+export type Section = "general" | "profiles" | "prompts" | "sessions" | "tasks" | "integrations" | "shortcuts" | "support" | "about";
+export const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["general", "Geral", ThemeIcon],
   ["sessions", "Sessões", ClaudeIcon],
   ["tasks", "Tarefas", NewTaskIcon],
@@ -94,11 +96,13 @@ const SECTION_NOTE: Partial<Record<Section, string>> = {
   integrations: "Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo.",
 };
 
-export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef }: Props) {
+export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef, start = "general" }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const [section, setSection] = useState<Section>("general");
+  const [section, setSection] = useState<Section>(start);
   const [agentProfiles, setAgentProfiles] = useState(settings.agentProfiles);
   const [theme, setTheme] = useState(settings.theme);
+  // O tema também muda pelo Ctrl+K, com as Configurações abertas.
+  useEffect(() => setTheme(settings.theme), [settings.theme]);
   const [claudeArgs, setClaudeArgs] = useState(settings.claudeArgs);
   const [codexArgs, setCodexArgs] = useState(settings.codexArgs);
   const [codexModel, setCodexModel] = useState(settings.codexModel);

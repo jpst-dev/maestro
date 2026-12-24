@@ -1,17 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { planTask } from "./source";
-import { canRestore, draftPlan, emptyDraft, finalPrompt, mustChoose, promptDraft, promptToSend, requestFor, tooLong, type PromptDraft, type Suggestion } from "./promptDraft";
+import { canRestore, draftPlan, emptyDraft, finalPrompt, mustChoose, promptDraft, promptToSend, tooLong, type PromptDraft, type Suggestion } from "./promptDraft";
 
 const s = (origin: string, text: string, request = "", profile = ""): Suggestion => ({ origin, profile, text, request });
 const suggest = (d: PromptDraft, sug: Suggestion, current: { origin: string; profile: string } = sug) =>
   promptDraft(d, { type: "suggest", origin: current.origin, profile: current.profile, suggestion: sug });
 const edit = (d: PromptDraft, text: string) => promptDraft(d, { type: "edit", text });
 
-/** O que a Nova tarefa faz a cada mudança: monta a sugestão com o pedido da pessoa e manda ao rascunho. */
-function step(d: PromptDraft, origin: string, profile: string, build: (request: string) => string): PromptDraft {
-  const request = requestFor(d, origin, profile);
-  return suggest(d, { origin, profile, text: build(request), request });
-}
+/** O que a Nova tarefa faz a cada mudança: monta a sugestão com o que está no campo principal e manda ao rascunho. */
+const step = (d: PromptDraft, origin: string, profile: string, request: string, build: (request: string) => string): PromptDraft =>
+  suggest(d, { origin, profile, text: build(request), request });
 const INV = "Investigue.";
 const REV = "Revise.";
 /** Sem origem: instruções do perfil e, se houver, o pedido (como `withRequest`). */
@@ -134,8 +132,6 @@ describe("promptDraft", () => {
     expect(canRestore(a)).toBe(false);
     expect(canRestore(edit(a, "Leia PF-1 hoje."))).toBe(true);
     expect(canRestore(edit(a, ""))).toBe(true);
-    // Pedido livre: não há sugestão, o texto é da pessoa.
-    expect(canRestore(edit(emptyDraft, "corrige o login "))).toBe(false);
   });
 
   it("preserva quebras de linha e espaços internos no texto final", () => {
@@ -148,101 +144,56 @@ describe("promptDraft", () => {
   });
 });
 
-describe("pedido livre e perfil (sem origem)", () => {
-  const livre = (d: PromptDraft, profile: string, instr: string) => step(d, "livre", profile, free(instr));
-  const start = livre(emptyDraft, "", "");
-
-  it("digitar o pedido não reescreve o texto nem cria sugestão", () => {
-    let d = start;
-    for (const text of ["c", "co", "corrige ", "corrige o login"]) {
-      d = livre(edit(d, text), "", "");
-      expect(d.text).toBe(text);
-      expect(d.pending).toBeNull();
-    }
-    expect(canRestore(d)).toBe(false);
+describe("o pedido escrito no campo principal", () => {
+  it("vai para o Claude como está, e o perfil entra antes dele", () => {
+    let d = emptyDraft;
+    for (const text of ["c", "corrige ", "corrige o login"]) d = step(d, "livre", "", text, free(""));
+    expect(d).toMatchObject({ text: "corrige o login", edited: false, pending: null });
     expect(promptToSend(d, false)).toBe("corrige o login");
+    d = step(d, "livre", "investigar", "corrige o login", free(INV));
+    expect(d.text).toBe("Investigue.\n\nO que eu quero nesta tarefa: corrige o login");
+    expect(step(d, "livre", "", "corrige o login", free("")).text).toBe("corrige o login");
   });
 
-  it("pedido digitado e depois o perfil: junta os dois sem pedir escolha", () => {
-    const typed = livre(edit(start, "corrige o login"), "", "");
-    const withProfile = livre(typed, "investigar", INV);
-    expect(withProfile).toMatchObject({ text: "Investigue.\n\nO que eu quero nesta tarefa: corrige o login", edited: false, pending: null });
-    // Trocar de perfil leva o pedido junto; remover devolve só o pedido.
-    expect(livre(withProfile, "revisar", REV).text).toBe("Revise.\n\nO que eu quero nesta tarefa: corrige o login");
-    const removed = livre(withProfile, "", "");
-    expect(removed).toMatchObject({ text: "corrige o login", edited: false });
-    // Volta a ser pedido livre: o que for digitado agora acompanha o próximo perfil.
-    expect(livre(edit(removed, "corrige o login SSO"), "revisar", REV).text).toBe("Revise.\n\nO que eu quero nesta tarefa: corrige o login SSO");
+  it("só o perfil, sem pedido: as instruções aparecem, mas não vão sozinhas", () => {
+    const d = step(emptyDraft, "livre", "investigar", "", free(INV));
+    expect(d.text).toBe("Investigue.");
+    expect(promptToSend(d, false)).toBeNull();
+    expect(promptToSend(step(d, "livre", "investigar", "corrige", free(INV)), false)).toContain("corrige");
   });
 
-  it("perfil escolhido ANTES de digitar: as instruções aparecem e o texto não é reescrito durante a digitação", () => {
-    const profiled = livre(start, "investigar", INV);
-    expect(profiled).toMatchObject({ text: "Investigue.", edited: false });
-    // Só as instruções, sem pedido da pessoa: não são enviadas sozinhas.
-    expect(promptToSend(profiled, false)).toBeNull();
-    let d = profiled;
-    for (const text of ["Investigue.\n\nc", "Investigue.\n\ncorrige", "Investigue.\n\ncorrige o login"]) {
-      d = livre(edit(d, text), "investigar", INV);
-      expect(d.text).toBe(text);
-      expect(d.pending).toBeNull();
-    }
-    expect(promptToSend(d, false)).toBe("Investigue.\n\ncorrige o login");
-    // Restaurar volta às instruções do perfil (a sugestão), não a um pedaço do pedido.
-    expect(promptDraft(d, { type: "restore" }).text).toBe("Investigue.");
-    // Trocar de perfil leva junto o que foi escrito depois das instruções, sem pedir escolha.
-    const swapped = livre(d, "revisar", REV);
-    expect(swapped).toMatchObject({ text: "Revise.\n\nO que eu quero nesta tarefa: corrige o login", edited: false, pending: null });
+  it("entra na sugestão do card, e trocar o perfil ou o card leva junto", () => {
+    const a = step(emptyDraft, "card:PF-1", "", "foque no backend", card("PF-1"));
+    expect(a.text).toBe("Leia PF-1.\n\nO que eu quero nesta tarefa: foque no backend");
+    expect(step(a, "card:PF-1", "revisar", "foque no backend", card("PF-1", REV)).text).toBe("Leia PF-1.\n\nRevise.\n\nO que eu quero nesta tarefa: foque no backend");
   });
 
-  it("edição no meio das instruções do perfil: trocar o perfil pede a escolha", () => {
-    const d = edit(livre(start, "investigar", INV), "Investigue com calma.\n\ncorrige o login");
-    const swapped = livre(d, "revisar", REV);
-    expect(swapped.text).toBe("Investigue com calma.\n\ncorrige o login");
-    expect(mustChoose(swapped)).toBe(true);
-  });
-});
-
-describe("origem e pedido da pessoa", () => {
-  it("pedido livre e depois a origem: o pedido entra na sugestão do card", () => {
-    const typed = edit(step(emptyDraft, "livre", "", free("")), "foque no backend");
-    const withCard = step(typed, "card:PF-1", "", card("PF-1"));
-    expect(withCard).toMatchObject({ text: "Leia PF-1.\n\nO que eu quero nesta tarefa: foque no backend", edited: false, pending: null });
+  it("mudar o pedido depois de editar o texto final exige a escolha: senão ele ficaria de fora sem aviso", () => {
+    const edited = edit(step(emptyDraft, "card:PF-1", "", "foque no backend", card("PF-1")), "Leia PF-1 e mexa só no frete.");
+    const changed = step(edited, "card:PF-1", "", "foque no front", card("PF-1"));
+    expect(changed.text).toBe("Leia PF-1 e mexa só no frete.");
+    expect(mustChoose(changed)).toBe(true);
+    // Mesmo depois de já ter escolhido manter.
+    const kept = promptDraft(changed, { type: "keep" });
+    expect(mustChoose(kept)).toBe(false);
+    expect(mustChoose(step(kept, "card:PF-1", "", "foque no front e no CSS", card("PF-1")))).toBe(true);
+    // Voltar ao pedido de antes desfaz a pendência.
+    expect(step(changed, "card:PF-1", "", "foque no backend", card("PF-1")).pending).toBeNull();
   });
 
-  it("texto acrescentado no fim da sugestão do card acompanha a troca de perfil, mas não a troca de card", () => {
-    const base = step(emptyDraft, "card:PF-1", "investigar", card("PF-1", INV));
-    const appended = edit(base, `${base.text}\n\nFoque no frete.`);
-    // Mesmo card, outro perfil: nada se perde, sem escolha.
-    expect(step(appended, "card:PF-1", "revisar", card("PF-1", REV))).toMatchObject({
-      text: "Leia PF-1.\n\nRevise.\n\nO que eu quero nesta tarefa: Foque no frete.",
-      edited: false,
-      pending: null,
-    });
-    // Outro card: o acréscimo foi escrito para o PF-1, então a pessoa escolhe.
-    const other = step(appended, "card:PF-2", "investigar", card("PF-2", INV));
-    expect(other.text).toBe(appended.text);
-    expect(mustChoose(other)).toBe(true);
-    expect(other.pending?.text).toBe("Leia PF-2.\n\nInvestigue.");
-  });
-
-  it("manter o texto do card A, limpar a origem e colar o card B: o texto de A não entra em B sem escolha", () => {
-    const a = edit(step(emptyDraft, "card:PF-1", "", card("PF-1")), "Leia PF-1 e mexa só no frete.");
-    const cleared = step(a, "livre", "", free(""));
+  it("texto editado para o card A não entra no card B sem escolha", () => {
+    const a = edit(step(emptyDraft, "card:PF-1", "", "", card("PF-1")), "Leia PF-1 e mexa só no frete.");
+    const cleared = step(a, "livre", "", "", free(""));
     expect(mustChoose(cleared)).toBe(true);
-    const kept = promptDraft(cleared, { type: "keep" });
-    // Continua sendo um texto editado, não um pedido livre.
-    const still = step(kept, "livre", "", free(""));
-    expect(still.text).toBe("Leia PF-1 e mexa só no frete.");
-    const b = step(still, "card:PF-2", "", card("PF-2"));
+    const b = step(promptDraft(cleared, { type: "keep" }), "card:PF-2", "", "", card("PF-2"));
     expect(b.text).toBe("Leia PF-1 e mexa só no frete.");
     expect(b.pending?.text).toBe("Leia PF-2.");
     expect(mustChoose(b)).toBe(true);
   });
 
-  it("sugestão montada com um pedido antigo não apaga o que foi digitado depois", () => {
-    const typed = edit(step(emptyDraft, "livre", "", free("")), "corrige o login");
-    const stale = suggest(typed, s("livre", "Investigue.\n\nO que eu quero nesta tarefa: corrige", "corrige", "investigar"));
-    expect(stale.text).toBe("corrige o login");
+  it("editado até ficar igual à sugestão nova: nada a escolher", () => {
+    const a = edit(step(emptyDraft, "card:PF-1", "", "", card("PF-1")), "Leia PF-2.");
+    expect(step(a, "card:PF-2", "", "", card("PF-2"))).toMatchObject({ text: "Leia PF-2.", edited: false, pending: null });
   });
 });
 
@@ -267,5 +218,13 @@ describe("plano da abertura a partir do rascunho", () => {
     expect(draftPlan(livre, edit(profiled, "Investigue.\n\ncorrige o login"), launch).firstPrompt).toBe("Investigue.\n\ncorrige o login");
     expect(draftPlan(livre, edit(emptyDraft, "corrige o login"), launch).firstPrompt).toBe("corrige o login");
     expect(draftPlan(livre, emptyDraft, launch).firstPrompt).toBeNull();
+  });
+
+  it("anexos entram no fim do texto, pelo caminho inteiro", () => {
+    const d = suggest(emptyDraft, s("jira:LOJA-876", jira.prompt!));
+    const files = ["C:\\Users\\ana\\tela 1.png", "/home/ana/log.txt"];
+    expect(draftPlan(jira, d, launch, files).firstPrompt).toBe(`${jira.prompt}\n\n@"C:/Users/ana/tela 1.png" @/home/ana/log.txt`);
+    // Sem texto, vão só eles: a pessoa anexou de propósito.
+    expect(draftPlan(planTask("Tarefa", null), emptyDraft, launch, files.slice(1)).firstPrompt).toBe("@/home/ana/log.txt");
   });
 });

@@ -15,6 +15,8 @@ import "./styles.css";
 import "./styles/sidebar.css";
 import "./styles/tasks.css";
 import "./styles/pdd.css";
+import "./styles/palette.css";
+import "./styles/new-task.css";
 import "./styles/inbox.css";
 import "./styles/lists.css";
 import "./styles/cards.css";

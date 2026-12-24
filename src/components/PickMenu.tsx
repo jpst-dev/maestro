@@ -12,11 +12,15 @@ type Props = {
   onPick: (id: string) => void;
   /** Escolha diferente da inicial: o botão fica marcado. */
   active?: boolean;
+  /** Dica do botão, para quando só o valor aparece nele. */
+  tip?: string;
+  /** Aviso no pé do menu; o botão fica com a cor de atenção. */
+  warning?: ReactNode;
   children: ReactNode;
 };
 
 /** Botão com uma escolha entre várias, num menu. Setas andam, Enter escolhe, Esc fecha. */
-export function PickMenu({ label, options, value, onPick, active, children }: Props) {
+export function PickMenu({ label, options, value, onPick, active, tip, warning, children }: Props) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -26,7 +30,7 @@ export function PickMenu({ label, options, value, onPick, active, children }: Pr
   const close = () => { setOpen(false); button.current?.focus(); };
   return (
     <>
-      <button ref={button} type="button" className="btn btn-quiet btn-small pick" aria-haspopup="menu" aria-expanded={open} data-active={active || undefined} onClick={() => setOpen(!open)}>
+      <button ref={button} type="button" className="btn btn-quiet btn-small pick" aria-haspopup="menu" aria-expanded={open} data-active={active || undefined} data-warn={!!warning || undefined} data-tip={open ? undefined : tip} onClick={() => setOpen(!open)}>
         {children}<DropdownIcon />
       </button>
       {open && (
@@ -48,6 +52,7 @@ export function PickMenu({ label, options, value, onPick, active, children }: Pr
               </Fragment>
             ))}
           </div>
+          {warning && <div className="pick-warning">{warning}</div>}
         </Popover>
       )}
     </>

@@ -1,0 +1,14 @@
+/* Ctrl+K: um campo e a lista, perto do topo da janela, onde o olho já está. */
+.dialog.palette { width: min(640px, calc(100vw - 32px)); max-width: none; max-height: min(560px, calc(88vh - var(--space-4))); margin-top: min(12vh, 96px); padding: 0; overflow: hidden; background: var(--raised); }
+.palette[open] { display: flex; flex-direction: column; }
+.palette-field { display: flex; align-items: center; gap: var(--space-3); flex-shrink: 0; height: 52px; padding: 0 var(--space-4); border-bottom: 1px solid var(--border); color: var(--muted); }
+.palette-field svg { flex-shrink: 0; }
+.dialog .palette-field input { flex: 1; min-width: 0; height: 100%; padding: 0; border: none; outline: none; background: transparent; color: var(--text); font-size: var(--text-lg); }
+.palette-field input::placeholder { color: var(--muted); }
+.palette-list { display: flex; flex-direction: column; min-height: 0; padding: var(--space-2); overflow-y: auto; }
+.palette-list button { display: flex; align-items: center; gap: var(--space-3); flex-shrink: 0; min-height: 36px; padding: 0 var(--space-3); border: none; border-radius: var(--radius); background-color: transparent; color: var(--text); font-size: var(--text-md); text-align: left; cursor: pointer; }
+.palette-list button[aria-selected="true"] { background-color: var(--selected); }
+.palette-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 18px; color: var(--muted); }
+.palette-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-note { flex: 0 1 auto; max-width: 45%; overflow: hidden; color: var(--muted); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
+.dialog .palette-empty { margin: 0; padding: var(--space-4); color: var(--muted); }

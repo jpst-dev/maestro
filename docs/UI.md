@@ -170,8 +170,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Campos:** rótulo acima, dica abaixo (`.hint`, `--muted`), "[Opcional]" no
   rótulo quando for o caso. Erro em `.error` logo acima das ações.
 - **Barra lateral:** de cima para baixo: marca e botão de recolher, Nova tarefa
-  ao lado da busca (Ctrl+Shift+K; acha por título, branch, chave ou projeto, sem
-  ligar para acento), linhas Precisa de você (com a contagem) / Tarefas /
+  ao lado de Buscar (abre o Ctrl+K), linhas Precisa de você (com a contagem) / Tarefas /
   MRs (contagem cinza: `.nav-count[data-calm]`, não pede nada) / Cards / Automações,
   a árvore e o pé. Fundo `--selected` na linha escolhida, sem faixa.
 - **Árvore da lateral:** cada nível traz o número do card. PDD e Bug (`.work-toggle`): título em
@@ -185,6 +184,15 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Estado da tarefa:** vem de `taskState` (`lib/taskState`), que lê a mesma fila de
   Precisa de você e a linha do tempo. Não calcule estado em outro lugar. Cores: âmbar decidir,
   vermelho quebrou, lilás conversa, verde pronto, azul andando, cinza esperando.
+- **Ctrl+K (`CommandPalette`, regra em `lib/palette`):** um campo e uma lista de até
+  12 linhas: ícone, nome, detalhe em cinza à direita. O foco fica no campo; setas
+  escolhem, Enter abre, Esc fecha. Página ou ação nova do app entra na lista de ações.
+- **Nova tarefa (`NewTaskDialog`, `new-task.css`):** um campo de texto só, sem rótulo
+  por cima; o que foi reconhecido aparece em `.found` (número, título, tipo e status).
+  As escolhas de como abrir são botões pequenos numa linha (`PickMenu` para uma lista,
+  `ChipPop` para um painel), com o valor atual no próprio botão. Aviso sobre uma escolha
+  fica no pé do menu dela (`.pick-warning`) e o botão ganha a cor de atenção. A janela
+  fica presa no topo e só cresce para baixo; o rodapé nunca rola.
 - **Pé da lateral (`SidebarFoot`):** uso do plano (5 h e semana: barra de 30 px e %; neutra
   até 70%, `--attention` até 90%, `--danger` acima; reinício e hora da leitura na
   dica), Configurações e, quando há versão nova, uma linha "Atualizar para X" em cima.

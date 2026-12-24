@@ -770,7 +770,6 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .chat-menu-name { flex: none; min-width: 160px; font-size: var(--text-md); }
 .chat-menu-desc { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); }
 
-
 .browser { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .browser-bar { display: flex; align-items: center; gap: var(--space-0); padding: var(--space-2); border-bottom: 1px solid var(--border); }
 .browser-url { flex: 1; min-width: 0; height: var(--control-sm); margin: 0 var(--space-1); padding: 0 var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-deep); color: var(--text); font-size: var(--text-sm); }
@@ -1178,12 +1177,6 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .dialog .recipe { display: flex; flex-direction: column; margin-top: var(--space-4); padding-top: var(--space-1); border-top: 1px solid var(--border); }
 .dialog .recipe-head { display: flex; align-items: center; justify-content: space-between; }
 
-/* Nova tarefa: origem lida */
-.source-hint { line-height: 1.4; }
-.source-kind { color: var(--accent); font-weight: 600; }
-.source-title { color: var(--text); }
-.source-error { color: var(--danger-text); }
-
 /* Projeto: cor e sigla */
 .swatches { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .swatch { width: var(--control-md); height: var(--control-md); padding: 0; border: 2px solid transparent; border-radius: var(--radius); cursor: pointer; }
@@ -1364,8 +1357,6 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .profile-fields > label:first-child { margin-top: 0; }
 .profile-fields textarea { line-height: 1.55; }
 .profile-prompt { margin-top: var(--space-2); padding: var(--space-3); background: var(--bg-deep); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; line-height: 1.5; }
-.profile-origins { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-top: var(--space-2); color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
-.profile-origins [data-origin="cli"] { color: var(--attention-text); }
 .dialog textarea.task-request { min-height: 72px; font-family: var(--font-ui); }
 /* Primeiro pedido da Nova tarefa: editor único, com contador, restaurar e expandir. */
 .prompt-editor-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--space-3); }
@@ -1466,18 +1457,8 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .summary-shell-out { max-height: 220px; margin: var(--space-1) 0 0; padding: var(--space-2); overflow: auto; border-radius: var(--radius-sm); background: var(--raised); font-family: var(--font-code); font-size: var(--text-xs); line-height: 1.45; white-space: pre-wrap; word-break: break-all; }
 
 .dialog .task-launch-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.dialog .task-files { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
-.dialog .task-files .btn svg { width: 14px; height: 14px; }
 
-/* Nova tarefa: modo, modelo e esforço ficam em "Avançado", com o resumo na linha. */
-.dialog details.launch-advanced { margin-top: var(--space-2); }
-.dialog details.launch-advanced > summary { font-size: var(--text-sm); font-weight: 500; color: var(--muted); padding-bottom: 0; }
-.dialog .advanced-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--faint); }
-.dialog .advanced-sum::before { content: "· "; }
-.dialog .advanced-sum[data-warn] { color: var(--attention-text); }
-.dialog details.launch-advanced[open] .advanced-sum { display: none; }
-
-/* Campo com sugestões (cards e branches) no estilo dos menus. */
+/* Campo com sugestões no estilo dos menus. */
 .combo { position: relative; display: flex; }
 .combo input { flex: 1; min-width: 0; padding-right: calc(var(--space-3) + 24px); }
 .combo-toggle { position: absolute; right: var(--space-2); top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: none; border-radius: var(--radius-sm); background-color: transparent; color: var(--muted); cursor: pointer; }
@@ -1487,8 +1468,6 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .combo-scroll { max-height: 280px; overflow-y: auto; padding: var(--space-1); }
 .combo-list button { width: 100%; min-height: var(--control-sm); }
 .combo-list button[aria-selected="true"] { background-color: var(--selected); }
-.combo-value { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); color: var(--text); }
-.combo-note { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: var(--muted); }
 .combo-more { margin: var(--space-1) var(--space-3); }
 
 /* Revisão das alterações: comentário na linha → Claude, commit e PR/MR */
@@ -1548,25 +1527,6 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .opening-detail { color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .opening-error { color: var(--danger-text); white-space: pre-wrap; }
 .opening-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
-
-/* Nova tarefa: o destino vira uma linha que abre para trocar (como o Avançado),
-   e Abrir/Cancelar ficam presos embaixo mesmo em janela baixa (900 × 600). */
-.dialog .where-sum { color: var(--text); }
-.dialog.new-task-dialog { width: min(700px, 94vw); max-width: none; scroll-padding-bottom: calc(var(--control-lg) + var(--space-8)); }
-.new-task-dialog .field-row { align-items: flex-end; gap: var(--space-4); }
-.new-task-dialog .field-row:not(:first-of-type) { margin-top: var(--space-4); }
-.new-task-dialog .field-row label, .new-task-dialog .prompt-editor label { color: var(--text-secondary); }
-.new-task-dialog .field-row .optional { font-weight: 400; }
-.new-task-dialog .task-select:not(:only-child) { flex: 0 0 220px; }
-.new-task-dialog .field select { min-width: 0; text-overflow: ellipsis; }
-.new-task-dialog input::placeholder, .new-task-dialog textarea::placeholder,
-.new-task-dialog .advanced-sum:not([data-warn]) { color: var(--muted); }
-@media (max-width: 700px) {
-  .new-task-dialog .field-row { flex-direction: column; align-items: stretch; }
-  .new-task-dialog .field-row .field { flex: none; }
-}
-.new-task-dialog .where .choices { margin-top: var(--space-2); }
-.new-task-dialog .dialog-actions { position: sticky; bottom: calc(-1 * var(--space-5)); z-index: 1; margin-top: var(--space-4); padding: var(--space-3) 0 var(--space-5); margin-bottom: calc(-1 * var(--space-5)); background: var(--panel); border-top: 1px solid var(--border); }
 
 /* Fios abertos do MR: quem, onde e o começo do comentário. */
 .board-threads { list-style: none; margin: 0 var(--space-3) var(--space-2); padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
