@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { ChangeRequest, ChangeState } from "./board";
-import { cardRows, countCards, crState, lateParent, lateParents } from "./cardList";
+import type { CardNews } from "./cardBoard";
+import { cardNow, cardRows, countCards, crState, lateParent, lateParents, type CardRow } from "./cardList";
 import { decisionQueue } from "./decisionQueue";
 import { deliverySteps } from "./deliverySteps";
 import type { MeproCard } from "./mepro";
-import { taskState } from "./taskState";
+import { taskState, type TaskState } from "./taskState";
 
 const card = (key: string, status: string, over: Partial<MeproCard> = {}): MeproCard => ({
   key, titulo: `Título ${key}`, tipo: "Tarefa", status, statusCategoria: /To Do|Ready for Dev/.test(status) ? "todo" : status === "Concluído" ? "done" : "in_progress",
@@ -168,4 +169,37 @@ it("o ponto do MR resume o estado dele em uma cor e uma palavra", () => {
   expect(crState(cr({ review: "approved" }))).toEqual({ tone: "success", text: "Aprovado" });
   expect(crState(cr({ draft: true }))).toEqual({ tone: "calm", text: "Rascunho" });
   expect(crState(cr())).toEqual({ tone: "calm", text: "Esperando revisão" });
+});
+
+describe("cardNow", () => {
+  const base: CardRow = { key: "PF-1", card: null, session: null, group: "dev", back: null, late: null, movable: true, here: null, cr: null };
+  const state = (over: Partial<TaskState>): TaskState => ({ situation: "idle", tone: "calm", icon: "ready", label: "Pronta", brief: "Pronta", ...over });
+  const cr = (over = {}) => ({ provider: "gitlab", number: 7, state: "open", draft: false, targetBranch: "develop", review: "pending", ci: "passed", ...over }) as unknown as ChangeRequest;
+  const last: CardNews = { key: "PF-1", author: "Paula Nunes", at: "2026-12-24T10:00:00Z", body: "Ainda sai errado", comments: { n: 2, more: false }, files: { n: 1, more: false } };
+  const of = (row: Partial<CardRow>, talk: { last?: CardNews; fresh?: boolean; me?: string } = {}) => {
+    const now = cardNow({ ...base, ...row }, { me: "Ana", ...talk });
+    return now && [now.tone, now.text, now.ref ?? now.said ?? ""];
+  };
+
+  it("de volta do QA, vale o que o colega escreveu; o meu comentário não", () => {
+    const back = { group: "back", back: "qa", here: state({ situation: "you", icon: "qa", label: "Voltou do QA", brief: "Voltou do QA" }), cr: cr() } as const;
+    expect(of(back, { last })).toEqual(["danger", "Paula comentou", "Ainda sai errado"]);
+    expect(of(back, { last: { ...last, author: "Ana" } })).toEqual(["calm", "Esperando revisão", "!7"]);
+  });
+  it("comentário novo vem antes da tarefa; o já visto não", () => {
+    const row = { here: state({ situation: "work", tone: "run", icon: "work", label: "Trabalhando", brief: "Trabalhando" }) };
+    expect(of(row, { last, fresh: true })).toEqual(["talk", "Paula comentou", "Ainda sai errado"]);
+    expect(of(row, { last })).toEqual(["run", "Trabalhando", "1 anexo, 2 comentários"]);
+  });
+  it("a tarefa parada dá lugar ao MR, e o que entrou diz em que branch", () => {
+    expect(of({ here: state({}), cr: cr({ ci: "failed" }) })).toEqual(["danger", "CI falhou", "!7"]);
+    expect(of({ here: state({}), cr: cr({ state: "merged" }) })).toEqual(["calm", "Entrou em develop", "!7"]);
+    expect(of({ here: state({}) })).toEqual(["calm", "Aberta, parada", ""]);
+    expect(of({ here: state({ situation: "merge", tone: "success", icon: "merge", brief: "Falta o merge" }), cr: cr() })).toEqual(["success", "Falta o merge", "!7"]);
+  });
+  it("sem tarefa: só o que o ME.PRO garante", () => {
+    expect(of({}, { last })).toEqual(["calm", "Sem tarefa no Maestro", "1 anexo, 2 comentários"]);
+    expect(of({ group: "released" }, { last })).toEqual(["success", "O QA aprovou", "Paula: Ainda sai errado"]);
+    expect(of({ group: "done" })).toBeNull();
+  });
 });

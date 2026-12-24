@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { groupOf, lateParents, type CardRow } from "../lib/cardList";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { cardNow, groupOf, lateParents, type CardRow } from "../lib/cardList";
 import {
-  CARD_SECTIONS, CARD_STAGE, SECTION_HINT, SECTION_TAB, cardLanes, cardOrigin, cardStages, categoryOf, currentSprint, dropStatus, inScope, loadSeen, saveSeen, sectionName, sectionOf, stageOfGroup, unseen,
+  CARD_SECTIONS, SECTION_HINT, cardLanes, cardOrigin, categoryOf, currentSprint, inScope, loadSeen, saveSeen, sectionName, sectionOf, stageOfGroup, unseen,
   type CardLane, type CardNews, type CardOrigin, type CardSection, type CardStage,
 } from "../lib/cardBoard";
 import type { MeproCard } from "../lib/mepro";
@@ -9,16 +9,15 @@ import { moveFocus } from "../lib/moveFocus";
 import { cardProject } from "../lib/newTask";
 import { displayTitle } from "../lib/projects";
 import { matchesSearch } from "../lib/search";
-import { useCardDrag } from "../lib/useCardDrag";
 import { useNow } from "../lib/useNow";
 import { whereOf } from "../lib/work";
 import type { Project, Session } from "../types";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { MeMark } from "./Brand";
-import { CardLine } from "./CardLine";
+import { CardItem, CardLine } from "./CardLine";
 import { CardPane, type CardActions, type CardDetails } from "./CardPane";
-import type { CardView } from "./CardParts";
-import { CardTile } from "./CardTile";
-import { BoardIcon, BugIcon, CardNavIcon, ChevronIcon, CloseIcon, GroupRowsIcon, MoreIcon, PddIcon, RefreshIcon, SearchIcon, StageBackIcon, StageDevIcon, StageDoneIcon, StageQaIcon, StageReviewIcon, StageTodoIcon, StoryIcon } from "./Icons";
+import { CardType, type CardView } from "./CardParts";
+import { CardNavIcon, ChevronIcon, CloseIcon, MoreIcon, RefreshIcon, SearchIcon, StageBackIcon, StageDevIcon, StageDoneIcon, StageQaIcon, StageReviewIcon, StageTodoIcon } from "./Icons";
 import { PageHeader } from "./PageHeader";
 import { PickMenu, type PickOption } from "./PickMenu";
 
@@ -50,15 +49,15 @@ export type CardsProps = CardActions & {
   onParent: (parent: string, child: string, status: string) => void;
   railOnly: boolean;
   readNotice?: ReactNode;
-  /** Lê a descrição e os comentários de um card. Só no clique. */
-  read: (key: string, jira: boolean) => Promise<CardDetails>;
+  /** Lê o card inteiro, ou só os comentários. Só no clique. */
+  read: (key: string, jira: boolean, only?: "comments") => Promise<CardDetails>;
   publish: (key: string, text: string) => Promise<void>;
   /** Card que outra página pediu para abrir; atendido, `onAsked` limpa o pedido. */
   asked?: string | null;
   onAsked?: () => void;
 };
 
-type Filter = CardSection | "all" | "late" | "bugs";
+type Filter = "all" | "you" | "late" | "bugs";
 type Reading = { details: CardDetails; reading: boolean; error: string | null };
 type Toast = { text: string; undo?: { key: string; to: string } };
 const GROUPS: PickOption[] = [{ id: "stage", label: "Etapa" }, { id: "work", label: "PDD e Bug" }];
@@ -80,14 +79,13 @@ function loadClosed(): ReadonlySet<string> {
 const drafts = new Map<string, string>();
 
 /**
- * Cards no ME.PRO: os meus e os das tarefas abertas, em lista ou em quadro, na
- * etapa em que o ME.PRO diz que estão, com o próximo passo de cada um. O card
- * abre ao lado.
+ * Cards no ME.PRO: os meus e os das tarefas abertas, na etapa em que o ME.PRO
+ * diz que estão, com o que acontece agora e o próximo passo de cada um. O card
+ * abre ao lado e a lista encolhe.
  */
 export function Cards(p: CardsProps) {
   const now = useNow();
   const mepro = p.tracker === "ME.PRO";
-  const [layout, setLayout] = useState(() => (localStorage.getItem("cardsLayout") === "board" ? "board" : "list"));
   const [group, setGroup] = useState(() => (localStorage.getItem("cardsGroup") === "work" ? "work" : "stage"));
   const [scope, setScope] = useState(() => (localStorage.getItem("cardsScope") === "all" ? "all" : "sprint"));
   const [tab, setTab] = useState<Filter>("all");
@@ -113,11 +111,8 @@ export function Cards(p: CardsProps) {
     const id = r.session?.projectId ?? cardProject(r.card?.titulo ?? null, p.projects);
     return p.projects.find((x) => x.id === id);
   };
-  const titleOf = (r: CardRow) => {
-    const s = r.session?.kind === "maestro" ? null : r.session;
-    const card = r.card?.titulo ?? undefined;
-    return displayTitle(s && !(card && s.title === s.branch) ? s.title : card ?? r.key, r.key, projectOf(r)?.name, card);
-  };
+  // Aqui a página é do card: vale o título dele, não o que a tarefa ganhou no Maestro.
+  const titleOf = (r: CardRow) => displayTitle(r.card?.titulo || (r.session?.kind === "maestro" ? null : r.session?.title) || r.key, r.key, projectOf(r)?.name, r.card?.titulo ?? undefined);
   const originOf = (r: CardRow): CardOrigin | null => {
     const own = r.card && cardOrigin(r.card, known);
     if (own) return own;
@@ -126,9 +121,9 @@ export function Cards(p: CardsProps) {
     return w ? { work: w.work, title: w.workTitle, story: w.story && w.story.key !== r.key ? w.story : null } : null;
   };
   const me = p.rows.find((r) => r.card?.updatedAt)?.card?.responsavelNome ?? p.rows.find((r) => !r.session && r.card)?.card?.responsavelNome ?? null;
+  const freshOf = (key: string) => unseen(p.news[key], me, seen, now);
   const viewOf = (r: CardRow): CardView => ({
-    row: r, title: titleOf(r), project: projectOf(r), origin: originOf(r), busy: r.key in moving,
-    news: unseen(p.news[r.key], me, seen, now) ? p.news[r.key] : undefined, comments: p.news[r.key]?.comments, files: p.news[r.key]?.files,
+    row: r, title: titleOf(r), project: projectOf(r), origin: originOf(r), busy: r.key in moving, now: cardNow(r, { last: p.news[r.key], fresh: freshOf(r.key), me }),
   });
 
   const sprint = mepro ? currentSprint(p.rows) : null;
@@ -136,48 +131,60 @@ export function Cards(p: CardsProps) {
   const scopeNow = sprint ? scope : "all";
   const isBug = (v: CardView) => v.row.card?.tipo === "Bug" || v.origin?.work.kind === "bug";
   const inView = scoped(scopeNow).map(viewOf);
-  const fits = (v: CardView, id: Filter) => id === "all" || (id === "late" ? !!v.row.late : id === "bugs" ? isBug(v) : sectionOf(v.row.group) === id);
+  const onYou = ({ row: r }: CardView) => !!r.back || !!r.late || r.here?.situation === "you" || r.here?.situation === "merge" || freshOf(r.key);
+  const fits = (v: CardView, id: Filter) => id === "all" || (id === "late" ? !!v.row.late : id === "bugs" ? isBug(v) : onYou(v));
   // Só o filtro que tem card; o escolhido que esvaziou volta para todos.
-  const tabs = ([...CARD_SECTIONS.map((id) => [id, SECTION_TAB[id] ?? sectionName(id)]), ["late", "Atrasados"], ...(mepro ? [["bugs", "Bugs"]] : [])] as [Filter, string][])
+  const tabs = ([["you", "Precisam de você"], ["late", "Status atrasado"], ...(mepro ? [["bugs", "Bugs"]] : [])] as [Filter, string][])
     .map(([id, name]) => ({ id, name, n: inView.filter((v) => fits(v, id)).length })).filter((t) => t.n > 0);
   const cur = tabs.some((t) => t.id === tab) ? tab : "all";
   const views = inView.filter((v) => {
     const from = [v.origin?.title, v.origin?.story?.title, v.origin?.work.key];
     return fits(v, cur)
-      && (!query.trim() || matchesSearch({ title: [v.row.key, v.title, v.row.card?.status, ...from].join(" ") } as Session, v.project, query));
+      && (!query.trim() || matchesSearch({ title: [v.row.key, v.title, v.row.session?.title, v.row.card?.status, ...from].join(" ") } as Session, v.project, query));
   });
   const byKey = new Map(views.map((v) => [v.row.key, v]));
   const rows = views.map((v) => v.row);
   const narrowed = cur !== "all" || !!query.trim();
   const inLane = mepro && group === "work";
-  const placeOf = (r: CardRow) => moving[r.key] ?? stageOfGroup(r.group);
-  const stages: CardStage[] = mepro ? cardStages(rows) : ["dev", "review", "done"];
-  const lanes: (CardLane | null)[] = inLane ? cardLanes(rows, (r) => byKey.get(r.key)!.origin) : [null];
+  const placeOf = (r: CardRow): CardSection => moving[r.key] ?? sectionOf(r.group);
+  const lanes: CardLane[] = inLane ? cardLanes(rows, (r) => byKey.get(r.key)!.origin) : [];
+  // Na ordem em que aparecem: é por ela que os botões do card aberto andam.
+  const order = inLane ? lanes.flatMap((l) => l.rows) : CARD_SECTIONS.flatMap((id) => rows.filter((r) => placeOf(r) === id));
 
-  // Um PDD ou Bug aberto pela faixa pode não ser um card meu.
+  // O PDD, a história ou um card ligado pode não ser meu.
   const outside = (key: string): CardRow => {
-    const card = known(key);
+    const card = known(key) ?? read[key]?.details.page?.card ?? null;
     return { key, card, session: p.sessions.find((s) => s.kind === "maestro" && s.work?.key === key) ?? null, group: groupOf(card, null, null), back: null, late: null, movable: false, here: null, cr: null };
   };
-  const row = selected ? p.rows.find((r) => r.key === selected) ?? outside(selected) : null;
+  const row = selected ? latest(p.rows.find((r) => r.key === selected) ?? outside(selected)) : null;
+  /** O card aberto acabou de ser lido: título e responsável vêm dele, não da última leitura da lista. */
+  function latest(r: CardRow): CardRow {
+    const card = read[r.key]?.details.page?.card;
+    return card && r.card ? { ...r, card: { ...r.card, titulo: card.titulo, responsavelNome: card.responsavelNome } } : r;
+  }
   const reader = useRef(p.read);
   reader.current = p.read;
-  const load = useCallback((key: string, jira: boolean) => {
+  const load = useCallback((key: string, jira: boolean, only?: "comments") => {
     setRead((all) => ({ ...all, [key]: { details: all[key]?.details ?? {}, reading: true, error: null } }));
-    void reader.current(key, jira).then(
-      (details) => setRead((all) => ({ ...all, [key]: { details: { ...all[key]?.details, ...details }, reading: false, error: details.error ?? null } })),
-      (error) => setRead((all) => ({ ...all, [key]: { details: all[key]?.details ?? {}, reading: false, error: error instanceof Error ? error.message : String(error) } })),
+    return reader.current(key, jira, only).then(
+      (details) => {
+        setRead((all) => ({ ...all, [key]: { details: { ...all[key]?.details, ...details }, reading: false, error: details.error ?? null } }));
+        return details.page ?? null;
+      },
+      (error) => {
+        setRead((all) => ({ ...all, [key]: { details: all[key]?.details ?? {}, reading: false, error: error instanceof Error ? error.message : String(error) } }));
+        return null;
+      },
     );
   }, []);
-  const select = (key: string) => {
-    if (selected === key) return setSelected(null);
+  const open = (key: string) => {
     setSelected(key);
     setSeen((s) => saveSeen(s, key));
-    if (!read[key]?.reading) load(key, p.rows.find((r) => r.key === key)?.session?.card?.tracker === "jira");
+    if (!read[key]?.reading) void load(key, p.rows.find((r) => r.key === key)?.session?.card?.tracker === "jira");
   };
   useEffect(() => {
     if (!p.asked) return;
-    if (selected !== p.asked) select(p.asked);
+    if (selected !== p.asked) open(p.asked);
     p.onAsked?.();
   }, [p.asked]);
   const close = useCallback(() => {
@@ -187,17 +194,19 @@ export function Cards(p: CardsProps) {
     });
   }, []);
 
+  const select = (key: string) => (selected === key ? close() : open(key));
+
   useEffect(() => {
     if (p.hidden) return;
     const onKey = (e: KeyboardEvent) => {
-      if ("cardDrag" in document.body.dataset || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || document.querySelector(".popover, dialog[open]")) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || document.querySelector(".popover, dialog[open]")) return;
       const field = (e.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable]");
       if (e.key === "/" && !field) {
         e.preventDefault();
         search.current?.focus();
       }
       // Esc fecha primeiro o card; só depois a página.
-      if (e.key === "Escape" && selected && !field?.matches("input")) {
+      if (e.key === "Escape" && selected && !field?.matches(".board-search input, .card-link input, .card-edit :is(input, textarea)")) {
         e.preventDefault();
         close();
       }
@@ -205,9 +214,9 @@ export function Cards(p: CardsProps) {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [p.hidden, selected, close]);
-  // O card aberto tira largura do quadro: a coluna dele continua à vista.
+  // A linha do card aberto continua à vista quando a lista encolhe.
   useEffect(() => {
-    if (selected) page.current?.querySelector(`article [data-card="${selected}"]`)?.closest("article")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (selected) page.current?.querySelector(`[data-card="${selected}"]`)?.closest("article")?.scrollIntoView({ block: "nearest" });
   }, [selected]);
   useEffect(() => {
     if (!toast) return;
@@ -216,58 +225,35 @@ export function Cards(p: CardsProps) {
   }, [toast]);
 
   /** Pede a mudança e só mostra como feita quando o ME.PRO confirma. */
-  const send = async (key: string, find: () => Promise<string | null>, stage: CardStage, undo?: boolean) => {
+  const setStatus = async (key: string, to: string, undo?: boolean) => {
     const card = p.rows.find((r) => r.key === key)?.card;
     if (!card || key in moving) return;
     setToast(null);
-    setMoving((all) => ({ ...all, [key]: stage }));
-    const to = await find();
-    const done = !!to && await p.onStatus(key, to);
+    setMoving((all) => ({ ...all, [key]: stageOfGroup(groupOf({ ...card, status: to, statusCategoria: categoryOf(to) }, null, null)) }));
+    const done = await p.onStatus(key, to);
     setMoving(({ [key]: _, ...rest }) => rest);
     if (done) setToast({ text: undo ? `${key} voltou para ${to}` : `${key} foi para ${to}`, undo: undo || !card.status ? undefined : { key, to: card.status } });
   };
-  const setStatus = (key: string, to: string, undo?: boolean) => {
-    const card = p.rows.find((r) => r.key === key)?.card;
-    if (card) void send(key, async () => to, stageOfGroup(groupOf({ ...card, status: to, statusCategoria: categoryOf(to) }, null, null)), undo);
-  };
-  const grab = useCardDrag((key, stage) => {
-    const r = p.rows.find((x) => x.key === key);
-    // O que voltou do QA já está em desenvolvimento, mas ainda precisa sair de Return QA.
-    if (!r?.card || (placeOf(r) === stage && !(r.back === "qa" && stage === "dev"))) return;
-    const card = r.card;
-    void send(key, async () => {
-      const targets = await p.readStatuses(card);
-      const to = targets && dropStatus(card, stage, targets);
-      if (!to) setToast({ text: targets ? `O ME.PRO não deixa levar o ${key} para “${CARD_STAGE[stage]}” agora.` : `Não deu para ler os status do ${key} agora. Ele ficou onde estava.` });
-      return to;
-    }, stage);
-  });
 
   const things = mepro ? "card" : "issue";
-  const some = (n: number) => (n ? `${n} ${things}${n === 1 ? "" : "s"}` : mepro ? "nenhum card" : "nenhuma issue");
   const canMove = (r: CardRow) => mepro && r.movable && !(r.key in moving);
   const actions: CardActions = {
-    onOpen: p.onOpen, onAgent: p.onAgent, onStart: p.onStart, onMove: p.onMove, onStatus: async (key, to) => { setStatus(key, to); return true; }, onEvidence: p.onEvidence, readStatuses: p.readStatuses,
+    onOpen: p.onOpen, onAgent: p.onAgent, onStart: p.onStart, onMove: p.onMove, onStatus: async (key, to) => { void setStatus(key, to); return true; }, onEvidence: p.onEvidence, readStatuses: p.readStatuses,
+    onMr: p.onMr, readHistory: p.readHistory, openFile: p.openFile, linkCard: p.linkCard,
+    editCard: p.editCard, findPeople: p.findPeople, readSprints: p.readSprints, attachFile: p.attachFile,
   };
   const urlOf = (r: CardRow) => r.session?.card?.key === r.key ? r.session.card.url : p.cardUrl(r.key);
   const lead = rows.find((r) => r.session && r.back)?.key;
   const steps = { onOpen: p.onOpen, onAgent: p.onAgent, onMove: p.onMove, onStart: p.onStart };
-  const line = (r: CardRow) => (
-    <CardLine key={r.key} {...steps} view={byKey.get(r.key)!} inLane={inLane} selected={selected === r.key} now={now} url={urlOf(r)} lead={r.key === lead} onSelect={() => select(r.key)}
-      readStatuses={p.readStatuses} onStatus={canMove(r) ? (to) => setStatus(r.key, to) : undefined} />
-  );
-  const columns = (list: CardRow[]) => (
-    <div className="task-columns card-columns">
-      {stages.map((stage) => {
-        const here = list.filter((r) => placeOf(r) === stage);
-        return (
-          <section key={stage} className="task-column card-column" data-stage={stage} data-drop={stage !== "other" || undefined} aria-label={`${CARD_STAGE[stage]}, ${some(here.length)}`}>
-            {here.map((r) => <CardTile key={r.key} {...steps} view={byKey.get(r.key)!} inLane={inLane} selected={selected === r.key} now={now} lead={r.key === lead} onSelect={() => select(r.key)} onGrab={canMove(r) ? (e) => grab(e, r.key) : undefined} />)}
-          </section>
-        );
-      })}
-    </div>
-  );
+  const line = (r: CardRow) => {
+    const view = byKey.get(r.key)!;
+    if (row) return <CardItem key={r.key} view={view} selected={selected === r.key} now={now} onSelect={() => select(r.key)} />;
+    const s = r.session, cr = r.cr;
+    return (
+      <CardLine key={r.key} {...steps} view={view} inLane={inLane} now={now} lead={r.key === lead} onSelect={() => select(r.key)} onMr={cr ? () => (s && p.onMr ? p.onMr(s.id) : void openUrl(cr.webUrl)) : undefined}
+        readStatuses={p.readStatuses} onStatus={canMove(r) ? (to) => void setStatus(r.key, to) : undefined} />
+    );
+  };
   // Com filtro ou busca, tudo o que foi achado fica à mostra.
   const isOpen = (id: string) => narrowed || !closed.has(id);
   const fold = (id: string, name: string) => (
@@ -285,33 +271,25 @@ export function Cards(p: CardsProps) {
     return (
       <header className="card-lane">
         {fold(id, l.title)}
-        {l.work && <span className="card-lane-type">{l.work.kind === "bug" ? <BugIcon /> : <PddIcon />}{l.work.kind === "bug" ? "Bug" : "PDD"}</span>}
-        <h2>{l.work ? <button type="button" title={l.title} aria-expanded={selected === id} onClick={() => select(id)}>{l.title}</button> : l.title}</h2>
+        {l.work && <span className="card-lane-type"><CardType type={l.work.kind === "bug" ? "Bug" : "PDD"} />{l.work.kind === "bug" ? "Bug" : "PDD"}</span>}
+        <h2>{l.work ? <button type="button" title={l.title} onClick={() => select(id)}>{l.title}</button> : l.title}</h2>
         {l.work && <span className="mono card-key">{id}</span>}
         <span className="card-lane-count">{l.done} de {l.rows.length} prontos</span>
         {late.map((x) => <button key={x.key} type="button" className="btn btn-ghost btn-small" data-tip={`As tarefas de ${x.title ?? x.key} já chegaram a ${x.to}`} onClick={() => p.onParent(x.key, x.child, x.to)}>Mover {x.key}</button>)}
       </header>
     );
   };
-  const has = (s: CardStage) => rows.some((r) => placeOf(r) === s);
-  const wide = stages.filter(has).length;
-  // Etapa sem card vira uma tira, como em Tarefas; soltar um card nela continua valendo.
-  const board = (
-    <div className="card-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(234px, 1fr)" : "96px")).join(" "), minWidth: wide * 234 + (stages.length - wide) * 96 + 24 } as CSSProperties}>
-      <div className="task-columns task-heads" aria-hidden="true">
-        {stages.map((s) => { const Icon = SECTION_ICON[s]; return <span key={s} data-stage={s} data-empty={!has(s) || undefined} data-tip={SECTION_HINT[s]}>{has(s) && <span className="stage-icon"><Icon /></span>}{CARD_STAGE[s]} <span>{rows.filter((r) => placeOf(r) === s).length}</span></span>; })}
-      </div>
-      {lanes.map((l) => l ? <section key={l.work?.key ?? ""} className="card-lane-body" aria-label={l.title}>{laneHead(l)}{isOpen(l.work?.key ?? "") && columns(l.rows)}</section> : <div key="all" className="card-lane-body">{columns(rows)}</div>)}
-    </div>
-  );
+  const small = (id: string, name: string, list: CardRow[]) => <section key={id} aria-label={name}><h2 className="mr-head-small">{name} <span>{list.length}</span></h2>{list.map(line)}</section>;
   const list = (
-    <div className="card-list" data-plain={!mepro || undefined}>
-      <div className="card-row mr-head" aria-hidden="true"><span>{mepro ? "Card" : "Issue"}</span><span>Título</span><span className="card-track">Última mudança</span><span className="card-stage">Status no ME.PRO</span><span className="card-here">Tarefa no Maestro e {p.request ?? "MR"}</span><span /></div>
-      {inLane ? lanes.map((l) => l && <section key={l.work?.key ?? ""} aria-label={l.title}>{laneHead(l)}{isOpen(l.work?.key ?? "") && l.rows.map(line)}</section>)
+    <div className={row ? "mr-items" : "card-list"} data-plain={!mepro || undefined}>
+      {!row && <div className="mr-row card-row mr-head" aria-hidden="true"><span className="card-id">{mepro ? "Card" : "Issue"}</span><span>Resumo</span><span className="card-stage">Status</span><span className="card-here">Agora</span><span className="mr-when">Mudou</span><span /></div>}
+      {inLane ? lanes.map((l) => row ? small(l.work?.key ?? "", l.title, l.rows) : <section key={l.work?.key ?? ""} aria-label={l.title}>{laneHead(l)}{isOpen(l.work?.key ?? "") && l.rows.map(line)}</section>)
         : CARD_SECTIONS.map((id) => {
-          const here = rows.filter((r) => (moving[r.key] ?? sectionOf(r.group)) === id);
+          const here = rows.filter((r) => placeOf(r) === id);
           const name = sectionName(id), Icon = SECTION_ICON[id];
-          return here.length > 0 && (
+          if (!here.length) return null;
+          if (row) return small(id, name, here);
+          return (
             <section key={id} aria-label={name}>
               <header className="mr-group" data-stage={id}>
                 {fold(`stage:${id}`, name)}
@@ -325,8 +303,9 @@ export function Cards(p: CardsProps) {
         })}
     </div>
   );
+  const spot = row ? order.findIndex((r) => r.key === row.key) : -1;
+  const go = (to: CardRow | undefined) => (to ? () => open(to.key) : undefined);
   const empty = !rows.length;
-  const where = row && originOf(row);
   const note = !mepro ? "Entram aqui as issues que têm tarefa aberta no Maestro."
     : scopeNow === "sprint" ? `Cards de ${sprint}, mais os que voltaram do QA.`
     : "Seus cards atualizados nos últimos 60 dias, com os concluídos das duas últimas semanas, e os cards das tarefas abertas aqui.";
@@ -334,11 +313,6 @@ export function Cards(p: CardsProps) {
   return (
     <div className="list-page cards-page" ref={page} style={p.hidden ? { display: "none" } : undefined}>
       <PageHeader mark={mepro ? <MeMark size={20} /> : <CardNavIcon />} title={p.title} railOnly={p.railOnly}>
-        <div className="segmented segmented-sm" role="group" aria-label="Visualização">
-          {([["board", "Quadro", <BoardIcon key="i" />], ["list", "Lista", <GroupRowsIcon key="i" />]] as const).map(([id, name, icon]) => (
-            <button key={id} type="button" aria-pressed={layout === id} onClick={() => { setLayout(id); keep("cardsLayout", id); }}>{icon}{name}</button>
-          ))}
-        </div>
         {mepro && (
           <PickMenu label="Agrupar por" options={GROUPS} value={group} onPick={(id) => { setGroup(id); keep("cardsGroup", id); }}>
             <span className="pick-label">Agrupar por</span>{GROUPS.find((g) => g.id === group)!.label}
@@ -375,10 +349,10 @@ export function Cards(p: CardsProps) {
         </label>
       </div>
       {p.error && <p className="list-note" role="status">{p.error} Os cards sem tarefa aqui podem faltar. <button type="button" className="link-btn" disabled={p.loading} onClick={p.onRefresh}>Tentar de novo</button></p>}
-      <div className="cards-body">
+      <div className="mrs-body cards-body" data-open={!!row || undefined}>
         <div className="list-scroll" onKeyDown={(e) => moveFocus(e, "[data-card]")}>
-          {!empty && (layout === "list" ? list : board)}
-          {!empty && !narrowed && <p className="list-note cards-scope">{note}</p>}
+          {!empty && list}
+          {!empty && !narrowed && !row && <p className="list-note cards-scope">{note}</p>}
           {empty && (
             <div className="empty">
               {narrowed && p.rows.length ? <><h1>{mepro ? "Nenhum card" : "Nenhuma issue"} com {query.trim() ? `“${query.trim()}”` : "esses filtros"}</h1><button type="button" className="btn btn-ghost btn-small" onClick={() => { setQuery(""); setTab("all"); }}>Limpar os filtros</button></>
@@ -391,17 +365,17 @@ export function Cards(p: CardsProps) {
         </div>
         {row && (
           <CardPane key={row.key} {...actions} row={row} title={titleOf(row)} project={projectOf(row)} tracker={p.tracker} request={p.request ?? "MR"} url={urlOf(row)}
-            where={where && <><span>{where.work.kind === "bug" ? <><BugIcon /><b>Bug</b></> : <><PddIcon /><b>PDD</b></>} {where.title ?? where.work.key}</span>{where.story && where.story.key !== row.key && <span><StoryIcon /><b>História</b> {where.story.title ?? where.story.key}</span>}</>}
+            origin={originOf(row)} me={me} now={now} onCard={open} onUp={go(order[spot - 1])} onDown={spot >= 0 ? go(order[spot + 1]) : undefined}
             details={read[row.key]?.details ?? {}} reading={read[row.key]?.reading ?? false} error={read[row.key]?.error ?? null}
             draft={drafts.get(row.key) ?? ""} onDraft={(text) => { if (text) drafts.set(row.key, text); else drafts.delete(row.key); redraw((n) => n + 1); }}
             onRetry={() => load(row.key, row.session?.card?.tracker === "jira")} onClose={close}
-            publish={async (key, text) => { await p.publish(key, text); load(key, false); }} />
+            publish={async (key, text) => { await p.publish(key, text); void load(key, false, "comments"); }} />
         )}
       </div>
       {toast && (
         <div className="card-toast" role="status">
           <span>{toast.text}</span>
-          {toast.undo && <button type="button" className="btn btn-small" onClick={() => setStatus(toast.undo!.key, toast.undo!.to, true)}>Desfazer</button>}
+          {toast.undo && <button type="button" className="btn btn-small" onClick={() => void setStatus(toast.undo!.key, toast.undo!.to, true)}>Desfazer</button>}
           <button type="button" className="icon-btn" aria-label="Fechar aviso" onClick={() => setToast(null)}><CloseIcon /></button>
         </div>
       )}

@@ -1,9 +1,9 @@
 /**
- * O quadro de Cards: em que coluna cada card fica, para que status ele vai ao
- * ser arrastado, qual é a sprint atual e de que PDD ou Bug ele faz parte.
+ * As etapas da página de Cards: em que grupo cada card fica, qual é a sprint
+ * atual e de que PDD ou Bug ele faz parte.
  */
 import type { CardGroup, CardRow } from "./cardList";
-import { CODE_REVIEW, IN_DEV, IN_REVIEW, READY_TESTING, WAITING_BUILD, reviewStatus, type MeproCard } from "./mepro";
+import type { MeproCard } from "./mepro";
 import { fold } from "./search";
 import { BUG_TYPES, isInitiative, type Work } from "./work";
 
@@ -19,11 +19,11 @@ export function stageOfGroup(group: CardGroup): CardStage {
   return group === "released" ? "done" : group;
 }
 
-/** Os grupos da lista: as mesmas etapas do quadro, com o que voltou do QA à parte e na frente. */
+/** Os grupos da lista: as etapas, com o que voltou do QA à parte e na frente. */
 export type CardSection = "back" | CardStage;
 export const CARD_SECTIONS: CardSection[] = ["back", "todo", "dev", "review", "qa", "other", "done"];
 export const sectionOf = (group: CardGroup): CardSection => (group === "back" ? "back" : stageOfGroup(group));
-/** Na lista há espaço para o título dizer o que falta; no quadro e nos filtros vai o nome curto. */
+/** O título do grupo diz o que falta. */
 const SECTION_NAME: Partial<Record<CardSection, string>> = { back: "Voltaram do QA para corrigir", review: "Esperando revisão", qa: "Esperando o QA" };
 export const sectionName = (id: CardSection) => SECTION_NAME[id] ?? CARD_STAGE[id as CardStage];
 /** Completa o título: com quem o card está. */
@@ -38,39 +38,6 @@ export const SECTION_HINT: Record<CardSection, string> = {
 };
 /** O caminho de um card, na ordem. "Outras etapas" fica fora: não se sabe em que ponto está. */
 export const CARD_PATH: CardStage[] = ["todo", "dev", "review", "qa", "done"];
-
-/** No filtro, o nome curto: a lista inteira cabe em uma linha. */
-export const SECTION_TAB: Partial<Record<CardSection, string>> = { back: "Voltaram", dev: "Desenvolvendo", review: "Em revisão", qa: "Com o QA", other: "Outras" };
-
-export function cardStages(rows: CardRow[]): CardStage[] {
-  const odd = rows.some((r) => r.group === "other");
-  return (Object.keys(CARD_STAGE) as CardStage[]).filter((s) => s !== "other" || odd);
-}
-
-/** Os status de cada etapa, do preferido ao último. O ME.PRO tem três conjuntos e cada card aceita um. */
-const STATUSES: Record<CardStage, (card: MeproCard) => string[]> = {
-  todo: () => ["To Do", "Tarefas pendentes", "Ready for Development", "Backlog", "A Iniciar"],
-  dev: () => [IN_DEV, "Em Andamento", "Em Execução"],
-  review: (card) => [reviewStatus(card), CODE_REVIEW, IN_REVIEW],
-  qa: () => [READY_TESTING, "Ready For Testing QA", "Preparação para QA", WAITING_BUILD],
-  other: () => [],
-  done: () => ["Concluído"],
-};
-
-/** Status para onde o card vai ao cair na etapa, ou null se ele não aceita nenhum dela. */
-export function dropStatus(card: MeproCard, stage: CardStage, targets: string[]): string | null {
-  for (const want of STATUSES[stage](card)) {
-    const found = targets.find((t) => fold(t) === fold(want));
-    if (found) return found;
-  }
-  return null;
-}
-
-/** O status já é o que a coluna diz: não precisa aparecer no cartão. */
-export function plainStatus(row: CardRow): boolean {
-  if (!row.card?.status) return true;
-  return row.group === "back" || [...STATUSES[stageOfGroup(row.group)](row.card)].slice(0, 2).some((s) => fold(s) === fold(row.card!.status!));
-}
 
 const TODO = ["to do", "tarefas pendentes", "ready for development", "backlog", "refinement", "selected for development", "selecionado para dev", "pronto para dev", "a iniciar"];
 const DONE = ["concluido", "cancelado", "resolvido", "fechado", "recusada", "producao"];
@@ -154,7 +121,7 @@ export function cardLanes(rows: CardRow[], originOf: (row: CardRow) => CardOrigi
 /** `more`: o ME.PRO tem mais do que mandou. */
 export type CardCount = { n: number; more: boolean };
 /** O último comentário de um card meu e quantos comentários e anexos ele tem (`mepro_card_news`). */
-export type CardNews = { key: string; author: string; at: string; comments: CardCount; files: CardCount };
+export type CardNews = { key: string; author: string; at: string; body: string; comments: CardCount; files: CardCount };
 /** `from`: desde quando o app acompanha; `cards`: a última vez que cada um foi aberto. */
 export type SeenCards = { from: string; cards: Record<string, string> };
 

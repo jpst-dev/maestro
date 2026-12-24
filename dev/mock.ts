@@ -462,6 +462,11 @@ const byKey = Object.fromEntries([...OWN_CARDS, ...hierarchy].map((c) => [c.key,
 mockWindows("main");
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
+const linked: Record<string, string[]> = {};
+// O que foi editado no card aberto.
+const version: Record<string, number> = {};
+const sprintOf: Record<string, string> = {};
+const attached: Record<string, { id: string; name: string; author: string; at: string }[]> = {};
 let newsAt = "";
 const posted: Record<string, { author: string; at: string; body: string }[]> = {};
 let pendingLists=0,attempts=0,reminderChecks=0;
@@ -1006,7 +1011,7 @@ mockIPC(
       case "mepro_card_news":
         newsAt ||= new Date().toISOString();
         return params.has("cards") ? ([["PF-94533", "Paula Nunes", 3, 2], ["PF-8811", "João Teixeira", 1, 0], ["PF-1234", "João Teixeira", 2, 0], ["PI-6037", "João Teixeira", 5, 1], ["PF-8902", "", 0, 1], ["PF-8770", "João Teixeira", 4, 3]] as const)
-          .map(([key, author, n, files]) => ({ key, author, at: author && newsAt, comments: { n, more: n === 5 }, files: { n: files, more: false } })) : [];
+          .map(([key, author, n, files]) => ({ key, author, at: author && newsAt, body: key === "PF-94533" ? "Com vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." : author && "Pode testar pela cotação de exemplo.", comments: { n, more: n === 5 }, files: { n: files, more: false } })) : [];
       case "mepro_deployed":
         return "unknown";
       case "mepro_transitions":
@@ -1018,6 +1023,68 @@ mockIPC(
       case "mepro_issue":
         if (!byKey[a.key]) throw `ME.PRO: card ${a.key} não encontrado`;
         return byKey[a.key];
+      // window.__failPart = "files" | "links" | "dev" | "fields": a parte que o ME.PRO não entrega.
+      case "mepro_card_page": {
+        const card = byKey[a.key];
+        if (!card) throw `ME.PRO: card ${a.key} não encontrado`;
+        const full = a.key === "PF-94533";
+        const page = {
+          card: { ...card, status: moved[a.key] ?? card.status, updatedAt: MY_READ[a.key] ? new Date(Date.now() - MY_READ[a.key].hours * 3_600_000).toISOString() : null },
+          version: version[a.key] ?? 1,
+          can: (window as any).__can ?? { title: true, description: true, assignee: true, sprint: true, files: true },
+          mentions: [{ token: "[~pessoa:7]", name: "@Paula Nunes" }],
+          fields: { reporter: "Carla Dias", sprint: sprintOf[a.key] ?? MY_READ[a.key]?.sprint ?? null, team: "Compras" },
+          files: { more: false, list: (attached[a.key] ?? []).concat(full ? [{ id: "f1", name: "cotacao-exemplo.xlsx", author: "Carla Dias", at: "2026-12-21T14:02:00Z" }, { id: "f2", name: "colunas-deslocadas.png", author: "Paula Nunes", at: "2026-12-23T17:19:00Z" }] : []) },
+          links: [...(full ? ["PF-94532"] : []), ...(linked[a.key] ?? [])].map((key) => ({ key, title: byKey[key]?.titulo ?? "", card: byKey[key] ?? null })),
+          dev: { more: false, list: full || a.key === "PF-8811" ? [
+            { kind: "branch", project: "g/service-sheet-api", state: "", title: `feature/${a.key}`, url: "", at: "", iid: null, place: null },
+            { kind: "mr", project: "g/service-sheet-api", state: "merged", title: "Flag Emissor", url: "https://gitlab.com/g/service-sheet-api/-/merge_requests/409", at: "2026-12-22T11:00:00Z", iid: 409, place: null },
+            ...(full ? [] : [{ kind: "deploy", project: "g/service-sheet-api", state: "successful", title: "trunk", url: "", at: "2026-12-22T12:00:00Z", iid: null, place: "trunk" }]),
+          ] : [] },
+        };
+        return later({ ...page, ...((window as any).__failPart ? { [(window as any).__failPart]: null } : {}) });
+      }
+      case "mepro_card_history": {
+        if ((window as any).__failHistory) throw (window as any).__failHistory;
+        const change = (field: string, author: string, at: string, from = "", to = "") => ({ field, action: "update", from, to, author, at });
+        return later({ more: false, list: [
+          change("status", "Paula Nunes", "2026-12-23T17:21:00Z", "Ready for Testing", "Return QA"),
+          change("comment", "Paula Nunes", "2026-12-23T17:20:00Z"),
+          change("attachment", "Paula Nunes", "2026-12-23T17:19:00Z", "", "colunas-deslocadas.png"),
+          change("status", "João Teixeira", "2026-12-22T12:04:00Z", "Code Review", "Ready for Testing"),
+          change("description", "Carla Dias", "2026-12-21T14:10:00Z"), change("description", "Carla Dias", "2026-12-21T14:06:00Z"),
+          change("assignee", "Carla Dias", "2026-12-21T14:03:00Z", "", "João Teixeira"),
+          change("issue", "Carla Dias", "2026-12-21T14:00:00Z"),
+        ] });
+      }
+      case "mepro_file_url":
+        return `https://example.com/${a.id}`;
+      // window.__clash = (card) => {…}: outra pessoa mexe no card antes de gravar. window.__failEdit = "msg": o ME.PRO recusa.
+      case "mepro_edit_card": {
+        const card = byKey[a.key];
+        const meddle = (window as any).__clash;
+        if (meddle) { meddle(card); version[a.key] = (version[a.key] ?? 1) + 1; (window as any).__clash = null; }
+        if ((window as any).__failEdit) throw (window as any).__failEdit;
+        if (a.version !== (version[a.key] ?? 1)) throw "conflict";
+        version[a.key] = a.version + 1;
+        if (a.field === "title") card.titulo = a.value;
+        if (a.field === "description") card.descricao = a.value;
+        if (a.field === "assignee") card.responsavelNome = a.value;
+        if (a.field === "sprint") sprintOf[a.key] = a.value;
+        return later(null);
+      }
+      case "mepro_people":
+        return later(["Carla Dias", "Carlos Prado", "Paula Nunes", "Pedro Lima"].filter((n) => n.toLowerCase().includes(a.term.toLowerCase())));
+      case "mepro_card_sprints":
+        return later([...new Set(Object.values(MY_READ).flatMap((r) => r.sprint ?? [])), "[Fiscal] Sprint 3 - Q4/2026"]);
+      case "mepro_attach":
+        if ((window as any).__failAttach) throw (window as any).__failAttach;
+        (attached[a.key] ??= []).push({ id: `n${attached[a.key].length}`, name: a.path.split("/").pop(), author: "João Teixeira", at: new Date().toISOString() });
+        return later(null);
+      case "mepro_link":
+        if (!byKey[a.other]) throw `ME.PRO: card ${a.other} não encontrado`;
+        (linked[a.key] ??= []).push(a.other);
+        return null;
       case "mepro_children":
         return hierarchy.filter((c) => c.paiKey === a.key);
       case "mepro_tree": {
@@ -1258,6 +1325,7 @@ mockIPC(
         return true;
       case "plugin:dialog|open":
         // "+" do chat pede vários arquivos; os outros usos escolhem uma pasta.
+        if (String(a.options?.title).startsWith("Escolha o arquivo")) return (window as any).__cancel ? null : "C:/Users/exemplo/tela-corrigida.png";
         return a.options?.multiple ? ["C:/wt/PI-6034/meweb/src/Controllers/PedidoController.cs", "C:/Users/joao/Desktop/print do erro.png"] : "C:/www";
       case "shell_output_tail":
         return "Restaurando pacotes…\nCompilando meweb.Tests.csproj\n  meweb -> C:\\repos\\meweb\\bin\\Debug\\meweb.dll\n  42 avisos";

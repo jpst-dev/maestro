@@ -16,6 +16,8 @@ mod log;
 mod mcp;
 mod mepro;
 mod mepro_budget;
+mod mepro_card;
+mod mepro_edit;
 mod mepro_options;
 mod mepro_pages;
 mod mepro_reports;
@@ -178,6 +180,14 @@ pub fn run() {
             gitlab::gitlab_status,
             gitlab::gitlab_reply,
             my_mrs::my_loose_mrs,
+            mepro_card::mepro_card_page,
+            mepro_card::mepro_card_history,
+            mepro_card::mepro_file_url,
+            mepro_card::mepro_link,
+            mepro_edit::mepro_edit_card,
+            mepro_edit::mepro_people,
+            mepro_edit::mepro_card_sprints,
+            mepro_edit::mepro_attach,
             my_mrs::my_mr_page,
             github::github_connect,
             github::github_disconnect,

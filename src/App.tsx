@@ -85,6 +85,7 @@ import type { AskPage } from "./components/InboxFocus";
 import { MergeRequests } from "./components/MergeRequests";
 import { Cards } from "./components/Cards";
 import type { CardComment, CardDetails } from "./components/CardPane";
+import type { CardPage } from "./lib/cardPage";
 import { cardRows, countCards } from "./lib/cardList";
 import { useMyCards } from "./lib/useMyCards";
 import { changeRows, countOpen } from "./lib/mrList";
@@ -1799,17 +1800,17 @@ export default function App() {
     setDialogOpen(true);
   };
   /** Lido só no clique em um card; o que falhar não apaga o que veio. */
-  const readCard = async (key: string, fromJira: boolean): Promise<CardDetails> => {
+  const readCard = async (key: string, fromJira: boolean, only?: "comments"): Promise<CardDetails> => {
     if (fromJira) {
       if (!jira) return { error: "Conecte o Jira em Conexões para ler a issue." };
       const issue = await invoke<IssueDetails>("jira_issue", { baseUrl: settings.jiraUrl, key });
       return { description: issue.body, status: issue.status };
     }
     if (!mepro) return { error: "Conecte o ME.PRO em Conexões para ler o card." };
-    const [issue, comments] = await Promise.allSettled([invoke<MeproCard>("mepro_issue", { key }), invoke<{ list: CardComment[]; more: boolean }>("mepro_comments", { key })]);
-    const failed = [issue, comments].find((x) => x.status === "rejected");
+    const [page, comments] = await Promise.allSettled([only ? null : invoke<CardPage>("mepro_card_page", { key }), invoke<{ list: CardComment[]; more: boolean }>("mepro_comments", { key })]);
+    const failed = [page, comments].find((x) => x.status === "rejected");
     return {
-      ...(issue.status === "fulfilled" ? { description: issue.value.descricao ?? null } : {}),
+      ...(page.status === "fulfilled" && page.value ? { description: page.value.card.descricao ?? null, page: page.value } : {}),
       ...(comments.status === "fulfilled" ? { comments: comments.value } : {}),
       error: failed ? meproReadError(failed.reason).text : null,
     };
@@ -2247,6 +2248,25 @@ export default function App() {
               onStart={startCard}
               onMove={taskMoves.manualMove}
               onStatus={(key, status) => taskMoves.setStatus(key, status).then((ok) => { retryMepro(); return ok; })}
+              onMr={(id) => { setAskedMr(id); showPage("mrs"); }}
+              readHistory={(key) => invoke("mepro_card_history", { key })}
+              openFile={(key, id) => invoke<string>("mepro_file_url", { key, id }).then(openUrl)}
+              linkCard={(key, other) => invoke("mepro_link", { key, other })}
+              editCard={async (key, version, field, value) => {
+                const notice = await invoke<string | null>("mepro_edit_card", { key, version, field, value });
+                // A descrição não aparece fora do card aberto.
+                if (field !== "description") {
+                  void myCards.read(false);
+                  retryMepro();
+                }
+                return notice;
+              }}
+              findPeople={(term) => invoke("mepro_people", { term })}
+              readSprints={(key) => invoke("mepro_card_sprints", { key })}
+              attachFile={async (key) => {
+                const path = await open({ multiple: false, title: `Escolha o arquivo para anexar ao ${key}` });
+                return typeof path === "string" ? invoke<string | null>("mepro_attach", { key, path }) : undefined;
+              }}
               onParent={(parent, child, status) => void taskMoves.moveUp(parent, child, status).then(retryMepro)}
               onEvidence={(id) => {
                 const s = sessions.find((x) => x.id === id);

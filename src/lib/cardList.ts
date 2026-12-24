@@ -9,6 +9,7 @@ import {
   CODE_REVIEW, currentReturn, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, parentStatus, READY_TESTING, RETURN_QA, taskKey, WAITING_BUILD,
   type MeproCard, type MeproEvent,
 } from "./mepro";
+import type { CardNews } from "./cardBoard";
 import type { Cell } from "./mrList";
 import type { TaskState } from "./taskState";
 import { findCardTab } from "./work";
@@ -146,4 +147,36 @@ export function crState(cr: ChangeRequest): Pick<Cell, "tone" | "text"> {
   if (cr.ci === "running") return { tone: "working", text: "CI rodando" };
   if (cr.review === "approved") return { tone: "success", text: "Aprovado" };
   return { tone: "calm", text: cr.draft ? "Rascunho" : "Esperando revisão" };
+}
+
+/** O que acontece com o card, em uma frase. Sem `icon`, o desenho é o da tarefa (`task`) ou o de quem ainda não tem uma. */
+export type CardNow = {
+  tone: Cell["tone"] | TaskState["tone"];
+  icon: Cell["icon"] | null;
+  task?: TaskState;
+  text: string;
+  said?: string;
+  /** O MR de que a frase fala. */
+  ref?: string;
+};
+const counted = (n: { n: number; more: boolean }, one: string) => (n.n ? `${n.n}${n.more ? " ou mais" : ""} ${one}${n.n === 1 ? "" : "s"}` : "");
+
+/** Primeiro quem falou, depois a tarefa daqui, o MR e, sem nada disso, o que o ME.PRO diz. `last`: o último comentário do card. */
+export function cardNow({ back, here, cr, group }: CardRow, { last, fresh, me }: { last?: CardNews; fresh?: boolean; me: string | null }): CardNow | null {
+  const first = last?.author.split(" ")[0];
+  if (last && first && (fresh || (back && last.author !== me))) return { tone: back ? "danger" : "talk", icon: "comments", text: `${first} comentou`, said: last.body };
+  const ref = cr ? crRef(cr) : undefined;
+  const said = last && [counted(last.files, "anexo"), counted(last.comments, "comentário")].filter(Boolean).join(", ");
+  // Return QA já é o próprio status.
+  if (here && !(back && here.icon === "qa") && (here.situation === "you" || here.situation === "work" || here.situation === "merge")) return { tone: here.tone, icon: null, task: here, text: here.brief, ref, said };
+  if (cr?.state === "merged") return { tone: "calm", icon: "merged", text: `Entrou em ${cr.targetBranch}`, ref };
+  if (cr) {
+    const { tone, text } = crState(cr);
+    return { tone, text, ref, icon: tone === "danger" ? "failed" : tone === "talk" ? "comments" : tone === "working" ? "running" : tone === "success" ? "passed" : "review" };
+  }
+  if (group === "released") return { tone: "success", icon: "passed", text: "O QA aprovou", said: last?.body && first ? `${first}: ${last.body}` : said };
+  if (group === "done") return null;
+  // "Pronta", a palavra das outras telas, aqui se leria como card pronto.
+  if (here) return { tone: here.tone, icon: null, task: here, text: here.icon === "ready" ? "Aberta, parada" : here.brief, said };
+  return { tone: "calm", icon: null, text: "Sem tarefa no Maestro", said };
 }
