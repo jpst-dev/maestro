@@ -165,6 +165,9 @@ try {
     await pane.getByText("O QA devolveu").waitFor();
     await pane.getByText("Relator").waitFor();
     assert.equal(await page.locator(".card-item").count(), total);
+    // O quadrado do tipo nunca vem sem o nome.
+    assert.match(await page.locator(".card-item", { hasText: "PF-8902" }).innerText(), /Bug PF-8902/);
+    assert.match(await page.locator(".card-item", { hasText: "PF-94533" }).innerText(), /Tarefa PF-94533/);
     assert.equal(await page.locator(".card-row").count(), 0);
     for (const name of ["Detalhes", "Desenvolvimento", "No Maestro"]) await pane.locator(".card-box", { hasText: name }).first().waitFor();
     assert.equal(await calls("mepro_card_history"), 0);

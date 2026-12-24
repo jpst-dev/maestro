@@ -318,7 +318,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
     grupo recolhe (`cardsClosed`); filtro ou busca mostra o que achou mesmo assim. Dentro
     dele, o atrasado vem antes e depois o que mudou por último. Os filtros não repetem os
     grupos. Status que o app não conhece vai para "Outras etapas", nunca para uma inventada.
-  - **Card aberto:** a lista encolhe (`CardItem`). No topo, o caminho PDD, história e card;
+  - **Card aberto:** a lista encolhe (`CardItem`) e continua dizendo o tipo por escrito. No topo, o caminho PDD, história e card;
     no centro, as ações, as cinco etapas com nome (`StagePath`), o aviso de retorno ou de
     atraso, descrição, anexos, cards ligados e Atividade; ao lado, o status e os quadros
     Detalhes, Desenvolvimento e No Maestro, que recolhem. O comentário do retorno não se

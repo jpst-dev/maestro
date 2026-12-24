@@ -8,7 +8,7 @@ import { BUG_TYPES } from "../lib/work";
 import type { Project } from "../types";
 import { Brand } from "./Brand";
 import type { CardActions } from "./CardPane";
-import { BugIcon, CardIcon, CellIcon, CheckIcon, PddIcon, StageBackIcon, StageTodoIcon, StoryIcon } from "./Icons";
+import { BugIcon, CardIcon, CellIcon, CheckIcon, PddIcon, StageBackIcon, StageTodoIcon, StoryIcon, TaskIcon } from "./Icons";
 import { TaskGlyph } from "./TaskGlyph";
 
 /** Um card pronto para aparecer na lista. */
@@ -35,8 +35,8 @@ export function CrChip({ cr, said, onOpen }: { cr: ChangeRequest; said?: boolean
 }
 
 const kindOf = (type: string | null | undefined) => (!type ? "none" : BUG_TYPES.includes(type) ? "bug" : /inici|ideia|projeto|pdd/i.test(type) ? "pdd" : /hist/i.test(type) ? "story" : "task");
-const TYPE_ICON = { bug: BugIcon, pdd: PddIcon, story: StoryIcon, task: CheckIcon, none: CardIcon };
-/** O tipo do card em um quadrado colorido, como no Jira. O nome do tipo fica escrito ao lado ou na dica. */
+const TYPE_ICON = { bug: BugIcon, pdd: PddIcon, story: StoryIcon, task: TaskIcon, none: CardIcon };
+/** O tipo do card em um quadrado colorido, como no Jira, mas sem o visto dele: parecia uma caixa marcada. O nome do tipo fica escrito ao lado ou na dica. */
 export function CardType({ type }: { type: string | null | undefined }) {
   const kind = kindOf(type), Icon = TYPE_ICON[kind];
   return <span className="card-kind" data-kind={kind} title={type ?? undefined} aria-hidden="true"><Icon /></span>;

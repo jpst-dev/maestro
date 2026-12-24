@@ -48,7 +48,7 @@ export function CardItem({ view: { row, title, now: said }, selected, now, onSel
       <CardType type={row.card?.tipo} />
       <button type="button" className="mr-open" data-card={row.key} aria-current={selected || undefined} title={title} onClick={onSelect}>{title}</button>
       <When card={row.card} now={now} />
-      <span className="mr-brief"><span className="mono">{row.key}</span> {said && <span data-tone={said.tone}>{said.text}</span>}</span>
+      <span className="mr-brief">{row.card?.tipo && <>{row.card.tipo} </>}<span className="mono">{row.key}</span> {said && <span data-tone={said.tone}>{said.text}</span>}</span>
     </article>
   );
 }

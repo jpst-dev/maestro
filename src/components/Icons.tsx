@@ -2,6 +2,7 @@
 // Os nomes daqui são os usados no app; para um ícone novo, escolha em
 // https://lucide.dev/icons e exporte aqui, sem desenhar SVG à mão.
 import {
+  ClipboardList,
   Cpu, LifeBuoy, Paperclip, UserRound,
   ChartNoAxesColumn, LockKeyhole, Workflow,
   BookOpen,
@@ -92,6 +93,7 @@ export const PlusIcon = make(Plus);
 export const AgentIcon = make(Bot);
 export const CloseIcon = make(X, 12);
 export const FolderIcon = make(Folder);
+export const TaskIcon = make(ClipboardList, 14);
 export const EditIcon = make(Pencil, 14);
 export const GearIcon = make(Settings);
 export const CodeIcon = make(Code);
