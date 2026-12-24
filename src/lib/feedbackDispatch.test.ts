@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import { canDispatch, deliveryUpdate, initialNews, observeNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
 import type { ChangeRequest } from "./board";
-import { feedbackFor } from "./feedback";
+import { feedbackFor, feedbacksFor } from "./feedback";
 
 import { templateRule } from "./rulePolicy";
 import type { RuleBook } from "./automationApi";
@@ -34,6 +34,16 @@ describe("destino de um retorno", () => {
     expect(await verify("fix", { ...a, headSha: "b".repeat(40) })).toBe(false);
     expect(await verify("fix", { ...a, ci: "passed" })).toBe(false);
     expect(await verify("fix", null)).toBe(false);
+  });
+  it("confere o pedido escolhido, mesmo com o CI quebrado na frente", async () => {
+    const own: ChangeRequest = {
+      state: "open", number: 1, headSha: "a".repeat(40), ci: "failed", review: "changes", provider: "github",
+      title: "", targetBranch: "main", draft: false, approvedBy: [], conflict: false, comments: 0, webUrl: "", blocker: null,
+    };
+    const changes = feedbacksFor(own).find((f) => f.kind === "changes")!;
+    const check = (fresh: ChangeRequest) => verifyFeedback(tab, changes, [], async () => "fix", async () => fresh, own);
+    expect(await check(own)).toBe(true);
+    expect(await check({ ...own, review: "approved" })).toBe(false);
   });
   it("invalida a mensagem quando muda o destino, a rodada, o modo ou o motivo", () => {
     const valid = (current: Session | undefined, key = request.key, mode = "auto" as const) =>

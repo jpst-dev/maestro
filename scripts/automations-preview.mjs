@@ -34,9 +34,13 @@ try {
     for (const line of await lines.all()) all.push(await line.locator('.auto-modes [aria-pressed="true"]').innerText());
     return all;
   };
+  /** A página devolve o foco no quadro seguinte: a tecla antes disso cairia em outro lugar. */
+  const settled = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   /** Escolhe o modo na linha e confirma embaixo dela. */
   const confirm = async (line, name) => {
+    await settled();
     await mode(line, name).press("Enter");
+    await settled();
     await line.locator(".auto-confirm .btn-accent").press("Enter");
     await line.locator(".auto-confirm").waitFor({ state: "detached" });
     await line.locator('.auto-modes [aria-pressed="true"]').getByText(name, { exact: true }).waitFor();
@@ -85,7 +89,7 @@ try {
     await comments.locator(".auto-confirm").waitFor({state:"detached"});
     assert.equal(await calls("set:settings"), saves);
     assert.deepEqual(await pressed(comments), ["Perguntar"]);
-    assert(await mode(comments, "Perguntar").evaluate(e => e === document.activeElement));
+    await mode(comments, "Perguntar").and(page.locator(":focus")).waitFor();
     // Desligar vale na hora e, com um modo só, desliga os outros assuntos que dividem o modo.
     await mode(comments, "Desligada").click();
     await comments.locator('[aria-pressed="true"]').getByText("Desligada").waitFor();
@@ -513,6 +517,8 @@ try {
     const proposal=page.locator(".agenda-proposal");
     await page.locator(".inbox-item").filter({hasText:"Meus cards"}).click();
     await proposal.waitFor();
+    // A pendência que acabou de aparecer espera um instante antes de aceitar resposta.
+    await page.waitForTimeout(500);
     await page.evaluate(()=>{window.__slow=400;});
     await proposal.getByRole("button",{name:"Executar"}).press("Enter");
     await proposal.getByText("Executando…").waitFor();

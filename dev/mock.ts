@@ -509,10 +509,16 @@ mockIPC(
         return null;
       // ?pausadas começa com tudo pausado; ?usos=N, com N usos do Claude no dia.
       case "automation_state": return { paused: automationsPaused, used: params.has("usos") ? Number(params.get("usos")) : 0 };
-      case "automation_pause":
+      case "automation_pause": {
         if ((window as any).__failPause) throw "Não foi possível gravar a pausa. Tente de novo.";
-        automationsPaused = a.value;
-        return { paused: automationsPaused, used: params.has("usos") ? Number(params.get("usos")) : 0 };
+        const save = () => {
+          automationsPaused = a.value;
+          return { paused: automationsPaused, used: params.has("usos") ? Number(params.get("usos")) : 0 };
+        };
+        // window.__slowPause: a gravação demora (ms).
+        const slow = (window as any).__slowPause;
+        return slow ? new Promise((done) => setTimeout(() => done(save()), slow)) : save();
+      }
       case "automation_rules_inactive":
         if (params.has("rules-unreadable")) throw "Arquivo ilegível";
         return !params.has("rules-active") && demoRules.rules.every(r => r.mode === "off");
@@ -1130,6 +1136,7 @@ mockIPC(
         setTimeout(() => emit("pty://exit", { id: a.id }), 30);
         return null;
       case "pty_write": {
+        if (a.automatic && automationsPaused) throw "As automações estão pausadas.";
         if (params.has("automacoes")) ((window as any).__ruleWrites ??= []).push({ id: a.id, data: a.data });
         // Shift+Tab: avança o modo e redesenha o rodapé, como o Claude Code.
         if (a.data === "\x1b[Z") {

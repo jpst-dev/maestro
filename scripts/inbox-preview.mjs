@@ -109,6 +109,33 @@ try {
   await page.evaluate((s) => window.preview.activity(s, "working", "Rodando o comando"), id);
   console.log("Second request needs its own answer OK");
 
+  // "Responder no terminal" mostra o terminal do agente, não a conversa.
+  await page.evaluate((s) => window.preview.activity(s, "input", "Quer rodar um comando", "Bash"), id);
+  await page.evaluate((s) => window.preview.permission(s, "bash"), id);
+  await page.locator('.inbox-item', { hasText: "Quer rodar um comando" }).first().click();
+  await page.getByRole("button", { name: "Responder no terminal" }).click();
+  await page.getByRole("tab", { name: "Terminal", selected: true }).waitFor();
+  await page.keyboard.press("Control+Shift+E");
+  await armed();
+  await page.locator(".inbox-focus .chat-perm").waitFor();
+  await page.keyboard.press("1");
+  await page.waitForFunction(() => !document.querySelector(".inbox-focus .chat-perm")?.textContent.includes("git commit"));
+  await page.evaluate((s) => window.preview.activity(s, "working", "Rodando o comando"), id);
+  console.log("Answer in the terminal OK");
+
+  // Comentários e build quebrado no mesmo MR: cada um com o próprio pedido, e a tecla não repete o envio.
+  if (me) {
+    const box = page.locator(".inbox-focus .inbox-box");
+    const comments = page.locator(".inbox-item", { hasText: "2 comentários a resolver" }).first();
+    await comments.click();
+    await box.getByRole("button", { name: "Pedir ajustes e push" }).and(page.locator(":disabled")).waitFor();
+    await box.getByText("O Claude está trabalhando. Dá para pedir quando ele terminar.").waitFor();
+    await page.evaluate(() => window.preview.activity("r6", "finished", "Ok"));
+    await box.locator("[data-act]", { hasText: "Pedir ajustes e push" }).waitFor();
+    assert.equal(await box.getByRole("button", { name: /build/ }).count(), 0);
+    console.log("Each reason keeps its own request OK");
+  }
+
   // Resultado visto sai da fila sem abrir a tarefa.
   await page.getByRole("button", { name: /^Resultados/ }).click();
   const seen = await items.count();
@@ -120,13 +147,18 @@ try {
 
   // Janela estreita: a pendência cobre a fila, e "Fila" volta. Depois Enter abre a tarefa e Esc fecha a página.
   await page.getByRole("button", { name: /^Tudo/ }).click();
+  await items.first().click();
   await page.setViewportSize({ width: 900, height: 600 });
   await page.getByRole("button", { name: "Fila" }).click();
   assert.equal(await page.locator(".inbox-focus").isVisible(), false);
+  assert(await current.evaluate((el) => el === document.activeElement));
   // Com a pendência escondida, a tecla só mostra ela: nada é respondido sem ver.
   const answered = answers.length;
   await page.keyboard.press("1");
+  await page.keyboard.press("1");
   assert(await page.locator(".inbox-focus").isVisible() && await page.locator(".inbox").isVisible());
+  assert.equal(await page.evaluate(() => document.activeElement?.className), "inbox-focus");
+  await page.waitForTimeout(200);
   assert.equal(answers.length, answered);
   await page.getByRole("button", { name: "Fila" }).click();
   await items.first().click();

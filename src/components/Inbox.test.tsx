@@ -17,7 +17,7 @@ function render(sessions: Session[], over: Partial<Parameters<typeof Inbox>[0]> 
   return renderToStaticMarkup(
     <Inbox items={items} selected={null} onSelect={() => {}} projects={[project]} states={states} builds={{}} cards={{}} trees={{}}
       feedbackMode="button" overrides={new Map()} stepsOf={(session) => deliverySteps({ session, state: states[session.id], qa: false })}
-      working={2} request="PR" hour={9} railOnly={false} onOpen={() => {}} onTask={() => {}} onChanges={() => {}} onStep={() => {}} onRetry={() => {}} onSeen={() => {}}
+      working={2} request="PR" hour={9} railOnly={false} onOpen={() => {}} onTerminal={() => {}} onTask={() => {}} onChanges={() => {}} onStep={() => {}} onRetry={() => {}} onSeen={() => {}}
       onReview={() => {}} onFeedback={() => {}} onFeedbackAction={() => {}} onBoard={() => {}} {...over} />,
   );
 }
@@ -85,4 +85,29 @@ it("o que falta em segundo plano continua à vista", () => {
   const html = render([tab("Frete", { status: "input", deliveryIssue: "uncertain" })]);
   expect(html).toContain("Também nesta tarefa");
   expect(html).toContain("Envio incerto");
+});
+
+const reviewed = { provider: "gitlab", number: 7, title: "Frete", state: "open", webUrl: "https://x/7", targetBranch: "main", draft: false, conflict: false, blocker: null, approvedBy: [], comments: 1, ci: "failed", review: "pending", headSha: "a", gitlab: { role: "self" },
+  threads: [{ id: "t", author: "Marina", body: "Falta o arredondamento", path: "a/Frete.cs", line: 3, replies: 0, lastNote: 1, webUrl: "https://x/7#1" }] };
+const failing = { Frete: { cr: reviewed } as unknown as ChangeState };
+
+it("com o CI quebrado, os comentários continuam com o pedido deles", () => {
+  const html = render([tab("Frete", { status: "finished" })], {}, failing);
+  expect(html).toContain("1 comentário a resolver");
+  expect(html).toContain("Pedir ajustes e push");
+  expect(html).not.toContain("Pedir correção do CI");
+});
+
+it("repetir um pedido exige o clique: o número não repete", () => {
+  const key = decisionQueue({ sessions: [tab("Frete", { status: "finished" })], mrs: failing })[0].reasons[0].key;
+  const html = render([tab("Frete", { status: "finished", feedback: { key, at: 1 } })], {}, failing);
+  expect(html).toContain("Repetir pedido");
+  expect(html).not.toMatch(/data-act[^>]*>Repetir pedido/);
+});
+
+it("quando o Claude não pode receber, o pedido fica apagado e diz por quê", () => {
+  const html = render([tab("Frete", { status: "idle" })], {}, failing);
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>Pedir ajustes e push/);
+  expect(html).toContain("O Claude ainda não respondeu nesta conversa");
+  expect(html).not.toMatch(/data-act[^>]*>Pedir ajustes/);
 });

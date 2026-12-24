@@ -254,7 +254,13 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `data-act`; o número ao lado sai da ordem na tela e a tecla aciona o mesmo
   botão. Depois da resposta sobe a próxima pendência e o foco vai para a linha
   dela, nunca para um botão. Com menos de 760 px, a pendência cobre a fila e
-  "Fila" volta; escondida, nenhuma tecla responde por ela.
+  "Fila" volta; escondida, nenhuma tecla responde por ela. Uma pendência que
+  acabou de aparecer não aceita tecla nem clique de resposta até dar tempo de ler
+  (`isArmed`), então o segundo toque não responde a próxima.
+- **Um pedido por motivo:** o botão que pede algo ao Claude sai do motivo que a
+  caixa mostra (`feedbacksFor`, mesma chave da fila), nunca do primeiro problema
+  do MR. Quando o pedido não pode sair, ele fica desligado com o motivo ao lado.
+  "Repetir pedido" não leva `data-act`: só o clique repete.
 - **Páginas de lista (`MergeRequests`, `styles/lists.css`):** `PageHeader` com a
   marca do serviço (`Brand`), filtros com contagem, `.board-search` à direita e
   uma linha por item (`MrRow`). As colunas têm largura fixa para alinhar entre as

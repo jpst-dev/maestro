@@ -32,7 +32,7 @@ export type InboxProps = {
   feedbackMode: FeedbackMode;
   /** Automações pausadas. */
   held?: boolean;
-  overrides: ReadonlyMap<string, FeedbackOverride>;
+  overrides: ReadonlyMap<string, FeedbackOverride[]>;
   stepsOf: (s: Session) => Step[];
   /** Quantas tarefas trabalham agora, para a fila vazia. */
   working: number;
@@ -46,6 +46,8 @@ export type InboxProps = {
   lastFact?: (sessionId: string) => { text: string; at: number } | undefined;
   /** Abre a tarefa no ponto do motivo. */
   onOpen: (sessionId: string, reasonKey: string) => void;
+  /** Abre o terminal do agente nesta tarefa. */
+  onTerminal: (sessionId: string) => void;
   onTask: (sessionId: string) => void;
   onChanges: (sessionId: string) => void;
   onStep: (session: Session, step: Step) => void;
@@ -95,7 +97,7 @@ export function Inbox(p: InboxProps) {
   // O que está na tela para responder: muda com a pendência, com o motivo e com o pedido.
   const asking = current?.kind === "task" ? [currentKey, current.row.reasons[0]?.key, openRequests(current.row.sessionId)[0]?.id].join() : currentKey;
   const shownAt = useRef(0);
-  useEffect(() => { shownAt.current = Date.now(); }, [asking]);
+  useEffect(() => { shownAt.current = Date.now(); }, [asking, focused]);
   const shown = useRef(current);
   useEffect(() => {
     // Lembrete respondido: a agenda leva o foco ao resultado dele, no aviso da página.
@@ -104,6 +106,16 @@ export function Inbox(p: InboxProps) {
     if (!routine && (!document.activeElement || document.activeElement === document.body)) item()?.focus({ preventScroll: true });
     item()?.scrollIntoView({ block: "nearest" });
   }, [currentKey]);
+
+  // Vinda da lateral, a tecla vale para a página. Na janela estreita, o foco segue o que ficou à vista.
+  useEffect(() => { if (document.activeElement?.closest(".sidebar")) item()?.focus({ preventScroll: true }); }, []);
+  useEffect(() => {
+    // O botão "Fila" some junto com a pendência e ainda conta como foco por um instante.
+    const active = document.activeElement;
+    if (active && active !== document.body && active.getClientRects().length) return;
+    const pane = root.current?.querySelector<HTMLElement>(".inbox-focus");
+    (item()?.getClientRects().length ? item() : pane)?.focus({ preventScroll: true });
+  }, [focused]);
 
   const session = current?.kind === "task" ? current.row.session : null;
   const mrUrl = current?.kind === "review" ? current.mr.url : session && observedCr(p.states[session.id])?.webUrl;
@@ -122,6 +134,8 @@ export function Inbox(p: InboxProps) {
   onKey.current = (e) => {
     const t = e.target as HTMLElement | null;
     if (e.defaultPrevented || e.repeat && !/^(j|k|Arrow)/i.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
+    // Com o foco na lateral, o número não responde uma pendência que a pessoa pode não estar olhando.
+    if (t?.closest(".sidebar") && /^[1-9e]$/.test(e.key)) return;
     if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
     const pane = root.current?.querySelector(".inbox-focus");
     const click = (el: Element | null | undefined) => {
@@ -226,7 +240,13 @@ export function Inbox(p: InboxProps) {
                   );
                 })}
               </ul>
-              <section className="inbox-focus" aria-label={label}>
+              <section className="inbox-focus" aria-label={label} tabIndex={-1}
+                // A pendência que acabou de aparecer ainda não foi lida: nem o segundo toque nem o clique duplo respondem.
+                onClickCapture={(e) => {
+                  if (isArmed(shownAt.current, Date.now()) || !(e.target as Element).closest("[data-act], [data-act-done], [data-enter], .feedback-controls")) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}>
                 <div className="inbox-focus-in">
                   {focus}
                   <p className="inbox-keys">

@@ -756,7 +756,11 @@ pub fn pty_spawn(
 }
 
 #[tauri::command]
-pub fn pty_write(state: State<'_, PtyManager>, id: String, data: String) -> Result<(), String> {
+pub fn pty_write(app: AppHandle, state: State<'_, PtyManager>, id: String, data: String, automatic: Option<bool>) -> Result<(), String> {
+    // Ninguém clicou: a pausa vale até a última tecla, mesmo se veio de outra janela.
+    if automatic == Some(true) {
+        crate::automation_pause::check(&app)?;
+    }
     let mut sessions = state.sessions.lock().unwrap();
     let s = sessions.get_mut(&id).ok_or("sessão não encontrada")?;
     s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;

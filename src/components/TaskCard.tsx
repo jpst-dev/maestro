@@ -3,7 +3,7 @@ import { taskPolicy, mergedSuggestion } from "../lib/ruleRuntime";
 import type { RuleBook } from "../lib/automationApi";
 import { buildsOf, crOf, crRef, observedCr } from "../lib/board";
 import { isCodex } from "../lib/codex";
-import { feedbackFor } from "../lib/feedback";
+import { feedbacksFor } from "../lib/feedback";
 import { currentStep, type Step } from "../lib/deliverySteps";
 import { describeTool, toolDetail } from "../lib/chat";
 import { ago } from "../lib/glance";
@@ -106,8 +106,10 @@ function extras(p: Props): { notes: ReactNode; menu: MenuItem[] } {
   const error = state && "error" in state ? state.error : null;
   const base = row?.reasons.find((r, i) => i > 0 && r.kind === "base");
   const suggestion = mergedSuggestion(p.book, session, cr?.gitlab, cr?.state);
-  const override = ask.overrides.get(session.id);
-  const feedback = ask.feedbackMode === "off" && !override ? null : feedbackFor(cr, buildsOf(ask.builds[session.id]), session.mepro);
+  const asks = feedbacksFor(cr, buildsOf(ask.builds[session.id]), session.mepro);
+  const about = asks.find((f) => f.key === row?.reasons[0].key) ?? asks[0];
+  const override = ask.overrides.get(session.id)?.find((o) => o.key === about?.key);
+  const feedback = !about || (ask.feedbackMode === "off" && !override) ? null : about;
   // O MR andou (revisão ou merge) e o card no ME.PRO ainda não acompanhou.
   const event = mrEvent(cr);
   const to = event ? nextStatus(card, event) : null;

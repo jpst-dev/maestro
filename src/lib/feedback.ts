@@ -38,15 +38,22 @@ const TAIL = "Rode os testes do que mudou e faça push. Não use rebase nem forc
 /** "MeWeb Build (TeamCity #5120)" */
 export const buildLabel = (b: Build) => `${b.name} (${BUILD_NAME[b.provider]} #${b.number})`;
 
-/**
- * O que o PR (e os builds do TeamCity/Jenkins da branch) pedem do Claude
- * agora, se pedirem algo. Só entram os builds da revisão atual do PR aberto.
- */
+/** O primeiro pedido, na ordem em que o app avisa o Claude. */
 export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepro?: MeproTrack | null): Feedback | null {
+  return feedbacksFor(cr, builds, mepro)[0] ?? null;
+}
+
+/**
+ * Tudo o que o PR (e os builds do TeamCity/Jenkins da branch) pedem do Claude
+ * agora. Só entram os builds da revisão atual do PR aberto. A chave é a mesma do
+ * motivo na fila (`decisionQueue`): quem mostra um motivo oferece o pedido dele.
+ */
+export function feedbacksFor(cr: ChangeRequest | null, builds: Build[] = [], mepro?: MeproTrack | null): Feedback[] {
+  const list: Feedback[] = [];
   // A volta do card vem antes: o MR costuma já estar mergeado quando o QA reprova.
   if (mepro?.back) {
     const why = mepro.back === "qa" ? `voltou do QA (${mepro.status})` : `foi reaberto (agora em ${mepro.status})`;
-    return {
+    list.push({
       kind: "mepro",
       key: backKey(mepro),
       label: BACK_LABEL[mepro.back],
@@ -54,9 +61,9 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
       message:
         `O card ${mepro.key} ${why}. Leia o retorno (comentários e anexos) e, se precisar de mais, o card pelo MCP do ME.PRO. ` +
         `Me diga o que foi apontado, se você concorda e o plano de correção antes de mexer no código. Não mude o status do card.`,
-    };
+    });
   }
-  if (cr?.state !== "open") return null;
+  if (cr?.state !== "open") return list;
   const open = cr;
   const ci = ciKey(open, builds);
   if (ci) {
@@ -74,13 +81,13 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
         `${failed.length === 1 ? "O build" : "Os builds"} ${failed.map(buildLabel).join(", ")} desta branch ${failed.length === 1 ? "falhou" : "falharam"}` +
           `${failed.some((b) => b.statusText) ? ` (${failed.map((b) => b.statusText).filter(Boolean).join("; ")})` : ""}.`,
       );
-    return {
+    list.push({
       kind: "ci",
       key: ci,
       label: open.ci === "failed" ? "CI falhou" : "Build falhou",
       action: open.ci === "failed" ? "Pedir correção do CI e push" : "Pedir correção do build e push",
       message: `${parts.join(" ")} Encontre a causa e corrija. ${TAIL}`,
-    };
+    });
   }
   const pr = `${crKind(open.provider)} ${crRef(open)}`;
   const gh = open.provider === "github";
@@ -89,7 +96,7 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
   if (tk) {
     const shown = threads.slice(0, 3).map(threadWhere).join("; ");
     const more = threads.length > 3 ? ` e mais ${threads.length - 3}` : "";
-    return {
+    list.push({
       kind: "comments",
       key: tk,
       label: threadsLabel(threads.length),
@@ -99,10 +106,9 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
         `O ${pr} tem ${threads.length === 1 ? "1 comentário de revisão aberto" : `${threads.length} comentários de revisão abertos`} esperando você (${shown}${more}). ` +
         `Leia cada fio, faça os ajustes que concordar e, se discordar de algum, me explique antes de mudar. ` +
         `No fim, me dê para cada fio uma resposta curta (quem comentou, onde e o que mudou). ${TAIL}`,
-    };
-  }
-  if (open.review === "changes")
-    return {
+    });
+  } else if (open.review === "changes")
+    list.push({
       kind: "changes",
       key: feedbackKey("changes", open),
       label: "Mudanças pedidas",
@@ -111,16 +117,16 @@ export function feedbackFor(cr: ChangeRequest | null, builds: Build[] = [], mepr
         `Pediram mudanças no ${pr}. Leia os comentários de review ainda abertos ` +
         `(${gh ? "gh pr view --comments e gh api .../pulls/N/comments" : "glab mr view --comments"}, ou o MCP, se houver), ` +
         `faça os ajustes e me diga o que mudou em cada comentário antes de responder lá. ${TAIL}`,
-    };
+    });
   if (open.conflict)
-    return {
+    list.push({
       kind: "conflict",
       key: feedbackKey("conflict", open),
       label: "Conflito",
       action: "Pedir resolução do conflito e push",
       message: `O ${pr} tem conflito com ${open.targetBranch || "a branch de destino"}. Faça git fetch e merge de origin/${open.targetBranch || "main"} nesta branch, resolva os conflitos com cuidado e me mostre o que decidiu. ${TAIL}`,
-    };
-  return null;
+    });
+  return list;
 }
 
 /**

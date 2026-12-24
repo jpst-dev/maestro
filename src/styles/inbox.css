@@ -46,6 +46,7 @@
 .inbox-item-key { color: var(--muted); font-size: var(--text-xs); }
 
 .inbox-focus { min-width: 0; overflow-y: auto; counter-reset: act; }
+.inbox-focus:focus { outline: none; }
 .inbox-focus-in { display: flex; flex-direction: column; gap: var(--space-4); max-width: 800px; padding: var(--space-6) var(--space-6) var(--space-8); }
 .inbox-focus-in > :is(h2, p) { margin: 0; }
 .inbox-focus-in > h2 { font-family: var(--font-title); font-size: var(--text-xl); font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }

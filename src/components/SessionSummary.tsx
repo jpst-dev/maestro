@@ -42,7 +42,7 @@ type Props = {
   session: Session;
   state: ChangeState | undefined;
   builds: BuildState | undefined;
-  feedbackOverride?: FeedbackOverride;
+  feedbackOverrides?: FeedbackOverride[];
   feedbackMode: FeedbackMode;
   /** Automações pausadas. */
   held?: boolean;
@@ -234,7 +234,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * contexto, tempo) e, embaixo, o plano do agente, a revisão com CI, a correção
  * automática e o histórico. Cada seção recolhe pelo título.
  */
-export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackMode, held, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
+export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackMode, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -242,7 +242,9 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   const cr = observedCr(state);
   const own = crOf(state);
   const builds = buildsOf(buildState);
-  const fb = feedbackMode === "off" && !feedbackOverride ? null : feedbackFor(own, builds, session.mepro);
+  const first = feedbackFor(own, builds, session.mepro);
+  const feedbackOverride = feedbackOverrides?.find((o) => o.key === first?.key);
+  const fb = feedbackMode === "off" && !feedbackOverride ? null : first;
   // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
   const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
   const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} mode={feedbackMode} held={held} onSend={onFeedback} onAction={onFeedbackAction} />;
