@@ -7,7 +7,7 @@ import { MeMark } from "./Brand";
 import { CrChip } from "./CardLine";
 import { CardIcon, CheckIcon, CloseIcon, CopyIcon, EvidenceIcon, LinkIcon } from "./Icons";
 import { Monogram } from "./Monogram";
-import { StateCell } from "./MrRow";
+import { TaskCell } from "./MrRow";
 import { StatusMenu } from "./StatusMenu";
 
 export type CardComment = { author: string; at: string; body: string };
@@ -144,7 +144,7 @@ export function CardPane(p: CardPaneProps) {
         {status && <><dt>Status</dt><dd>{card ? <StatusMenu card={card} read={p.readStatuses} onPick={row.movable && s ? (to) => p.onStatus(s.id, to) : undefined} /> : <span className="card-status">{status}</span>}</dd></>}
         {card?.responsavelNome && <><dt>Responsável</dt><dd><span title={card.responsavelNome}>{card.responsavelNome}</span></dd></>}
         {p.project && <><dt>Projeto</dt><dd><Monogram project={p.project} size={18} /><span title={p.project.name}>{p.project.name}</span></dd></>}
-        <dt>{s?.kind === "maestro" ? "Maestro" : "Tarefa"}</dt><dd>{row.here ? <StateCell cell={row.here} name="No Maestro" /> : <span className="muted">Ainda não aberta aqui</span>}</dd>
+        <dt>{s?.kind === "maestro" ? "Maestro" : "Tarefa"}</dt><dd>{row.here ? <TaskCell state={row.here} /> : <span className="muted">Ainda não aberta aqui</span>}</dd>
         {row.cr && <><dt>{p.request}</dt><dd><CrChip cr={row.cr} /></dd></>}
       </dl>
       {p.error && <p className="card-failed" role="status">{p.error} <button type="button" className="link-btn" disabled={p.reading} onClick={p.onRetry}>Tentar de novo</button></p>}

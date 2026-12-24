@@ -8,7 +8,7 @@ import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
 import { isParked, type TaskState } from "../lib/taskState";
 import { MAESTRO_PROJECT } from "../lib/maestro";
 import { taskTitle } from "../lib/projects";
-import { meproKey, type MeproCard } from "../lib/mepro";
+import { taskKey, type MeproCard } from "../lib/mepro";
 import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
@@ -202,7 +202,7 @@ export function Sidebar(p: Props) {
       </div>
     );
     const { age } = glanceOf(s, now);
-    const key = s.card?.key ?? meproKey(s);
+    const key = taskKey(s);
     const how = state.situation === "idle" ? statusLabel(s) : state.label;
     return (
       <div key={s.id} className="session-row-wrap">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ago } from "../lib/glance";
-import type { MeproCard } from "../lib/mepro";
+import { taskKey, type MeproCard } from "../lib/mepro";
 import { MR_GROUPS, type MrGroup, type MrRow as Row } from "../lib/mrList";
 import type { NextAction } from "../lib/nextAction";
 import { taskTitle } from "../lib/projects";
@@ -39,6 +39,8 @@ export type MergeRequestsProps = {
   railOnly: boolean;
   readNotice?: ReactNode;
   onOpen: (sessionId: string) => void;
+  /** Endereço do card do ME.PRO, para a tarefa aberta pela branch. */
+  cardUrl: (key: string) => string;
   onAction: (session: Session, action: NextAction) => void;
 };
 
@@ -97,10 +99,12 @@ export function MergeRequests(p: MergeRequestsProps) {
         {rows.map((r) => {
           const { session: s, cr } = r;
           const project = p.projects.find((x) => x.id === s.projectId);
+          // Chave só no nome da branch vale quando o ME.PRO a conhece.
+          const key = taskKey(s);
           const host = cr.provider === "gitlab" ? "GitLab" : "GitHub";
           return (
             <MrRow key={r.id} refText={r.ref} title={titleOf(r)} project={project} projectName={project?.name ?? ""} said={r.said} build={r.build} review={r.review}
-              card={s.card && <button type="button" className="mr-key" aria-label={`Abrir o card ${s.card.key}`} data-tip={s.card.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"} onClick={() => void openUrl(s.card!.url)}>{s.card.key}</button>}
+              card={key && (s.card || p.cards[key]) && <button type="button" className="mr-key" aria-label={`Abrir o card ${key}`} data-tip={s.card?.tracker === "jira" ? "Abrir no Jira" : "Abrir no ME.PRO"} onClick={() => void openUrl(s.card?.url ?? p.cardUrl(key))}>{key}</button>}
               when={r.since != null ? ago(r.since, now) : undefined} onOpen={() => p.onOpen(s.id)}>
               {r.action && <button type="button" className="btn btn-small btn-accent" onClick={() => p.onAction(s, r.action!)}>{r.action.label}</button>}
               <button type="button" className="icon-btn" aria-label={`Abrir ${r.ref} no ${host}`} data-tip={`Abrir no ${host}`} onClick={() => void openUrl(cr.webUrl)}><LinkIcon /></button>

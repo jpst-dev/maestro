@@ -51,7 +51,7 @@
 .mr-cell[data-tone="danger"] { color: var(--danger-text); }
 .mr-cell[data-tone="attention"] { color: var(--attention-text); }
 .mr-cell[data-tone="talk"] { color: var(--merged); }
-.mr-cell[data-tone="working"] { color: var(--working); }
+.mr-cell:is([data-tone="working"], [data-tone="run"]) { color: var(--working); }
 .mr-key { padding: 0; border: none; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; cursor: pointer; }
 .mr-key:hover { color: var(--accent); }
 .mr-when { color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }

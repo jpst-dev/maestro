@@ -1,12 +1,19 @@
 import type { ReactNode } from "react";
 import type { Cell } from "../lib/mrList";
+import type { TaskState } from "../lib/taskState";
 import type { Project } from "../types";
 import { CellIcon } from "./Icons";
 import { Monogram } from "./Monogram";
+import { TaskGlyph } from "./TaskGlyph";
 
 export function StateCell({ cell, name }: { cell: Cell | null; name: string }) {
   if (!cell) return <span className="mr-cell muted" aria-hidden="true">–</span>;
   return <span className="mr-cell" data-tone={cell.tone} title={cell.text}><CellIcon kind={cell.icon} /><span className="sr-only">{name}: </span><span className="mr-state">{cell.text}</span></span>;
+}
+
+/** A tarefa como na lateral e em Tarefas, numa coluna de lista. */
+export function TaskCell({ state }: { state: TaskState }) {
+  return <span className="mr-cell" data-tone={state.tone} title={state.label}><TaskGlyph state={state} /><span className="sr-only">No Maestro: </span><span className="mr-state">{state.brief}</span></span>;
 }
 
 type Props = {

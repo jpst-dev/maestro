@@ -1,9 +1,31 @@
 import { describe, expect, it } from "vitest";
 import type { Change } from "./code";
-import { commitArgs, commitBlock, type CommitCheck } from "./commitCheck";
+import { commitArgs, commitBlock, followList, retryPush, type CommitCheck } from "./commitCheck";
 
 const files: Change[] = [{ path: "a.cs", status: "M" }, { path: "b.cs", status: "?" }];
 const ok: CommitCheck = { changes: files, reviewed: files, picked: null, snapshot: { state: "ready", tree: "t1" } };
+
+describe("lista que segue o Git", () => {
+  const next = [files[0]];
+  it("acompanha enquanto ninguém começou a entregar", () => {
+    expect(followList(files, next, true)).toBe(next);
+    expect(followList(files, next, false)).toBe(files);
+    expect(followList(files, [...files], true)).toBe(files);
+  });
+  it("depois de o commit recusar, só a pessoa confirma", () => {
+    expect(followList(null, next, true)).toBeNull();
+    // Sem nada para commitar, não sobra o que conferir.
+    expect(followList(null, [], true)).toEqual([]);
+  });
+});
+
+it("o envio que falhou só volta na mesma pasta e na mesma branch", () => {
+  const pending = { sha: "abc", root: "C:/a", branch: "fix", error: "sem rede" };
+  expect(retryPush(pending, "C:/a", "fix")).toBe(pending);
+  expect(retryPush(pending, "C:/a", "outra")).toBeNull();
+  expect(retryPush(pending, "C:/b", "fix")).toBeNull();
+  expect(retryPush(null, "C:/a", "fix")).toBeNull();
+});
 
 describe("conferência antes do commit", () => {
   it("commita a lista e o conteúdo conferidos", () => {

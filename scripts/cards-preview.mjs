@@ -134,11 +134,15 @@ try {
     await button("Situação").click();
     console.log("Tree view OK");
 
+    // Card com tarefa aberta só pela branch não oferece começar outra.
+    const started = page.locator(".card-row").filter({ hasText: "PI-6050" });
+    await started.locator(".card-here").getByText("Terminou").waitFor();
+    assert.equal(await started.getByRole("button", { name: "Começar" }).count(), 0);
     // Começar abre a Nova tarefa já com o card.
-    await page.locator(".card-row").filter({ hasText: "PI-6050" }).getByRole("button", { name: "Começar" }).click();
+    await page.locator(".card-row").filter({ hasText: "PF-8801" }).getByRole("button", { name: "Começar" }).click();
     const dialog = page.locator("dialog[open]");
     await dialog.waitFor();
-    assert((await dialog.locator("textarea").evaluateAll((all) => all.map((x) => x.value))).some((v) => /PI-6050/i.test(v)));
+    assert((await dialog.locator("textarea").evaluateAll((all) => all.map((x) => x.value))).some((v) => /PF-8801/i.test(v)));
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     console.log("New task from a card OK");

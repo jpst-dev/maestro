@@ -22,6 +22,14 @@ describe("ação sugerida da tarefa", () => {
     expect(nextAction({ ...base, steps: steps({ ci: { state: "you" } }) })).toMatchObject({ id: "review", label: "Ver o que falhou" });
     expect(nextAction({ ...base, steps: steps({ merge: { state: "you", hint: "Conflito" } }) })).toMatchObject({ id: "review", label: "Ver conflito" });
   });
+  it("com mais de um motivo, segue a ordem da fila Precisa de você", () => {
+    const you = { state: "you" as const };
+    const label = (over: Parameters<typeof steps>[0]) => nextAction({ ...base, steps: [...steps(over), ...("qa" in over! ? [{ id: "qa" as const, label: "QA", ...you }] : [])] })?.label;
+    expect(label({ ci: you, review: you, merge: you, qa: you })).toBe("Ver retorno");
+    expect(label({ ci: you, review: you, merge: you })).toBe("Ver comentários");
+    expect(label({ ci: you, merge: you })).toBe("Ver conflito");
+    expect(label({ ci: you })).toBe("Ver o que falhou");
+  });
   it("com tudo aprovado, o merge é feito no GitLab ou no GitHub", () => {
     expect(nextAction({ ...base, provider: "gitlab", steps: steps({ merge: { state: "now" } }) })).toMatchObject({ id: "merge", label: "Fazer merge no GitLab" });
     expect(nextAction({ ...base, provider: "github", steps: steps({ merge: { state: "now" } }) })).toMatchObject({ label: "Fazer merge no GitHub" });

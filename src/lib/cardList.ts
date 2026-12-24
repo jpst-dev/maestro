@@ -4,14 +4,13 @@
  * (`mrEvent` e `nextStatus`); sem ME.PRO, entram as issues que têm tarefa.
  */
 import type { MeproBack, Session } from "../types";
-import { lookOf, statusLabel } from "./attention";
 import { crKind, crOf, crRef, observedCr, type ChangeRequest, type ChangeState } from "./board";
-import { currentStep, type Step } from "./deliverySteps";
 import {
-  BACK_LABEL, CODE_REVIEW, currentReturn, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, parentStatus, READY_TESTING, RETURN_QA, WAITING_BUILD,
+  CODE_REVIEW, currentReturn, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, parentStatus, READY_TESTING, RETURN_QA, taskKey, WAITING_BUILD,
   type MeproCard, type MeproEvent,
 } from "./mepro";
 import type { Cell } from "./mrList";
+import type { TaskState } from "./taskState";
 import { findCardTab, groupByWork, storyKeyIn, type Work } from "./work";
 
 export type CardGroup = "back" | "ready" | "dev" | "review" | "qa" | "other" | "done";
@@ -33,8 +32,8 @@ export type CardRow = {
   late: Late | null;
   /** O status pode ser mudado daqui: card do ME.PRO com tarefa aberta. */
   movable: boolean;
-  /** Como a tarefa está aqui. */
-  here: Cell | null;
+  /** Como a tarefa está aqui: o mesmo estado da lateral e de Tarefas. */
+  here: TaskState | null;
   cr: ChangeRequest | null;
 };
 
@@ -56,18 +55,6 @@ function groupOf(card: MeproCard | null, back: MeproBack | null, session: Sessio
 /** Etapa pelo status do card, sem olhar a tarefa: a cor dele. */
 export const stageOf = (card: MeproCard) => groupOf(card, null, null, null);
 
-const ICON: Record<NonNullable<Step["tone"]>, Cell["icon"]> = { danger: "failed", attention: "waiting", talk: "comments" };
-
-function hereOf(s: Session, steps: Step[]): Cell {
-  const step = currentStep(steps);
-  if (step?.state === "you") return { tone: step.tone ?? "attention", icon: ICON[step.tone ?? "attention"], text: step.hint ?? step.label };
-  if (step?.state === "run") return { tone: "working", icon: "running", text: step.hint ?? "Trabalhando" };
-  const look = lookOf(s);
-  if (look === "input" || look === "error") return { tone: look === "error" ? "danger" : "attention", icon: look === "error" ? "failed" : "waiting", text: statusLabel(s) };
-  if (look === "working") return { tone: "working", icon: "running", text: statusLabel(s) };
-  return { tone: "calm", icon: "waiting", text: step?.hint ?? statusLabel(s) };
-}
-
 function lateOf(s: Session, card: MeproCard, state: ChangeState | undefined): Late | null {
   const cr = crOf(state);
   const event = mrEvent(cr);
@@ -84,13 +71,13 @@ type Input = {
   mine: MeproCard[];
   trees: Record<string, MeproCard[]>;
   states: Record<string, ChangeState>;
-  stepsOf: (s: Session) => Step[];
+  stateOf: (s: Session) => TaskState;
   /** A última leitura dos cards falhou: mostra o que se sabia, sem oferecer mudança. */
   unverified?: boolean;
 };
 
 /** As linhas na ordem das etapas; em cada uma, os meus sem tarefa e depois as tarefas daqui. */
-export function cardRows({ sessions, cards, mine, trees, states, stepsOf, unverified }: Input): CardRow[] {
+export function cardRows({ sessions, cards, mine, trees, states, stateOf, unverified }: Input): CardRow[] {
   const rows = new Map<string, CardRow>();
   const row = (key: string, card: MeproCard | null, s: Session | null) => {
     const back: MeproBack | null = s && currentReturn(s, cards) ? s.mepro!.back ?? null : card?.status === RETURN_QA ? "qa" : null;
@@ -100,17 +87,18 @@ export function cardRows({ sessions, cards, mine, trees, states, stepsOf, unveri
       key, card, session: s, back, cr, group: groupOf(card, back, own, cr),
       late: own && card && !unverified ? lateOf(own, card, states[own.id]) : null,
       movable: !unverified && !!card && !!own && !own.kind && !own.opening,
-      here: s && (back ? { tone: "danger", icon: "failed", text: BACK_LABEL[back] } : hereOf(s, stepsOf(s))),
+      here: s && stateOf(s),
     });
   };
   const known = (key: string) => cards[key] ?? Object.values(trees).flat().find((c) => c.key === key) ?? null;
   for (const c of mine) {
-    const s = findCardTab(sessions, c.key) ?? sessions.find((x) => x.kind === "maestro" && x.work?.key === c.key) ?? null;
+    // A aba aberta pela branch também é a tarefa do card: sem ela, a página ofereceria começar de novo.
+    const s = findCardTab(sessions, c.key) ?? sessions.find((x) => meproKey(x) === c.key) ?? sessions.find((x) => x.kind === "maestro" && x.work?.key === c.key) ?? null;
     row(c.key, cards[c.key] ?? c, s);
   }
   for (const s of sessions) {
     if (s.kind === "maestro") continue;
-    const key = meproKey(s) ?? s.card?.key;
+    const key = taskKey(s);
     if (!key || rows.has(key)) continue;
     // Chave só no nome da branch vale quando o ME.PRO a conhece.
     if (s.card || cards[key]) row(key, s.card?.tracker === "jira" ? null : known(key), s);

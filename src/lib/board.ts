@@ -229,6 +229,10 @@ export const threadsLabel = (n: number) => `${n} ${n === 1 ? "comentário" : "co
 export const threadWhere = (t: Pick<ReviewThread, "author" | "path" | "line">) =>
   `${t.author || "alguém"}${t.path ? ` em ${t.path.split("/").pop()}${t.line ? `:${t.line}` : ""}` : ""}`;
 
+/** Fios lidos e todos respondidos, mas o merge espera quem revisa marcar como resolvido. */
+export const heldByReviewer = (cr: ChangeRequest) => cr.blocker === "discussions" && !!cr.threads && !cr.threads.length;
+export const HELD = "Revisor precisa resolver";
+
 export const FIXING: Record<"ci" | "build" | "changes" | "conflict" | "comments" | "qa", string> = { ci: "Corrigindo CI", build: "Corrigindo build", qa: "Tratando o retorno", changes: "Ajustando review", conflict: "Resolvendo conflito", comments: "Ajustando comentários" };
 
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
@@ -272,7 +276,7 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   // "Pronta" ali parecia "terminada".
   if (!open) return { lane: "idle", label: look === "ready" ? "Parada" : LOOK_LABEL[look], tone: "neutral" };
   if (open.draft) return { lane: "review", label: "Rascunho", tone: "neutral" };
-  if (open.blocker === "discussions") return { lane: "review", label: "Revisor precisa resolver", tone: "neutral" };
+  if (heldByReviewer(open)) return { lane: "review", label: HELD, tone: "neutral" };
   const blocker = buildBlocker(open, state);
   if (blocker) return { lane: "review", label: blocker, tone: "neutral" };
   const ci = worstCi(open.ci, ...currentBuilds(open, builds).map((b) => b.ci));

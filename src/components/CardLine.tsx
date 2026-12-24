@@ -8,7 +8,7 @@ import { Brand } from "./Brand";
 import type { CardActions } from "./CardPane";
 import { LinkIcon } from "./Icons";
 import { Monogram } from "./Monogram";
-import { StateCell } from "./MrRow";
+import { TaskCell } from "./MrRow";
 import { StatusMenu } from "./StatusMenu";
 
 /** Link para o MR (ou PR), com a cor de como ele está. */
@@ -47,7 +47,7 @@ export function CardLine({ row, title, project, context, selected, url, onSelect
         <span className="mr-said" title={late ? `${late.why}. Mover para ${late.to}` : context || undefined}>{project && <Monogram project={project} size={18} />}{said}</span>
       </div>
       <span className="card-stage">{card?.status && <StatusMenu card={card} read={p.readStatuses} onPick={row.movable && s ? (to) => p.onStatus(s.id, to) : undefined} />}</span>
-      <span className="card-here">{row.here ? <StateCell cell={row.here} name="No Maestro" /> : row.group !== "ready" && <span className="mr-cell">Sem tarefa aqui</span>}</span>
+      <span className="card-here">{row.here ? <TaskCell state={row.here} /> : row.group !== "ready" && <span className="mr-cell">Sem tarefa aqui</span>}</span>
       <span className="card-cr">{row.cr && <CrChip cr={row.cr} />}</span>
       <span className="mr-end">
         {s && back ? <button type="button" className="btn btn-small btn-accent" onClick={() => p.onAgent(s.id)}>Tratar retorno</button>

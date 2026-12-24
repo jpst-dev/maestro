@@ -22,6 +22,7 @@ import { ChevronIcon, CloseIcon, FileIcon, RefreshIcon } from "../Icons";
 import { commentExtension, setComments, type CommentHandlers, type LineComment } from "./comments";
 import { DiffCard } from "./DiffCard";
 import { ShipDialog, type ShipProps } from "./ShipDialog";
+import type { PendingPush } from "../../lib/commitCheck";
 import { ShipFooter } from "./ShipFooter";
 import { reviewMessage, sameChanges, type ReviewComment, type ShipInfo } from "../../lib/ship";
 import { clamp, loadNumber, startDrag } from "../../lib/layout";
@@ -69,6 +70,10 @@ type PanelState = {
   message: string | null;
   /** A pessoa já mexeu na entrega desta lista de arquivos. */
   touched: boolean;
+  /** O commit recusou a lista e ela ainda não foi conferida de novo. */
+  refused: boolean;
+  /** Commit feito cujo envio falhou. */
+  pending: PendingPush | null;
   /** Conta as aberturas de arquivo: o app mostra a aba do arquivo a cada uma. */
   opened: number;
   /** Comentários de revisão (guardados e rascunhos), de todos os arquivos. */
@@ -97,6 +102,8 @@ function panelOf(id: string, mode: PanelState["mode"] = "changes"): PanelState {
       off: new Set(),
       message: null,
       touched: false,
+      refused: false,
+      pending: null,
       cards: new Map(),
       opened: 0,
       comments: [],
@@ -1144,6 +1151,16 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
             bump();
           }}
           touched={panel.touched}
+          refused={panel.refused}
+          onRefused={(refused) => {
+            panel.refused = refused;
+            bump();
+          }}
+          pending={panel.pending}
+          onPending={(pending) => {
+            panel.pending = pending;
+            bump();
+          }}
           onOpenRequest={setShipping}
           onNotice={setNotice}
           onRefresh={refreshChanges}

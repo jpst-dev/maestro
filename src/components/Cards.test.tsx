@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { cardRows } from "../lib/cardList";
+import { decisionQueue } from "../lib/decisionQueue";
+import { taskState } from "../lib/taskState";
 import type { ChangeState } from "../lib/board";
 import { deliverySteps } from "../lib/deliverySteps";
 import type { MeproCard } from "../lib/mepro";
@@ -21,7 +23,7 @@ const text = (html: string) => html.replace(/<svg.*?<\/svg>/g, "").replace(/<[^>
 type Extra = Partial<CardsProps> & { mine?: MeproCard[]; states?: Record<string, ChangeState> };
 function render(sessions: Session[], list: MeproCard[], { mine = [], states = {}, trees = {}, ...over }: Extra = {}) {
   const cards = Object.fromEntries(list.map((c) => [c.key, c]));
-  const rows = cardRows({ sessions, cards, mine, trees, states, stepsOf: (s) => deliverySteps({ session: s, state: states[s.id], card: cards[s.card!.key], qa: true }) });
+  const rows = cardRows({ sessions, cards, mine, trees, states, stateOf: (s) => taskState({ session: s, steps: deliverySteps({ session: s, state: states[s.id], card: cards[s.card!.key], qa: true }), decision: decisionQueue({ sessions: [s], mrs: states })[0] }) });
   return renderToStaticMarkup(<Cards hidden={false} rows={rows} sessions={sessions} cards={cards} trees={trees} projects={[project]} title="Cards no ME.PRO" tracker="ME.PRO" cardUrl={(k) => "u/" + k} connected loading={false} error={null}
     checkedAt={null} onRefresh={noop} onConnect={noop} railOnly={false} read={async () => ({})} publish={async () => {}} {...actions} {...over} />);
 }
@@ -95,7 +97,7 @@ describe("Cards", () => {
 });
 
 describe("CardPane", () => {
-  const row = (over: Partial<CardPaneProps["row"]> = {}): CardPaneProps["row"] => ({ key: "PF-2", card: card("PF-2", "In Development"), session: tab("Frete", "PF-2"), group: "dev", back: null, late: null, movable: true, here: { tone: "calm", icon: "waiting", text: "Pronta" }, cr: null, ...over });
+  const row = (over: Partial<CardPaneProps["row"]> = {}): CardPaneProps["row"] => ({ key: "PF-2", card: card("PF-2", "In Development"), session: tab("Frete", "PF-2"), group: "dev", back: null, late: null, movable: true, here: { situation: "idle", tone: "calm", icon: "ready", label: "Pronta", brief: "Pronta" }, cr: null, ...over });
   const pane = (over: Partial<CardPaneProps> = {}) => renderToStaticMarkup(<CardPane row={row()} title="Frete" where={null} project={project} tracker="ME.PRO" request="MR" url="u" details={{}} reading={false} error={null} draft="" onDraft={noop} onRetry={noop} onClose={noop} publish={async () => {}} {...actions} {...over} />);
 
   it("mostra a descrição como está e os comentários um a um", () => {

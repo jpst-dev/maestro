@@ -6,6 +6,7 @@ import { requestKind, type ShipInfo } from "../../lib/ship";
 import { ActionMenu } from "../ActionMenu";
 import { SendIcon } from "../Icons";
 import type { ShipProps } from "./ShipDialog";
+import { retryPush, type PendingPush } from "../../lib/commitCheck";
 import { useCommitCheck } from "./useCommitCheck";
 
 type Props = {
@@ -24,6 +25,12 @@ type Props = {
   onMessage: (message: string | null) => void;
   /** A pessoa já mexeu na entrega: a partir daí só ela confirma uma lista nova. */
   touched: boolean;
+  /** O commit recusou esta lista. Fica guardado ao trocar de aba ou de tarefa. */
+  refused: boolean;
+  onRefused: (refused: boolean) => void;
+  /** Commit feito cujo envio falhou: a próxima tentativa só envia. */
+  pending: PendingPush | null;
+  onPending: (pending: PendingPush | null) => void;
   onOpenRequest: (message: string) => void;
   onNotice: (text: string) => void;
   /** Relê a lista de arquivos no Git. */
@@ -31,12 +38,11 @@ type Props = {
 };
 
 /** Rodapé das Alterações: mensagem, commit e MR/PR, sempre do que foi conferido. */
-export function ShipFooter({ root, ship, info, changes, picked, unavailable, visible, unsaved, message: written, onMessage, touched, onOpenRequest, onNotice, onRefresh }: Props) {
+export function ShipFooter({ root, ship, info, changes, picked, unavailable, visible, unsaved, message: written, onMessage, touched, refused, onRefused, pending, onPending, onOpenRequest, onNotice, onRefresh }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Commit feito cujo envio falhou: a próxima tentativa só envia.
-  const [committed, setCommitted] = useState<string | null>(null);
-  const check = useCommitCheck({ root, changes, picked, unavailable, paused: ship.working || !visible, follow: !touched && !busy });
+  const committed = retryPush(pending, root, ship.branch);
+  const check = useCommitCheck({ root, changes, picked, unavailable, paused: ship.working || !visible, follow: !touched && !busy, refused, onRefused });
   const kind = requestKind(info?.provider ?? ship.cr?.provider ?? null);
   const message = written ?? ship.commitMessage();
   const open = ship.cr?.state === "open" ? ship.cr : null;
@@ -44,7 +50,6 @@ export function ShipFooter({ root, ship, info, changes, picked, unavailable, vis
   const files = `${count} ${count === 1 ? "arquivo" : "arquivos"}`;
 
   const refresh = async () => {
-    check.reject();
     setBusy("Conferindo arquivos…");
     await onRefresh();
     setBusy(null);
@@ -55,12 +60,11 @@ export function ShipFooter({ root, ship, info, changes, picked, unavailable, vis
     try {
       // O backend confere a branch real e envia exatamente este commit.
       await invoke("git_push", { root, branch: ship.branch, commit: sha });
-      setCommitted(null);
+      onPending(null);
       onNotice("Commit feito e enviado.");
       ship.onOpened();
     } catch (e) {
-      setCommitted(sha);
-      setError(`O commit ${sha} já está no seu computador, mas o envio falhou: ${String(e).replace(/^Error: /, "")}`);
+      onPending({ sha, root, branch: ship.branch, error: `O commit ${sha} já está no seu computador, mas o envio falhou: ${String(e).replace(/^Error: /, "")}` });
     }
   };
 
@@ -78,7 +82,10 @@ export function ShipFooter({ root, ship, info, changes, picked, unavailable, vis
       const text = String(e).replace(/^Error: /, "");
       setError(text);
       // Mudou depois da conferência: relê a lista e espera a pessoa conferir.
-      if (text.startsWith("Os arquivos mudaram")) return void refresh();
+      if (text.startsWith("Os arquivos mudaram")) {
+        check.reject();
+        return void refresh();
+      }
     }
     setBusy(null);
   };
@@ -92,8 +99,8 @@ export function ShipFooter({ root, ship, info, changes, picked, unavailable, vis
   if (committed) {
     return (
       <div className="ship-footer">
-        <span className="ship-footer-text" role="alert">{error}</span>
-        <button type="button" className="btn btn-accent btn-small" disabled={!!busy} onClick={async () => (setError(null), await push(committed), setBusy(null))}>
+        <span className="ship-footer-text" role="alert">{committed.error}</span>
+        <button type="button" className="btn btn-accent btn-small" disabled={!!busy} onClick={async () => (await push(committed.sha), setBusy(null))}>
           {busy ?? "Tentar enviar de novo"}
         </button>
       </div>

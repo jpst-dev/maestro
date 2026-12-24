@@ -6,7 +6,7 @@
  */
 import type { Session } from "../types";
 import {
-  buildBlocker, buildsOf, ciKey, crKind, crOf, crRef, currentBuilds, feedbackKey, FIXING, observedCr, threadsKey, threadsLabel, worstCi,
+  buildBlocker, buildsOf, ciKey, crKind, crOf, crRef, currentBuilds, feedbackKey, FIXING, HELD, heldByReviewer, observedCr, threadsKey, threadsLabel, worstCi,
   type BuildState, type ChangeState,
 } from "./board";
 import { lookOf, statusLabel } from "./attention";
@@ -83,8 +83,11 @@ export function deliverySteps({ session, state, builds: buildState, card, qa, re
       const kind = threads ? "comments" : "changes";
       const fixing = handling(threads ?? feedbackKey("changes", open));
       Object.assign(review, fixing ? { state: "run", hint: FIXING[kind] } : { state: mine ? "you" : "now", tone: "talk", hint: asked });
+    } else if (heldByReviewer(open)) {
+      // Vem antes da aprovação: aprovado assim o GitLab ainda não deixa mergear.
+      if (settled && !open.draft) Object.assign(review, { state: "now", hint: HELD });
     } else if (open.review === "approved") Object.assign(review, { state: "done", hint: open.approvedBy.length ? `Aprovado por ${open.approvedBy.join(", ")}` : "Aprovado" });
-    else if (settled && !open.draft) Object.assign(review, { state: "now", hint: open.blocker === "discussions" ? "Revisor precisa resolver" : "Esperando revisão" });
+    else if (settled && !open.draft) Object.assign(review, { state: "now", hint: "Esperando revisão" });
 
     const stuck = open.conflict ? "Conflito" : open.blocker === "rebase" ? "Precisa de rebase" : null;
     if (stuck) {

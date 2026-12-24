@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BUILD_NAME, buildsOf, crKind, crOf, crRef, currentBuilds, observedCr } from "../lib/board";
+import { taskKey } from "../lib/mepro";
 import { useChatItems } from "../lib/chatStore";
 import type { DecisionRow } from "../lib/decisionQueue";
 import { feedbacksFor } from "../lib/feedback";
@@ -122,6 +123,7 @@ export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; tit
   const words = useLastWords(id);
   const project = p.projects.find((x) => x.id === session.projectId);
   const where = whereOf(session, p.cards, p.trees);
+  const key = taskKey(session);
   const steps = p.stepsOf(session);
   const { linesAdded, linesRemoved } = session.usage ?? {};
 
@@ -131,9 +133,9 @@ export function InboxTask({ row, title, look, page: p }: { row: DecisionRow; tit
       <div className="inbox-where">
         {project && <Monogram project={project} size={20} />}
         <span>{session.kind === "maestro" ? "Maestro do PDD" : project?.name}</span>
-        {session.card && <span className="mono">{session.card.key}</span>}
+        {key && (session.card || p.cards[key]) && <span className="mono">{key}</span>}
         {session.kind === "maestro" && session.work && !session.card && <span className="mono">{session.work.key}</span>}
-        {where && where.work.key !== session.card?.key && <span className="inbox-work" title={where.workTitle ?? where.work.key}>{where.work.kind === "bug" ? <BugIcon /> : <PddIcon />}<span>{where.workTitle ?? where.work.key}</span></span>}
+        {where && where.work.key !== key && <span className="inbox-work" title={where.workTitle ?? where.work.key}>{where.work.kind === "bug" ? <BugIcon /> : <PddIcon />}<span>{where.workTitle ?? where.work.key}</span></span>}
         <button type="button" className="btn btn-quiet btn-small" onClick={() => p.onTask(id)}>Abrir tarefa <ForwardIcon /> <kbd>↵</kbd></button>
       </div>
       {steps.length > 0 && <DeliveryTrack wide steps={steps} lines={linesAdded != null ? { added: linesAdded, removed: linesRemoved ?? 0 } : null} onStep={(step) => p.onStep(session, step)} />}
