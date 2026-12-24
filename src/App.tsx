@@ -260,8 +260,8 @@ export default function App() {
     reason => { incoming.connectionLost(reason); }, projects.some(p=>settings.reviewProjects?.includes(p.id)));
   const taskMoves = useTaskMoves({
     book: custom.book,
-    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards, held: pause.held,
-  }, setMeproCards);
+    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards, mine: myCards, held: pause.held,
+  }, setMeproCards, myCards.moved);
   // Detalhes à direita da tarefa, em qualquer aba. Sem escolha salva, abre quando sobra espaço.
   const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= DETAILS.narrow && storedFlag("detailsOpen") !== false);
   const [detailsWidth, setDetailsWidth] = useState(() => clamp(loadNumber("detailsWidth", DETAILS.initial), DETAILS.min, DETAILS.max));
@@ -2165,6 +2165,8 @@ export default function App() {
               sessions={sessions}
               cards={meproCards}
               trees={trees}
+              parents={myCards.parents}
+              news={myCards.news}
               projects={projects}
               title={cardsTitle}
               tracker={cardTracker}
@@ -2192,9 +2194,8 @@ export default function App() {
                 setDialogOpen(true);
               }}
               onMove={taskMoves.manualMove}
-              onStatus={(id, status) => void taskMoves.setStatus(id, status).then(retryMepro)}
+              onStatus={(key, status) => taskMoves.setStatus(key, status).then((ok) => { retryMepro(); return ok; })}
               onParent={(parent, child, status) => void taskMoves.moveUp(parent, child, status).then(retryMepro)}
-              onMaestro={(key, story) => visitMaestro(key, story).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
               onEvidence={(id) => {
                 const s = sessions.find((x) => x.id === id);
                 const project = projects.find((x) => x.id === s?.projectId);

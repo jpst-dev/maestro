@@ -1,6 +1,6 @@
 /**
  * Página de Cards: os cards das tarefas abertas e os meus cards do ME.PRO,
- * separados pela etapa em que estão. O atraso do status usa a mesma regra de Tarefas
+ * cada um na etapa em que o ME.PRO diz que está. O atraso do status usa a mesma regra de Tarefas
  * (`mrEvent` e `nextStatus`); sem ME.PRO, entram as issues que têm tarefa.
  */
 import type { MeproBack, Session } from "../types";
@@ -11,15 +11,11 @@ import {
 } from "./mepro";
 import type { Cell } from "./mrList";
 import type { TaskState } from "./taskState";
-import { findCardTab, groupByWork, storyKeyIn, type Work } from "./work";
+import { findCardTab } from "./work";
 
-export type CardGroup = "back" | "ready" | "dev" | "review" | "qa" | "other" | "done";
-export const CARD_GROUPS: [CardGroup, string][] = [
-  ["back", "Voltaram do QA"], ["ready", "Prontos para começar"], ["dev", "Em desenvolvimento"], ["review", "Em revisão"], ["qa", "Com o QA"], ["other", "Outras etapas"], ["done", "Concluídos"],
-];
-
-/** No filtro, o nome curto: a lista inteira cabe em uma linha. */
-export const CARD_TAB: Partial<Record<CardGroup, string>> = { ready: "Prontos" };
+export type CardGroup = "back" | "ready" | "dev" | "review" | "qa" | "other" | "released" | "done";
+/** Na ordem do trabalho; o que voltou do QA vem antes de tudo. */
+const ORDER: CardGroup[] = ["back", "ready", "dev", "review", "qa", "other", "released", "done"];
 
 /** O MR andou e o card não: para onde ele deve ir, e por quê. */
 export type Late = { event: MeproEvent; to: string; why: string };
@@ -33,30 +29,33 @@ export type CardRow = {
   group: CardGroup;
   back: MeproBack | null;
   late: Late | null;
-  /** O status pode ser mudado daqui: card do ME.PRO com tarefa aberta. */
+  /** O status pode ser mudado daqui. O PDD com maestro fica de fora: ele anda pelas histórias. */
   movable: boolean;
   /** Como a tarefa está aqui: o mesmo estado da lateral e de Tarefas. */
   here: TaskState | null;
   cr: ChangeRequest | null;
 };
 
-const STAGES: Partial<Record<string, CardGroup>> = {
+const STAGES: Record<string, CardGroup> = {
   [RETURN_QA]: "back",
-  [IN_DEV]: "dev", "Em Andamento": "dev",
+  [IN_DEV]: "dev", "Em Andamento": "dev", "Em andamento": "dev", "Em Execução": "dev",
   [IN_REVIEW]: "review", [CODE_REVIEW]: "review",
-  [WAITING_BUILD]: "qa", [READY_TESTING]: "qa", "Preparação para QA": "qa",
+  ...Object.fromEntries([
+    WAITING_BUILD, READY_TESTING, "Preparação para QA", "Ready For Testing QA", "Tests", "Tests QA", "QA", "EM TESTES", "Integrated Tests", "Testes Integrados/Hml (STG)",
+  ].map((s) => [s, "qa"])),
+  ...Object.fromEntries(["Preparação para STG", "LIBERADO EM STG", "Deployment", "Preparation For Production"].map((s) => [s, "released"])),
 };
 
-function groupOf(card: MeproCard | null, back: MeproBack | null, session: Session | null, cr: ChangeRequest | null): CardGroup {
+export function groupOf(card: MeproCard | null, back: MeproBack | null, cr: ChangeRequest | null): CardGroup {
   if (back) return "back";
   if (!card) return cr?.state === "merged" ? "done" : cr?.state === "open" ? "review" : "dev";
   if (card.statusCategoria === "done") return "done";
-  if (card.statusCategoria === "todo") return session ? "dev" : "ready";
+  if (card.statusCategoria === "todo") return "ready";
   return STAGES[card.status ?? ""] ?? "other";
 }
 
 /** Etapa pelo status do card, sem olhar a tarefa: a cor dele. */
-export const stageOf = (card: MeproCard) => groupOf(card, null, null, null);
+export const stageOf = (card: MeproCard) => groupOf(card, null, null);
 
 function lateOf(s: Session, card: MeproCard, state: ChangeState | undefined): Late | null {
   const cr = crOf(state);
@@ -70,7 +69,7 @@ function lateOf(s: Session, card: MeproCard, state: ChangeState | undefined): La
 type Input = {
   sessions: Session[];
   cards: Record<string, MeproCard>;
-  /** Meus cards abertos (`mepro_my_cards`). */
+  /** Meus cards (`mepro_my_cards`), com os concluídos. */
   mine: MeproCard[];
   trees: Record<string, MeproCard[]>;
   states: Record<string, ChangeState>;
@@ -87,9 +86,9 @@ export function cardRows({ sessions, cards, mine, trees, states, stateOf, unveri
     const cr = s ? observedCr(states[s.id]) : null;
     const own = s?.kind !== "maestro" ? s : null;
     rows.set(key, {
-      key, card, session: s, back, cr, group: groupOf(card, back, own, cr),
+      key, card, session: s, back, cr, group: groupOf(card, back, cr),
       late: own && card && !unverified ? lateOf(own, card, states[own.id]) : null,
-      movable: !unverified && !!card && !!own && !own.kind && !own.opening,
+      movable: !unverified && !!card && (s ? !s.kind && !s.opening : true),
       here: s && stateOf(s),
     });
   };
@@ -97,7 +96,11 @@ export function cardRows({ sessions, cards, mine, trees, states, stateOf, unveri
   for (const c of mine) {
     // A aba aberta pela branch também é a tarefa do card: sem ela, a página ofereceria começar de novo.
     const s = findCardTab(sessions, c.key) ?? sessions.find((x) => meproKey(x) === c.key) ?? sessions.find((x) => x.kind === "maestro" && x.work?.key === c.key) ?? null;
-    row(c.key, cards[c.key] ?? c, s);
+    // Cancelado não é entrega; só fica se ainda tem tarefa aqui.
+    const now = cards[c.key];
+    const card = now ? { ...now, sprint: c.sprint, updatedAt: c.updatedAt } : c;
+    if (card.status === "Cancelado" && !s) continue;
+    row(c.key, card, s);
   }
   for (const s of sessions) {
     if (s.kind === "maestro") continue;
@@ -107,48 +110,11 @@ export function cardRows({ sessions, cards, mine, trees, states, stateOf, unveri
     if (s.card || cards[key]) row(key, s.card?.tracker === "jira" ? null : known(key), s);
   }
   const all = [...rows.values()];
-  return CARD_GROUPS.flatMap(([group]) => all.filter((r) => r.group === group));
+  return ORDER.flatMap((group) => all.filter((r) => r.group === group));
 }
 
-/** Cards em aberto: a contagem da barra lateral. */
-export const countCards = (rows: CardRow[]) => rows.filter((r) => r.group !== "done").length;
-
-export type StoryCards = {
-  key: string; title: string | null; card: MeproCard | null; rows: CardRow[];
-  /** Tarefas da história que não são minhas nem estão abertas aqui. */
-  left: number;
-  children: MeproCard[];
-};
-export type WorkCards = { work: Work; title: string | null; card: MeproCard | null; direct: CardRow[]; stories: StoryCards[]; children: MeproCard[] };
-
-/** Os mesmos cards por PDD, história e Bug. `narrowed` (filtro ou busca): só o que tem card à mostra. */
-export function cardTree(rows: CardRow[], sessions: Session[], cards: Record<string, MeproCard>, trees: Record<string, MeproCard[]>, narrowed: boolean): { works: WorkCards[]; loose: CardRow[]; free: CardRow[] } {
-  const groups = groupByWork(sessions, cards, trees, false);
-  const placed = new Set<string>();
-  const kids = (key: string, list: MeproCard[]) => list.filter((c) => c.paiKey === key);
-  const works = [...groups.pdds, ...groups.bugs].map((g): WorkCards => {
-    const tree = trees[g.work.key] ?? [];
-    const own = rows.filter((r) => r.key !== g.work.key && (r.session?.work?.key === g.work.key || tree.some((c) => c.key === r.key) || r.card?.paiKey === g.work.key));
-    for (const r of own) placed.add(r.key);
-    if (rows.some((r) => r.key === g.work.key)) placed.add(g.work.key);
-    const storyOf = (r: CardRow) => storyKeyIn(tree, g.work.key, r.key) ?? (r.session?.parent && r.session.parent !== g.work.key ? r.session.parent : null);
-    const known = Object.values(cards);
-    return {
-      work: g.work, title: g.title ?? rows.find((r) => r.key === g.work.key)?.card?.titulo ?? null, card: cards[g.work.key] ?? null, children: kids(g.work.key, tree.length ? tree : known),
-      direct: own.filter((r) => !storyOf(r)),
-      stories: g.stories.map((h) => {
-        const mine = own.filter((r) => storyOf(r) === h.key);
-        const children = kids(h.key, tree);
-        return {
-          key: h.key, title: h.title, card: tree.find((c) => c.key === h.key) ?? cards[h.key] ?? null, rows: mine, children,
-          left: narrowed ? 0 : children.filter((c) => c.statusCategoria === "todo" && !mine.some((r) => r.key === c.key)).length,
-        };
-      }).filter((h) => !narrowed || h.rows.length > 0),
-    };
-  }).filter((w) => !narrowed || w.direct.length > 0 || w.stories.length > 0);
-  const rest = rows.filter((r) => !placed.has(r.key));
-  return { works, loose: rest.filter((r) => r.session), free: rest.filter((r) => !r.session) };
-}
+/** O que ainda depende de alguém do time: a contagem da barra lateral. */
+export const countCards = (rows: CardRow[]) => rows.filter((r) => r.group !== "done" && r.group !== "released").length;
 
 const PARENT_STEPS = [IN_DEV, IN_REVIEW, CODE_REVIEW, WAITING_BUILD, READY_TESTING];
 
@@ -157,6 +123,17 @@ export function lateParent(parent: MeproCard | null, children: MeproCard[]): { c
   if (!parent) return null;
   const at = children.find((c) => c.status && PARENT_STEPS.includes(c.status) && parentStatus(parent, children, c.status));
   return at ? { child: at.key, to: at.status! } : null;
+}
+
+export type LateParent = { key: string; title: string | null; child: string; to: string };
+/** O PDD ou o Bug de uma faixa e as histórias dele que ficaram para trás das próprias tarefas. */
+export function lateParents(key: string, cards: Record<string, MeproCard>, tree: MeproCard[]): LateParent[] {
+  const list = tree.length ? tree : Object.values(cards);
+  const kids = (parent: string) => list.filter((c) => c.paiKey === parent);
+  return [cards[key], ...kids(key).filter((c) => kids(c.key).length > 0)].flatMap((c) => {
+    const late = c && lateParent(c, kids(c.key));
+    return late ? [{ key: c.key, title: c.titulo, ...late }] : [];
+  });
 }
 
 /** O MR em uma cor e uma palavra, para o link ao lado do card. */

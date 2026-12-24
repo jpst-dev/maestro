@@ -33,6 +33,9 @@ export type MeproCard = {
   raizKey: string | null;
   /** Só na leitura de um card (`mepro_issue`). */
   descricao?: string | null;
+  /** Só na leitura dos meus cards (`mepro_my_cards`). */
+  sprint?: string | null;
+  updatedAt?: string | null;
 };
 
 /** O que fazer com o status do card ao abrir a aba e ao mergear o MR. */

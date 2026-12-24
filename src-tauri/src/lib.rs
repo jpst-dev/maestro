@@ -146,6 +146,8 @@ pub fn run() {
             mepro::mepro_status,
             mepro::mepro_cards,
             mepro::mepro_my_cards,
+            mepro::mepro_ancestors,
+            mepro::mepro_card_news,
             mepro_options::mepro_report_options,
             mepro_reports::read_report_snapshot,
             routine_runner::compose_report,

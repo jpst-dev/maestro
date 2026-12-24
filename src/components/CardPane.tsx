@@ -4,7 +4,7 @@ import type { CardRow } from "../lib/cardList";
 import type { MeproCard, MeproEvent } from "../lib/mepro";
 import type { Project } from "../types";
 import { MeMark } from "./Brand";
-import { CrChip } from "./CardLine";
+import { CrChip } from "./CardParts";
 import { CardIcon, CheckIcon, CloseIcon, CopyIcon, EvidenceIcon, LinkIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { TaskCell } from "./MrRow";
@@ -23,10 +23,8 @@ export type CardActions = {
   onStart: (key: string) => void;
   /** Leva o card para onde o MR já chegou. */
   onMove: (sessionId: string, event: MeproEvent) => void;
-  onStatus: (sessionId: string, status: string) => void;
-  /** O Bug ou a história, quando todas as tarefas já avançaram. */
-  onParent: (parent: string, child: string, status: string) => void;
-  onMaestro: (pdd: string, story: string | null) => void;
+  /** Muda o status do card. Diz se o ME.PRO confirmou. */
+  onStatus: (key: string, status: string) => Promise<boolean>;
   /** Pede ao agente o comentário de evidência; ele só vai ao card com o ok da pessoa. */
   onEvidence: (sessionId: string) => void;
   readStatuses: (card: MeproCard) => Promise<string[] | null>;
@@ -141,7 +139,7 @@ export function CardPane(p: CardPaneProps) {
         </div>
       )}
       <dl className="details-rows">
-        {status && <><dt>Status</dt><dd>{card ? <StatusMenu card={card} read={p.readStatuses} onPick={row.movable && s ? (to) => p.onStatus(s.id, to) : undefined} /> : <span className="card-status">{status}</span>}</dd></>}
+        {status && <><dt>Status</dt><dd>{card ? <StatusMenu card={card} read={p.readStatuses} onPick={row.movable ? (to) => void p.onStatus(key, to) : undefined} /> : <span className="card-status">{status}</span>}</dd></>}
         {card?.responsavelNome && <><dt>Responsável</dt><dd><span title={card.responsavelNome}>{card.responsavelNome}</span></dd></>}
         {p.project && <><dt>Projeto</dt><dd><Monogram project={p.project} size={18} /><span title={p.project.name}>{p.project.name}</span></dd></>}
         <dt>{s?.kind === "maestro" ? "Maestro" : "Tarefa"}</dt><dd>{row.here ? <TaskCell state={row.here} /> : <span className="muted">Ainda não aberta aqui</span>}</dd>

@@ -276,17 +276,26 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `nextAction`: não consulte nada nem calcule próximo passo na página. Só a primeira
   linha que pede ação tem o botão cheio (`btn-accent`); as outras usam o contorno
   (`btn-primary`). O mesmo passo tem o mesmo nome em MRs, Tarefas e Precisa de você.
-- **Cards (`Cards`, `CardLine`, `CardPane`, `styles/cards.css`):** página de lista
-  com o card aberto ao lado. Grupos, atrasados e a árvore de PDD e
-  história saem de `lib/cardList.ts`, que só projeta o que o app já leu;
-  descrição e comentários são lidos no clique, um card por vez. Status é sempre
-  o `StatusMenu`: a cor é a da etapa do card e ele só vira botão quando há tarefa
-  aqui. PDD, Bug e história usam as mesmas colunas das linhas. O que o grupo, o status e
-  o estado já dizem não se repete embaixo do título. A tarefa de um card é a criada dele ou a aberta na branch com a chave dele
-  (`taskKey`). Toda mudança passa por `useTaskMoves`. O rascunho do comentário fica no
-  card ao trocar de linha ou de página. Com o card aberto a lista perde "No
-  Maestro" e MR; com menos de 900 px o card cobre a lista e recebe o foco. O Esc
-  fecha primeiro o card, depois a página.
+- **Cards (`Cards`, `CardTile`, `CardLine`, `CardParts`, `CardPane`, `styles/cards.css`):**
+  o card no ME.PRO, em quadro ou em lista, com ele aberto ao lado. Aqui só entra o
+  que é do card: o que o Claude faz, CI e comentários do MR ficam em Tarefas. As
+  colunas são as etapas de `lib/cardBoard.ts`, e `lib/cardList.ts` diz em que grupo
+  cada status cai. Status que o app não conhece vai para "Outras etapas", que só
+  aparece quando tem card, nunca para uma etapa inventada; o cartão mostra o status
+  quando ele conta algo além da coluna (`plainStatus`). O que voltou do QA fica no
+  topo de Em desenvolvimento. Arrastar usa eventos de ponteiro (`lib/useCardDrag.ts`),
+  porque no Windows o Tauri fica com o drag and drop do navegador; `dropStatus` acha
+  o status que aquele card aceita, e o cartão só muda de verdade quando o ME.PRO
+  confirma. O aviso tem Desfazer. Toda mudança passa por `useTaskMoves`. O
+  status da lista é o `StatusMenu`, com a cor da etapa. A sprint atual é a da
+  maioria dos meus cards em andamento, porque o ME.PRO não diz qual está aberta. As
+  faixas de PDD e Bug sobem pelos pais lidos (`mepro_ancestors`); sem outro card à
+  mostra, o PDD ou Bug vai para Cards avulsos. O ponto azul é comentário de outra
+  pessoa depois da última abertura do card (`cardsSeen`). Descrição e comentários
+  são lidos no clique, um card por vez, e o rascunho fica no card ao trocar de
+  página. O quadro rola de lado abaixo de 184 px por coluna. Com menos de 900 px o
+  card cobre a página e recebe o foco. O Esc cancela o arrasto, depois fecha o
+  card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
   da página da tarefa (`.task-header`, `DeliveryTrack`, `.task-tabs`, `.details`)
   e a mesma escolha de Detalhes abertos. Os arquivos ficam empilhados

@@ -80,6 +80,7 @@ import {
   Trash2,
   X,
   type LucideIcon,
+  SquareCheck,
 } from "lucide-react";
 
 const STROKE = 1.75;
@@ -117,6 +118,7 @@ export const CheckIcon = make(Check, 14);
 export const PddIcon = make(Layers, 14);
 export const BugIcon = make(Bug, 14);
 export const StoryIcon = make(BookOpen, 14);
+export const TaskTypeIcon = make(SquareCheck, 14);
 // Abas da tarefa.
 export const ConversationIcon = make(MessageSquare);
 export const DiffIcon = make(FileDiff);

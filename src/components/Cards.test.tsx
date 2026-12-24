@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cardRows } from "../lib/cardList";
 import { decisionQueue } from "../lib/decisionQueue";
 import { taskState } from "../lib/taskState";
@@ -10,89 +10,150 @@ import type { Project, Session } from "../types";
 import { CardPane, type CardPaneProps } from "./CardPane";
 import { Cards, type CardsProps } from "./Cards";
 
+const saved = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
+beforeEach(() => saved.clear());
+
 const project = { id: "p", name: "loja-web", mono: "LW", color: "#7ab", path: "x" } as Project;
 const card = (key: string, status: string, over: Partial<MeproCard> = {}): MeproCard => ({
-  key, titulo: `Título ${key}`, tipo: "Tarefa", status, statusCategoria: status === "To Do" ? "todo" : "in_progress", responsavelNome: "Ana", paiKey: null, macro: key.split("-")[0], profundidade: "tarefa", raizKey: null, ...over,
+  key, titulo: `Título ${key}`, tipo: "Tarefa", status, statusCategoria: status === "To Do" ? "todo" : status === "Concluído" ? "done" : "in_progress", responsavelNome: "Ana", paiKey: null, macro: key.split("-")[0], profundidade: "tarefa", raizKey: null, ...over,
 });
 const tab = (id: string, key: string, over: Partial<Session> = {}): Session => ({ id, projectId: "p", title: id, status: "idle", cwd: "x", branch: "feature/" + id, card: { key, url: "u" }, ...over });
 const open = { cr: { provider: "gitlab", number: 7, title: "t", state: "open", draft: false, webUrl: "u", targetBranch: "develop", conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", gitlab: { role: "self" } } } as unknown as ChangeState;
 const noop = () => {};
-const actions = { onOpen: noop, onAgent: noop, onStart: noop, onMove: noop, onStatus: noop, onParent: noop, onMaestro: noop, onEvidence: noop, readStatuses: async () => null };
+const actions = { onOpen: noop, onAgent: noop, onStart: noop, onMove: noop, onStatus: async () => true, onParent: noop, onEvidence: noop, readStatuses: async () => null };
 const text = (html: string) => html.replace(/<svg.*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/\s+/g, " ");
 
 type Extra = Partial<CardsProps> & { mine?: MeproCard[]; states?: Record<string, ChangeState> };
 function render(sessions: Session[], list: MeproCard[], { mine = [], states = {}, trees = {}, ...over }: Extra = {}) {
   const cards = Object.fromEntries(list.map((c) => [c.key, c]));
   const rows = cardRows({ sessions, cards, mine, trees, states, stateOf: (s) => taskState({ session: s, steps: deliverySteps({ session: s, state: states[s.id], card: cards[s.card!.key], qa: true }), decision: decisionQueue({ sessions: [s], mrs: states })[0] }) });
-  return renderToStaticMarkup(<Cards hidden={false} rows={rows} sessions={sessions} cards={cards} trees={trees} projects={[project]} title="Cards no ME.PRO" tracker="ME.PRO" cardUrl={(k) => "u/" + k} connected loading={false} error={null}
+  return renderToStaticMarkup(<Cards hidden={false} rows={rows} sessions={sessions} cards={cards} trees={trees} parents={{}} news={{}} projects={[project]} title="Cards no ME.PRO" tracker="ME.PRO" cardUrl={(k) => "u/" + k} connected loading={false} error={null}
     checkedAt={null} onRefresh={noop} onConnect={noop} railOnly={false} read={async () => ({})} publish={async () => {}} {...actions} {...over} />);
 }
 
-describe("Cards", () => {
-  it("agrupa por situação, com contagem, status e o próximo passo de cada card", () => {
-    const back = tab("Exportar", "PF-1", { mepro: { key: "PF-1", status: "Return QA", category: "in_progress", returns: 1, back: "qa" } });
-    const html = render([tab("Frete", "PF-2"), back], [card("PF-1", "Return QA"), card("PF-2", "In Development")], { mine: [card("PF-3", "To Do"), card("PF-4", "In Development")], states: { Frete: open } });
-    expect(text(html)).toContain("Todos 4 Voltaram do QA 1 Prontos 1 Em desenvolvimento 2 Atrasados 1");
-    const at = ["Título PF-3", "Título PF-4", "Frete"].map((x) => html.indexOf(x));
-    expect(at).toEqual([...at].sort((a, b) => a - b));
-    expect(html).toContain(">Tratar retorno<");
-    expect(html).toContain(">Começar<");
-    expect(html).toContain(">Abrir aqui<");
-    expect(html).toContain(">Mover card<");
-    expect(text(html)).toContain("O MR !7 já está em revisão, mas o card não");
-    expect(html).toContain("Sem tarefa aqui");
+const columns = (html: string) => [...html.matchAll(/<section class="card-column"[^>]*aria-label="([^"]+)"[^>]*>(.*?)<\/section>/g)].map((m) => [m[1], [...m[2].matchAll(/data-card="([^"]+)"/g)].map((k) => k[1])]);
+const qa = (key: string) => tab("Exportar", key, { mepro: { key, status: "Return QA", category: "in_progress", returns: 1, back: "qa" } });
+
+describe("Cards em quadro", () => {
+  it("cada card na coluna da etapa dele, e o que voltou do QA primeiro", () => {
+    const html = render([tab("Frete", "PF-2"), qa("PF-1")], [card("PF-1", "Return QA"), card("PF-2", "In Development")], { mine: [card("PF-3", "To Do"), card("PF-4", "Code Review"), card("PF-5", "Ready for Testing"), card("PF-6", "LIBERADO EM STG")] });
+    expect(columns(html)).toEqual([
+      ["A fazer, 1 card", ["PF-3"]], ["Em desenvolvimento, 2 cards", ["PF-1", "PF-2"]], ["Em revisão, 1 card", ["PF-4"]], ["Com o QA, 1 card", ["PF-5"]], ["Prontos, 1 card", ["PF-6"]],
+    ]);
+    expect(html).toMatch(/class="card-note" data-tone="danger">Voltou do QA/);
+    // O status só aparece quando a coluna não diz tudo.
+    expect(text(html)).toContain("LIBERADO EM STG");
+    expect(text(html)).not.toContain("In Development");
   });
 
-  it("o retorno do QA é dito na etapa e no estado, sem repetir na linha", () => {
-    const back = (id: string, key: string) => tab(id, key, { mepro: { key, status: "Return QA", category: "in_progress", returns: 1, back: "qa" } });
-    const html = render([back("A", "PF-1"), back("B", "PF-5")], [card("PF-1", "Return QA"), card("PF-5", "Return QA")]);
-    const said = [...html.matchAll(/class="mr-said"[^>]*>(.*?)<\/span><\/div>/g)].map((m) => m[1].replace(/<[^>]+>/g, " "));
-    expect(said).toHaveLength(2);
-    for (const s of said) expect(s).not.toContain("Voltou do QA");
-    // Um botão cheio só, no primeiro.
-    expect(html.match(/btn-accent/g)).toHaveLength(1);
+  it("status que o app não conhece fica em Outras etapas, com o nome", () => {
+    const html = render([], [], { mine: [card("PF-1", "Devolvido N2")] });
+    expect(columns(html)).toContainEqual(["Outras etapas, 1 card", ["PF-1"]]);
+    expect(text(html)).toContain("Devolvido N2");
   });
 
-  it("card reaberto continua dito na linha: o status não conta isso", () => {
-    const html = render([tab("A", "PF-1", { mepro: { key: "PF-1", status: "In Development", category: "in_progress", returns: 1, back: "reopened" } })], [card("PF-1", "In Development")]);
-    expect(html).toMatch(/class="card-back">Card reaberto/);
+  it("mostra o MR que andou, o PDD ou Bug, o projeto e nada do que o Claude faz", () => {
+    const bug = card("PF-9", "In Development", { tipo: "Bug", titulo: "Frete errado" });
+    const html = render([tab("Frete", "PF-2", { status: "working" })], [card("PF-2", "In Development", { paiKey: "PF-9" })], { states: { Frete: open }, parents: { "PF-9": bug } });
+    expect(html).toMatch(/class="card-note" data-tone="attention"[^>]*>O MR !7 já está em revisão/);
+    expect(text(html)).toContain("Frete errado");
+    expect(text(html)).toContain("loja-web");
+    expect(text(html)).not.toContain("Trabalhando");
   });
 
-  it("na visão por PDD, o status da história fica na coluna de status", () => {
-    const story = card("PI-2", "To Do", { paiKey: "PI-1", titulo: "Replicar" });
-    const html = render([tab("m", "PI-1", { kind: "maestro", work: { key: "PI-1", kind: "pdd" } })], [card("PI-1", "In Development")], { mine: [story], trees: { "PI-1": [story] }, byTree: true });
-    expect(html).toMatch(/data-kind="story">.*?<span class="card-stage"><span class="card-status"/);
+  it("o projeto do card sem tarefa sai da etiqueta do título", () => {
+    const html = render([], [], { mine: [card("PF-3", "To Do", { titulo: "[loja-web] Cupom vencido" })] });
+    expect(text(html)).toContain("loja-web");
+    expect(html).toMatch(/data-card="PF-3"[^>]*title="Cupom vencido"/);
   });
 
-  it("só o card com tarefa aqui troca de status", () => {
-    const html = render([tab("Frete", "PF-2")], [card("PF-2", "In Development")], { mine: [card("PF-4", "In Development")] });
-    expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(1);
+  it("ponto de novidade só para comentário de outra pessoa", () => {
+    saved.set("cardsSeen", JSON.stringify({ from: "2026-12-20T00:00:00Z", cards: {} }));
+    const news = (author: string) => ({ "PF-3": { key: "PF-3", author, at: "2026-12-23T10:00:00Z" } });
+    expect(render([], [], { mine: [card("PF-3", "To Do")], news: news("Paula") })).toContain("Comentário novo de Paula");
+    expect(render([], [], { mine: [card("PF-3", "To Do")], news: news("Ana") })).not.toContain("Comentário novo");
+  });
+
+  it("agrupado por PDD e Bug, uma faixa para cada um com os prontos", () => {
+    saved.set("cardsGroup", "work");
+    const pdd = card("PI-1", "Em Andamento", { titulo: "Alçada", profundidade: "iniciativa" });
+    const story = card("PI-2", "In Development", { titulo: "Replicar", paiKey: "PI-1" });
+    const html = render([], [], { mine: [card("PI-3", "Code Review", { paiKey: "PI-2" }), card("PI-4", "Concluído", { paiKey: "PI-2", updatedAt: new Date().toISOString() }), card("PF-3", "To Do")], parents: { "PI-1": pdd, "PI-2": story } });
+    const said = text(html);
+    expect(said).toMatch(/PDD Alçada PI-1 1 de 2 prontos/);
+    expect(said).toContain("Cards avulsos");
+    // Na faixa do PDD, o cartão diz a história.
+    expect(said).toContain("Replicar");
+  });
+
+  it("a história que ficou para trás das tarefas pode ser movida na faixa", () => {
+    saved.set("cardsGroup", "work");
+    const story = card("PI-2", "In Development", { titulo: "Replicar", paiKey: "PI-1" });
+    const kid = card("PI-3", "Code Review", { paiKey: "PI-2" });
+    const html = render([], [card("PI-1", "Em Andamento", { titulo: "Alçada", profundidade: "iniciativa" })], { mine: [kid], trees: { "PI-1": [story, kid] } });
+    expect(html).toContain("Mover PI-2");
+  });
+});
+
+describe("sprint e filtros", () => {
+  const s2 = "[OM] Sprint 2 - Q4/2026";
+  it("abre na sprint atual e diz quantos cards há em cada escolha", () => {
+    const mine = [card("PF-1", "In Development", { sprint: s2 }), card("PF-2", "To Do", { sprint: s2 }), card("PF-3", "To Do")];
+    const html = render([], [], { mine });
+    expect(text(html)).toContain("Sprint atual 2 Todos os meus 3");
+    expect(html).toContain(`data-tip="${s2}"`);
+    expect(html).not.toContain('data-card="PF-3"');
+    saved.set("cardsScope", "all");
+    expect(render([], [], { mine })).toContain('data-card="PF-3"');
+  });
+
+  it("Status atrasado conta só o que está à vista", () => {
+    const html = render([tab("Frete", "PF-2"), tab("Login", "PF-5")], [card("PF-2", "In Development"), card("PF-5", "In Development")], { mine: [card("PF-2", "In Development", { sprint: s2 })], states: { Frete: open, Login: open } });
+    expect(text(html)).toContain("Status atrasado 1");
+  });
+
+  it("sem sprint conhecida, mostra todos sem a escolha", () => {
+    const html = render([], [], { mine: [card("PF-3", "To Do")] });
+    expect(html).not.toContain("Sprint atual");
+    expect(html).toContain('data-card="PF-3"');
+    expect(text(html)).toContain("atualizados nos últimos 60 dias");
+  });
+});
+
+describe("Cards em lista", () => {
+  beforeEach(() => { saved.set("cardsLayout", "list"); });
+
+  it("uma linha por card, com de onde vem, o aviso, o status e quando mudou", () => {
+    const bug = card("PF-9", "In Development", { tipo: "Bug", titulo: "Frete errado" });
+    const html = render([qa("PF-1")], [card("PF-1", "Return QA")], { mine: [card("PF-3", "To Do", { paiKey: "PF-9", updatedAt: new Date(Date.now() - 3 * 3_600_000).toISOString() })], parents: { "PF-9": bug } });
+    expect(html.match(/<article class="card-row"/g)).toHaveLength(2);
+    expect(text(html)).toMatch(/A fazer 1 .*Título PF-3 .*Frete errado .*To Do .*3 h/);
+    expect(text(html)).toContain("Voltou do QA");
+  });
+
+  it("qualquer card do ME.PRO troca de status na linha, com a cor da etapa", () => {
+    const html = render([tab("Frete", "PF-2")], [card("PF-2", "In Development")], { mine: [card("PF-4", "To Do")] });
     expect(html).toContain('aria-label="Mudar o status de PF-2. Agora: In Development"');
-  });
-
-  it("a cor do status é a do próprio card, não a do grupo em que ele aparece", () => {
-    const html = render([tab("Frete", "PF-2")], [card("PF-2", "To Do")]);
-    expect(html).toContain("Em desenvolvimento");
+    expect(html).toContain('aria-label="Mudar o status de PF-4. Agora: To Do"');
     expect(html).toMatch(/class="card-status" data-group="ready"/);
   });
 
-  it("história sem tarefa própria aparece uma vez, com a ação no cabeçalho", () => {
-    const pdd = card("PI-1", "In Development", { titulo: "Alçada" });
-    const story = card("PI-2", "To Do", { paiKey: "PI-1", titulo: "Replicar" });
-    const maestro = tab("m", "PI-1", { kind: "maestro", work: { key: "PI-1", kind: "pdd" } });
-    const html = render([maestro], [pdd], { mine: [story], trees: { "PI-1": [story] }, byTree: true });
-    expect(html.match(/data-card="PI-2"/g)).toHaveLength(1);
-    expect(html).toContain(">Começar<");
+  it("card reaberto é dito na linha: o status não conta isso", () => {
+    const html = render([tab("A", "PF-1", { mepro: { key: "PF-1", status: "In Development", category: "in_progress", returns: 1, back: "reopened" } })], [card("PF-1", "In Development")]);
+    expect(html).toMatch(/class="card-note" data-tone="danger">Card reaberto/);
   });
+});
 
-  it("na edição pessoal os nomes concordam com issue", () => {
-    const html = render([tab("Loja", "LJ-1", { card: { key: "LJ-1", title: "Loja", url: "https://x", tracker: "jira" } } as Partial<Session>)], [], { tracker: "Jira", states: { Loja: { cr: { ...(open as { cr: object }).cr, state: "merged" } } as ChangeState } });
-    expect(html).toContain("Concluídas");
-    expect(html).not.toContain("Concluídos");
-  });
-
-  it("diz de onde vem a lista e o que ficou de fora", () => {
-    expect(text(render([], [], { mine: [card("PF-3", "To Do")] }))).toContain("atualizados nos últimos 60 dias");
+describe("Cards", () => {
+  it("na edição pessoal, as issues que têm tarefa, sem sprint, status nem PDD", () => {
+    const issue = (id: string) => tab(id, "LOJA-" + id, { card: { key: "LOJA-" + id, url: "j", tracker: "jira" } });
+    const html = render([issue("1"), issue("2")], [], { tracker: "Jira", title: "Issues no Jira", states: { 2: { cr: { ...(open as { cr: object }).cr, state: "merged" } } as ChangeState } });
+    expect(html).toContain("Issues no Jira");
+    expect(columns(html)).toEqual([["Em desenvolvimento, 1 issue", ["LOJA-1"]], ["Em revisão, nenhuma issue", []], ["Prontos, 1 issue", ["LOJA-2"]]]);
+    expect(html).not.toContain("Agrupar por");
+    expect(html).not.toContain("Só bugs");
+    expect(text(html)).toContain("Entram aqui as issues que têm tarefa aberta");
   });
 
   it("erro na leitura mantém os cards das tarefas e oferece tentar de novo", () => {
@@ -106,14 +167,6 @@ describe("Cards", () => {
     expect(render([], [])).toContain("Nenhum card aberto");
     expect(render([], [], { loading: true })).toContain("Buscando seus cards");
     expect(render([], [], { connected: false })).toContain("Conecte o ME.PRO");
-  });
-
-  it("na edição pessoal, as issues que têm tarefa, sem status nem a visão por PDD", () => {
-    const html = render([tab("Login", "LOJA-1", { card: { key: "LOJA-1", url: "j", tracker: "jira" } })], [], { tracker: "Jira", title: "Issues no Jira" });
-    expect(html).toContain("Issues no Jira");
-    expect(html).not.toContain("PDD e história");
-    expect(html).not.toContain("aria-haspopup");
-    expect(text(html)).toContain("Entram aqui as issues que têm tarefa aberta");
   });
 });
 

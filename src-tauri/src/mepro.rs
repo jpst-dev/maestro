@@ -35,6 +35,11 @@ pub struct Card {
     /// Só no `GET /issues/{key}` (não vai no `FIELDS`).
     #[serde(default)]
     pub descricao: Option<String>,
+    /// Só em `my_cards`: a sprint mais recente do card, como o ME.PRO escreve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 /// Chave segura para pôr na URL e no filtro (só letras, números e `-`).
@@ -164,15 +169,71 @@ fn card_batch(read: impl FnMut(Option<&str>) -> Result<Value, String>, keys: &[&
     Ok(selected)
 }
 
-/// Cards do usuário que ainda não foram concluídos, os mexidos por último primeiro.
+/// Cards do usuário mexidos nos últimos 60 dias, com a sprint e os concluídos.
 pub fn my_cards(base: &str, token: &str) -> Result<Vec<Card>, String> {
-    let path = format!("/issues?responsavel=eu&atualizado_desde=-60d&limit=100&fields={}", FIELDS.join(","));
-    let mut list = items(pages::collect(|cursor| pages::get(base, token, &path, cursor), None, true)?)?;
+    let known = format!("/issues?responsavel=eu&atualizado_desde=-60d&limit=100&fields={}", FIELDS.join(","));
+    let full = format!("{known},updated_at,Sprint");
+    let mut path = &full;
+    let mut rows = pages::collect(|cursor| {
+        let page = pages::get(base, token, path, cursor);
+        // Se o servidor recusar um dos campos extras, a lista vem sem eles.
+        let refused = match &page {
+            Ok(p) => pages::page_total(p).is_err(),
+            Err(e) => e.starts_with("ME.PRO: "),
+        };
+        if cursor.is_none() && refused {
+            path = &known;
+            return pages::get(base, token, path, None);
+        }
+        page
+    }, None, true)?;
+    for row in &mut rows {
+        let sprint = &row["campos"]["Sprint"];
+        let last = sprint.as_array().and_then(|a| a.last()).unwrap_or(sprint);
+        row["sprint"] = json!(last.as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "(vazio)"));
+    }
+    let list = items(rows)?;
     if list.iter().any(|c| !matches!(c.status_categoria.as_deref(), Some("done" | "todo" | "in_progress"))) {
         return Err(pages::INVALID.into());
     }
-    list.retain(|c| c.status_categoria.as_deref() != Some("done"));
     Ok(list)
+}
+
+/// Os cards pedidos e os pais deles, até o topo: de que PDD ou Bug cada um faz parte.
+pub fn ancestors(base: &str, token: &str, keys: &[String]) -> Result<Vec<Card>, String> {
+    let mut asked = std::collections::HashSet::new();
+    let mut next = keys.to_vec();
+    let mut out = vec![];
+    for _ in 0..5 {
+        next.retain(|k| asked.insert(k.clone()));
+        if next.is_empty() {
+            break;
+        }
+        let found = cards(base, token, &next)?;
+        next = found.iter().filter_map(|c| c.pai_key.clone()).collect();
+        out.extend(found);
+    }
+    Ok(out)
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct News {
+    key: String,
+    author: String,
+    at: String,
+}
+
+/// Último comentário dos cards do usuário mexidos na última semana. Uma leitura só: o que passar da página fica sem aviso.
+pub fn card_news(base: &str, token: &str) -> Result<Vec<News>, String> {
+    let path = "/issues?responsavel=eu&atualizado_desde=-7d&limit=100&fields=titulo&abas=comentarios";
+    let page = call(base, token, reqwest::Method::GET, path, None)?;
+    let text = |c: &Value, f: &str| c[f].as_str().unwrap_or("").trim().to_string();
+    let list = page["items"].as_array().ok_or(pages::INVALID)?;
+    Ok(list.iter().filter_map(|card| {
+        let latest = card["comentarios"]["itens"].as_array()?.iter().max_by_key(|c| c["criado_em"].as_str())?;
+        let at = text(latest, "criado_em");
+        (!at.is_empty()).then(|| News { key: text(card, "key"), author: text(latest, "autor"), at })
+    }).collect())
 }
 
 /// Um card com a hierarquia (macro, profundidade, raiz) e a descrição.
@@ -534,8 +595,22 @@ pub async fn mepro_cards(keys: Vec<String>, polling: Option<bool>) -> Result<Car
 }
 
 #[tauri::command]
-pub async fn mepro_my_cards(polling: Option<bool>) -> Result<Vec<Card>, String> {
-    run(polling.unwrap_or(false), move || my_cards(API, &stored()?)).await
+pub async fn mepro_my_cards(polling: Option<bool>) -> Result<CardBatch, String> {
+    run(polling.unwrap_or(false), move || {
+        let connection = *connection()?;
+        let cards = my_cards(API, &token_for(connection)?)?;
+        Ok(CardBatch { connection, cards })
+    }).await
+}
+
+#[tauri::command]
+pub async fn mepro_ancestors(keys: Vec<String>, polling: Option<bool>) -> Result<Vec<Card>, String> {
+    run(polling.unwrap_or(false), move || ancestors(API, &stored()?, &keys)).await
+}
+
+#[tauri::command]
+pub async fn mepro_card_news(polling: Option<bool>) -> Result<Vec<News>, String> {
+    run(polling.unwrap_or(false), move || card_news(API, &stored()?)).await
 }
 
 #[tauri::command]
@@ -703,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn my_cards_reads_all_pages_before_excluding_done() {
+    fn my_cards_reads_all_pages() {
         for count in [101, 201] {
             let (base, log) = page_server(move |n| {
                 let end = (n * 100).min(count);
@@ -719,12 +794,72 @@ mod tests {
                     json!({"items":items,"total":count,"next_cursor":(end<count).then(||format!("a /&+{n}"))}),
                 )
             });
-            assert_eq!(my_cards(&base, "tok").unwrap().len(), count - 100);
+            assert_eq!(my_cards(&base, "tok").unwrap().len(), count);
             let log = log.lock().unwrap();
             assert_eq!(log.len(), count.div_ceil(100));
             assert!(log[1].contains("cursor=a%20%2F%26%2B1") || log[1].contains("cursor=a+%2F%26%2B1"));
             assert!(log.iter().all(|l| l.contains("responsavel=eu&atualizado_desde=-60d")));
         }
+    }
+
+    #[test]
+    fn my_cards_bring_sprint_update_and_done() {
+        let (base, log) = page_server(|_| (200, json!({"items":[
+            {"key":"PF-1","status_categoria":"todo","updated_at":"2026-12-23T10:00:00Z","campos":{"Sprint":"[OM] Sprint 2 - Q4/2026"}},
+            {"key":"PF-2","status_categoria":"done","campos":{"Sprint":["Sprint 1", "Sprint 2"]}},
+            {"key":"PF-3","status_categoria":"todo","campos":null}
+        ]})));
+        let list = my_cards(&base, "tok").unwrap();
+        assert_eq!(list.iter().map(|c| c.sprint.as_deref()).collect::<Vec<_>>(), [Some("[OM] Sprint 2 - Q4/2026"), Some("Sprint 2"), None]);
+        assert_eq!(list[0].updated_at.as_deref(), Some("2026-12-23T10:00:00Z"));
+        assert!(log.lock().unwrap()[0].contains("updated_at,Sprint"));
+    }
+
+    // Um campo que o servidor recusa não pode esconder os cards.
+    #[test]
+    fn my_cards_fall_back_to_the_known_fields() {
+        for refused in [
+            (422, json!({"title":"Campo desconhecido: Sprint"})),
+            (200, json!({"items":[], "avisos":["Campo desconhecido: Sprint"]})),
+        ] {
+            let (base, log) = page_server(move |n| if n == 1 { refused.clone() } else {
+                (200, json!({"items":[{"key":"PF-1","status_categoria":"todo"}]}))
+            });
+            assert_eq!(my_cards(&base, "tok").unwrap().len(), 1);
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), 2);
+            assert!(!log[1].contains("Sprint"));
+        }
+        // Falta de acesso não é campo recusado: não repete.
+        let (base, log) = page_server(|_| (403, json!({"title":"Sem acesso"})));
+        assert!(my_cards(&base, "tok").is_err());
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ancestors_climb_to_the_top_without_repeating() {
+        let (base, log) = page_server(|n| (200, match n {
+            1 => json!({"items":[{"key":"PI-2","status":"To Do","pai_key":"PI-1"},{"key":"PF-9","status":"To Do","pai_key":null}]}),
+            _ => json!({"items":[{"key":"PI-1","status":"To Do","pai_key":"PI-2"}]}),
+        }));
+        let list = ancestors(&base, "tok", &["PI-2".into(), "PF-9".into(), "PI-2".into()]).unwrap();
+        assert_eq!(list.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["PI-2", "PF-9", "PI-1"]);
+        assert_eq!(log.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn card_news_keep_only_the_latest_comment() {
+        let (base, log) = page_server(|_| (200, json!({"items":[
+            {"key":"PF-1","comentarios":{"itens":[
+                {"autor":"Ana","criado_em":"2026-12-22T10:00:00Z","corpo":"antes"},
+                {"autor":"Paula","criado_em":"2026-12-23T10:00:00Z","corpo":"depois"}
+            ]}},
+            {"key":"PF-2","comentarios":{"itens":[]}},
+            {"key":"PF-3"}
+        ],"next_cursor":"mais"})));
+        let list = card_news(&base, "tok").unwrap();
+        assert_eq!(serde_json::to_value(&list).unwrap(), json!([{"key":"PF-1","author":"Paula","at":"2026-12-23T10:00:00Z"}]));
+        assert_eq!(log.lock().unwrap().len(), 1);
     }
 
     fn page_server(reply: impl Fn(usize) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -1003,7 +1138,7 @@ mod tests {
         assert_eq!(cards(&base, "tok", &[]).unwrap(), vec![]);
 
         let mine = my_cards(&base, "tok").unwrap();
-        assert_eq!(mine.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["PI-3"]);
+        assert_eq!(mine.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["PI-3", "PI-4"]);
 
         assert!(transition(&base, "tok", "PI-3", "In Development").is_err());
         assert_eq!(transition(&base, "tok", "PI-2", "In Development").unwrap(), "In Development");

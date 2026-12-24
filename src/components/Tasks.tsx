@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { filterArchived, type ArchivedSession } from "../lib/archive";
 import type { DecisionRow } from "../lib/decisionQueue";
 import type { Step } from "../lib/deliverySteps";
 import { EDITION } from "../lib/edition";
+import { moveFocus } from "../lib/moveFocus";
 import { matchesSearch } from "../lib/search";
 import { STAGE_NAME, TASK_FILTERS, taskFilter, stagesFor, taskGroups, taskItems, type GroupBy, type Stage, type TaskGroup, type TaskItem, type TaskFilter } from "../lib/taskList";
 import type { TaskState } from "../lib/taskState";
@@ -60,32 +61,6 @@ function loadFolded(): Set<string> {
   } catch {
     return new Set();
   }
-}
-
-/**
- * Setas entre as tarefas: vai para a mais próxima na direção, pela posição na
- * tela, então vale igual para colunas, grupos e lista.
- */
-function moveFocus(e: ReactKeyboardEvent<HTMLElement>) {
-  const dir = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key];
-  const from = e.target as HTMLElement;
-  if (!dir || !from.classList.contains("task-open") || e.altKey || e.ctrlKey || e.metaKey) return;
-  const middle = (el: Element) => { const r = el.closest("article")!.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
-  const [ax, ay] = middle(from);
-  let best: HTMLElement | null = null;
-  let bestScore = Infinity;
-  for (const el of e.currentTarget.querySelectorAll<HTMLElement>(".task-open")) {
-    const [bx, by] = middle(el);
-    // Só o que está à frente na direção; o desvio lateral pesa mais que a distância.
-    const along = (bx - ax) * dir[0] + (by - ay) * dir[1];
-    const score = along + Math.abs(dir[0] ? by - ay : bx - ax) * 3;
-    if (el === from || along <= 1 || score >= bestScore) continue;
-    [best, bestScore] = [el, score];
-  }
-  if (!best) return;
-  e.preventDefault();
-  best.focus();
-  best.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 /** Abrir uma tarefa e voltar não desfaz a busca nem os filtros. Só enquanto o app está aberto. */
@@ -228,7 +203,7 @@ export function Tasks(p: TasksProps) {
   const empty = showArchived ? !archived.length : !groups.length;
 
   return (
-    <div className="list-page tasks" ref={page} style={p.hidden ? { display: "none" } : undefined} onKeyDown={moveFocus}>
+    <div className="list-page tasks" ref={page} style={p.hidden ? { display: "none" } : undefined} onKeyDown={(e) => moveFocus(e, ".task-open")}>
       <PageHeader title="Tarefas" railOnly={p.railOnly}>
         {!showArchived && (
           <>
