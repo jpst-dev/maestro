@@ -10,6 +10,8 @@ import demoClaude from "./fixtures/claude-code.json";
 import { readProfiles } from "../src/lib/agentProfiles";
 import type { ReviewRun, ReviewSnapshot } from "../src/lib/reviewSession";
 import { EDITION } from "../src/lib/edition";
+import { maestroPrompt } from "../src/lib/maestro";
+import { newsMessage } from "../src/lib/maestroNews";
 import demoTeam from "./fixtures/mepro-team.json";
 import type { OptionGroup, OptionQuery } from "../src/lib/reportApi";
 import { routineFacts } from "../src/lib/routines";
@@ -184,6 +186,7 @@ if (demo) {
   const sessions = store.sessions as any[];
   const usage = (model: string, modelId: string, effort: string) => ({ model, modelId, effort, contextPercent: null, fiveHour: null, sevenDay: null, receivedAt: 0 });
   for (const s of sessions) s.usage ??= usage("Opus 5.5", "claude-opus-5-5", "medium");
+  sessions.find((s) => s.id === "m1")!.view = "chat";
   // Abre direto na conversa que pede aprovação.
   const first = sessions.findIndex((s) => s.id === "r1");
   sessions.unshift({ ...sessions.splice(first, 1)[0], view: "chat" });
@@ -412,6 +415,8 @@ const MY_CARDS = [
   mc("PF-8811", "Tarefa", "tarefa", null, "Aviso de prazo da cotação", "Ready for Testing"),
   mc("PF-8790", "Tarefa", "tarefa", null, "Paginação do extrato", "Devolvido N2"),
 ];
+// ?demo&pdd: uma história já dividida em tarefas que ninguém abriu, e o maestro perguntando se abre.
+if (params.has("pdd")) hierarchy.push(mc("PI-6041", "Tarefa", "subtarefa", "PI-6025", "[api] Copiar os níveis entre filiais"), mc("PI-6042", "Tarefa", "subtarefa", "PI-6025", "[prefs] Tela de filiais herdadas"));
 if (params.has("cards")) hierarchy.push(mc("PF-94533", "Tarefa", "tarefa", "PF-94400", "[service-sheet-api] Flag Emissor", "Return QA"), ...MY_CARDS.slice(2));
 function byHierarchy(key: string) { return hierarchy.find((c) => c.key === key)!; }
 const OWN_CARDS = [
@@ -1316,7 +1321,21 @@ const DEMO: Record<string, () => void> = {
   // Maestro do PDD coordenando as abas.
   m1: () => {
     void window.preview.usage("m1", { model: "Fable 5.2", modelId: "claude-fable-5-2", effort: "high", ...limits(38, 46, 22) });
-    void window.preview.activity("m1", "working", "Coordenando 6 abas do PI-5877");
+    const at = (uuid: string, minutes: number, type: string, content: unknown) => ({ type, uuid, timestamp: new Date(Date.now() - minutes * 60_000).toISOString(), message: { content } });
+    const news = (text: string) => newsMessage("PI-5877", [{ key: text, text }])!;
+    void window.preview.transcript("m1", [
+      at("m-u1", 95, "user", maestroPrompt("PI-5877", null)),
+      at("m-a1", 90, "assistant", [{ type: "text", text: "Li o PDD e as três histórias. Duas já têm tarefas abertas. A **PI-6025** pode esperar o contrato do nível." }]),
+      at("m-u2", 60, "user", news("PI-6034: MR !418 aberto para revisão")),
+      at("m-a2", 58, "assistant", [{ type: "text", text: "O contrato do nível já está publicado na API. Avisei a tarefa que depende dele." }]),
+      at("m-a3", 57, "assistant", [{ type: "tool_use", id: "m-t1", name: "mcp__claude-workspace__send_to_session", input: { session: "r7", message: "A API já expõe o campo nivel. Use esse campo no lugar do cálculo local." } }]),
+      at("m-r1", 57, "user", [{ type: "tool_result", tool_use_id: "m-t1", content: "Mensagem enviada ao Claude da sessão.", is_error: false }]),
+      at("m-u3", 20, "user", news("PI-6034: 2 comentários abertos no MR !418 (Marina Lopes em FrsService.cs:142; Rafael Costa)")),
+      at("m-a4", 18, "assistant", [{ type: "text", text: "Os comentários não mudam o contrato, então ninguém mais precisa parar. A história **PI-6025** já pode começar: uma tarefa na API e outra na tela." }]),
+    ], true);
+    if (!params.has("pdd")) return void window.preview.activity("m1", "working", "Coordenando 6 abas do PI-5877");
+    void window.preview.activity("m1", "input", "Abrir as tarefas de PI-6025?");
+    void emit("chat://permission", { id: ++permissionId, session: "m1", toolName: "AskUserQuestion", suggestions: null, toolInput: { questions: [{ header: "Tarefas", question: "Abrir as 2 tarefas de PI-6025?", multiSelect: false, options: [{ label: "Abrir", description: "Copiar os níveis entre filiais e Tela de filiais herdadas" }, { label: "Agora não", description: "Fica para depois da revisão" }] }] } });
   },
   // Pedido de aprovação na conversa (aparece em "Precisa de você").
   r1: () => {

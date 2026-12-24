@@ -37,6 +37,14 @@ export function childNews(
 export const childrenOf = (maestro: Session, sessions: Session[]) =>
   sessions.filter((s) => s.kind !== "maestro" && s.work?.key === maestro.work?.key);
 
+const NEWS = /^Novidades nas abas do PDD \S+:\n((?:- .+\n)+)/;
+
+/** As novidades de uma mensagem que o app mandou ao maestro (`newsMessage`), para a conversa mostrar como aviso. */
+export function newsLines(text: string): string[] | null {
+  const found = NEWS.exec(text);
+  return found && found[1].trim().split("\n").map((l) => l.slice(2));
+}
+
 /** Mensagem ao maestro com as novidades, ou null se não há nada novo. */
 export function newsMessage(pdd: string, news: MaestroNews[]): string | null {
   if (!news.length) return null;

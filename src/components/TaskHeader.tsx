@@ -1,6 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Step } from "../lib/deliverySteps";
-import { LOGO } from "../lib/logo";
 import { isMac } from "../lib/shortcuts";
 import type { Project, Session } from "../types";
 import { DeliveryTrack } from "./DeliveryTrack";
@@ -25,11 +24,10 @@ type Props = {
  * barra da janela: arrasta, e guarda os botões de minimizar e fechar.
  */
 export function TaskHeader({ session, project, title, work, steps, onStep, railOnly }: Props) {
-  const maestro = session.kind === "maestro";
   const Work = work?.kind === "bug" ? BugIcon : PddIcon;
   return (
     <header className="task-header" data-tauri-drag-region data-mac={(isMac && railOnly) || undefined}>
-      {maestro ? <img className="maestro-baton" src={LOGO} alt="" width={28} height={28} /> : <Monogram project={project} size={28} />}
+      <Monogram project={project} size={28} />
       <div className="task-header-text" data-tauri-drag-region>
         <h1 title={title} data-tauri-drag-region>{title}</h1>
         <p data-tauri-drag-region>
@@ -38,8 +36,7 @@ export function TaskHeader({ session, project, title, work, steps, onStep, railO
               {session.card.key}
             </button>
           )}
-          {maestro && session.work && !session.card && <span className="mono task-header-key">{session.work.key}</span>}
-          <span className="task-header-project" title={maestro ? session.cwd : project.name} data-tauri-drag-region>{maestro ? "Maestro do PDD" : project.name}</span>
+          <span className="task-header-project" title={project.name} data-tauri-drag-region>{project.name}</span>
           {work && (
             <span className="task-header-work" title={`${work.kind === "bug" ? "Bug" : "PDD"} ${work.key}${work.title ? ` · ${work.title}` : ""}`} data-tauri-drag-region>
               <Work />

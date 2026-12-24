@@ -296,8 +296,8 @@ export function Sidebar(p: Props) {
                     <div className="story-kids">
                       {h.sessions.map((s) => row(s))}
                       {h.toOpen > 0 && !searching && (
-                        <button type="button" className="tree-more" onClick={() => p.onOpenMaestro(key, h.key)} title={`O maestro de ${key} abre as tarefas da história`}>
-                          <PlusIcon /> {plural(h.toOpen, "tarefa para abrir", "tarefas para abrir")}
+                        <button type="button" className="tree-more" onClick={() => p.onOpenMaestro(key, h.key)} title={`Leva o pedido à conversa do maestro de ${key}`}>
+                          <PlusIcon /> {h.split ? "Dividir em tarefas" : plural(h.toOpen, "tarefa para abrir", "tarefas para abrir")}
                         </button>
                       )}
                     </div>

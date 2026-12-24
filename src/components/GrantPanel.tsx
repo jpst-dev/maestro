@@ -1,6 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Session } from "../types";
 import { canRelaunch, grantDiffers, grantSessions, staleGrant, GRANT_ITEMS, NEVER, type Grant, type GrantItem } from "../lib/grant";
+
+import { GrantIcon } from "./Icons";
+import { Popover } from "./Popover";
 
 type Props = {
   maestro: Session;
@@ -35,7 +38,7 @@ export function grantRows(maestro: Session, sessions: Session[]): Session[] {
 }
 
 /**
- * Concessão do PDD, nos Detalhes da aba maestro: o que a aba coordenadora pode
+ * Concessão do PDD, em Permissões na conversa do maestro: o que a aba coordenadora pode
  * pedir às abas do PDD sem você repetir em cada uma. O app grava isso na
  * configuração de cada aba, não no texto de um agente.
  */
@@ -51,7 +54,7 @@ export function GrantPanel({ maestro, sessions, onApply, onRetry }: Props) {
 
   return (
     <section>
-      <h3 className="summary-h">O que a coordenadora pode pedir às abas</h3>
+      <h3 className="summary-h">O que a coordenadora pode pedir às tarefas</h3>
       <div className="summary-box grant">
         {revoking ? (
           <p className="summary-empty">Revogação pendente nestas abas:</p>
@@ -109,5 +112,28 @@ export function GrantPanel({ maestro, sessions, onApply, onRetry }: Props) {
         )}
       </div>
     </section>
+  );
+}
+
+/** Botão "Permissões" da conversa do maestro. O ponto avisa que falta aplicar em alguma tarefa. */
+export function GrantMenu(p: Props) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const stuck = grantRows(p.maestro, p.sessions).filter((s) => s.grantRetry).length;
+  const close = () => { setOpen(false); button.current?.focus(); };
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (open) box.current?.focus(); }, [open]);
+  return (
+    <>
+      <button ref={button} type="button" className="btn btn-quiet btn-small grant-btn" aria-haspopup="dialog" aria-expanded={open} aria-label="Permissões do maestro" onClick={() => (open ? close() : setOpen(true))} data-tip="O que o maestro pode pedir às tarefas sem você repetir em cada uma">
+        <GrantIcon /><span>Permissões</span>
+        {stuck > 0 && <span className="tab-dirty" role="img" aria-label={stuck === 1 ? "Falta aplicar em 1 tarefa" : `Falta aplicar em ${stuck} tarefas`} />}
+      </button>
+      {open && (
+        <Popover anchor={button} side="above-start" onClose={close} className="grant-pop" role="dialog" aria-label="Permissões do maestro">
+          <div ref={box} tabIndex={-1}><GrantPanel {...p} /></div>
+        </Popover>
+      )}
+    </>
   );
 }

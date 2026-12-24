@@ -80,7 +80,7 @@ try {
   if (me) {
     await choose(group, "PDD e história");
     assert.equal(await page.locator(".task-group[data-kind=story]").count(), 3);
-    await page.locator(".task-group[data-kind=story]").filter({ hasText: "PI-6025" }).getByRole("button", { name: /^Abrir/ }).waitFor();
+    await page.locator(".task-group[data-kind=story]").filter({ hasText: "PI-6025" }).getByRole("button", { name: "Dividir em tarefas" }).waitFor();
     await page.locator(".task-group[data-kind=pdd]").getByRole("button", { name: /^Recolher/ }).press("Enter");
     assert.equal(await page.locator(".task-group[data-kind=story]").count(), 0);
     await page.locator(".task-group[data-kind=pdd]").getByRole("button", { name: /^Mostrar/ }).press("Enter");

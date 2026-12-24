@@ -42,6 +42,11 @@ describe("Sidebar", () => {
     expect(t).not.toContain("PI-12");
   });
 
+  it("história que ainda não tem tarefa pede para dividir, em vez de contar a própria história", () => {
+    const t = text(html([maestro, tela], { trees: { "PI-10": [...trees["PI-10"], card("PI-13", "PI-10", "Filiais", "todo")] } }));
+    expect(t).toMatch(/PI-13 Filiais .*Dividir em tarefas/);
+  });
+
   it("grupo recolhido conta quantas precisam de você", () => {
     stored(["w:PI-10"]);
     const h = html([maestro, tela], { states: { [tela.id]: you } });

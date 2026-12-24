@@ -29,6 +29,7 @@ import {
   LoaderCircle,
   ShieldAlert,
   ShieldCheck,
+  Send,
   FileText,
   CircleArrowDown,
   Globe,
@@ -121,6 +122,10 @@ export const DropdownIcon = make(ChevronDown, 14);
 export const TerminalIcon = make(SquareTerminal);
 export const ChatIcon = make(MessagesSquare);
 export const SendIcon = make(ArrowUp);
+/** Recado que um agente mandou a outra tarefa. */
+export const OutboxIcon = make(Send, 14);
+export const BellIcon = make(Bell, 14);
+export const GrantIcon = make(ShieldCheck, 14);
 export const StopIcon = make(Square, 12);
 export const TodoIcon = make(ListTodo, 14);
 export const ClaudeIcon = make(Asterisk);

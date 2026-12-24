@@ -174,7 +174,7 @@ export function Tasks(p: TasksProps) {
             {Array.from({ length: g.toOpen }, (_, i) => <i key={i} data-open />)}
           </span>
           <span className="spacer" />
-          {g.kind === "story" && g.toOpen > 0 && <button type="button" className="btn btn-small btn-primary" data-tip="Abre o maestro do PDD nesta história" onClick={() => p.onOpenMaestro(g.work!, g.key!)}>Abrir {plural(g.toOpen, "tarefa", "tarefas")}</button>}
+          {g.kind === "story" && g.toOpen > 0 && <button type="button" className="btn btn-small btn-primary" data-tip="Leva o pedido à conversa do maestro" onClick={() => p.onOpenMaestro(g.work!, g.key!)}>{g.split ? "Dividir em tarefas" : `Abrir ${plural(g.toOpen, "tarefa", "tarefas")}`}</button>}
         </header>
         {!shut && (g.kids ? <>{!!g.direct?.length && inside(g.direct)}{g.kids.map((k) => block(k, inside))}</> : g.items.length > 0 && inside(g.items))}
       </section>

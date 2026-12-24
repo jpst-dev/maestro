@@ -196,6 +196,10 @@ export type StoryGroup = {
   key: string; title: string | null; sessions: Session[]; done: number; total: number;
   /** Tarefas ainda em "To Do" e sem aba; a própria história conta quando não tem tarefa nem aba. */
   toOpen: number;
+  /** As mesmas de `toOpen`, para mostrar pelo nome. */
+  todo: { key: string; title: string }[];
+  /** Ainda não tem nenhuma tarefa: `todo` é a própria história, e falta dividir. */
+  split: boolean;
 };
 /** Um PDD ou Bug na barra lateral: o maestro, as abas diretas e as histórias com as abas delas. */
 export type WorkGroup = { work: Work; title: string | null; maestro: Session | null; direct: Session[]; stories: StoryGroup[]; done: number; total: number };
@@ -237,7 +241,7 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
   const loose: Session[] = [];
   const storyOf = (g: WorkGroup, key: string) => {
     let h = g.stories.find((x) => x.key === key);
-    if (!h) g.stories.push((h = { key, title: cards[key]?.titulo ?? null, sessions: [], done: 0, total: 0, toOpen: 0 }));
+    if (!h) g.stories.push((h = { key, title: cards[key]?.titulo ?? null, sessions: [], done: 0, total: 0, toOpen: 0, todo: [], split: false }));
     return h;
   };
   for (const s of sessions) {
@@ -276,7 +280,9 @@ export function groupByWork(sessions: Session[], cards: Record<string, MeproCard
       h.done = own.filter(devDone).length;
       const open = new Set(h.sessions.map(meproKey));
       const waiting = own.length || h.sessions.length ? own : stories.filter((c) => c.key === h.key);
-      h.toOpen = waiting.filter((c) => c.statusCategoria === "todo" && !open.has(c.key)).length;
+      h.todo = waiting.filter((c) => c.statusCategoria === "todo" && !open.has(c.key)).sort(byKey).map((c) => ({ key: c.key, title: c.titulo ?? c.key }));
+      h.toOpen = h.todo.length;
+      h.split = h.todo.some((c) => c.key === h.key);
     }
     if (narrowed) g.stories = g.stories.filter((h) => h.sessions.length > 0);
     g.stories.sort(byKey);

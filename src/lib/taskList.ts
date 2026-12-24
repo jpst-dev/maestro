@@ -125,6 +125,8 @@ export type TaskGroup = {
   items: TaskItem[];
   /** Tarefas da história (ou do PDD) que ainda não têm aba. */
   toOpen: number;
+  /** História sem nenhuma tarefa: falta dividir, não abrir. */
+  split?: boolean;
   /** Só no PDD: as histórias e as tarefas fora delas. */
   kids?: TaskGroup[]; direct?: TaskItem[];
   /** Só na história: o PDD dela. */
@@ -147,7 +149,7 @@ export function taskGroups(items: TaskItem[], by: GroupBy, { cards, trees, proje
   const { pdds, bugs, loose } = groupByWork([...items.map((t) => t.session), ...(narrowed ? [] : maestros)], cards, trees, narrowed);
   return [
     ...pdds.map(({ work, title, direct, stories }): TaskGroup => {
-      const kids = stories.map((h): TaskGroup => ({ id: `h:${h.key}`, kind: "story", key: h.key, name: h.title ?? "História", items: pick(h.sessions), toOpen: narrowed ? 0 : h.toOpen, work: work.key })).filter(full);
+      const kids = stories.map((h): TaskGroup => ({ id: `h:${h.key}`, kind: "story", key: h.key, name: h.title ?? "História", items: pick(h.sessions), toOpen: narrowed ? 0 : h.toOpen, split: h.split, work: work.key })).filter(full);
       return { id: `w:${work.key}`, kind: "pdd", key: work.key, name: title ?? "PDD", items: pick([...direct, ...stories.flatMap((h) => h.sessions)]), toOpen: kids.reduce((n, k) => n + k.toOpen, 0), kids, direct: pick(direct) };
     }),
     ...bugs.map(({ work, title, direct, stories }): TaskGroup => ({ id: `w:${work.key}`, kind: "bug", key: work.key, name: title ?? "Bug", items: pick([...direct, ...stories.flatMap((h) => h.sessions)]), toOpen: 0 })),
