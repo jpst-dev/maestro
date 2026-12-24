@@ -2252,6 +2252,21 @@ export default function App() {
               readHistory={(key) => invoke("mepro_card_history", { key })}
               openFile={(key, id) => invoke<string>("mepro_file_url", { key, id }).then(openUrl)}
               linkCard={(key, other) => invoke("mepro_link", { key, other })}
+              editCard={async (key, version, field, value) => {
+                const notice = await invoke<string | null>("mepro_edit_card", { key, version, field, value });
+                // A descrição não aparece fora do card aberto.
+                if (field !== "description") {
+                  void myCards.read(false);
+                  retryMepro();
+                }
+                return notice;
+              }}
+              findPeople={(term) => invoke("mepro_people", { term })}
+              readSprints={(key) => invoke("mepro_card_sprints", { key })}
+              attachFile={async (key) => {
+                const path = await open({ multiple: false, title: `Escolha o arquivo para anexar ao ${key}` });
+                return typeof path === "string" ? invoke<string | null>("mepro_attach", { key, path }) : undefined;
+              }}
               onParent={(parent, child, status) => void taskMoves.moveUp(parent, child, status).then(retryMepro)}
               onEvidence={(id) => {
                 const s = sessions.find((x) => x.id === id);

@@ -329,6 +329,16 @@ A lista de elementos que recebem o hover padrão fica no começo de
     Tentar de novo; nunca vira lista vazia. Toda mudança de status passa por `useTaskMoves`,
     só vale quando o ME.PRO confirma e tem Desfazer. Ligar dois cards não tem volta pela
     API: o campo avisa antes.
+  - **Editar (`CardEdit`, `lib/cardEdit.ts`, `src-tauri/src/mepro_edit.rs`):** o lápis ao
+    lado do título e da descrição põe o campo no lugar do texto; responsável e sprint se
+    trocam na própria linha de Detalhes, por uma lista com busca (`FieldPick`); Anexar fica
+    com as ações. Só aparece o que `/me/permissions` libera para o tipo do card; sem essa
+    leitura, aparece tudo e o ME.PRO responde ao salvar. Toda gravação leva a versão lida e
+    relê o card: se mudaram outro campo, grava com a versão nova; se mudaram o mesmo, não
+    grava, mostra como está agora e guarda o texto da pessoa. Nada é repetido sozinho depois
+    de outro erro. O texto não salvo sobrevive a trocar de card, e o Esc não apaga descrição
+    mexida. O resultado e o erro ficam perto do campo. A página usa o título do card, não o
+    que a tarefa ganhou no Maestro.
   - **Regras:** a sprint atual é a da maioria dos meus cards em andamento, porque o ME.PRO
     não diz qual está aberta. As faixas de PDD e Bug sobem pelos pais lidos
     (`mepro_ancestors`); sem outro card à mostra, o PDD ou Bug vai para Cards avulsos. O

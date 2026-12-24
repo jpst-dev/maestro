@@ -87,36 +87,57 @@ pub(crate) fn report_active() -> bool {
     REPORT_CANCEL.with_borrow(|flag| !flag.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
+/// O que o ME.PRO respondeu quando não fez o que foi pedido.
+#[derive(Debug, Default)]
+pub(crate) struct Refused {
+    /// Zero quando não houve resposta.
+    pub status: u16,
+    pub code: String,
+    /// A frase do ME.PRO, quando veio.
+    pub title: String,
+    pub message: String,
+}
+
+/// Escrita: vai uma vez só, sem repetir, e nunca depois de trocar de conta.
+pub(crate) fn write(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, Refused> {
+    let generation = GENERATION.get();
+    if generation != 0 && !connection().is_ok_and(|c| *c == generation) {
+        return Err(Refused { message: "A conexão com o ME.PRO mudou. Atualize o quadro.".into(), code: "conta".into(), ..Default::default() });
+    }
+    request(base, token, method, path, body, &mut 0, &mut None)
+}
+
 pub(crate) fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
-    let read = budget::is_read(method.as_str(), path);
+    if !budget::is_read(method.as_str(), path) {
+        return write(base, token, method, path, body).map_err(|e| e.message);
+    }
     let generation = GENERATION.get();
     let key = budget::operation(token, generation, method.as_str(), path, &body);
     let send = || {
         let mut status = 0;
         let mut retry = None;
-        let answer = request(base, token, method, path, body, &mut status, &mut retry);
+        let answer = request(base, token, method, path, body, &mut status, &mut retry).map_err(|e| e.message);
         (status, retry, answer)
     };
     let current = || generation == 0 || connection().is_ok_and(|c| *c == generation);
-    if !read {
-        if !current() { return Err("A conexão com o ME.PRO mudou. Atualize o quadro.".into()); }
-        return send().2;
-    }
     let result = budget::read(base, key, POLLING.get(), || current() && report_active(), send);
     if !report_active() { return Err("cancelled".into()); }
     result
 }
 
 fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>,
-           status: &mut u16, retry_after: &mut Option<u64>) -> Result<Value, String> {
-    let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+           status: &mut u16, retry_after: &mut Option<u64>) -> Result<Value, Refused> {
+    let silent = |status: u16, message: String| Refused { status, message, ..Default::default() };
+    // Um anexo sobe inteiro no pedido.
+    let wait = if path.ends_with("/attachments") { 120 } else { 15 };
+    let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(wait)).build().map_err(|e| silent(0, e.to_string()))?;
     let mut req = client.request(method, format!("{base}{path}")).bearer_auth(token);
     if let Some(b) = body {
         req = req.json(&b);
     }
     let resp = req.send().map_err(|e| {
-        if e.is_timeout() { *status = 504; return "ME.PRO respondeu 504"; }
-        "Não foi possível falar com o ME.PRO"
+        if e.is_timeout() { *status = 504; return silent(504, "ME.PRO respondeu 504".into()); }
+        silent(0, "Não foi possível falar com o ME.PRO".into())
     })?;
     let code = resp.status().as_u16();
     let retry = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(String::from);
@@ -128,14 +149,15 @@ fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: O
     }
     // Erros vêm como problem+json: o `title` já é uma frase em português.
     let title = v.get("title").and_then(Value::as_str).unwrap_or("");
-    Err(match code {
+    let message = match code {
         401 => "Token do ME.PRO inválido ou vencido".into(),
         403 => "Sem acesso ao ME.PRO (403)".into(),
         504 => "ME.PRO respondeu 504".into(),
         429 => format!("Muitas chamadas ao ME.PRO; tente em {}s", retry.as_deref().unwrap_or("60")),
         _ if !title.is_empty() => format!("ME.PRO: {title}"),
         _ => format!("ME.PRO respondeu {code}"),
-    })
+    };
+    Err(Refused { status: code, code: v["code"].as_str().unwrap_or("").into(), title: title.into(), message })
 }
 
 fn items(rows: Vec<Value>) -> Result<Vec<Card>, String> {

@@ -463,6 +463,10 @@ mockWindows("main");
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
 const linked: Record<string, string[]> = {};
+// O que foi editado no card aberto.
+const version: Record<string, number> = {};
+const sprintOf: Record<string, string> = {};
+const attached: Record<string, { id: string; name: string; author: string; at: string }[]> = {};
 let newsAt = "";
 const posted: Record<string, { author: string; at: string; body: string }[]> = {};
 let pendingLists=0,attempts=0,reminderChecks=0;
@@ -1026,8 +1030,11 @@ mockIPC(
         const full = a.key === "PF-94533";
         const page = {
           card: { ...card, status: moved[a.key] ?? card.status, updatedAt: MY_READ[a.key] ? new Date(Date.now() - MY_READ[a.key].hours * 3_600_000).toISOString() : null },
-          fields: { reporter: "Carla Dias", sprint: MY_READ[a.key]?.sprint ?? null, team: "Compras" },
-          files: { more: false, list: full ? [{ id: "f1", name: "cotacao-exemplo.xlsx", author: "Carla Dias", at: "2026-12-21T14:02:00Z" }, { id: "f2", name: "colunas-deslocadas.png", author: "Paula Nunes", at: "2026-12-23T17:19:00Z" }] : [] },
+          version: version[a.key] ?? 1,
+          can: (window as any).__can ?? { title: true, description: true, assignee: true, sprint: true, files: true },
+          mentions: [{ token: "[~pessoa:7]", name: "@Paula Nunes" }],
+          fields: { reporter: "Carla Dias", sprint: sprintOf[a.key] ?? MY_READ[a.key]?.sprint ?? null, team: "Compras" },
+          files: { more: false, list: (attached[a.key] ?? []).concat(full ? [{ id: "f1", name: "cotacao-exemplo.xlsx", author: "Carla Dias", at: "2026-12-21T14:02:00Z" }, { id: "f2", name: "colunas-deslocadas.png", author: "Paula Nunes", at: "2026-12-23T17:19:00Z" }] : []) },
           links: [...(full ? ["PF-94532"] : []), ...(linked[a.key] ?? [])].map((key) => ({ key, title: byKey[key]?.titulo ?? "", card: byKey[key] ?? null })),
           dev: { more: false, list: full || a.key === "PF-8811" ? [
             { kind: "branch", project: "g/service-sheet-api", state: "", title: `feature/${a.key}`, url: "", at: "", iid: null, place: null },
@@ -1052,6 +1059,28 @@ mockIPC(
       }
       case "mepro_file_url":
         return `https://example.com/${a.id}`;
+      // window.__clash = (card) => {…}: outra pessoa mexe no card antes de gravar. window.__failEdit = "msg": o ME.PRO recusa.
+      case "mepro_edit_card": {
+        const card = byKey[a.key];
+        const meddle = (window as any).__clash;
+        if (meddle) { meddle(card); version[a.key] = (version[a.key] ?? 1) + 1; (window as any).__clash = null; }
+        if ((window as any).__failEdit) throw (window as any).__failEdit;
+        if (a.version !== (version[a.key] ?? 1)) throw "conflict";
+        version[a.key] = a.version + 1;
+        if (a.field === "title") card.titulo = a.value;
+        if (a.field === "description") card.descricao = a.value;
+        if (a.field === "assignee") card.responsavelNome = a.value;
+        if (a.field === "sprint") sprintOf[a.key] = a.value;
+        return later(null);
+      }
+      case "mepro_people":
+        return later(["Carla Dias", "Carlos Prado", "Paula Nunes", "Pedro Lima"].filter((n) => n.toLowerCase().includes(a.term.toLowerCase())));
+      case "mepro_card_sprints":
+        return later([...new Set(Object.values(MY_READ).flatMap((r) => r.sprint ?? [])), "[Fiscal] Sprint 3 - Q4/2026"]);
+      case "mepro_attach":
+        if ((window as any).__failAttach) throw (window as any).__failAttach;
+        (attached[a.key] ??= []).push({ id: `n${attached[a.key].length}`, name: a.path.split("/").pop(), author: "João Teixeira", at: new Date().toISOString() });
+        return later(null);
       case "mepro_link":
         if (!byKey[a.other]) throw `ME.PRO: card ${a.other} não encontrado`;
         (linked[a.key] ??= []).push(a.other);
@@ -1296,6 +1325,7 @@ mockIPC(
         return true;
       case "plugin:dialog|open":
         // "+" do chat pede vários arquivos; os outros usos escolhem uma pasta.
+        if (String(a.options?.title).startsWith("Escolha o arquivo")) return (window as any).__cancel ? null : "C:/Users/exemplo/tela-corrigida.png";
         return a.options?.multiple ? ["C:/wt/PI-6034/meweb/src/Controllers/PedidoController.cs", "C:/Users/joao/Desktop/print do erro.png"] : "C:/www";
       case "shell_output_tail":
         return "Restaurando pacotes…\nCompilando meweb.Tests.csproj\n  meweb -> C:\\repos\\meweb\\bin\\Debug\\meweb.dll\n  42 avisos";

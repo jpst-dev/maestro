@@ -111,11 +111,8 @@ export function Cards(p: CardsProps) {
     const id = r.session?.projectId ?? cardProject(r.card?.titulo ?? null, p.projects);
     return p.projects.find((x) => x.id === id);
   };
-  const titleOf = (r: CardRow) => {
-    const s = r.session?.kind === "maestro" ? null : r.session;
-    const card = r.card?.titulo ?? undefined;
-    return displayTitle(s && !(card && s.title === s.branch) ? s.title : card ?? r.key, r.key, projectOf(r)?.name, card);
-  };
+  // Aqui a página é do card: vale o título dele, não o que a tarefa ganhou no Maestro.
+  const titleOf = (r: CardRow) => displayTitle(r.card?.titulo || (r.session?.kind === "maestro" ? null : r.session?.title) || r.key, r.key, projectOf(r)?.name, r.card?.titulo ?? undefined);
   const originOf = (r: CardRow): CardOrigin | null => {
     const own = r.card && cardOrigin(r.card, known);
     if (own) return own;
@@ -143,7 +140,7 @@ export function Cards(p: CardsProps) {
   const views = inView.filter((v) => {
     const from = [v.origin?.title, v.origin?.story?.title, v.origin?.work.key];
     return fits(v, cur)
-      && (!query.trim() || matchesSearch({ title: [v.row.key, v.title, v.row.card?.status, ...from].join(" ") } as Session, v.project, query));
+      && (!query.trim() || matchesSearch({ title: [v.row.key, v.title, v.row.session?.title, v.row.card?.status, ...from].join(" ") } as Session, v.project, query));
   });
   const byKey = new Map(views.map((v) => [v.row.key, v]));
   const rows = views.map((v) => v.row);
@@ -159,20 +156,31 @@ export function Cards(p: CardsProps) {
     const card = known(key) ?? read[key]?.details.page?.card ?? null;
     return { key, card, session: p.sessions.find((s) => s.kind === "maestro" && s.work?.key === key) ?? null, group: groupOf(card, null, null), back: null, late: null, movable: false, here: null, cr: null };
   };
-  const row = selected ? p.rows.find((r) => r.key === selected) ?? outside(selected) : null;
+  const row = selected ? latest(p.rows.find((r) => r.key === selected) ?? outside(selected)) : null;
+  /** O card aberto acabou de ser lido: título e responsável vêm dele, não da última leitura da lista. */
+  function latest(r: CardRow): CardRow {
+    const card = read[r.key]?.details.page?.card;
+    return card && r.card ? { ...r, card: { ...r.card, titulo: card.titulo, responsavelNome: card.responsavelNome } } : r;
+  }
   const reader = useRef(p.read);
   reader.current = p.read;
   const load = useCallback((key: string, jira: boolean, only?: "comments") => {
     setRead((all) => ({ ...all, [key]: { details: all[key]?.details ?? {}, reading: true, error: null } }));
-    void reader.current(key, jira, only).then(
-      (details) => setRead((all) => ({ ...all, [key]: { details: { ...all[key]?.details, ...details }, reading: false, error: details.error ?? null } })),
-      (error) => setRead((all) => ({ ...all, [key]: { details: all[key]?.details ?? {}, reading: false, error: error instanceof Error ? error.message : String(error) } })),
+    return reader.current(key, jira, only).then(
+      (details) => {
+        setRead((all) => ({ ...all, [key]: { details: { ...all[key]?.details, ...details }, reading: false, error: details.error ?? null } }));
+        return details.page ?? null;
+      },
+      (error) => {
+        setRead((all) => ({ ...all, [key]: { details: all[key]?.details ?? {}, reading: false, error: error instanceof Error ? error.message : String(error) } }));
+        return null;
+      },
     );
   }, []);
   const open = (key: string) => {
     setSelected(key);
     setSeen((s) => saveSeen(s, key));
-    if (!read[key]?.reading) load(key, p.rows.find((r) => r.key === key)?.session?.card?.tracker === "jira");
+    if (!read[key]?.reading) void load(key, p.rows.find((r) => r.key === key)?.session?.card?.tracker === "jira");
   };
   useEffect(() => {
     if (!p.asked) return;
@@ -198,7 +206,7 @@ export function Cards(p: CardsProps) {
         search.current?.focus();
       }
       // Esc fecha primeiro o card; só depois a página.
-      if (e.key === "Escape" && selected && !field?.matches(".board-search input, .card-link input")) {
+      if (e.key === "Escape" && selected && !field?.matches(".board-search input, .card-link input, .card-edit :is(input, textarea)")) {
         e.preventDefault();
         close();
       }
@@ -232,6 +240,7 @@ export function Cards(p: CardsProps) {
   const actions: CardActions = {
     onOpen: p.onOpen, onAgent: p.onAgent, onStart: p.onStart, onMove: p.onMove, onStatus: async (key, to) => { void setStatus(key, to); return true; }, onEvidence: p.onEvidence, readStatuses: p.readStatuses,
     onMr: p.onMr, readHistory: p.readHistory, openFile: p.openFile, linkCard: p.linkCard,
+    editCard: p.editCard, findPeople: p.findPeople, readSprints: p.readSprints, attachFile: p.attachFile,
   };
   const urlOf = (r: CardRow) => r.session?.card?.key === r.key ? r.session.card.url : p.cardUrl(r.key);
   const lead = rows.find((r) => r.session && r.back)?.key;
@@ -360,7 +369,7 @@ export function Cards(p: CardsProps) {
             details={read[row.key]?.details ?? {}} reading={read[row.key]?.reading ?? false} error={read[row.key]?.error ?? null}
             draft={drafts.get(row.key) ?? ""} onDraft={(text) => { if (text) drafts.set(row.key, text); else drafts.delete(row.key); redraw((n) => n + 1); }}
             onRetry={() => load(row.key, row.session?.card?.tracker === "jira")} onClose={close}
-            publish={async (key, text) => { await p.publish(key, text); load(key, false, "comments"); }} />
+            publish={async (key, text) => { await p.publish(key, text); void load(key, false, "comments"); }} />
         )}
       </div>
       {toast && (

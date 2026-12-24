@@ -1,4 +1,4 @@
-// Página de Cards na prévia: lista, status, faixas, sprint, card aberto, anexos, ligações, histórico, comentário, teclado, erros e janela estreita.
+// Página de Cards na prévia: lista, status, faixas, sprint, card aberto, edição, anexos, ligações, histórico, comentário, teclado, erros e janela estreita.
 //   npx vite --mode me --port 1420 e node scripts/cards-preview.mjs
 //   npx vite --port 1420 e node scripts/cards-preview.mjs --personal
 import assert from "node:assert/strict";
@@ -209,6 +209,97 @@ try {
     await pane.getByText("cotacao-exemplo.xlsx").waitFor();
     await button("Fechar o card").click();
     console.log("Open card, attachments, links and history OK");
+
+    // Editar: cada campo no lugar dele, e o Esc não fecha o card.
+    await card("PF-94533").click();
+    await button("Editar o título").click();
+    const title = pane.getByLabel("Título do card");
+    assert.equal(await title.inputValue(), "[service-sheet-api] Flag Emissor");
+    assert(await focused(title));
+    await title.press("Escape");
+    assert.equal(await title.count(), 0);
+    assert.equal(await pane.count(), 1);
+    await button("Editar o título").click();
+    await title.fill("[service-sheet-api] Flag Emissor por filial");
+    await title.press("Enter");
+    await pane.getByRole("heading", { name: "Flag Emissor por filial" }).waitFor();
+    await card("PF-94533").getByText("Flag Emissor por filial").waitFor();
+    assert.equal(await calls("mepro_edit_card"), 1);
+    // Mudaram outro campo no meio: grava do mesmo jeito, sem apagar o que o outro fez.
+    await button("Editar a descrição").click();
+    const body = pane.getByLabel("Descrição do card");
+    await page.evaluate(() => { window.__clash = (c) => { c.titulo = "[service-sheet-api] Flag Emissor"; }; });
+    await body.fill("h2. Contexto\nConferir com [~pessoa:7].");
+    await body.press("Escape");
+    await body.waitFor();
+    await button("Salvar").click();
+    await pane.getByText("Conferir com @Paula Nunes.").waitFor();
+    assert.equal(await calls("mepro_edit_card"), 3);
+    // Mudaram a mesma descrição: nada é gravado por cima, e o texto da pessoa continua ali e ao trocar de card.
+    await button("Editar a descrição").click();
+    await page.evaluate(() => { window.__clash = (c) => { c.descricao = "Texto da Paula"; }; });
+    await body.fill("Meu texto");
+    await button("Salvar").click();
+    await pane.getByText("Alguém mudou a descrição enquanto você editava.").waitFor();
+    await pane.getByText("Texto da Paula", { exact: true }).waitFor();
+    await card("PF-1234").click();
+    assert.equal(await body.count(), 0);
+    await card("PF-94533").click();
+    assert.equal(await body.inputValue(), "Meu texto");
+    await page.evaluate(() => { window.__failEdit = "ME.PRO: descrição longa demais"; });
+    await button("Salvar o meu mesmo assim").click();
+    await pane.getByRole("alert").getByText("ME.PRO: descrição longa demais").waitFor();
+    assert.equal(await body.inputValue(), "Meu texto");
+    await page.evaluate(() => { window.__failEdit = null; });
+    await button("Salvar o meu mesmo assim").click();
+    await pane.locator(".card-text", { hasText: "Meu texto" }).waitFor();
+    assert.equal(await body.count(), 0);
+    // Responsável por busca, sprint pela lista; o teclado escolhe e o Esc só fecha a lista.
+    const picks = page.locator(".card-picks");
+    await pane.getByRole("button", { name: /^Trocar o responsável/ }).click();
+    await picks.locator("input").press("Escape");
+    await picks.waitFor({ state: "detached" });
+    assert.equal(await pane.count(), 1);
+    await pane.getByRole("button", { name: /^Trocar o responsável/ }).click();
+    await picks.locator("input").fill("car");
+    await picks.getByRole("option", { name: "Carlos Prado" }).waitFor();
+    await picks.locator("input").press("ArrowDown");
+    await picks.locator("input").press("Enter");
+    await pane.getByRole("button", { name: "Trocar o responsável, agora Carlos Prado" }).waitFor();
+    await pane.getByRole("button", { name: /^Trocar a sprint/ }).click();
+    await picks.getByRole("option").first().waitFor();
+    assert.match(await picks.getByRole("option").first().innerText(), /Compras.*Sprint 2/);
+    await picks.getByRole("option", { name: "[Fiscal] Sprint 3 - Q4/2026" }).click();
+    await pane.getByRole("button", { name: /^Trocar a sprint, agora \[Fiscal\]/ }).waitFor();
+    // Outra pessoa trocou o responsável ao mesmo tempo: a escolha não passa por cima.
+    await page.evaluate(() => { window.__clash = (c) => { c.responsavelNome = "Pedro Lima"; }; });
+    await pane.getByRole("button", { name: /^Trocar o responsável/ }).click();
+    await picks.locator("input").fill("paula");
+    await picks.getByRole("option", { name: "Paula Nunes" }).click();
+    await pane.getByText("alguém acabou de mudar o responsável para Pedro Lima").waitFor();
+    // Anexar: desistir na janela não faz nada; a falha é dita.
+    await page.evaluate(() => { window.__cancel = true; });
+    await button("Anexar").click();
+    await page.waitForFunction(() => window.__calls["plugin:dialog|open"] === 1);
+    await page.evaluate(() => { window.__cancel = false; window.__failAttach = "O arquivo passa de 10 MB. Anexe pelo ME.PRO."; });
+    await button("Anexar").click();
+    await pane.getByText("O arquivo passa de 10 MB.").waitFor();
+    await page.evaluate(() => { window.__failAttach = null; });
+    await button("Anexar").click();
+    await button("Abrir o anexo tela-corrigida.png").waitFor();
+    await button("Fechar o card").click();
+    // Só o que o ME.PRO deixa a pessoa mudar tem como editar.
+    await page.evaluate(() => { window.__can = { title: false, description: false, assignee: true, sprint: false, files: false }; });
+    await card("PF-1234").click();
+    await pane.getByText("Relator").waitFor();
+    await pane.getByRole("button", { name: /^Trocar o responsável/ }).waitFor();
+    assert.equal(await pane.getByRole("button", { name: /^(Editar|Trocar a sprint|Anexar)/ }).count(), 0);
+    await page.evaluate(() => { window.__can = null; });
+    await button("Fechar o card").click();
+    // Os próximos passos contam com o que o recarregamento desfaz.
+    await page.reload();
+    await nav.click();
+    console.log("Editing, clashes, attachments and permissions OK");
 
     // Comentário: o rascunho fica no card, a falha não apaga o texto e publicar relê a lista.
     await card("PF-94533").click();

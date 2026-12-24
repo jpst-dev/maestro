@@ -4,11 +4,13 @@ import { crKind } from "../lib/board";
 import type { CardOrigin } from "../lib/cardBoard";
 import type { CardRow } from "../lib/cardList";
 import { cardKeyIn, changeLines, devLines, initials, sprintName, type CardPage, type Change, type Part } from "../lib/cardPage";
+import { canEdit, plainText, saveField, sortSprints, valueOf, type CardField, type Edit } from "../lib/cardEdit";
 import { ago } from "../lib/glance";
 import type { MeproCard, MeproEvent } from "../lib/mepro";
 import type { Project } from "../types";
+import { FieldPick, TextEdit, type TextDraft } from "./CardEdit";
 import { CardType, CrChip, StagePath } from "./CardParts";
-import { AttachIcon, ChainIcon, ChevronIcon, CloseIcon, EvidenceIcon, LinkIcon, StageBackIcon } from "./Icons";
+import { AttachIcon, ChainIcon, ChevronIcon, CloseIcon, EditIcon, EvidenceIcon, LinkIcon, StageBackIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 import { TaskCell } from "./MrRow";
 import { StatusMenu } from "./StatusMenu";
@@ -46,6 +48,14 @@ export type CardActions = {
   openFile: (key: string, id: string) => Promise<void>;
   /** Liga o card a outro. O ME.PRO não deixa desfazer pela API. */
   linkCard: (key: string, other: string) => Promise<void>;
+  /** Grava um campo se o card ainda estiver na versão lida; recusa com "conflict". Devolve o aviso do ME.PRO. */
+  editCard: (key: string, version: number, field: CardField, value: string) => Promise<string | null>;
+  /** Nomes de quem usa o ME.PRO. */
+  findPeople: (term: string) => Promise<string[]>;
+  /** As sprints em uso no projeto do card. */
+  readSprints: (key: string) => Promise<string[]>;
+  /** Escolhe um arquivo e anexa. `undefined` quando a pessoa desiste. */
+  attachFile: (key: string) => Promise<string | null | undefined>;
 };
 
 export type CardPaneProps = CardActions & {
@@ -65,7 +75,8 @@ export type CardPaneProps = CardActions & {
   error: string | null;
   draft: string;
   onDraft: (text: string) => void;
-  onRetry: () => void;
+  /** Lê o card de novo. `null` quando não deu. */
+  onRetry: () => Promise<CardPage | null>;
   /** Abre outro card aqui: o PDD, a história ou um ligado. */
   onCard: (key: string) => void;
   onUp?: () => void;
@@ -86,9 +97,14 @@ const said = (list: { author: string; at: string; body: ReactNode }[]) => list.m
 ));
 
 /** Um quadro da coluna do lado, que recolhe. */
-function Box({ name, children }: { name: string; children: ReactNode }) {
-  return <details className="card-box" open><summary><h3>{name}</h3><ChevronIcon open /></summary><dl>{children}</dl></details>;
+function Box({ name, foot, children }: { name: string; foot?: ReactNode; children: ReactNode }) {
+  return <details className="card-box" open><summary><h3>{name}</h3><ChevronIcon open /></summary><dl>{children}</dl>{foot}</details>;
 }
+
+// O texto não salvo de cada card sobrevive a abrir outro.
+const edits = new Map<string, TextDraft>();
+/** O que saiu de uma ação, dito perto dela. */
+type Said = { at: string; text: string; bad: boolean };
 
 /** O card inteiro ao lado da lista, na ordem do Jira: o que ele pede, o que disseram, onde o código está e o que fazer. */
 export function CardPane(p: CardPaneProps) {
@@ -101,7 +117,9 @@ export function CardPane(p: CardPaneProps) {
   const [history, setHistory] = useState<Part<Change> | string | null>(null);
   const [linking, setLinking] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [told, setTold] = useState<Said | null>(null);
+  const [draft, setDraft] = useState(() => edits.get(key) ?? null);
+  const sprints = useRef<Promise<string[]> | null>(null);
   const pane = useRef<HTMLElement>(null);
   const say = useRef<HTMLTextAreaElement>(null);
   const mepro = p.tracker === "ME.PRO" && s?.card?.tracker !== "jira";
@@ -126,15 +144,16 @@ export function CardPane(p: CardPaneProps) {
       setSending(false);
     }
   };
-  /** Uma ação do card por vez; o erro fica embaixo dos botões. */
-  const act = async (id: string, run: () => Promise<void>) => {
+  /** Uma ação do card por vez. O que ela devolve, ou o erro, fica perto de onde a pessoa clicou. */
+  const act = async (id: string, run: () => Promise<string | null | void>) => {
     if (busy) return;
     setBusy(id);
-    setProblem(null);
+    setTold(null);
     try {
-      await run();
+      const text = await run();
+      if (text) setTold({ at: id, text, bad: false });
     } catch (e) {
-      setProblem(reason(e));
+      setTold({ at: id, text: reason(e), bad: true });
     } finally {
       setBusy(null);
     }
@@ -144,8 +163,42 @@ export function CardPane(p: CardPaneProps) {
     if (!other) return;
     await p.linkCard(key, other);
     setLinking(null);
-    p.onRetry();
+    void p.onRetry();
   });
+  const can = canEdit(mepro ? page : undefined);
+  const write = (next: TextDraft | null) => {
+    if (next) edits.set(key, next);
+    else edits.delete(key);
+    setDraft(next);
+  };
+  const begin = (field: CardField) => {
+    const from = valueOf(page!, field);
+    setTold(null);
+    write({ field, value: from, from, version: page!.version! });
+  };
+  const store = (e: Edit) => saveField(e, (version) => p.editCard(key, version, e.field, e.value), p.onRetry);
+  const saveText = () => void act(draft!.field, async () => {
+    const { clash, notice } = await store(draft!);
+    write(clash ? { ...draft!, from: valueOf(clash, draft!.field), version: clash.version!, now: valueOf(clash, draft!.field) } : null);
+    return notice;
+  });
+  const choose = (field: "assignee" | "sprint", value: string) => void act(field, async () => {
+    const { clash, notice } = await store({ field, value, from: valueOf(page!, field), version: page!.version! });
+    return clash ? `Nada foi salvo: alguém acabou de mudar ${field === "sprint" ? "a sprint" : "o responsável"} para ${valueOf(clash, field) || "vazio"}. Escolha de novo se ainda quiser trocar.` : notice;
+  });
+  const attach = () => void act("attach", async () => {
+    const notice = await p.attachFile(key);
+    if (notice !== undefined) await p.onRetry();
+    return notice;
+  });
+  const findPeople = async (term: string) => (term ? p.findPeople(term) : p.me && p.me !== assignee ? [p.me] : []);
+  const findSprints = async (term: string) => {
+    sprints.current ??= p.readSprints(key);
+    const all = await sprints.current.catch((e) => { sprints.current = null; throw e; });
+    return sortSprints(all, sprint || null, page?.fields?.team ?? null).filter((s) => s.toLowerCase().includes(term.toLowerCase()));
+  };
+  const saying = (...places: string[]) => told && places.includes(told.at) && <p className={told.bad ? "card-failed" : "card-told"} role={told.bad ? "alert" : "status"}>{told.text}</p>;
+  const editor = (field: CardField) => draft?.field === field && <TextEdit draft={draft} saving={busy === field} busy={!!busy} error={told?.at === field && told.bad ? told.text : undefined} onChange={(value) => write({ ...draft, value })} onSave={saveText} onCancel={() => { setTold(null); write(null); }} />;
   const loadHistory = () => {
     setHistory(null);
     p.readHistory(key).then(setHistory, (e) => setHistory(reason(e)));
@@ -172,6 +225,9 @@ export function CardPane(p: CardPaneProps) {
   const dev = devLines(page?.dev ?? null, row.cr, s?.branch ?? null);
   const at = card?.updatedAt ?? page?.card.updatedAt;
   const sprint = page?.fields?.sprint ?? card?.sprint;
+  const assignee = (page ? page.card : card)?.responsavelNome ?? "";
+  const who = assignee ? <Person name={assignee} /> : <span className="muted">Ninguém</span>;
+  const when = sprint ? <span title={sprint}>{sprintName(sprint)}</span> : <span className="muted">Sem sprint</span>;
   const missing = page && [!page.fields && "os detalhes", !files && "os anexos", !links && "os cards ligados", !page.dev && "o desenvolvimento"].filter(Boolean);
 
   return (
@@ -190,9 +246,10 @@ export function CardPane(p: CardPaneProps) {
       </header>
       <div className="mr-scroll">
         <div className="mr-main">
-          <h2>{p.title}</h2>
+          {editor("title") || <div className="card-title"><h2>{p.title}</h2>{can.title && <button type="button" className="icon-btn" aria-label="Editar o título" data-tip="Editar o título" disabled={!!busy || !!draft} onClick={() => begin("title")}><EditIcon /></button>}</div>}
           {mepro && (
             <div className="mr-acts">
+              {can.files && <button type="button" className="btn btn-ghost btn-small" data-tip="Até 10 MB" disabled={!!busy} onClick={attach}><AttachIcon /> {busy === "attach" ? "Anexando…" : "Anexar"}</button>}
               <button type="button" className="btn btn-ghost btn-small" aria-expanded={linking !== null} onClick={() => setLinking(linking === null ? "" : null)}><ChainIcon /> Ligar card</button>
               {s && row.movable && <button type="button" className="btn btn-ghost btn-small" data-tip="O agente monta o texto. Ele só vai ao card com o seu ok" onClick={() => p.onEvidence(s.id)}><EvidenceIcon /> Evidência para o QA</button>}
             </div>
@@ -205,9 +262,9 @@ export function CardPane(p: CardPaneProps) {
               <p id="card-link-note" className="muted">Depois de ligado, só dá para desfazer no ME.PRO.</p>
             </form>
           )}
-          {problem && <p className="card-failed" role="alert">{problem}</p>}
-          {p.error && <p className="card-failed" role="status">{p.error} <button type="button" className="link-btn" disabled={p.reading} onClick={p.onRetry}>Tentar de novo</button></p>}
-          {!!missing?.length && <p className="card-failed" role="status">Não consegui ler {missing.join(", ").replace(/, ([^,]+)$/, " e $1")}. <button type="button" className="link-btn" disabled={p.reading} onClick={p.onRetry}>Tentar de novo</button></p>}
+          {told && !["assignee", "sprint", draft?.field].includes(told.at) && saying(told.at)}
+          {p.error && <p className="card-failed" role="status">{p.error} <button type="button" className="link-btn" disabled={p.reading} onClick={() => void p.onRetry()}>Tentar de novo</button></p>}
+          {!!missing?.length && <p className="card-failed" role="status">Não consegui ler {missing.join(", ").replace(/, ([^,]+)$/, " e $1")}. <button type="button" className="link-btn" disabled={p.reading} onClick={() => void p.onRetry()}>Tentar de novo</button></p>}
           {card && <StagePath row={row} />}
           {back && (
             <section className="card-back">
@@ -227,10 +284,10 @@ export function CardPane(p: CardPaneProps) {
           )}
           {(details.description !== undefined || p.reading) && (
             <section>
-              <h3>Descrição</h3>
-              {details.description ? <p className="card-text">{details.description}</p>
+              <div className="card-title"><h3>Descrição</h3>{can.description && draft?.field !== "description" && <button type="button" className="icon-btn" aria-label="Editar a descrição" data-tip="Editar a descrição" disabled={!!busy || !!draft} onClick={() => begin("description")}><EditIcon /></button>}</div>
+              {editor("description") || (details.description ? <p className="card-text">{plainText(details.description, page?.mentions ?? [])}</p>
                 : details.description === undefined ? <p className="muted" role="status">Lendo {mepro ? "o card" : "a issue"}…</p>
-                : <p className="muted">Sem descrição.</p>}
+                : <p className="muted">Sem descrição.</p>)}
             </section>
           )}
           {!!files?.list.length && (
@@ -293,11 +350,11 @@ export function CardPane(p: CardPaneProps) {
               : mepro && row.group !== "done" && <button type="button" className={main} onClick={() => p.onStart(key)}>{row.group === "ready" ? "Começar a tarefa" : "Criar tarefa"}</button>}
           </div>
           {card && (
-            <Box name="Detalhes">
+            <Box name="Detalhes" foot={saying("assignee", "sprint")}>
               {card.tipo && <><dt>Tipo</dt><dd>{card.tipo}</dd></>}
-              <dt>Responsável</dt><dd>{card.responsavelNome ? <Person name={card.responsavelNome} /> : <span className="muted">Ninguém</span>}</dd>
+              <dt>Responsável</dt><dd>{can.assignee ? <FieldPick label="Trocar o responsável" placeholder="Buscar pelo nome" current={assignee} find={findPeople} none={(term) => (term ? "Ninguém com esse nome." : "Digite um nome para buscar.")} saving={busy === "assignee"} disabled={!!busy} onPick={(name) => choose("assignee", name)}>{who}</FieldPick> : who}</dd>
               {page?.fields?.reporter && <><dt>Relator</dt><dd><Person name={page.fields.reporter} /></dd></>}
-              {sprint && <><dt>Sprint</dt><dd><span title={sprint}>{sprintName(sprint)}</span></dd></>}
+              {(sprint || can.sprint) && <><dt>Sprint</dt><dd>{can.sprint ? <FieldPick label="Trocar a sprint" placeholder="Filtrar as sprints" current={sprint ?? ""} find={findSprints} none={(term) => (term ? "Nenhuma sprint com esse nome." : "Nenhuma sprint em uso no último mês.")} saving={busy === "sprint"} disabled={!!busy} onPick={(name) => choose("sprint", name)}>{when}</FieldPick> : when}</dd></>}
               {page?.fields?.team && <><dt>Time</dt><dd><span title={page.fields.team}>{page.fields.team}</span></dd></>}
               {at && <><dt>Mudou</dt><dd>{ago(Date.parse(at), now).replace(/^(?=\d)/, "há ")}</dd></>}
             </Box>

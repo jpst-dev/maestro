@@ -51,10 +51,32 @@ pub struct Dev {
     pub place: Option<String>,
 }
 
+/// O que a pessoa pode mudar neste card.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Can {
+    pub title: bool,
+    pub description: bool,
+    pub assignee: bool,
+    pub sprint: bool,
+    pub files: bool,
+}
+
+/// Pessoa ou card citado na descrição: `token` é como vem no texto.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Mention {
+    pub token: String,
+    pub name: String,
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CardPage {
     pub card: Card,
+    /// Vai de volta em cada edição: o ME.PRO recusa se alguém mudou o card antes.
+    pub version: Option<i64>,
+    /// `None` quando não deu para saber; aí quem responde é o ME.PRO, ao salvar.
+    pub can: Option<Can>,
+    pub mentions: Vec<Mention>,
     pub fields: Option<Fields>,
     pub files: Option<Part<File>>,
     pub links: Option<Vec<Linked>>,
@@ -125,6 +147,31 @@ fn links(base: &str, token: &str, key: &str) -> Option<Vec<Linked>> {
     }).collect())
 }
 
+/// `who` é `/me/permissions`. Card sem projeto (`macro`) segue a regra de Tarefa.
+fn can(who: &Value, macro_: Option<&str>) -> Option<Can> {
+    let all = |yes| Can { title: yes, description: yes, assignee: yes, sprint: yes, files: yes };
+    if who["admin"] == true {
+        return Some(all(true));
+    }
+    let kind = who["tipos"].as_array()?.iter().find(|t| t["tipo"].as_str().is_some_and(|t| t.eq_ignore_ascii_case(macro_.unwrap_or("Tarefa"))))?;
+    if kind["editar"].as_bool()? {
+        return Some(all(true));
+    }
+    let only: Vec<&str> = kind["campos_editaveis"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let has = |name: &str| only.contains(&name);
+    Some(Can { title: has("summary"), description: has("descricao"), assignee: has("responsavel"), sprint: has("sprint"), files: has("anexos") })
+}
+
+fn mentions(v: &Value) -> Vec<Mention> {
+    let list = v["mencoes"].as_array().into_iter().flatten();
+    list.filter_map(|m| {
+        let of = |field: &str| Some(text(m, field)).filter(|t| !t.is_empty());
+        let name = if m["tipo"] == "pessoa" { of("nome").map(|n| format!("@{n}")) } else { of("chave").or_else(|| of("nome")) };
+        Some(Mention { token: of("token")?, name: name? })
+    })
+    .collect()
+}
+
 /// O card com os campos vem primeiro: sem ele, o resto não tem o que completar.
 pub fn page(base: &str, token: &str, key: &str) -> Result<CardPage, String> {
     let key = valid_key(key)?;
@@ -135,6 +182,7 @@ pub fn page(base: &str, token: &str, key: &str) -> Result<CardPage, String> {
     if v.get("descricao").is_none() {
         v = read("")?;
     }
+    let (version, mentions) = (v["version"].as_i64(), mentions(&v));
     let card: Card = serde_json::from_value(v).map_err(|e| format!("Resposta inesperada do ME.PRO: {e}"))?;
     if card.key != key {
         return Err("O ME.PRO devolveu outro card.".into());
@@ -144,13 +192,15 @@ pub fn page(base: &str, token: &str, key: &str) -> Result<CardPage, String> {
         let tab = if v["anexos"].is_object() { v["anexos"].clone() } else { json!({ "itens": v["items"], "next_cursor": v["next_cursor"] }) };
         part(&tab, |f| Some(File { id: text(f, "id"), name: Some(text(f, "nome")).filter(|n| !n.is_empty())?, author: text(f, "autor"), at: text(f, "criado_em") }))
     });
-    let (files, links, dev) = std::thread::scope(|all| {
+    let who = || call(base, token, Method::GET, "/me/permissions", None).ok().and_then(|who| can(&who, card.macro_.as_deref()));
+    let (files, links, can, dev) = std::thread::scope(|all| {
         let files = all.spawn(carry(files));
         let links = all.spawn(carry(|| links(base, token, key)));
+        let can = all.spawn(carry(who));
         let dev = read("/development").ok().and_then(|v| part(&v["desenvolvimento"], dev));
-        (files.join().ok().flatten(), links.join().ok().flatten(), dev)
+        (files.join().ok().flatten(), links.join().ok().flatten(), can.join().ok().flatten(), dev)
     });
-    Ok(CardPage { card, fields, files, links, dev })
+    Ok(CardPage { card, version, can, mentions, fields, files, links, dev })
 }
 
 /// As mudanças do card, da mais nova para a mais antiga.
@@ -204,12 +254,16 @@ pub async fn mepro_link(key: String, other: String) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
     /// ME.PRO simulado: o que não estiver em `reply` responde 422.
     fn server(reply: impl Fn(&str) -> Option<Value> + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+        answering(move |url| reply(url).map_or((422, json!({})), |v| (200, v)))
+    }
+
+    pub(crate) fn answering(reply: impl Fn(&str) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let log = Arc::new(Mutex::new(vec![]));
@@ -220,7 +274,7 @@ mod tests {
                 let _ = req.as_reader().read_to_string(&mut body);
                 let url = req.url().to_string();
                 seen.lock().unwrap().push(format!("{} {url} {body}", req.method()));
-                let (code, answer) = reply(&url).map_or((422, json!({})), |v| (200, v));
+                let (code, answer) = reply(&url);
                 let _ = req.respond(tiny_http::Response::from_string(answer.to_string()).with_status_code(code));
             }
         });
@@ -228,7 +282,9 @@ mod tests {
     }
 
     fn campos() -> Value {
-        json!({"key":"PF-2","titulo":"Total","descricao":"Texto","campos":[
+        json!({"key":"PF-2","titulo":"Total","descricao":"Texto [~pessoa:7] e [~card:PF-9]","version":7,"macro":"PF","mencoes":[
+            {"token":"[~pessoa:7]","tipo":"pessoa","nome":"Ana"},{"token":"[~card:PF-9]","tipo":"card","chave":"PF-9","nome":"Nove"},{"tipo":"card"}
+        ],"campos":[
             {"field_id":"relator","nome":"Relator","valor":"Carla"},
             {"field_id":"sprint","valor":["Sprint 1","Sprint 2"]},
             {"field_id":"team_id","valor":"(vazio)"}
@@ -239,6 +295,7 @@ mod tests {
     fn reads_the_whole_card() {
         let (base, log) = server(|url| match url {
             "/issues/PF-2?abas=campos" => Some(campos()),
+            "/me/permissions" => Some(json!({"admin":false,"tipos":[{"tipo":"PF","editar":true}]})),
             "/issues/PF-2/attachments?limit=20" => Some(json!({"anexos":{"itens":[{"id":"a1","nome":"tela.png","autor":"Ana","criado_em":"x"},{"id":"a2"}],"next_cursor":"b"}})),
             "/issues/PF-2/links" => Some(json!({"items":[
                 {"origem_key":"PF-2","destino_key":"PF-3","destino_titulo":"Três"},
@@ -255,7 +312,9 @@ mod tests {
             _ => None,
         });
         let page = page(&base, "tok", "PF-2").unwrap();
-        assert_eq!(page.card.descricao.as_deref(), Some("Texto"));
+        assert_eq!(page.card.descricao.as_deref(), Some("Texto [~pessoa:7] e [~card:PF-9]"));
+        assert_eq!((page.version, page.can), (Some(7), Some(Can { title: true, description: true, assignee: true, sprint: true, files: true })));
+        assert_eq!(page.mentions.iter().map(|m| (m.token.as_str(), m.name.as_str())).collect::<Vec<_>>(), [("[~pessoa:7]", "@Ana"), ("[~card:PF-9]", "PF-9")]);
         assert_eq!(page.fields.unwrap(), Fields { reporter: Some("Carla".into()), sprint: Some("Sprint 2".into()), team: None });
         let files = page.files.unwrap();
         assert_eq!((files.list.len(), files.list[0].name.as_str(), files.more), (1, "tela.png", true));
@@ -263,7 +322,26 @@ mod tests {
         assert_eq!(links.iter().map(|l| (l.key.as_str(), l.title.as_str(), l.card.is_some())).collect::<Vec<_>>(), [("PF-3", "Três", false), ("PF-4", "Quatro", true)]);
         let dev = page.dev.unwrap();
         assert_eq!(dev.list.iter().map(|d| (d.kind.as_str(), d.iid, d.place.as_deref(), d.url.as_str())).collect::<Vec<_>>(), [("mr", Some(7), None, "https://git/7"), ("deploy", None, Some("trunk"), "")]);
-        assert_eq!(log.lock().unwrap().len(), 5);
+        assert_eq!(log.lock().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn says_what_the_person_can_change() {
+        let who = json!({"admin":false,"tipos":[
+            {"tipo":"PI","editar":false,"campos_editaveis":["responsavel","anexos"]},
+            {"tipo":"CP","editar":false,"campos_editaveis":["summary","nome","responsavel"]},
+            {"tipo":"PD","editar":false},
+            {"tipo":"Tarefa","editar":true}
+        ]});
+        let of = |macro_: Option<&str>| can(&who, macro_).map(|c| [c.title, c.description, c.assignee, c.sprint, c.files]);
+        assert_eq!(of(Some("PI")), Some([false, false, true, false, true]));
+        assert_eq!(of(Some("CP")), Some([true, false, true, false, false]));
+        assert_eq!(of(Some("PD")), Some([false; 5]));
+        assert_eq!(of(None), Some([true; 5]));
+        // Tipo que as permissões não citam: não dá para dizer que não pode.
+        assert_eq!(of(Some("XX")), None);
+        assert_eq!(can(&json!({"admin":true,"tipos":[]}), Some("PI")).map(|c| c.description), Some(true));
+        assert!(can(&json!({}), None).is_none());
     }
 
     #[test]
@@ -283,7 +361,7 @@ mod tests {
             _ => None,
         });
         let page = page(&base, "tok", "PF-2").unwrap();
-        assert!(page.fields.is_none() && page.files.is_none() && page.links.is_none() && page.dev.is_none());
+        assert!(page.fields.is_none() && page.files.is_none() && page.links.is_none() && page.dev.is_none() && page.can.is_none() && page.version.is_none());
         let (base, _) = server(|_| Some(json!({"key":"PF-9","descricao":"x"})));
         assert!(super::page(&base, "tok", "PF-2").is_err());
         assert!(super::page(&base, "tok", "PF-2/../x").is_err());

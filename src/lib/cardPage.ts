@@ -1,5 +1,6 @@
 /** O card aberto na página de Cards: o que só é lido ao abrir, em frases. */
 import type { ChangeRequest } from "./board";
+import type { CanEdit, Mention } from "./cardEdit";
 import type { MeproCard } from "./mepro";
 import type { CellTone } from "./mrList";
 
@@ -12,6 +13,11 @@ export type Change = { field: string; action: string; from: string; to: string; 
 /** `mepro_card_page`. `null` na parte que o ME.PRO não entregou. */
 export type CardPage = {
   card: MeproCard;
+  /** Vai de volta em cada edição, para não gravar por cima de outra pessoa. */
+  version: number | null;
+  /** `null` quando não deu para saber. */
+  can: CanEdit | null;
+  mentions: Mention[];
   fields: { reporter: string | null; sprint: string | null; team: string | null } | null;
   files: Part<CardFile> | null;
   links: LinkedCard[] | null;
