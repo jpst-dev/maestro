@@ -1,4 +1,4 @@
-// Página de Cards na prévia: quadro, arrastar, lista, faixas, sprint, painel do card, comentário, teclado, erros e janela estreita.
+// Página de Cards na prévia: lista, quadro, arrastar, faixas, sprint, painel do card, comentário, teclado, erros e janela estreita.
 //   npx vite --mode me --port 1420 e node scripts/cards-preview.mjs
 //   npx vite --port 1420 e node scripts/cards-preview.mjs --personal
 import assert from "node:assert/strict";
@@ -62,7 +62,8 @@ try {
     // Abre na sprint atual; a outra escolha traz o que está fora dela.
     const short = await items.count();
     assert.equal(await card("PF-8801").count(), 0);
-    await page.getByRole("button", { name: /^Todos os meus/ }).click();
+    await page.getByRole("button", { name: "Sprint atual" }).click();
+    await page.getByRole("menuitemradio", { name: "Todos os meus" }).click();
     await card("PF-8801").waitFor();
     assert(await items.count() > short);
   }
@@ -81,9 +82,9 @@ try {
   await search.press("Escape");
   assert.equal(await items.count(), total);
   await items.first().focus();
-  await page.keyboard.press(me ? "ArrowDown" : "ArrowRight");
+  await page.keyboard.press("ArrowDown");
   assert(!(await focused(items.first())));
-  await page.keyboard.press(me ? "ArrowUp" : "ArrowLeft");
+  await page.keyboard.press("ArrowUp");
   assert(await focused(items.first()));
   console.log("Search and arrow keys OK");
 
@@ -104,6 +105,11 @@ try {
 
   if (me) {
     await nav.click();
+    // A página abre em lista; o quadro é a outra visão, com o mesmo próximo passo.
+    assert.equal(await page.locator(".card-list").count(), 1);
+    await page.locator(".card-row", { hasText: "PF-8801" }).getByRole("button", { name: "Começar" }).waitFor();
+    await button("Quadro").click();
+    await page.locator(".card-tile", { hasText: "PF-8801" }).getByRole("button", { name: "Começar" }).waitFor();
     // Arrastar pede a mudança ao ME.PRO, e o aviso desfaz.
     assert.equal(await card("PF-1234").locator("xpath=ancestor::article").getByText("O MR !421 já está em revisão").count(), 1);
     await drag("PF-1234", "review");
@@ -158,9 +164,11 @@ try {
     await page.locator('.card-row button[aria-label^="Mudar o status de PF-1234"]').click();
     await page.locator(".menu-status").getByText("Waiting for Build").click();
     await page.locator('.card-row button[aria-label="Mudar o status de PF-1234. Agora: Waiting for Build"]').waitFor();
-    await button("Só bugs").click();
+    const filter = (name) => page.locator(".list-tools").getByRole("button", { name });
+    await filter(/^Bugs/).click();
     assert(await items.count() < total);
-    await button("Só bugs").click();
+    await filter(/^Todos/).click();
+    assert.equal(await items.count(), total);
     await page.reload();
     await nav.click();
     await page.locator(".card-list").waitFor();
@@ -230,7 +238,9 @@ try {
     console.log("New task from a card OK");
   } else {
     await nav.click();
-    assert.equal(await page.getByRole("button", { name: /Agrupar por|Sprint atual|Só bugs/ }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: /Agrupar por|Sprint atual|^Bugs/ }).count(), 0);
+    await button("Quadro").click();
+    assert.equal(await page.locator(".card-tile").count(), total);
     assert.equal(await page.locator("[data-movable]").count(), 0);
     assert.equal(await page.locator(".card-pane textarea").count(), 0);
   }
@@ -239,6 +249,7 @@ try {
   await page.goto(url.href);
   await nav.click();
   await card(first).waitFor();
+  await button("Quadro").click();
   // O quadro rola de lado; a página, os cartões e a lista cabem.
   const overflow = () => page.evaluate(() => [...document.querySelectorAll(".list-page, .list-tools, .card-tile, .card-column, .card-list, .card-row, .card-pane")].filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className));
   assert.deepEqual(await overflow(), []);

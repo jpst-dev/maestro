@@ -4,10 +4,10 @@ import { crRef, type ChangeRequest } from "../lib/board";
 import { crState, type CardRow } from "../lib/cardList";
 import type { CardCount, CardNews, CardOrigin } from "../lib/cardBoard";
 import { BACK_LABEL } from "../lib/mepro";
-import { BUG_TYPES, isInitiative } from "../lib/work";
 import type { Project } from "../types";
 import { Brand } from "./Brand";
-import { AttachIcon, BugIcon, PddIcon, StoryIcon, TaskTypeIcon, ThreadIcon } from "./Icons";
+import type { CardActions } from "./CardPane";
+import { AttachIcon, BugIcon, CellIcon, PddIcon, StoryIcon, ThreadIcon, TriggerIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 
 /** Um card pronto para aparecer: o mesmo no quadro e na lista. */
@@ -35,18 +35,43 @@ export function CrChip({ cr }: { cr: ChangeRequest }) {
   );
 }
 
-export function CardType({ row }: { row: CardRow }) {
-  if (!row.card) return null;
-  const kind = row.card.tipo && BUG_TYPES.includes(row.card.tipo) ? "bug" : isInitiative(row.card) ? "pdd" : "task";
-  return <span className="card-type" data-kind={kind} role="img" aria-label={row.card.tipo ?? "Card"}>{kind === "bug" ? <BugIcon /> : kind === "pdd" ? <PddIcon /> : <TaskTypeIcon />}</span>;
+/** O que o card pede e a etapa não diz. */
+function alertOf({ row, news }: CardView) {
+  if (row.back) return { tone: "danger", icon: <TriggerIcon kind="qa" />, text: BACK_LABEL[row.back], tip: undefined };
+  if (row.late) return { tone: "attention", icon: <CellIcon kind="waiting" />, text: row.late.why, tip: `${row.late.why}. Mover para ${row.late.to}` };
+  if (news) return { tone: "news", icon: <ThreadIcon />, text: `${news.author.split(" ")[0] || "Alguém"} comentou`, tip: undefined };
+  return null;
 }
 
-/** O que o card pede e a coluna não diz. A dica diz para onde ele deve ir. */
-export function CardNote({ view: { row, news } }: { view: CardView }) {
-  if (row.back) return <span className="card-note" data-tone="danger">{BACK_LABEL[row.back]}</span>;
-  if (row.late) return <span className="card-note" data-tone="attention" title={`${row.late.why}. Mover para ${row.late.to}`}>{row.late.why.split(", mas")[0]}</span>;
-  if (news) return <span className="card-note" data-tone="news">{news.author.split(" ")[0] || "Alguém"} comentou</span>;
-  return null;
+/** O aviso no cartão, com a cara do estado da tarefa em Tarefas. */
+export function CardNote({ view }: { view: CardView }) {
+  const say = alertOf(view);
+  // Na largura do cartão cabe só o começo; a dica conta o resto.
+  return say && <span className="task-state card-note" data-tone={say.tone} title={say.tip}><span className="card-note-icon" aria-hidden="true">{say.icon}</span><span>{say.text.split(", mas")[0]}</span></span>;
+}
+
+/** A segunda linha do card na lista: o projeto e o aviso ou, sem aviso, de onde o card vem. */
+export function CardSaid({ view, inLane }: { view: CardView; inLane: boolean }) {
+  const { row, project } = view;
+  // Return QA já está no status e no estado da tarefa.
+  const say = row.back === "qa" ? null : alertOf(view);
+  return (
+    <span className="card-said-line">
+      {project && <><Monogram project={project} size={18} /><span className="card-said-project" title={project.name}>{project.name}</span></>}
+      {say ? <span className="card-said-now" data-tone={say.tone} title={say.tip}>{say.text}</span> : <CardFrom view={view} inLane={inLane} />}
+      <CardCounts view={view} />
+    </span>
+  );
+}
+
+export type CardSteps = Pick<CardActions, "onAgent" | "onMove" | "onStart">;
+/** O próximo passo do card: um botão só, o mesmo no quadro e na lista. `lead`: o primeiro retorno da página. */
+export function CardStep({ row: { key, session: s, back, late, group }, lead, ...p }: CardSteps & { row: CardRow; lead?: boolean }) {
+  if (s && back) return <button type="button" className={`btn btn-small ${lead ? "btn-accent" : "btn-primary"}`} onClick={() => p.onAgent(s.id)}>Tratar retorno</button>;
+  if (s && late) return <button type="button" className="btn btn-ghost btn-small" data-tip={`Mover para ${late.to}`} onClick={() => p.onMove(s.id, late.event)}>Mover card</button>;
+  if (s) return null;
+  if (group === "ready") return <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Começar</button>;
+  return ["back", "dev", "review"].includes(group) ? <button type="button" className="btn btn-ghost btn-small" onClick={() => p.onStart(key)}>Abrir aqui</button> : null;
 }
 
 export const CardNewsDot = ({ news }: { news?: CardNews }) => news ? <span className="card-new" role="img" aria-label={`Comentário novo de ${news.author || "alguém"}`} data-tip={`Comentário novo de ${news.author || "alguém"}`} /> : null;
@@ -72,5 +97,3 @@ export function CardFrom({ view, inLane }: { view: CardView; inLane: boolean }) 
   // O próprio PDD ou Bug não faz parte de si mesmo.
   return o.work.key !== view.row.key && <span className="card-from" title={o.title ?? o.work.key}>{o.work.kind === "bug" ? <BugIcon /> : <PddIcon />}<span>{o.title ?? o.work.key}</span></span>;
 }
-
-export const CardProject = ({ project }: { project?: Project }) => project ? <span className="card-project"><Monogram project={project} size={16} /><span title={project.name}>{project.name}</span></span> : null;

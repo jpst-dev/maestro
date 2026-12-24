@@ -276,28 +276,32 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `nextAction`: não consulte nada nem calcule próximo passo na página. Só a primeira
   linha que pede ação tem o botão cheio (`btn-accent`); as outras usam o contorno
   (`btn-primary`). O mesmo passo tem o mesmo nome em MRs, Tarefas e Precisa de você.
-- **Cards (`Cards`, `CardTile`, `CardLine`, `CardParts`, `CardPane`, `styles/cards.css`):**
-  o card no ME.PRO, em quadro ou em lista, com ele aberto ao lado. Aqui só entra o
-  que é do card: o que o Claude faz, CI e comentários do MR ficam em Tarefas. As
-  colunas são as etapas de `lib/cardBoard.ts`, e `lib/cardList.ts` diz em que grupo
-  cada status cai. Status que o app não conhece vai para "Outras etapas", a última, que só
-  aparece quando tem card, nunca para uma etapa inventada; o cartão mostra o status
-  quando ele conta algo além da coluna (`plainStatus`). O que voltou do QA fica no
-  topo de Em desenvolvimento. Arrastar usa eventos de ponteiro (`lib/useCardDrag.ts`),
-  porque no Windows o Tauri fica com o drag and drop do navegador; `dropStatus` acha
-  o status que aquele card aceita, e o cartão só muda de verdade quando o ME.PRO
-  confirma. O aviso tem Desfazer. Toda mudança passa por `useTaskMoves`. O
-  status da lista é o `StatusMenu`, com a cor da etapa. A sprint atual é a da
-  maioria dos meus cards em andamento, porque o ME.PRO não diz qual está aberta. As
-  faixas de PDD e Bug sobem pelos pais lidos (`mepro_ancestors`); sem outro card à
-  mostra, o PDD ou Bug vai para Cards avulsos. O ponto azul é comentário de outra
-  pessoa na última semana, depois da última abertura do card (`cardsSeen`). A
-  lista do ME.PRO traz até cinco comentários e anexos por card: passou disso, o
-  número aparece com um "+". Descrição e comentários
-  são lidos no clique, um card por vez, e o rascunho fica no card ao trocar de
-  página. O quadro rola de lado abaixo de 220 px por coluna. Com menos de 900 px o
-  card cobre a página e recebe o foco. O Esc cancela o arrasto, depois fecha o
-  card, depois a página.
+- **Cards (`Cards`, `CardLine`, `CardTile`, `CardParts`, `CardPane`, `styles/cards.css`):**
+  os cards do ME.PRO em lista (como a página abre) ou em quadro, com o card aberto ao
+  lado. A linha tem número, título, projeto e PDD ou Bug, status, estado da tarefa
+  (`TaskCell`), MR e um botão só. O cartão do quadro usa as classes de Tarefas
+  (`task-top`, `task-from`, `task-state`, `task-foot`; `.card-tile` divide as regras de
+  `.task-card`), e etapa vazia vira tira. O próximo passo é o `CardStep`, igual nas duas
+  visões; só o primeiro retorno do QA tem o botão cheio. O aviso (voltou, MR que andou,
+  comentário novo) ocupa o lugar do PDD na linha e uma linha própria no cartão. As
+  etapas estão em `lib/cardBoard.ts`, e `lib/cardList.ts` diz em que grupo cada status
+  cai. Status que o app não conhece vai para "Outras etapas", que só aparece quando tem
+  card, nunca para uma etapa inventada; o cartão mostra o status quando ele conta algo
+  além da coluna (`plainStatus`). O que voltou do QA abre a lista em um grupo próprio e
+  fica no topo de Em desenvolvimento no quadro. Arrastar usa eventos de ponteiro
+  (`lib/useCardDrag.ts`), porque no Windows o Tauri fica com o drag and drop do
+  navegador; `dropStatus` acha o status que aquele card aceita, e o card só muda de
+  verdade quando o ME.PRO confirma. O aviso tem Desfazer. Toda mudança passa por
+  `useTaskMoves`. A sprint atual é a da maioria dos meus cards em andamento, porque o
+  ME.PRO não diz qual está aberta. As faixas de PDD e Bug sobem pelos pais lidos
+  (`mepro_ancestors`); sem outro card à mostra, o PDD ou Bug vai para Cards avulsos. O
+  ponto azul é comentário de outra pessoa na última semana, depois da última abertura
+  do card (`cardsSeen`). A lista do ME.PRO traz até cinco comentários e anexos por
+  card: passou disso, o número aparece com um "+". Descrição e comentários são lidos no
+  clique, um card por vez, e o rascunho fica no card ao trocar de página. O quadro rola
+  de lado abaixo de 226 px por coluna; ao estreitar, a lista perde No Maestro, MR e as
+  contagens. Com menos de 900 px o card cobre a página e recebe o foco. O Esc cancela o
+  arrasto, depois fecha o card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
   da página da tarefa (`.task-header`, `DeliveryTrack`, `.task-tabs`, `.details`)
   e a mesma escolha de Detalhes abertos. Os arquivos ficam empilhados

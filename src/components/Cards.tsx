@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { countCards, groupOf, lateParents, type CardRow } from "../lib/cardList";
+import { groupOf, lateParents, type CardRow } from "../lib/cardList";
 import {
-  CARD_STAGE, cardLanes, cardOrigin, cardStages, categoryOf, currentSprint, dropStatus, inScope, loadSeen, saveSeen, stageOfGroup, unseen,
-  type CardLane, type CardNews, type CardOrigin, type CardStage,
+  CARD_SECTIONS, CARD_STAGE, SECTION_TAB, cardLanes, cardOrigin, cardStages, categoryOf, currentSprint, dropStatus, inScope, loadSeen, saveSeen, sectionName, sectionOf, stageOfGroup, unseen,
+  type CardLane, type CardNews, type CardOrigin, type CardSection, type CardStage,
 } from "../lib/cardBoard";
 import type { MeproCard } from "../lib/mepro";
 import { moveFocus } from "../lib/moveFocus";
@@ -55,27 +55,28 @@ export type CardsProps = CardActions & {
   publish: (key: string, text: string) => Promise<void>;
 };
 
+type Filter = CardSection | "all" | "late" | "bugs";
 type Reading = { details: CardDetails; reading: boolean; error: string | null };
 type Toast = { text: string; undo?: { key: string; to: string } };
 const GROUPS: PickOption[] = [{ id: "stage", label: "Etapa" }, { id: "work", label: "PDD e Bug" }];
+const SCOPES: PickOption[] = [{ id: "sprint", label: "Sprint atual" }, { id: "all", label: "Todos os meus" }];
 const clock = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const keep = (key: string, value: string) => localStorage.setItem(key, value);
 // O texto não publicado de cada card sobrevive a trocar de página.
 const drafts = new Map<string, string>();
 
 /**
- * Cards no ME.PRO: os meus e os das tarefas abertas, em quadro ou em lista, na
- * etapa em que o ME.PRO diz que estão. Aqui só entra o que é do card; o que o
- * Claude faz, o CI e a revisão ficam em Tarefas. O card abre ao lado.
+ * Cards no ME.PRO: os meus e os das tarefas abertas, em lista ou em quadro, na
+ * etapa em que o ME.PRO diz que estão, com o próximo passo de cada um. O card
+ * abre ao lado.
  */
 export function Cards(p: CardsProps) {
   const now = useNow();
   const mepro = p.tracker === "ME.PRO";
-  const [layout, setLayout] = useState(() => (localStorage.getItem("cardsLayout") === "list" ? "list" : "board"));
+  const [layout, setLayout] = useState(() => (localStorage.getItem("cardsLayout") === "board" ? "board" : "list"));
   const [group, setGroup] = useState(() => (localStorage.getItem("cardsGroup") === "work" ? "work" : "stage"));
   const [scope, setScope] = useState(() => (localStorage.getItem("cardsScope") === "all" ? "all" : "sprint"));
-  const [bugs, setBugs] = useState(false);
-  const [behind, setBehind] = useState(false);
+  const [tab, setTab] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
@@ -120,16 +121,20 @@ export function Cards(p: CardsProps) {
   const scoped = (id: string) => p.rows.filter((r) => inScope(r, id === "sprint" ? sprint : null, now));
   const scopeNow = sprint ? scope : "all";
   const isBug = (v: CardView) => v.row.card?.tipo === "Bug" || v.origin?.work.kind === "bug";
-  const inView = scoped(scopeNow);
-  const lates = inView.filter((r) => r.late).length;
-  const views = inView.map(viewOf).filter((v) => {
+  const inView = scoped(scopeNow).map(viewOf);
+  const fits = (v: CardView, id: Filter) => id === "all" || (id === "late" ? !!v.row.late : id === "bugs" ? isBug(v) : sectionOf(v.row.group) === id);
+  // Só o filtro que tem card; o escolhido que esvaziou volta para todos.
+  const tabs = ([...CARD_SECTIONS.map((id) => [id, SECTION_TAB[id] ?? sectionName(id)]), ["late", "Atrasados"], ...(mepro ? [["bugs", "Bugs"]] : [])] as [Filter, string][])
+    .map(([id, name]) => ({ id, name, n: inView.filter((v) => fits(v, id)).length })).filter((t) => t.n > 0);
+  const cur = tabs.some((t) => t.id === tab) ? tab : "all";
+  const views = inView.filter((v) => {
     const from = [v.origin?.title, v.origin?.story?.title, v.origin?.work.key];
-    return (!bugs || isBug(v)) && (!behind || !lates || !!v.row.late)
+    return fits(v, cur)
       && (!query.trim() || matchesSearch({ title: [v.row.key, v.title, v.row.card?.status, ...from].join(" ") } as Session, v.project, query));
   });
   const byKey = new Map(views.map((v) => [v.row.key, v]));
   const rows = views.map((v) => v.row);
-  const narrowed = bugs || (behind && lates > 0) || !!query.trim();
+  const narrowed = cur !== "all" || !!query.trim();
   const inLane = mepro && group === "work";
   const placeOf = (r: CardRow) => moving[r.key] ?? stageOfGroup(r.group);
   const stages: CardStage[] = mepro ? cardStages(rows) : ["dev", "review", "done"];
@@ -226,17 +231,19 @@ export function Cards(p: CardsProps) {
     onOpen: p.onOpen, onAgent: p.onAgent, onStart: p.onStart, onMove: p.onMove, onStatus: async (key, to) => { setStatus(key, to); return true; }, onEvidence: p.onEvidence, readStatuses: p.readStatuses,
   };
   const urlOf = (r: CardRow) => r.session?.card?.key === r.key ? r.session.card.url : p.cardUrl(r.key);
+  const lead = rows.find((r) => r.session && r.back)?.key;
+  const steps = { onAgent: p.onAgent, onMove: p.onMove, onStart: p.onStart };
   const line = (r: CardRow) => (
-    <CardLine key={r.key} view={byKey.get(r.key)!} inLane={inLane} selected={selected === r.key} now={now} onSelect={() => select(r.key)}
+    <CardLine key={r.key} {...steps} view={byKey.get(r.key)!} inLane={inLane} selected={selected === r.key} url={urlOf(r)} lead={r.key === lead} onSelect={() => select(r.key)}
       readStatuses={p.readStatuses} onStatus={canMove(r) ? (to) => setStatus(r.key, to) : undefined} />
   );
   const columns = (list: CardRow[]) => (
-    <div className="card-columns">
+    <div className="task-columns card-columns">
       {stages.map((stage) => {
         const here = list.filter((r) => placeOf(r) === stage);
         return (
-          <section key={stage} className="card-column" data-stage={stage} data-drop={stage !== "other" || undefined} aria-label={`${CARD_STAGE[stage]}, ${some(here.length)}`}>
-            {here.map((r) => <CardTile key={r.key} view={byKey.get(r.key)!} inLane={inLane} selected={selected === r.key} onSelect={() => select(r.key)} onGrab={canMove(r) ? (e) => grab(e, r.key) : undefined} />)}
+          <section key={stage} className="task-column card-column" data-stage={stage} data-drop={stage !== "other" || undefined} aria-label={`${CARD_STAGE[stage]}, ${some(here.length)}`}>
+            {here.map((r) => <CardTile key={r.key} {...steps} view={byKey.get(r.key)!} inLane={inLane} selected={selected === r.key} now={now} lead={r.key === lead} onSelect={() => select(r.key)} onGrab={canMove(r) ? (e) => grab(e, r.key) : undefined} />)}
           </section>
         );
       })}
@@ -259,21 +266,25 @@ export function Cards(p: CardsProps) {
       </header>
     );
   };
+  const has = (s: CardStage) => rows.some((r) => placeOf(r) === s);
+  const wide = stages.filter(has).length;
+  // Etapa sem card vira uma tira, como em Tarefas; soltar um card nela continua valendo.
   const board = (
-    <div className="card-board" style={{ "--cols": stages.length } as CSSProperties}>
-      <div className="card-columns card-heads" aria-hidden="true">
-        {stages.map((s) => <span key={s} data-stage={s}><i />{CARD_STAGE[s]} <span>{rows.filter((r) => placeOf(r) === s).length}</span></span>)}
+    <div className="card-board" style={{ "--cols": stages.map((s) => (has(s) ? "minmax(226px, 1fr)" : "84px")).join(" "), minWidth: wide * 226 + (stages.length - wide) * 84 + 24 } as CSSProperties}>
+      <div className="task-columns task-heads" aria-hidden="true">
+        {stages.map((s) => <span key={s} data-empty={!has(s) || undefined}>{CARD_STAGE[s]} <span>{rows.filter((r) => placeOf(r) === s).length}</span></span>)}
       </div>
       {lanes.map((l) => l ? <section key={l.work?.key ?? ""} className="card-lane-body" aria-label={l.title}>{laneHead(l)}{isOpen(l) && columns(l.rows)}</section> : <div key="all" className="card-lane-body">{columns(rows)}</div>)}
     </div>
   );
   const list = (
     <div className="card-list" data-plain={!mepro || undefined}>
-      <div className="card-row card-head" aria-hidden="true"><span>{mepro ? "Card" : "Issue"}</span><span className="card-of">{inLane ? "História" : "Faz parte de"}</span><span className="card-notes">Aviso</span><span className="card-stage">Status</span><span className="card-when">Atualizado</span></div>
+      <div className="card-row mr-head" aria-hidden="true"><span>{mepro ? "Card" : "Issue"}</span><span>Título</span><span className="card-stage">Status</span><span className="card-here">No Maestro</span><span className="card-cr">{p.request ?? "MR"}</span><span /></div>
       {inLane ? lanes.map((l) => l && <section key={l.work?.key ?? ""} aria-label={l.title}>{laneHead(l)}{isOpen(l) && l.rows.map(line)}</section>)
-        : stages.map((s) => {
-          const here = rows.filter((r) => placeOf(r) === s);
-          return here.length > 0 && <section key={s} aria-label={CARD_STAGE[s]}><header className="card-lane" data-stage={s}><i aria-hidden="true" /><h2>{CARD_STAGE[s]} <span>{here.length}</span></h2></header>{here.map(line)}</section>;
+        : CARD_SECTIONS.map((id) => {
+          const here = rows.filter((r) => (moving[r.key] ?? sectionOf(r.group)) === id);
+          const name = sectionName(id);
+          return here.length > 0 && <section key={id} aria-label={name}><header className="mr-group"><h2>{name} <span>{here.length}</span></h2></header>{here.map(line)}</section>;
         })}
     </div>
   );
@@ -296,22 +307,19 @@ export function Cards(p: CardsProps) {
             <span className="pick-label">Agrupar por</span>{GROUPS.find((g) => g.id === group)!.label}
           </PickMenu>
         )}
+        {sprint && (
+          <PickMenu label="Quais cards" options={SCOPES} value={scope} tip={scope === "sprint" ? sprint : undefined} onPick={(id) => { setScope(id); keep("cardsScope", id); }}>
+            {SCOPES.find((x) => x.id === scope)!.label}
+          </PickMenu>
+        )}
       </PageHeader>
       {p.readNotice}
       <div className="list-tools">
-        {sprint && (
-          <div role="group" aria-label="Quais cards">
-            {([["sprint", "Sprint atual"], ["all", "Todos os meus"]] as const).map(([id, name]) => (
-              <button key={id} type="button" className="btn btn-quiet btn-small" aria-pressed={scope === id} data-tip={id === "sprint" ? sprint : undefined} onClick={() => { setScope(id); keep("cardsScope", id); }}>{name} <span>{countCards(scoped(id))}</span></button>
-            ))}
-          </div>
-        )}
-        {mepro && !!p.rows.length && (
-          <div role="group" aria-label="Filtros">
-            <button type="button" className="btn btn-quiet btn-small card-chip" aria-pressed={bugs} onClick={() => setBugs(!bugs)}>Só bugs</button>
-            {lates > 0 && <button type="button" className="btn btn-quiet btn-small card-chip" aria-pressed={behind} data-tip="O MR já andou, mas o card não" onClick={() => setBehind(!behind)}>Status atrasado <span>{lates}</span></button>}
-          </div>
-        )}
+        <div role="group" aria-label={mepro ? "Filtrar os cards" : "Filtrar as issues"}>
+          {[{ id: "all" as Filter, name: mepro ? "Todos" : "Todas", n: inView.length }, ...tabs].map((t) => (
+            <button key={t.id} type="button" className="btn btn-quiet btn-small" aria-pressed={cur === t.id} data-tip={t.id === "late" ? "O MR já andou, mas o card não" : undefined} onClick={() => setTab(t.id)}>{t.name} <span>{t.n}</span></button>
+          ))}
+        </div>
         <span className="spacer" />
         {mepro && p.connected && (
           <button type="button" className="icon-btn" aria-label={p.loading ? "Atualizando" : "Atualizar"} disabled={p.loading} data-spin={p.loading || undefined} onClick={p.onRefresh}
@@ -336,7 +344,7 @@ export function Cards(p: CardsProps) {
           {!empty && !narrowed && <p className="list-note cards-scope">{note}</p>}
           {empty && (
             <div className="empty">
-              {narrowed && p.rows.length ? <><h1>{mepro ? "Nenhum card" : "Nenhuma issue"} com {query.trim() ? `“${query.trim()}”` : "esses filtros"}</h1><button type="button" className="btn btn-ghost btn-small" onClick={() => { setQuery(""); setBugs(false); setBehind(false); }}>Limpar os filtros</button></>
+              {narrowed && p.rows.length ? <><h1>{mepro ? "Nenhum card" : "Nenhuma issue"} com {query.trim() ? `“${query.trim()}”` : "esses filtros"}</h1><button type="button" className="btn btn-ghost btn-small" onClick={() => { setQuery(""); setTab("all"); }}>Limpar os filtros</button></>
                 : mepro && !p.connected ? <><h1>Conecte o ME.PRO</h1><p className="muted">Com a conexão, os seus cards aparecem aqui, na etapa em que cada um está.</p><button type="button" className="btn btn-primary" onClick={p.onConnect}>Abrir Conexões</button></>
                 : p.loading ? <h1 role="status">Buscando seus cards…</h1>
                 : mepro ? <><h1>Nenhum card aberto</h1><p className="muted">Aparecem aqui os seus cards atualizados nos últimos 60 dias e os das tarefas abertas.</p></>

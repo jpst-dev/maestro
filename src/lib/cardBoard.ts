@@ -19,6 +19,14 @@ export function stageOfGroup(group: CardGroup): CardStage {
   return group === "released" ? "done" : group;
 }
 
+/** Os grupos da lista: as mesmas etapas do quadro, com o que voltou do QA à parte e na frente. */
+export type CardSection = "back" | CardStage;
+export const CARD_SECTIONS: CardSection[] = ["back", "todo", "dev", "review", "qa", "other", "done"];
+export const sectionOf = (group: CardGroup): CardSection => (group === "back" ? "back" : stageOfGroup(group));
+export const sectionName = (id: CardSection) => (id === "back" ? "Voltaram do QA" : CARD_STAGE[id]);
+/** No filtro, o nome curto: a lista inteira cabe em uma linha. */
+export const SECTION_TAB: Partial<Record<CardSection, string>> = { back: "Voltaram", dev: "Desenvolvendo", other: "Outras" };
+
 export function cardStages(rows: CardRow[]): CardStage[] {
   const odd = rows.some((r) => r.group === "other");
   return (Object.keys(CARD_STAGE) as CardStage[]).filter((s) => s !== "other" || odd);
