@@ -1,0 +1,323 @@
+//! O card do ME.PRO por inteiro, lido só ao abrir: campos, anexos, cards
+//! ligados, desenvolvimento e histórico. O que o ME.PRO não entregar volta
+//! como `None`, sem derrubar o resto.
+use crate::mepro::{call, cards, carry, run, stored, uuid_v4, valid_key, Card, API};
+use reqwest::Method;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+#[derive(Serialize, Debug, Default, PartialEq)]
+pub struct Fields {
+    pub reporter: Option<String>,
+    pub sprint: Option<String>,
+    pub team: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct File {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub at: String,
+}
+
+/// `more`: há mais no ME.PRO do que o app leu.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Part<T> {
+    pub list: Vec<T>,
+    pub more: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Linked {
+    pub key: String,
+    pub title: String,
+    /// Tipo e status; ausente quando a leitura do outro card falha.
+    pub card: Option<Card>,
+}
+
+/// Um item da aba Desenvolvimento: MR, branch ou deploy.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Dev {
+    pub kind: String,
+    pub project: String,
+    pub state: String,
+    pub title: String,
+    pub url: String,
+    pub at: String,
+    /// Número do MR.
+    pub iid: Option<u64>,
+    /// Ambiente do deploy.
+    pub place: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CardPage {
+    pub card: Card,
+    pub fields: Option<Fields>,
+    pub files: Option<Part<File>>,
+    pub links: Option<Vec<Linked>>,
+    pub dev: Option<Part<Dev>>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Change {
+    pub field: String,
+    pub action: String,
+    pub from: String,
+    pub to: String,
+    pub author: String,
+    pub at: String,
+}
+
+fn text(v: &Value, field: &str) -> String {
+    v[field].as_str().unwrap_or("").trim().to_string()
+}
+
+/// Página de uma aba. Sem a lista, é erro: vazio diria que não há nada.
+fn part<T>(tab: &Value, item: impl Fn(&Value) -> Option<T>) -> Option<Part<T>> {
+    let list = tab["itens"].as_array()?;
+    let more = tab["mais"] == true || tab["next_cursor"].as_str().is_some_and(|c| !c.is_empty());
+    Some(Part { list: list.iter().filter_map(item).collect(), more })
+}
+
+fn fields(list: &[Value]) -> Fields {
+    let of = |ids: &[&str]| {
+        let found = list.iter().find(|c| ids.iter().any(|id| c["field_id"] == *id))?;
+        let value = found["valor"].as_array().map_or(&found["valor"], |a| a.last().unwrap_or(&Value::Null));
+        value.as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "(vazio)").map(String::from)
+    };
+    // Alguns campos vêm com o identificador no lugar do nome.
+    let named = |s: &String| s.chars().any(char::is_alphabetic) && !(s.len() == 36 && s.matches('-').count() == 4);
+    Fields { reporter: of(&["relator", "relator_nome", "reporter"]).filter(named), sprint: of(&["sprint"]), team: of(&["team_id", "team"]).filter(named) }
+}
+
+fn dev(item: &Value) -> Option<Dev> {
+    let detail = &item["detalhe"];
+    let kind = text(item, "tipo");
+    // Só citar o card na descrição não faz do MR o trabalho dele.
+    if !matches!(kind.as_str(), "mr" | "branch" | "deploy") || detail["so_citado_na_descricao"] == true {
+        return None;
+    }
+    Some(Dev {
+        project: text(item, "projeto"), state: text(item, "estado"), title: text(item, "titulo"),
+        url: Some(text(item, "url")).filter(|u| u.starts_with("https://")).unwrap_or_default(),
+        at: text(item, "quando"), iid: detail["iid"].as_u64(), place: detail["ambiente"].as_str().map(String::from), kind,
+    })
+}
+
+fn links(base: &str, token: &str, key: &str) -> Option<Vec<Linked>> {
+    let v = call(base, token, Method::GET, &format!("/issues/{key}/links"), None).ok()?;
+    let mut found: Vec<(String, String)> = vec![];
+    for l in v["items"].as_array()? {
+        let side = |name: &str| (text(l, &format!("{name}_key")), text(l, &format!("{name}_titulo")));
+        let other = if l["origem_key"] == key { side("destino") } else { side("origem") };
+        if valid_key(&other.0).is_ok() && other.0 != key && !found.iter().any(|(k, _)| *k == other.0) {
+            found.push(other);
+        }
+    }
+    let keys: Vec<String> = found.iter().map(|(k, _)| k.clone()).collect();
+    let mut known = if keys.is_empty() { vec![] } else { cards(base, token, &keys).unwrap_or_default() };
+    Some(found.into_iter().map(|(key, title)| {
+        let card = known.iter().position(|c| c.key == key).map(|i| known.swap_remove(i));
+        Linked { key, title, card }
+    }).collect())
+}
+
+/// O card com os campos vem primeiro: sem ele, o resto não tem o que completar.
+pub fn page(base: &str, token: &str, key: &str) -> Result<CardPage, String> {
+    let key = valid_key(key)?;
+    let read = |path: &str| call(base, token, Method::GET, &format!("/issues/{key}{path}"), None);
+    let mut v = read("?abas=campos")?;
+    let fields = v["campos"].as_array().map(|list| fields(list));
+    // Se a leitura com os campos não traz a descrição, ela vem na leitura simples.
+    if v.get("descricao").is_none() {
+        v = read("")?;
+    }
+    let card: Card = serde_json::from_value(v).map_err(|e| format!("Resposta inesperada do ME.PRO: {e}"))?;
+    if card.key != key {
+        return Err("O ME.PRO devolveu outro card.".into());
+    }
+    // O que completa o card é lido ao mesmo tempo: a tela espera só pelo mais lento.
+    let files = || read("/attachments?limit=20").ok().and_then(|v| {
+        let tab = if v["anexos"].is_object() { v["anexos"].clone() } else { json!({ "itens": v["items"], "next_cursor": v["next_cursor"] }) };
+        part(&tab, |f| Some(File { id: text(f, "id"), name: Some(text(f, "nome")).filter(|n| !n.is_empty())?, author: text(f, "autor"), at: text(f, "criado_em") }))
+    });
+    let (files, links, dev) = std::thread::scope(|all| {
+        let files = all.spawn(carry(files));
+        let links = all.spawn(carry(|| links(base, token, key)));
+        let dev = read("/development").ok().and_then(|v| part(&v["desenvolvimento"], dev));
+        (files.join().ok().flatten(), links.join().ok().flatten(), dev)
+    });
+    Ok(CardPage { card, fields, files, links, dev })
+}
+
+/// As mudanças do card, da mais nova para a mais antiga.
+pub fn history(base: &str, token: &str, key: &str) -> Result<Part<Change>, String> {
+    let v = call(base, token, Method::GET, &format!("/issues/{}/history?limit=50", valid_key(key)?), None)?;
+    part(&v["historico"], |h| Some(Change {
+        field: text(h, "campo"), action: text(h, "acao"), from: text(h, "de"), to: text(h, "para"), author: text(h, "autor"), at: text(h, "em"),
+    }))
+    .ok_or_else(|| "O ME.PRO não devolveu o histórico.".into())
+}
+
+/// Endereço para baixar um anexo; vale por poucos minutos. O nome do campo não
+/// é documentado: serve o único endereço da resposta.
+pub fn file_url(base: &str, token: &str, key: &str, id: &str) -> Result<String, String> {
+    let v = call(base, token, Method::GET, &format!("/issues/{}/attachments/{}/download", valid_key(key)?, valid_key(id)?), None)?;
+    let urls: Vec<&str> = v.as_object().into_iter().flat_map(|o| o.values()).filter_map(Value::as_str).filter(|s| s.starts_with("https://")).collect();
+    match urls[..] {
+        [url] => Ok(url.into()),
+        _ => Err("O ME.PRO não devolveu o endereço do anexo. Abra o card no ME.PRO para vê-lo.".into()),
+    }
+}
+
+/// Liga dois cards. Pela API, a ligação não pode ser desfeita.
+pub fn link(base: &str, token: &str, key: &str, other: &str) -> Result<(), String> {
+    let (key, other) = (valid_key(key)?, valid_key(other)?);
+    if key == other {
+        return Err("Um card não pode ser ligado a ele mesmo.".into());
+    }
+    let body = json!({ "source_key": key, "target_key": other, "link_type": "relates", "idempotency_key": uuid_v4() });
+    call(base, token, Method::POST, "/issues/link", Some(body)).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn mepro_card_page(key: String) -> Result<CardPage, String> {
+    run(false, move || page(API, &stored()?, &key)).await
+}
+
+#[tauri::command]
+pub async fn mepro_card_history(key: String) -> Result<Part<Change>, String> {
+    run(false, move || history(API, &stored()?, &key)).await
+}
+
+#[tauri::command]
+pub async fn mepro_file_url(key: String, id: String) -> Result<String, String> {
+    run(false, move || file_url(API, &stored()?, &key, &id)).await
+}
+
+#[tauri::command]
+pub async fn mepro_link(key: String, other: String) -> Result<(), String> {
+    run(false, move || link(API, &stored()?, &key, &other)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// ME.PRO simulado: o que não estiver em `reply` responde 422.
+    fn server(reply: impl Fn(&str) -> Option<Value> + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let log = Arc::new(Mutex::new(vec![]));
+        let seen = log.clone();
+        std::thread::spawn(move || {
+            for mut req in server.incoming_requests() {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                let url = req.url().to_string();
+                seen.lock().unwrap().push(format!("{} {url} {body}", req.method()));
+                let (code, answer) = reply(&url).map_or((422, json!({})), |v| (200, v));
+                let _ = req.respond(tiny_http::Response::from_string(answer.to_string()).with_status_code(code));
+            }
+        });
+        (base, log)
+    }
+
+    fn campos() -> Value {
+        json!({"key":"PF-2","titulo":"Total","descricao":"Texto","campos":[
+            {"field_id":"relator","nome":"Relator","valor":"Carla"},
+            {"field_id":"sprint","valor":["Sprint 1","Sprint 2"]},
+            {"field_id":"team_id","valor":"(vazio)"}
+        ]})
+    }
+
+    #[test]
+    fn reads_the_whole_card() {
+        let (base, log) = server(|url| match url {
+            "/issues/PF-2?abas=campos" => Some(campos()),
+            "/issues/PF-2/attachments?limit=20" => Some(json!({"anexos":{"itens":[{"id":"a1","nome":"tela.png","autor":"Ana","criado_em":"x"},{"id":"a2"}],"next_cursor":"b"}})),
+            "/issues/PF-2/links" => Some(json!({"items":[
+                {"origem_key":"PF-2","destino_key":"PF-3","destino_titulo":"Três"},
+                {"origem_key":"PF-4","origem_titulo":"Quatro","destino_key":"PF-2"},
+                {"origem_key":"PF-2","destino_key":"PF-3","destino_titulo":"Três"}
+            ]})),
+            "/search" => Some(json!({"items":[{"key":"PF-4","titulo":"Quatro","status":"Code Review"}]})),
+            "/issues/PF-2/development" => Some(json!({"desenvolvimento":{"mais":false,"itens":[
+                {"tipo":"mr","estado":"merged","projeto":"g/web","titulo":"t","url":"https://git/7","quando":"q","detalhe":{"iid":7,"so_citado_na_descricao":false}},
+                {"tipo":"mr","estado":"opened","detalhe":{"iid":8,"so_citado_na_descricao":true}},
+                {"tipo":"commit","titulo":"c"},
+                {"tipo":"deploy","estado":"successful","url":"javascript:x","detalhe":{"ambiente":"trunk"}}
+            ]}})),
+            _ => None,
+        });
+        let page = page(&base, "tok", "PF-2").unwrap();
+        assert_eq!(page.card.descricao.as_deref(), Some("Texto"));
+        assert_eq!(page.fields.unwrap(), Fields { reporter: Some("Carla".into()), sprint: Some("Sprint 2".into()), team: None });
+        let files = page.files.unwrap();
+        assert_eq!((files.list.len(), files.list[0].name.as_str(), files.more), (1, "tela.png", true));
+        let links = page.links.unwrap();
+        assert_eq!(links.iter().map(|l| (l.key.as_str(), l.title.as_str(), l.card.is_some())).collect::<Vec<_>>(), [("PF-3", "Três", false), ("PF-4", "Quatro", true)]);
+        let dev = page.dev.unwrap();
+        assert_eq!(dev.list.iter().map(|d| (d.kind.as_str(), d.iid, d.place.as_deref(), d.url.as_str())).collect::<Vec<_>>(), [("mr", Some(7), None, "https://git/7"), ("deploy", None, Some("trunk"), "")]);
+        assert_eq!(log.lock().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn an_identifier_is_not_shown_as_a_name() {
+        let team = |v: &str| fields(&[json!({"field_id":"team_id","valor":v})]).team;
+        assert_eq!(team("Compras"), Some("Compras".into()));
+        assert_eq!((team("4021"), team("0b0e1f6a-1c2d-4e3f-8a9b-0c1d2e3f4a5b")), (None, None));
+    }
+
+    #[test]
+    fn a_missing_part_does_not_hide_the_card() {
+        let (base, _) = server(|url| match url {
+            "/issues/PF-2?abas=campos" => Some(json!({"key":"PF-2","campos":null})),
+            "/issues/PF-2" => Some(json!({"key":"PF-2","descricao":null})),
+            // Resposta sem a lista não é lista vazia.
+            "/issues/PF-2/development" => Some(json!({"desenvolvimento":{}})),
+            _ => None,
+        });
+        let page = page(&base, "tok", "PF-2").unwrap();
+        assert!(page.fields.is_none() && page.files.is_none() && page.links.is_none() && page.dev.is_none());
+        let (base, _) = server(|_| Some(json!({"key":"PF-9","descricao":"x"})));
+        assert!(super::page(&base, "tok", "PF-2").is_err());
+        assert!(super::page(&base, "tok", "PF-2/../x").is_err());
+    }
+
+    #[test]
+    fn history_comes_in_order_and_an_incomplete_answer_is_an_error() {
+        let (base, _) = server(|_| Some(json!({"historico":{"itens":[{"campo":"status","acao":"update","de":"To Do","para":"In Development","autor":"Ana","em":"x"}],"next_cursor":null}})));
+        let found = history(&base, "tok", "PF-2").unwrap();
+        assert_eq!((found.list[0].from.as_str(), found.list[0].to.as_str(), found.more), ("To Do", "In Development", false));
+        let (base, _) = server(|_| Some(json!({})));
+        assert!(history(&base, "tok", "PF-2").is_err());
+    }
+
+    #[test]
+    fn a_file_opens_only_at_the_one_safe_address() {
+        for (answer, ok) in [
+            (json!({"link":"https://arquivos/1","expira_em":"x"}), true),
+            (json!({"url":"file:///etc/passwd"}), false),
+            (json!({"url":"https://a","outro":"https://b"}), false),
+        ] {
+            let (base, _) = server(move |_| Some(answer.clone()));
+            assert_eq!(file_url(&base, "tok", "PF-2", "a-1").is_ok(), ok);
+        }
+        assert!(file_url("http://127.0.0.1:1", "tok", "PF-2", "../x").is_err());
+    }
+
+    #[test]
+    fn links_two_cards_once() {
+        let (base, log) = server(|_| Some(json!({})));
+        link(&base, "tok", "PF-2", "PF-3").unwrap();
+        assert!(link(&base, "tok", "PF-2", "PF-2").is_err());
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].starts_with("POST /issues/link ") && log[0].contains(r#""target_key":"PF-3""#) && log[0].contains("idempotency_key"));
+    }
+}

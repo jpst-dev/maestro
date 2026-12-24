@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardLanes, cardOrigin, cardStages, categoryOf, currentSprint, dropStatus, inScope, plainStatus, stageOfGroup, startNext, unseen } from "./cardBoard";
+import { cardLanes, cardOrigin, categoryOf, currentSprint, inScope, stageOfGroup, startNext, unseen } from "./cardBoard";
 import type { CardRow } from "./cardList";
 import type { MeproCard } from "./mepro";
 
@@ -14,33 +14,6 @@ describe("etapas", () => {
   it("o que voltou do QA fica em desenvolvimento e o aprovado, em prontos", () => {
     expect(["ready", "back", "dev", "review", "qa", "released", "done", "other"].map((g) => stageOfGroup(g as CardRow["group"]))).toEqual(["todo", "dev", "dev", "review", "qa", "done", "done", "other"]);
   });
-
-  it("Outras etapas só aparece quando existe card nela", () => {
-    expect(cardStages([row(card("PF-1"))])).toEqual(["todo", "dev", "review", "qa", "done"]);
-    expect(cardStages([row(card("PF-1"), { group: "other" })])).toEqual(["todo", "dev", "review", "qa", "done", "other"]);
-  });
-});
-
-describe("dropStatus", () => {
-  it("escolhe o status que aquele card aceita na etapa", () => {
-    expect(dropStatus(card("PD-1"), "review", ["In Development", "Code Review", "Return QA"])).toBe("Code Review");
-    expect(dropStatus(card("TASK-1"), "review", ["Revisão de Código"])).toBe("Revisão de Código");
-    expect(dropStatus(card("PF-1"), "todo", ["Tarefas pendentes", "In Development"])).toBe("Tarefas pendentes");
-    expect(dropStatus(card("PF-1"), "qa", ["Waiting for Build", "Ready for Testing"])).toBe("Ready for Testing");
-    expect(dropStatus(card("CP-1", "A Iniciar"), "dev", ["Em andamento", "Concluído"])).toBe("Em andamento");
-    expect(dropStatus(card("PF-1"), "done", ["Concluído", "Cancelado"])).toBe("Concluído");
-  });
-
-  it("sem status da etapa na lista, não inventa", () => {
-    expect(dropStatus(card("PF-1"), "qa", ["In Development"])).toBeNull();
-    expect(dropStatus(card("PF-1"), "other", ["Devolvido N2"])).toBeNull();
-  });
-});
-
-it("o cartão só diz o status quando ele conta algo além da coluna", () => {
-  const plain = (status: string, group: CardRow["group"]) => plainStatus(row(card("PF-1", status), { group }));
-  expect([plain("Tarefas pendentes", "ready"), plain("Code Review", "review"), plain("Ready for Testing", "qa"), plain("Return QA", "back"), plain("Concluído", "done")]).toEqual([true, true, true, true, true]);
-  expect([plain("Waiting for Build", "qa"), plain("LIBERADO EM STG", "released"), plain("Devolvido N2", "other")]).toEqual([false, false, false]);
 });
 
 it("a categoria acompanha o status escolhido", () => {
@@ -111,7 +84,7 @@ describe("de onde o card vem", () => {
 });
 
 it("novidade é comentário de outra pessoa depois da última vez que o card foi aberto", () => {
-  const n = { key: "PF-1", author: "Paula", at: "2026-12-23T10:00:00Z", comments: { n: 1, more: false }, files: { n: 0, more: false } };
+  const n = { key: "PF-1", author: "Paula", at: "2026-12-23T10:00:00Z", body: "x", comments: { n: 1, more: false }, files: { n: 0, more: false } };
   expect(unseen(n, "Ana", { from: "2026-12-23T09:00:00Z", cards: {} }, NOW)).toBe(true);
   // Depois de uma semana deixa de ser novidade, mesmo sem abrir.
   expect(unseen(n, "Ana", { from: "2026-12-01T09:00:00Z", cards: {} }, NOW + 8 * 86_400_000)).toBe(false);

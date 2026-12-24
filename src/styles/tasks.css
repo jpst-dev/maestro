@@ -122,9 +122,9 @@
 :is(.task-card, .task-state)[data-tone="success"] { --tone: var(--success); --tone-text: var(--success-text); }
 :is(.task-card, .task-state)[data-tone="run"] { --tone: var(--working); --tone-text: var(--working); }
 
-/* ----- Cartão: o mesmo em Tarefas (.task-card) e no quadro de Cards (.card-tile) ----- */
-:is(.task-card, .card-tile) { position: relative; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background-color: var(--raised); transition: border-color var(--fast), background-color var(--fast); }
-:is(.task-card, .card-tile):hover { border-color: var(--border-strong); background-image: linear-gradient(var(--hover), var(--hover)); }
+/* ----- Cartão ----- */
+.task-card { position: relative; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background-color: var(--raised); transition: border-color var(--fast), background-color var(--fast); }
+.task-card:hover { border-color: var(--border-strong); background-image: linear-gradient(var(--hover), var(--hover)); }
 .task-top { display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: 20px; }
 .task-key { overflow: hidden; color: var(--muted); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
 .task-key.mono { color: var(--text-secondary); }
@@ -132,12 +132,12 @@
 .task-agent { color: var(--muted); font-size: var(--text-xs); }
 .task-when { flex-shrink: 0; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .task-top .icon-btn { width: var(--control-xs); height: var(--control-xs); margin-right: calc(-1 * var(--space-1)); }
-:is(.task-open, .card-open) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding: 0; border: none; background: none; color: var(--text); overflow: hidden; font-size: var(--text-base); font-weight: 500; line-height: 1.35; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.task-open { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding: 0; border: none; background: none; color: var(--text); overflow: hidden; font-size: var(--text-base); font-weight: 500; line-height: 1.35; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 /* O alvo do clique é o cartão (ou a linha) inteiro; o que tem ação própria fica por cima. */
-:is(.task-open, .card-open)::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
-:is(.task-open, .card-open):focus-visible { outline: none; }
-:is(.task-open, .card-open):focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-lg); }
-:is(.task-card, .card-tile) :is(.btn, .icon-btn, .link-btn, .feedback-controls) { position: relative; z-index: 1; }
+.task-open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.task-open:focus-visible { outline: none; }
+.task-open:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-lg); }
+.task-card :is(.btn, .icon-btn, .link-btn, .feedback-controls) { position: relative; z-index: 1; }
 .task-from { display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--muted); font-size: var(--text-sm); }
 .task-from svg { flex-shrink: 0; width: 14px; height: 14px; }
 .task-from > :is(.task-key, .task-project) { flex-shrink: 0; max-width: 60%; margin-right: var(--space-1); color: inherit; }
@@ -150,7 +150,7 @@
 .task-why code { font-family: var(--font-mono); font-size: var(--text-sm); }
 .task-note { align-self: flex-start; max-width: 100%; padding-left: calc(18px + var(--space-2)); overflow: hidden; color: var(--muted); font-size: var(--text-sm); text-align: left; text-overflow: ellipsis; }
 .task-note[data-tone="danger"] { color: var(--danger-text); }
-:is(.task-card, .card-tile) .feedback-controls { padding: 0 0 0 calc(18px + var(--space-2)); border: none; background: none; }
+.task-card .feedback-controls { padding: 0 0 0 calc(18px + var(--space-2)); border: none; background: none; }
 .task-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-2); min-height: var(--control-sm); margin-top: var(--space-1); }
 .task-foot .btn { margin-left: auto; padding-inline: var(--space-2); }
 .task-card .task-foot { justify-content: flex-start; gap: var(--space-1) var(--space-3); margin-top: var(--space-2); }
@@ -194,8 +194,8 @@
 .cr-point[data-state="now"] { color: var(--text-secondary); }
 @media (prefers-reduced-motion: reduce) { .cr-point[data-state="run"] i { animation: none; } }
 /* Parada: menor, sem cor e no fim da coluna. */
-:is(.task-card, .card-tile)[data-calm] { padding-block: var(--space-2); background-color: transparent; }
-:is(.task-card, .card-tile)[data-calm] :is(.task-open, .card-open) { -webkit-line-clamp: 1; font-size: var(--text-md); font-weight: 400; color: var(--text-secondary); }
+.task-card[data-calm] { padding-block: var(--space-2); background-color: transparent; }
+.task-card[data-calm] .task-open { -webkit-line-clamp: 1; font-size: var(--text-md); font-weight: 400; color: var(--text-secondary); }
 
 .decision-extra[data-tone="danger"] { color: var(--danger-text); }
 .decision-extra[data-tone="talk"] { color: var(--merged); }

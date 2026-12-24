@@ -155,7 +155,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
   encostadas na direita, `"below-start"` à esquerda da tela, `"right"` no
   trilho da barra lateral.
 - **Segmentos:** `.segmented` (`--control-sm`; `--control-md` na barra
-  lateral); `.segmented-sm` para barras (Quadro/Lista, Arquivos/Alterações).
+  lateral); `.segmented-sm` para barras (Arquivos/Alterações).
 - **Dicas:** `data-tip` em controles (aparece em 0,3 s, no tema do app);
   `title` só para mostrar o texto inteiro de algo cortado com reticências.
 - **Menus:** `ActionMenu`. Ação destrutiva por último, depois de um separador,
@@ -301,45 +301,42 @@ A lista de elementos que recebem o hover padrão fica no começo de
     ao abrir; o que não veio diz que não veio. O de um colega abre em `ReviewSession`.
   Grupos, frases e tons saem de `lib/mrList.ts` e `lib/mrPage.ts`, que só projetam
   `deliverySteps`: não consulte nada nem calcule próximo passo na página.
-- **Cards (`Cards`, `CardLine`, `CardTile`, `CardParts`, `CardPane`, `styles/cards.css`):**
-  os cards do ME.PRO em lista (como a página abre) ou em quadro, com o card aberto ao
-  lado. Nada depende de adivinhar um ícone: número com o tipo do card, "PDD", "Bug" ou
-  "História" antes do nome, MR com o estado por extenso e cada grupo com uma frase do que
-  ele quer dizer (`SECTION_HINT`; no quadro, é a dica do título). A linha tem ainda o
-  há quanto tempo ele mudou, o status (que já diz a etapa pela cor: a linha não a
-  repete), com o atraso embaixo, a tarefa daqui (`CardHere`) e um botão só. A cor da
-  etapa é a mesma no título e no status. O cabeçalho de cada grupo tem fundo `--raised`,
-  título em `--text-lg`, contagem em pílula e espaço antes, e fica fixo enquanto o grupo
-  rola; por etapa, o ícone (`stage-icon`) leva a cor e o título diz o que falta
-  (`sectionName`), com o nome curto só nos filtros e no quadro. Todo grupo recolhe (`cardsClosed`), e
-  filtro ou busca mostra o que achou mesmo assim; dentro dele, o atrasado vem antes e
-  depois o que mudou por último. Nada de
-  pontos ou quadradinhos sem nome: no card aberto, o caminho (`StagePath`) traz o nome das
-  cinco etapas. O cartão do quadro usa as classes de Tarefas
-  (`task-top`, `task-from`, `task-state`, `task-foot`; `.card-tile` divide as regras de
-  `.task-card`), e etapa vazia vira tira. O próximo passo é o `CardStep`, igual nas duas
-  visões; só o primeiro retorno do QA tem o botão cheio. O botão diz para onde leva: Mover para
-  revisão, Mover para o QA, Abrir tarefa, Criar tarefa; o estado da tarefa também a abre
-  (`CardTask`). O aviso (voltou, status
-  atrasado, comentário novo) vem antes do estado da tarefa no cartão. As
-  etapas estão em `lib/cardBoard.ts`, e `lib/cardList.ts` diz em que grupo cada status
-  cai. Status que o app não conhece vai para "Outras etapas", que só aparece quando tem
-  card, nunca para uma etapa inventada; o cartão mostra o status quando ele conta algo
-  além da coluna (`plainStatus`). O que voltou do QA abre a lista em um grupo próprio e
-  fica no topo de Em desenvolvimento no quadro. Arrastar usa eventos de ponteiro
-  (`lib/useCardDrag.ts`), porque no Windows o Tauri fica com o drag and drop do
-  navegador; `dropStatus` acha o status que aquele card aceita, e o card só muda de
-  verdade quando o ME.PRO confirma. O aviso tem Desfazer. Toda mudança passa por
-  `useTaskMoves`. A sprint atual é a da maioria dos meus cards em andamento, porque o
-  ME.PRO não diz qual está aberta. As faixas de PDD e Bug sobem pelos pais lidos
-  (`mepro_ancestors`); sem outro card à mostra, o PDD ou Bug vai para Cards avulsos. O
-  aviso "Fulano comentou" é comentário de outra pessoa na última semana, depois da última abertura
-  do card (`cardsSeen`). A lista do ME.PRO traz até cinco comentários e anexos por
-  card: passou disso, o número aparece com um "+". Descrição e comentários são lidos no
-  clique, um card por vez, e o rascunho fica no card ao trocar de página. O quadro rola
-  de lado abaixo de 234 px por coluna; ao estreitar, a lista perde a última mudança,
-  depois a tarefa, o MR e as contagens. Com menos de 900 px o card cobre a página e recebe o foco. O Esc cancela o
-  arrasto, depois fecha o card, depois a página.
+- **Cards (`Cards`, `CardLine`, `CardParts`, `CardPane`, `styles/cards.css`):** os cards
+  do ME.PRO na ordem do Jira, só em lista (cartões são de Tarefas), com o card aberto ao
+  lado. Usa as linhas de `lists.css` e o painel de `mrs.css`, como MRs.
+  - **Linha:** o tipo num quadrado colorido (`CardType`) com a chave e o nome do tipo; o
+    resumo, com o PDD, Bug ou história numa etiqueta que diz qual dos três é (`CardFrom`),
+    e a sigla com o nome do projeto; o status, retangular, com o nome do ME.PRO e o atraso
+    embaixo; Agora; há quanto tempo mudou; e um botão só (`CardStep`).
+  - **Agora** é uma frase (`cardNow`, em `lib/cardList.ts`): primeiro o comentário novo de
+    outra pessoa, depois a tarefa que pede algo ou trabalha, o MR e, sem nada disso, o que o
+    ME.PRO garante. Não repete o status. O número do MR abre a página de MRs.
+  - **Cores:** a da etapa é a mesma no título do grupo e no status. Com o QA é cinza: âmbar
+    é só "espera você". Um botão cheio por página: o primeiro retorno do QA.
+  - **Grupos:** o cabeçalho tem fundo `--raised`, ícone (`stage-icon`), título que diz o que
+    falta (`sectionName`), contagem e uma frase (`SECTION_HINT`), e fica fixo ao rolar. Todo
+    grupo recolhe (`cardsClosed`); filtro ou busca mostra o que achou mesmo assim. Dentro
+    dele, o atrasado vem antes e depois o que mudou por último. Os filtros não repetem os
+    grupos. Status que o app não conhece vai para "Outras etapas", nunca para uma inventada.
+  - **Card aberto:** a lista encolhe (`CardItem`). No topo, o caminho PDD, história e card;
+    no centro, as ações, as cinco etapas com nome (`StagePath`), o aviso de retorno ou de
+    atraso, descrição, anexos, cards ligados e Atividade; ao lado, o status e os quadros
+    Detalhes, Desenvolvimento e No Maestro, que recolhem. O comentário do retorno não se
+    repete em Atividade. Só um botão cheio: tratar o retorno, acertar o status ou seguir
+    com a tarefa.
+  - **Leituras:** nada do card é lido antes do clique; o histórico, só ao abrir a aba
+    (`src-tauri/src/mepro_card.rs`). A parte que o ME.PRO não entrega é dita pelo nome, com
+    Tentar de novo; nunca vira lista vazia. Toda mudança de status passa por `useTaskMoves`,
+    só vale quando o ME.PRO confirma e tem Desfazer. Ligar dois cards não tem volta pela
+    API: o campo avisa antes.
+  - **Regras:** a sprint atual é a da maioria dos meus cards em andamento, porque o ME.PRO
+    não diz qual está aberta. As faixas de PDD e Bug sobem pelos pais lidos
+    (`mepro_ancestors`); sem outro card à mostra, o PDD ou Bug vai para Cards avulsos. O
+    comentário é novo na última semana, até o card ser aberto (`cardsSeen`). A lista traz
+    até cinco comentários e anexos por card: passou disso, diz "5 ou mais".
+  - **Estreito:** a lista perde a última mudança, depois Agora, a etiqueta e o status; no
+    card, os quadros vão para o fim. O card cobre a lista e recebe o foco. O Esc fecha
+    primeiro o card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
   da página da tarefa (`.task-header`, `DeliveryTrack`, `.task-tabs`, `.details`)
   e a mesma escolha de Detalhes abertos. Os arquivos ficam empilhados

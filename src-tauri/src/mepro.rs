@@ -227,6 +227,8 @@ pub struct News {
     /// Autor e data do último comentário; vazios quando só há anexos.
     author: String,
     at: String,
+    /// O começo dele, em uma linha.
+    body: String,
     comments: Count,
     files: Count,
 }
@@ -258,7 +260,7 @@ pub fn card_news(base: &str, token: &str) -> Result<Vec<News>, String> {
     Ok(list.iter().filter_map(|card| {
         let (comments, files) = (count(&card["comentarios"]), count(&card["anexos"]));
         let latest = card["comentarios"]["itens"].as_array().and_then(|l| l.iter().max_by_key(|c| c["criado_em"].as_str())).unwrap_or(&Value::Null);
-        (comments.n + files.n > 0).then(|| News { key: text(card, "key"), author: text(latest, "autor"), at: text(latest, "criado_em"), comments, files })
+        (comments.n + files.n > 0).then(|| News { key: text(card, "key"), author: text(latest, "autor"), at: text(latest, "criado_em"), body: text(latest, "corpo").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect(), comments, files })
     }).collect())
 }
 
@@ -524,7 +526,7 @@ fn deployed(base: &str, token: &str, key: &str, expected: &crate::gitlab::MrIden
 
 /// UUID v4 (a API exige um na `idempotency_key`). Os bits aleatórios vêm do
 /// `RandomState` da biblioteca padrão, que é semeado pelo sistema a cada uso.
-fn uuid_v4() -> String {
+pub(crate) fn uuid_v4() -> String {
     use std::hash::{BuildHasher, Hasher};
     let half = || std::collections::hash_map::RandomState::new().build_hasher().finish();
     let n = (u128::from(half()) << 64 | u128::from(half())) & !(0xF000u128 << 64 | 0xC000u128 << 48) | (0x4000u128 << 64 | 0x8000u128 << 48);
@@ -569,6 +571,17 @@ pub struct CardBatch {
 /// Roda fora da thread da interface (as chamadas são bloqueantes).
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     run(false, f).await
+}
+
+/// Para ler em outra thread com a mesma conexão e prioridade de quem pediu:
+/// sem isto, a leitura escaparia da troca de conta.
+pub(crate) fn carry<T>(f: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let (generation, polling) = (GENERATION.get(), POLLING.get());
+    move || {
+        GENERATION.set(generation);
+        POLLING.set(polling);
+        f()
+    }
 }
 
 pub(crate) async fn run<T: Send + 'static>(polling: bool, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -804,6 +817,16 @@ mod tests {
     }
 
     #[test]
+    fn another_thread_keeps_the_connection() {
+        GENERATION.set(7);
+        POLLING.set(true);
+        let seen = std::thread::scope(|all| all.spawn(carry(|| (GENERATION.get(), POLLING.get()))).join().unwrap());
+        GENERATION.set(0);
+        POLLING.set(false);
+        assert_eq!(seen, (7, true));
+    }
+
+    #[test]
     fn my_cards_reads_all_pages() {
         for count in [101, 201] {
             let (base, log) = page_server(move |n| {
@@ -889,8 +912,8 @@ mod tests {
         let list = card_news(&base, "tok").unwrap();
         let count = |n: u32, more: bool| json!({"n": n, "more": more});
         assert_eq!(serde_json::to_value(&list).unwrap(), json!([
-            {"key":"PF-1","author":"Paula","at":"2026-12-23T10:00:00Z","comments":count(2, false),"files":count(1, true)},
-            {"key":"PF-4","author":"Ana","at":"2026-12-01T10:00:00Z","comments":count(5, true),"files":count(0, false)}
+            {"key":"PF-1","author":"Paula","at":"2026-12-23T10:00:00Z","body":"depois","comments":count(2, false),"files":count(1, true)},
+            {"key":"PF-4","author":"Ana","at":"2026-12-01T10:00:00Z","body":"","comments":count(5, true),"files":count(0, false)}
         ]));
         assert_eq!(log.lock().unwrap().len(), 1);
     }

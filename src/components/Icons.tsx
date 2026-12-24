@@ -14,9 +14,9 @@ import {
   Bug,
   FileDiff,
   Layers,
+  Link2,
   ArrowUp,
   Palette,
-  Rows3,
   Archive,
   ArrowLeft,
   ArrowRight,
@@ -80,7 +80,6 @@ import {
   Trash2,
   X,
   type LucideIcon,
-  SquareCheck,
   Undo2,
 } from "lucide-react";
 
@@ -90,7 +89,6 @@ const make = (Icon: LucideIcon, size = 16) => () => <Icon size={size} strokeWidt
 
 export const ThemeIcon = make(Palette);
 export const PlusIcon = make(Plus);
-export const GroupRowsIcon = make(Rows3, 14);
 export const AgentIcon = make(Bot);
 export const CloseIcon = make(X, 12);
 export const FolderIcon = make(Folder);
@@ -110,6 +108,7 @@ export const MoreIcon = make(Ellipsis);
 export const TrashIcon = make(Trash2, 14);
 export const CopyIcon = make(Copy, 14);
 export const LinkIcon = make(ExternalLink, 14);
+export const ChainIcon = make(Link2, 14);
 export const RefreshIcon = make(RotateCw);
 export const CommentIcon = make(MessageSquare, 12);
 /** Faixa "N comentários a resolver" do cartão. */
@@ -119,7 +118,6 @@ export const CheckIcon = make(Check, 14);
 export const PddIcon = make(Layers, 14);
 export const BugIcon = make(Bug, 14);
 export const StoryIcon = make(BookOpen, 14);
-export const TaskTypeIcon = make(SquareCheck, 14);
 // Em que etapa o card está.
 export const StageBackIcon = make(Undo2);
 export const StageTodoIcon = make(CircleDashed);
