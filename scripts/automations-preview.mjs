@@ -28,7 +28,7 @@ try {
   const menuItem = name => page.getByRole("menuitem", { name });
   const row = title => page.locator(".auto-row").filter({ hasText: title });
   const mode = (line, name) => line.locator(".auto-modes").getByRole("button", { name, exact: true });
-  const rules = page.locator("#auto-comments, #auto-ci, #auto-qa, #auto-status");
+  const rules = page.locator("#auto-comments, #auto-ci, #auto-conflict, #auto-qa, #auto-status");
   const pressed = async lines => {
     const all = [];
     for (const line of await lines.all()) all.push(await line.locator('.auto-modes [aria-pressed="true"]').innerText());
@@ -68,7 +68,7 @@ try {
     const saves = await calls("set:settings");
     await nav.press("Enter");
     await rules.first().waitFor();
-    assert.equal(await rules.count(), me ? 4 : 2);
+    assert.equal(await rules.count(), me ? 5 : 3);
     assert.equal(await tab("Relatórios").count(), me ? 1 : 0);
     assert.equal(await calls("automation_state") > 0, true);
     assert.equal(await calls("read_report_snapshot"), 0);
@@ -90,11 +90,11 @@ try {
     assert.equal(await calls("set:settings"), saves);
     assert.deepEqual(await pressed(comments), ["Perguntar"]);
     await mode(comments, "Perguntar").and(page.locator(":focus")).waitFor();
-    // Desligar vale na hora e, com um modo só, desliga os outros assuntos que dividem o modo.
+    // Desligar vale na hora e só no assunto da linha.
     await mode(comments, "Desligada").click();
     await comments.locator('[aria-pressed="true"]').getByText("Desligada").waitFor();
     assert.equal(await calls("set:settings"), saves+1);
-    assert.deepEqual(await pressed(rules), me ? ["Desligada","Desligada","Desligada","Perguntar"] : ["Desligada","Desligada"]);
+    assert.deepEqual(await pressed(rules), ["Desligada", ...Array(me ? 4 : 2).fill("Perguntar")]);
     // Pausar tudo: grava, mostra na barra lateral e volta.
     await button("Pausar tudo").press("Enter");
     await page.getByText("Tudo pausado").waitFor();
@@ -252,7 +252,7 @@ try {
   assert(await editor.locator("textarea").evaluate(e=>e.scrollHeight <= e.clientHeight));
   await page.locator(".rule-filter input").fill("feature/");
   await button("Criar desligada").click();
-  const custom = page.locator('.auto-row:not(#auto-comments, #auto-ci, #auto-qa, #auto-status, #auto-sample)');
+  const custom = page.locator('.auto-row:not(#auto-comments, #auto-ci, #auto-conflict, #auto-qa, #auto-status, #auto-sample)');
   await custom.waitFor();
   assert.deepEqual(await pressed(custom), ["Desligada"]);
   await mode(custom, "Perguntar").press("Enter");

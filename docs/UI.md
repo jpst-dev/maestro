@@ -300,7 +300,9 @@ A lista de elementos que recebem o hover padrão fica no começo de
   última vez, modo e "…"). O modo é um `.segmented` só com o que aquela regra aceita.
   O que passa a agir ou deixa outro modo valer confirma na própria linha (`InlineConfirm`:
   o que muda, limites, um botão), nunca em diálogo; o resto vale no clique. "Última vez" só
-  aparece quando o histórico sabe. Quem divide o modo com outra linha diz isso (`shared`).
+  aparece quando o histórico sabe. Cada assunto da correção automática tem a própria linha e o
+  próprio modo (`feedbackModes`); `SUBJECT`, em `lib/feedback`, diz a qual assunto cada pedido
+  pertence. Quem mostra um pedido usa `modeOf`, nunca um modo solto.
 - **Pausar tudo:** a chave fica no Rust (`automation_pause.rs`) e é conferida de novo antes de
   cada efeito. Na tela, `useAutomationPause().held` vale também enquanto a leitura não chegou.
   Automação nova precisa respeitar as duas pontas. A lateral mostra "pausadas".

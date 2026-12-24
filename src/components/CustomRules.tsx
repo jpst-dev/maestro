@@ -65,7 +65,7 @@ function Consent({ rule, mode, settings, caps }: { rule: Rule; mode: MeproFlow; 
 /** O modo geral que volta a valer ao desligar uma regra que estava no lugar dele. */
 function Fallback({ rule, settings, caps }: { rule: Rule; settings: Settings; caps: RuleCaps }) {
   const flow = rule.trigger === "taskFlow";
-  const mode = flow ? settings.meproFlow : settings.feedbackMode;
+  const mode = flow ? settings.meproFlow : settings.feedbackModes[rule.trigger === "comment" ? "comments" : rule.trigger as "ci" | "conflict" | "qa"];
   return <p>Volta a valer a regra geral, em <strong>{mode === "off" ? "Desligada" : mode === "auto" ? "Automática" : "Perguntar"}</strong>.{mode === "auto" &&
     (flow ? " Cards podem mudar de status sem confirmação." : " Pendências podem ir ao Claude e gerar push.")}{!flow && caps.me &&
     " O coordenador do PDD não recebe de novo os eventos já filtrados por esta regra."}</p>;

@@ -3,14 +3,14 @@ import type { FeedbackOverride } from "../lib/useFeedback";
 import { safeRequest } from "../lib/rulePolicy";
 import type { Session } from "../types";
 import { heldMode } from "../lib/automationPause";
-import { AUTO_LIMIT, FEEDBACK_HINT, automationFor, canResumeWith, decideFeedback, type Feedback, type FeedbackAction, type FeedbackMode } from "../lib/feedback";
+import { AUTO_LIMIT, FEEDBACK_HINT, automationFor, canResumeWith, decideFeedback, modeOf, type Feedback, type FeedbackAction, type FeedbackModes } from "../lib/feedback";
 
 export type FeedbackHandler = (id: string, action: FeedbackAction | "open") => void;
 
 type Props = {
   session: Session;
   feedback: Feedback | null;
-  mode: FeedbackMode;
+  modes: FeedbackModes;
   onSend: (fb: Feedback) => void;
   onAction: FeedbackHandler;
   /** No cartão da página Tarefas: só o que está acontecendo. O pedido sai pela caixa do botão do cartão. */
@@ -30,12 +30,13 @@ function whyNot({ status }: Session): string {
   return "O Claude ainda não respondeu nesta conversa. Abra a tarefa para pedir por lá.";
 }
 
-export function FeedbackControls({ session, feedback, mode, onSend, onAction, compact, primary, override, held }: Props) {
+export function FeedbackControls({ session, feedback, modes, onSend, onAction, compact, primary, override, held }: Props) {
   const { id, deliveryIssue, pendingFeedback } = session;
   const { count, paused, keys } = automationFor(session);
   const rule = feedback && override?.key === feedback.key ? override : undefined;
-  if (rule) mode = "button";
-  const automatic = mode === "auto";
+  const mode = rule ? "button" : modeOf(modes, feedback);
+  // O limite e a pausa são da sessão: continuam à mão enquanto algum assunto corrige sozinho.
+  const automatic = mode === "auto" || (!rule && (paused || count >= AUTO_LIMIT) && modeOf(modes, null) === "auto");
   const showPolicy = automatic && (!compact || feedback || count || paused);
   if (!deliveryIssue && !pendingFeedback && !session.followup && !showPolicy && (!feedback || mode === "off")) return null;
 

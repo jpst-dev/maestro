@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { observedCr, type BuildState, type ChangeState } from "../lib/board";
 import type { Step } from "../lib/deliverySteps";
-import type { Feedback, FeedbackMode } from "../lib/feedback";
+import type { Feedback, FeedbackModes } from "../lib/feedback";
 import { ago } from "../lib/glance";
 import { taskKey, type MeproCard } from "../lib/mepro";
 import { taskTitle } from "../lib/projects";
@@ -29,7 +29,7 @@ export type InboxProps = {
   builds: Record<string, BuildState>;
   cards: Record<string, MeproCard>;
   trees: Record<string, MeproCard[]>;
-  feedbackMode: FeedbackMode;
+  feedbackModes: FeedbackModes;
   /** Automações pausadas. */
   held?: boolean;
   overrides: ReadonlyMap<string, FeedbackOverride[]>;

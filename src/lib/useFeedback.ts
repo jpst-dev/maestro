@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import type { Session } from "../types";
 import { buildsOf, crOf, currentBuilds, sameReview, type BuildState, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
-import { canResumeWith, commentsTail, decideFeedback, feedbacksFor, type Feedback } from "./feedback";
+import { canResumeWith, commentsTail, decideFeedback, feedbacksFor, modeOf, nextAuto, type Feedback } from "./feedback";
 import { feedbackTransaction, observeNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
 import { currentReturn, deferredMeproRead, type MeproCard } from "./mepro";
 import { DRAFT_MESSAGE } from "./feedbackDelivery";
@@ -37,8 +37,7 @@ type Snapshot = {
 function feedbacksOf(s: Session, { mrs, builds }: Snapshot) {
   return feedbacksFor(crOf(mrs[s.id]), buildsOf(builds[s.id]), s.mepro);
 }
-/** Sozinho, o app avisa um pedido por vez, sempre o primeiro. */
-const feedbackOf = (s: Session, snapshot: Snapshot): Feedback | null => feedbacksOf(s, snapshot)[0] ?? null;
+const autoOf = (s: Session, snapshot: Snapshot) => nextAuto(feedbacksOf(s, snapshot), snapshot.settings.feedbackModes);
 /** A pessoa escolhe qual pedido mandar: basta ele continuar valendo. */
 const stillAsked = (s: Session, snapshot: Snapshot, key: string) => feedbacksOf(s, snapshot).some((f) => f.key === key);
 
@@ -96,12 +95,12 @@ async function verifyNews(m: Session, news: News, initial: Snapshot) {
     if (!sameReview(crOf(mrs[child.id]), cr)) return false;
     mrs[child.id] = { cr };
   }
-  return pendingNews(m, initial.sessions, mrs, initial.builds, initial.book)?.key === news.key;
+  return pendingNews(m, initial.sessions, mrs, initial.builds, initial.book, initial.settings.feedbackModes)?.key === news.key;
 }
 
 function policy(snapshot: Snapshot, s: Session, fb: Feedback) {
   const identity = (item: Session) => crOf(snapshot.mrs[item.id])?.gitlab;
-  const result = feedbackPolicy(snapshot.book, s, identity(s), fb, snapshot.settings.feedbackMode);
+  const result = feedbackPolicy(snapshot.book, s, identity(s), fb, modeOf(snapshot.settings.feedbackModes, fb));
   if (result.kind === "ask" && handledInAnotherSession(snapshot.sessions, s, fb, identity)) return {kind:"other"} as const;
   return result;
 }
@@ -124,13 +123,16 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     const key = notice.origin === "pdd" ? notice.news.key : notice.fb.key;
     const automaticReturn = notice.origin === "auto" && notice.fb.kind === "mepro";
     const automatic = notice.origin !== "manual";
+    // No PDD, `pendingNews` já deixa só os assuntos no automático.
+    const mode = () => notice.origin === "pdd" ? "auto" : modeOf(latest.current.settings.feedbackModes, notice.fb);
+    const startMode = mode();
     const attempt = JSON.stringify([id, key]);
     if (automaticReturn && deferred.has(attempt)) return;
     const custom = notice.origin !== "pdd" ? notice.custom : undefined;
     let verified = true;
     void feedbackTransaction({ id, key, origin: notice.origin }, {
       current: () => latest.current.sessions.find((s) => s.id === id),
-      mode: () => custom ? "button" : notice.origin === "manual" ? latest.current.settings.feedbackMode : heldMode(latest.current.settings.feedbackMode, latest.current.held),
+      mode: () => custom ? "button" : automatic ? heldMode(mode(), latest.current.held) : mode(),
       news: notice.origin === "pdd" ? notice.news.keys : undefined,
       // O snapshot salvo precisa incluir também as reservas das outras abas.
       update: (change) => flushSync(() => setSessions((prev) => prev.map((s) => s.id === id ? change(s) : s))),
@@ -173,7 +175,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
         const s = now.sessions.find((x) => x.id === id);
         if (notice.origin !== "pdd" && notice.fb.kind === "mepro" && now.meproAccount !== initial.meproAccount) return false;
         if ((automaticReturn || (custom && notice.origin !== "pdd" && notice.fb.kind === "mepro")) && (!s || !now.settings.meproUrl || !currentReturn(s, now.cards))) return false;
-        if (!verified || !s || openRequests(id).length || now.settings.feedbackMode !== initial.settings.feedbackMode) return false;
+        if (!verified || !s || openRequests(id).length || mode() !== startMode) return false;
         if (now.book !== initial.book || s.projectId !== start.projectId) return false;
         if (notice.origin === "pdd" && now.meproAccount !== initial.meproAccount) return false;
         if (notice.origin === "pdd" ? !notice.news.sources.every(child => stillCurrent(initial, now, child)) :
@@ -186,7 +188,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
           } else if (decision.kind !== "legacy") return false;
         }
         if (notice.origin === "manual") return stillAsked(s, now, key);
-        const current = notice.origin === "pdd" ? pendingNews(s, now.sessions, now.mrs, now.builds, now.book) : feedbackOf(s, now);
+        const current = notice.origin === "pdd" ? pendingNews(s, now.sessions, now.mrs, now.builds, now.book, now.settings.feedbackModes) : autoOf(s, now);
         return current?.key === key;
       },
       // O Rust confere a pausa de novo em cada escrita que ninguém clicou.
@@ -209,23 +211,23 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
 
   const { sessions, settings, mrs, builds } = snapshot;
   useEffect(() => {
-    if (settings.feedbackMode === "off") return;
-    const mode = heldMode(settings.feedbackMode, snapshot.held);
+    const { feedbackModes } = settings;
+    if (modeOf(feedbackModes, null) === "off") return;
     for (const s of sessions) {
-      const fb = feedbackOf(s, latest.current);
+      const fb = autoOf(s, latest.current);
       const outdated = fb?.kind !== "mepro" && stale.current.has(mrs[s.id]);
-      if (!outdated && fb && policy(latest.current, s, fb).kind === "legacy" && decideFeedback(s, fb, mode, Date.now()).action === "auto") send(s.id, { origin: "auto", fb });
+      if (!outdated && fb && policy(latest.current, s, fb).kind === "legacy" && decideFeedback(s, fb, heldMode("auto", snapshot.held), Date.now()).action === "auto") send(s.id, { origin: "auto", fb });
 
       if (s.kind !== "maestro" || !s.work || !snapshot.book) continue;
-      const { pending: news, observed } = observeNews(s, sessions, mrs, builds, snapshot.book);
+      const { pending: news, observed } = observeNews(s, sessions, mrs, builds, snapshot.book, feedbackModes);
       if (observed !== s) {
         setSessions(prev => prev.map(m => m.id === s.id && m.news === s.news && m.work?.key === s.work?.key
           ? { ...m, news:observed.news } : m));
         continue;
       }
-      if (news && mode === "auto" && s.status === "finished" && !s.deliveryIssue && !s.automation?.paused) send(s.id, { origin: "pdd", news });
+      if (news && !snapshot.held && s.status === "finished" && !s.deliveryIssue && !s.automation?.paused) send(s.id, { origin: "pdd", news });
     }
-  }, [sessions, mrs, builds, snapshot.book, snapshot.held, settings.feedbackMode, send, setSessions]);
+  }, [sessions, mrs, builds, snapshot.book, snapshot.held, settings.feedbackModes, send, setSessions]);
 
   // Aba pausada não tem Claude para receber o texto: retoma a conversa já com o pedido.
   const resume = useCallback(async (id: string, fb: Feedback) => {
@@ -240,7 +242,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     }
     if (!await verify(start, fb, initial)) return;
     const now = latest.current;
-    if (now.book !== initial.book || !stillCurrent(initial, now, start) || now.settings.feedbackMode === "off" || openRequests(id).length) return;
+    if (now.book !== initial.book || !stillCurrent(initial, now, start) || modeOf(now.settings.feedbackModes, fb) === "off" || openRequests(id).length) return;
     setSessions((prev) => prev.map((s) => s.id === id && canResumeWith(s) &&
       s.claudeSession === start.claudeSession && s.branch === start.branch && stillAsked(s, now, fb.key) ? resumeWithFollowup(s, fb.key, text) : s));
   }, [setSessions]);

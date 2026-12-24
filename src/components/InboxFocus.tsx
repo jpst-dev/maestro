@@ -4,7 +4,7 @@ import { BUILD_NAME, buildsOf, crKind, crOf, crRef, currentBuilds, observedCr } 
 import { taskKey } from "../lib/mepro";
 import { useChatItems } from "../lib/chatStore";
 import type { DecisionRow } from "../lib/decisionQueue";
-import { feedbacksFor } from "../lib/feedback";
+import { feedbacksFor, modeOf } from "../lib/feedback";
 import { respond, useRequests } from "../lib/permissions";
 import { reviewLabel, type InboxIcon as IconKind, type InboxTone, type ReviewItem } from "../lib/reviewInbox";
 import type { Proposal } from "../lib/routineSchedule";
@@ -32,7 +32,7 @@ function Box({ look, title, children, actions }: { look: Look; title: string; ch
 }
 
 /** O que a resposta precisa do app: o mesmo em Precisa de você e na página Tarefas. */
-export type AskPage = Pick<InboxProps, "states" | "builds" | "feedbackMode" | "held" | "overrides" | "request" | "onOpen" | "onTerminal" | "onRetry" | "onChanges" | "onSeen" | "onFeedback" | "onFeedbackAction">;
+export type AskPage = Pick<InboxProps, "states" | "builds" | "feedbackModes" | "held" | "overrides" | "request" | "onOpen" | "onTerminal" | "onRetry" | "onChanges" | "onSeen" | "onFeedback" | "onFeedbackAction">;
 
 /** A última coisa que o agente disse na conversa. */
 function useLastWords(id: string): string | null {
@@ -53,12 +53,12 @@ export function TaskAsk({ row, look, page: p, keys }: { row: DecisionRow; look: 
   const builds = buildsOf(p.builds[id]);
   // O botão pede o que a caixa mostra: com o build quebrado, os comentários continuam com o pedido deles.
   const asks = feedbacksFor(cr, builds, session.mepro);
-  const about = reason.kind === "failed" ? asks[0] : asks.find((f) => f.key === reason.key);
+  const about = reason.kind === "failed" ? asks.find((f) => modeOf(p.feedbackModes, f) !== "off") ?? asks[0] : asks.find((f) => f.key === reason.key);
   const override = p.overrides.get(id)?.find((o) => o.key === about?.key);
-  const fb = !about || (p.feedbackMode === "off" && !override) ? null : about;
+  const fb = !about || (modeOf(p.feedbackModes, about) === "off" && !override) ? null : about;
   const mr = link ? `${crKind(link.provider)} ${crRef(link)}` : p.request;
   const goTo = (text: string, main = false) => <button type="button" className={`btn btn-small ${main ? "btn-accent" : "btn-primary"}`} data-act onClick={() => p.onOpen(id, reason.key)}>{text}</button>;
-  const ask = <FeedbackControls primary override={override} session={session} feedback={fb} mode={p.feedbackMode} held={p.held} onSend={(f) => p.onFeedback(id, f)} onAction={p.onFeedbackAction} />;
+  const ask = <FeedbackControls primary override={override} session={session} feedback={fb} modes={p.feedbackModes} held={p.held} onSend={(f) => p.onFeedback(id, f)} onAction={p.onFeedbackAction} />;
   const outside = (text: string, url: string) => <button type="button" className="btn btn-small btn-quiet" onClick={() => void openUrl(url)}>{text} <LinkIcon /></button>;
   const cardLink = session.card && outside("Abrir o card", session.card.url);
 

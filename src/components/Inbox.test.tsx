@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { sameModes } from "../lib/feedback";
 import { afterEach, expect, it } from "vitest";
 import { decisionQueue } from "../lib/decisionQueue";
 import { deliverySteps } from "../lib/deliverySteps";
@@ -16,7 +17,7 @@ function render(sessions: Session[], over: Partial<Parameters<typeof Inbox>[0]> 
   const items = composeInbox(decisionQueue({ sessions, mrs: states }), over.items ? [] : [mr]);
   return renderToStaticMarkup(
     <Inbox items={items} selected={null} onSelect={() => {}} projects={[project]} states={states} builds={{}} cards={{}} trees={{}}
-      feedbackMode="button" overrides={new Map()} stepsOf={(session) => deliverySteps({ session, state: states[session.id], qa: false })}
+      feedbackModes={sameModes("button")} overrides={new Map()} stepsOf={(session) => deliverySteps({ session, state: states[session.id], qa: false })}
       working={2} request="PR" hour={9} railOnly={false} onOpen={() => {}} onTerminal={() => {}} onTask={() => {}} onChanges={() => {}} onStep={() => {}} onRetry={() => {}} onSeen={() => {}}
       onReview={() => {}} onFeedback={() => {}} onFeedbackAction={() => {}} onBoard={() => {}} {...over} />,
   );

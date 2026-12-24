@@ -1,11 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Session } from "../types";
+import { sameModes, type FeedbackMode, type FeedbackModes } from "../lib/feedback";
 import { FeedbackControls } from "./FeedbackControls";
 
 const session: Session = { id: "1", title: "A", projectId: "p", cwd: "x", branch: "main", status: "finished" };
-function show(over: Partial<Session>, mode: "auto" | "button" | "off" = "auto") {
-  return renderToStaticMarkup(<FeedbackControls session={{ ...session, ...over }} mode={mode}
+function show(over: Partial<Session>, modes: FeedbackModes | FeedbackMode = "auto") {
+  return renderToStaticMarkup(<FeedbackControls session={{ ...session, ...over }} modes={typeof modes === "string" ? sameModes(modes) : modes}
     feedback={{ key: "ci:1:a", kind: "ci", label: "CI falhou", action: "Pedir correção do CI e push", message: "corrija" }} onSend={() => {}} onAction={() => {}} />);
 }
 
@@ -53,9 +54,22 @@ it("com o Claude parado, oferece só o botão: o motivo já está logo acima", (
   expect(html).not.toContain("CI falhou");
 });
 it("na pausa geral mantém o clique e diz onde retomar", () => {
-  const html = renderToStaticMarkup(<FeedbackControls held session={session} mode="auto"
+  const html = renderToStaticMarkup(<FeedbackControls held session={session} modes={sameModes("auto")}
     feedback={{ key: "ci:1:a", kind: "ci", label: "CI falhou", action: "Pedir correção do CI e push", message: "corrija" }} onSend={() => {}} onAction={() => {}} />);
   expect(html).toContain("Pedir correção do CI e push");
   expect(html).toContain("Correção automática pausada em Automações");
   expect(html).not.toContain(">Pausar<");
+});
+
+it("segue o modo do assunto do pedido, sem prometer o automático dos outros", () => {
+  const html = show({}, { ...sameModes("auto"), ci: "button" });
+  expect(html).toContain("Pedir correção do CI e push");
+  expect(html).not.toContain("Correção automática");
+  expect(show({}, { ...sameModes("auto"), ci: "off" })).toBe("");
+});
+it("a pausa e o limite da sessão ficam à vista enquanto outro assunto corrige sozinho", () => {
+  const modes = { ...sameModes("button"), comments: "auto" } as const;
+  expect(show({ automation: { count: 1, keys: [], paused: true } }, modes)).toContain("Retomar");
+  expect(show({ automation: { count: 2, keys: [] } }, modes)).toContain("Reiniciar limite");
+  expect(show({ automation: { count: 2, keys: [], paused: true } }, "button")).not.toContain("Retomar");
 });

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { sameModes } from "./feedback";
 import type { Session } from "../types";
 import { emptyHistory } from "./sessionHistory";
 import { loadHistory, loadProjects, loadSessions, loadSettings, saveSettings, saveHistory, saveSessions } from "./storage";
@@ -45,20 +46,30 @@ it("migra configurações anteriores aos perfis e respeita exclusões", async ()
 it("keeps both global automation modes on the existing settings record", async () => {
   disk.get.mockResolvedValueOnce({ model: "saved" });
   const before = await loadSettings();
-  expect([before.feedbackMode, before.meproFlow]).toEqual(["button", "ask"]);
-  await saveSettings({ ...before, feedbackMode: "auto", meproFlow: "off" });
+  expect([before.feedbackModes, before.meproFlow]).toEqual([sameModes("button"), "ask"]);
+  const feedbackModes = { ...before.feedbackModes, ci: "auto" as const };
+  await saveSettings({ ...before, feedbackModes, meproFlow: "off" });
   expect(disk.set).toHaveBeenCalledTimes(1);
   disk.get.mockResolvedValueOnce(disk.set.mock.calls[0][1]);
-  expect(await loadSettings()).toMatchObject({ feedbackMode: "auto", meproFlow: "off", model: "saved" });
+  expect(await loadSettings()).toMatchObject({ feedbackModes, meproFlow: "off", model: "saved" });
 });
 
 describe("modo de retorno", () => {
   it("começa por clique nas duas edições", async () => {
-    expect((await loadSettings()).feedbackMode).toBe("button");
+    expect((await loadSettings()).feedbackModes).toEqual(sameModes("button"));
   });
-  it.each(["button", "auto", "off"])("preserva a escolha %s ao atualizar", async (feedbackMode) => {
+  it.each(["button", "auto", "off"] as const)("ao atualizar, cada assunto começa com a escolha antiga %s", async (feedbackMode) => {
     disk.get.mockResolvedValue({ feedbackMode });
-    expect((await loadSettings()).feedbackMode).toBe(feedbackMode);
+    const settings = await loadSettings();
+    expect(settings.feedbackModes).toEqual(sameModes(feedbackMode));
+    // Uma versão antiga que abrir este arquivo volta a pedir o clique, em vez de reviver a escolha velha.
+    expect(settings).not.toHaveProperty("feedbackMode");
+  });
+  it("a escolha por assunto vence a antiga, e um valor estranho pede o clique", async () => {
+    disk.get.mockResolvedValue({ feedbackMode: "auto", feedbackModes: { ci: "off", conflict: "sempre", qa: "button" } });
+    expect((await loadSettings()).feedbackModes).toEqual({ comments: "auto", ci: "off", conflict: "button", qa: "button" });
+    disk.get.mockResolvedValue({ feedbackMode: "sempre", feedbackModes: null });
+    expect((await loadSettings()).feedbackModes).toEqual(sameModes("button"));
   });
 });
 

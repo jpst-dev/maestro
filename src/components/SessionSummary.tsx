@@ -13,7 +13,7 @@ import { BUILD_NAME, buildHint, buildsOf, reviewCardStatus, observedCr, crKind, 
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { ModelMenu } from "./ModelMenu";
 import { ThreadList } from "./ThreadList";
-import { feedbackFor, type Feedback, type FeedbackMode } from "../lib/feedback";
+import { feedbacksFor, modeOf, type Feedback, type FeedbackModes } from "../lib/feedback";
 import { CheckIcon, CopyIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
 import { footerShells, latestTodos } from "../lib/chat";
 import { terminalScreen } from "../lib/terminals";
@@ -43,7 +43,7 @@ type Props = {
   state: ChangeState | undefined;
   builds: BuildState | undefined;
   feedbackOverrides?: FeedbackOverride[];
-  feedbackMode: FeedbackMode;
+  feedbackModes: FeedbackModes;
   /** Automações pausadas. */
   held?: boolean;
   onFeedbackAction: FeedbackHandler;
@@ -234,7 +234,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * contexto, tempo) e, embaixo, o plano do agente, a revisão com CI, a correção
  * automática e o histórico. Cada seção recolhe pelo título.
  */
-export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackMode, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
+export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -242,12 +242,12 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   const cr = observedCr(state);
   const own = crOf(state);
   const builds = buildsOf(buildState);
-  const first = feedbackFor(own, builds, session.mepro);
-  const feedbackOverride = feedbackOverrides?.find((o) => o.key === first?.key);
-  const fb = feedbackMode === "off" && !feedbackOverride ? null : first;
+  const overrideOf = (f: Feedback | null) => feedbackOverrides?.find((o) => o.key === f?.key);
+  const fb = feedbacksFor(own, builds, session.mepro).find((f) => modeOf(feedbackModes, f) !== "off" || overrideOf(f)) ?? null;
+  const feedbackOverride = overrideOf(fb);
   // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
   const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
-  const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} mode={feedbackMode} held={held} onSend={onFeedback} onAction={onFeedbackAction} />;
+  const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} modes={feedbackModes} held={held} onSend={onFeedback} onAction={onFeedbackAction} />;
   const [folds, toggle] = useFolds(reveal);
   const [copied, setCopied] = useState(false);
   useEffect(() => {

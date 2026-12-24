@@ -3,7 +3,7 @@ import { taskPolicy, mergedSuggestion } from "../lib/ruleRuntime";
 import type { RuleBook } from "../lib/automationApi";
 import { buildsOf, crOf, crRef, observedCr } from "../lib/board";
 import { isCodex } from "../lib/codex";
-import { feedbacksFor } from "../lib/feedback";
+import { feedbacksFor, modeOf } from "../lib/feedback";
 import { currentStep, type Step } from "../lib/deliverySteps";
 import { describeTool, toolDetail } from "../lib/chat";
 import { ago } from "../lib/glance";
@@ -107,9 +107,9 @@ function extras(p: Props): { notes: ReactNode; menu: MenuItem[] } {
   const base = row?.reasons.find((r, i) => i > 0 && r.kind === "base");
   const suggestion = mergedSuggestion(p.book, session, cr?.gitlab, cr?.state);
   const asks = feedbacksFor(cr, buildsOf(ask.builds[session.id]), session.mepro);
-  const about = asks.find((f) => f.key === row?.reasons[0].key) ?? asks[0];
+  const about = asks.find((f) => f.key === row?.reasons[0].key) ?? asks.find((f) => modeOf(ask.feedbackModes, f) !== "off") ?? asks[0];
   const override = ask.overrides.get(session.id)?.find((o) => o.key === about?.key);
-  const feedback = !about || (ask.feedbackMode === "off" && !override) ? null : about;
+  const feedback = !about || (modeOf(ask.feedbackModes, about) === "off" && !override) ? null : about;
   // O MR andou (revisão ou merge) e o card no ME.PRO ainda não acompanhou.
   const event = mrEvent(cr);
   const to = event ? nextStatus(card, event) : null;
@@ -125,7 +125,7 @@ function extras(p: Props): { notes: ReactNode; menu: MenuItem[] } {
         {suggestion && <span className="task-note">{suggestion.name} · {suggestion.action === "notify" ? "MR mergeado" : "Confira se já pode arquivar"}</span>}
         {check && <span className="task-note">Confira o projeto e o status do card em Automações.</span>}
         {base && <button type="button" className="link-btn task-note" aria-label={`Abrir Detalhes · ${base.label}`} onClick={() => ask.onOpen(session.id, base.key)}>{base.label}</button>}
-        <FeedbackControls compact override={override} session={session} feedback={feedback} mode={ask.feedbackMode} held={ask.held} onSend={(fb) => ask.onFeedback(session.id, fb)} onAction={ask.onFeedbackAction} />
+        <FeedbackControls compact override={override} session={session} feedback={feedback} modes={ask.feedbackModes} held={ask.held} onSend={(fb) => ask.onFeedback(session.id, fb)} onAction={ask.onFeedbackAction} />
       </>
     ),
   };

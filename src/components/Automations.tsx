@@ -41,7 +41,7 @@ export type AutomationsProps = {
   onOpen: (target: Target) => void;
 };
 
-const TRIGGER: Record<Automation["id"], Trigger> = { comments: "comment", ci: "ci", qa: "qa", status: "taskFlow" };
+const TRIGGER: Record<Automation["id"], Trigger> = { comments: "comment", ci: "ci", conflict: "conflict", qa: "qa", status: "taskFlow" };
 const dayMonth = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit" });
 const time = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
@@ -56,7 +56,7 @@ function GlobalRow({ rule, held, last, onLast, onSave, onCopy }: {
   };
   return (
     <AutomationRow id={rule.id} icon={<TriggerIcon kind={TRIGGER[rule.id]} />} title={rule.title} detail={`${rule.detail} · ${rule.scope}`}
-      scope={rule.shared && <span className="muted">{rule.shared}</span>} disabled={rule.disabled}
+      disabled={rule.disabled}
       last={last} onLast={onLast} modes={["off", "ask", "auto"]} mode={rule.mode} busy={saving.busy}
       onMode={(mode) => { saving.setError(""); if (mode === "auto") ask(true); else void save(mode); }}
       menu={[
@@ -67,7 +67,7 @@ function GlobalRow({ rule, held, last, onLast, onSave, onCopy }: {
         <InlineConfirm label={"Ligar no automático: " + rule.title} action="Ligar no automático" busy={saving.busy} error={saving.error}
           onYes={() => void save("auto")} onNo={() => { ask(false); saving.setError(""); }}>
           <p>{rule.impact}</p>
-          <p>{rule.key === "feedbackMode"
+          <p>{rule.id !== "status"
             ? `Pendências atuais podem ser enviadas ao Claude e consumir tokens. ${feedbackLimits(EDITION.mepro)} Sessões pausadas continuam pausadas.`
             : "O Maestro poderá alterar o status no ME.PRO sem perguntar. Casos que exigem confirmação continuam manuais."}</p>
           {held && <p>As automações estão pausadas: nada roda até você retomar.</p>}
@@ -158,7 +158,7 @@ export function Automations({ tab, onTab, railOnly, hidden, custom, rules, agend
 
   const on = rules.filter((r) => r.mode !== "off" && !r.disabled).length + own.filter((r) => r.mode !== "off").length + jobs.filter((j) => !j.suspended).length;
   const spends = own.some((r) => r.mode === "auto" && r.action === "privateReview") || jobs.some((j) => j.plan.mode === "auto" && j.plan.writing);
-  const state = pulse({ on, paused: pause.paused, resend: rules.some((r) => r.key === "feedbackMode" && r.mode === "auto") });
+  const state = pulse({ on, paused: pause.paused, resend: rules.some((r) => r.id !== "status" && r.mode === "auto") });
   const waiting = activity.filter((r) => r.waiting).length;
   const tabs: [AutomationsTab, string, number][] = [["rules", "Automações", on], ...(EDITION.mepro ? [["reports", "Relatórios", 0] as [AutomationsTab, string, number]] : []), ["activity", "Atividade", waiting]];
   const cur = tab === "reports" && !EDITION.mepro ? "rules" : tab;
