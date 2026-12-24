@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { composeReport } from "../lib/reportApi";
 import type { ReportResult } from "../lib/teamReport";
 import { exampleDrafts, previewRoutine, sourceKeys, type Brief, type Facts } from "../lib/routines";
-import { AutomationIcon, CloseIcon, PrivateIcon, ReportIcon } from "./Icons";
+import { AutomationIcon, EditIcon, CloseIcon, PrivateIcon, ReportIcon } from "./Icons";
 
 type Props = {
   readCount?: number; initial?: boolean; opened?: () => void; result?: ReportResult;
@@ -89,15 +89,15 @@ export function RoutineEditor({ readCount, initial, opened, result, title, scope
   const output = sample ? previewRoutine(draft) : (brief?.lines ?? []).map(line => ({ ...line, count:facts[line.source] }));
   return <>
     <button ref={trigger} type="button" className="btn btn-ghost btn-small" onClick={() => setOpen(true)}>
-      <AutomationIcon />{brief ? "Ver texto privado" : "Descrever uma rotina"}
+      <EditIcon />{brief ? "Ver texto privado" : "Redigir com o Claude"}
     </button>
     {open && <dialog className="dialog routine-editor" ref={dialog} aria-labelledby="routine-title"
       onKeyDown={e => e.stopPropagation()}
       onCancel={e => { e.preventDefault(); if (busy || mode === "confirm") back(); else setOpen(false); }}>
       <header>
-        <AutomationIcon /><h2 id="routine-title">Descrever uma rotina</h2>
+        <AutomationIcon /><h2 id="routine-title">Redigir com o Claude</h2>
         <span className="spacer" /><span className="report-private"><PrivateIcon />Privado</span>
-        <button className="icon-btn" aria-label="Fechar rotina" disabled={busy}
+        <button className="icon-btn" aria-label="Fechar redação" disabled={busy}
           onClick={() => { if (mode === "confirm") back(); setOpen(false); }}><CloseIcon /></button>
       </header>
       <div className="routine-columns">
@@ -113,7 +113,7 @@ export function RoutineEditor({ readCount, initial, opened, result, title, scope
             value={draft} onChange={e => edit(e.target.value)} />
           <p>O texto orienta o tom e o foco. Para mudar a seleção, volte aos filtros do relatório.</p>
           {!locked && <button type="button" className="btn btn-ghost btn-small" disabled={!valid}
-            onClick={() => { setError(""); setMode("sample"); }}>Testar rotina</button>}
+            onClick={() => { setError(""); setMode("sample"); }}>Testar com exemplo</button>}
           {!locked && <span className="routine-note">Amostra local · Sem custo</span>}
         </div>
         <aside aria-live="polite" tabIndex={-1} aria-label="Redação privada">

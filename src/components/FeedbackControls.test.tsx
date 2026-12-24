@@ -52,3 +52,10 @@ it("com o Claude parado, oferece só o botão: o motivo já está logo acima", (
   expect(html).toContain("Pedir correção do CI e push");
   expect(html).not.toContain("CI falhou");
 });
+it("na pausa geral mantém o clique e diz onde retomar", () => {
+  const html = renderToStaticMarkup(<FeedbackControls held session={session} mode="auto"
+    feedback={{ key: "ci:1:a", kind: "ci", label: "CI falhou", action: "Pedir correção do CI e push", message: "corrija" }} onSend={() => {}} onAction={() => {}} />);
+  expect(html).toContain("Pedir correção do CI e push");
+  expect(html).toContain("Correção automática pausada em Automações");
+  expect(html).not.toContain(">Pausar<");
+});

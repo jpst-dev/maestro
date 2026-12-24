@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MoreIcon } from "./Icons";
 import { Popover } from "./Popover";
 
@@ -24,6 +24,8 @@ type Props = {
   tip: string;
   items: MenuItem[];
   buttonClass?: string;
+  /** Texto do botão no lugar do "…". */
+  children?: ReactNode;
 };
 
 /** Itens do menu; o que pede confirmação troca o texto no primeiro clique. */
@@ -61,10 +63,17 @@ function MenuItems({ items, onDone }: { items: MenuItem[]; onDone: () => void })
 }
 
 /** Botão "…" com um menu de ações pouco usadas. */
-export function ActionMenu({ label, tip, items, buttonClass = "icon-btn" }: Props) {
+export function ActionMenu({ label, tip, items, buttonClass = "icon-btn", children }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const close = () => setOpen(false);
+  const list = useRef<HTMLDivElement>(null);
+  // Aberto pelo teclado, o foco entra no menu e volta ao botão ao fechar.
+  const keyboard = useRef(false);
+  useEffect(() => { if (open && keyboard.current) list.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus(); }, [open]);
+  const close = () => {
+    setOpen(false);
+    if (keyboard.current) ref.current?.querySelector("button")?.focus();
+  };
 
   return (
     <div className="menu-anchor" ref={ref}>
@@ -74,14 +83,21 @@ export function ActionMenu({ label, tip, items, buttonClass = "icon-btn" }: Prop
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
-        data-tip={open ? undefined : tip}
-        onClick={() => setOpen(!open)}
+        data-tip={open || children ? undefined : tip}
+        onClick={(e) => { keyboard.current = e.detail === 0; setOpen(!open); }}
       >
-        <MoreIcon />
+        {children ?? <MoreIcon />}
       </button>
       {open && (
-        <Popover anchor={ref} onClose={close} className="menu" role="menu" aria-label={label}>
-          <MenuItems items={items} onDone={close} />
+        <Popover anchor={ref} onClose={close} className="menu" role="menu" aria-label={label}
+          onKeyDown={(e) => {
+            const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+            if (!step) return;
+            e.preventDefault();
+            const all = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+            all[(all.indexOf(e.target as HTMLButtonElement) + step + all.length) % all.length]?.focus();
+          }}>
+          <div ref={list}><MenuItems items={items} onDone={close} /></div>
         </Popover>
       )}
     </div>

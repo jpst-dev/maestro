@@ -124,7 +124,12 @@ fn claim_day(path: &Path, key: &str, day: u32) -> Result<bool, String> {
 pub async fn claim_reminder(app: tauri::AppHandle, id: String, time: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let slot = local()?;
-        if id.is_empty() || id.len() > 256 || !slot.within_slot(&time) || !(1..=5).contains(&slot.weekday) {
+        if id.is_empty()
+            || id.len() > 256
+            || !slot.within_slot(&time)
+            || !(1..=5).contains(&slot.weekday)
+            || crate::automation_pause::check(&app).is_err()
+        {
             return Ok(false);
         }
         claim_day(
@@ -651,6 +656,7 @@ impl Account {
                         return Err("cancelled".into());
                     }
                     if !manual {
+                        crate::automation_pause::check(&self.app).map_err(|_| "interrupted")?;
                         reservation.send_routine(|| {
                             self.verify(&job)?;
                             charge_routine(
@@ -799,6 +805,15 @@ impl Drop for Running {
 }
 #[tauri::command]
 pub async fn routine_agenda(app: tauri::AppHandle, cmd: Command) -> Result<Value, String> {
+    if cmd.op == "tick" && crate::automation_pause::check(&app).is_err() {
+        // Ao retomar, o que mudou durante a pausa vira a nova referência e não uma novidade.
+        if let Some(id) = &cmd.id
+            && let Ok(mut windows) = WINDOWS.lock()
+        {
+            windows.remove(id);
+        }
+        return Ok(Value::Null);
+    }
     let zone = cmd.zone.clone();
     let account = tauri::async_runtime::spawn_blocking(move || Account::open(app, zone))
         .await

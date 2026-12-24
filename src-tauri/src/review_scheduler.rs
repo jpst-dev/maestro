@@ -170,6 +170,20 @@ pub(crate) fn charge_routine(dir: &Path, key: &str, day: u32) -> Result<(), Stri
     storage.save()
 }
 
+/// Usos automáticos já gastos no dia, sem disputar a trava com uma análise em curso.
+pub(crate) fn used_today(dir: &Path) -> Option<u8> {
+    used_on(dir, today().ok()?)
+}
+fn used_on(dir: &Path, day: u32) -> Option<u8> {
+    match fs::read(dir.join(FILE)) {
+        Ok(raw) => serde_json::from_slice::<Ledger>(&raw)
+            .ok()
+            .map(|state| if state.day == day { state.used } else { 0 }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
+}
+
 #[cfg(windows)]
 fn today() -> Result<u32, String> {
     #[link(name = "kernel32")]
@@ -569,6 +583,9 @@ impl Account {
         if self.epoch != EPOCH.load(Ordering::Acquire) {
             return Err("changed".into());
         }
+        if matches!(check, PollCheck::Running(_)) {
+            crate::automation_pause::check(&self.app).map_err(|_| "interrupted")?;
+        }
         automation_store::automatic_rules(&self.app, &self.base, self.user, check)
     }
     fn process(&self, mut batches: Vec<Batch>, rules: Vec<Rule>) -> Result<Poll, String> {
@@ -662,6 +679,10 @@ pub async fn poll_review_rules(
         return Ok(None);
     }
     let mut guard = Guard(false);
+    // A guarda limpa as referências: pedidos que chegarem durante a pausa ficam para a pessoa.
+    if crate::automation_pause::check(&app).is_err() {
+        return Ok(None);
+    }
     let started = SystemTime::now();
     let account = Account {
         started,
@@ -703,6 +724,21 @@ pub async fn poll_review_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quota_is_read_without_the_lock_and_restarts_each_day() {
+        let dir = std::env::temp_dir().join(format!("maestro-quota-{}", automation_store::new_id().unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(used_on(&dir, 2), Some(0));
+        let mut storage = Storage::open(&dir).unwrap();
+        assert!(storage.state.reserve("a", 2) && storage.state.reserve("b", 2));
+        storage.save().unwrap();
+        assert_eq!(used_on(&dir, 2), Some(2));
+        assert_eq!(used_on(&dir, 3), Some(0));
+        drop(storage);
+        fs::write(dir.join(FILE), "{").unwrap();
+        assert_eq!(used_on(&dir, 2), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
     fn item(id: &str, version: Option<&str>) -> Observation {
         Observation {
             id: id.into(),

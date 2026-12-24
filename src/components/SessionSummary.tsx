@@ -44,6 +44,8 @@ type Props = {
   builds: BuildState | undefined;
   feedbackOverride?: FeedbackOverride;
   feedbackMode: FeedbackMode;
+  /** Automações pausadas. */
+  held?: boolean;
   onFeedbackAction: FeedbackHandler;
   onFeedback: (fb: Feedback) => void;
   /** Sem GitHub/GitLab conectado: o PR não aparece, e o resumo diz onde conectar. */
@@ -232,7 +234,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
  * contexto, tempo) e, embaixo, o plano do agente, a revisão com CI, a correção
  * automática e o histórico. Cada seção recolhe pelo título.
  */
-export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackMode, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
+export function SessionSummary({ baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackMode, held, feedbackOverride, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -243,7 +245,7 @@ export function SessionSummary({ baseDetails, showSummary, retryBase, history, o
   const fb = feedbackMode === "off" && !feedbackOverride ? null : feedbackFor(own, builds, session.mepro);
   // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
   const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
-  const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} mode={feedbackMode} onSend={onFeedback} onAction={onFeedbackAction} />;
+  const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} mode={feedbackMode} held={held} onSend={onFeedback} onAction={onFeedbackAction} />;
   const [folds, toggle] = useFolds(reveal);
   const [copied, setCopied] = useState(false);
   useEffect(() => {

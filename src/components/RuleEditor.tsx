@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import type { Project } from "../types";
 import type { AgentProfile } from "../lib/agentProfiles";
 import {
-  actions, activationIssue, blankRule, fields, fieldsFor, invalidDraft, isCard, previewRule, templateRule, templates, triggers,
+  actions, activationIssue, blankRule, fields, fieldsFor, groups, invalidDraft, isCard, previewRule, templateRule, templates, triggers,
   type Action, type Field, type Rule, type RuleCaps, type RuleEvent, type Template, type Trigger,
 } from "../lib/rulePolicy";
-import { AutomationIcon, BranchIcon, CheckIcon, CloseIcon, PlusIcon, RunningIcon, SearchIcon } from "./Icons";
+import { CheckIcon, CloseIcon, PlusIcon } from "./Icons";
 import { Monogram } from "./Monogram";
 
 type Props = {
@@ -74,11 +74,9 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
   return <dialog className="dialog rule-editor" ref={ref} aria-labelledby="rule-title"
     onCancel={e=>{ e.preventDefault(); leave(); }}>
     <header>
-      <AutomationIcon /><h2 id="rule-title">{initial.id ? "Editar regra" : "Montar uma regra"}</h2>
+      <h2 id="rule-title">{initial.id ? "Editar regra" : rule.trigger==="weekday" ? "Criar um lembrete" : "Montar uma regra"}</h2>
       <span className="spacer" />
-      <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={leave}>Cancelar</button>
-      <button type="button" className="btn btn-accent btn-small" disabled={!!invalid || busy || !caps.gitlab || !!confirm}
-        onClick={()=>void save()}><CheckIcon />{busy ? "Salvando…" : "Salvar desligada"}</button>
+      <button type="button" className="icon-btn" aria-label="Fechar" disabled={busy} onClick={leave}><CloseIcon /></button>
     </header>
     {confirm && <div className="rule-confirm" role="alert">
       <span>{confirm.text}</span>
@@ -87,28 +85,28 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
     </div>}
     <div className="rule-columns" inert={!!confirm || busy}>
       <div className="rule-form">
+        {!initial.id && rule.trigger!=="weekday" && <div className="rule-start" role="group" aria-label="Começar de">
+          <span>Começar de</span>
+          {(Object.keys(templates) as Template[]).filter(k=>caps.me || !isCard(k)).map(k=>
+            <button key={k} type="button" className="btn btn-quiet btn-small" aria-pressed={template===k}
+              onClick={()=>template===k ? replace(blankRule(),"") : replace(templateRule(k),k)}>{templates[k]}</button>)}
+        </div>}
         <div className="rule-name">
           <input autoFocus aria-label="Nome da regra" placeholder="Nome da regra" maxLength={80} value={rule.name} onChange={e=>update({name:e.target.value})}/>
-          <select value={template} aria-label="Modelo" onChange={e=>{
-            const key=e.target.value as Template | "";
-            replace(key ? templateRule(key) : blankRule(),key);
-          }}>
-            <option value="">Começar do zero</option>
-            {(Object.keys(templates) as Template[]).filter(k=>caps.me || !isCard(k)).map(k=>
-              <option key={k} value={k}>{templates[k]}</option>)}
-          </select>
         </div>
         <section>
-          <i><BranchIcon /></i><h3>Quando</h3>
+          <h3>Quando</h3>
           <select aria-label="Gatilho" value={rule.trigger} onChange={e=>replace({...blankRule(e.target.value as Trigger),name:rule.name},"")}>
-            {(Object.keys(triggers) as Trigger[]).filter(k=>caps.me || !isCard(k)).map(k=>
-              <option key={k} value={k}>{triggers[k][0]}</option>)}
+            {groups.map(([id,name,list])=>{
+              const shown=list.filter(k=>caps.me || !isCard(k));
+              return !!shown.length && <optgroup key={id} label={name}>{shown.map(k=><option key={k} value={k}>{triggers[k][0]}</option>)}</optgroup>;
+            })}
           </select>
           {rule.trigger==="weekday" && <><input type="time" aria-label="Hora local" value={rule.localTime} onChange={e=>update({localTime:e.target.value,zone:localZone()})}/>
           <p>{nextLabel(weekdays,rule.localTime,localZone())} · {localZone()} · Lembrete no Precisa de você com o app aberto.</p></>}
         </section>
         <section>
-          <i><AutomationIcon /></i><h3>Se <small>um dos projetos e todas as condições corresponderem</small></h3>
+          <h3>Onde</h3>
           <div className="rule-projects" role="group" aria-label="Projetos">
             {projects.map(p=><button key={p.id} type="button" aria-pressed={selection.includes(p.id)} onClick={()=>
               update({projectIds:selection.includes(p.id) ? selection.filter(id=>id!==p.id) : [...selection,p.id]})}>
@@ -116,6 +114,9 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
             {missing.map(id=><button key={id} onClick={()=>update({projectIds:selection.filter(v=>v!==id)})}>Remover projeto indisponível</button>)}
             {!projects.length && <small>Adicione um projeto na lateral.</small>}
           </div>
+        </section>
+        {available.length>0 && <section>
+          <h3>Só se <small>opcional; todas precisam valer</small></h3>
           {filters.map(key=><div key={key} className="rule-filter">
             <select aria-label={"Condição " + fields[key]} value={key} onChange={e=>{
               const where={...rule.where}; delete where[key]; update({where:{...where,[e.target.value]:""}});
@@ -128,9 +129,9 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
             }}><CloseIcon /></button>
           </div>)}
           {!!unused.length && <button className="report-link" type="button" onClick={()=>update({where:{...rule.where,[unused[0]]:""}})}><PlusIcon />Adicionar condição</button>}
-        </section>
+        </section>}
         <section>
-          <i><RunningIcon /></i><h3>Então</h3>
+          <h3>Então</h3>
           <div className="rule-action">
             <select aria-label="Ação" value={rule.action} onChange={e=>{
               const action=e.target.value as Action;
@@ -148,12 +149,9 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
         </section>
       </div>
       <aside>
-        <h3>Modo de execução</h3>
-        <strong className="rule-off">Desligado</strong>
-        <p>Salve primeiro. A ativação exige confirmação do alcance e da ação.</p>
-        <h3><SearchIcon /> Prévia da regra</h3>
+        <h3>Prévia da regra</h3>
         <p>{selection.length ? selection.length===1 ? "1 projeto" : selection.length+" projetos" : "Nenhum projeto selecionado"} · {filters.length} {filters.length===1?"condição":"condições"}</p>
-        <button className="btn btn-primary" type="button" disabled={!selection.length || !!missing.length || filters.some(k=>!rule.where[k]?.trim())} onClick={()=>test(true)}>Testar regra</button>
+        <button className="btn btn-primary" type="button" disabled={!selection.length || !!missing.length || filters.some(k=>!rule.where[k]?.trim())} onClick={()=>test(true)}>Testar com exemplos</button>
         <small>Amostra fictícia · Sem consultas nem tokens</small>
         {tested && <div className="rule-sample" role="status">
           <strong>{results.filter(x=>x.match==="yes").length} de {results.length} correspondem</strong>
@@ -171,5 +169,11 @@ export function RuleEditor({initial,projects,profiles,caps,onClose,onSave}:Props
         {!caps.gitlab && <p>Conecte o GitLab para salvar na sua conta.</p>}
       </aside>
     </div>
+    <footer>
+      <p>A regra fica desligada. Ao ligar, você confere o alcance e o efeito.</p>
+      <button type="button" className="btn btn-quiet" disabled={busy} onClick={leave}>Cancelar</button>
+      <button type="button" className="btn btn-accent" disabled={!!invalid || busy || !caps.gitlab || !!confirm}
+        onClick={()=>void save()}>{busy ? "Salvando…" : initial.id ? "Salvar" : "Criar desligada"}</button>
+    </footer>
   </dialog>;
 }

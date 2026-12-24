@@ -1,3 +1,4 @@
+import type { AutomationGroup } from "./automations";
 import type { FeedbackMode } from "./feedback";
 
 export const actions = {
@@ -15,19 +16,33 @@ const review = [...mr,"author","status"] as const;
 const card = ["pdd","status"] as const;
 const session = ["sessionRequest","notify"] as const;
 export const triggers = {
-  reviewRequested: ["Pedido de revisão recebido", ["notify","privateReview"], review],
-  newRevision: ["Nova versão de MR revisado", ["notify","privateReview"], review],
-  comment: ["Comentário no meu MR", session, mr],
-  ci: ["Falha de CI no meu MR", session, mr],
-  conflict: ["Conflito no meu MR", session, mr],
-  qa: ["Card voltou do QA ou reabriu", session, card],
-  cardChanged: ["Status do card mudou", ["notify","sessionRequest"], card],
-  taskFlow: ["Minha tarefa avançou", ["transition"], card],
-  merged: ["Meu MR foi mergeado", ["suggestArchive","notify"], card],
-  base: ["A base da branch avançou", ["notify","sessionRequest"], ["target"]],
-  weekday: ["Horário em dias úteis", ["notify"], []],
+  reviewRequested: ["Um colega pede minha revisão", ["notify","privateReview"], review],
+  newRevision: ["Chega versão nova de um MR que revisei", ["notify","privateReview"], review],
+  comment: ["Alguém comenta ou pede ajuste no meu MR", session, mr],
+  ci: ["O CI falha no meu MR", session, mr],
+  conflict: ["Aparece um conflito no meu MR", session, mr],
+  qa: ["O QA devolve ou reabre um card", session, card],
+  cardChanged: ["Um card meu muda de status", ["notify","sessionRequest"], card],
+  taskFlow: ["A tarefa ou o MR avança", ["transition"], card],
+  merged: ["Meu MR entra no merge", ["suggestArchive","notify"], card],
+  base: ["A branch de destino avança", ["notify","sessionRequest"], ["target"]],
+  weekday: ["Chega a hora, em dia útil", ["notify"], []],
 } as const;
 export type Trigger = keyof typeof triggers;
+/** O assunto de cada gatilho, na página e no editor. */
+export const groups: [AutomationGroup, string, Trigger[]][] = [
+  ["mr", "Nos meus MRs", ["comment", "ci", "conflict", "base", "merged"]],
+  ["card", "Nos meus cards", ["qa", "cardChanged", "taskFlow"]],
+  ["review", "Nas revisões que me pedem", ["reviewRequested", "newRevision"]],
+  ["time", "Com hora marcada", ["weekday"]],
+];
+/** Os que ocupam o lugar de uma regra geral enquanto ligados. */
+export const replacesGlobal = (t: Trigger) => t === "comment" || t === "ci" || t === "conflict" || t === "qa" || t === "taskFlow";
+const conditions: Record<Field, string> = {
+  pdd: "PDD é", prefix: "branch começa com", author: "autor é", label: "label é", status: "status do card é", target: "branch de destino é",
+};
+export const whereText = (where: Rule["where"]) =>
+  Object.entries(where).map(([key, value]) => `${conditions[key as Field]} ${value}`).join(" e ");
 export const templates = {
   reviewRequested: "Revisão de código", comment: "Comentários no meu MR", qa: "Retorno do QA",
   base: "Base da minha branch", taskFlow: "Status no ME.PRO",

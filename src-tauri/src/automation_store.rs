@@ -598,6 +598,9 @@ fn process(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> 
                 {
                     return Err(INVALID.into());
                 }
+                if rule.mode == "auto" {
+                    crate::automation_pause::check(&app)?;
+                }
                 let readings = check_base(base, &token, user, rule, &probes, path, || {
                     if owner(base)? != (token.clone(), user)
                         || projects != store.get("projects").unwrap_or(Value::Null)

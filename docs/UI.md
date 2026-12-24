@@ -278,6 +278,18 @@ A lista de elementos que recebem o hover padrão fica no começo de
   760 px a lista à esquerda vira "Ir para um dos N arquivos". Abaixo de 1200 px
   de janela os Detalhes abrem por cima, e o Esc fecha primeiro eles, depois a
   revisão. "Só você vê" fica sempre à vista.
+- **Automações (`Automations`, `styles/automations.css`):** três abas (Automações, Relatórios
+  na ME e Atividade). Regras agrupadas por assunto (`groups`, em `lib/rulePolicy`): gerais,
+  da pessoa e agendadas usam a mesma `AutomationRow` (ícone do gatilho, o que faz, onde vale,
+  última vez, modo e "…"). O modo é um `.segmented` só com o que aquela regra aceita.
+  O que passa a agir ou deixa outro modo valer confirma na própria linha (`InlineConfirm`:
+  o que muda, limites, um botão), nunca em diálogo; o resto vale no clique. "Última vez" só
+  aparece quando o histórico sabe. Quem divide o modo com outra linha diz isso (`shared`).
+- **Pausar tudo:** a chave fica no Rust (`automation_pause.rs`) e é conferida de novo antes de
+  cada efeito. Na tela, `useAutomationPause().held` vale também enquanto a leitura não chegou.
+  Automação nova precisa respeitar as duas pontas. A lateral mostra "pausadas".
+- **Atividade:** lê o histórico e as propostas que já existem; "Aguardando você" leva a
+  Precisa de você. Não decide nada ali.
 - **Diálogos longos:** dividir em seções com `segmented` em vez de rolar.
   16 px entre grupos de campos.
 - **Configurações:** página no lugar do conteúdo central (as sessões seguem

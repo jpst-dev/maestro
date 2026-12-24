@@ -19,14 +19,14 @@ const POLL_INTERVAL = 300_000;
 type Cache = Map<string,Reading>;
 type Refresh = Map<string,{local:number; retry:number}>;
 
-function useComparisons(book:RuleBook | undefined, batches:Batch[], refresh:Refresh) {
+function useComparisons(book:RuleBook | undefined, batches:Batch[], refresh:Refresh, held:boolean) {
   // A peer changing its MR must not invalidate an unchanged task or reset its timer.
   const plan = useMemo(() => {
     const versions = new Map<string,string>();
     for (const batch of batches) batch.probes.forEach((probe,i) =>
       versions.set(probe.id, JSON.stringify([batch.id,probe,batch.versions[i],refresh.get(probe.id)?.local ?? 0])));
-    return {book,batches,versions,refresh};
-  }, [book, JSON.stringify(batches), refresh]);
+    return {book,batches,versions,refresh,held};
+  }, [book, JSON.stringify(batches), refresh, held]);
   const [result, setResult] = useState<{book:RuleBook; readings:Cache; nextRound:number}>();
   const cache = useMemo(() => {
     const readings:Cache = new Map();
@@ -37,7 +37,9 @@ function useComparisons(book:RuleBook | undefined, batches:Batch[], refresh:Refr
   },[plan,result]);
 
   useEffect(() => {
-    const {book,batches,versions,refresh} = plan;
+    const {book,batches,versions,refresh,held} = plan;
+    // Pausado, os avisos já lidos ficam, mas nada consulta sozinho.
+    const waits = new Set(held ? batches.filter(b=>b.mode === "auto").flatMap(b=>b.probes.map(p=>p.id)) : []);
     if (!book || !batches.length) {
       setResult(undefined);
       return;
@@ -49,6 +51,7 @@ function useComparisons(book:RuleBook | undefined, batches:Batch[], refresh:Refr
     }
     let live = true;
     const due = (id:string) => {
+      if (waits.has(id)) return Infinity;
       const r = cache.get(id);
       if (!r || r.retry !== refresh.get(id)?.retry) return 0;
       // A one-off refresh keeps its cooldown, then rejoins the shared round.
@@ -112,13 +115,13 @@ function useComparisons(book:RuleBook | undefined, batches:Batch[], refresh:Refr
 }
 
 export function useBaseNotices(book:RuleBook | undefined, sessions:Session[], states:Record<string,ChangeState>,
-  checkedAt:Record<string,number>, mode:FeedbackMode, visibleSession:string | null) {
+  checkedAt:Record<string,number>, mode:FeedbackMode, visibleSession:string | null, held = false) {
   const [summary, showSummary] = useState<string | null>(null);
   const visible = summary === visibleSession ? summary : null;
   const [requests, refresh] = useState<Refresh>(new Map());
   const [seen, setSeen] = useState(new Set<string>());
   const batches = baseBatches(book,sessions,states,visible);
-  const readingFor = useComparisons(book,batches,requests);
+  const readingFor = useComparisons(book,batches,requests,held);
   const projection = useMemo(() => {
     const board = {...states};
     const details = new Map<string,BaseDetails>();
@@ -134,7 +137,7 @@ export function useBaseNotices(book:RuleBook | undefined, sessions:Session[], st
         const comparison = reading?.comparison ?? null;
         const account = JSON.stringify([book.base,book.userId,scope.remoteId]);
         const notice = baseNotice(task,comparison,mr,seen,account,reading?.confirmed);
-        const loading = scope.lookupPending || !!(scope.target && task.branch && scope.remoteId && !reading);
+        const loading = scope.lookupPending || !!(scope.target && task.branch && scope.remoteId && !reading && !(held && scope.rule.mode === "auto"));
         const automatic = !!mr && conflictAutomation(book,task,mr,mode);
         const temporary = !!reading?.expires;
         const noBase = !!state && "cr" in state && !state.cr && !scope.target;
@@ -152,7 +155,7 @@ export function useBaseNotices(book:RuleBook | undefined, sessions:Session[], st
       }
     }
     return {board,details,resolved,combined};
-  },[book,sessions,states,checkedAt,mode,readingFor,seen,visible]);
+  },[book,sessions,states,checkedAt,mode,readingFor,seen,visible,held]);
   useEffect(() => {
     if (projection.resolved.length) setSeen(previous => {
       const next = new Set(previous);

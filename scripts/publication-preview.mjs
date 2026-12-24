@@ -334,14 +334,13 @@ try {
     if(configured)await query();
     await page.locator(".nav-automations").click();
     await failWith(op+":"+(configured?reason:"credential_unconfirmed"));
-    const rules=page.locator(".custom-rule");
-    const modal=page.getByRole("dialog");
-    if(op==="pause"){
-      await rules.getByRole("button",{name:"Desligar",exact:true}).press("Enter");
-      await modal.getByRole("button",{name:"Desligar"}).press("Enter");
-    }else{
-      await rules.getByRole("button",{name:/Duplicar/}).first().press("Enter");
-      await button("Salvar desligada").press("Enter");
+    const rule=page.locator("#auto-drafts");
+    const modal=op==="pause"?rule.getByRole("alert"):page.getByRole("dialog");
+    if(op==="pause")await rule.getByRole("button",{name:"Desligada",exact:true}).press("Enter");
+    else{
+      await rule.locator(".menu-anchor > button").press("Enter");
+      await page.getByRole("menuitem",{name:/^Duplicar/}).press("Enter");
+      await button("Criar desligada").press("Enter");
     }
     await modal.getByText(/Alteração não confirmada/).waitFor();
     assert(!(await modal.innerText()).includes(reason));
@@ -349,8 +348,11 @@ try {
       :configured?"Confira a conexão com o GitLab. Na página de MRs, em Para você revisar, escolha Tentar novamente."
       :"Confira a conexão com o GitLab e tente novamente.";
     assert((await modal.innerText()).includes("Alteração não confirmada. "+recovery));
-    await page.keyboard.press("Escape");
-    await modal.waitFor({state:"detached"});
+    // O erro ao desligar fica na própria linha; o do editor sai com ele.
+    if(op==="save"){
+      await page.keyboard.press("Escape");
+      await modal.waitFor({state:"detached"});
+    }
     await page.locator(".nav-mrs").click();
     if(!configured)continue;
     await page.locator(".incoming header button.btn").waitFor();
@@ -1243,8 +1245,9 @@ try {
   await sibling.and(page.locator(":focus")).waitFor();
   const recent=page.locator(".auto-event").filter({hasText:"Análise privada"}).filter({hasText:"service-sheet-api"});
   await page.locator(".nav-automations").click();
+  await page.getByRole("tab",{name:/^Atividade/}).click();
   await recent.first().waitFor();
-  await page.locator(".automations header button").click();
+  await page.keyboard.press("Escape");
   await sibling.waitFor();
   const checks=await calls("reviewChecks");
   await failWith("account");
@@ -1255,9 +1258,10 @@ try {
   await query();
   await sibling.waitFor();
   await page.locator(".nav-automations").click();
-  await page.locator(".automations").waitFor();
+  await page.getByRole("tab",{name:/^Atividade/}).click();
+  await page.locator(".auto-note").waitFor();
   assert.equal(await recent.count(),0);
-  await page.locator(".automations header button").click();
+  await page.keyboard.press("Escape");
   await openTarget(sibling);
   await page.getByRole("tab",{name:/^Conversa/}).click();
   assert.equal(await question.inputValue(),"");
@@ -1517,9 +1521,8 @@ try {
   await tick();
   await page.waitForFunction(()=>typeof window.__releaseRule==="function");
   await page.locator(".nav-automations").click();
-  await page.locator(".custom-rule").getByRole("button",{name:"Desligar",exact:true}).click();
-  await page.getByRole("dialog").getByRole("button",{name:"Desligar"}).click();
-  await page.locator(".custom-rule").getByText("Desligado").waitFor();
+  await page.locator("#auto-drafts").getByRole("button",{name:"Desligada",exact:true}).click();
+  await page.locator('#auto-drafts [aria-pressed="true"]').getByText("Desligada").waitFor();
   await page.evaluate(()=>window.__releaseRule());
   await tick();
   assert.equal(await calls("list_incoming_reviews"),before);
