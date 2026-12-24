@@ -156,7 +156,7 @@ fn write(client: &reqwest::blocking::Client, base_url: &str, token: &str, path: 
             _ => Err(action.uncertain(&format!("GitLab respondeu {code} sem confirmação válida"))),
         },
         401 => Err("Token do GitLab inválido ou vencido".into()),
-        403 => Err("O token do GitLab só lê. Para o Claude responder os comentários, conecte um token com o escopo api (Configurações › Integrações).".into()),
+        403 => Err("O token do GitLab só lê. Para o Claude responder os comentários, conecte um token com o escopo api (Configurações › Conexões).".into()),
         404 => Err("Fio ou MR não encontrado no GitLab".into()),
         400 | 409 | 413 | 422 | 429 => Err(format!("GitLab respondeu {code}")),
         _ => Err(action.uncertain(&format!("GitLab respondeu {code}"))),

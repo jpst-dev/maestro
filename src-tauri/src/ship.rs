@@ -449,7 +449,7 @@ pub async fn change_request_open(
                     Err(e) => Ok(fallback(format!("{e}. Termine de abrir o PR na página."))),
                 }
             }
-            None => Err("O remoto não é do GitHub nem do GitLab configurados nas Integrações.".into()),
+            None => Err("O remoto não é do GitHub nem do GitLab configurados em Conexões.".into()),
         }
     })
     .await

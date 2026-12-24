@@ -21,6 +21,7 @@ import "./styles/inbox.css";
 import "./styles/lists.css";
 import "./styles/cards.css";
 import "./styles/automations.css";
+import "./styles/settings.css";
 import "./styles/review.css";
 import App from "./App";
 import { installLogging } from "./lib/diagnostics";

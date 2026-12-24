@@ -246,8 +246,8 @@ export function ShipDialog({ root, ship, info, changes, picked, message: written
             {info?.provider === "gitlab"
               ? "O MR nasce do próprio push, com o seu login do git; o token do app continua só de leitura."
               : info?.provider === "github"
-                ? "O PR é criado com o token do GitHub das Integrações. Sem token, o app abre a página do PR já preenchida."
-                : "O remoto não é do GitHub nem do GitLab das Integrações; dá para commitar, mas não abrir o PR daqui."}
+                ? "O PR é criado com o token do GitHub de Conexões. Sem token, o app abre a página do PR já preenchida."
+                : "O remoto não é do GitHub nem do GitLab de Conexões; dá para commitar, mas não abrir o PR daqui."}
           </p>
           {!busy && block && !ready && block.kind !== "loading" ? (
             <p className="error" role="alert">{block.text}</p>

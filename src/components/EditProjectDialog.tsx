@@ -206,7 +206,7 @@ export function EditProjectDialog({ project, openSessions, onSave, onRemove, onC
           <div className="advanced-body">
             <p className="muted small hint">
               A página Tarefas usa o último build da branch de cada sessão e, se falhar, avisa o Claude com os testes e o fim do log. Conecte os
-              servidores em Configurações › Integrações. Um por linha.
+              servidores em Configurações › Conexões. Um por linha.
             </p>
             <label htmlFor="bd-teamcity">Configurações de build do TeamCity</label>
             <textarea id="bd-teamcity" className="mono" placeholder="Ex.: MeWeb_Build (o id em Edit configuration › General)" value={teamcity} onChange={(e) => setTeamcity(e.target.value)} />

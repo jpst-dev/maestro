@@ -134,7 +134,7 @@ export function diagnosticsText(p: {
       "- glab: " + tool(e.glab),
     ] : ["- não foi possível conferir"]),
     "",
-    "Integrações (configuração local)",
+    "Conexões (configuração local)",
     ...keys.filter((key) => p.integrations[key] !== undefined)
       .map((key) => "- " + integrationLabels[key] + (p.integrations[key] ? ": configurado" : ": não configurado")),
   ].join("\n");

@@ -112,13 +112,13 @@ try {
   await page.waitForFunction(() => document.documentElement.dataset.theme === "noite");
   await search("prompts");
   await page.keyboard.press("Enter");
-  await page.locator(".settings-content h1", { hasText: "Prompts" }).waitFor();
+  await page.locator(".settings-content h2", { hasText: "Prompts" }).waitFor();
   // Com as Configurações abertas, a busca troca de seção e sai para a tarefa.
-  await page.locator(".settings-content h1").click();
+  await page.locator(".settings-content h2").click();
   await page.keyboard.press("Control+k");
   await input.fill("atalhos");
   await page.keyboard.press("Enter");
-  await page.locator(".settings-content h1", { hasText: "Atalhos" }).waitFor();
+  await page.locator(".settings-content h2", { hasText: "Atalhos" }).waitFor();
   await search(query);
   await page.keyboard.press("Enter");
   await page.locator(".settings-content").waitFor({ state: "detached" });

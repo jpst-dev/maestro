@@ -40,7 +40,7 @@ type Props = {
 const STEPS = [
   ["Ambiente", "Claude Code e Git"],
   ["Projetos", "Seus repositórios e worktrees"],
-  ["Integrações", EDITION.mepro ? "ME.PRO, GitLab e Jira" : "GitHub, GitLab e Jira"],
+  ["Conexões", EDITION.mepro ? "ME.PRO, GitLab e Jira" : "GitHub, GitLab e Jira"],
   ["Preferências", "Modelo, aprovações e avisos"],
   ["Pronto", "Abrir a primeira tarefa"],
 ] as const;
@@ -49,8 +49,8 @@ const STATE_ICON = { ok: OkIcon, warn: WarnIcon, missing: MissingIcon, optional:
 
 /**
  * Configuração inicial, na primeira abertura: confere o computador, adiciona
- * os projetos, conecta as integrações e escolhe os padrões. Tudo é salvo na
- * hora; dá para pular e voltar em Configurações › Sobre.
+ * os projetos, conecta os serviços e escolhe os padrões. Tudo é salvo na
+ * hora; dá para pular e voltar em Configurações › Suporte.
  */
 export function Onboarding(p: Props) {
   const [step, setStep] = useState(0);
@@ -123,7 +123,7 @@ export function Onboarding(p: Props) {
             </button>
           );
         })}
-        <p className="onb-foot muted small">Dá para pular e voltar depois em Configurações › Sobre › Configuração inicial.</p>
+        <p className="onb-foot muted small">Dá para pular e voltar depois em Configurações › Suporte › Configuração inicial.</p>
       </nav>
       <div className="onb-main">
         <div className="onb-content">
@@ -488,8 +488,8 @@ function IntegrationsStep(p: Props) {
     <>
       <StepHead
         eyebrow="Etapa 3 de 5"
-        title="Integrações"
-        lead="Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo. Tudo aqui também está em Configurações › Integrações, junto com Jenkins e TeamCity."
+        title="Conexões"
+        lead="Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo. Tudo aqui também está em Configurações › Conexões, junto com Jenkins e TeamCity."
       />
       <div className="integrations">{EDITION.mepro ? [mepro, gitlab, github, jira] : [github, gitlab, jira, mepro]}</div>
       {EDITION.mepro && (
@@ -597,8 +597,8 @@ function DoneStep(p: Props & { env: EnvReport | null; envError: string | null; c
       ? { id: "git", state: "ok", title: `${p.projects.length} ${p.projects.length === 1 ? "projeto" : "projetos"}`, detail: p.projects.map((x) => x.name).join(", ") }
       : { id: "git", state: "warn", title: "Nenhum projeto", detail: "Adicione pelo + da barra lateral para abrir uma tarefa." },
     connected.length > 0
-      ? { id: "gh", state: "ok", title: listPt(connected), detail: "Conectados. O resto fica em Configurações › Integrações." }
-      : { id: "gh", state: "optional", title: "Nenhuma integração", detail: "Dá para conectar depois em Configurações › Integrações." },
+      ? { id: "gh", state: "ok", title: listPt(connected), detail: "Conectados. O resto fica em Configurações › Conexões." }
+      : { id: "gh", state: "optional", title: "Nenhuma conexão", detail: "Dá para conectar depois em Configurações › Conexões." },
     {
       id: "login",
       state: "ok",

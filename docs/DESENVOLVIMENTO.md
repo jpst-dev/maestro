@@ -51,11 +51,11 @@ Quem vai instalar uma versão publicada pode consultar o [guia de avaliação](A
 - **Versão estável:** PR `develop → main` com a versão nova nos três arquivos, depois o workflow Release na `main` com canal = estavel, como antes. Ao publicar o rascunho, o job `canal-beta` leva a versão para quem está no Beta também.
 - **Correção urgente:** branch a partir da `main`, PR para a `main`, versão de patch e release estável. Depois, um PR `main → develop` para a correção não se perder.
 
-Para testar, a pessoa escolhe **Configurações › Sobre › Canal de atualização › Beta**. O app passa a ler `latest-beta.json` (ou `latest-me-beta.json`) da release `canal-beta`, que aponta sempre para a versão mais nova, beta ou estável. Quem instala uma beta direto pelo instalador já fica no Beta. Voltar para o Estável não volta a versão: o app só atualiza de novo quando sair uma estável mais nova que a beta instalada.
+Para testar, a pessoa escolhe **Configurações › Suporte › Canal de atualização › Beta**. O app passa a ler `latest-beta.json` (ou `latest-me-beta.json`) da release `canal-beta`, que aponta sempre para a versão mais nova, beta ou estável. Quem instala uma beta direto pelo instalador já fica no Beta. Voltar para o Estável não volta a versão: o app só atualiza de novo quando sair uma estável mais nova que a beta instalada.
 
 ### Atualização automática
 
-O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, o pé da lateral mostra "Atualizar para X". O app só baixa depois que você confirma, confere a assinatura, instala e reinicia. Por padrão, as abas voltam pausadas e a sessão é retomada ao abrir a aba. Em **Configurações › Sobre**, confira a versão e clique em **Procurar atualização**.
+O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, o pé da lateral mostra "Atualizar para X". O app só baixa depois que você confirma, confere a assinatura, instala e reinicia. Por padrão, as abas voltam pausadas e a sessão é retomada ao abrir a aba. Em **Configurações › Suporte**, confira a versão e clique em **Procurar atualização**.
 
 Para ligar, uma vez só:
 

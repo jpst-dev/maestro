@@ -181,7 +181,7 @@ export function PromptTemplates({ guard, mepro, initial }: Props) {
   };
 
   const pick = (o: PromptKind) => (
-    <button type="button" className="btn btn-ghost" aria-pressed={o === origin} key={o} onClick={() => select(o)}>
+    <button type="button" className="btn btn-small btn-ghost" aria-pressed={o === origin} key={o} onClick={() => select(o)}>
       {TEMPLATE_LABELS[o]}
       {/* Padrão é o caso comum e não leva etiqueta: só o que foge dele aparece. */}
       {(states[o]?.error || states[o]?.text != null) && <span className="tag">{states[o]?.error ? "Erro de leitura" : "Personalizado"}</span>}
@@ -189,7 +189,7 @@ export function PromptTemplates({ guard, mepro, initial }: Props) {
   );
 
   return (
-    <div className="dialog-section profiles-editor prompt-templates">
+    <div className="dialog-section prompt-templates">
       {/* Sem ME.PRO só há um grupo: o rótulo não separaria nada. */}
       {kinds.includes("maestro") && <p className="muted small prompt-group-label">Tarefas comuns</p>}
       <div className="profiles-list" role="group" aria-label="Origem do modelo">

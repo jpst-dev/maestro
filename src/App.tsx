@@ -1420,6 +1420,11 @@ export default function App() {
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
     else go();
   };
+  /** Abre as Configurações na seção pedida, também com elas já abertas em outra. */
+  const openSettings = (section: SettingsSection = "general") => leaveSettings(() => {
+    setSettingsStart(({ n }) => ({ section, n: n + 1 }));
+    setSettingsOpen(true);
+  });
   const openReview = (target: string | ReviewTarget) => {
     setLastReview(typeof target === "string" ? target : target.review);
     leaveSettings(() => focusReview(target));
@@ -1441,6 +1446,7 @@ export default function App() {
     showPage("inbox");
     if (key) setInboxItem(key);
   };
+  const toggleTasks = () => (view === "board" && !pageOpen ? setView("sessions") : showPage("board"));
   const toggleInbox = () => (view === "inbox" && !pageOpen ? setView("sessions") : showInbox());
   const openInboxItem = (item: InboxItem) => {
     if (item.kind==="routine") {
@@ -1752,11 +1758,11 @@ export default function App() {
   /** Lido só no clique em um card; o que falhar não apaga o que veio. */
   const readCard = async (key: string, fromJira: boolean): Promise<CardDetails> => {
     if (fromJira) {
-      if (!jira) return { error: "Conecte o Jira em Integrações para ler a issue." };
+      if (!jira) return { error: "Conecte o Jira em Conexões para ler a issue." };
       const issue = await invoke<IssueDetails>("jira_issue", { baseUrl: settings.jiraUrl, key });
       return { description: issue.body, status: issue.status };
     }
-    if (!mepro) return { error: "Conecte o ME.PRO em Integrações para ler o card." };
+    if (!mepro) return { error: "Conecte o ME.PRO em Conexões para ler o card." };
     const [issue, comments] = await Promise.allSettled([invoke<MeproCard>("mepro_issue", { key }), invoke<{ list: CardComment[]; more: boolean }>("mepro_comments", { key })]);
     const failed = [issue, comments].find((x) => x.status === "rejected");
     return {
@@ -1829,7 +1835,6 @@ export default function App() {
   /** Ctrl+K: o que dá para achar e executar agora, com os dados que as páginas já têm. */
   const palette = () => {
     const mark = cardTracker === "ME.PRO" ? <MeMark size={14} /> : <CardNavIcon />;
-    const settingsAt = (section: SettingsSection) => () => leaveSettings(() => { setSettingsStart(({ n }) => ({ section, n: n + 1 })); setSettingsOpen(true); });
     const actions: (PaletteAction & { icon: ReactNode; run: () => void })[] = [
       ...(projects.length ? [{ id: "new", label: "Nova tarefa", icon: <PlusIcon />, run: () => newTask(null) }] : []),
       { id: "inbox", label: "Precisa de você", icon: <InboxNavIcon />, run: () => showInbox() },
@@ -1841,8 +1846,8 @@ export default function App() {
       ...(pause.paused === undefined ? [] : [{ id: "pause", label: pause.paused ? "Retomar automações" : "Pausar automações", icon: pause.paused ? <PlayIcon /> : <PauseIcon />, quiet: !pause.paused, run: () => { showAutomations(); void pause.set(!pause.paused); } }]),
       ...(EDITION.mepro ? (Object.keys(REPORTS) as FixedReport["kind"][]).map((kind) => ({ id: `report-${kind}`, label: `Relatório: ${REPORTS[kind]}`, icon: <ReportIcon />, quiet: true, run: () => showAutomations("reports", { kind }) })) : []),
       { id: "archived", label: "Tarefas arquivadas", icon: <ArchiveIcon />, run: () => { showPage("board"); setArchivedSignal((n) => n + 1); } },
-      { id: "settings", label: "Configurações", icon: <GearIcon />, run: settingsAt("general") },
-      ...SETTINGS_SECTIONS.map(([id, label, Icon]) => ({ id: `settings-${id}`, label: `Configurações: ${label}`, icon: <Icon />, quiet: true, run: settingsAt(id) })),
+      { id: "settings", label: "Configurações", icon: <GearIcon />, run: () => openSettings() },
+      ...SETTINGS_SECTIONS.map(([id, label, Icon]) => ({ id: `settings-${id}`, label: `Configurações: ${label}`, icon: <Icon />, quiet: true, run: () => openSettings(id) })),
       ...THEMES.map(({ id, label }) => ({ id: `theme-${id}`, label: `Tema ${label}`, icon: <ThemeIcon />, quiet: true, run: () => patchSettings({ theme: id }) })),
     ];
     const tasks = taskItems({ sessions: deliverable, projects, cards: meproCards, states: bases.board, decisions, stepsOf, stateOf: (s) => states.get(s.id)! });
@@ -1905,15 +1910,12 @@ export default function App() {
         sessions={sessions}
         cards={meproCards}
         trees={trees}
-        onOpenMaestro={(key, story) => visitMaestro(key, story ?? null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))}
-        selectedId={view === "sessions" ? selectedId : null}
+        onOpenMaestro={(key, story) => leaveSettings(() => void visitMaestro(key, story ?? null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {})))}
+        selectedId={view === "sessions" && !pageOpen ? selectedId : null}
         inboxOpen={inboxPage}
         pending={pending}
         onInbox={toggleInbox}
-        onSelect={(id) => {
-          setSelectedId(id);
-          setView("sessions");
-        }}
+        onSelect={(id) => leaveSettings(() => openTask(id))}
         menuFor={menuFor}
         onRename={(id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)))}
         onNewTask={() => newTask(null)}
@@ -1925,7 +1927,7 @@ export default function App() {
           if (project) revealItemInDir(project.path);
         }}
         onRemoveProject={removeProject}
-        automationsOpen={view === "automations"}
+        automationsOpen={view === "automations" && !pageOpen}
         automationsPaused={pause.paused}
         onAutomations={() => (view === "automations" && !pageOpen ? closeAutomations() : showAutomations())}
         mrsTitle={mrsTitle}
@@ -1936,8 +1938,8 @@ export default function App() {
         cardsPage={cardTracker === "ME.PRO" || jira || cardList.length > 0
           ? { title: cardsTitle, tracker: cardTracker, count: countCards(cardList), open: cardsPage, onToggle: () => (cardsPage ? setView("sessions") : openCards()) }
           : undefined}
-        boardOpen={view === "board"}
-        onBoard={() => setView(view === "board" ? "sessions" : "board")}
+        boardOpen={view === "board" && !pageOpen}
+        onBoard={toggleTasks}
         onToggle={toggleSidebar}
         onSearch={() => setPaletteOpen(true)}
       />
@@ -1967,10 +1969,10 @@ export default function App() {
 
       <div className="main-column">
         {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e nas páginas novas, quem faz isso é o cabeçalho delas. */}
-        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !tasksPage && !automationsPage && !reviewPage && <div className="topbar" data-tauri-drag-region>
+        {!taskPage && !inboxPage && !mrsPage && !cardsPage && !tasksPage && !automationsPage && !reviewPage && !settingsOpen && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
           {tokenWarning && (
-            <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
+            <button type="button" className="token-warning" onClick={() => openSettings("connections")}>
               {tokenWarning}
             </button>
           )}
@@ -1992,11 +1994,16 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || automationsPage || reviewPage || undefined}>
+        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || automationsPage || reviewPage || settingsOpen || undefined}>
           {settingsOpen && (
             <SettingsDialog
               key={settingsStart.n}
               start={settingsStart.section}
+              railOnly={sidebarCollapsed}
+              projects={projects}
+              onEditProject={setEditingId}
+              onAddProject={addProject}
+              onAutomations={() => showAutomations()}
               leaveRef={settingsLeave}
               settings={settings}
               gitlab={gitlab ?? null}
@@ -2102,7 +2109,7 @@ export default function App() {
               lastFact={lastHistoryFact}
               notice={(tokenWarning || receipt) && (
                 <div className="inbox-notices">
-                  {tokenWarning && <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>{tokenWarning}</button>}
+                  {tokenWarning && <button type="button" className="token-warning" onClick={() => openSettings("connections")}>{tokenWarning}</button>}
                   {receipt && (
                     <div className="agenda-receipt" role="status" id={"receipt-" + receipt.id}>
                       <strong>Meus cards · {routineStates[receipt.state]}</strong>
@@ -2134,7 +2141,7 @@ export default function App() {
               checkedAt={Math.max(0, ...deliverable.map((s) => checkedAt[s.id] ?? 0)) || null}
               refreshing={refreshing}
               onRefresh={() => void refreshMrs()}
-              onConnect={() => setSettingsOpen(true)}
+              onConnect={() => openSettings("connections")}
               railOnly={sidebarCollapsed}
               readNotice={readNotice}
               onOpen={(id) => openTask(id)}
@@ -2165,7 +2172,7 @@ export default function App() {
                 void myCards.read(false);
                 retryMepro();
               }}
-              onConnect={() => setSettingsOpen(true)}
+              onConnect={() => openSettings("connections")}
               railOnly={sidebarCollapsed}
               readNotice={readNotice}
               read={readCard}
@@ -2215,7 +2222,7 @@ export default function App() {
                 refreshMrs();
                 retryMepro();
               }}
-              onConnect={() => setSettingsOpen(true)}
+              onConnect={() => openSettings("connections")}
               onOpen={(id) => openTask(id)}
               onMerge={(id) => void openUrl(observedCr(mrs[id])!.webUrl)}
               onArchive={async (id) => {
@@ -2276,7 +2283,7 @@ export default function App() {
               )}
               <PrepInfo prep={current.prep} />
               {tokenWarning && (
-                <button type="button" className="token-warning" onClick={() => setSettingsOpen(true)}>
+                <button type="button" className="token-warning" onClick={() => openSettings("connections")}>
                   {tokenWarning}
                 </button>
               )}
@@ -2504,7 +2511,7 @@ export default function App() {
                 onFeedback={(fb) => sendFeedback(current.id, fb)}
                 onFeedbackAction={onFeedbackAction}
                 connected={connected.length > 0}
-                onConnect={() => setSettingsOpen(true)}
+                onConnect={() => openSettings("connections")}
                 request={requestName}
                 card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
                 where={whereOf(current, meproCards, trees)}

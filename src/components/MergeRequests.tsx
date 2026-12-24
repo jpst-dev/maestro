@@ -151,7 +151,7 @@ export function MergeRequests(p: MergeRequestsProps) {
         {MR_GROUPS.map(([id, name]) => (id === "review" ? reviews : group(id, name)))}
         {!shown.length && !(reviews && (toReview || cur === "review")) && (
           <div className="empty">
-            {!p.connected ? <><h1>Conecte o GitLab ou o GitHub</h1><p className="muted">Com a conexão, os {p.request}s das suas tarefas aparecem aqui, com build e revisão.</p><button type="button" className="btn btn-primary" onClick={p.onConnect}>Abrir Integrações</button></>
+            {!p.connected ? <><h1>Conecte o GitLab ou o GitHub</h1><p className="muted">Com a conexão, os {p.request}s das suas tarefas aparecem aqui, com build e revisão.</p><button type="button" className="btn btn-primary" onClick={p.onConnect}>Abrir Conexões</button></>
               : query ? <><h1>Nenhum {p.request} com “{query}”</h1><button type="button" className="btn btn-ghost btn-small" onClick={() => setQuery("")}>Limpar o filtro</button></>
               : p.loading ? <h1 role="status">Buscando os {p.request}s…</h1>
               : <><h1>Nenhum {p.request} nas tarefas abertas</h1><p className="muted">Quando uma tarefa abrir o {p.request}, ele aparece aqui.</p></>}
