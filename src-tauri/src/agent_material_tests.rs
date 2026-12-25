@@ -412,10 +412,11 @@ fn a_file_that_changes_while_it_is_read_is_read_again_or_left_out() {
     p.write("a.js", "antes\n");
     let source = p.survey().unwrap().source;
     let changes = Cell::new(0);
+    // Every change has another size: two writes may have the same time.
     let read = |times: usize| {
-        changes.set(0);
+        let until = changes.get() + times;
         source.read("a.js", 100, &|| {
-            if changes.get() < times {
+            if changes.get() < until {
                 changes.set(changes.get() + 1);
                 p.write("a.js", "x".repeat(10 + changes.get()));
             }

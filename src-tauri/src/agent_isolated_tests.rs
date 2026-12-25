@@ -219,13 +219,15 @@ fn sandbox(world: &World, args: &[String], dir: &Path) -> (bool, String) {
         _ => "inside",
     };
     let allowed = world.edited(kind, json!(kind == "inside")) == json!(true);
+    // The command is always written for Windows.
+    let file = |name: &str| name.split('\\').fold(dir.to_owned(), |path, part| path.join(part));
     match (allowed, kind) {
         (false, _) => (false, "Acesso negado.".into()),
         (true, "write") => {
-            fs::copy(dir.join(&args[at + 1]), dir.join(&args[at + 2])).unwrap();
+            fs::copy(file(&args[at + 1]), file(&args[at + 2])).unwrap();
             (true, String::new())
         }
-        (true, _) => (true, fs::read_to_string(dir.join(&args[at + 1])).unwrap()),
+        (true, _) => (true, fs::read_to_string(file(&args[at + 1])).unwrap()),
     }
 }
 fn start(world: Arc<World>) -> Start {
