@@ -53,7 +53,8 @@ pub struct Verdict {
 pub trait Consultant: Send + 'static {
     fn agent(&self) -> Agent;
     /// Everything that can fail without spending one of the uses of the day.
-    fn check(&mut self, order: &Order) -> Result<(), Cause>;
+    /// `alive` tells whether the click still counts.
+    fn check(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause>;
     /// After the reservation, with the folder protected. No process of the agent exists yet.
     fn prepare(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause>;
     /// Creates the process, contained. The question is never part of the command line.
@@ -62,11 +63,17 @@ pub trait Consultant: Send + 'static {
     fn policy(&mut self, process: &mut dyn Process, alive: &dyn Fn() -> bool) -> Result<(), Cause>;
     fn question(&self, order: &Order) -> Vec<u8>;
     fn read(&mut self, output: Output) -> Verdict;
+    /// Why the agent left with an error. What it wrote is never an answer then.
+    fn failed(&self, _: &Output) -> Cause {
+        Cause::Exit
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum NotStarted {
     Refused(Refused),
+    /// Another consultation is in the way. The click still counts, and comes back.
+    Busy(Refused, Permit),
     Failed(Cause),
     /// Maestro is leaving.
     Closing,
@@ -92,7 +99,9 @@ const LEAVE: Duration = Duration::from_secs(5);
 pub struct Runner(Arc<(Mutex<Runs>, Condvar)>);
 #[derive(Default)]
 struct Runs {
-    live: HashMap<String, Control>,
+    /// Each one by its own number: a round may start before the thread of the previous one is gone.
+    live: HashMap<u64, (String, Control)>,
+    last: u64,
     closing: bool,
 }
 impl Runner {
@@ -114,12 +123,20 @@ impl Runner {
     /// Cancels everything, accepts nothing else and waits a limited time. `true` when every end was
     /// proven. Must come before the use of the folders is closed.
     pub fn shutdown(&self) -> bool {
-        let mut runs = self.runs();
-        runs.closing = true;
-        for (id, control) in &runs.live {
-            control.cancel(id);
+        let limit = Instant::now() + LEAVE;
+        let live: Vec<_> = {
+            let mut runs = self.runs();
+            runs.closing = true;
+            runs.live.values().cloned().collect()
+        };
+        for (id, control) in live {
+            control.cancel(&id);
         }
-        let waited = self.0.1.wait_timeout_while(runs, LEAVE, |runs| !runs.live.is_empty());
+        let left = limit.saturating_duration_since(Instant::now());
+        let waited = self
+            .0
+            .1
+            .wait_timeout_while(self.runs(), left, |runs| !runs.live.is_empty());
         let (runs, _) = waited.unwrap_or_else(PoisonError::into_inner);
         runs.live.is_empty()
     }
@@ -133,7 +150,7 @@ impl Runner {
 }
 struct Live {
     runner: Runner,
-    id: String,
+    number: u64,
 }
 impl Live {
     fn new(runner: &Runner, id: &str, control: Control) -> Result<Self, NotStarted> {
@@ -141,16 +158,18 @@ impl Live {
         if runs.closing {
             return Err(NotStarted::Closing);
         }
-        runs.live.insert(id.into(), control);
+        runs.last += 1;
+        let number = runs.last;
+        runs.live.insert(number, (id.into(), control));
         Ok(Self {
             runner: runner.clone(),
-            id: id.into(),
+            number,
         })
     }
 }
 impl Drop for Live {
     fn drop(&mut self) {
-        self.runner.runs().live.remove(&self.id);
+        self.runner.runs().live.remove(&self.number);
         self.runner.0.1.notify_all();
     }
 }
@@ -170,7 +189,7 @@ fn watch(control: Control, id: String) -> Result<SyncSender<()>, Cause> {
 
 fn run(permit: Permit, mut consultant: impl Consultant, order: &Order, started: &SyncSender<Result<(), NotStarted>>) {
     let ready = if matches!(order.target, Target::Isolated(agent) if agent == consultant.agent()) {
-        consultant.check(order)
+        consultant.check(order, &|| permit.check().is_ok())
     } else {
         Err(Cause::Target)
     };
@@ -178,8 +197,16 @@ fn run(permit: Permit, mut consultant: impl Consultant, order: &Order, started: 
     let running = match ready.map_err(NotStarted::Failed).and_then(|()| Ok(permit.reserve()?)) {
         Ok(running) => running,
         Err(reason) => {
-            // Whoever hears the refusal may ask again at once, so the tab is already free.
-            drop(permit);
+            let reason = match reason {
+                NotStarted::Refused(reason @ (Refused::TaskBusy | Refused::Full | Refused::InUse)) => {
+                    NotStarted::Busy(reason, permit)
+                }
+                reason => {
+                    // Whoever hears the refusal may ask again at once, so the tab is already free.
+                    drop(permit);
+                    reason
+                }
+            };
             let _ = started.send(Err(reason));
             return;
         }
@@ -194,13 +221,18 @@ fn run(permit: Permit, mut consultant: impl Consultant, order: &Order, started: 
     });
     // Before anything else that may take time: nothing keeps working after the result is known.
     let mut proven = held.end();
-    let verdict = match answered.and_then(|asked| asked.output(&mut held)) {
-        Ok(output) => consultant.read(output),
-        Err(cause) => Verdict {
-            outcome: Outcome::Failed(cause),
-            outdated: false,
-        },
-    };
+    let answered = answered.and_then(|asked| {
+        let (success, output) = asked.output(&mut held)?;
+        if success {
+            Ok(consultant.read(output))
+        } else {
+            Err(consultant.failed(&output))
+        }
+    });
+    let verdict = answered.unwrap_or_else(|cause| Verdict {
+        outcome: Outcome::Failed(cause),
+        outdated: false,
+    });
     if verdict.outcome == Outcome::Failed(Cause::Moved) {
         running.notice(Change::Context);
     }
@@ -313,7 +345,7 @@ fn deliver(input: Option<Box<dyn Write + Send>>, question: Vec<u8>) -> Result<Re
 impl Asked {
     /// Already asked to end, the group no longer holds the output open. A foreign copy of the pipe
     /// may, so the wait is limited.
-    fn output(mut self, held: &mut Held) -> Result<Output, Cause> {
+    fn output(mut self, held: &mut Held) -> Result<(bool, Output), Cause> {
         let process = held.process.as_mut().ok_or(Cause::Start)?;
         let limit = Instant::now() + DRAIN;
         while let Some(wait) = limit.checked_duration_since(Instant::now()) {
@@ -323,16 +355,15 @@ impl Asked {
                 Event::Quiet | Event::Closed => break,
             }
         }
-        if !self.success {
-            return Err(Cause::Exit);
-        }
-        if self.written.recv_timeout(DRAIN) != Ok(true) {
+        // Leaving with an error explains more than a question that it did not read whole.
+        if self.success && self.written.recv_timeout(DRAIN) != Ok(true) {
             return Err(Cause::Input);
         }
-        Ok(Output {
+        let output = Output {
             lines: self.lines,
             errors: process.errors(),
-        })
+        };
+        Ok((self.success, output))
     }
 }
 

@@ -54,6 +54,54 @@ impl Host for Fake {
     }
 }
 
+/// Folders whose disk does not answer, with how many readings are waiting there.
+static STUCK: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(vec![]);
+fn stuck() -> MutexGuard<'static, Vec<(PathBuf, usize)>> {
+    STUCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// Every use of the record passes here.
+pub(super) fn disk(dir: &Path) {
+    let limit = Instant::now() + Duration::from_secs(60);
+    let mut counted = false;
+    while Instant::now() < limit {
+        match stuck().iter_mut().find(|(at, _)| at == dir) {
+            Some((_, waiting)) if !counted => {
+                *waiting += 1;
+                counted = true;
+            }
+            Some(_) => (),
+            None => return,
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+/// The disk answers again when it is dropped.
+pub(crate) struct Stuck(PathBuf);
+impl Stuck {
+    pub fn waiting(&self) -> usize {
+        stuck().iter().find(|(at, _)| *at == self.0).map_or(0, |(_, n)| *n)
+    }
+}
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        stuck().retain(|(at, _)| *at != self.0);
+    }
+}
+/// Runs it on another thread and tells whether it came back while the disk was stuck.
+pub(crate) fn returns(disk: Stuck, within: Duration, work: impl FnOnce() + Send) -> bool {
+    std::thread::scope(|s| {
+        let work = s.spawn(work);
+        let limit = Instant::now() + within;
+        while !work.is_finished() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let back = work.is_finished();
+        // Without this, a failure would never end.
+        drop(disk);
+        back
+    })
+}
+
 pub(crate) struct Fixture {
     pub dir: PathBuf,
     pub world: Arc<World>,
@@ -99,6 +147,10 @@ impl Fixture {
         let id = run.id.clone();
         run.ended();
         id
+    }
+    pub fn stick(&self) -> Stuck {
+        stuck().push((self.dir.clone(), 0));
+        Stuck(self.dir.clone())
     }
     pub fn revoke(&self, origin: &Origin) {
         self.registry.lock().unwrap().revoke(&origin.instance);
@@ -840,7 +892,7 @@ fn a_proven_end_frees_the_lock_even_with_a_copied_descriptor() {
     let t = Fixture::new();
     let run = t.start("tab-a", "a");
     // On Unix, a process being started elsewhere in the app holds such a copy for a moment.
-    let copy = t.control.state().ledger.as_ref().unwrap().lock.0.try_clone().unwrap();
+    let copy = t.control.ledger().as_ref().unwrap().lock.0.try_clone().unwrap();
     run.ended();
     let next = t.permit(&t.origin("tab-b"), terms("b")).reserve();
     assert_eq!(next.map(Running::ended), Ok(()));
@@ -1815,4 +1867,156 @@ fn a_running_row_is_not_dropped_by_the_retention() {
     t.clock(31 * 86_400, 20_270_125);
     t.spend(1).unwrap();
     assert_eq!(t.rows()[0], row(1, "running", false));
+}
+
+// ---- Fourth review ----
+
+fn waits(disk: &Stuck) {
+    let limit = Instant::now() + Duration::from_secs(10);
+    while disk.waiting() == 0 {
+        assert!(Instant::now() < limit, "nothing used the disk");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+const SOON: Duration = Duration::from_secs(2);
+
+#[test]
+fn a_disk_that_does_not_answer_holds_neither_a_cancellation_nor_a_check() {
+    for step in ["reserve", "finish", "ended"] {
+        let t = Fixture::new();
+        let first = t.start("tab-a", "a");
+        let permit = t.permit(&t.origin("tab-b"), terms("b"));
+        let second = (step != "reserve").then(|| permit.reserve().unwrap());
+        let disk = t.stick();
+        std::thread::scope(|s| {
+            s.spawn(|| match (step, second) {
+                ("finish", Some(run)) => {
+                    let _ = run.finish(Outcome::Failed(Cause::Exit));
+                }
+                (_, Some(run)) => run.ended(),
+                (_, None) => drop(permit.reserve()),
+            });
+            waits(&disk);
+            let back = returns(disk, SOON, || {
+                assert_eq!(first.check(), Ok(()));
+                t.control.cancel(&first.id);
+                assert_eq!(first.check(), Err(Refused::Cancelled));
+            });
+            assert!(back, "{step}: it waited for the disk");
+        });
+    }
+}
+
+#[test]
+fn reading_the_history_on_a_stuck_disk_does_not_hold_a_cancellation() {
+    let t = Fixture::new();
+    let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("task")).unwrap();
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        s.spawn(|| t.control.history("tab-a"));
+        waits(&disk);
+        assert!(returns(disk, SOON, || t.control.cancel(&id)));
+    });
+    assert_eq!(t.control.confirm(&id, "main").err(), Some(Refused::Cancelled));
+}
+
+#[test]
+fn a_reservation_being_written_already_holds_its_slot_and_can_be_cancelled() {
+    let t = Fixture::new();
+    let permit = t.permit(&t.origin("tab-a"), terms("a"));
+    let same = t.permit(&t.origin("tab-b"), terms("a"));
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        let writing = s.spawn(|| permit.reserve());
+        waits(&disk);
+        let mut refused = None;
+        let back = returns(disk, SOON, || {
+            refused = same.reserve().err();
+            t.control.cancel(&permit.id);
+        });
+        assert!(back);
+        assert_eq!(refused, Some(Refused::TaskBusy));
+        let run = writing.join().unwrap().unwrap();
+        assert_eq!(t.call(&run), Err(Refused::Cancelled));
+        run.ended();
+    });
+    assert_eq!((t.rows(), t.calls()), (vec![row(1, "cancelled", true)], 0));
+    assert!(same.reserve().is_ok());
+}
+
+#[test]
+fn a_cancellation_that_comes_before_the_write_spends_nothing() {
+    let t = Fixture::new();
+    let first = t.start("tab-a", "a");
+    let permit = t.permit(&t.origin("tab-b"), terms("b"));
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        s.spawn(|| first.finish(Outcome::Failed(Cause::Exit)));
+        waits(&disk);
+        // It waits for its turn, before touching the disk.
+        let waiting = s.spawn(|| permit.reserve().err());
+        let mut seen = false;
+        let back = returns(disk, SOON, || {
+            let limit = Instant::now() + Duration::from_secs(5);
+            while !seen && Instant::now() < limit {
+                seen = t.control.state().jobs[&permit.id].held;
+            }
+            t.control.cancel(&permit.id);
+        });
+        assert!(back);
+        assert_eq!(waiting.join().unwrap(), Some(Refused::Cancelled));
+    });
+    assert_eq!(t.rows(), [row(1, "failed", false)]);
+    assert!(!t.control.state().jobs[&permit.id].held);
+}
+
+#[test]
+fn a_permission_tells_whether_it_still_counts() {
+    let t = Fixture::new();
+    let permit = t.permit(&t.origin("tab-a"), terms("a"));
+    assert_eq!(permit.check(), Ok(()));
+    t.control.cancel(&permit.id);
+    assert_eq!(permit.check(), Err(Refused::Cancelled));
+    let permit = t.permit(&t.origin("tab-b"), terms("b"));
+    t.wait(301);
+    assert_eq!(permit.check(), Err(Refused::Expired));
+    let origin = t.origin("tab-c");
+    let permit = t.permit(&origin, terms("c"));
+    t.revoke(&origin);
+    assert_eq!(permit.check(), Err(Refused::Revoked));
+    let permit = t.permit(&t.origin("tab-d"), terms("d"));
+    let run = permit.reserve().unwrap();
+    assert_eq!(permit.check(), Err(Refused::Used));
+    run.ended();
+}
+
+#[test]
+fn a_click_given_back_keeps_its_own_five_minutes_and_a_cancelled_one_frees_the_tab() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "a");
+    let other = open(&t.dir, &t.world);
+    let origin = t.origin("tab-b");
+    let click = |task: &str| {
+        let id = other.propose(&origin, CODEX, terms(task)).unwrap();
+        other.confirm(&id, "main").unwrap()
+    };
+    let permit = click("b");
+    t.wait(200);
+    assert_eq!(permit.reserve().err(), Some(Refused::InUse));
+    assert_eq!(permit.check(), Ok(()));
+    t.wait(150);
+    assert_eq!(permit.reserve().err(), Some(Refused::Expired));
+
+    let permit = click("c");
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| permit.reserve().err());
+        waits(&disk);
+        assert!(returns(disk, SOON, || other.cancel(&permit.id)));
+        assert_eq!(waiting.join().unwrap(), Some(Refused::InUse));
+    });
+    // Whoever still keeps the cancelled click does not hold the tab.
+    drop(click("d"));
+    drop(permit);
+    run.ended();
 }

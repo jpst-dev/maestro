@@ -174,7 +174,7 @@ mod real {
         fn agent(&self) -> Agent {
             Agent::Codex
         }
-        fn check(&mut self, _: &Order) -> Result<(), Cause> {
+        fn check(&mut self, _: &Order, _: &dyn Fn() -> bool) -> Result<(), Cause> {
             Ok(())
         }
         fn prepare(&mut self, _: &Order, _: &dyn Fn() -> bool) -> Result<(), Cause> {
@@ -303,7 +303,7 @@ mod real {
         fn agent(&self) -> Agent {
             Agent::Codex
         }
-        fn check(&mut self, _: &Order) -> Result<(), Cause> {
+        fn check(&mut self, _: &Order, _: &dyn Fn() -> bool) -> Result<(), Cause> {
             Ok(())
         }
         fn prepare(&mut self, _: &Order, _: &dyn Fn() -> bool) -> Result<(), Cause> {
