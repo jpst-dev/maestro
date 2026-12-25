@@ -73,30 +73,6 @@ impl Isolated {
         }
         Ok(cmd)
     }
-    /// Everything before the reservation. `alive` is asked during each step.
-    fn ready(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
-        if self.agent == Agent::Codex && self.edition != PERSONAL {
-            return Err(Cause::Unsupported);
-        }
-        let base = self.base.clone().ok_or(Cause::Unsupported)?;
-        self.arguments(order, "")?;
-        if self.exe.is_none() {
-            let exe = installed(self.agent, &|key| std::env::var_os(key)).ok_or(Cause::Missing)?;
-            let mut options = fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(windows)]
-            std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
-            self.program = Some(options.open(&exe).map_err(|_| Cause::Missing)?);
-            self.exe = Some(exe);
-        }
-        self.survey = Some(Survey::new(Path::new(&order.terms.root), LIMITS, alive)?);
-        let home = Home::new(&base, &format!("{}-{}-check", order.id, order.round))?;
-        self.login(&home.path, alive)?;
-        if self.agent == Agent::Codex {
-            self.sandbox(&home.path, alive)?;
-        }
-        Ok(())
-    }
     /// A short command of the agent that receives nothing of the consultation.
     fn run(&self, dir: &Path, args: &[String], alive: &dyn Fn() -> bool) -> Result<Ran, Cause> {
         let mut process = (self.start)(self.command(dir, args)?).map_err(|unstarted| unstarted.cause)?;
@@ -513,8 +489,28 @@ impl Consultant for Isolated {
     fn agent(&self) -> Agent {
         self.agent
     }
-    fn check(&mut self, order: &Order) -> Result<(), Cause> {
-        self.ready(order, &|| true)
+    fn check(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
+        if self.agent == Agent::Codex && self.edition != PERSONAL {
+            return Err(Cause::Unsupported);
+        }
+        let base = self.base.clone().ok_or(Cause::Unsupported)?;
+        self.arguments(order, "")?;
+        if self.exe.is_none() {
+            let exe = installed(self.agent, &|key| std::env::var_os(key)).ok_or(Cause::Missing)?;
+            let mut options = fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
+            self.program = Some(options.open(&exe).map_err(|_| Cause::Missing)?);
+            self.exe = Some(exe);
+        }
+        self.survey = Some(Survey::new(Path::new(&order.terms.root), LIMITS, alive)?);
+        let home = Home::new(&base, &format!("{}-{}-check", order.id, order.round))?;
+        self.login(&home.path, alive)?;
+        if self.agent == Agent::Codex {
+            self.sandbox(&home.path, alive)?;
+        }
+        Ok(())
     }
     fn prepare(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
         let base = self.base.clone().ok_or(Cause::Unsupported)?;

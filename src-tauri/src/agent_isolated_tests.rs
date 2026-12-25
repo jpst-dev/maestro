@@ -329,7 +329,7 @@ impl Case {
     }
     /// The steps of the executor, without its record.
     fn ask(&mut self) -> Result<Outcome, Cause> {
-        self.isolated.check(&self.order)?;
+        self.isolated.check(&self.order, &|| true)?;
         self.isolated.prepare(&self.order, &|| true)?;
         let mut process = self.isolated.start(&self.order).map_err(|unstarted| unstarted.cause)?;
         let policy = self.isolated.policy(process.as_mut(), &|| true);
@@ -649,7 +649,7 @@ fn a_policy_still_loading_is_waited_for_and_cancelling_does_not_wait() {
 
     let mut case = Case::new("pending-cancelled", Agent::Claude);
     *case.world.pending.lock().unwrap() = usize::MAX;
-    case.isolated.check(&case.order).unwrap();
+    case.isolated.check(&case.order, &|| true).unwrap();
     case.isolated.prepare(&case.order, &|| true).unwrap();
     let mut process = case.isolated.start(&case.order).ok().unwrap();
     let since = Instant::now();
@@ -668,7 +668,7 @@ fn a_silent_agent_does_not_hold_the_check_forever() {
 #[test]
 fn the_sandbox_of_codex_is_proven_before_the_reservation() {
     let mut case = Case::new("sandbox", Agent::Codex);
-    case.isolated.check(&case.order).unwrap();
+    case.isolated.check(&case.order, &|| true).unwrap();
     let probes = case.world.calls("sandbox");
     assert_eq!(probes.len(), 3);
     assert!(case.world.calls("exec").is_empty());
@@ -997,7 +997,7 @@ fn a_cancellation_does_not_wait_for_a_command_that_does_not_answer() {
         let world = case.world.clone();
         let alive = || world.calls(command).is_empty();
         assert_eq!(
-            case.isolated.ready(&case.order, &alive),
+            case.isolated.check(&case.order, &alive),
             Err(Cause::Stopped),
             "{command}"
         );
@@ -1032,4 +1032,32 @@ fn native_features() {
             "{name}: {line:?}"
         );
     }
+}
+
+/// From the click: leaving the app ends what is still being checked, and spends nothing.
+#[test]
+fn leaving_the_app_ends_a_check_that_does_not_answer() {
+    let t = Fixture::new();
+    let Case {
+        project,
+        world,
+        order,
+        mut isolated,
+    } = Case::new("mute-cycle", Agent::Codex);
+    *world.mute.lock().unwrap() = Some("login");
+    isolated.patience = Duration::from_secs(20);
+    let runner = Runner::default();
+    let permit = t.permit(&t.origin("tab-a"), order.terms);
+    std::thread::scope(|s| {
+        let started = s.spawn(|| runner.consult(permit, isolated));
+        let limit = Instant::now() + Duration::from_secs(30);
+        while world.calls("login").is_empty() {
+            assert!(Instant::now() < limit, "the check never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(runner.shutdown(), "the check was still there");
+        assert_eq!(started.join().unwrap(), Err(NotStarted::Failed(Cause::Stopped)));
+    });
+    assert_eq!((t.rows(), *world.running.lock().unwrap()), (vec![], 0));
+    assert_eq!(fs::read_dir(&project.base).map_or(0, Iterator::count), 0);
 }

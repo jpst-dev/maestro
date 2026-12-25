@@ -152,6 +152,9 @@ struct Fake {
     /// When it fails to start, a process that never ran is left.
     left: bool,
     verdict: fn(Vec<String>) -> Verdict,
+    failed: fn(&Output) -> Cause,
+    /// The check only ends when it is told to stop.
+    patient: bool,
 }
 impl Fake {
     fn step(&self, step: &'static str) -> Result<(), Cause> {
@@ -177,8 +180,19 @@ impl Consultant for Fake {
             self.agent
         }
     }
-    fn check(&mut self, _: &Order) -> Result<(), Cause> {
-        self.step("check")
+    fn check(&mut self, _: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
+        self.step("check")?;
+        let limit = Instant::now() + Duration::from_secs(5);
+        while self.patient && Instant::now() < limit {
+            if !alive() {
+                return Err(Cause::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+    fn failed(&self, output: &Output) -> Cause {
+        (self.failed)(output)
     }
     fn prepare(&mut self, _: &Order, _: &dyn Fn() -> bool) -> Result<(), Cause> {
         self.step("prepare")
@@ -254,6 +268,8 @@ impl Desk {
             fail: None,
             left: false,
             verdict: done,
+            failed: |_| Cause::Exit,
+            patient: false,
         }
     }
     fn consult(&self, case: &Case, fake: Fake) -> Result<String, NotStarted> {
@@ -606,7 +622,7 @@ fn an_answer_is_delivered_before_the_end_is_proven_and_the_slot_waits_for_it() {
     let mut other = d.case("tab-b");
     other.terms.root = case.terms.root.clone();
     let refused = d.consult(&other, d.fake(&other));
-    assert_eq!(refused, Err(NotStarted::Refused(Refused::TaskBusy)));
+    assert!(matches!(refused, Err(NotStarted::Busy(Refused::TaskBusy, _))));
     std::thread::sleep(PACE * 3);
     assert!(d.seen(&case).held && used(&case) && d.runner.live() == 1);
     case.sim.stuck.store(false, SeqCst);
@@ -773,4 +789,100 @@ fn a_change_of_context_seen_by_the_executor_counts_before_the_question() {
     run.notice(Change::Context);
     assert_eq!(run.send(|_, _| ()), Err(Refused::Changed));
     run.ended();
+}
+
+#[test]
+fn leaving_the_app_does_not_wait_for_a_stuck_disk() {
+    let d = Desk::new();
+    let (first, second) = (d.case("tab-a"), d.case("tab-b"));
+    d.silent(&first);
+    d.silent(&second);
+    let disk = d.t.stick();
+    first.sim.says([Line("parecer"), Exit(true)]);
+    until("the use of the disk", || disk.waiting() > 0);
+    let since = Instant::now();
+    let mut ended = true;
+    let back = crate::agent_requests::tests::returns(disk, LEAVE + Duration::from_secs(1), || {
+        ended = d.runner.shutdown();
+    });
+    assert!(back, "still leaving after {:?}", since.elapsed());
+    assert!(!ended, "the record was not written yet");
+    assert!(second.sim.ended.load(SeqCst), "the other agent kept working");
+    d.over();
+    assert_eq!(d.cause(&second), None);
+    assert!(d.t.rows().contains(&row("cancelled", true)), "{:?}", d.t.rows());
+}
+
+#[test]
+fn the_end_of_a_round_does_not_forget_the_next_one() {
+    let d = Desk::new();
+    let case = d.case("tab-a");
+    let id =
+        d.t.control
+            .propose(&case.origin, Target::Isolated(Agent::Codex), case.terms.clone());
+    let id = id.unwrap();
+    // The first one already gave its slot back, but its thread is still leaving.
+    let first = Live::new(&d.runner, &id, d.t.control.clone()).unwrap();
+    let second = Live::new(&d.runner, &id, d.t.control.clone()).unwrap();
+    drop(first);
+    assert_eq!(d.runner.live(), 1, "the next round was forgotten");
+    drop(second);
+    assert_eq!(d.runner.live(), 0);
+}
+
+#[test]
+fn waiting_for_a_turn_gives_the_click_back() {
+    let d = Desk::new();
+    let case = d.case("tab-a");
+    d.silent(&case);
+    let mut other = d.case("tab-b");
+    other.terms.root = case.terms.root.clone();
+    let permit = d.t.permit(&other.origin, other.terms.clone());
+    let Err(NotStarted::Busy(Refused::TaskBusy, permit)) = d.runner.consult(permit, d.fake(&other)) else {
+        panic!("the click was lost");
+    };
+    case.sim.says([Exit(true)]);
+    until("the end of the first one", || !d.seen(&case).held);
+    other.sim.says([Line("outro"), Exit(true)]);
+    assert_eq!(d.runner.consult(permit, d.fake(&other)), Ok(()));
+    d.over();
+    assert_eq!(d.answer(&other).as_deref(), Some("outro"));
+}
+
+#[test]
+fn a_cancellation_reaches_what_is_checked_before_the_reservation() {
+    let d = Desk::new();
+    let case = d.case("tab-a");
+    let mut fake = d.fake(&case);
+    fake.patient = true;
+    let checking = case.sim.hold("check");
+    std::thread::scope(|s| {
+        let started = s.spawn(|| d.consult(&case, fake));
+        let checking = checking.wait();
+        drop(checking);
+        std::thread::sleep(PACE);
+        assert!(!started.is_finished(), "it should still be checking");
+        assert!(d.runner.shutdown());
+        assert_eq!(started.join().unwrap(), Err(NotStarted::Failed(Cause::Stopped)));
+    });
+    assert_eq!(d.t.rows(), []);
+}
+
+#[test]
+fn an_agent_that_leaves_with_an_error_can_tell_why_but_never_answers() {
+    let d = Desk::new();
+    let case = d.case("tab-a");
+    case.sim.says([Line("limite"), Exit(false)]);
+    let mut fake = d.fake(&case);
+    fake.failed = |output| {
+        assert_eq!(
+            (output.lines.concat(), &*output.errors),
+            (b"limite".to_vec(), &b"the end of the errors"[..])
+        );
+        Cause::Login
+    };
+    d.consult(&case, fake).unwrap();
+    d.over();
+    assert_eq!((d.cause(&case), d.answer(&case)), (Some(Cause::Login), None));
+    assert!(!case.sim.steps().contains(&"read"));
 }

@@ -294,6 +294,8 @@ impl Book {
         self.version == 1 && self.rows.iter().all(|r| r.valid() && keys.insert((&r.id, r.round)))
     }
     fn read(dir: &Path) -> Result<Option<Self>, Refused> {
+        #[cfg(test)]
+        tests::disk(dir);
         let raw = match fs::read(dir.join(FILE)) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             raw => raw.map_err(|_| Refused::Storage)?,
@@ -338,6 +340,8 @@ fn lock_file(path: &Path) -> std::io::Result<fs::File> {
 }
 impl Ledger {
     fn open(dir: &Path) -> Result<Self, Refused> {
+        #[cfg(test)]
+        tests::disk(dir);
         fs::create_dir_all(dir).map_err(|_| Refused::Storage)?;
         let lock = lock_file(&dir.join(LOCK)).map_err(|_| Refused::Storage)?;
         lock.try_lock().map_err(|e| match e {
@@ -512,16 +516,30 @@ impl Job {
 
 #[derive(Clone)]
 pub struct Control(Arc<Inner>);
+impl std::fmt::Debug for Control {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Control")
+    }
+}
+impl PartialEq for Control {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Control {}
 struct Inner {
     dir: PathBuf,
     clock: Box<dyn Clock>,
     host: Box<dyn Host>,
+    /// Only from memory, so a cancellation, a deadline or leaving the app never waits for the disk.
     state: Mutex<State>,
+    /// Open while any slot is held. Whoever uses the disk waits here. Taken before `state`, never while
+    /// holding it.
+    ledger: Mutex<Option<Ledger>>,
 }
 struct State {
     jobs: HashMap<String, Job>,
     order: u64,
-    ledger: Option<Ledger>,
 }
 impl State {
     fn job(&mut self, id: &str) -> Result<&mut Job, Refused> {
@@ -531,27 +549,9 @@ impl State {
     fn open(&self, tab: &str, now: Duration) -> Option<(&String, &Job)> {
         self.jobs.iter().find(|(_, j)| j.origin.scope.tab == tab && j.open(now))
     }
-    fn record(&mut self, id: &str, round: u8, edit: impl FnOnce(&mut Row)) {
-        let Some(ledger) = &mut self.ledger else { return };
-        if let Some(row) = ledger.book.rows.iter_mut().find(|r| r.id == id && r.round == round) {
-            edit(row);
-        }
-        // On failure the row on disk stays "running", already counted, and the result stays in memory.
-        let _ = ledger.save();
-    }
-    fn reserve(&mut self, dir: &Path, row: Row) -> Result<(), Refused> {
-        let ledger = match &mut self.ledger {
-            Some(ledger) => ledger,
-            none => none.insert(Ledger::open(dir)?),
-        };
-        ledger.reserve(row)
-    }
-    fn release(&mut self) {
-        if !self.jobs.values().any(|j| j.held) {
-            self.ledger = None;
-        }
-    }
 }
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct Permit {
     control: Control,
     id: String,
@@ -598,17 +598,35 @@ impl Control {
         let state = Mutex::new(State {
             jobs: HashMap::new(),
             order: 0,
-            ledger: None,
         });
         Self(Arc::new(Inner {
             dir: dir.into(),
             clock,
             host,
             state,
+            ledger: Mutex::default(),
         }))
     }
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn ledger(&self) -> MutexGuard<'_, Option<Ledger>> {
+        self.0.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn record(ledger: &mut Option<Ledger>, id: &str, round: u8, edit: impl FnOnce(&mut Row)) {
+        let Some(ledger) = ledger else { return };
+        if let Some(row) = ledger.book.rows.iter_mut().find(|r| r.id == id && r.round == round) {
+            edit(row);
+        }
+        // On failure the row on disk stays "running", already counted, and the result stays in memory.
+        let _ = ledger.save();
+    }
+    /// Gives the lock back to the other processes when no slot is held.
+    fn release(&self, mut ledger: MutexGuard<'_, Option<Ledger>>) {
+        let held = self.state().jobs.values().any(|j| j.held);
+        if !held {
+            *ledger = None;
+        }
     }
     /// Reads the terms again and enters the state right after. The mutex is free during the reading,
     /// which may use the disk, so that it never delays a cancellation. If the mutex was busy, the
@@ -852,8 +870,8 @@ impl Control {
     }
     /// Recorded state of the consultations of a tab, even from before a restart. Never the answer.
     pub fn history(&self, tab: &str) -> Result<Vec<Row>, Refused> {
-        let state = self.state();
-        let rows = match &state.ledger {
+        let ledger = self.ledger();
+        let rows = match &*ledger {
             Some(ledger) => ledger.book.rows.clone(),
             None => match Ledger::open(&self.0.dir) {
                 Ok(ledger) => ledger.book.rows,
@@ -880,6 +898,22 @@ impl Permit {
     pub fn control(&self) -> Control {
         self.control.clone()
     }
+    /// Whether the click still counts. Only from memory.
+    pub fn check(&self) -> Result<(), Refused> {
+        let mut state = self.control.state();
+        let job = state.job(&self.id)?;
+        if let Some(reason) = job.over() {
+            return Err(reason);
+        }
+        if job.stage != Stage::Approved || job.round != self.round {
+            return Err(Refused::Used);
+        }
+        if !job.linked() {
+            return Err(Refused::Revoked);
+        }
+        let waited = self.control.0.clock.elapsed().saturating_sub(job.since);
+        if waited < CLICK { Ok(()) } else { Err(Refused::Expired) }
+    }
     /// What to prepare. Reading it reserves and authorizes nothing.
     pub fn order(&self) -> Result<Order, Refused> {
         let mut state = self.control.state();
@@ -891,6 +925,7 @@ impl Permit {
             target: job.target.clone(),
         })
     }
+    /// The slot is taken in memory first, and given back if the record refuses.
     pub fn reserve(&self) -> Result<Running, Refused> {
         let (mut state, current) = self.control.enter(&self.id)?;
         let control = &self.control.0;
@@ -947,21 +982,23 @@ impl Permit {
             state: Status::Running,
             ended: false,
         };
-        let reserved = state.reserve(&control.dir, row);
         let job = state.job(&self.id)?;
-        match reserved {
-            Ok(()) => {
-                job.stage = Stage::Running;
-                job.since = now;
-                job.held = true;
-            }
-            Err(reason) => {
-                if reason == Refused::InUse {
-                    job.stage = Stage::Approved;
-                }
-                state.release();
-                return Err(reason);
-            }
+        let clicked = std::mem::replace(&mut job.since, now);
+        job.stage = Stage::Running;
+        job.held = true;
+        drop(state);
+
+        let mut ledger = self.control.ledger();
+        if let Err(reason) = self.write(&mut ledger, row) {
+            let mut state = self.control.state();
+            let job = state.job(&self.id)?;
+            job.held = false;
+            job.since = clicked;
+            let waits = reason == Refused::InUse && job.over().is_none();
+            job.stage = if waits { Stage::Approved } else { Stage::Discarded };
+            drop(state);
+            self.control.release(ledger);
+            return Err(reason);
         }
         Ok(Running {
             control: self.control.clone(),
@@ -969,6 +1006,22 @@ impl Permit {
             round: self.round,
             proven: false,
         })
+    }
+}
+impl Permit {
+    fn write(&self, ledger: &mut Option<Ledger>, row: Row) -> Result<(), Refused> {
+        {
+            // It may have waited for another use of the disk. Stopped meanwhile, it spends nothing.
+            let mut state = self.control.state();
+            let job = state.job(&self.id)?;
+            job.stop(&self.control.0)?;
+            job.over().map_or(Ok(()), Err)?;
+        }
+        let ledger = match ledger {
+            Some(ledger) => ledger,
+            none => none.insert(Ledger::open(&self.control.0.dir)?),
+        };
+        ledger.reserve(row)
     }
 }
 /// Giving up before the reservation needs no other call. A previous answer stays available.
@@ -1042,7 +1095,10 @@ impl Running {
             let tab = job.origin.scope.tab.clone();
             state.jobs.retain(|id, j| *id == self.id || j.origin.scope.tab != tab);
         }
-        state.record(&self.id, self.round, |row| row.state = status);
+        drop(state);
+        Control::record(&mut self.control.ledger(), &self.id, self.round, |row| {
+            row.state = status
+        });
         result
     }
     /// On its own thread, which may stay behind. A reading that does not return counts as one that
@@ -1080,15 +1136,20 @@ impl Drop for Running {
                 _ => Status::Interrupted,
             });
         }
-        job.held = !self.proven;
         let stage = job.stage;
-        state.record(&self.id, self.round, |row| {
+        drop(state);
+        // The slot waits for the record, so nobody closes it in between.
+        let mut ledger = self.control.ledger();
+        Control::record(&mut ledger, &self.id, self.round, |row| {
             row.ended = self.proven;
             if let Stage::Closed(status) = stage {
                 row.state = status;
             }
         });
-        state.release();
+        if let Ok(job) = self.control.state().job(&self.id) {
+            job.held = !self.proven;
+        }
+        self.control.release(ledger);
     }
 }
 
