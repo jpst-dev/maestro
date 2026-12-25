@@ -185,7 +185,7 @@ fn used_on(dir: &Path, day: u32) -> Option<u8> {
 }
 
 #[cfg(windows)]
-fn today() -> Result<u32, String> {
+pub(crate) fn today() -> Result<u32, String> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLocalTime(time: *mut [u16; 8]);
@@ -198,7 +198,7 @@ fn today() -> Result<u32, String> {
     Ok(time[0] as u32 * 10000 + time[1] as u32 * 100 + time[3] as u32)
 }
 #[cfg(not(windows))]
-fn today() -> Result<u32, String> {
+pub(crate) fn today() -> Result<u32, String> {
     Err("unsupported".into())
 }
 
