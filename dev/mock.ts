@@ -993,6 +993,13 @@ mockIPC(
       // ?saved: a lista do disco aparece antes, e a leitura só chega com window.__releaseCards().
       case "mepro_kept_cards":
         return params.has("saved") ? { at: Date.now() - 26 * 3_600_000, cards: [{ key: "PF-8860", titulo: "[loja-web] Cupom guardado", status: "To Do", sprint: null, paiKey: null }] } : null;
+      // window.__changes: o que o feed traz na próxima conferência. window.__feedFails: a resposta de erro.
+      case "mepro_changes": {
+        const items = a.skip ? [] : ((window as any).__changes ?? []);
+        if ((window as any).__feedFails) return Promise.reject((window as any).__feedFails);
+        if (!a.skip) (window as any).__changes = [];
+        return { connection: 1, cursor: "9-9", done: true, items: items.map((c: any) => ({ fields: true, parent: null, owner: null, ...c })) };
+      }
       case "mepro_cards":
       case "mepro_my_cards": {
         const cards = [

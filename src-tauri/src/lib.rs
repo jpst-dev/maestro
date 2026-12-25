@@ -17,6 +17,7 @@ mod mcp;
 mod mepro;
 mod mepro_budget;
 mod mepro_card;
+mod mepro_changes;
 mod mepro_edit;
 mod mepro_kept;
 mod mepro_options;
@@ -151,6 +152,7 @@ pub fn run() {
             mepro::mepro_cards,
             mepro::mepro_my_cards,
             mepro::mepro_kept_cards,
+            mepro::mepro_changes,
             mepro::mepro_ancestors,
             mepro::mepro_card_news,
             mepro_options::mepro_report_options,

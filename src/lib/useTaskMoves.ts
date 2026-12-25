@@ -276,7 +276,8 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       if (event) void move(s.id, event, "reused");
       if (event === "merged" && nextStatus(cards[key], "deployed")) void move(s.id, "deployed", "reused");
     }
-  }, [connected, account, flow, context.book, context.held, mrs, cards, taskKey, move]);
+  // `cardsAt`: a conferência do deploy se repete a cada ciclo, mesmo sem mudança nos cards.
+  }, [connected, account, flow, context.book, context.held, context.cardsAt, mrs, cards, taskKey, move]);
 
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const linked = (now: Context) => now.connection || now.mine.connection;
