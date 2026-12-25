@@ -144,7 +144,7 @@ fn absent(gaps: &Gaps) -> String {
 }
 
 /// What the agent wrote, as one line of plain text. Nothing in it opens a title, a list, a quote, a link
-/// or a highlight, so it never looks like what Maestro checked.
+/// or a highlight, so it never looks like what Maestro checked. Code between backticks stays as it is.
 fn plain(text: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
@@ -155,8 +155,26 @@ fn plain(text: &str) -> String {
     let line: Vec<_> = line.join(" ").chars().collect();
     // `1.` and `1)` also open a list.
     let number = line.iter().take_while(|c| c.is_ascii_digit()).count();
+    let run = |at: usize| line[at..].iter().take_while(|&&c| c == '`').count();
     let mut plain = String::new();
-    for (at, &c) in line.iter().enumerate() {
+    let mut at = 0;
+    while let Some(&c) = line.get(at) {
+        if c == '`' {
+            // Only the same number of them closes the code. Without a pair they are text.
+            let open = run(at);
+            let mut end = at + open;
+            while end < line.len() && run(end) != open {
+                end += run(end).max(1);
+            }
+            if end < line.len() {
+                plain.extend(&line[at..end + open]);
+                at = end + open;
+            } else {
+                plain.push_str(&"\\`".repeat(open));
+                at += open;
+            }
+            continue;
+        }
         let near = |at: Option<usize>| at.and_then(|at| line.get(at)).copied().unwrap_or(' ');
         let (before, after) = (near(at.checked_sub(1)), near(Some(at + 1)));
         let active = match c {
@@ -164,9 +182,10 @@ fn plain(text: &str) -> String {
             '\\' => after.is_ascii_punctuation(),
             // Inside a name it is only a character.
             '_' => !(before.is_alphanumeric() && after.is_alphanumeric()),
-            // Three of them open a block of code.
-            '`' => at == 0 && line.starts_with(&['`'; 3]),
             '#' | '-' | '+' | '=' | '~' | '|' => at == 0,
+            // `https://` and `www.` are links even without brackets.
+            ':' => line[at + 1..].starts_with(&['/'; 2]),
+            '.' if at >= 3 && line[at - 3..at].iter().all(|c| c.eq_ignore_ascii_case(&'w')) => true,
             '.' | ')' => number > 0 && at == number,
             _ => false,
         };
@@ -174,6 +193,7 @@ fn plain(text: &str) -> String {
             plain.push('\\');
         }
         plain.push(c);
+        at += 1;
     }
     plain
 }

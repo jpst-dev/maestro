@@ -466,11 +466,15 @@ fn answer(agent: Agent, lines: &[Vec<u8>], version: &str) -> Result<Value, Cause
                 done.map(|event| &event["item"])
             };
             // Only what this profile has. Anything else, also what is not known, blocks the answer.
-            let known = |item: &Value| {
-                matches!(
-                    item["type"].as_str(),
-                    Some("agent_message" | "reasoning" | "command_execution" | "todo_list" | "error")
-                )
+            let known = |item: &Value| match item["type"].as_str() {
+                Some("agent_message" | "reasoning" | "command_execution" | "todo_list" | "error") => true,
+                // An attempt without an item of its own, only with the name. `exec` runs the others inside it,
+                // and `exec_command` appears when the command did not even start.
+                Some("tool_call") => matches!(
+                    item["tool"].as_str(),
+                    Some("exec" | "wait" | "write_stdin" | "sleep" | "update_plan" | "exec_command")
+                ),
+                _ => false,
             };
             let item = |event: &Value| event["type"].as_str().is_some_and(|kind| kind.starts_with("item."));
             if events.iter().any(|event| item(event) && !known(&event["item"])) {

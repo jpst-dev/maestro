@@ -417,3 +417,45 @@ fn nothing_that_maestro_sent_counts_as_a_proof() {
     }
     done(case.judge(answer(&[], &[quote("docs/guia-do-desconto.md", LINE)])));
 }
+
+#[test]
+fn a_closed_piece_of_code_is_shown_as_it_is() {
+    for text in [
+        "`Vec<String>` e `a[0] * b`",
+        "``a`<b>`` fim",
+        "```js```",
+        "`https://x.test` e `www.x.test`",
+        "`C:\\*`",
+    ] {
+        assert_eq!(plain(text), text);
+    }
+}
+
+#[test]
+fn backticks_without_a_pair_open_nothing() {
+    for (text, shown) in [
+        ("`a <b>", "\\`a \\<b\\>"),
+        ("``a` <b>", "\\`\\`a\\` \\<b\\>"),
+        ("`a` <b> `c", "`a` \\<b\\> \\`c"),
+        // The first pair closes. What is left does not reach what Maestro writes next.
+        ("`a`<b>`", "`a`\\<b\\>\\`"),
+        ("```js", "\\`\\`\\`js"),
+        ("\\`<b>`", "\\\\`<b>`"),
+        ("\\`<b>", "\\\\\\`\\<b\\>"),
+    ] {
+        assert_eq!(plain(text), shown);
+    }
+}
+
+#[test]
+fn an_address_is_not_a_link() {
+    for (text, shown) in [
+        ("veja https://x.test/a_b", "veja https\\://x.test/a_b"),
+        ("HTTP://x.test", "HTTP\\://x.test"),
+        ("(www.x.test) WWW.x.test", "(www\\.x.test) WWW\\.x.test"),
+        ("https://www.x.test", "https\\://www\\.x.test"),
+        ("a: b, C:\\x, std::fs e ww.x", "a: b, C:\\x, std::fs e ww.x"),
+    ] {
+        assert_eq!(plain(text), shown);
+    }
+}

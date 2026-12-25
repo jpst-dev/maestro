@@ -1132,3 +1132,58 @@ fn a_cancelled_check_does_not_finish_the_list_nor_start_a_command() {
     assert!(case.world.calls.lock().unwrap().is_empty());
     case.over("cancelled-list");
 }
+
+/// An answer after one more event of an item.
+fn after(event: &str, item: Value) -> Result<Value, Cause> {
+    let said = json!({"type": "agent_message", "text": "{\"summary\": \"ok\"}"});
+    let lines = [
+        json!({"type": event, "item": item}),
+        json!({"type": "item.completed", "item": said}),
+        json!({"type": "turn.completed"}),
+    ];
+    answer(Agent::Codex, &lines.map(|line| line.to_string().into_bytes()), "")
+}
+
+#[test]
+fn the_ordinary_tools_of_codex_do_not_block_its_answer() {
+    for tool in ["exec", "wait", "write_stdin", "sleep", "update_plan", "exec_command"] {
+        for event in ["item.started", "item.completed"] {
+            let item = json!({"id": "item_0", "type": "tool_call", "tool": tool});
+            assert_eq!(after(event, item), Ok(json!({"summary": "ok"})), "{event} {tool}");
+        }
+    }
+}
+
+#[test]
+fn any_other_tool_of_codex_blocks_its_answer() {
+    let mut items = vec![
+        json!({"type": "tool_call"}),
+        json!({"type": "tool_call", "tool": null}),
+        json!({"type": "tool_call", "tool": ["exec"]}),
+        json!({"type": "function_call_output", "name": "exec"}),
+        json!({"type": "function_call_output", "tool": "exec"}),
+        json!({"type": "sub_agent_activity", "kind": "completed"}),
+        json!({"type": "hook_prompt"}),
+        json!({"type": "hook_prompt", "tool": "exec"}),
+    ];
+    let tools = [
+        "",
+        "Exec",
+        "exec ",
+        "mcp__x__exec",
+        "apply_patch",
+        "image_generation",
+        "local_shell",
+        "request_permissions",
+        "spawn_agent",
+        "tool_search",
+        "view_image",
+        "web_search",
+    ];
+    items.extend(tools.map(|tool| json!({"type": "tool_call", "tool": tool})));
+    for item in items {
+        for event in ["item.started", "item.updated", "item.completed"] {
+            assert_eq!(after(event, item.clone()), Err(Cause::Policy), "{event} {item}");
+        }
+    }
+}

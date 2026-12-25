@@ -74,10 +74,13 @@ fn secret(path: &str) -> bool {
         "credentials.json",
         "secrets.json",
     ];
-    /// `prod.env.js` is ordinary code that reads the variables.
-    const CODE: [&str; 18] = [
-        "js", "cjs", "mjs", "jsx", "ts", "cts", "mts", "tsx", "vue", "py", "rb", "rs", "go", "java", "kt", "cs", "php",
-        "md",
+    /// `prod.env.js` is ordinary code that reads the variables. Formats that only keep values stay out.
+    const CODE: [&str; 69] = [
+        "js", "cjs", "mjs", "jsx", "ts", "cts", "mts", "tsx", "vue", "svelte", "astro", "html", "htm", "css", "scss",
+        "sass", "less", "py", "pyi", "rb", "rs", "go", "java", "kt", "kts", "scala", "groovy", "gradle", "clj", "cs",
+        "fs", "vb", "php", "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "m", "mm", "swift", "dart", "zig", "nim",
+        "lua", "pl", "pm", "r", "jl", "ex", "exs", "erl", "hs", "elm", "sh", "bash", "zsh", "fish", "ps1", "psm1",
+        "bat", "cmd", "sql", "graphql", "proto", "md",
     ];
     path.split('/').any(|name| {
         let name = name.to_lowercase();

@@ -582,6 +582,10 @@ fn more_names_of_secrets_stay_out_and_ordinary_code_does_not() {
         "AuthKey.p8",
         "prod.env.local",
         "app.env.json",
+        "app.env.toml",
+        "app.env.yaml",
+        "app.env.yml",
+        ".env.sh",
         "credentials.json.bak",
         "secrets.json.old",
         "cert.pem.bak",
@@ -594,7 +598,12 @@ fn more_names_of_secrets_stay_out_and_ordinary_code_does_not() {
     }
     let mut ordinary = vec![
         "aws/client.js",
+        "Config.Env.swift",
+        "config.env.h",
         "config/prod.env.js",
+        "load.env.sh",
+        "src/app.env.cpp",
+        "x.env.sql",
         "credentials.ts",
         "docs/.awsome.md",
         "notes.old",
