@@ -28,7 +28,6 @@ struct Limits {
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    #[cfg(test)]
     fn TerminateJobObject(job: RawHandle, code: u32) -> i32;
     fn TerminateProcess(process: RawHandle, code: u32) -> i32;
     fn OpenProcess(access: u32, inherit: i32, id: u32) -> RawHandle;
@@ -411,7 +410,7 @@ pub(crate) fn simulate_unreadable_member(job: &OwnedHandle, keep: bool) -> Resul
     stop_workers_with(job, shell.as_handle(), std::time::Duration::ZERO, keep, |_| None)
 }
 
-#[cfg(test)]
+/// Only for an isolated group. `true` only when the group was seen empty.
 pub(crate) fn finish(job: &OwnedHandle) -> bool {
     if active(job) == Some(0) {
         return true;

@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 #[derive(Default)]
-struct World {
+pub(crate) struct World {
     now: AtomicU64,
     /// Monotonic seconds, which no change of date touches.
     up: AtomicU64,
@@ -16,9 +16,9 @@ struct World {
     paused: AtomicBool,
     /// The change the app would find when reading the terms again.
     edit: Mutex<Option<fn(&mut Terms)>>,
-    lost: AtomicBool,
+    pub lost: AtomicBool,
     /// Holds one reading of the terms: once when it is done and once before it returns.
-    reading: Mutex<Option<Arc<Barrier>>>,
+    pub reading: Mutex<Option<Arc<Barrier>>>,
 }
 struct Fake(Arc<World>);
 impl Clock for Fake {
@@ -54,11 +54,59 @@ impl Host for Fake {
     }
 }
 
-struct Fixture {
-    dir: PathBuf,
-    world: Arc<World>,
+/// Folders whose disk does not answer, with how many readings are waiting there.
+static STUCK: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(vec![]);
+fn stuck() -> MutexGuard<'static, Vec<(PathBuf, usize)>> {
+    STUCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// Every use of the record passes here.
+pub(super) fn disk(dir: &Path) {
+    let limit = Instant::now() + Duration::from_secs(60);
+    let mut counted = false;
+    while Instant::now() < limit {
+        match stuck().iter_mut().find(|(at, _)| at == dir) {
+            Some((_, waiting)) if !counted => {
+                *waiting += 1;
+                counted = true;
+            }
+            Some(_) => (),
+            None => return,
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+/// The disk answers again when it is dropped.
+pub(crate) struct Stuck(PathBuf);
+impl Stuck {
+    pub fn waiting(&self) -> usize {
+        stuck().iter().find(|(at, _)| *at == self.0).map_or(0, |(_, n)| *n)
+    }
+}
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        stuck().retain(|(at, _)| *at != self.0);
+    }
+}
+/// Runs it on another thread and tells whether it came back while the disk was stuck.
+pub(crate) fn returns(disk: Stuck, within: Duration, work: impl FnOnce() + Send) -> bool {
+    std::thread::scope(|s| {
+        let work = s.spawn(work);
+        let limit = Instant::now() + within;
+        while !work.is_finished() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let back = work.is_finished();
+        // Without this, a failure would never end.
+        drop(disk);
+        back
+    })
+}
+
+pub(crate) struct Fixture {
+    pub dir: PathBuf,
+    pub world: Arc<World>,
     registry: Mutex<Registry>,
-    control: Control,
+    pub control: Control,
     calls: Mutex<Vec<String>>,
 }
 impl Drop for Fixture {
@@ -67,7 +115,7 @@ impl Drop for Fixture {
     }
 }
 impl Fixture {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let name = crate::automation_store::new_id().unwrap();
         let dir = std::env::temp_dir().join(format!("maestro-requests-{name}"));
         fs::create_dir_all(&dir).unwrap();
@@ -84,10 +132,10 @@ impl Fixture {
             calls: Mutex::default(),
         }
     }
-    fn origin(&self, tab: &str) -> Origin {
+    pub fn origin(&self, tab: &str) -> Origin {
         self.registry.lock().unwrap().issue(fake_scope(tab)).unwrap().origin
     }
-    fn codex(&self, tab: &str) -> Origin {
+    pub fn codex(&self, tab: &str) -> Origin {
         let mut scope = fake_scope(tab);
         scope.agent = Agent::Codex;
         self.registry.lock().unwrap().issue(scope).unwrap().origin
@@ -100,10 +148,14 @@ impl Fixture {
         run.ended();
         id
     }
-    fn revoke(&self, origin: &Origin) {
+    pub fn stick(&self) -> Stuck {
+        stuck().push((self.dir.clone(), 0));
+        Stuck(self.dir.clone())
+    }
+    pub fn revoke(&self, origin: &Origin) {
         self.registry.lock().unwrap().revoke(&origin.instance);
     }
-    fn rows(&self) -> Vec<(u8, String, bool)> {
+    pub fn rows(&self) -> Vec<(u8, String, bool)> {
         let Ok(raw) = fs::read(self.dir.join(FILE)) else {
             return vec![];
         };
@@ -134,7 +186,7 @@ impl Fixture {
     fn calls(&self) -> usize {
         self.calls.lock().unwrap().len()
     }
-    fn permit(&self, origin: &Origin, terms: Terms) -> Permit {
+    pub fn permit(&self, origin: &Origin, terms: Terms) -> Permit {
         let id = self.control.propose(origin, CODEX, terms).unwrap();
         self.control.confirm(&id, "main").unwrap()
     }
@@ -146,7 +198,7 @@ fn open(dir: &Path, world: &Arc<World>) -> Control {
     Control::new(dir, Box::new(Fake(world.clone())), Box::new(Fake(world.clone())))
 }
 const CODEX: Target = Target::Isolated(Agent::Codex);
-fn terms(task: &str) -> Terms {
+pub(crate) fn terms(task: &str) -> Terms {
     Terms {
         task: task.into(),
         project: "sample".into(),
@@ -239,7 +291,7 @@ fn a_repeated_request_is_the_same_and_a_different_one_waits_for_the_tab() {
     let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
     assert_eq!(t.control.propose(&origin, CODEX, terms("task")), Ok(id));
     t.call(&run).unwrap();
-    run.finish(Outcome::Failed).unwrap();
+    run.finish(Outcome::Failed(Cause::Exit)).unwrap();
     assert_eq!(
         t.control.propose(&origin, CODEX, other.clone()),
         Err(Refused::TabBusy),
@@ -689,13 +741,13 @@ fn a_second_round_that_started_never_passes_the_old_answer_as_its_own() {
     let run = t.control.next(&id, &origin).unwrap().reserve().unwrap();
     assert_eq!(t.control.collect(&id, &origin), Err(Refused::NotReady));
     t.call(&run).unwrap();
-    run.finish(Outcome::Failed).unwrap();
+    run.finish(Outcome::Failed(Cause::Exit)).unwrap();
     assert_eq!(t.control.collect(&id, &origin), Err(Refused::NotReady));
     run.ended();
     assert_eq!(t.control.collect(&id, &origin), Err(Refused::NotReady));
 }
 
-fn viewer(tab: &str) -> Viewer {
+pub(crate) fn viewer(tab: &str) -> Viewer {
     let Terms {
         task, project, root, ..
     } = terms("task");
@@ -734,6 +786,8 @@ fn after_a_reload_only_the_authorized_context_finds_the_answer() {
         terms: terms("task"),
         current: true,
         answer: Some((1, "parecer".into())),
+        gaps: vec![],
+        cause: None,
     };
     assert_eq!(seen.content, Some(content));
     let others: [fn(&mut Viewer); 6] = [
@@ -800,7 +854,7 @@ fn two_tasks_run_together_and_the_same_task_or_a_third_waits() {
     let second = t.start("tab-d", "d");
     let third = t.permit(&t.origin("tab-e"), terms("e"));
     assert_eq!(third.reserve().err(), Some(Refused::Full));
-    first.finish(Outcome::Failed).unwrap();
+    first.finish(Outcome::Failed(Cause::Exit)).unwrap();
     assert_eq!(
         same_task.reserve().err(),
         Some(Refused::TaskBusy),
@@ -838,7 +892,7 @@ fn a_proven_end_frees_the_lock_even_with_a_copied_descriptor() {
     let t = Fixture::new();
     let run = t.start("tab-a", "a");
     // On Unix, a process being started elsewhere in the app holds such a copy for a moment.
-    let copy = t.control.state().ledger.as_ref().unwrap().lock.0.try_clone().unwrap();
+    let copy = t.control.ledger().as_ref().unwrap().lock.0.try_clone().unwrap();
     run.ended();
     let next = t.permit(&t.origin("tab-b"), terms("b")).reserve();
     assert_eq!(next.map(Running::ended), Ok(()));
@@ -1097,10 +1151,10 @@ fn cancelling_during_the_effect_does_not_wait_and_discards_the_answer() {
 // ---- Second review ----
 
 impl Fixture {
-    fn edit(&self, edit: Option<fn(&mut Terms)>) {
+    pub fn edit(&self, edit: Option<fn(&mut Terms)>) {
         *self.world.edit.lock().unwrap() = edit;
     }
-    fn wait(&self, seconds: u64) {
+    pub fn wait(&self, seconds: u64) {
         self.world.now.fetch_add(seconds, SeqCst);
         self.world.up.fetch_add(seconds, SeqCst);
     }
@@ -1263,7 +1317,7 @@ fn the_previous_answer_stays_until_a_new_one_arrives() {
 
     let failed = t.permit(&origin, terms("task")).reserve().unwrap();
     t.call(&failed).unwrap();
-    failed.finish(Outcome::Failed).unwrap();
+    failed.finish(Outcome::Failed(Cause::Exit)).unwrap();
     failed.ended();
     assert!(kept(), "a run without an answer does not erase the previous one");
     let new = t.answered(&origin, terms("task"));
@@ -1343,7 +1397,7 @@ fn terms_that_cannot_be_read_now_refuse_without_ending_the_authorization() {
 }
 
 #[test]
-fn a_change_seen_before_the_send_stops_it_and_after_it_does_not() {
+fn a_change_seen_before_the_send_stops_it() {
     let access: fn(&mut Terms) = |t| t.access.clear();
     let glance = |t: &Fixture, tab: &str| {
         t.edit(Some(access));
@@ -1363,17 +1417,167 @@ fn a_change_seen_before_the_send_stops_it_and_after_it_does_not() {
     glance(&t, "tab-a");
     assert_eq!((t.call(&run), t.calls()), (Err(Refused::Changed), 0));
     run.ended();
+}
 
-    let run = t.permit(&origin, terms("task")).reserve().unwrap();
+/// Task, project, folder and access, by their position in `EDITS`.
+fn is_context(edit: usize) -> bool {
+    matches!(edit, 0..=2 | 10)
+}
+
+#[test]
+fn losing_the_context_or_the_access_stops_a_run_for_good_and_other_changes_do_not() {
+    for (i, edit) in EDITS.into_iter().enumerate() {
+        let t = Fixture::new();
+        let origin = t.origin("tab-a");
+        let run = t.permit(&origin, terms("task")).reserve().unwrap();
+        t.call(&run).unwrap();
+        t.edit(Some(edit));
+        // The screen is who notices it here. Any reading counts.
+        t.seen("tab-a");
+        t.edit(None);
+        let lost = is_context(i);
+        let expected = if lost { Err(Refused::Changed) } else { Ok(()) };
+        assert_eq!(run.check(), expected, "{i}");
+        assert_eq!(run.finish(Outcome::Done("parecer".into())), expected, "{i}");
+        let id = run.id.clone();
+        run.ended();
+        let state = if lost { "interrupted" } else { "done" };
+        assert_eq!(t.rows(), [row(1, state, true)], "{i}: counted once");
+        assert_eq!(answer(&t.seen("tab-a")).is_some(), !lost, "{i}");
+        assert_eq!(t.control.collect(&id, &origin), Err(Refused::Changed), "{i}");
+    }
+}
+
+#[test]
+fn an_answer_that_arrives_with_the_loss_of_access_is_not_accepted() {
+    for (i, edit) in EDITS.into_iter().enumerate() {
+        let t = Fixture::new();
+        let run = t.start("tab-a", "task");
+        t.call(&run).unwrap();
+        t.edit(Some(edit));
+        let finished = run.finish(Outcome::Done("parecer".into()));
+        t.edit(None);
+        if is_context(i) {
+            assert_eq!(finished, Err(Refused::Changed), "{i}");
+            assert_eq!(answer(&t.seen("tab-a")), None, "{i}");
+        } else {
+            assert_eq!(finished, Ok(()), "{i}");
+            assert!(!t.seen("tab-a").content.unwrap().current, "{i}: outdated");
+        }
+    }
+}
+
+#[test]
+fn terms_that_cannot_be_read_do_not_stop_a_run_and_hide_its_answer() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "task");
     t.call(&run).unwrap();
-    glance(&t, "tab-a");
+    t.world.lost.store(true, SeqCst);
+    t.seen("tab-a");
     assert_eq!(run.check(), Ok(()));
-    run.finish(Outcome::Done("parecer".into())).unwrap();
-    assert!(
-        answer(&t.seen("tab-a")).is_some(),
-        "the person still gets what was sent"
+    assert_eq!(run.finish(Outcome::Done("parecer".into())), Ok(()));
+    assert_eq!(t.seen("tab-a").content, None);
+    t.world.lost.store(false, SeqCst);
+    assert_eq!(answer(&t.seen("tab-a")), Some("parecer"));
+}
+
+#[test]
+fn a_reading_that_hangs_does_not_hold_the_end_of_a_run() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "task");
+    t.call(&run).unwrap();
+    let gate = Arc::new(Barrier::new(2));
+    *t.world.reading.lock().unwrap() = Some(gate.clone());
+    let (tx, finished) = std::sync::mpsc::channel();
+    let result = std::thread::scope(|s| {
+        s.spawn(|| tx.send(run.finish(Outcome::Done("parecer".into()))));
+        let result = finished.recv_timeout(Duration::from_secs(10));
+        // Nobody waits at the gate when the terms were not read at all.
+        let read = t.world.reading.lock().unwrap().take().is_none();
+        if read {
+            gate.wait();
+            gate.wait();
+        }
+        assert!(read, "the terms were not read again");
+        result
+    });
+    assert_eq!(result, Ok(Ok(())));
+    assert_eq!(answer(&t.seen("tab-a")), Some("parecer"));
+}
+
+#[test]
+fn a_partial_answer_is_only_for_the_person() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let run = t.permit(&origin, two_rounds()).reserve().unwrap();
+    t.call(&run).unwrap();
+    let gaps = vec!["src/tax.ts".to_owned()];
+    run.finish(Outcome::Partial("parecer".into(), gaps.clone())).unwrap();
+    let id = run.id.clone();
+    run.ended();
+    let seen = t.seen("tab-a").content.unwrap();
+    assert_eq!((seen.answer, seen.gaps), (Some((1, "parecer".into())), gaps));
+    assert_eq!(t.control.collect(&id, &origin), Err(Refused::Partial));
+    assert_eq!(t.control.next(&id, &origin).err(), Some(Refused::Partial));
+    assert_eq!(t.rows(), [row(1, "done", true)], "the record keeps its format");
+}
+
+#[test]
+fn a_failure_tells_its_cause_only_to_who_may_see_the_request() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "task");
+    run.finish(Outcome::Failed(Cause::Login)).unwrap();
+    run.ended();
+    assert_eq!(t.seen("tab-a").content.unwrap().cause, Some(Cause::Login));
+    assert!(!fs::read_to_string(t.dir.join(FILE)).unwrap().contains("ogin"));
+    t.edit(Some(|t| t.access.clear()));
+    assert_eq!(t.seen("tab-a").content, None);
+}
+
+#[test]
+fn a_failed_second_round_tells_its_own_cause_beside_the_first_answer() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let id = t.answered(&origin, two_rounds());
+    let run = t.control.next(&id, &origin).unwrap().reserve().unwrap();
+    run.finish(Outcome::Failed(Cause::Policy)).unwrap();
+    run.ended();
+    let seen = t.seen("tab-a").content.unwrap();
+    assert_eq!(
+        (seen.answer, seen.cause),
+        (Some((1, "parecer".into())), Some(Cause::Policy))
     );
-    assert_eq!(t.control.collect(&run.id, &origin), Err(Refused::Changed));
+    assert_eq!(t.control.collect(&id, &origin), Err(Refused::NotReady));
+}
+
+#[test]
+fn a_change_noticed_by_the_executor_counts_like_one_that_was_read() {
+    for (change, expected) in [(Change::Context, Err(Refused::Changed)), (Change::Material, Ok(()))] {
+        let t = Fixture::new();
+        let origin = t.origin("tab-a");
+        let run = t.permit(&origin, terms("task")).reserve().unwrap();
+        t.call(&run).unwrap();
+        run.notice(change);
+        assert_eq!(run.check(), expected);
+        assert_eq!(run.finish(Outcome::Done("parecer".into())), expected);
+        let seen = t.seen("tab-a").content.unwrap();
+        assert_eq!((seen.current, seen.answer.is_some()), (false, expected.is_ok()));
+        assert_eq!(t.control.collect(&run.id, &origin), Err(Refused::Changed));
+    }
+}
+
+#[test]
+fn the_order_shows_what_was_authorized_and_spends_nothing() {
+    let t = Fixture::new();
+    let permit = t.permit(&t.origin("tab-a"), terms("task"));
+    let order = permit.order().unwrap();
+    assert_eq!(
+        (order.id, order.round, order.terms),
+        (permit.id.clone(), 1, terms("task"))
+    );
+    assert!(order.target.same(&CODEX));
+    assert!(t.rows().is_empty());
+    assert!(permit.reserve().is_ok(), "reading the order does not use the click");
 }
 
 #[test]
@@ -1583,7 +1787,7 @@ fn a_repeated_request_is_only_returned_to_who_can_use_it() {
     assert_eq!(again(&origin, CODEX), Err(Refused::TabBusy), "cancelled");
     run.ended();
     let run = t.permit(&origin, terms("task")).reserve().unwrap();
-    run.finish(Outcome::Failed).unwrap();
+    run.finish(Outcome::Failed(Cause::Exit)).unwrap();
     assert_eq!(again(&origin, CODEX), Err(Refused::TabBusy), "over");
 }
 
@@ -1663,4 +1867,156 @@ fn a_running_row_is_not_dropped_by_the_retention() {
     t.clock(31 * 86_400, 20_270_125);
     t.spend(1).unwrap();
     assert_eq!(t.rows()[0], row(1, "running", false));
+}
+
+// ---- Fourth review ----
+
+fn waits(disk: &Stuck) {
+    let limit = Instant::now() + Duration::from_secs(10);
+    while disk.waiting() == 0 {
+        assert!(Instant::now() < limit, "nothing used the disk");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+const SOON: Duration = Duration::from_secs(2);
+
+#[test]
+fn a_disk_that_does_not_answer_holds_neither_a_cancellation_nor_a_check() {
+    for step in ["reserve", "finish", "ended"] {
+        let t = Fixture::new();
+        let first = t.start("tab-a", "a");
+        let permit = t.permit(&t.origin("tab-b"), terms("b"));
+        let second = (step != "reserve").then(|| permit.reserve().unwrap());
+        let disk = t.stick();
+        std::thread::scope(|s| {
+            s.spawn(|| match (step, second) {
+                ("finish", Some(run)) => {
+                    let _ = run.finish(Outcome::Failed(Cause::Exit));
+                }
+                (_, Some(run)) => run.ended(),
+                (_, None) => drop(permit.reserve()),
+            });
+            waits(&disk);
+            let back = returns(disk, SOON, || {
+                assert_eq!(first.check(), Ok(()));
+                t.control.cancel(&first.id);
+                assert_eq!(first.check(), Err(Refused::Cancelled));
+            });
+            assert!(back, "{step}: it waited for the disk");
+        });
+    }
+}
+
+#[test]
+fn reading_the_history_on_a_stuck_disk_does_not_hold_a_cancellation() {
+    let t = Fixture::new();
+    let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("task")).unwrap();
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        s.spawn(|| t.control.history("tab-a"));
+        waits(&disk);
+        assert!(returns(disk, SOON, || t.control.cancel(&id)));
+    });
+    assert_eq!(t.control.confirm(&id, "main").err(), Some(Refused::Cancelled));
+}
+
+#[test]
+fn a_reservation_being_written_already_holds_its_slot_and_can_be_cancelled() {
+    let t = Fixture::new();
+    let permit = t.permit(&t.origin("tab-a"), terms("a"));
+    let same = t.permit(&t.origin("tab-b"), terms("a"));
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        let writing = s.spawn(|| permit.reserve());
+        waits(&disk);
+        let mut refused = None;
+        let back = returns(disk, SOON, || {
+            refused = same.reserve().err();
+            t.control.cancel(&permit.id);
+        });
+        assert!(back);
+        assert_eq!(refused, Some(Refused::TaskBusy));
+        let run = writing.join().unwrap().unwrap();
+        assert_eq!(t.call(&run), Err(Refused::Cancelled));
+        run.ended();
+    });
+    assert_eq!((t.rows(), t.calls()), (vec![row(1, "cancelled", true)], 0));
+    assert!(same.reserve().is_ok());
+}
+
+#[test]
+fn a_cancellation_that_comes_before_the_write_spends_nothing() {
+    let t = Fixture::new();
+    let first = t.start("tab-a", "a");
+    let permit = t.permit(&t.origin("tab-b"), terms("b"));
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        s.spawn(|| first.finish(Outcome::Failed(Cause::Exit)));
+        waits(&disk);
+        // It waits for its turn, before touching the disk.
+        let waiting = s.spawn(|| permit.reserve().err());
+        let mut seen = false;
+        let back = returns(disk, SOON, || {
+            let limit = Instant::now() + Duration::from_secs(5);
+            while !seen && Instant::now() < limit {
+                seen = t.control.state().jobs[&permit.id].held;
+            }
+            t.control.cancel(&permit.id);
+        });
+        assert!(back);
+        assert_eq!(waiting.join().unwrap(), Some(Refused::Cancelled));
+    });
+    assert_eq!(t.rows(), [row(1, "failed", false)]);
+    assert!(!t.control.state().jobs[&permit.id].held);
+}
+
+#[test]
+fn a_permission_tells_whether_it_still_counts() {
+    let t = Fixture::new();
+    let permit = t.permit(&t.origin("tab-a"), terms("a"));
+    assert_eq!(permit.check(), Ok(()));
+    t.control.cancel(&permit.id);
+    assert_eq!(permit.check(), Err(Refused::Cancelled));
+    let permit = t.permit(&t.origin("tab-b"), terms("b"));
+    t.wait(301);
+    assert_eq!(permit.check(), Err(Refused::Expired));
+    let origin = t.origin("tab-c");
+    let permit = t.permit(&origin, terms("c"));
+    t.revoke(&origin);
+    assert_eq!(permit.check(), Err(Refused::Revoked));
+    let permit = t.permit(&t.origin("tab-d"), terms("d"));
+    let run = permit.reserve().unwrap();
+    assert_eq!(permit.check(), Err(Refused::Used));
+    run.ended();
+}
+
+#[test]
+fn a_click_given_back_keeps_its_own_five_minutes_and_a_cancelled_one_frees_the_tab() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "a");
+    let other = open(&t.dir, &t.world);
+    let origin = t.origin("tab-b");
+    let click = |task: &str| {
+        let id = other.propose(&origin, CODEX, terms(task)).unwrap();
+        other.confirm(&id, "main").unwrap()
+    };
+    let permit = click("b");
+    t.wait(200);
+    assert_eq!(permit.reserve().err(), Some(Refused::InUse));
+    assert_eq!(permit.check(), Ok(()));
+    t.wait(150);
+    assert_eq!(permit.reserve().err(), Some(Refused::Expired));
+
+    let permit = click("c");
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| permit.reserve().err());
+        waits(&disk);
+        assert!(returns(disk, SOON, || other.cancel(&permit.id)));
+        assert_eq!(waiting.join().unwrap(), Some(Refused::InUse));
+    });
+    // Whoever still keeps the cancelled click does not hold the tab.
+    drop(click("d"));
+    drop(permit);
+    run.ended();
 }

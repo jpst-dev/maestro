@@ -740,6 +740,20 @@ pub(crate) fn remove(
 }
 
 #[cfg(test)]
+pub(crate) fn in_use(path: &str) -> bool {
+    let Ok(folder) = canonical(path) else { return false };
+    let map = REGISTRY.lock().unwrap();
+    map.get(&folder).is_some_and(|s| !s.active.is_empty() || s.unknown)
+}
+
+/// Reserves the checkout for removal, as closing it does, without other terminals.
+#[cfg(all(test, windows))]
+pub(crate) fn removing(repo: &str, path: &str, branch: Option<String>) -> Option<String> {
+    let identity = worktree_identity(repo.into(), path.into(), branch).unwrap();
+    reserve(identity, "removing", HashSet::new(), None).ok()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(windows)]
