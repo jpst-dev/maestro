@@ -553,12 +553,12 @@ export type ComposerRow = { text: string; typed: boolean; cursor: boolean };
  * "❯" logo abaixo de uma régua, e vai até a régua seguinte. Dica e sugestão
  * ficam em cinza e não contam. `null` = não deu para saber pela tela.
  */
-export function composerDraft(rows: ComposerRow[]): boolean | null {
+export function composerDraft(rows: ComposerRow[], cursorRow?: number): boolean | null {
   const rule = (r: ComposerRow | undefined) => !!r?.text.startsWith("───");
   for (let y = rows.length - 1; y > 0; y--) {
     if (!rows[y].text.startsWith("❯") || !rule(rows[y - 1])) continue;
     const size = rows.slice(y).findIndex(rule);
-    if (size < 0) return null;
+    if (size < 0 || (cursorRow !== undefined && (cursorRow < y || cursorRow >= y + size))) return null;
     const box = rows.slice(y, y + size);
     return box.some((r) => r.typed) ? true : box.some((r) => r.cursor) ? null : false;
   }
@@ -861,7 +861,7 @@ export function groupTools(tools: ToolCall[]): ToolGroup[] {
 /** Recado do maestro (ou de outra aba) para uma tarefa, pela ferramenta do app. `to` é como ela foi citada. */
 export function sentMessage(tool: ToolCall): { to: string; text: string } | null {
   if (!/^mcp__.+__send_to_session$/.test(tool.name)) return null;
-  const [to, text] = [str(tool.input.session), str(tool.input.message)];
+  const [to, text] = [str(tool.input.session_id ?? tool.input.session), str(tool.input.message)];
   return to && text ? { to, text } : null;
 }
 

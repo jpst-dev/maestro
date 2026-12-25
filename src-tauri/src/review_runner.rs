@@ -4,7 +4,7 @@
 mod builds;
 #[cfg(windows)]
 #[path = "review_job.rs"]
-mod job;
+pub(crate) mod job;
 
 use crate::{
     incoming::review_diff::{self, Diff},

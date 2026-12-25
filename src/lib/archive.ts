@@ -7,6 +7,13 @@ import type { Session } from "../types";
 import { crKind, crRef, type ChangeRequest } from "./board";
 import { isLossy, safetyLines, type Safety, type SafetyLine } from "./safety";
 
+export type ArchiveDecision = "retry" | "skip";
+export class ArchiveScriptError extends Error {
+  constructor(readonly outcome: "failed" | "timeout", message: string) {
+    super(message);
+  }
+}
+
 /** Resultado de `branch_check`: o que a branch local tem fora do PR. */
 export type BranchCheck = { exists: boolean; extra: number; commits: string[] };
 
@@ -56,11 +63,14 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * alterações, commits soltos ou arquivos locais e com a conferência completa);
  * a branch só sai se tudo nela estiver no PR. Nunca força nada.
  */
-export function archivePlan(s: Pick<Session, "worktreePath" | "branch">, safety: Safety | null, branch: BranchCheck | null): ArchivePlan {
+export function archivePlan(s: Pick<Session, "worktreePath" | "branch">, safety: Safety | null, branch: BranchCheck | null, keepReason?: string): ArchivePlan {
   const steps: Step[] = [{ done: true, text: "Fecha a sessão. A conversa do Claude fica salva." }];
   const notes: string[] = [];
   let removeWorktree = false;
-  if (s.worktreePath && safety) {
+  if (s.worktreePath && keepReason) {
+    steps.push({ done: false, text: "Mantém a pasta da worktree", detail: [keepReason] });
+    notes.push(keepReason);
+  } else if (s.worktreePath && safety) {
     const blocked = isLossy(safety) || safety.errors.length > 0 || !safety.localFilesComplete;
     removeWorktree = !blocked;
     if (removeWorktree) steps.push({ done: true, text: "Remove a pasta da worktree" });

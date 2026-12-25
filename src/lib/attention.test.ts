@@ -32,6 +32,11 @@ describe("lookOf", () => {
 });
 
 describe("applyActivity", () => {
+  it("clears the previous answer on explicit null even in the same conversation", () => {
+    const old = s({ claudeSession: "one", lastMessage: "A", summary: "old" });
+    expect(applyActivity(old, ev("working", { claudeSession: "one", summary: null, lastMessage: null }), false).summary).toBeNull();
+    expect(applyActivity(old, ev("working", { claudeSession: "one", summary: "B", lastMessage: null }), false).lastMessage).toBeNull();
+  });
   it("terminou fora da tela fica marcado e entra na fila", () => {
     const working = applyActivity(base, ev("working", { summary: "Corrige login" }), false, 1);
     expect(working).toMatchObject({ status: "working", unseen: false, summary: "Corrige login" });
@@ -106,6 +111,12 @@ describe("conversa para retomar", () => {
   it("guarda o id novo e esquece o arquivo do antigo", () => {
     const out = applyActivity(s, { ...ev, claudeSession: "c2", transcript: null }, false);
     expect([out.claudeSession, out.transcript, out.interrupted]).toEqual(["c2", null, false]);
+  });
+  it("only restores a saved Codex answer on reopening the same conversation", () => {
+    const saved = { ...s, agent: "codex" as const, lastMessage: "saved" };
+    expect(applyActivity(saved, { ...ev, claudeSession: "c1", lastMessage: null }, false).lastMessage).toBe("saved");
+    expect(applyActivity(saved, { ...ev, claudeSession: "c2", lastMessage: null }, false).lastMessage).toBeNull();
+    expect(applyActivity(saved, { ...ev, status: "working", claudeSession: "c1", lastMessage: null }, false).lastMessage).toBeNull();
   });
   it("retomada mantém o resumo; conversa nova limpa", () => {
     const withSummary = { ...s, summary: "Ajusta o frete" };

@@ -26,7 +26,7 @@ const OWNER: &str = ".maestro-owner-v1";
 
 fn remove_instance_files(dir: &std::path::Path) {
     let mut complete = true;
-    for name in ["events.jsonl", "statusline.json", "statusline.json.tmp", "settings.json", "mcp.json", "hooks.header", "github.header"] {
+    for name in ["ready", "events.jsonl", "statusline.json", "statusline.json.tmp", "settings.json", "mcp.json", "hooks.header", "github.header"] {
         if let Err(e) = std::fs::remove_file(dir.join(name))
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -198,6 +198,14 @@ impl Target {
 }
 
 struct Session {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    usage: Option<crate::worktree_close::Usage>,
+    ready: bool,
+    coordinator: Option<String>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(windows)]
+    agent: bool,
     lifetime: Lifetime,
     launch: String,
     master: Box<dyn MasterPty + Send>,
@@ -205,8 +213,45 @@ struct Session {
     child: Box<dyn Child + Send + Sync>,
 }
 
+impl Session {
+    fn automatic_ready(&self) -> bool {
+        if !self.ready || self.lifetime.state.permissions.pending(&self.lifetime.instance) { return false; }
+        #[cfg(windows)]
+        { self.job.as_ref().is_some_and(crate::review_runner::job::has_agent) }
+        #[cfg(target_os = "linux")]
+        {
+            self.child.process_id().is_some_and(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).is_ok_and(|ids| {
+                    ids.split_whitespace().any(|id| std::fs::read_link(format!("/proc/{id}/exe"))
+                        .is_ok_and(|path| path.file_name().is_some_and(|name| name == "claude")))
+                })
+            })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { false }
+    }
+
+    fn exited(&mut self, keep: bool) -> Result<(), String> {
+        #[cfg(not(windows))]
+        let _ = keep;
+        #[cfg(windows)]
+        if self.agent && let Some(job) = &self.job {
+            let raw = self.child.as_raw_handle().ok_or("Não foi possível identificar o terminal.")?;
+            // SAFETY: self.child owns the shell through the synchronous wait.
+            let shell = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(raw) };
+            crate::review_runner::job::stop_workers(job, shell, keep)?;
+        }
+        #[cfg(windows)]
+        if let (Some(usage), Some(job)) = (&mut self.usage, self.job.take()) {
+            usage.observe(job);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct PtyManager {
+    exiting: Arc<std::sync::atomic::AtomicBool>,
     opening: Arc<Mutex<HashMap<String, String>>>,
     sessions: Arc<Mutex<HashMap<String, Session>>>,
     closing: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
@@ -473,6 +518,7 @@ pub fn prompt_with_context(prompt: Option<String>, context_path: Option<&str>) -
 #[derive(serde::Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantRequest {
+    pub coordinator: Option<String>,
     pub auto_mode: serde_json::Value,
     pub system_prompt: String,
 }
@@ -658,6 +704,27 @@ pub fn existing_mcps(cwd: &std::path::Path, home: Option<&std::path::Path>) -> V
     out
 }
 
+#[cfg(windows)]
+fn open_gate(path: &std::path::Path, agent: bool, tracked: bool) -> Result<(), String> {
+    if agent && !tracked {
+        return Err("O Windows não permitiu acompanhar os processos do agente. Use o terminal manual.".into());
+    }
+    std::fs::File::create_new(path).map(|_| ()).map_err(|_| "Falha ao iniciar o terminal.".to_owned())
+}
+
+#[cfg(windows)]
+// Use the same scope but a separate pipeline. A surrounding try around dot-sourcing
+// would turn statement errors (e.g. a missing command) into the end of the profile.
+const PROFILE_LOADER: &str = r#"foreach ($__profilePath in @($PROFILE.AllUsersAllHosts,$PROFILE.AllUsersCurrentHost,$PROFILE.CurrentUserAllHosts,$PROFILE.CurrentUserCurrentHost)) {
+    if (![IO.File]::Exists($__profilePath)) { continue }
+    $__profileRunner = [powershell]::Create([System.Management.Automation.RunspaceMode]::CurrentRunspace)
+    try {
+        $__profileRunner.AddScript('. $__profilePath', $false).Invoke()
+        if ($__profileRunner.HadErrors) { [Console]::Error.WriteLine('Falha ao carregar perfil do PowerShell: ' + $__profilePath + ' - ' + $__profileRunner.Streams.Error[0]) }
+    } catch { [Console]::Error.WriteLine('Falha ao carregar perfil do PowerShell: ' + $__profilePath + ' - ' + $_.Exception.Message) }
+    finally { $__profileRunner.Dispose() }
+}; "#;
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn pty_spawn(
@@ -700,6 +767,9 @@ pub fn pty_spawn(
     if !std::path::Path::new(&cwd).is_dir() {
         return Err(format!("A pasta desta sessão não existe mais: {cwd}"));
     }
+    let mut usage = crate::worktree_close::enter(&cwd, &key, &launch)?;
+    #[cfg(windows)]
+    let gated = program.is_none();
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())?;
@@ -880,11 +950,55 @@ pub fn pty_spawn(
     cmd.env("CLAUDE_WORKSPACE_STATUSLINE", hook_path(&status_line_file, cfg!(windows)));
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    // Do not run a profile or CLI before attaching its PowerShell to the job.
+    #[cfg(windows)]
+    let ready_file = dir.join("ready");
+    #[cfg(windows)]
+    if gated {
+        let args = cmd.get_argv_mut();
+        let body = if args.len() == 2 {
+            args.push("-NoExit".into());
+            args.push("-Command".into());
+            String::new()
+        } else {
+            args.pop().unwrap().to_string_lossy().into_owned()
+        };
+        args.insert(1, "-NoProfile".into());
+        let prefix = format!(
+            "$limit = [DateTime]::UtcNow.AddSeconds(30); while (![IO.File]::Exists({})) {{ if ([DateTime]::UtcNow -gt $limit) {{ exit 1 }}; [Threading.Thread]::Sleep(20) }}; \
+             {PROFILE_LOADER}",
+            ps_quote(&ready_file.to_string_lossy()));
+        args.push(format!("{prefix}{body}").into());
+    }
     opening.commit(|| {
         let child = pair.slave.spawn_command(cmd)
             .map_err(|_| format!("Não foi possível iniciar {program}."))?;
+        usage.proven = false;
+        #[cfg(windows)]
+        let job = child.as_raw_handle().filter(|_| gated).and_then(|handle| {
+            // SAFETY: child owns the handle through this call.
+            unsafe { crate::review_runner::job::attach_handle(handle) }.ok()
+        });
+        #[cfg(windows)]
+        if gated && let Err(error) = open_gate(&ready_file, agent, job.is_some()) {
+            let mut child = child;
+            if child.kill().is_ok() && child.wait().is_ok() && job.is_none() {
+                // The bootstrap exited without allowing a profile or CLI to run.
+                usage.proven = true;
+            }
+            drop(usage);
+            return Err(error);
+        }
         lifetime.started();
-        state.sessions.lock().unwrap().insert(key.clone(), Session { lifetime, launch, master: pair.master, writer, child });
+        state.sessions.lock().unwrap().insert(key.clone(), Session {
+            usage: Some(usage), ready: false,
+            coordinator: grant.as_ref().and_then(|g| g.coordinator.clone()).filter(|owner| owner != &id),
+            #[cfg(windows)]
+            job,
+            #[cfg(windows)]
+            agent,
+            lifetime, launch, master: pair.master, writer, child,
+        });
         Ok(())
     })?;
     drop(pair.slave);
@@ -900,6 +1014,8 @@ pub fn pty_spawn(
         let app = app.clone();
         let id = id.clone();
         let sessions = state.sessions.clone();
+        let manager = state.inner().clone();
+        let stopping = state.stopping.clone();
         thread::spawn(move || {
             let mut offset = 0u64;
             let mut current = Activity::default();
@@ -921,10 +1037,18 @@ pub fn pty_spawn(
                     }
                 };
                 if exited {
-                    let removed = take_current(&mut sessions.lock().unwrap(), &key, &instance, |s| &s.lifetime.instance);
+                    let removed = {
+                        let mut map = sessions.lock().unwrap();
+                        let removed = take_current(&mut map, &key, &instance, |s| &s.lifetime.instance);
+                        if removed.is_some() { stopping.lock().unwrap().insert(key.clone()); }
+                        removed
+                    };
                     if let Some(s) = removed {
-                        drop(s);
-                        let _ = app.emit("pty://exit", ExitEvent { id: id.clone() });
+                        s.lifetime.state.revoke(&instance);
+                        match manager.complete_stop(&key, s, Ok(()), false) {
+                            Ok(()) => { let _ = app.emit("pty://exit", ExitEvent { id: id.clone() }); }
+                            Err(e) => { let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\r\n{e}\r\n") }); }
+                        }
                     }
                     break;
                 }
@@ -968,6 +1092,10 @@ pub fn pty_spawn(
                     }
                 }
                 if changed {
+                    if let Some(s) = sessions.lock().unwrap().get_mut(&key).filter(|s| s.lifetime.instance == instance) {
+                        s.ready = agent && chat && current.claude_session.is_some() &&
+                            matches!(current.status, activity::Status::Idle | activity::Status::Finished);
+                    }
                     let _ = app.emit("pty://activity", ActivityEvent { id: id.clone(), activity: current.clone() });
                 }
                 let modified = std::fs::metadata(&status_line_file).and_then(|m| m.modified()).ok();
@@ -986,6 +1114,7 @@ pub fn pty_spawn(
     }
 
     let sessions = state.sessions.clone();
+    let manager = state.inner().clone();
     let stopping = state.stopping.clone();
     thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -1009,23 +1138,33 @@ pub fn pty_spawn(
             removed
         };
         if let Some(mut s) = removed {
-            drop(s.lifetime);
-            let _ = s.child.wait();
-            stopping.lock().unwrap().remove(&key);
-            let _ = app.emit("pty://exit", ExitEvent { id });
+            s.lifetime.state.revoke(&instance);
+            let result = s.child.wait().map(|_| ()).map_err(|e| e.to_string());
+            match manager.complete_stop(&key, s, result, false) {
+                Ok(()) => { let _ = app.emit("pty://exit", ExitEvent { id }); }
+                Err(e) => { let _ = app.emit("pty://output", OutputEvent { id, data: format!("\r\n{e}\r\n") }); }
+            }
         }
     });
     Ok(true)
 }
 
 #[tauri::command]
-pub fn pty_write(window: tauri::WebviewWindow, launch: String, app: AppHandle, state: State<'_, PtyManager>, id: String, data: String, automatic: Option<bool>) -> Result<(), String> {
-    // Ninguém clicou: a pausa vale até a última tecla, mesmo se veio de outra janela.
-    if automatic == Some(true) {
-        crate::automation_pause::check(&app)?;
-    }
+#[allow(clippy::too_many_arguments)]
+pub fn pty_write(window: tauri::WebviewWindow, launch: String, app: AppHandle, state: State<'_, PtyManager>, id: String, data: String, automatic: Option<bool>, origin: Option<crate::worktree_close::Caller>) -> Result<(), String> {
     let mut sessions = state.sessions.lock().unwrap();
     let s = sessions.get_mut(&format!("{}:{id}", window.label())).filter(|s| s.launch == launch).ok_or("sessão não encontrada")?;
+    if automatic == Some(true) || origin.is_some() {
+        if let Some(call) = origin {
+            let tab = s.lifetime.state.caller_tab(call.request_id, &call.instance, window.label())
+                .ok_or("O pedido foi encerrado.")?;
+            if s.coordinator.as_ref().is_some_and(|owner| owner != &tab) {
+                return Err("A origem não é a coordenadora deste PDD.".into());
+            }
+        }
+        if !s.automatic_ready() { return Err("Agente indisponível. Confira o terminal.".into()); }
+        crate::automation_pause::check(&app)?;
+    }
     s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
     s.writer.flush().map_err(|e| e.to_string())
 }
@@ -1042,31 +1181,40 @@ pub fn pty_resize(window: tauri::WebviewWindow, launch: String, state: State<'_,
 const CLOSING: &str = "PTY_CLOSING";
 
 #[tauri::command(async)]
-pub fn pty_kill(window: tauri::WebviewWindow, launch: String, state: State<'_, PtyManager>, id: String) -> Result<(), String> {
+pub fn pty_kill(window: tauri::WebviewWindow, launch: String, state: State<'_, PtyManager>, id: String,
+    mcp: State<'_, crate::mcp::McpState>, origin: Option<crate::worktree_close::Caller>, keep_worktree: Option<bool>) -> Result<(), String> {
+    if let Some(call) = origin { call.check(&mcp, window.label())?; }
     let key = format!("{}:{id}", window.label());
-    if state.kill(&key, &launch)? {
+    if state.kill(&key, &launch, keep_worktree.unwrap_or(false))? {
         let _ = Target { window, launch }.emit("pty://exit", ExitEvent { id });
     }
     Ok(())
 }
 
 impl PtyManager {
-    fn kill(&self, key: &str, launch: &str) -> Result<bool, String> {
+    fn kill(&self, key: &str, launch: &str, keep: bool) -> Result<bool, String> {
         if self.cancel(key, launch) { return Ok(false); }
         let session = {
             let mut sessions = self.sessions.lock().unwrap();
             // The reader may already have taken this launch. Never kill its successor.
-            let Some(s) = take_current(&mut sessions, key, launch, |s| &s.launch) else { return Ok(false) };
+            let Some(s) = take_current(&mut sessions, key, launch, |s| &s.launch) else {
+                return if self.stopping.lock().unwrap().contains(key) { Err(CLOSING.into()) } else { Ok(false) };
+            };
             self.stopping.lock().unwrap().insert(key.into());
             s
         };
         session.lifetime.state.revoke(&session.lifetime.instance);
-        self.finish_stop(key, session)?;
+        self.finish_stop(key, session, keep)?;
         Ok(true)
     }
 
-    fn finish_stop(&self, key: &str, mut session: Session) -> Result<(), String> {
+    fn finish_stop(&self, key: &str, mut session: Session, keep: bool) -> Result<(), String> {
         let result = stop(&mut session).and_then(|_| session.child.wait().map(|_| ()).map_err(|e| e.to_string()));
+        self.complete_stop(key, session, result, keep)
+    }
+
+    fn complete_stop(&self, key: &str, mut session: Session, result: Result<(), String>, keep: bool) -> Result<(), String> {
+        let result = result.and_then(|_| session.exited(keep));
         if result.is_err() {
             // Preserve the revoked handle for another explicit stop, never a second process.
             let mut sessions = self.sessions.lock().unwrap();
@@ -1081,6 +1229,7 @@ impl PtyManager {
 
     fn begin(&self, key: &str, launch: &str) -> Result<Opening<'_>, String> {
         let mut opening = self.opening.lock().unwrap();
+        if self.exiting.load(std::sync::atomic::Ordering::Acquire) { return Err(CLOSING.into()); }
         let sessions = self.sessions.lock().unwrap();
         if opening.contains_key(key) || sessions.contains_key(key) {
             return Err("O terminal desta aba já está aberto.".into());
@@ -1095,24 +1244,33 @@ impl PtyManager {
     }
 
     pub fn close_window(&self, window: &str) {
-        let prefix = format!("{window}:");
+        self.close_matching(&format!("{window}:"));
+    }
+
+    pub fn shutdown(&self) {
+        self.exiting.store(true, std::sync::atomic::Ordering::Release);
+        self.close_matching("");
+        self.finish_closing();
+    }
+
+    fn close_matching(&self, prefix: &str) {
         let closing: Vec<_> = {
             let mut opening = self.opening.lock().unwrap();
-            opening.retain(|key, _| !key.starts_with(&prefix));
+            opening.retain(|key, _| !key.starts_with(prefix));
             let mut sessions = self.sessions.lock().unwrap();
             let mut stopping = self.stopping.lock().unwrap();
-            let removed: Vec<_> = sessions.extract_if(|key, _| key.starts_with(&prefix)).collect();
+            let removed: Vec<_> = sessions.extract_if(|key, _| key.starts_with(prefix)).collect();
             stopping.extend(removed.iter().map(|(key, _)| key.clone()));
             removed
         };
         if closing.is_empty() { return; }
         for (_, s) in &closing { s.lifetime.state.revoke(&s.lifetime.instance); }
-        // Never run taskkill on the window event thread. Join at app exit.
+        // Wait for the terminal and its descendants off the window thread. Join at app exit.
         let mut workers = self.closing.lock().unwrap();
         workers.retain(|w| !w.is_finished());
         for (key, session) in closing {
             let manager = self.clone();
-            workers.push(thread::spawn(move || { let _ = manager.finish_stop(&key, session); }));
+            workers.push(thread::spawn(move || { let _ = manager.finish_stop(&key, session, false); }));
         }
     }
 
@@ -1123,21 +1281,19 @@ impl PtyManager {
 
 fn stop(s: &mut Session) -> Result<(), String> {
     if matches!(s.child.try_wait(), Ok(Some(_))) { return Ok(()); }
-    // No Windows, encerra a árvore toda: matar só o shell deixaria o claude e
-    // os filhos dele vivos, com a pasta da worktree como diretório atual, e o
-    // git não conseguiria apagá-la ("Permission denied").
+    // Stop the owned shell first. complete_stop then checks its agent workers.
+    if let Err(e) = s.child.kill() && !matches!(s.child.try_wait(), Ok(Some(_))) {
+        return Err(e.to_string());
+    }
     #[cfg(windows)]
-    if let Some(pid) = s.child.process_id() {
-        let pid = pid.to_string();
-        let tree = crate::hidden_command("taskkill").args(["/T", "/F", "/PID", &pid]).output();
-        if tree.is_ok_and(|o| o.status.success()) {
-            return Ok(());
+    if s.child.process_id().is_some() {
+        for _ in 0..100 {
+            if matches!(s.child.try_wait(), Ok(Some(_))) { return Ok(()); }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        return Err("Não foi possível confirmar a saída do terminal. A pasta foi mantida.".into());
     }
-    match s.child.kill() {
-        Err(e) if !matches!(s.child.try_wait(), Ok(Some(_))) => Err(e.to_string()),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1208,9 +1364,9 @@ mod tests {
     #[test]
     fn kill_after_reader_exit_is_idempotent() {
         let state = PtyManager::default();
-        assert!(state.kill("main:id", "done").is_ok());
+        assert!(state.kill("main:id", "done", false).is_ok());
         let next = state.begin("main:id", "next").unwrap();
-        assert!(state.kill("main:id", "done").is_ok());
+        assert!(state.kill("main:id", "done", false).is_ok());
         next.commit(|| Ok(())).unwrap();
     }
 
@@ -1242,6 +1398,11 @@ mod tests {
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         let writer = pair.master.take_writer().unwrap();
         manager.sessions.lock().unwrap().insert("main:tab".into(), Session {
+            usage: None, ready: false, coordinator: None,
+            #[cfg(windows)]
+            job: None,
+            #[cfg(windows)]
+            agent: true,
             lifetime, launch: "one".into(), writer, master: pair.master, child,
         });
         rx
@@ -1251,11 +1412,243 @@ mod tests {
     fn individual_close_revokes_before_kill_and_frees_the_tab() {
         let manager = PtyManager::default();
         let rx = observe_kill(&manager);
-        assert!(!manager.kill("main:tab", "old").unwrap());
+        assert!(!manager.kill("main:tab", "old", false).unwrap());
         assert!(rx.try_recv().is_err());
-        assert!(manager.kill("main:tab", "one").unwrap());
+        assert!(manager.kill("main:tab", "one", false).unwrap());
         assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), (false, true));
         let next = manager.begin("main:tab", "two").unwrap();
+        next.commit(|| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn automatic_input_requires_live_agent_for_both_steps() {
+        let manager = PtyManager::default();
+        let _observed = observe_kill(&manager);
+        let mut sessions = manager.sessions.lock().unwrap();
+        let session = sessions.get_mut("main:tab").unwrap();
+        session.ready = true;
+        // Stale hook, but the job has no living CLI.
+        assert!(!session.automatic_ready());
+        session.ready = false;
+        assert!(!session.automatic_ready());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agent_needs_tracking_before_launch_but_manual_shell_remains_available() {
+        let gate = std::env::temp_dir().join(format!("ready-{}", crate::mcp_identity::random_id().unwrap()));
+        let blocked = open_gate(&gate, true, false).is_err() && !gate.exists();
+        if !blocked { let _ = std::fs::remove_file(&gate); }
+        open_gate(&gate, false, false).unwrap();
+        std::fs::remove_file(&gate).unwrap();
+        open_gate(&gate, true, true).unwrap();
+        std::fs::remove_file(&gate).unwrap();
+        assert!(blocked);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_failure_does_not_skip_later_commands() {
+        let file = std::env::temp_dir().join(format!("profile-{}.ps1", crate::mcp_identity::random_id().unwrap()));
+        for shell in ["powershell.exe".to_string(), find_powershell()] {
+            for failure in ["Missing-MaestroFixtureCommand", "[int]::Parse('bad')"] {
+                std::fs::write(&file, format!("$before='A'; {failure}; $after='B'; function Test-MaestroFixture {{ 'C' }}")).unwrap();
+                let command = format!("$PROFILE = @{{CurrentUserCurrentHost={}}}; {PROFILE_LOADER} [Console]::WriteLine('cli:' + $before + $after + (Test-MaestroFixture))",
+                    ps_quote(&file.to_string_lossy()));
+                let out = crate::hidden_command(&shell).args(["-NoProfile","-NonInteractive","-Command",&command]).output().unwrap();
+                std::fs::remove_file(&file).unwrap();
+                assert!(String::from_utf8_lossy(&out.stdout).contains("cli:ABC"), "{shell} {failure}");
+                if failure.starts_with("Missing-") {
+                    assert!(String::from_utf8_lossy(&out.stderr).contains(failure), "{shell} lost the original error");
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_failure_keeps_the_launcher_available() {
+        let file = std::env::temp_dir().join(format!("profile-{}.ps1", crate::mcp_identity::random_id().unwrap()));
+        for failure in ["throw 'teste'", "$ErrorActionPreference='Stop'; Write-Error 'teste'"] {
+            std::fs::write(&file, failure).unwrap();
+            let command = format!("$PROFILE = @{{CurrentUserCurrentHost={}}}; {PROFILE_LOADER} [Console]::WriteLine('fixture-cli')",
+                ps_quote(&file.to_string_lossy()));
+            let out = crate::hidden_command("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",&command]).output().unwrap();
+            std::fs::remove_file(&file).unwrap();
+            assert!(String::from_utf8_lossy(&out.stderr).contains("Falha ao carregar perfil"));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("fixture-cli"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conpty_close_must_account_for_hidden_agent_children() {
+        use crate::review_runner::job;
+        let manager = PtyManager::default();
+        let _observed = observe_kill(&manager);
+        let mut session = manager.sessions.lock().unwrap().remove("main:tab").unwrap();
+        let dir = session.lifetime.dir.clone();
+        let ready = dir.join("ready");
+        let marker = dir.join("child.pid");
+        // Use three levels, with a synthetic CLI launching a separate hidden worker.
+        use base64::Engine;
+        let fake_cli = format!(
+            "$p = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 30'; \
+             [IO.File]::WriteAllText({}, [string]$p.Id); Start-Sleep -Seconds 30", ps_quote(&marker.to_string_lossy()));
+        let encoded = base64::engine::general_purpose::STANDARD.encode(fake_cli.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+        let script = format!(
+            "while (![IO.File]::Exists({})) {{ Start-Sleep -Milliseconds 20 }}; \
+             powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}",
+             ps_quote(&ready.to_string_lossy()));
+        let mut cmd = CommandBuilder::new("powershell.exe");
+        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script]);
+        let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 120, pixel_width: 0, pixel_height: 0 }).unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let output = Arc::new(Mutex::new(String::new()));
+        let transcript = output.clone();
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 { break; }
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                if chunk.contains("\x1b[6n") { let _ = writer.write_all(b"\x1b[1;1R"); }
+                transcript.lock().unwrap().push_str(&chunk);
+            }
+        });
+        session.master = pair.master;
+        session.child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        // SAFETY: session owns this shell throughout assignment.
+        let group = unsafe { job::attach_handle(session.child.as_raw_handle().unwrap()) }.unwrap();
+        session.job = Some(group.try_clone().unwrap());
+        std::fs::write(&ready, "").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while !marker.exists() && std::time::Instant::now() < deadline { thread::sleep(Duration::from_millis(25)); }
+        if !marker.exists() {
+            job::finish(&group);
+            panic!("no child process: {}", output.lock().unwrap());
+        }
+        let initial = job::names(&group);
+        manager.sessions.lock().unwrap().insert("main:tab".into(), session);
+        let result = manager.kill("main:tab", "one", false);
+        let survivors = job::names(&group);
+        job::finish(&group);
+        result.unwrap();
+        assert_eq!(initial.iter().filter(|n| n.to_ascii_lowercase().contains("powershell.exe")).count(), 3, "{initial:?}");
+        assert!(!survivors.iter().any(|n| n.to_ascii_lowercase().contains("powershell.exe")), "unexpected survivors: {survivors:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_terminal_survives_but_hidden_worker_outside_name_list_stops() {
+        use std::process::Stdio;
+        use std::io::BufRead;
+        use std::os::windows::io::AsRawHandle;
+        use crate::review_runner::job;
+        // Simulate a launcher with an independent editor, its terminal and a detached worker.
+        use base64::Engine;
+        let temp = std::env::temp_dir().join(format!("editor-{}",crate::mcp_identity::random_id().unwrap()));
+        let editor = format!("Add-Type -AssemblyName System.Windows.Forms; $form=New-Object Windows.Forms.Form; $null=$form.Handle; \
+            $terminal=Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile -Command Start-Sleep 30'; \
+            [IO.File]::WriteAllText({}, [string]$terminal.Id); Start-Sleep 30", ps_quote(&temp.to_string_lossy()));
+        let encoded = base64::engine::general_purpose::STANDARD.encode(editor.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+        let script = format!("[Console]::ReadLine() | Out-Null; \
+            $editor=Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile -STA -EncodedCommand {encoded}'; \
+            $worker=Start-Process ping.exe -PassThru -WindowStyle Hidden -ArgumentList '-n 30 127.0.0.1'; \
+            [Console]::WriteLine([string]$worker.Id); Start-Sleep 30");
+        let mut shell = crate::hidden_command("powershell.exe").args(["-NoProfile", "-Command", &script])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // SAFETY: the shell is owned throughout the test.
+        let group = unsafe { job::attach_handle(AsRawHandle::as_raw_handle(&shell)) }.unwrap();
+        shell.stdin.take().unwrap().write_all(b"go\r\n").unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(shell.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let terminal = loop {
+            if let Ok(pid) = std::fs::read_to_string(&temp) && !pid.is_empty() { break pid; }
+            if std::time::Instant::now() >= deadline { job::finish(&group); panic!("editor fixture failed"); }
+            thread::sleep(Duration::from_millis(50));
+        };
+        std::fs::remove_file(&temp).unwrap();
+        let initial = job::names(&group);
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        let result = job::stop_workers(&group, std::os::windows::io::AsHandle::as_handle(&shell), false);
+        let after = job::names(&group);
+        job::finish(&group);
+        result.unwrap();
+        let running = |names: &[String], id: &str| names.iter().any(|n| n.ends_with(&format!("(PID {id})")));
+        assert!(running(&initial, &terminal) && running(&initial, line.trim()), "{initial:?}");
+        assert!(running(&after, &terminal) && !running(&after, line.trim()), "editor terminal {terminal}, worker {line}, before {initial:?}, after {after:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tracking_does_not_terminate_a_window_on_drop() {
+        use std::process::Stdio;
+        use std::io::BufRead;
+        use std::os::windows::io::AsRawHandle;
+        let mut child = crate::hidden_command("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command",
+                "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $form=New-Object Windows.Forms.Form; [Console]::WriteLine($form.Handle.ToInt64()); [Console]::ReadLine() | Out-Null; $form.Dispose(); [Console]::WriteLine('disposed')"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // SAFETY: the test owns this process until wait.
+        let job = unsafe { crate::review_runner::job::attach_handle(AsRawHandle::as_raw_handle(&child)) }.unwrap();
+        let mut line = String::new();
+        let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+        reader.read_line(&mut line).unwrap();
+        assert_ne!(line.trim().parse::<i64>().unwrap(), 0);
+        crate::review_runner::job::stop_workers(&job, std::os::windows::io::AsHandle::as_handle(&child), false).unwrap();
+        drop(job);
+        drop(child.stdin.take());
+        let status = child.wait().unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "disposed", "window terminated before cleanup: {status}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn isolated_review_job_ends_its_descendants() {
+        use std::process::Stdio;
+        let mut child = crate::hidden_command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "if ([Console]::ReadLine() -eq 'go') { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile -Command Start-Sleep 15' }"])
+            .stdin(Stdio::piped()).spawn().unwrap();
+        let job = crate::review_runner::job::attach(&child).unwrap();
+        child.stdin.take().unwrap().write_all(b"go\r\n").unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(crate::review_runner::job::active(&job).is_some_and(|n| n > 0));
+        assert!(!crate::review_runner::job::has_agent(&job));
+        assert!(crate::review_runner::job::finish(&job));
+        assert_eq!(crate::review_runner::job::active(&job), Some(0));
+    }
+
+    #[test]
+    fn duplicate_close_reports_in_progress_until_exit() {
+        let manager = PtyManager::default();
+        let _rx = observe_kill(&manager);
+        let (started, starting) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        manager.sessions.lock().unwrap().get_mut("main:tab").unwrap().child = Box::new(ObservedChild(Box::new(move || {
+            started.send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+        })));
+        let first = manager.clone();
+        let worker = thread::spawn(move || first.kill("main:tab", "one", false));
+        starting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let duplicate = manager.kill("main:tab", "one", false);
+        let overlap = manager.begin("main:tab", "replacement").err();
+        let independent = manager.begin("main:other", "other").is_ok();
+        resume.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), Ok(true));
+        assert_eq!(duplicate, Err(CLOSING.to_owned()));
+        assert_eq!(overlap.as_deref(), Some(CLOSING));
+        assert!(independent && starting.try_recv().is_err());
+        let next = manager.begin("main:tab", "replacement").unwrap();
+        assert_eq!(manager.kill("main:tab", "one", false), Ok(false));
         next.commit(|| Ok(())).unwrap();
     }
 
@@ -1278,6 +1671,28 @@ mod tests {
         manager.finish_closing();
         assert_eq!(overlap.as_deref(), Some(CLOSING));
         assert!(manager.begin("main:tab", "replacement").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_shutdown_reaps_open_sessions_and_settles_the_marker() {
+        let manager = PtyManager::default();
+        let rx = observe_kill(&manager);
+        let repo = crate::git::tests::temp_repo("update-stop");
+        let wt = crate::git::worktree_create(repo.to_string_lossy().into_owned(), "test".into(), None,None,None,None,None).unwrap();
+        let folder = std::path::Path::new(&wt.path).canonicalize().unwrap();
+        let marker = crate::worktree_close::marker_file(&folder).unwrap();
+        let usage = crate::worktree_close::enter(&wt.path, "main:tab", "one").unwrap();
+        manager.sessions.lock().unwrap().get_mut("main:tab").unwrap().usage = Some(usage);
+        manager.shutdown();
+        crate::worktree_close::finish_closing();
+        assert!(manager.begin("main:new","two").is_err());
+        let closed = rx.try_recv().is_ok();
+        let clean = std::fs::read(&marker).is_ok_and(|b| b == b"0");
+        manager.close_window("main");
+        manager.finish_closing();
+        std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+        assert!(closed && clean);
     }
 
     #[test]
@@ -1368,9 +1783,9 @@ mod tests {
     #[test]
     fn concessao_no_system_prompt() {
         assert!(grant_argv(None).is_empty());
-        let vazio = GrantRequest { auto_mode: serde_json::json!({}), system_prompt: "  ".into() };
+        let vazio = GrantRequest { coordinator: None, auto_mode: serde_json::json!({}), system_prompt: "  ".into() };
         assert!(grant_argv(Some(&vazio)).is_empty());
-        let g = GrantRequest { auto_mode: serde_json::json!({}), system_prompt: "Concessão da aba \"Painel\"\n".into() };
+        let g = GrantRequest { coordinator: None, auto_mode: serde_json::json!({}), system_prompt: "Concessão da aba \"Painel\"\n".into() };
         assert_eq!(grant_argv(Some(&g)), ["--append-system-prompt", "Concessão da aba 'Painel'"]);
     }
 

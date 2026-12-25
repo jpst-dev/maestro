@@ -53,19 +53,24 @@ export function needsYou(s: Pick<Session, "status" | "unseen">): boolean {
 export function applyActivity(s: Session, p: ActivityPayload, watching: boolean, now = Date.now()): Session {
   const asks = p.status === "input" || p.status === "finished" || p.status === "error";
   const entered = asks && p.status !== s.status;
+  const sameConversation = !!p.claudeSession && p.claudeSession === s.claudeSession;
+  const resumed = s.agent === "codex" && sameConversation && p.status === "idle" && !p.turnId && !p.summary &&
+    (s.status === "paused" || s.status === "idle");
   return {
     ...s,
     status: p.status,
     // Conversa retomada começa sem resumo no backend: fica o da última vez.
     // Conversa nova (/clear) traz outro id e limpa.
-    summary: p.summary ?? (p.claudeSession && p.claudeSession === s.claudeSession ? s.summary : null),
+    summary: p.summary ?? (p.status === "idle" && p.claudeSession && p.claudeSession === s.claudeSession ? s.summary : null),
     tool: p.tool,
     subagents: p.subagents,
     error: p.error,
     claudeSession: p.claudeSession ?? s.claudeSession,
     transcript: p.claudeSession && p.claudeSession !== s.claudeSession ? p.transcript : (p.transcript ?? s.transcript),
     permissionMode: p.permissionMode ?? s.permissionMode,
-    lastMessage: p.lastMessage ?? (p.claudeSession && p.claudeSession !== s.claudeSession ? null : s.lastMessage),
+    turnId: p.turnId !== undefined ? p.turnId : sameConversation ? s.turnId : null,
+    lastMessage: resumed && p.lastMessage == null ? s.lastMessage :
+      p.lastMessage !== undefined ? p.lastMessage : (p.claudeSession && !sameConversation ? null : s.lastMessage),
     interrupted: false,
     unseen: asks ? (entered ? !watching : s.unseen) : false,
     attentionAt: entered ? now : asks ? s.attentionAt : undefined,

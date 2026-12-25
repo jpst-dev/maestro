@@ -275,7 +275,13 @@ try {
   await button("Tarefas").click();
   await page.getByText(/Retome a sessão para conferir/).first().waitFor();
   assert.equal(await calls("pty_spawn"), initialSpawns);
-  await page.evaluate(()=>window.preview.activity("r6","finished","Ok"));
+  const resume = async (view, id) => {
+    await view.locator(`.task-card[data-task="${id}"] .task-open`).first().click();
+    await view.waitForFunction(id => window.__resumed?.includes(id), id);
+    await view.getByRole("button",{ name:"Tarefas", exact:true }).click();
+    await view.evaluate(id => window.preview.activity(id, "finished", "Ok"), id);
+  };
+  await resume(page, "r6");
   await button("Conferir pedido").first().press("Enter");
   const input = page.getByLabel("Pedido à sessão");
   await input.fill("/clear");
@@ -382,7 +388,7 @@ try {
     await confirm(custom, "Perguntar");
     await page.keyboard.press("Escape");
     await button("Tarefas").click();
-    await page.evaluate(()=>window.preview.activity("r1","finished","Ok"));
+    await resume(page, "r1");
     await button("Conferir pedido").first().waitFor();
     assert.equal(await calls("pty_write"), 0);
     await button("Conferir pedido").first().click();
@@ -447,7 +453,7 @@ try {
         await offline.locator(".inbox-focus").getByText(/Retomar e analisar retorno do QA/).waitFor();
         await offline.getByRole("button",{name:"Tarefas",exact:true}).click();
       }
-      await offline.evaluate(()=>window.preview.activity("r1","finished","Ok"));
+      await resume(offline, "r1");
       if (!rules) await controls.getByText(/Pedido enviado ao terminal/).first().waitFor();
       else await offline.getByText(/Voltou do QA/).first().waitFor();
     }

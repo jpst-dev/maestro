@@ -12,6 +12,25 @@ const fora: Session = { ...base, id: "x", title: "outra", work: { key: "PI-1", k
 const all = [painel, maestro, filha, fora];
 
 describe("concessão por PDD", () => {
+  it("invalidates the applied grant when the coordinator ID or approval changes", () => {
+    const applied = grantStamp(grantFor(filha, all));
+    const clone = { ...painel, id: "clone" };
+    const replacement = { ...maestro, grant: { ...maestro.grant!, coordinator: clone.id } };
+    expect(grantStamp(grantFor(filha, [clone, replacement, filha]))).not.toBe(applied);
+    expect(grantStamp(grantFor(filha, [painel, { ...maestro, grant: { ...maestro.grant!, at: at + 1 } }, filha]))).not.toBe(applied);
+  });
+
+  it("does not grant access to a bug with a matching key", () => {
+    const bug = { ...filha, work: { ...work, kind: "bug" as const } };
+    expect(grantFor(bug, [painel, maestro, bug])).toBeNull();
+  });
+
+  it("does not trust a namesake coordinator or a moved target", () => {
+    const other = { ...painel, id: "other" };
+    const list = [...all, other];
+    expect(transferGuard(other.id, filha.id, list)(list)).toBe(false);
+    expect(transferGuard(painel.id, filha.id, all)([painel, maestro, { ...filha, projectId: "other" }])).toBe(false);
+  });
   it("SessionEnd with a live shell still requires stopping the old grant before reopening", () => {
     const ended: Session = { ...filha, status: "exited", grantApplied: grantStamp(grantFor(filha, all)) };
     const revoked = all.map(s => s.id === maestro.id ? { ...maestro, grant: undefined } : s);
@@ -97,6 +116,8 @@ describe("concessão aplicada em cada abertura", () => {
     const target = { ...filha, grantApplied: stamp };
     const valid = transferGuard(sender.id, target.id, [sender, target, maestro]);
     expect(valid([sender, target, maestro, fora])).toBe(true);
+    expect(valid([sender, { ...target, grantApplied: "" }, maestro])).toBe(false);
+    expect(valid([{ ...sender, grantApplied: undefined }, target, maestro])).toBe(false);
     expect(valid([sender, target, { ...maestro, grant: null }])).toBe(false);
     expect(valid([{ ...sender, restarts: 1 }, target, maestro])).toBe(false);
     expect(valid([sender, { ...target, restarts: 1 }, maestro])).toBe(false);

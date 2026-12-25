@@ -21,13 +21,13 @@ import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
-import { displayTitle, projectsFromPaths, taskTitle } from "./lib/projects";
+import { displayTitle, samePath, projectsFromPaths, taskTitle } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
 import { applyActivity, notificationFor } from "./lib/attention";
 import { setUpdateChannel, useUpdateCheck } from "./lib/update";
 import { applyTheme, THEMES } from "./lib/theme";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
-import { addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
+import { ArchiveScriptError, type ArchiveDecision, addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
 import { followupStarted, resumeRequest } from "./lib/restore";
 import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
@@ -67,9 +67,10 @@ import { PddHeader, PddPodium, PddProgress, PddSide } from "./components/PddPage
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
-import { agentPaste, hasTrustCue, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
+import { agentPaste, hasTrustCue, parseTerminalPrompt, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CardReadNotice } from "./components/NewTaskParts";
+import { captureTask, stopTask, type CloseTarget } from "./lib/sessionClose";
 import { CloseSessionDialog, type CloseOptions } from "./components/CloseSessionDialog";
 import { newRisks, RISK_CHANGED, type Safety } from "./lib/safety";
 import { OpeningView } from "./components/OpeningView";
@@ -151,6 +152,17 @@ export default function App() {
     if (!dialogOpen) setDialogProjectId(null);
     if (!dialogOpen) setDialogSource(null);
   }, [dialogOpen]);
+  type Closing = {
+    target: CloseTarget;
+    check: () => Promise<void>;
+    origin?: Call;
+    archiveAttempt?: { script: string; outcome: "done" | "failed" | "timeout" };
+    identity?: unknown;
+    running?: boolean;
+    resolve?: (result: string) => void;
+    reject?: (error: unknown) => void;
+  };
+  const closeRequestRef = useRef<Closing | null>(null);
   const [closing, setClosing] = useState<Session | null>(null);
   /** Sessão com PR mergeado sendo arquivada (diálogo aberto). */
   const [archiving, setArchiving] = useState<Session | null>(null);
@@ -841,8 +853,10 @@ export default function App() {
   const nextReplyId = useRef(0);
   const activeReplyId = useRef<number | null>(null);
   const [replying, setReplying] = useState<{ id: number; check: () => Promise<void>; sessionId: string; cr: ChangeRequest; source: typeof reviewSource; replies: ThreadReplyInput[]; resolve: (text: string) => void; reject: (text: string) => void } | null>(null);
-  const mcpRef = useRef<(check: CheckCall) => Omit<McpContext, "sessionId">>(null!);
-  mcpRef.current = (check) => ({
+  const automationHeld = useRef(pause.held);
+  automationHeld.current = pause.held;
+  const mcpRef = useRef<(check: CheckCall, call: Call) => Omit<McpContext, "sessionId">>(null!);
+  mcpRef.current = (check, call) => ({
     projects: allProjects,
     sessions,
     meproUrl: settings.meproUrl,
@@ -871,6 +885,7 @@ export default function App() {
         plan = bugTaskPlan(card, plan, settings.meproUrl);
         if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
         const open = findCardTab(sessionsRef.current, card.key);
+        if (open && open.projectId !== sessionsRef.current.find(s => s.id === call.sessionId)?.projectId) throw Error("Tarefa indisponível neste escopo.");
         if (open) throw new Error(`a tarefa ${card.key} deste Bug em ${project.name} já tem a aba "${open.title}" (id ${open.id}). Use send_to_session.`);
       }
       return createSession(projectId, plan, target, false, undefined, checkTask);
@@ -883,15 +898,31 @@ export default function App() {
     teamTag: settings.teamTag,
     markCommitted: (id) => setSessions((prev) => prev.map((s) => (s.id === id ? markCommitted(s, Date.now()) : s))),
     transcript: transcriptItems,
+    currentSessions: () => sessionsRef.current,
+    confirmRead: async (target, count) => {
+      const from = sessions.find(s => s.id === call.sessionId);
+      if (!from || from.projectId !== target.projectId) return false;
+      const source = capture(from);
+      const dest = capture(target);
+      const approved = await ask(`Permitir que “${from.title}” leia o estado e até ${count} itens da conversa de “${target.title}” em ${dest.root ?? target.cwd}?`, {
+        title: "Leitura entre abas", okLabel: "Permitir uma vez", cancelLabel: "Não permitir",
+      }).catch(() => false);
+      if (!approved) return false;
+      await check();
+      source.check();
+      dest.check();
+      return true;
+    },
     sendText: async (id, text, from) => {
       const launch = terminalLaunch(id);
       const transfer = { from, to: id };
       setDelegations((list) => [...list, transfer]);
       try {
+        if (!launch) throw Error("Terminal indisponível.");
         const result = await deliverDelegation(from, id, text, () => sessionsRef.current,
-          () => relaunching.current.has(id) || relaunching.current.has(from) ||
-            isPermissionPending(id) || !!openRequests(id).length || hasTrustCue(terminalScreen(id)),
-          (data) => invoke("pty_write", { id, launch, data }), () => terminalDraft(id), check);
+          () => automationHeld.current || terminalLaunch(id) !== launch || relaunching.current.has(id) || relaunching.current.has(from) ||
+            isPermissionPending(id) || !!openRequests(id).length || hasTrustCue(terminalScreen(id)) || !!parseTerminalPrompt(terminalScreen(id)),
+          (data) => invoke("pty_write", { id, launch, data, automatic: true, origin: callerIdentity(call) }), () => terminalDraft(id, true), check);
         if (result === "sent") return;
         if (result === "draft") throw new Error(`${DRAFT_MESSAGE} Nada foi enviado.`);
         if (result === "uncertain") {
@@ -932,28 +963,7 @@ export default function App() {
             setReplying({ id, check, sessionId, cr: crOf(mrs[sessionId])!, source: reviewSource, replies, resolve, reject });
           })
       : undefined,
-    // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
-    // (confere o que se perderia); sem, uma pergunta simples.
-    requestClose: async (id) => {
-      const s = sessionsRef.current.find((x) => x.id === id);
-      if (!s) return "Sessão não encontrada.";
-      if (!(await confirmUnsaved([id], "Fechar a sessão"))) return `O usuário preferiu manter a sessão "${s.title}" aberta.`;
-      await check();
-      if (s.worktreePath) {
-        setClosing(s);
-        return `Pedi ao usuário, na janela do Maestro, para confirmar o fechamento de "${s.title}" e decidir se remove a worktree (o app mostra antes o que se perderia).`;
-      }
-      const ok = await ask(`O Claude de outra aba pediu para fechar a sessão "${s.title}". Fechar?`, {
-        title: "Fechar sessão",
-        kind: "warning",
-        okLabel: "Fechar",
-        cancelLabel: "Manter",
-      }).catch(() => false);
-      if (!ok) return `O usuário preferiu manter a sessão "${s.title}" aberta.`;
-      await check();
-      removeSession(id);
-      return `Sessão "${s.title}" fechada.`;
-    },
+    requestClose: id => beginClose(id, call, check),
   });
   useEffect(() => {
     const off = getCurrentWindow().listen<Call>("mcp://call", ({ payload }) => {
@@ -1139,7 +1149,7 @@ export default function App() {
    * app): arquivo com alteração só no editor pede salvar, descartar ou cancelar.
    * Falha ao salvar mantém a sessão aberta.
    */
-  const confirmUnsaved = async (ids: string[], action: string): Promise<boolean> => {
+  const confirmUnsaved = async (ids: string[], action: string, guard?: () => Promise<void>): Promise<boolean> => {
     const pending = unsavedBySession(fileTabsRef.current, ids);
     if (!pending.length) return true;
     const choice = await message(unsavedMessage(pending.flatMap((p) => p.paths), action), {
@@ -1152,6 +1162,7 @@ export default function App() {
     try {
       for (const { id } of pending) {
         const s = sessionsRef.current.find((x) => x.id === id);
+        await guard?.();
         if (s) await saveUnsaved(id, s.cwd);
       }
       return true;
@@ -1172,12 +1183,12 @@ export default function App() {
     return () => void off.then((f) => f());
   }, []);
 
-  const removeSession = (id: string) => {
+  const removeSession = (id: string, stopped = false) => {
     noteUserInput(id);
-    killTerminal(id).catch(() => {});
+    if (!stopped) killTerminal(id).catch(() => {});
     disposeTerminal(id);
     for (const n of centersRef.current[id]?.shells ?? []) {
-      killTerminal(shellId(id, n)).catch(() => {});
+      if (!stopped) killTerminal(shellId(id, n)).catch(() => {});
       disposeTerminal(shellId(id, n));
     }
     disposeCodePanel(id);
@@ -1192,81 +1203,171 @@ export default function App() {
     });
   };
 
-  // Sessão em worktree pergunta se a worktree deve ser removida.
-  const closeSession = async (id: string) => {
-    const session = sessions.find((s) => s.id === id);
-    if (!(await confirmUnsaved([id], "Fechar a sessão"))) return;
-    if (session?.worktreePath) return setClosing(session);
-    // Sem worktree o fechar é direto: com o Claude no meio de algo, pergunta antes.
-    if (session && (session.status === "working" || session.status === "input")) {
-      const doing = session.status === "working" ? "ainda está trabalhando" : "está esperando a sua resposta";
-      const ok = await ask(`O Claude ${doing} em "${session.title}". Fechar a sessão interrompe o que ele está fazendo.`, {
-        title: "Fechar a sessão?",
-        kind: "warning",
-        okLabel: "Fechar",
-        cancelLabel: "Cancelar",
-      }).catch(() => false);
-      if (!ok) return;
-    }
-    removeSession(id);
-  };
+  const callerIdentity = ({ requestId, instance }: Call) => ({ requestId, instance });
 
-  /**
-   * Remove a worktree da sessão: roda o scripts.archive do orca.yaml (se
-   * houver), encerra o Claude, desfaz os links e remove a pasta.
-   */
-  const removeWorktreeOf = async (closing: Session, project: Project, { force, skipArchive, archive, confirmed }: CloseOptions) => {
-    // O que apareceu desde a conferência que a pessoa viu interrompe a remoção.
-    const recheck = async () => {
-      const now = await invoke<Safety>("worktree_safety", { main: project.path, path: closing.worktreePath }).catch((e) => {
-        throw new Error(`${RISK_CHANGED}: não deu para conferir de novo (${String(e)}). Nada foi removido.`);
-      });
-      const risks = newRisks(confirmed, now);
-      if (risks.length) throw new Error(`${RISK_CHANGED}: ${risks.join("; ")}. Nada foi removido; confira de novo.`);
-    };
-    if (closing.worktreePath) {
-      // Antes de rodar o script e encerrar o Claude: o caso comum para aqui, com a sessão intacta.
-      await recheck();
-      // scripts.archive do orca.yaml (como no Orca): se falhar, a remoção para
-      // e o diálogo oferece remover sem ele. Comando do repositório pede aprovação.
-      if (archive && !skipArchive) {
-        let run = isTrusted(project.path, archive);
-        if (!run) {
-          run = await ask(approvalText(project.name, "antes de remover a worktree", archive), {
-            title: "Script de arquivamento do repositório",
-            kind: "warning",
-            okLabel: "Rodar",
-            cancelLabel: "Pular",
-          }).catch(() => false);
-          if (run) trustScript(project.path, archive);
-        }
-        if (run) await invoke("worktree_archive", { main: project.path, worktree: closing.worktreePath, script: archive, env: closing.env ?? null });
+  const capture = (session: Session) => captureTask(session,
+    () => sessionsRef.current.find(s => s.id === session.id),
+    () => projectsRef.current.find(p => p.id === session.projectId)?.path,
+    () => centersRef.current[session.id]?.shells ?? [], terminalLaunch);
+
+  const beginClose = async (id: string, origin?: Call, authorize?: CheckCall, archive = false): Promise<string> => {
+    const session = sessionsRef.current.find(s => s.id === id);
+    if (!session || closeRequestRef.current || relaunching.current.has(id))
+      throw Error("Sessão indisponível ou fechamento em andamento.");
+    const target = capture(session);
+    const source = origin && sessionsRef.current.find(s => s.id === origin.sessionId);
+    if (origin && (!source || source.projectId !== session.projectId || session.opening)) throw Error("Destino indisponível.");
+    const caller = source && capture(source);
+    let files = fileTabsRef.current[id];
+    const pending: Closing = { target, origin, check: async () => {
+      await authorize?.();
+      caller?.check();
+      target.check();
+      if (closeRequestRef.current !== pending || relaunching.current.has(id) ||
+          (files !== fileTabsRef.current[id] && fileTabsRef.current[id]?.some(f => f.dirty)))
+        throw Error("A tarefa mudou. Confira os arquivos e a sessão.");
+    }};
+    closeRequestRef.current = pending;
+    const kept = "A sessão foi mantida.";
+    try {
+      if (session.worktreePath && target.root) {
+        pending.identity = await invoke("worktree_identity", {
+          repo: target.root, path: session.worktreePath, branch: session.branch,
+        }).catch(() => null);
       }
-      // Encerra o Claude e os terminais da aba antes, para a pasta não estar em uso.
-      const ids = [closing.id, ...(centersRef.current[closing.id]?.shells ?? []).map((n) => shellId(closing.id, n))];
-      await Promise.all(ids.map((id) => killTerminal(id).catch(() => {})));
-      // Links da receita e pastas compartilhadas do orca.yaml são desfeitos
-      // antes, para nada do checkout principal ser apagado.
-      const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);
-      const links = [...new Set([...(closing.links ?? []), ...orca.sharedDirectories])];
-      // Confere de novo logo antes de remover, depois do script e com os processos encerrados.
-      await recheck();
-      await invoke("worktree_remove", {
-        repo: project.path,
-        path: closing.worktreePath,
-        force,
-        links,
-        root: closing.root ?? null,
-      });
+      await pending.check();
+      if (!await confirmUnsaved([id], archive ? "Arquivar a sessão" : "Fechar a sessão", pending.check)) return kept;
+      await pending.check();
+      files = fileTabsRef.current[id];
+      if (archive || session.worktreePath) {
+        return await new Promise<string>((resolve, reject) => {
+          pending.resolve = resolve;
+          pending.reject = reject;
+          if (archive) setArchiving(session);
+          else setClosing(session);
+        });
+      }
+      if (origin || session.status === "working" || session.status === "input") {
+        const label = source ? `A aba “${source.title}” pediu para fechar “${session.title}” (${session.cwd}).`
+          : `Fechar “${session.title}” interrompe o que ${agentName(session)} está fazendo.`;
+        if (!await ask(label, { title: "Fechar sessão?", kind: "warning", okLabel: "Fechar", cancelLabel: "Manter" }).catch(() => false)) return kept;
+      }
+      await finishClose(pending, false);
+      return "Sessão fechada.";
+    } finally {
+      if (closeRequestRef.current === pending) closeRequestRef.current = null;
     }
   };
 
-  const confirmClose = async (removeWorktree: boolean, opts: CloseOptions) => {
-    if (!closing) return;
-    const project = projects.find((p) => p.id === closing.projectId);
-    if (removeWorktree && project) await removeWorktreeOf(closing, project, opts);
-    removeSession(closing.id);
+  const closeSession = (id: string, archive = false) => {
+    void beginClose(id, undefined, undefined, archive).catch(e => message(String(e), { title: "Fechar sessão", kind: "warning" }));
+  };
+  const cancelClose = () => {
+    const request = closeRequestRef.current;
+    if (request?.running) return;
+    request?.resolve?.("A sessão foi mantida.");
     setClosing(null);
+    setArchiving(null);
+  };
+
+  const finishClose = async (pending: Closing, remove: boolean, opts?: CloseOptions) => {
+    const { target, check, identity } = pending;
+    const origin = pending.origin && callerIdentity(pending.origin);
+    const { session, terminals, root: repo } = target;
+    const path = session.worktreePath;
+    const project = projectsRef.current.find(p => p.id === session.projectId);
+    if (pending.running) throw Error("Encerramento em andamento.");
+    pending.running = true;
+    let token: string | undefined;
+    try {
+      await check();
+      const recheck = async () => {
+        const now = await invoke<Safety>("worktree_safety", { main: repo, path });
+        await check();
+        const risks = newRisks(opts?.confirmed ?? null, now);
+        if (risks.length) throw Error(`${RISK_CHANGED}: ${risks.join("; ")}. Nada foi removido.`);
+      };
+      if (remove) {
+        if (!identity || !opts || !project || !path || !repo ||
+            sessionsRef.current.some(s => s.id !== session.id && samePath(s.cwd, path)))
+          throw Error("Não foi possível confirmar o uso exclusivo da worktree. A pasta foi mantida.");
+        await recheck();
+        token = await invoke<string>("worktree_reserve", { repo, path, identity, terminals, origin });
+        await check();
+        const { archive } = opts;
+        const previous = pending.archiveAttempt;
+        const verifyScript = async () => {
+          const current = await invoke<OrcaConfig>("orca_config_read", { repo });
+          await check();
+          if ((previous && archive !== previous.script) || current.archive !== archive)
+            throw Error("O script de arquivamento mudou. Cancele e abra o pedido de novo.");
+        };
+        await verifyScript();
+        if (previous && previous.outcome !== "done" && opts.decision !== "skip" &&
+            !(previous.outcome === "failed" && opts.decision === "retry"))
+          throw new ArchiveScriptError(previous.outcome, "Confira o resultado do script antes de remover a pasta.");
+        if (archive && (!previous || (previous.outcome === "failed" && opts.decision === "retry"))) {
+          let run = isTrusted(repo, archive);
+          if (!run) {
+            run = await ask(approvalText(project.name, "antes de remover a worktree", archive), {
+              title: "Script de arquivamento do repositório", kind: "warning", okLabel: "Rodar", cancelLabel: "Pular",
+            });
+            await verifyScript();
+            if (run) trustScript(repo, archive);
+          }
+          if (run) {
+            // Treat an interrupted call as uncertain until the script reports completion.
+            pending.archiveAttempt = { script: archive, outcome: "timeout" };
+            try {
+              await invoke("worktree_archive", { token, main: repo, worktree: path, script: archive, env: session.env ?? null });
+              pending.archiveAttempt.outcome = "done";
+            } catch (error) {
+              const timedOut = String(error).startsWith("ARCHIVE_TIMEOUT:");
+              const outcome = timedOut ? "timeout" : "failed";
+              pending.archiveAttempt = { script: archive, outcome };
+              throw new ArchiveScriptError(outcome, String(error).replace(/^ARCHIVE_TIMEOUT:/, ""));
+            }
+          }
+        }
+      }
+      await stopTask(target, check, (id, launch) => invoke("pty_kill", { id, launch, origin, keepWorktree: !remove }));
+      if (remove && token && opts) {
+        await invoke("worktree_wait", { token, path });
+        const orca = await invoke<OrcaConfig>("orca_config_read", { repo });
+        if (orca.archive !== opts.archive) throw Error("O script de arquivamento mudou. A pasta foi mantida.");
+        const links = [...new Set([...(session.links ?? []), ...orca.sharedDirectories])];
+        await recheck();
+        await invoke("worktree_remove", { token, repo, path, force: opts.force, links, root: session.root ?? null });
+        token = undefined;
+      }
+      target.check();
+    } catch (error) {
+      pending.running = false;
+      const issue = pending.archiveAttempt?.outcome;
+      if (issue && issue !== "done" && !(error instanceof ArchiveScriptError))
+        throw new ArchiveScriptError(issue, error instanceof Error ? error.message : String(error));
+      throw error;
+    } finally {
+      if (token) await invoke("worktree_release", { token }).catch(() => {});
+    }
+    removeSession(session.id, true);
+  };
+
+  const confirmClose = async (remove: boolean, opts: CloseOptions) => {
+    const request = closeRequestRef.current;
+    if (!closing || request?.target.session !== closing) throw Error("Confirmação vencida.");
+    try {
+      await finishClose(request, remove, opts);
+      request.resolve?.(remove ? "Sessão fechada e worktree removida." : "Sessão fechada. Worktree mantida.");
+      setClosing(null);
+    } catch (e) {
+      if (request.origin) {
+        request.reject?.(e);
+        setClosing(null);
+        void message(String(e), { title: "Fechamento interrompido", kind: "warning" });
+      }
+      throw e;
+    }
   };
 
   /**
@@ -1274,7 +1375,7 @@ export default function App() {
    * só quando o plano permite (nada se perde), guarda o registro e fecha a
    * sessão. O card no ME.PRO não é tocado: depois do merge é com o QA.
    */
-  const confirmArchive = async (plan: ArchivePlan) => {
+  const confirmArchive = async (plan: ArchivePlan, decision?: ArchiveDecision) => {
     const s = archiving;
     if (!s) return;
     const project = projects.find((p) => p.id === s.projectId);
@@ -1282,12 +1383,11 @@ export default function App() {
     const notes = plan.note ? [plan.note] : [];
     let worktree: ArchivedSession["worktree"] = s.worktreePath ? "kept" : "none";
     let branch: ArchivedSession["branchState"] = s.worktreePath && s.branch ? "kept" : "none";
-    if (project && plan.removeWorktree) {
-      const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);
-      // Erro aqui (archive do orca.yaml ou git) para tudo e aparece no diálogo.
-      await removeWorktreeOf(s, project, { force: false, skipArchive: false, archive: orca.archive, confirmed: null });
-      worktree = "removed";
-    }
+    const request = closeRequestRef.current;
+    if (request?.target.session !== s) throw Error("Confirmação vencida.");
+    const orca = project && plan.removeWorktree ? await invoke<OrcaConfig>("orca_config_read", { repo: project.path }) : EMPTY_ORCA;
+    await finishClose(request, plan.removeWorktree, { force: false, decision, archive: orca.archive, confirmed: null });
+    if (plan.removeWorktree) worktree = "removed";
     if (project && plan.deleteBranch && s.branch && cr) {
       // A worktree já saiu: se a branch não puder ser apagada, arquiva assim mesmo e anota.
       try {
@@ -1302,7 +1402,7 @@ export default function App() {
       saveArchived(next).then(persisted, (e) => persistFailed("o arquivo de sessões", e));
       return next;
     });
-    removeSession(s.id);
+    request.resolve?.("Sessão arquivada.");
     setArchiving(null);
   };
   const forgetArchived = (id: string) =>
@@ -1332,7 +1432,7 @@ export default function App() {
   const requests = useDecisionRequests();
   const relaunch = (s: Session) => {
     const { id } = s;
-    if (!canRelaunch(s) || relaunching.current.has(id) || isPermissionPending(id) || openRequests(id).length ||
+    if (closeRequestRef.current?.target.session.id === id || !canRelaunch(s) || relaunching.current.has(id) || isPermissionPending(id) || openRequests(id).length ||
         delegations.some((d) => d.from === id || d.to === id)) return;
     if (!needsTerminalStop(s, terminalLaunch(id))) {
       // Sem processo, pty_kill não produziria outro evento de saída.
@@ -1800,7 +1900,7 @@ export default function App() {
     if (id === "review") revealReview(s.id);
     if (id === "return") revealReturn(s.id);
     if (id === "merge" && currentMr) void openUrl(currentMr.webUrl);
-    if (id === "archive" && (await confirmUnsaved([s.id], "Arquivar a sessão"))) setArchiving(s);
+    if (id === "archive") closeSession(s.id, true);
   };
   /** Tarefa na tela, na aba em que ela estava ou na que `show` escolher. */
   const openTask = (id: string, show?: (id: string) => void) => {
@@ -1924,7 +2024,7 @@ export default function App() {
       ...(s.card ? [{ icon: <LinkIcon />, label: s.card.tracker === "jira" ? `Abrir a issue ${s.card.key} no Jira` : `Abrir o card ${s.card.key} no ME.PRO`, onClick: () => openUrl(s.card!.url) }] : []),
       "separator",
       ...(canArchive(s, mr)
-        ? [{ icon: <ArchiveIcon />, label: "Arquivar e limpar", note: `O ${crKind(mr!.provider)} entrou: fecha a sessão, remove a worktree e a branch local`, onClick: async () => { if (await confirmUnsaved([s.id], "Arquivar a sessão")) setArchiving(s); } }]
+        ? [{ icon: <ArchiveIcon />, label: "Arquivar e limpar", note: `O ${crKind(mr!.provider)} entrou: fecha a sessão, remove a worktree e a branch local`, onClick: async () => { closeSession(s.id, true); } }]
         : []),
       { icon: <CloseIcon />, label: "Fechar a sessão", hint: shortcutLabel("W"), danger: true, onClick: () => closeSession(s.id) },
     ];
@@ -2383,7 +2483,7 @@ export default function App() {
               onMerge={(id) => void openUrl(observedCr(mrs[id])!.webUrl)}
               onArchive={async (id) => {
                 const s = sessions.find((x) => x.id === id);
-                if (s && (await confirmUnsaved([id], "Arquivar a sessão"))) setArchiving(s);
+                if (s) closeSession(s.id, true);
               }}
               menuFor={menuFor}
               onOpenMaestro={(key, story) =>
@@ -2786,7 +2886,8 @@ export default function App() {
           session={closing}
           mainPath={projects.find((p) => p.id === closing.projectId)?.path ?? closing.cwd}
           onConfirm={confirmClose}
-          onCancel={() => setClosing(null)}
+          onCancel={cancelClose}
+          from={sessions.find(s => s.id === closeRequestRef.current?.origin?.sessionId)?.title}
         />
       )}
 
@@ -2797,7 +2898,7 @@ export default function App() {
           mainPath={projects.find((p) => p.id === archiving.projectId)?.path ?? archiving.cwd}
           meproCard={mepro && meproKey(archiving) ? meproKey(archiving) : null}
           onConfirm={confirmArchive}
-          onCancel={() => setArchiving(null)}
+          onCancel={cancelClose}
         />
       )}
       {historyOf && (

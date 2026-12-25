@@ -1,14 +1,15 @@
 import { agentName, isCodex } from "./codex";
 import type { Project, Session, TaskTarget, Worktree } from "../types";
 import { samePath } from "./projects";
-import { reviewCardStatus, crFooter, crOf, observedCr, type BuildState, type ChangeState } from "./board";
+import { crFooter, crOf, observedCr, type BuildState, type ChangeState } from "./board";
 import type { ChatItem } from "./chat";
 import { commitPrefix, roundedMinutes, workedMs } from "./worktime";
 import { lookOf, LOOK_LABEL } from "./attention";
 import { EMPTY_RECIPE, recipeFromRepo, recipeToRepo, type Recipe, type RepoConfig } from "./recipe";
 import { parseSource, planTask, type SourceOptions, type TaskPlan } from "./source";
 import { MAESTRO_PROJECT_ID } from "./maestro";
-import { originLabel, staleGrant } from "./grant";
+import { EDITION } from "./edition";
+import { originLabel, staleGrant, canTransfer } from "./grant";
 import { meproKey } from "./mepro";
 import type { Classified } from "./work";
 
@@ -39,6 +40,8 @@ export type McpContext = {
   /** Cola a mensagem de outro agente no Claude da sessão (sempre como colagem) e manda. */
   sendText?: (id: string, text: string, fromId: string) => Promise<void>;
   /** Pede ao usuário, na janela do app, para fechar a sessão; diz o que aconteceu. */
+  currentSessions?: () => Session[];
+  confirmRead?: (target: Session, count: number) => Promise<boolean>;
   requestClose?: (id: string) => Promise<string>;
   /** Sigla do time nos commits de card (Configurações › Conexões › ME.PRO). */
   teamTag?: string;
@@ -141,23 +144,37 @@ export function withInstructions(context: string | null, instructions: string, p
 }
 
 
-/** Sessão pelo id, chave do card, título exato ou parte do título. */
-export function findSession(arg: unknown, sessions: Session[]): Session | null {
-  const q = str(arg).toLowerCase();
-  if (!q) return null;
-  return (
-    sessions.find((s) => s.id === str(arg)) ??
-    sessions.find((s) => s.card?.key.toLowerCase() === q) ??
-    sessions.find((s) => s.title.toLowerCase() === q) ??
-    sessions.find((s) => s.title.toLowerCase().includes(q)) ??
-    null
-  );
+function matches(arg: unknown, sessions: Session[], exact = false) {
+  const query = str(arg);
+  if (!query) return [];
+  const id = sessions.filter(s => s.id === query);
+  if (exact || id.length || /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(query)) return id;
+  const q = query.toLowerCase();
+  const full = sessions.filter(s => s.card?.key.toLowerCase() === q || s.title.toLowerCase() === q);
+  return full.length ? full : sessions.filter(s => s.title.toLowerCase().includes(q));
 }
 
-const sessionNotFound = (arg: unknown, ctx: McpContext): ToolResult => ({
-  ok: false,
-  text: `Sessão "${str(arg)}" não encontrada. Sessões: ${ctx.sessions.map((s) => (s.card ? `${s.card.key} (${s.title})` : s.title)).join(", ") || "nenhuma"}.`,
-});
+export function findSession(arg: unknown, sessions: Session[]): Session | null {
+  const found = matches(arg, sessions);
+  return found.length === 1 ? found[0] : null;
+}
+
+function visible(ctx: McpContext, send = false) {
+  const from = ctx.sessions.find(s => s.id === ctx.sessionId);
+  if (!from || (!EDITION.codex && isCodex(from))) return [];
+  return ctx.sessions.filter(s => (EDITION.codex || !isCodex(s)) && (
+    s.id === from.id ||
+    (s.projectId === from.projectId && from.projectId !== MAESTRO_PROJECT_ID && ctx.projects.some(p => p.id === from.projectId)) ||
+    (send && canTransfer(from, s, ctx.sessions))
+  ));
+}
+
+function resolveTarget(args: Record<string, unknown>, ctx: McpContext, send = false): Session | ToolResult {
+  const exact = "session_id" in args;
+  const found = exact && "session" in args ? [] : matches(exact ? args.session_id : args.session, visible(ctx, send), exact);
+  if (found.length === 1) return found[0];
+  return { ok: false, text: found.length ? "Sessão ambígua. Informe session_id." : "Sessão indisponível. Confira list_sessions." };
+}
 
 /** PR/MR da sessão em poucas palavras, para o Claude acompanhar sem abrir o quadro. */
 function prOf(s: Session, ctx: McpContext) {
@@ -204,36 +221,31 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       };
 
     case "list_sessions":
-      return {
-        ok: true,
-        text: json(
-          ctx.sessions.map((s) => ({
-            project: ctx.projects.find((p) => p.id === s.projectId)?.name,
-            title: s.title,
-            status: LOOK_LABEL[lookOf(s)],
-            summary: s.summary ?? null,
-            branch: s.branch,
-            folder: s.cwd,
-            card: s.card?.key ?? null,
-            parent: s.parent ?? null,
-            work: s.work ?? null,
-            kind: s.kind ?? null,
-            agent: agentName(s),
-            board: reviewCardStatus(s, ctx.changes?.[s.id], ctx.builds?.[s.id]).label,
-            pr: prOf(s, ctx),
-            thisSession: s.id === ctx.sessionId || undefined,
-          })),
-        ),
-      };
+      return { ok: true, text: json(visible(ctx).map(s => ({
+        id: s.id, title: s.title, status: LOOK_LABEL[lookOf(s)], agent: agentName(s),
+        thisSession: s.id === ctx.sessionId || undefined,
+      }))) };
 
     case "read_session": {
-      const s = findSession(args.session, ctx.sessions);
-      if (!s) return sessionNotFound(args.session, ctx);
+      let s = resolveTarget(args, ctx);
+      if ("ok" in s) return s;
       const last = Math.min(Math.max(Number(args.last) || 12, 1), 60);
-      const items = ctx.transcript?.(s.id) ?? [];
+      if (s.id !== ctx.sessionId) {
+        if (!await ctx.confirmRead?.(s, last)) return { ok: false, text: "Leitura não autorizada." };
+        const current = ctx.currentSessions?.() ?? ctx.sessions;
+        const approved = s;
+        const now = current.find(tab => tab.id === approved.id);
+        if (!now || now.projectId !== s.projectId || now.restarts !== s.restarts || now.cwd !== s.cwd ||
+            now.agent !== s.agent || now.claudeSession !== s.claudeSession || now.turnId !== s.turnId ||
+            now.summary !== s.summary || now.work?.key !== s.work?.key || now.work?.kind !== s.work?.kind)
+          return { ok: false, text: "A sessão mudou. Confirme novamente a leitura." };
+        s = now;
+      }
+      const items = isCodex(s) ? [] : ctx.transcript?.(s.id) ?? [];
+      const projectId = s.projectId;
       const head = json({
         title: s.title,
-        project: ctx.projects.find((p) => p.id === s.projectId)?.name,
+        project: ctx.projects.find((p) => p.id === projectId)?.name,
         status: LOOK_LABEL[lookOf(s)],
         summary: s.summary ?? null,
         tool: s.tool ?? null,
@@ -248,7 +260,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       });
       // Aba do Codex: o app não lê o histórico dele; vale o último pedido e a última resposta (hooks).
       const codexTalk = isCodex(s) && (s.summary || s.lastMessage)
-        ? [s.summary && `Último pedido: ${s.summary}`, s.lastMessage && `Última resposta do Codex:\n${s.lastMessage}`].filter(Boolean).join("\n\n")
+        ? [s.summary && `Último pedido: ${s.summary}`, s.lastMessage && `Última resposta do Codex:\n${s.lastMessage}`].filter(Boolean).slice(-last).join("\n\n")
         : null;
       const talk = items.length
         ? conversationText(items, last)
@@ -261,8 +273,8 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     }
 
     case "send_to_session": {
-      const s = findSession(args.session, ctx.sessions);
-      if (!s) return sessionNotFound(args.session, ctx);
+      const s = resolveTarget(args, ctx, true);
+      if ("ok" in s) return s;
       const message = str(args.message);
       if (!message) return { ok: false, text: "Informe a mensagem." };
       if (s.id === ctx.sessionId) return { ok: false, text: "Essa é a própria sessão." };
@@ -278,7 +290,8 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       const stale = [from, s].find((tab) => staleGrant(tab, ctx.sessions));
       if (stale)
         return { ok: false, text: `A sessão "${stale.title}" ainda está com uma concessão do PDD que não vale mais. Confira a aplicação em Permissões, na conversa do maestro.` };
-      const origin = originLabel(from);
+      if (!canTransfer(from, s, ctx.sessions)) return { ok: false, text: "Repasse fora do escopo autorizado." };
+      const origin = originLabel(from).replace(/[\r\n\x1b]/g, " ");
       try {
         // A marca em linha própria deixa o texto sempre com várias linhas: o
         // Claude Code o mostra como colagem, nunca como digitado pelo usuário.
@@ -338,8 +351,8 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     }
 
     case "close_task": {
-      const s = findSession(args.session, ctx.sessions);
-      if (!s) return sessionNotFound(args.session, ctx);
+      const s = resolveTarget(args, ctx);
+      if ("ok" in s) return s;
       if (s.id === ctx.sessionId) return { ok: false, text: "Não dá para fechar a própria sessão por aqui; o usuário fecha pela aba." };
       if (!ctx.requestClose) return { ok: false, text: "Não disponível." };
       return { ok: true, text: await ctx.requestClose(s.id) };
@@ -411,6 +424,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       const own = parent && parent !== base.card?.key ? parent : null;
       // Uma aba por card: a que já existe recebe o pedido por send_to_session.
       const dup = base.card && ctx.sessions.find((s) => s.card?.key === base.card!.key);
+      if (dup && !visible(ctx).includes(dup)) return { ok: false, text: "Não foi possível abrir a tarefa neste escopo." };
       if (dup) return { ok: false, text: `Já existe uma aba para ${dup.card!.key}: "${dup.title}" (id ${dup.id}). Use send_to_session.` };
       const plan: TaskPlan = {
         ...base,
@@ -424,6 +438,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       let target: TaskTarget;
       if (where === "main") {
         const busy = ctx.sessions.find((s) => s.projectId === project.id && !s.worktreePath && s.kind !== "maestro");
+        if (busy && !visible(ctx).includes(busy)) return { ok: false, text: "Pasta principal indisponível." };
         if (busy) return { ok: false, text: `A pasta principal de ${project.name} já está em uso pela aba "${busy.title}". Use where: "worktree".` };
         target = { kind: "main" };
       } else if (where === "worktree")

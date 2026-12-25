@@ -52,6 +52,9 @@ pub struct Permissions {
 const RELEASES_ALL: [&str; 6] = ["SessionStart", "Interrupt", "Stop", "StopFailure", "UserPromptSubmit", "SessionEnd"];
 
 impl Permissions {
+    pub(crate) fn pending(&self, instance: &str) -> bool {
+        self.open.lock().map_or(true, |open| open.values().any(|(o, _)| o.instance == instance))
+    }
     /// Hook de uma sessão. `PermissionRequest`: segura até decidir, soltar ou
     /// passar `hold` e devolve o corpo da resposta (`None` = sem decisão).
     pub fn on_hook(&self, origin: &Origin, ev: &Value, hold: Duration, notify: &dyn Fn(Notice)) -> Option<String> {

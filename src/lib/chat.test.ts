@@ -507,6 +507,11 @@ describe("composerDraft", () => {
     expect(composerDraft([rule, row("❯\u00a0"), rule, footer])).toBe(false);
     expect(composerDraft([rule, row('❯ Try "fix lint errors"'), rule, footer])).toBe(false);
   });
+  it("recusa a caixa antiga quando o cursor está fora dela", () => {
+    const rows = [rule, row("❯ "), rule, row("PS>")];
+    expect(composerDraft(rows, 3)).toBeNull();
+    expect(composerDraft(rows, 1)).toBe(false);
+  });
   it("não confunde um pedido antigo com a caixa", () => {
     expect(composerDraft([row("❯ pedido antigo", true), row(""), rule, row("❯ "), rule, footer])).toBe(false);
   });

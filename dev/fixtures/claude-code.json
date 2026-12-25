@@ -1,4 +1,9 @@
 {
+  "twoTurns": [
+    { "hook_event_name": "UserPromptSubmit", "prompt": "Review", "session_id": "sample", "prompt_id": "a" },
+    { "hook_event_name": "Stop", "last_assistant_message": "Answer A", "session_id": "sample", "prompt_id": "a" },
+    { "hook_event_name": "UserPromptSubmit", "prompt": "Review", "session_id": "sample", "prompt_id": "b" }
+  ],
   "instanceHooks": [
     { "hook_event_name": "SessionStart", "session_id": "sample-a", "source": "startup" },
     { "hook_event_name": "SessionStart", "session_id": "sample-b", "source": "resume" }
