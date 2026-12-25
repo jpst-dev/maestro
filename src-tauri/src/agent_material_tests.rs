@@ -36,7 +36,7 @@ impl Project {
         fs::write(path, bytes).unwrap();
     }
     pub fn survey(&self) -> Result<Survey, Cause> {
-        Survey::new(&self.root, LIMITS)
+        Survey::new(&self.root, LIMITS, &|| true)
     }
     pub fn copy(&self) -> Material {
         self.survey().unwrap().copy(&self.base, "run-1", &|| true).unwrap()
@@ -236,6 +236,7 @@ fn a_project_over_the_limits_is_refused_by_the_survey() {
                 bytes,
                 each: 100,
             },
+            &|| true,
         )
         .map(|_| ())
     };
@@ -250,6 +251,7 @@ fn a_project_over_the_limits_is_refused_by_the_survey() {
             bytes: 10,
             each: 100,
         },
+        &|| true,
     )
     .unwrap();
     p.write("b.txt", "123456");
@@ -262,7 +264,10 @@ fn a_folder_that_git_can_not_list_is_refused() {
     let p = Project::new("not-git");
     fs::remove_dir_all(p.root.join(".git")).unwrap();
     assert_eq!(p.survey().err(), Some(Cause::Material));
-    assert_eq!(Survey::new(&p.root.join("missing"), LIMITS).err(), Some(Cause::Folder));
+    assert_eq!(
+        Survey::new(&p.root.join("missing"), LIMITS, &|| true).err(),
+        Some(Cause::Folder)
+    );
 }
 
 #[test]
@@ -478,7 +483,7 @@ fn what_is_behind_a_junction_does_not_count_for_the_limits() {
     }
     p.write("ok.js", "ok\n");
     junction(&p.root.join("linked"), &outside);
-    assert!(Survey::new(&p.root, Limits { files: 1, ..LIMITS }).is_ok());
+    assert!(Survey::new(&p.root, Limits { files: 1, ..LIMITS }, &|| true).is_ok());
 }
 
 #[cfg(windows)]
@@ -512,7 +517,244 @@ fn a_link_to_a_file_is_not_followed() {
     let outside = p.root.with_file_name("fora.txt");
     fs::write(&outside, "MARCA-FORA\n").unwrap();
     std::os::unix::fs::symlink(&outside, p.root.join("a.js")).unwrap();
+    p.write("ok.js", "ok\n");
     let m = p.copy();
-    assert!(files(&m).is_empty());
+    assert_eq!(files(&m), ["ok.js"]);
     assert_eq!(gap(&m, Gap::Link), ["a.js"]);
+}
+
+#[cfg(unix)]
+fn junction(link: &Path, to: &Path) {
+    std::os::unix::fs::symlink(to, link).unwrap();
+}
+
+#[test]
+fn a_folder_that_becomes_a_link_in_the_middle_of_the_copy_is_not_followed() {
+    let p = Project::new("swapped-middle");
+    let outside = p.root.with_file_name("outside");
+    fs::create_dir_all(&outside).unwrap();
+    for name in ["a.js", "b.js"] {
+        p.write(&format!("src/{name}"), "dentro\n");
+        fs::write(outside.join(name), "MARCA-FORA\n").unwrap();
+    }
+    let calls = Cell::new(0);
+    let m = p.survey().unwrap().copy(&p.base, "run-1", &|| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            fs::remove_dir_all(p.root.join("src")).unwrap();
+            junction(&p.root.join("src"), &outside);
+        }
+        true
+    });
+    let m = m.unwrap();
+    assert_eq!(files(&m), ["src/a.js"]);
+    assert_eq!(gap(&m, Gap::Link), ["src"]);
+}
+
+/// Windows does not rename a folder with an open file.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_becomes_a_link_while_a_file_is_read_is_noticed() {
+    let p = Project::new("swapped-reading");
+    let outside = p.root.with_file_name("outside");
+    fs::create_dir_all(&outside).unwrap();
+    p.write("src/a.js", "dentro\n");
+    let source = p.survey().unwrap().source;
+    let read = source.read("src/a.js", 100, &|| {
+        if !crate::prepare::is_link(&p.root.join("src")) {
+            fs::rename(p.root.join("src"), p.root.with_file_name("old")).unwrap();
+            junction(&p.root.join("src"), &outside);
+        }
+    });
+    assert!(matches!(read, Found::Out(Gap::Link)));
+}
+
+#[test]
+fn more_names_of_secrets_stay_out_and_ordinary_code_does_not() {
+    let p = Project::new("more-secrets");
+    let mut secrets = vec![
+        "credentials.json",
+        "secrets.json",
+        "Secrets.JSON",
+        ".aws/config",
+        "home/.aws/credentials",
+        ".pgpass",
+        "AuthKey.p8",
+        "prod.env.local",
+        "app.env.json",
+        "credentials.json.bak",
+        "secrets.json.old",
+        "cert.pem.bak",
+        ".npmrc.old",
+        "a.key.old.bak",
+    ];
+    // Git for Windows sees the two spellings as one file.
+    if cfg!(windows) {
+        secrets.retain(|name| *name != "Secrets.JSON");
+    }
+    let mut ordinary = vec![
+        "aws/client.js",
+        "config/prod.env.js",
+        "credentials.ts",
+        "docs/.awsome.md",
+        "notes.old",
+        "secrets.json.ts",
+        "src/vite.env.d.ts",
+        "user-secrets.json.md",
+    ];
+    for name in secrets.iter().chain(&ordinary) {
+        p.write(name, "MARCA\n");
+    }
+    p.git(&["add", "-f", "."]);
+    let m = p.copy();
+    ordinary.sort_unstable();
+    secrets.sort_unstable();
+    assert_eq!(files(&m), ordinary);
+    assert_eq!(gap(&m, Gap::Secret), secrets);
+}
+
+#[test]
+fn a_project_with_nothing_to_copy_is_refused_by_the_survey() {
+    let p = Project::new("nothing");
+    assert_eq!(p.survey().err(), Some(Cause::Material), "empty");
+    p.write(".env", "x\n");
+    p.write("big.txt", vec![b'a'; LIMITS.each as usize + 1]);
+    assert_eq!(p.survey().err(), Some(Cause::Material), "nothing that can be copied");
+    p.write("a.js", "x\n");
+    assert!(p.survey().is_ok());
+}
+
+#[test]
+fn listing_a_partial_clone_never_reaches_its_origin() {
+    let p = Project::new("partial");
+    p.write("in/a.js", "x\n");
+    p.write("out/.gitignore", "*.gen\n");
+    p.write("out/deep/b.js", "x\n");
+    p.git(&["add", "."]);
+    p.git(&["commit", "-q", "-m", "two folders"]);
+    p.git(&["config", "uploadpack.allowFilter", "true"]);
+    p.git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let url = format!(
+        "file:///{}",
+        p.root.to_str().unwrap().replace('\\', "/").trim_start_matches('/')
+    );
+    let clone = |name: &str| {
+        let root = p.root.with_file_name(name);
+        p.git(&[
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--filter=blob:none",
+            &url,
+            root.to_str().unwrap(),
+        ]);
+        let clone = Project {
+            base: root.with_file_name("copies"),
+            root,
+        };
+        clone.git(&["sparse-checkout", "set", "--cone", "in"]);
+        clone.git(&["checkout", "-q"]);
+        // Git reads the ignore file that is not on the disk from the objects.
+        clone.write("out/generated.gen", "x\n");
+        clone.write("out/new.js", "x\n");
+        std::mem::ManuallyDrop::new(clone)
+    };
+    let objects = |root: &Path| {
+        fn count(dir: &Path) -> usize {
+            let entries = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path());
+            entries.map(|path| if path.is_dir() { count(&path) } else { 1 }).sum()
+        }
+        count(&root.join(".git/objects"))
+    };
+    let free = clone("free");
+    let before = objects(&free.root);
+    free.git(&["ls-files", "--others", "--exclude-standard"]);
+    assert!(
+        objects(&free.root) > before,
+        "Git did not fetch, so this proves nothing"
+    );
+    let guarded = clone("guarded");
+    let before = objects(&guarded.root);
+    let m = guarded.copy();
+    assert_eq!(objects(&guarded.root), before, "it went to the origin");
+    // What may be ignored is not copied.
+    assert_eq!(files(&m), ["in/a.js"]);
+    assert_eq!(gap(&m, Gap::Unreadable), ["out/generated.gen", "out/new.js"]);
+}
+
+/// Writes the file after some seconds, from the child of a child, unless it is ended.
+fn slow(mark: &Path) -> std::process::Command {
+    let mark = mark.file_name().unwrap().to_str().unwrap();
+    let mut cmd = if cfg!(windows) {
+        let mut cmd = crate::hidden_command("cmd");
+        let wait = format!("ping -n 4 127.0.0.1 >nul & echo x>{mark}");
+        cmd.args(["/d", "/c", "cmd", "/d", "/c", &wait]);
+        cmd
+    } else {
+        let mut cmd = crate::hidden_command("sh");
+        cmd.args(["-c", &format!("sleep 3; echo x > {mark}")]);
+        cmd
+    };
+    cmd.current_dir(std::env::temp_dir());
+    cmd
+}
+
+#[test]
+fn a_git_that_does_not_answer_is_ended_by_the_deadline_or_a_cancellation() {
+    let marks = ["deadline", "cancelled"].map(|name| {
+        let mark = std::env::temp_dir().join(format!("maestro-slow-{name}-{}", std::process::id()));
+        let _ = fs::remove_file(&mark);
+        let since = std::time::Instant::now();
+        let soon = Duration::from_millis(300);
+        let (alive, patience): (&dyn Fn() -> bool, _) = match name {
+            "deadline" => (&|| true, soon),
+            _ => (&|| since.elapsed() < soon, Duration::from_secs(60)),
+        };
+        let expected = if name == "deadline" {
+            Cause::Material
+        } else {
+            Cause::Stopped
+        };
+        assert_eq!(output(slow(&mark), alive, patience), Err(expected));
+        assert!(
+            since.elapsed() < Duration::from_millis(2500),
+            "{name}: {:?}",
+            since.elapsed()
+        );
+        mark
+    });
+    std::thread::sleep(Duration::from_secs(5));
+    for mark in marks {
+        let left = mark.exists();
+        let _ = fs::remove_file(&mark);
+        assert!(!left, "it kept working: {}", mark.display());
+    }
+}
+
+#[test]
+fn the_output_of_git_only_counts_when_it_succeeds() {
+    let p = Project::new("output");
+    let git = |args: &[&str]| {
+        let mut cmd = crate::hidden_command("git");
+        cmd.args(args).current_dir(&p.root);
+        output(cmd, &|| true, Duration::from_secs(30))
+    };
+    assert_eq!(git(&["rev-parse", "--is-inside-work-tree"]), Ok(b"true\n".to_vec()));
+    assert_eq!(git(&["rev-parse", "HEAD", "missing"]), Err(Cause::Material));
+}
+
+#[test]
+fn a_cancelled_survey_stops() {
+    let p = Project::new("survey-cancelled");
+    // Many more files than the times it asks while Git works.
+    for n in 0..400 {
+        p.write(&format!("{n}.js"), "x\n");
+    }
+    assert_eq!(Survey::new(&p.root, LIMITS, &|| false).err(), Some(Cause::Stopped));
+    let calls = Cell::new(0);
+    let all = Survey::new(&p.root, LIMITS, &|| {
+        calls.set(calls.get() + 1);
+        true
+    });
+    assert!(all.is_ok() && calls.get() >= 400, "asked {} times", calls.get());
 }

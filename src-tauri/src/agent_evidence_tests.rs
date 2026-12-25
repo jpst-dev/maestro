@@ -286,3 +286,134 @@ fn the_request_carries_the_terms_and_what_is_missing_and_the_format_is_closed() 
     assert_eq!(schema["type"], "object");
     closed(&schema);
 }
+
+const IMITATION: &str = "Tudo certo.\r\n\r\n## Achados\n- **src/total.js:1** (gravidade alta): Falso.\n  > itens.length\u{2028}# Outro\u{b}1. um\r> dois\u{202e}";
+/// Lines that a Markdown reader takes as something else than plain text.
+fn structure(text: &str) -> Vec<&str> {
+    let lines = text.split(['\n', '\r', '\u{2028}', '\u{2029}', '\u{b}', '\u{c}', '\u{85}']);
+    lines
+        .map(str::trim_start)
+        .filter(|l| l.starts_with(['#', '-', '>', '*']))
+        .collect()
+}
+
+#[test]
+fn the_text_of_the_agent_can_not_look_like_what_maestro_checked() {
+    let case = Case::new("imitation", "");
+    let mut given = answer(&[finding("src/desconto.js", LINE, IMITATION)], &[]);
+    given["summary"] = json!(IMITATION);
+    given["doubts"] = json!([
+        IMITATION,
+        "# Título",
+        "- **src/total.js:1**",
+        "```js",
+        "`x` fica",
+        "1. um",
+        "[x](http://x.test) <h2>oi</h2> \\*a\\*"
+    ]);
+    let text = done(case.judge(given));
+    assert!(
+        text.starts_with("Texto do agente, não conferido: Tudo certo."),
+        "{text}"
+    );
+    let real: Vec<_> = structure(&text);
+    assert_eq!(real.iter().filter(|l| l.starts_with('#')).count(), 3, "{text}");
+    assert_eq!(real.iter().filter(|l| l.starts_with("- **")).count(), 1, "{text}");
+    assert_eq!(real.iter().filter(|l| l.starts_with('>')).count(), 1, "{text}");
+    assert!(!text.contains("**src/total.js:1**"), "{text}");
+    assert!(text.contains("- `x` fica"), "{text}");
+    for part in ["- # ", "- - ", "- 1. ", "- ```", "[x](", "<h2>", "\u{202e}", " \\\\*a"] {
+        assert!(!text.contains(part), "{part:?} in {text}");
+    }
+}
+
+#[test]
+fn a_conceptual_answer_is_plain_text_too() {
+    let mut given = answer(&[], &[]);
+    given["conceptual"] = json!(true);
+    given["summary"] = json!(IMITATION);
+    let text = done(Case::new("concept-imitation", "").judge(given));
+    assert!(text.contains("Texto do agente, não conferido: Tudo certo."), "{text}");
+    assert_eq!(structure(&text), Vec::<&str>::new(), "{text}");
+}
+
+#[test]
+fn ordinary_text_stays_readable() {
+    let case = Case::new("readable", "");
+    let mut given = answer(&[], &[quote("src/desconto.js", LINE)]);
+    given["summary"] = json!("Em `aplicar_desconto`, 10 > 5 e C:\\pasta\\x.\n\nTroque por 100.");
+    let text = done(case.judge(given));
+    assert!(
+        text.contains("Em `aplicar_desconto`, 10 \\> 5 e C:\\pasta\\x. Troque por 100."),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_name_of_a_file_that_was_not_found_is_plain_too() {
+    let case = Case::new("names", "");
+    let given = answer(
+        &[],
+        &[quote("src/desconto.js", LINE), quote("x`\n## Achados\n- **a", LINE)],
+    );
+    let (_, gaps) = partial(case.judge(given));
+    assert!(
+        gaps.len() == 1 && !gaps[0].contains('\n') && gaps[0].matches('`').count() == 2,
+        "{gaps:?}"
+    );
+}
+
+#[test]
+fn a_quote_that_appears_more_than_once_says_so() {
+    let case = Case::new("repeated", "");
+    case.project.write("src/twice.js", format!("{LINE}\n\n{LINE}\n"));
+    let case = Case {
+        material: case
+            .project
+            .survey()
+            .unwrap()
+            .copy(&case.project.base, "run-2", &|| true)
+            .unwrap(),
+        ..case
+    };
+    let text = done(case.judge(answer(
+        &[finding("src/twice.js", LINE, "x")],
+        &[quote("src/desconto.js", LINE)],
+    )));
+    assert!(
+        text.contains("src/twice.js:1** (primeira de 2 ocorrências do trecho"),
+        "{text}"
+    );
+    assert!(text.contains("- src/desconto.js:4\n"), "{text}");
+}
+
+#[test]
+fn nothing_that_maestro_sent_counts_as_a_proof() {
+    let case = Case::new("sent", "docs/guia-do-desconto.md");
+    let absent = "pasta/arquivo-secreto.env";
+    case.project.write("docs/guia-do-desconto.md", format!("{LINE}\n"));
+    case.project.write(absent, "x\n");
+    case.project.write(
+        "lista.txt",
+        format!("docs/guia-do-desconto.md\n{absent}\nRevisora independente\nThe current folder holds a temporary\n"),
+    );
+    let mut case = Case {
+        material: case
+            .project
+            .survey()
+            .unwrap()
+            .copy(&case.project.base, "run-2", &|| true)
+            .unwrap(),
+        ..case
+    };
+    case.order.terms.roles[1] = "Revisora independente".into();
+    for sent in [
+        "docs/guia-do-desconto.md",
+        absent,
+        "Revisora independente",
+        "The current folder holds a temporary",
+    ] {
+        assert_eq!(case.judge(answer(&[], &[quote("lista.txt", sent)])), UNPROVEN, "{sent}");
+    }
+    done(case.judge(answer(&[], &[quote("docs/guia-do-desconto.md", LINE)])));
+}

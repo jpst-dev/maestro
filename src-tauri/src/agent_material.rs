@@ -7,9 +7,16 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{RecvTimeoutError, channel},
+    time::{Duration, Instant},
 };
+
+/// For each command of Git.
+const PATIENCE: Duration = Duration::from_secs(30);
+const PACE: Duration = Duration::from_millis(20);
+/// Names of files that Git may list.
+const LIST: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct Limits {
@@ -43,24 +50,46 @@ fn note(gaps: &mut Gaps, gap: Gap, path: &str) {
 
 /// By name only. A secret inside ordinary code is not detected.
 fn secret(path: &str) -> bool {
-    const ENDS: [&str; 9] = [
+    const ENDS: [&str; 10] = [
         ".env",
         ".pem",
         ".key",
         ".pfx",
         ".p12",
+        ".p8",
         ".ppk",
         ".jks",
         ".keystore",
         ".kdbx",
     ];
     const STARTS: [&str; 5] = [".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-    const NAMES: [&str; 5] = [".npmrc", ".netrc", "_netrc", ".pypirc", ".git-credentials"];
+    const NAMES: [&str; 9] = [
+        ".npmrc",
+        ".netrc",
+        "_netrc",
+        ".pypirc",
+        ".pgpass",
+        ".git-credentials",
+        ".aws",
+        "credentials.json",
+        "secrets.json",
+    ];
+    /// `prod.env.js` is ordinary code that reads the variables.
+    const CODE: [&str; 18] = [
+        "js", "cjs", "mjs", "jsx", "ts", "cts", "mts", "tsx", "vue", "py", "rb", "rs", "go", "java", "kt", "cs", "php",
+        "md",
+    ];
     path.split('/').any(|name| {
         let name = name.to_lowercase();
+        let mut name = name.as_str();
+        while let Some(original) = name.strip_suffix(".bak").or_else(|| name.strip_suffix(".old")) {
+            name = original;
+        }
+        let code = name.rsplit_once('.').is_some_and(|(_, end)| CODE.contains(&end));
         ENDS.iter().any(|end| name.ends_with(end))
             || STARTS.iter().any(|start| name.starts_with(start))
-            || NAMES.contains(&name.as_str())
+            || NAMES.contains(&name)
+            || name.contains(".env.") && !code
     })
 }
 /// A relative path that means the same for Git and for the system, and never the repository itself.
@@ -105,7 +134,11 @@ impl Source {
         identity(&self.root) == Some(self.id)
     }
     /// The first link on the way, checked folder by folder: Git may see a junction as a folder.
-    fn link<'a>(&self, path: &'a str, known: &mut HashMap<&'a str, bool>) -> Option<&'a str> {
+    fn link<'a>(&self, path: &'a str) -> Option<&'a str> {
+        self.link_known(path, &mut HashMap::new())
+    }
+    /// The same for many files at once, when nothing is read yet.
+    fn link_known<'a>(&self, path: &'a str, known: &mut HashMap<&'a str, bool>) -> Option<&'a str> {
         path.match_indices('/')
             .map(|(at, _)| &path[..at])
             .find(|dir| *known.entry(dir).or_insert_with(|| is_link(&inside(&self.root, dir))))
@@ -148,6 +181,10 @@ impl Source {
         file.by_ref().take(each + 1).read_to_end(&mut bytes)?;
         middle();
         let after = file.metadata()?;
+        // A folder of the way may have become a link after the caller checked it.
+        if self.link(path).is_some() {
+            return Ok(Some(Found::Out(Gap::Link)));
+        }
         let still = before.len() == after.len() && before.modified()? == after.modified()?;
         Ok((still && bytes.len() as u64 == after.len()).then_some(Found::Bytes(bytes)))
     }
@@ -161,32 +198,52 @@ pub struct Survey {
     limits: Limits,
 }
 impl Survey {
-    pub fn new(root: &Path, limits: Limits) -> Result<Self, Cause> {
+    /// `alive` is asked while Git works and before each file.
+    pub fn new(root: &Path, limits: Limits, alive: &dyn Fn() -> bool) -> Result<Self, Cause> {
         let source = Source {
             root: root.canonicalize().map_err(|_| Cause::Folder)?,
             id: identity(root).ok_or(Cause::Folder)?,
         };
         let mut gaps = Gaps::new();
         let mut listed = BTreeSet::new();
-        for entry in list(root, &["--cached", "--stage"])? {
+        // Folders whose ignore file is not on the disk, in a sparse checkout.
+        let mut unknown = vec![];
+        for entry in list(root, &["--cached", "--stage", "-t"], alive)? {
             let (about, path) = entry.split_once('\t').ok_or(Cause::Material)?;
-            match about.split(' ').next() {
+            let mut about = about.split(' ');
+            let skipped = about.next() == Some("S");
+            if skipped
+                && let Some(folder) = path.strip_suffix(".gitignore")
+                && (folder.is_empty() || folder.ends_with('/'))
+                && !inside(&source.root, path).exists()
+            {
+                unknown.push(folder.to_owned());
+            }
+            match about.next() {
                 Some("160000") => note(&mut gaps, Gap::Submodule, path),
                 Some("120000") => note(&mut gaps, Gap::Link, path),
                 _ => _ = listed.insert(path.to_owned()),
             }
         }
-        for path in list(root, &["--others", "--exclude-standard"])? {
+        for path in list(root, &["--others", "--exclude-standard"], alive)? {
             match path.strip_suffix('/') {
                 // Another repository inside this one.
                 Some(path) => note(&mut gaps, Gap::Submodule, path),
+                // Git may not have what tells whether it is ignored, and is not allowed to fetch it.
+                None if unknown.iter().any(|folder| path.starts_with(folder)) => {
+                    note(&mut gaps, Gap::Unreadable, &path);
+                }
                 None => _ = listed.insert(path),
             }
         }
         let mut known = HashMap::new();
         let mut files = vec![];
         let mut bytes = 0;
+        let mut some = false;
         for path in &listed {
+            if !alive() {
+                return Err(Cause::Stopped);
+            }
             if !ordinary(path) {
                 note(&mut gaps, Gap::Unreadable, path);
                 continue;
@@ -195,7 +252,7 @@ impl Survey {
                 note(&mut gaps, Gap::Secret, path);
                 continue;
             }
-            if let Some(link) = source.link(path, &mut known) {
+            if let Some(link) = source.link_known(path, &mut known) {
                 note(&mut gaps, Gap::Link, link);
                 continue;
             }
@@ -206,10 +263,15 @@ impl Survey {
             files.push(path.clone());
             if found.len() <= limits.each {
                 bytes += found.len();
+                some |= found.is_file();
             }
             if files.len() > limits.files || bytes > limits.bytes {
                 return Err(Cause::Large);
             }
+        }
+        // An agent without anything to read would only spend a use.
+        if !some {
+            return Err(Cause::Material);
         }
         Ok(Self {
             source,
@@ -226,14 +288,14 @@ impl Survey {
         let home = Home::new(base, name)?;
         let target = home.long.join("project");
         fs::create_dir(&target).map_err(|_| Cause::Material)?;
-        let mut known = HashMap::new();
         let mut files = BTreeSet::new();
         let mut bytes = 0;
         for path in &self.files {
             if !alive() {
                 return Err(Cause::Stopped);
             }
-            if let Some(link) = self.source.link(path, &mut known) {
+            // Checked again for each file: a folder may be replaced in the middle.
+            if let Some(link) = self.source.link(path) {
                 note(&mut self.gaps, Gap::Link, link);
                 continue;
             }
@@ -270,31 +332,109 @@ impl Survey {
         })
     }
 }
-/// Only the list. No filter, hook or monitor of the repository runs, and the index is not refreshed.
-fn list(root: &Path, what: &[&str]) -> Result<Vec<String>, Cause> {
-    let out = crate::hidden_command("git")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.longpaths=true",
-            "ls-files",
-            "-z",
-        ])
-        .args(what)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .ok_or(Cause::Material)?;
-    let names = out.stdout.split(|byte| *byte == 0).filter(|name| !name.is_empty());
+/// A Git command that must end by itself. Dropping it ends what is still running.
+struct Running {
+    child: Child,
+    /// On Windows, `git` may only be the parent of the real one.
+    #[cfg(windows)]
+    _group: std::os::windows::io::OwnedHandle,
+}
+impl Running {
+    #[cfg(windows)]
+    fn start(cmd: &mut Command) -> Option<Self> {
+        use std::os::windows::process::CommandExt;
+        // Suspended and without a window, so its own children are born in the group.
+        let mut child = cmd.creation_flags(0x0800_0004).spawn().ok()?;
+        match crate::review_runner::job::attach(&child) {
+            Ok(group) => {
+                let running = Self { child, _group: group };
+                crate::contained::resume(&running.child).then_some(running)
+            }
+            Err(_) => {
+                let _ = child.kill();
+                None
+            }
+        }
+    }
+    #[cfg(unix)]
+    fn start(cmd: &mut Command) -> Option<Self> {
+        cmd.spawn().ok().map(|child| Self { child })
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _ = self.child.kill();
+        // Limited, because a stuck disk may also hold the end.
+        for _ in 0..50 {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(PACE);
+        }
+    }
+}
+fn output(mut cmd: Command, alive: &dyn Fn() -> bool, patience: Duration) -> Result<Vec<u8>, Cause> {
+    let until = Instant::now() + patience;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut git = Running::start(&mut cmd).ok_or(Cause::Material)?;
+    let pipe = git.child.stdout.take().ok_or(Cause::Material)?;
+    let (done, read) = channel();
+    // Detached: the wait below never depends on it.
+    std::thread::spawn(move || {
+        let mut bytes = vec![];
+        let whole = pipe.take(LIST + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= LIST;
+        let _ = done.send(whole.then_some(bytes));
+    });
+    let mut bytes = None;
+    loop {
+        if !alive() {
+            return Err(Cause::Stopped);
+        }
+        if Instant::now() >= until {
+            return Err(Cause::Material);
+        }
+        if bytes.is_none() {
+            match read.recv_timeout(PACE) {
+                Ok(read) => bytes = Some(read.ok_or(Cause::Material)?),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Err(Cause::Material),
+            }
+        }
+        match git.child.try_wait() {
+            Ok(Some(status)) => return bytes.filter(|_| status.success()).ok_or(Cause::Material),
+            Ok(None) => std::thread::sleep(PACE),
+            Err(_) => return Err(Cause::Material),
+        }
+    }
+}
+/// Only the list. No filter, hook or monitor of the repository runs, the index is not refreshed, and
+/// what a partial clone does not have is never fetched.
+fn list(root: &Path, what: &[&str], alive: &dyn Fn() -> bool) -> Result<Vec<String>, Cause> {
+    let mut git = crate::hidden_command("git");
+    git.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.longpaths=true",
+        "-c",
+        "protocol.allow=never",
+        "ls-files",
+        "-z",
+    ])
+    .args(what)
+    .current_dir(root)
+    .env("GIT_ALLOW_PROTOCOL", "")
+    .env("GIT_NO_LAZY_FETCH", "1")
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("GIT_TERMINAL_PROMPT", "0");
+    let out = output(git, alive, PATIENCE)?;
+    let names = out.split(|byte| *byte == 0).filter(|name| !name.is_empty());
     // A name that is not UTF-8 stays recognizable, and is later refused as unreadable or missing.
     Ok(names.map(|name| String::from_utf8_lossy(name).into_owned()).collect())
 }
-
 /// The copy that one consultation reads. Dropped only after the end of its processes is proven.
 pub struct Material {
     source: Source,
@@ -322,7 +462,7 @@ impl Material {
     }
     /// Whether the project no longer has what was read.
     pub fn changed(&self, path: &str) -> bool {
-        let now = match self.source.link(path, &mut HashMap::new()) {
+        let now = match self.source.link(path) {
             None => self.source.read(path, self.limits.each, &|| ()),
             Some(_) => return true,
         };

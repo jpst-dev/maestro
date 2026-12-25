@@ -73,14 +73,38 @@ impl Isolated {
         }
         Ok(cmd)
     }
+    /// Everything before the reservation. `alive` is asked during each step.
+    fn ready(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
+        if self.agent == Agent::Codex && self.edition != PERSONAL {
+            return Err(Cause::Unsupported);
+        }
+        let base = self.base.clone().ok_or(Cause::Unsupported)?;
+        self.arguments(order, "")?;
+        if self.exe.is_none() {
+            let exe = installed(self.agent, &|key| std::env::var_os(key)).ok_or(Cause::Missing)?;
+            let mut options = fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
+            self.program = Some(options.open(&exe).map_err(|_| Cause::Missing)?);
+            self.exe = Some(exe);
+        }
+        self.survey = Some(Survey::new(Path::new(&order.terms.root), LIMITS, alive)?);
+        let home = Home::new(&base, &format!("{}-{}-check", order.id, order.round))?;
+        self.login(&home.path, alive)?;
+        if self.agent == Agent::Codex {
+            self.sandbox(&home.path, alive)?;
+        }
+        Ok(())
+    }
     /// A short command of the agent that receives nothing of the consultation.
-    fn run(&self, dir: &Path, args: &[String]) -> Result<Ran, Cause> {
+    fn run(&self, dir: &Path, args: &[String], alive: &dyn Fn() -> bool) -> Result<Ran, Cause> {
         let mut process = (self.start)(self.command(dir, args)?).map_err(|unstarted| unstarted.cause)?;
         drop(process.input().take());
         let until = Instant::now() + self.patience;
         let mut text = vec![];
         let mut success = None;
-        while success.is_none() && Instant::now() < until {
+        while success.is_none() && Instant::now() < until && alive() {
             match process.next(PACE) {
                 Event::Line(line) => text.extend([line, vec![b'\n']].concat()),
                 Event::Quiet => (),
@@ -89,12 +113,16 @@ impl Isolated {
             }
             success = process.exit();
         }
+        let stopped = success.is_none() && !alive();
         while !process.end() {
             // Dropping it closes the group, which also ends it.
             if Instant::now() >= until + self.patience {
                 return Err(Cause::Policy);
             }
             std::thread::sleep(PACE / 10);
+        }
+        if stopped {
+            return Err(Cause::Stopped);
         }
         // What was written right before leaving.
         while let Event::Line(line) = process.next(PACE) {
@@ -106,12 +134,12 @@ impl Isolated {
             errors: process.errors(),
         })
     }
-    fn login(&self, dir: &Path) -> Result<(), Cause> {
+    fn login(&self, dir: &Path, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
         let args: &[&str] = match self.agent {
             Agent::Claude => &["auth", "status", "--json"],
             Agent::Codex => &["login", "status"],
         };
-        let ran = self.run(dir, &owned(args))?;
+        let ran = self.run(dir, &owned(args), alive)?;
         let accepted = match self.agent {
             Agent::Claude => serde_json::from_slice(&ran.text).is_ok_and(|status: Value| {
                 status["loggedIn"] == true
@@ -123,7 +151,7 @@ impl Isolated {
         (ran.success && accepted).then_some(()).ok_or(Cause::Login)
     }
     /// Fictional files beside the copies: one that the profile has to read and one that it can not.
-    fn sandbox(&self, home: &Path) -> Result<(), Cause> {
+    fn sandbox(&self, home: &Path, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
         let marks = [random_id(), random_id()].map(|id| id.map_err(|_| Cause::Policy));
         let [inside, outside] = marks;
         let (inside, outside) = (inside?, outside?);
@@ -139,7 +167,7 @@ impl Isolated {
             args.extend(profile());
             args.extend(owned(&["-P", PROFILE, "--", &shell, "/d", "/c"]));
             args.extend(owned(command));
-            self.run(&dir, &args)
+            self.run(&dir, &args, alive)
         };
         let read = run(&["type", "inside.txt"])?;
         let escaped = run(&["type", "..\\outside.txt"])?;
@@ -228,6 +256,35 @@ fn claude(model: &str, effort: &str) -> Option<Vec<String>> {
     args.extend(choice(model, effort, &["low", "medium", "high", "xhigh", "max"])?);
     Some(args)
 }
+/// What Codex turns on by itself and could reach something besides the copy, or run something that nobody
+/// asked for. Applications, for one, do not pass through the sandbox.
+const OFF: [&str; 21] = [
+    "apps",
+    "hooks",
+    "plugins",
+    "remote_plugin",
+    "plugin_sharing",
+    "browser_use",
+    "browser_use_external",
+    "browser_use_full_cdp_access",
+    "in_app_browser",
+    "in_app_local_automation",
+    "computer_use",
+    "image_generation",
+    "view_image",
+    "multi_agent",
+    "tool_suggest",
+    "skill_mcp_dependency_install",
+    "workspace_dependencies",
+    "goals",
+    "shell_snapshot",
+    "external_agent_memory_import",
+    "daemon_auto_start",
+];
+fn features() -> Vec<String> {
+    let off = OFF.iter().map(|name| format!("features.{name}=false"));
+    off.flat_map(|setting| ["-c".into(), setting]).collect()
+}
 /// Shared by the check of the sandbox and by the consultation.
 fn profile() -> Vec<String> {
     let settings = [
@@ -262,6 +319,7 @@ fn codex(model: &str, effort: &str, schema: &str) -> Option<Vec<String>> {
         "-c",
         "project_doc_max_bytes=0",
     ]));
+    args.extend(features());
     args.extend(owned(&["--output-schema", schema]));
     args.extend(choice(model, effort, &["minimal", "low", "medium", "high", "xhigh"])?);
     args.push("-".into());
@@ -431,13 +489,15 @@ fn answer(agent: Agent, lines: &[Vec<u8>], version: &str) -> Result<Value, Cause
                 let done = events.iter().filter(|event| event["type"] == "item.completed");
                 done.map(|event| &event["item"])
             };
-            // Tools that this profile does not have.
-            if items().any(|item| {
+            // Only what this profile has. Anything else, also what is not known, blocks the answer.
+            let known = |item: &Value| {
                 matches!(
                     item["type"].as_str(),
-                    Some("mcp_tool_call" | "web_search" | "file_change")
+                    Some("agent_message" | "reasoning" | "command_execution" | "todo_list" | "error")
                 )
-            }) {
+            };
+            let item = |event: &Value| event["type"].as_str().is_some_and(|kind| kind.starts_with("item."));
+            if events.iter().any(|event| item(event) && !known(&event["item"])) {
                 return Err(Cause::Policy);
             }
             let completed = events.iter().any(|event| event["type"] == "turn.completed");
@@ -454,27 +514,7 @@ impl Consultant for Isolated {
         self.agent
     }
     fn check(&mut self, order: &Order) -> Result<(), Cause> {
-        if self.agent == Agent::Codex && self.edition != PERSONAL {
-            return Err(Cause::Unsupported);
-        }
-        let base = self.base.clone().ok_or(Cause::Unsupported)?;
-        self.arguments(order, "")?;
-        if self.exe.is_none() {
-            let exe = installed(self.agent, &|key| std::env::var_os(key)).ok_or(Cause::Missing)?;
-            let mut options = fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(windows)]
-            std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
-            self.program = Some(options.open(&exe).map_err(|_| Cause::Missing)?);
-            self.exe = Some(exe);
-        }
-        self.survey = Some(Survey::new(Path::new(&order.terms.root), LIMITS)?);
-        let home = Home::new(&base, &format!("{}-{}-check", order.id, order.round))?;
-        self.login(&home.path)?;
-        if self.agent == Agent::Codex {
-            self.sandbox(&home.path)?;
-        }
-        Ok(())
+        self.ready(order, &|| true)
     }
     fn prepare(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
         let base = self.base.clone().ok_or(Cause::Unsupported)?;

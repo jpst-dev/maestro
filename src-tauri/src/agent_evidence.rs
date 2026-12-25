@@ -133,7 +133,7 @@ fn absent(gaps: &Gaps) -> String {
     };
     gaps.iter()
         .map(|(gap, names)| {
-            let shown: Vec<_> = names.iter().take(NAMES).map(|name| format!("`{name}`")).collect();
+            let shown: Vec<_> = names.iter().take(NAMES).map(|name| named(name)).collect();
             let more = match names.len().saturating_sub(NAMES) {
                 0 => String::new(),
                 more => format!(" e mais {more}"),
@@ -143,13 +143,68 @@ fn absent(gaps: &Gaps) -> String {
         .collect()
 }
 
+/// What the agent wrote, as one line of plain text. Nothing in it opens a title, a list, a quote, a link
+/// or a highlight, so it never looks like what Maestro checked.
+fn plain(text: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let words = text.split_whitespace().map(|word| word.replace(hidden, ""));
+    let line: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let line: Vec<_> = line.join(" ").chars().collect();
+    // `1.` and `1)` also open a list.
+    let number = line.iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut plain = String::new();
+    for (at, &c) in line.iter().enumerate() {
+        let near = |at: Option<usize>| at.and_then(|at| line.get(at)).copied().unwrap_or(' ');
+        let (before, after) = (near(at.checked_sub(1)), near(Some(at + 1)));
+        let active = match c {
+            '*' | '[' | ']' | '<' | '>' => true,
+            '\\' => after.is_ascii_punctuation(),
+            // Inside a name it is only a character.
+            '_' => !(before.is_alphanumeric() && after.is_alphanumeric()),
+            // Three of them open a block of code.
+            '`' => at == 0 && line.starts_with(&['`'; 3]),
+            '#' | '-' | '+' | '=' | '~' | '|' => at == 0,
+            '.' | ')' => number > 0 && at == number,
+            _ => false,
+        };
+        if active {
+            plain.push('\\');
+        }
+        plain.push(c);
+    }
+    plain
+}
+/// A name between backticks, where nothing else counts.
+fn named(name: &str) -> String {
+    let hidden = |c: char| c.is_control() || c == '`' || c.is_whitespace() && c != ' ';
+    format!("`{}`", name.replace(hidden, " "))
+}
+
 fn squash(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    place: String,
+    /// How many times the quote is there. The first one is shown.
+    times: usize,
+}
+impl Place {
+    fn note(&self) -> String {
+        match self.times {
+            1 => String::new(),
+            times => format!(" (primeira de {times} ocorrências do trecho)"),
+        }
+    }
 }
 struct Checker<'a> {
     material: &'a Material,
     /// The agent may use the full path of the copy.
     dir: String,
+    /// Everything that Maestro sent. Repeating it proves nothing.
     asked: String,
     texts: BTreeMap<String, Option<String>>,
     cited: BTreeSet<String>,
@@ -159,16 +214,19 @@ struct Checker<'a> {
 }
 impl Checker<'_> {
     /// The file and the line where the quote really is.
-    fn find(&mut self, file: &str, quote: &str) -> Option<String> {
+    fn find(&mut self, file: &str, quote: &str) -> Option<Place> {
         self.total += 1;
         let path = file.replace('\\', "/");
         let path = path.strip_prefix(&self.dir).unwrap_or(&path);
         let path = path.strip_prefix("./").unwrap_or(path);
         let line = self.line(path, quote);
         match line {
-            Some(line) => {
+            Some((line, times)) => {
                 self.cited.insert(path.into());
-                Some(format!("{path}:{line}"))
+                Some(Place {
+                    place: format!("{path}:{line}"),
+                    times,
+                })
             }
             None => {
                 self.failures += 1;
@@ -177,7 +235,8 @@ impl Checker<'_> {
             }
         }
     }
-    fn line(&mut self, path: &str, quote: &str) -> Option<usize> {
+    /// The first line with the quote, and how many times it is there.
+    fn line(&mut self, path: &str, quote: &str) -> Option<(usize, usize)> {
         let quote = quote.replace("\r\n", "\n");
         let quote = quote.trim();
         let bare = squash(quote);
@@ -191,7 +250,7 @@ impl Checker<'_> {
             .or_insert_with(|| material.read(path).map(|bytes| decode(&bytes)));
         let text = text.as_ref()?;
         let at = text.find(quote)?;
-        Some(text[..at].matches('\n').count() + 1)
+        Some((text[..at].matches('\n').count() + 1, text.matches(quote).count()))
     }
 }
 /// Old sources are often Windows-1252, and the agent quotes the characters it sees.
@@ -236,11 +295,10 @@ pub fn judge(answer: Value, order: &Order, material: &Material) -> Verdict {
     let Some(answer) = serde_json::from_value(answer).ok().filter(reasonable) else {
         return verdict;
     };
-    let terms = &order.terms;
     let mut checker = Checker {
         material,
         dir: material.dir().to_string_lossy().replace('\\', "/") + "/",
-        asked: squash(&[&*terms.question, &terms.goal].join("\n")),
+        asked: squash(&request(order, material)),
         texts: BTreeMap::new(),
         cited: BTreeSet::new(),
         total: 0,
@@ -261,7 +319,7 @@ pub fn judge(answer: Value, order: &Order, material: &Material) -> Verdict {
     if checker.cited.is_empty() {
         if answer.conceptual && checker.total == 0 && indicated.is_empty() {
             let mut text = "Resposta conceitual, sem leitura do projeto.\n\n".to_owned();
-            text += answer.summary.trim();
+            text += &said(&answer.summary);
             text += &doubts(&answer.doubts);
             verdict.outcome = Outcome::Done(text);
         }
@@ -280,12 +338,7 @@ pub fn judge(answer: Value, order: &Order, material: &Material) -> Verdict {
         }
     }
     if checker.failures > 0 {
-        let files: Vec<_> = checker
-            .failed
-            .iter()
-            .take(NAMES)
-            .map(|file| format!("`{file}`"))
-            .collect();
+        let files: Vec<_> = checker.failed.iter().take(NAMES).map(|file| named(file)).collect();
         gaps.push(format!(
             "{} de {} citações não foram encontradas e ficaram de fora: {}.",
             checker.failures,
@@ -294,19 +347,31 @@ pub fn judge(answer: Value, order: &Order, material: &Material) -> Verdict {
         ));
     }
 
-    let mut text = answer.summary.trim().to_owned();
+    let mut text = said(&answer.summary);
     text += "\n\n## Achados\n";
     if findings.is_empty() {
         text += "Nenhum achado confirmado.\n";
     }
     for (place, finding) in findings {
-        let quote = finding.quote.trim().replace('\n', "\n  > ");
-        let (severity, description) = (finding.severity.label(), finding.description.trim());
-        text += &format!("- **{place}** (gravidade {severity}): {description}\n  > {quote}\n");
+        let quote = finding
+            .quote
+            .trim()
+            .replace("\r\n", "\n")
+            .replace(['\n', '\r'], "\n  > ");
+        let (severity, description) = (finding.severity.label(), said(&finding.description));
+        text += &format!(
+            "- **{}**{} (gravidade {severity})\n  {description}\n  > {quote}\n",
+            place.place,
+            place.note()
+        );
     }
     if !examined.is_empty() {
         text += "\n## Trechos conferidos\n";
-        text.extend(examined.iter().map(|place| format!("- {place}\n")));
+        text.extend(
+            examined
+                .iter()
+                .map(|place| format!("- {}{}\n", place.place, place.note())),
+        );
     }
     text += &doubts(&answer.doubts);
     if !material.gaps.is_empty() {
@@ -321,12 +386,15 @@ pub fn judge(answer: Value, order: &Order, material: &Material) -> Verdict {
     };
     verdict
 }
+fn said(text: &str) -> String {
+    format!("Texto do agente, não conferido: {}", plain(text))
+}
 fn doubts(all: &[String]) -> String {
-    let lines: String = all.iter().map(|doubt| format!("- {}\n", doubt.trim())).collect();
+    let lines: String = all.iter().map(|doubt| format!("- {}\n", plain(doubt))).collect();
     if lines.is_empty() {
         lines
     } else {
-        format!("\n## Dúvidas\n{lines}")
+        format!("\n## Dúvidas do agente, não conferidas\n{lines}")
     }
 }
 

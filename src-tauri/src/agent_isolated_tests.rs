@@ -37,6 +37,8 @@ struct World {
     running: Mutex<usize>,
     answer: Mutex<Value>,
     pending: Mutex<usize>,
+    /// A command that never answers.
+    mute: Mutex<Option<&'static str>>,
 }
 impl World {
     fn edited(&self, step: &str, mut value: Value) -> Value {
@@ -240,7 +242,9 @@ fn start(world: Arc<World>) -> Start {
         let codex = args[0] == "exec";
         let mut said = Said::default();
         let mut input = None;
-        if codex || args[0] == "-p" {
+        if *world.mute.lock().unwrap() == Some(args[0].as_str()) {
+            // Nothing is said, and it does not leave.
+        } else if codex || args[0] == "-p" {
             input = Some(());
         } else if args[0] == "sandbox" {
             let (success, text) = sandbox(&world, &args, &dir);
@@ -415,6 +419,27 @@ fn the_arguments_never_widen_the_access() {
                         "windows.sandbox=\"mxc\"",
                         "web_search=\"disabled\"",
                         "project_doc_max_bytes=0",
+                        "features.apps=false",
+                        "features.hooks=false",
+                        "features.plugins=false",
+                        "features.remote_plugin=false",
+                        "features.plugin_sharing=false",
+                        "features.browser_use=false",
+                        "features.browser_use_external=false",
+                        "features.browser_use_full_cdp_access=false",
+                        "features.in_app_browser=false",
+                        "features.in_app_local_automation=false",
+                        "features.computer_use=false",
+                        "features.image_generation=false",
+                        "features.view_image=false",
+                        "features.multi_agent=false",
+                        "features.tool_suggest=false",
+                        "features.skill_mcp_dependency_install=false",
+                        "features.workspace_dependencies=false",
+                        "features.goals=false",
+                        "features.shell_snapshot=false",
+                        "features.external_agent_memory_import=false",
+                        "features.daemon_auto_start=false",
                     ],
                 ),
             ],
@@ -694,7 +719,27 @@ fn success_without_proof_is_not_an_opinion() {
 
 #[test]
 fn what_the_agents_report_after_the_question_is_checked_too() {
-    let cases: [(Agent, &'static str, Change, Cause); 12] = [
+    let cases: [(Agent, &'static str, Change, Cause); 17] = [
+        (
+            Agent::Codex,
+            "item",
+            |v| v["item"]["type"] = json!("collab_tool_call"),
+            Cause::Policy,
+        ),
+        (
+            Agent::Codex,
+            "item",
+            |v| v["item"]["type"] = json!("something_new"),
+            Cause::Policy,
+        ),
+        (Agent::Codex, "item", |v| v["item"]["type"] = Value::Null, Cause::Policy),
+        (Agent::Codex, "item", |v| v["item"] = Value::Null, Cause::Policy),
+        (
+            Agent::Codex,
+            "item",
+            |v| *v = json!({"type": "item.started", "item": {"type": "mcp_tool_call"}}),
+            Cause::Policy,
+        ),
         (
             Agent::Claude,
             "init",
@@ -893,7 +938,7 @@ fn native_sandbox() {
         };
         let _ = fs::remove_dir_all(home.path.join("project"));
         let since = Instant::now();
-        let found = isolated.sandbox(&home.path);
+        let found = isolated.sandbox(&home.path, &|| true);
         println!("{found:?} in {} ms", since.elapsed().as_millis());
         found
     };
@@ -921,5 +966,70 @@ fn each_agent_receives_only_the_variables_it_needs() {
             .map(|(key, _)| key.to_str().unwrap())
             .collect();
         assert_eq!(more, [extra]);
+    }
+}
+
+#[test]
+fn what_codex_says_besides_the_answer_is_not_a_tool() {
+    for kind in ["reasoning", "todo_list", "error"] {
+        let mut case = Case::new("known-items", Agent::Codex);
+        *case.world.edit.lock().unwrap() = Some(match kind {
+            "reasoning" => ("item", |v| v["item"] = json!({"type": "reasoning", "text": "…"})),
+            "todo_list" => ("item", |v| v["item"] = json!({"type": "todo_list", "items": []})),
+            _ => ("item", |v| v["item"] = json!({"type": "error", "message": "aviso"})),
+        });
+        assert!(matches!(case.ask(), Ok(Outcome::Done(_))), "{kind}");
+    }
+}
+
+#[test]
+fn a_cancellation_does_not_wait_for_a_command_that_does_not_answer() {
+    for (agent, command) in [
+        (Agent::Claude, "auth"),
+        (Agent::Codex, "login"),
+        (Agent::Codex, "sandbox"),
+    ] {
+        let mut case = Case::new("mute", agent);
+        *case.world.mute.lock().unwrap() = Some(command);
+        case.isolated.patience = Duration::from_secs(4);
+        let since = Instant::now();
+        // Only after the command started.
+        let world = case.world.clone();
+        let alive = || world.calls(command).is_empty();
+        assert_eq!(
+            case.isolated.ready(&case.order, &alive),
+            Err(Cause::Stopped),
+            "{command}"
+        );
+        assert!(
+            since.elapsed() < Duration::from_secs(3),
+            "{command}: {:?}",
+            since.elapsed()
+        );
+        case.over(command);
+    }
+}
+
+/// What the installed Codex understands of the arguments, with an empty home. No login, no model.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs the installed Codex"]
+fn native_features() {
+    let p = Project::new("isolated-features");
+    let exe = installed(Agent::Codex, &|key| std::env::var_os(key)).unwrap();
+    let out = crate::hidden_command(exe)
+        .args(features())
+        .args(["features", "list"])
+        .env("CODEX_HOME", &p.root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    for name in OFF {
+        let line = text.lines().find(|line| line.split_whitespace().next() == Some(name));
+        assert!(
+            line.is_some_and(|line| line.trim_end().ends_with("false")),
+            "{name}: {line:?}"
+        );
     }
 }
