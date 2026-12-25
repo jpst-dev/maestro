@@ -63,7 +63,7 @@ try {
   }
   const total = await items.count();
   // Nada do card é lido antes do clique.
-  assert.equal(await calls("mepro_comments") + await calls("mepro_card_page"), 0);
+  assert.equal(await calls("mepro_card_page"), 0);
   // Ao rolar, os nomes das colunas e o cabeçalho do grupo ficam à vista, um embaixo do outro.
   const gap = await page.locator(".cards-body .list-scroll").evaluate((el) => {
     const top = el.getBoundingClientRect().top;
@@ -106,10 +106,13 @@ try {
   await card(first).click();
   await pane.getByRole("button", { name: "Abrir tarefa", exact: true }).click();
   await page.locator(".task-header h1").waitFor();
+  // De volta à página, o card continua aberto.
+  await nav.click();
+  await pane.getByRole("heading", { name: "Descrição" }).waitFor();
+  await pane.getByRole("button", { name: /^Fechar/ }).click();
   console.log("Card pane, Escape and opening the task OK");
 
   if (me) {
-    await nav.click();
     assert.equal(await button("Quadro").count(), 0);
     await line("PF-8801").getByRole("button", { name: "Começar" }).waitFor();
     // O atraso e o que acontece agora são ditos por extenso; o número abre o MR na página dele.
@@ -205,6 +208,7 @@ try {
     await button("Fechar o card").click();
     // Parte que não veio é dita, e o resto do card continua.
     await page.evaluate(() => { window.__failPart = "files"; });
+    await button("Atualizar").click();
     await card("PF-94533").click();
     await pane.getByText("Não consegui ler os anexos.").waitFor();
     await page.evaluate(() => { window.__failPart = null; });
@@ -212,6 +216,49 @@ try {
     await pane.getByText("cotacao-exemplo.xlsx").waitFor();
     await button("Fechar o card").click();
     console.log("Open card, attachments, links and history OK");
+
+    // O que já foi lido aparece na hora: fechar e abrir, trocar de página e abrir a mesma lista não leem de novo.
+    await card("PF-8860").click();
+    await pane.getByText("Relator").waitFor();
+    const opened = await calls("mepro_card_page");
+    await button("Fechar o card").click();
+    await card("PF-8860").click();
+    await pane.getByText("Relator").waitFor();
+    await page.locator(".nav-mrs").click();
+    await pane.waitFor({ state: "detached" });
+    await nav.click();
+    await pane.getByText("Relator").waitFor();
+    assert.equal(await calls("mepro_card_page"), opened);
+    for (const [list, name] of [["mepro_card_sprints", /^Trocar a sprint/], ["mepro_transitions", /^Mudar o status/]]) {
+      const from = await calls(list);
+      for (let i = 0; i < 2; i++) {
+        await pane.getByRole("button", { name }).first().click();
+        await page.locator(".popover :is([role=option], [role=menuitemradio])").first().waitFor();
+        await page.keyboard.press("Escape");
+        await page.locator(".popover").waitFor({ state: "detached" });
+      }
+      assert.equal(await calls(list), from + 1, list);
+    }
+    // Atualizar lê de novo, com o card aberto. Mudar o status também relê o card.
+    await button("Atualizar").click();
+    await page.waitForFunction((n) => window.__calls.mepro_card_page === n, opened + 1);
+    const moves = await calls("mepro_transition"), confirmed = await calls("mepro_transitions");
+    await pane.getByRole("button", { name: /^Mudar o status/ }).first().click();
+    await page.locator(".menu-status").getByText("Code Review", { exact: true }).click();
+    await page.waitForFunction((n) => window.__calls.mepro_card_page === n, opened + 2);
+    // A lista guardada não vale para gravar: os destinos são conferidos antes de mover.
+    assert.equal(await calls("mepro_transitions"), confirmed + 2);
+    assert.equal(await calls("mepro_transition"), moves + 1);
+    // Sem acesso, o que foi lido sai da tela.
+    await page.evaluate(() => { window.__failCard = "Sem acesso ao ME.PRO (403)"; });
+    await button("Atualizar").click();
+    await pane.getByText("Sem acesso aos cards.").waitFor();
+    assert.equal(await pane.getByText("Relator").count(), 0);
+    await page.evaluate(() => { window.__failCard = null; });
+    await pane.getByRole("button", { name: "Tentar de novo" }).click();
+    await pane.getByText("Relator").waitFor();
+    await button("Fechar o card").click();
+    console.log("Kept reads, refresh and lost access OK");
 
     // Editar: cada campo no lugar dele, e o Esc não fecha o card.
     await card("PF-94533").click();
@@ -293,6 +340,7 @@ try {
     await button("Fechar o card").click();
     // Só o que o ME.PRO deixa a pessoa mudar tem como editar.
     await page.evaluate(() => { window.__can = { title: false, description: false, assignee: true, sprint: false, files: false }; });
+    await button("Atualizar").click();
     await card("PF-1234").click();
     await pane.getByText("Relator").waitFor();
     await pane.getByRole("button", { name: /^Trocar o responsável/ }).waitFor();
@@ -327,11 +375,12 @@ try {
 
     // Falha ao ler os comentários aparece e deixa tentar de novo, sem virar lista vazia.
     await button("Fechar o card").click();
-    await page.evaluate(() => { window.__failComments = "ME.PRO não respondeu"; });
+    await page.evaluate(() => { window.__failPart = "comments"; });
+    await button("Atualizar").click();
     await card("PI-6037").click();
-    await pane.locator(".card-failed").waitFor();
+    await pane.getByText("Não consegui ler os comentários.").waitFor();
     assert.equal(await pane.getByText("Nenhum comentário").count(), 0);
-    await page.evaluate(() => { window.__failComments = null; });
+    await page.evaluate(() => { window.__failPart = null; });
     await pane.getByRole("button", { name: "Tentar de novo" }).click();
     await pane.getByText("Nenhum comentário").waitFor();
     await button("Fechar o card").click();
@@ -366,7 +415,6 @@ try {
     await dialog.waitFor({ state: "detached" });
     console.log("New task from a card OK");
   } else {
-    await nav.click();
     assert.equal(await page.getByRole("button", { name: /Agrupar por|Sprint atual|^Bugs/ }).count(), 0);
     assert.equal(await page.locator("button.card-status").count(), 0);
     await card(first).click();

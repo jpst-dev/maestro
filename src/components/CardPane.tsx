@@ -3,7 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { crKind } from "../lib/board";
 import type { CardOrigin } from "../lib/cardBoard";
 import type { CardRow } from "../lib/cardList";
-import { cardKeyIn, changeLines, devLines, initials, sprintName, type CardPage, type Change, type Part } from "../lib/cardPage";
+import { cardKeyIn, changeLines, devLines, initials, sprintName, type CardComment, type CardPage, type Change, type Part } from "../lib/cardPage";
 import { canEdit, plainText, saveField, sortSprints, valueOf, type CardField, type Edit } from "../lib/cardEdit";
 import { ago } from "../lib/glance";
 import type { MeproCard, MeproEvent } from "../lib/mepro";
@@ -15,15 +15,16 @@ import { Monogram } from "./Monogram";
 import { TaskCell } from "./MrRow";
 import { StatusMenu } from "./StatusMenu";
 
-export type CardComment = { author: string; at: string; body: string };
 /** O que só é lido ao abrir o card. */
 export type CardDetails = {
   description?: string | null; status?: string | null;
   /** Campos, anexos, ligações e desenvolvimento; só no ME.PRO. */
   page?: CardPage;
   comments?: { list: CardComment[]; more: boolean };
-  /** Parte que não deu para ler. */
+  /** Por que não deu para ler. */
   error?: string | null;
+  /** O ME.PRO recusou o acesso: nada do que foi lido antes continua à mostra. */
+  denied?: boolean;
 };
 
 export type CardActions = {
@@ -228,7 +229,7 @@ export function CardPane(p: CardPaneProps) {
   const assignee = (page ? page.card : card)?.responsavelNome ?? "";
   const who = assignee ? <Person name={assignee} /> : <span className="muted">Ninguém</span>;
   const when = sprint ? <span title={sprint}>{sprintName(sprint)}</span> : <span className="muted">Sem sprint</span>;
-  const missing = page && [!page.fields && "os detalhes", !files && "os anexos", !links && "os cards ligados", !page.dev && "o desenvolvimento"].filter(Boolean);
+  const missing = page && [!page.fields && "os detalhes", !page.comments && "os comentários", !files && "os anexos", !links && "os cards ligados", !page.dev && "o desenvolvimento"].filter(Boolean);
 
   return (
     <aside ref={pane} className="mr-pane card-pane" aria-label={`${mepro ? "Card" : "Issue"} ${key}`} tabIndex={-1}>

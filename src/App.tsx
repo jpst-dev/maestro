@@ -84,9 +84,10 @@ import { Inbox } from "./components/Inbox";
 import type { AskPage } from "./components/InboxFocus";
 import { MergeRequests } from "./components/MergeRequests";
 import { Cards } from "./components/Cards";
-import type { CardComment, CardDetails } from "./components/CardPane";
+import type { CardDetails } from "./components/CardPane";
 import type { CardPage } from "./lib/cardPage";
 import { cardRows, countCards } from "./lib/cardList";
+import { keepReads, keptStore, writeCard } from "./lib/kept";
 import { useMyCards } from "./lib/useMyCards";
 import { changeRows, countOpen } from "./lib/mrList";
 import type { MrPage } from "./lib/mrPage";
@@ -248,6 +249,8 @@ export default function App() {
   const [meproAccount, setMeproAccount] = useState(0);
   const reports = useMemo<{ draft?: ReportDraft; runs: Activity[] }>(() => ({ runs: [] }),
     [meproAccount, mepro, settings.meproUrl]);
+  // Só na memória, e só desta conexão: trocar de conta ou desconectar começa do zero.
+  const keptCards = useMemo(() => ({ page: keptStore(), people: keepReads<string[]>(3_600_000), sprints: keepReads<string[]>(3_600_000) }), [meproAccount, mepro]);
   const [cardConnection, setCardConnection] = useState(0);
   const cardRead = useRef(0);
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
@@ -885,7 +888,7 @@ export default function App() {
             cancelLabel: "Não enviar",
           }).catch(() => false);
           if (!ok) return `O usuário não aprovou o envio ao ${key}. Pergunte o que ajustar.`;
-          await invoke("mepro_comment", { key, body });
+          await writeCard("mepro_comment", { key, body });
           return `Comentário enviado ao card ${key}.`;
         }
       : undefined,
@@ -1777,6 +1780,8 @@ export default function App() {
   );
   const pddLoading = !!maestro && !trees[maestro.key] && !treeError;
   const inboxPage = view === "inbox" && !pageOpen;
+  const mrsAccount = `${settings.gitlabUrl} ${gitlab?.userId ?? ""}`;
+  const keptMrs = useMemo(keptStore, [mrsAccount]);
   const mrsPage = view === "mrs" && !pageOpen;
   const cardsPage = view === "cards" && !pageOpen;
   const tasksPage = view === "board" && !pageOpen;
@@ -1799,21 +1804,21 @@ export default function App() {
     setDialogSource(cardUrl(key, settings.meproUrl));
     setDialogOpen(true);
   };
-  /** Lido só no clique em um card; o que falhar não apaga o que veio. */
-  const readCard = async (key: string, fromJira: boolean, only?: "comments"): Promise<CardDetails> => {
+  /** Lido só com o card aberto. */
+  const readCard = async (key: string, fromJira: boolean, fresh = false): Promise<CardDetails> => {
     if (fromJira) {
       if (!jira) return { error: "Conecte o Jira em Conexões para ler a issue." };
       const issue = await invoke<IssueDetails>("jira_issue", { baseUrl: settings.jiraUrl, key });
       return { description: issue.body, status: issue.status };
     }
     if (!mepro) return { error: "Conecte o ME.PRO em Conexões para ler o card." };
-    const [page, comments] = await Promise.allSettled([only ? null : invoke<CardPage>("mepro_card_page", { key }), invoke<{ list: CardComment[]; more: boolean }>("mepro_comments", { key })]);
-    const failed = [page, comments].find((x) => x.status === "rejected");
-    return {
-      ...(page.status === "fulfilled" && page.value ? { description: page.value.card.descricao ?? null, page: page.value } : {}),
-      ...(comments.status === "fulfilled" ? { comments: comments.value } : {}),
-      error: failed ? meproReadError(failed.reason).text : null,
-    };
+    try {
+      const page = await invoke<CardPage>("mepro_card_page", { key, fresh });
+      return { description: page.card.descricao ?? null, page, comments: page.comments ?? undefined };
+    } catch (error) {
+      const { text, denied } = meproReadError(error);
+      return { error: text, denied };
+    }
   };
   const openCards = () => {
     showPage("cards");
@@ -2172,8 +2177,9 @@ export default function App() {
           {/* Continua montada por baixo da revisão: ao voltar, a linha, o filtro e a rolagem estão onde ficaram. */}
           {baseView === "mrs" && (
             <MergeRequests
-              key={`${settings.gitlabUrl} ${gitlab?.userId ?? ""}`}
+              key={mrsAccount}
               hidden={!mrsPage}
+              kept={keptMrs}
               rows={mrRows}
               incoming={gitlab ? incoming : undefined}
               projects={projects}
@@ -2214,8 +2220,9 @@ export default function App() {
           )}
           {baseView === "cards" && (
             <Cards
-              key={meproAccount}
+              key={`${meproAccount} ${mepro}`}
               hidden={!cardsPage}
+              kept={keptCards.page}
               rows={cardList}
               sessions={sessions}
               cards={meproCards}
@@ -2234,6 +2241,9 @@ export default function App() {
               asked={askedCard}
               onAsked={() => setAskedCard(null)}
               onRefresh={() => {
+                keptCards.people.clear();
+                keptCards.sprints.clear();
+                taskMoves.forgetStatuses();
                 void myCards.read(false);
                 retryMepro();
               }}
@@ -2241,7 +2251,7 @@ export default function App() {
               railOnly={sidebarCollapsed}
               readNotice={readNotice}
               read={readCard}
-              publish={(key, body) => invoke("mepro_comment", { key, body })}
+              publish={(key, body) => writeCard("mepro_comment", { key, body })}
               readStatuses={taskMoves.statuses}
               onOpen={(id) => openTask(id)}
               onAgent={(id) => openTask(id, showAgent)}
@@ -2251,9 +2261,9 @@ export default function App() {
               onMr={(id) => { setAskedMr(id); showPage("mrs"); }}
               readHistory={(key) => invoke("mepro_card_history", { key })}
               openFile={(key, id) => invoke<string>("mepro_file_url", { key, id }).then(openUrl)}
-              linkCard={(key, other) => invoke("mepro_link", { key, other })}
+              linkCard={(key, other) => writeCard("mepro_link", { key, other })}
               editCard={async (key, version, field, value) => {
-                const notice = await invoke<string | null>("mepro_edit_card", { key, version, field, value });
+                const notice = await writeCard<string | null>("mepro_edit_card", { key, version, field, value });
                 // A descrição não aparece fora do card aberto.
                 if (field !== "description") {
                   void myCards.read(false);
@@ -2261,11 +2271,11 @@ export default function App() {
                 }
                 return notice;
               }}
-              findPeople={(term) => invoke("mepro_people", { term })}
-              readSprints={(project) => invoke("mepro_card_sprints", { project })}
+              findPeople={(term) => keptCards.people.get(term.toLowerCase(), () => invoke("mepro_people", { term }))}
+              readSprints={(project) => keptCards.sprints.get(project ?? "", () => invoke("mepro_card_sprints", { project }))}
               attachFile={async (key) => {
                 const path = await open({ multiple: false, title: `Escolha o arquivo para anexar ao ${key}` });
-                return typeof path === "string" ? invoke<string | null>("mepro_attach", { key, path }) : undefined;
+                return typeof path === "string" ? writeCard<string | null>("mepro_attach", { key, path }) : undefined;
               }}
               onParent={(parent, child, status) => void taskMoves.moveUp(parent, child, status).then(retryMepro)}
               onEvidence={(id) => {

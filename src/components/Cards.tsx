@@ -4,6 +4,8 @@ import {
   CARD_SECTIONS, SECTION_HINT, cardLanes, cardOrigin, categoryOf, currentSprint, inScope, loadSeen, saveSeen, sectionName, sectionOf, stageOfGroup, unseen,
   type CardLane, type CardNews, type CardOrigin, type CardSection, type CardStage,
 } from "../lib/cardBoard";
+import { wholePage } from "../lib/cardPage";
+import { needsRead, useKept, type KeptStore } from "../lib/kept";
 import type { MeproCard } from "../lib/mepro";
 import { moveFocus } from "../lib/moveFocus";
 import { cardProject } from "../lib/newTask";
@@ -23,6 +25,8 @@ import { PickMenu, type PickOption } from "./PickMenu";
 
 export type CardsProps = CardActions & {
   hidden: boolean;
+  /** O que continua aberto ao trocar de página. */
+  kept: KeptStore;
   /** Já separados e em ordem (`cardRows`). */
   rows: CardRow[];
   sessions: Session[];
@@ -49,8 +53,8 @@ export type CardsProps = CardActions & {
   onParent: (parent: string, child: string, status: string) => void;
   railOnly: boolean;
   readNotice?: ReactNode;
-  /** Lê o card inteiro, ou só os comentários. Só no clique. */
-  read: (key: string, jira: boolean, only?: "comments") => Promise<CardDetails>;
+  /** Lê o card inteiro. `fresh`: a pessoa pediu para atualizar. */
+  read: (key: string, jira: boolean, fresh?: boolean) => Promise<CardDetails>;
   publish: (key: string, text: string) => Promise<void>;
   /** Card que outra página pediu para abrir; atendido, `onAsked` limpa o pedido. */
   asked?: string | null;
@@ -58,7 +62,9 @@ export type CardsProps = CardActions & {
 };
 
 type Filter = "all" | "you" | "late" | "bugs";
-type Reading = { details: CardDetails; reading: boolean; error: string | null };
+/** `at`: quando a última leitura que terminou começou. `turn`: a que está em andamento. */
+type Reading = { details: CardDetails; reading: boolean; error: string | null; at: number; whole: boolean; turn: number };
+const UNREAD: Reading = { details: {}, reading: false, error: null, at: 0, whole: false, turn: 0 };
 type Toast = { text: string; undo?: { key: string; to: string } };
 const GROUPS: PickOption[] = [{ id: "stage", label: "Etapa" }, { id: "work", label: "PDD e Bug" }];
 const SCOPES: PickOption[] = [{ id: "sprint", label: "Sprint atual" }, { id: "all", label: "Todos os meus" }];
@@ -88,11 +94,11 @@ export function Cards(p: CardsProps) {
   const mepro = p.tracker === "ME.PRO";
   const [group, setGroup] = useState(() => (localStorage.getItem("cardsGroup") === "work" ? "work" : "stage"));
   const [scope, setScope] = useState(() => (localStorage.getItem("cardsScope") === "all" ? "all" : "sprint"));
-  const [tab, setTab] = useState<Filter>("all");
-  const [query, setQuery] = useState("");
+  const [tab, setTab] = useKept<Filter>(p.kept, "tab", () => "all");
+  const [query, setQuery] = useKept(p.kept, "query", () => "");
   const [closed, setClosed] = useState<ReadonlySet<string>>(loadClosed);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [read, setRead] = useState<Record<string, Reading>>({});
+  const [selected, setSelected] = useKept<string | null>(p.kept, "selected", () => null);
+  const [read, setRead] = useKept<Record<string, Reading>>(p.kept, "read", () => ({}));
   const [seen, setSeen] = useState(loadSeen);
   // Para onde cada card está indo, até o ME.PRO confirmar.
   const [moving, setMoving] = useState<Record<string, CardStage>>({});
@@ -100,6 +106,9 @@ export function Cards(p: CardsProps) {
   const [, redraw] = useState(0);
   const search = useRef<HTMLInputElement>(null);
   const page = useRef<HTMLDivElement>(null);
+
+  const opened = useRef(selected);
+  opened.current = selected;
 
   const known = useMemo(() => {
     const tree = new Map(Object.values(p.trees).flat().map((c) => [c.key, c]));
@@ -164,23 +173,45 @@ export function Cards(p: CardsProps) {
   }
   const reader = useRef(p.read);
   reader.current = p.read;
-  const load = useCallback((key: string, jira: boolean, only?: "comments") => {
-    setRead((all) => ({ ...all, [key]: { details: all[key]?.details ?? {}, reading: true, error: null } }));
-    return reader.current(key, jira, only).then(
-      (details) => {
-        setRead((all) => ({ ...all, [key]: { details: { ...all[key]?.details, ...details }, reading: false, error: details.error ?? null } }));
-        return details.page ?? null;
-      },
-      (error) => {
-        setRead((all) => ({ ...all, [key]: { details: all[key]?.details ?? {}, reading: false, error: error instanceof Error ? error.message : String(error) } }));
-        return null;
-      },
+  const load = useCallback((key: string, jira: boolean, fresh?: boolean) => {
+    const at = Date.now();
+    let turn = 0;
+    setRead((all) => {
+      const was = all[key] ?? UNREAD;
+      turn = was.turn + 1;
+      return { ...all, [key]: { ...was, reading: true, error: null, turn } };
+    });
+    // Só vale a última pedida: a que começou antes de uma gravação traz o card antigo.
+    const put = ({ error, denied, ...details }: CardDetails) => setRead((all) => {
+      const was = all[key];
+      if (was?.turn !== turn) return all;
+      const next = { ...was, reading: false, error: error ?? null };
+      if (denied) return { [key]: { ...next, details: {}, at: 0, whole: false } };
+      return { ...all, [key]: error ? { ...next, whole: false } : { ...next, details, at, whole: !details.page || wholePage(details.page) } };
+    });
+    return reader.current(key, jira, fresh).then(
+      (details) => { put(details); return details.page ?? null; },
+      (error) => { put({ error: error instanceof Error ? error.message : String(error) }); return null; },
     );
-  }, []);
+  }, [setRead]);
+  const isJira = (key: string) => p.rows.find((r) => r.key === key)?.session?.card?.tracker === "jira";
+  /** O que já foi lido aparece na hora. Só lê de novo se passou um minuto ou se o card mudou por aqui. */
+  const check = (key: string) => {
+    if (!read[key]?.reading && needsRead(key, read[key])) void load(key, isJira(key));
+  };
   const open = (key: string) => {
     setSelected(key);
     setSeen((s) => saveSeen(s, key));
-    if (!read[key]?.reading) void load(key, p.rows.find((r) => r.key === key)?.session?.card?.tracker === "jira");
+    check(key);
+  };
+  // De volta à página com um card aberto.
+  useEffect(() => {
+    if (!p.hidden && selected && !p.asked) check(selected);
+  }, [p.hidden]);
+  const refresh = () => {
+    p.onRefresh();
+    setRead((all) => Object.fromEntries(Object.entries(all).map(([key, r]) => [key, { ...r, whole: false }])));
+    if (selected) void load(selected, isJira(selected), true);
   };
   useEffect(() => {
     if (!p.asked) return;
@@ -188,11 +219,9 @@ export function Cards(p: CardsProps) {
     p.onAsked?.();
   }, [p.asked]);
   const close = useCallback(() => {
-    setSelected((key) => {
-      if (key) requestAnimationFrame(() => page.current?.querySelector<HTMLElement>(`[data-card="${key}"]`)?.focus());
-      return null;
-    });
-  }, []);
+    if (selected) requestAnimationFrame(() => page.current?.querySelector<HTMLElement>(`[data-card="${selected}"]`)?.focus());
+    setSelected(null);
+  }, [selected, setSelected]);
 
   const select = (key: string) => (selected === key ? close() : open(key));
 
@@ -232,6 +261,7 @@ export function Cards(p: CardsProps) {
     setMoving((all) => ({ ...all, [key]: stageOfGroup(groupOf({ ...card, status: to, statusCategoria: categoryOf(to) }, null, null)) }));
     const done = await p.onStatus(key, to);
     setMoving(({ [key]: _, ...rest }) => rest);
+    if (done && opened.current === key) void load(key, false);
     if (done) setToast({ text: undo ? `${key} voltou para ${to}` : `${key} foi para ${to}`, undo: undo || !card.status ? undefined : { key, to: card.status } });
   };
 
@@ -333,7 +363,7 @@ export function Cards(p: CardsProps) {
         </div>
         <span className="spacer" />
         {mepro && p.connected && (
-          <button type="button" className="icon-btn" aria-label={p.loading ? "Atualizando" : "Atualizar"} disabled={p.loading} data-spin={p.loading || undefined} onClick={p.onRefresh}
+          <button type="button" className="icon-btn" aria-label={p.loading ? "Atualizando" : "Atualizar"} disabled={p.loading} data-spin={p.loading || undefined} onClick={refresh}
             data-tip={p.loading ? "Atualizando…" : p.checkedAt ? `Atualizar. Última leitura às ${clock(p.checkedAt)}` : "Atualizar"}><RefreshIcon /></button>
         )}
         <label className="board-search" data-filled={!!query || undefined}>
@@ -348,7 +378,7 @@ export function Cards(p: CardsProps) {
           <kbd aria-hidden="true">/</kbd>
         </label>
       </div>
-      {p.error && <p className="list-note" role="status">{p.error} Os cards sem tarefa aqui podem faltar. <button type="button" className="link-btn" disabled={p.loading} onClick={p.onRefresh}>Tentar de novo</button></p>}
+      {p.error && <p className="list-note" role="status">{p.error} Os cards sem tarefa aqui podem faltar. <button type="button" className="link-btn" disabled={p.loading} onClick={refresh}>Tentar de novo</button></p>}
       <div className="mrs-body cards-body" data-open={!!row || undefined}>
         <div className="list-scroll" onKeyDown={(e) => moveFocus(e, "[data-card]")}>
           {!empty && list}
@@ -368,8 +398,8 @@ export function Cards(p: CardsProps) {
             origin={originOf(row)} me={me} now={now} onCard={open} onUp={go(order[spot - 1])} onDown={spot >= 0 ? go(order[spot + 1]) : undefined}
             details={read[row.key]?.details ?? {}} reading={read[row.key]?.reading ?? false} error={read[row.key]?.error ?? null}
             draft={drafts.get(row.key) ?? ""} onDraft={(text) => { if (text) drafts.set(row.key, text); else drafts.delete(row.key); redraw((n) => n + 1); }}
-            onRetry={() => load(row.key, row.session?.card?.tracker === "jira")} onClose={close}
-            publish={async (key, text) => { await p.publish(key, text); void load(key, false, "comments"); }} />
+            onRetry={() => load(row.key, isJira(row.key))} onClose={close}
+            publish={async (key, text) => { await p.publish(key, text); void load(key, false); }} />
         )}
       </div>
       {toast && (

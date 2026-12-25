@@ -104,7 +104,36 @@ pub(crate) fn write(base: &str, token: &str, method: reqwest::Method, path: &str
     if generation != 0 && !connection().is_ok_and(|c| *c == generation) {
         return Err(Refused { message: "A conexão com o ME.PRO mudou. Atualize o quadro.".into(), code: "conta".into(), ..Default::default() });
     }
-    request(base, token, method, path, body, &mut 0, &mut None)
+    let answer = request(base, token, method, path, body, &mut 0, &mut None);
+    // Mesmo sem resposta, a mudança pode ter chegado.
+    budget::written(base);
+    answer
+}
+
+/// As leituras dividem as conexões abertas: abrir uma por chamada custava cerca de 0,25 s.
+#[derive(Default)]
+struct Http(std::sync::Mutex<Option<reqwest::blocking::Client>>);
+static HTTP: Http = Http(std::sync::Mutex::new(None));
+
+impl Http {
+    fn client(&self) -> Result<reqwest::blocking::Client, String> {
+        let mut kept = self.0.lock().map_err(|e| e.to_string())?;
+        if let Some(client) = &*kept {
+            return Ok(client.clone());
+        }
+        Ok(kept.insert(new_client()?).clone())
+    }
+
+    /// Depois de uma falha: a rede, a VPN ou o proxy podem ter mudado.
+    fn renew(&self) {
+        if let Ok(mut kept) = self.0.lock() {
+            *kept = None;
+        }
+    }
+}
+
+fn new_client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).pool_idle_timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())
 }
 
 pub(crate) fn call(base: &str, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
@@ -130,12 +159,14 @@ fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: O
     let silent = |status: u16, message: String| Refused { status, message, ..Default::default() };
     // Um anexo sobe inteiro no pedido.
     let wait = if path.ends_with("/attachments") { 120 } else { 15 };
-    let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(wait)).build().map_err(|e| silent(0, e.to_string()))?;
-    let mut req = client.request(method, format!("{base}{path}")).bearer_auth(token);
+    // A escrita vai uma vez só: não arrisca uma conexão que o servidor já fechou.
+    let client = if budget::is_read(method.as_str(), path) { HTTP.client() } else { new_client() }.map_err(|e| silent(0, e))?;
+    let mut req = client.request(method, format!("{base}{path}")).timeout(Duration::from_secs(wait)).bearer_auth(token);
     if let Some(b) = body {
         req = req.json(&b);
     }
     let resp = req.send().map_err(|e| {
+        HTTP.renew();
         if e.is_timeout() { *status = 504; return silent(504, "ME.PRO respondeu 504".into()); }
         silent(0, "Não foi possível falar com o ME.PRO".into())
     })?;
@@ -465,37 +496,6 @@ pub fn return_details(base: &str, token: &str, key: &str) -> Result<String, Stri
     Ok(out)
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-pub struct Comment {
-    author: String,
-    /// Data e hora ISO 8601.
-    at: String,
-    body: String,
-}
-
-#[derive(Serialize, Debug, PartialEq)]
-pub struct Comments {
-    /// Os mais recentes primeiro.
-    list: Vec<Comment>,
-    /// Há comentários mais antigos no ME.PRO.
-    more: bool,
-}
-
-/// Os últimos comentários do card, um a um, para mostrar no app.
-pub fn comments(base: &str, token: &str, key: &str) -> Result<Comments, String> {
-    let v = call(base, token, reqwest::Method::GET, &format!("/issues/{}/comments?limit=10", valid_key(key)?), None)?;
-    let page = &v["comentarios"];
-    let text = |c: &Value, f: &str| c[f].as_str().unwrap_or("").trim().to_string();
-    let list = page["itens"]
-        .as_array()
-        .ok_or("O ME.PRO não devolveu os comentários.")?
-        .iter()
-        .map(|c| c["corpo"].as_str().map(|_| Comment { author: text(c, "autor"), at: text(c, "criado_em"), body: text(c, "corpo") }))
-        .collect::<Option<Vec<_>>>()
-        .ok_or("O ME.PRO não devolveu os comentários inteiros.")?;
-    Ok(Comments { list, more: !page["next_cursor"].is_null() })
-}
-
 /// Comentário novo no card (o ME.PRO não deixa editar nem apagar pela API).
 pub fn comment(base: &str, token: &str, key: &str, body: &str) -> Result<(), String> {
     if body.trim().is_empty() {
@@ -633,6 +633,7 @@ pub async fn mepro_connect(token: String) -> Result<(), String> {
         let mut current = connection()?;
         entry()?.set_password(token.trim()).map_err(|e| e.to_string())?;
         *current += 1;
+        crate::mepro_card::forget();
         Ok(())
     })
     .await
@@ -642,6 +643,7 @@ pub async fn mepro_connect(token: String) -> Result<(), String> {
 pub fn mepro_disconnect() -> Result<(), String> {
     let mut current = connection()?;
     *current += 1;
+    crate::mepro_card::forget();
     match entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -734,12 +736,6 @@ pub async fn mepro_transitions(key: String, expected_status: String, connection:
 #[tauri::command]
 pub async fn mepro_return_details(key: String, polling: Option<bool>) -> Result<String, String> {
     run(polling.unwrap_or(false), move || return_details(API, &stored()?, &key)).await
-}
-
-/// Só no clique em um card: usa a parte da cota reservada para a pessoa.
-#[tauri::command]
-pub async fn mepro_comments(key: String) -> Result<Comments, String> {
-    blocking(move || comments(API, &stored()?, &key)).await
 }
 
 #[tauri::command]
@@ -844,6 +840,24 @@ mod tests {
             }
         });
         (format!("http://127.0.0.1:{port}"), seen)
+    }
+
+    #[test]
+    fn reads_share_one_connection_until_it_fails() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let from = req.remote_addr().unwrap().port().to_string();
+                let _ = req.respond(tiny_http::Response::from_string(from));
+            }
+        });
+        let http = Http::default();
+        let port = || http.client().unwrap().get(&url).send().unwrap().text().unwrap();
+        let first = port();
+        assert_eq!(port(), first);
+        http.renew();
+        assert_ne!(port(), first);
     }
 
     #[test]
@@ -1195,24 +1209,6 @@ mod tests {
             assert!(bug_task(&base, "tok", key, "meweb", "Test").is_err());
             assert!(!seen.lock().unwrap().iter().any(|l| l.starts_with("POST /issues ")));
         }
-    }
-
-    #[test]
-    fn comments_come_one_by_one_and_an_incomplete_answer_is_an_error() {
-        let (base, seen) = fake();
-        assert_eq!(comments(&base, "tok", "PF-2").unwrap(), Comments {
-            list: vec![Comment { author: "Otavio".into(), at: "2026-12-14T18:35:36Z".into(), body: "Retorno QA - 14/12/2026\nNão calcula.".into() }],
-            more: false,
-        });
-        // Só os comentários: os anexos ficam para o retorno que vai ao Claude.
-        assert_eq!(seen.lock().unwrap().iter().map(|l| l.trim()).collect::<Vec<_>>(), ["GET /issues/PF-2/comments?limit=10"]);
-        let page = |v: Value| { let (base, _) = page_server(move |_| (200, v.clone())); comments(&base, "tok", "PF-2") };
-        assert!(page(json!({"comentarios":{"itens":[{"corpo":"x"}],"next_cursor":"b"}})).unwrap().more);
-        assert!(page(json!({"comentarios":{"itens":[]}})).unwrap().list.is_empty());
-        for bad in [json!({}), json!({"comentarios":{"itens":null}}), json!({"comentarios":{"itens":[{"autor":"Ana"}]}})] {
-            assert!(page(bad).is_err());
-        }
-        assert!(comments(&base, "tok", "PF-2/../x").is_err());
     }
 
     #[test]

@@ -1023,9 +1023,10 @@ mockIPC(
       case "mepro_issue":
         if (!byKey[a.key]) throw `ME.PRO: card ${a.key} não encontrado`;
         return byKey[a.key];
-      // window.__failPart = "files" | "links" | "dev" | "fields": a parte que o ME.PRO não entrega.
+      // window.__failPart = "comments" | "files" | "links" | "dev" | "fields": a parte que o ME.PRO não entrega.
       case "mepro_card_page": {
         const card = byKey[a.key];
+        if ((window as any).__failCard) throw (window as any).__failCard;
         if (!card) throw `ME.PRO: card ${a.key} não encontrado`;
         const full = a.key === "PF-94533";
         const page = {
@@ -1034,6 +1035,13 @@ mockIPC(
           can: (window as any).__can ?? { title: true, description: true, assignee: true, sprint: true, files: true },
           mentions: [{ token: "[~pessoa:7]", name: "@Paula Nunes" }],
           fields: { reporter: "Carla Dias", sprint: sprintOf[a.key] ?? MY_READ[a.key]?.sprint ?? null, team: "Compras" },
+          comments: { more: a.key === "PF-94533", list: [
+              ...(posted[a.key] ?? []),
+              ...(a.key === "PF-94533" ? [
+                { author: "Paula Nunes", at: "2026-12-23T17:20:00Z", body: "Retorno QA\nCom vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." },
+                { author: "Rafael Costa", at: "2026-12-22T12:05:00Z", body: "MR no ar no trunk, pode testar." },
+              ] : a.key === "PF-94532" ? [{ author: "Rafael Costa", at: "2026-12-21T14:00:00Z", body: "Vale também para a cotação aberta por API." }] : []),
+            ] },
           files: { more: false, list: (attached[a.key] ?? []).concat(full ? [{ id: "f1", name: "cotacao-exemplo.xlsx", author: "Carla Dias", at: "2026-12-21T14:02:00Z" }, { id: "f2", name: "colunas-deslocadas.png", author: "Paula Nunes", at: "2026-12-23T17:19:00Z" }] : []) },
           links: [...(full ? ["PF-94532"] : []), ...(linked[a.key] ?? [])].map((key) => ({ key, title: byKey[key]?.titulo ?? "", card: byKey[key] ?? null })),
           dev: { more: false, list: full || a.key === "PF-8811" ? [
@@ -1135,15 +1143,6 @@ mockIPC(
         if (params.has("pending-lookup") && a.branch === "feature/PI-6037" && !(window as any).__releaseLookup)
           return new Promise(resolve=>{ (window as any).__releaseLookup = () => resolve(review); });
         return review;
-      case "mepro_comments":
-        if ((window as any).__failComments) throw (window as any).__failComments;
-        return later({ more: a.key === "PF-94533", list: [
-          ...(posted[a.key] ?? []),
-          ...(a.key === "PF-94533" ? [
-            { author: "Paula Nunes", at: "2026-12-23T17:20:00Z", body: "Retorno QA\nCom vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." },
-            { author: "Rafael Costa", at: "2026-12-22T12:05:00Z", body: "MR no ar no trunk, pode testar." },
-          ] : a.key === "PF-94532" ? [{ author: "Rafael Costa", at: "2026-12-21T14:00:00Z", body: "Vale também para a cotação aberta por API." }] : []),
-        ] });
       case "mepro_comment":
         if ((window as any).__failComment) throw (window as any).__failComment;
         (posted[a.key] ??= []).unshift({ author: "Ana Souza", at: new Date().toISOString(), body: a.body });

@@ -7,6 +7,7 @@ import type { ChangeState } from "../lib/board";
 import { deliverySteps } from "../lib/deliverySteps";
 import type { MeproCard } from "../lib/mepro";
 import type { CardPage } from "../lib/cardPage";
+import { keptStore } from "../lib/kept";
 import type { Project, Session } from "../types";
 import { CardPane, type CardPaneProps } from "./CardPane";
 import { Cards, type CardsProps } from "./Cards";
@@ -29,7 +30,7 @@ type Extra = Partial<CardsProps> & { mine?: MeproCard[]; states?: Record<string,
 function render(sessions: Session[], list: MeproCard[], { mine = [], states = {}, trees = {}, ...over }: Extra = {}) {
   const cards = Object.fromEntries(list.map((c) => [c.key, c]));
   const rows = cardRows({ sessions, cards, mine, trees, states, stateOf: (s) => taskState({ session: s, steps: deliverySteps({ session: s, state: states[s.id], card: cards[s.card!.key], qa: true }), decision: decisionQueue({ sessions: [s], mrs: states })[0] }) });
-  return renderToStaticMarkup(<Cards hidden={false} rows={rows} sessions={sessions} cards={cards} trees={trees} parents={{}} news={{}} projects={[project]} title="Cards no ME.PRO" tracker="ME.PRO" cardUrl={(k) => "u/" + k} connected loading={false} error={null}
+  return renderToStaticMarkup(<Cards hidden={false} kept={keptStore()} rows={rows} sessions={sessions} cards={cards} trees={trees} parents={{}} news={{}} projects={[project]} title="Cards no ME.PRO" tracker="ME.PRO" cardUrl={(k) => "u/" + k} connected loading={false} error={null}
     checkedAt={null} onRefresh={noop} onConnect={noop} railOnly={false} read={async () => ({})} publish={async () => {}} {...actions} {...over} />);
 }
 
@@ -264,7 +265,7 @@ describe("CardPane", () => {
     expect(text(pane({ row: row({ back: "qa", group: "back" }), details: { comments: { list: [], more: false } } }))).toContain("Ninguém comentou o motivo");
   });
 
-  const page = { card: card("PF-2", "In Development"), version: 3, can: null, mentions: [{ token: "[~pessoa:7]", name: "@Caio" }], fields: { reporter: "Carla Dias", sprint: "Sprint 2", team: "Compras" }, files: { list: [{ id: "a", name: "tela.png", author: "Carla", at: "" }], more: false }, links: [{ key: "PF-7", title: "Frete no extrato", card: card("PF-7", "Code Review") }], dev: { list: [{ kind: "branch", project: "g/r", state: "", title: "feature/PF-2", url: "", at: "", iid: null, place: null }], more: false } };
+  const page = { card: card("PF-2", "In Development"), version: 3, can: null, mentions: [{ token: "[~pessoa:7]", name: "@Caio" }], fields: { reporter: "Carla Dias", sprint: "Sprint 2", team: "Compras" }, comments: { list: [], more: false }, files: { list: [{ id: "a", name: "tela.png", author: "Carla", at: "" }], more: false }, links: [{ key: "PF-7", title: "Frete no extrato", card: card("PF-7", "Code Review") }], dev: { list: [{ kind: "branch", project: "g/r", state: "", title: "feature/PF-2", url: "", at: "", iid: null, place: null }], more: false } };
   it("mostra os detalhes, os anexos, os cards ligados e o desenvolvimento", () => {
     const html = pane({ row: row({ session: null, here: null }), details: { page, description: "x" } });
     expect(text(html)).toMatch(/Anexos 1 tela.png Cards ligados 1 PF-7 Frete no extrato Code Review/);

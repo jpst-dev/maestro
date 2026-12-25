@@ -4,6 +4,7 @@ import type { Session } from "../types";
 import { categoryOf } from "./cardBoard";
 import { crOf, sameReview, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
+import { keepReads, writeCard } from "./kept";
 import {
   acceptedStatus, deferredMeproRead, meproKey, mrEvent, nextStatus, parentStatus, runDeployment, deploySaid,
   type Deployment, type MeproCard, type MeproEvent, type MeproFlow,
@@ -72,7 +73,7 @@ export async function moveParent(
     await message(`O pai ${key} não foi movido. Não foi possível confirmar que todas as tarefas chegaram a "${to}".`, { title: "ME.PRO" });
     return;
   }
-  await invoke<string>("mepro_transition", { key, status: to, connection })
+  await writeCard<string>("mepro_transition", { key, status: to, connection })
     .catch(e => message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }));
 }
 
@@ -82,7 +83,7 @@ export async function pickStatus(card: MeproCard, to: string, connection: number
   if (!targets) throw new Error("Não foi possível confirmar o status atual no ME.PRO.");
   if (!targets.includes(to)) throw new Error(`O card não aceita mais "${to}".`);
   if (!current()) throw new Error("O card mudou enquanto a lista estava aberta.");
-  return invoke<string>("mepro_transition", { key: card.key, status: to, connection });
+  return writeCard<string>("mepro_transition", { key: card.key, status: to, connection });
 }
 
 export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction<Context["cards"]>>, onMoved: (key: string, status: string, category: string) => void) {
@@ -96,10 +97,13 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
   const checked = useRef(new Map<string, number>());
   // Só dispensa o aceite se esta sessão acompanhou o mesmo MR aberto para este card.
   const observedOpen = useRef(new Map<string, string>());
+  // Só para mostrar a lista na hora: `pickStatus` confere os destinos no ME.PRO antes de mover.
+  const listed = useRef(keepReads<string[] | null>(4 * 3_600_000));
   const [unconfirmed, setUnconfirmed] = useState<Record<string, string>>({});
 
   useEffect(() => {
     moved.current.clear();
+    listed.current.clear();
     failed.current.clear();
     checked.current.clear();
     deferredParents.current.clear();
@@ -195,7 +199,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
           }
           return;
         }
-        const status = await invoke<string>("mepro_transition", { key, status: to, connection: start.connection, automatic: !manual });
+        const status = await writeCard<string>("mepro_transition", { key, status: to, connection: start.connection, automatic: !manual });
         if (!valid() || status !== to) return;
         moved.current.add(op);
         failed.current.delete(op);
@@ -301,6 +305,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       }
       return true;
     } catch (error) {
+      listed.current.clear();
       void message(`O card ${key} não foi movido. ${reason(error)}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
       return false;
     } finally {
@@ -329,8 +334,13 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     unconfirmed,
     setStatus,
     moveUp,
-    /** Status que o card aceita agora; `null` se não deu para confirmar. */
-    statuses: (card: MeproCard) => destinations(card, linked(latest.current)),
+    /** Status que o card aceita; `null` se não deu para confirmar. */
+    statuses: (card: MeproCard) => {
+      const connection = linked(latest.current);
+      return listed.current.get(JSON.stringify([connection, card.key, card.status]), () => destinations(card, connection));
+    },
+    /** A pessoa pediu para atualizar. */
+    forgetStatuses: () => listed.current.clear(),
     manualMove: (id: string, event: MeproEvent) => void move(id, event, "reused", true),
   };
 }

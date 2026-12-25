@@ -325,7 +325,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
     repete em Atividade. Só um botão cheio: tratar o retorno, acertar o status ou seguir
     com a tarefa.
   - **Leituras:** nada do card é lido antes do clique; o histórico, só ao abrir a aba
-    (`src-tauri/src/mepro_card.rs`). A parte que o ME.PRO não entrega é dita pelo nome, com
+    (`src-tauri/src/mepro_card.rs`). O que já foi lido aparece na hora e fica só na memória
+    (`lib/kept.ts`): o card aberto continua aberto ao trocar de página e só é lido de novo
+    depois de um minuto, de uma gravação ou do Atualizar. Os status que o card aceita, as
+    sprints e as pessoas também ficam guardados. Nada disso autoriza uma gravação: a versão
+    e os destinos são conferidos no ME.PRO. Trocar de conta ou desconectar apaga tudo. A parte que o ME.PRO não entrega é dita pelo nome, com
     Tentar de novo; nunca vira lista vazia. Toda mudança de status passa por `useTaskMoves`,
     só vale quando o ME.PRO confirma e tem Desfazer. Ligar dois cards não tem volta pela
     API: o campo avisa antes.

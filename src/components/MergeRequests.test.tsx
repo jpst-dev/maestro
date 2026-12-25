@@ -1,3 +1,4 @@
+import { keptStore } from "../lib/kept";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ChangeRequest, ChangeState } from "../lib/board";
@@ -23,7 +24,7 @@ const noop = () => {};
 const ask = { states: {}, builds: {}, feedbackModes: { comments: "button", ci: "button", conflict: "button", qa: "button" }, held: false, overrides: new Map(), request: "MR", onFeedback: noop, onFeedbackAction: noop } as unknown as AskPage;
 function render(sessions: Session[], states: Record<string, ChangeState>, over: Partial<MergeRequestsProps> = {}, loose: LooseMr[] = []) {
   const rows = changeRows({ sessions, states, builds: {}, projects: [project], loose });
-  return renderToStaticMarkup(<MergeRequests hidden={false} rows={rows} projects={[project]} cards={{}} request="MR" title="MRs no GitLab" cardUrl={(key) => "u/" + key} connected loading={0} failed={0} checkedAt={null} refreshing={false} ask={{ ...ask, states }}
+  return renderToStaticMarkup(<MergeRequests hidden={false} kept={keptStore()} rows={rows} projects={[project]} cards={{}} request="MR" title="MRs no GitLab" cardUrl={(key) => "u/" + key} connected loading={0} failed={0} checkedAt={null} refreshing={false} ask={{ ...ask, states }}
     railOnly={false} canReply={false} onRefresh={noop} onConnect={noop} onOpen={noop} read={async () => null as never} onReply={async () => null} {...over} />);
 }
 const text = (html: string) => html.replace(/<svg.*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");

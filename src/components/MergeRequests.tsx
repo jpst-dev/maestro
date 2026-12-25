@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ago } from "../lib/glance";
+import { useKept, type KeptStore } from "../lib/kept";
 import { taskKey, type MeproCard } from "../lib/mepro";
 import { MR_GROUPS, requestTitle, type MrGroup, type MrRow as Row } from "../lib/mrList";
 import type { MrPage } from "../lib/mrPage";
@@ -22,6 +23,8 @@ import { PickMenu } from "./PickMenu";
 export type MergeRequestsProps = {
   /** Coberta pela revisão de um MR ou por outra página. */
   hidden: boolean;
+  /** O que continua aberto ao trocar de página. */
+  kept: KeptStore;
   /** Os MRs da pessoa, já separados e em ordem (`changeRows`). */
   rows: Row[];
   /** Pedidos de colegas; ausente sem o GitLab conectado. */
@@ -60,7 +63,7 @@ export type MergeRequestsProps = {
 };
 
 type Filter = "open" | "you" | "loose" | "merged";
-type Reading = { page: MrPage | null; reading: boolean; error: string | null };
+type Reading = { page: MrPage | null; reading: boolean; error: string | null; turn: number };
 const ICON: Record<Exclude<MrGroup, "review">, () => ReactNode> = { back: StageBackIcon, ready: StageReadyIcon, waiting: HistoryIcon, merged: StageDoneIcon };
 const clock = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const failure = (e: unknown) => String(e).replace(/^Error: /, "");
@@ -79,12 +82,12 @@ function loadClosed(): ReadonlySet<string> {
  */
 export function MergeRequests(p: MergeRequestsProps) {
   const now = useNow();
-  const [tab, setTab] = useState<Filter>("open");
-  const [only, setOnly] = useState("");
-  const [query, setQuery] = useState("");
+  const [tab, setTab] = useKept<Filter>(p.kept, "tab", () => "open");
+  const [only, setOnly] = useKept(p.kept, "only", () => "");
+  const [query, setQuery] = useKept(p.kept, "query", () => "");
   const [closed, setClosed] = useState<ReadonlySet<string>>(loadClosed);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [pages, setPages] = useState<Record<string, Reading>>({});
+  const [selected, setSelected] = useKept<string | null>(p.kept, "selected", () => null);
+  const [pages, setPages] = useKept<Record<string, Reading>>(p.kept, "pages", () => ({}));
   const search = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const projectOf = (r: Row) => p.projects.find((x) => x.id === r.projectId);
@@ -115,26 +118,28 @@ export function MergeRequests(p: MergeRequestsProps) {
   // O MR inteiro só é lido ao abrir, e de novo quando ele muda com o painel aberto.
   const reader = useRef(p.read);
   reader.current = p.read;
-  const turn = useRef(0);
   const load = useCallback((id: string, project: string, iid: number) => {
-    const mine = ++turn.current;
-    setPages((all) => ({ ...all, [id]: { page: all[id]?.page ?? null, reading: true, error: null } }));
-    const put = (next: Reading) => { if (mine === turn.current) setPages((all) => ({ ...all, [id]: next })); };
+    let turn = 0;
+    setPages((all) => {
+      turn = (all[id]?.turn ?? 0) + 1;
+      return { ...all, [id]: { page: all[id]?.page ?? null, reading: true, error: null, turn } };
+    });
+    const put = (page: MrPage | null, error: string | null) => setPages((all) => (all[id]?.turn === turn ? { ...all, [id]: { page, reading: false, error, turn } } : all));
     reader.current(project, iid).then(
-      (page) => put({ page, reading: false, error: null }),
+      (page) => put(page, null),
       // Sem confirmar o acesso, o que foi lido antes sai da tela.
-      (e) => put({ page: null, reading: false, error: failure(e) }),
+      (e) => put(null, failure(e)),
     );
-  }, []);
+  }, [setPages]);
   const target = row?.mine && row.cr.provider === "gitlab" ? row.cr.gitlab : undefined;
   const version = target && [target.project, target.iid, row!.cr.headSha, row!.cr.updatedAt, row!.cr.state].join("|");
   const again = () => { if (row && target) load(row.id, target.project, target.iid); };
   useEffect(again, [row?.id, version]);
 
-  const close = useCallback(() => setSelected((id) => {
-    if (id) requestAnimationFrame(() => [...root.current?.querySelectorAll<HTMLElement>("[data-mr]") ?? []].find((x) => x.dataset.mr === id)?.focus());
-    return null;
-  }), []);
+  const close = useCallback(() => {
+    if (selected) requestAnimationFrame(() => [...root.current?.querySelectorAll<HTMLElement>("[data-mr]") ?? []].find((x) => x.dataset.mr === selected)?.focus());
+    setSelected(null);
+  }, [selected, setSelected]);
   useEffect(() => {
     if (!p.asked) return;
     if (p.rows.some((r) => r.id === p.asked)) setSelected(p.asked);
