@@ -67,3 +67,27 @@ Falta conferir com uma conversa real: `Stop`, `PermissionRequest` e `Interrupt` 
 ## Caixa de digitação, 23/12/2026
 
 Conferido no Claude Code 2.1.357 em um terminal Linux de 100 × 30, com chave fictícia e sem conversa real. A caixa é a linha `❯` entre duas réguas `─`. Texto digitado aparece sem cinza, inclusive em várias linhas. Ctrl+C esvazia a caixa. `composerDraft` lê esse formato. Diante de outro formato, vale o que foi digitado desde o último Enter. Falta conferir no Windows.
+
+## Identidade das abas, 25/12/2026
+
+Cada abertura de terminal recebe uma instância no Rust. A retomada em outro PTY ganha credenciais novas. Reiniciar o CLI dentro do mesmo shell pode reutilizar as credenciais daquele PTY. Uma chave válida identifica a abertura e a finalidade, sem provar qual processo está rodando ou se o usuário aprovou uma ação. A aba interativa não é um ambiente de execução isolado.
+
+- Claude nas duas edições. O MCP local e os hooks HTTP usam credenciais diferentes em arquivos temporários da instância. O evento `SessionStart` e a linha de status continuam pelo arquivo privado da abertura. Pedidos sem decisão permanecem no terminal.
+- Codex na edição pessoal. O MCP usa `MAESTRO_MCP_TOKEN`. O comando do hook usa um arquivo de cabeçalho com `curl -H @arquivo`. Sem esse arquivo, a configuração do Maestro omite os hooks e a opção de confiança correspondente.
+- O auxiliar do GitHub exige a integração habilitada, o mesmo remoto e a mesma conta verificada. Após trocar a conta, reabra a aba. Uma troca externa do valor no cofre só pode ser detectada ao ler o valor. O auxiliar descarta o resultado se a credencial divergir da verificada.
+
+No Windows, `claude --version` informou 2.1.358 e `codex --version`, 0.180.0. Com dados fictícios, `windows_hook_files_route_two_codex_instances` executou os comandos gerados no Windows PowerShell com `curl.exe` e servidor de loopback. A abertura revogada deixou de registrar eventos. O teste HTTP também cobriu as decisões do Claude e a ausência de decisão automática para o Codex. As prévias das duas edições em 900 × 600 usaram oito aberturas simuladas cada, uma resposta MCP e uma permissão acessível pelo teclado.
+
+O teste `windows_github_helper_works_in_cmd_and_git_bash` executou o `headersHelper` com um arquivo de nome acentuado e com espaço, uma chave temporária fictícia e um servidor local. Com aspas simples, o curl retornava código 3 no `cmd.exe`. Com aspas duplas, a resposta chegou nos dois shells. O teste inclui o Git Bash quando está instalado em `Program Files/Git/bin`. O shell escolhido internamente pelo Claude Code no Windows continua sem confirmação. As sondagens `GET` e `DELETE` em `/mcp` recebem 405 com uma chave válida de ferramentas e 401 se a autenticação falhar.
+
+Quando uma chamada expira ou perde a origem depois de um clone ou da criação de uma worktree, o Maestro informa o caminho já criado. A pessoa pode adicionar a pasta ou escolher a worktree existente. O Maestro não repete a operação nem inicia o preparo a partir de uma confirmação vencida.
+
+O caminho citado na primeira mensagem continua legível após encerrar o terminal. A descrição fica em um arquivo temporário exclusivo da conversa, fora da pasta de credenciais, até a limpeza do diretório temporário pelo sistema. A falha de abertura descarta esse arquivo. Ao iniciar, o Maestro só limpa os arquivos conhecidos nas pastas de instância com marca própria de pelo menos 24 horas e sem trava ativa. Uma pasta sem marca é preservada.
+
+Ao fechar uma aba, o Maestro revoga a abertura e encerra o processo fora da thread da janela. Na recarga, os terminais antigos encerram em paralelo. Se o Rust confirmar que o anterior ainda está saindo e que a nova abertura não começou, a interface aguarda em intervalos de 200 ms por até 30 segundos. Uma aba fechada ou substituída interrompe a espera. Erros e operações já iniciadas não são repetidos. Os prazos do MCP permanecem independentes dessa espera.
+
+Se a pasta temporária não aceitar trava de arquivo, a aba pode abrir sem marcador de recuperação. A limpeza normal continua no encerramento. Depois de uma queda, uma pasta sem marcador fica fora da limpeza automática. Uma trava em disputa impede a abertura. O teste local simulou a falta de suporte a travas e a saída lenta de um terminal. As prévias das duas edições simularam oito reaberturas cada. O teste no Windows 26H2 não mede a resposta da janela em versões anteriores à 24H2.
+
+Quando uma chamada é encerrada durante a criação ou reutilização da tarefa de um Bug, o aviso informa a chave devolvida pelo ME.PRO. A prévia usou um card fictício e verificou que não houve abertura de aba nem preparo da worktree.
+
+O pré-teste de configuração com `codex mcp get` usou um diretório temporário e dois exemplos, no executável nativo e no pacote npm via Node. Faltam validar o lançador `codex.cmd` separadamente e conferir hooks, retomada, eventual reutilização pelo daemon e prazo longo em abas autenticadas. Não houve conversa com modelo nem consulta a credenciais reais.

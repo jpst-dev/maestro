@@ -9,7 +9,7 @@
 //!   do Claude), sem script nem shell do usuário.
 //! - Os hooks entram por `-c` só nesta execução, sem mexer no `config.toml` da
 //!   pessoa. O Codex só roda hooks "confiados" (revisados em `/hooks`); os do
-//!   app mudam a cada sessão (porta e token), então a aba usa
+//!   app mudam a cada sessão (porta e arquivo privado), então a aba usa
 //!   `--dangerously-bypass-hook-trust`. Isso vale também para hooks que a pessoa
 //!   tenha e ainda não revisou, por isso fica nas Configurações.
 //! - MCP do app: `[mcp_servers.claude-workspace]` com o token numa variável de
@@ -45,7 +45,7 @@ const EVENTS: [&str; 10] = [
 /// Servidor local do app (porta, token, id da aba).
 pub struct Endpoint<'a> {
     pub port: u16,
-    pub token: &'a str,
+    pub header: Option<&'a str>,
     pub session_id: &'a str,
 }
 
@@ -75,9 +75,9 @@ fn toml_str(s: &str) -> String {
 /// PowerShell, `@` solto é splatting): vale no sh, no cmd e no PowerShell.
 pub fn hook_command(ep: &Endpoint, windows: bool) -> String {
     format!(
-        "{} -s -m 10 --noproxy \"*\" -X POST -H \"Authorization: Bearer {}\" -H \"Content-Type: application/json\" --data-binary \"@-\" \"http://127.0.0.1:{}/hook/{}?agent=codex\"",
+        "{} -q -s -m 10 --noproxy \"*\" -X POST -H \"@{}\" -H \"Content-Type: application/json\" --data-binary \"@-\" \"http://127.0.0.1:{}/hook/{}?agent=codex\"",
         if windows { "curl.exe" } else { "curl" },
-        ep.token,
+        ep.header.expect("hook header file"),
         ep.port,
         ep.session_id
     )
@@ -157,10 +157,10 @@ pub fn codex_argv(launch: &Launch, endpoint: Option<&Endpoint>, resume: Option<&
     }
     let mut sticky = Vec::new();
     if let Some(ep) = endpoint {
-        if launch.bypass_hook_trust {
+        if ep.header.is_some() && launch.bypass_hook_trust {
             sticky.push("--dangerously-bypass-hook-trust".to_string());
         }
-        sticky.extend(hook_args(ep));
+        if ep.header.is_some() { sticky.extend(hook_args(ep)); }
         sticky.extend(mcp_args(ep.port, ep.session_id));
     }
     argv.extend(sticky.iter().cloned());
@@ -206,13 +206,35 @@ mod tests {
     use super::*;
 
     fn ep() -> Endpoint<'static> {
-        Endpoint { port: 4321, token: "tok", session_id: "s-1" }
+        Endpoint { port: 4321, header: Some("hooks.header"), session_id: "s-1" }
+    }
+
+    #[test]
+    fn unavailable_hook_file_preserves_mcp_without_trust_bypass() {
+        let mut endpoint = ep();
+        endpoint.header = None;
+        let launch = Launch { bypass_hook_trust: true, ..Default::default() };
+        let (argv, sticky) = codex_argv(&launch, Some(&endpoint), None, None);
+        for args in [argv, sticky] {
+            assert!(args.iter().all(|arg| !arg.contains("hook")));
+            assert!(args.iter().any(|arg| arg.contains("tool_timeout_sec=1260")));
+        }
+    }
+
+    #[test]
+    fn launch_separates_hook_and_mcp_credentials() {
+        let (argv, sticky) = codex_argv(&Launch::default(), Some(&ep()), None, None);
+        for args in [argv, sticky] {
+            assert!(args.iter().all(|s| !s.contains("Bearer ")));
+            assert!(args.iter().any(|s| s.contains("@hooks.header")));
+            assert!(args.iter().any(|s| s.contains("MAESTRO_MCP_TOKEN")));
+        }
     }
 
     #[test]
     fn hooks_mandam_o_evento_ao_app_por_curl() {
         let unix = hook_command(&ep(), false);
-        assert!(unix.starts_with("curl -s "));
+        assert!(unix.starts_with("curl -q -s "));
         assert!(unix.contains("--data-binary \"@-\""));
         assert!(unix.ends_with("\"http://127.0.0.1:4321/hook/s-1?agent=codex\""));
         assert!(hook_command(&ep(), true).starts_with("curl.exe "));
@@ -223,7 +245,7 @@ mod tests {
         assert!(stop.contains("type=\"command\""));
         assert!(stop.contains("command_windows=\"curl.exe"));
         // As aspas do comando ficam escapadas dentro do texto TOML.
-        assert!(stop.contains("\\\"Authorization: Bearer tok\\\""));
+        assert!(stop.contains("\\\"@hooks.header\\\""));
         assert!(args.iter().find(|a| a.starts_with("hooks.PostToolUse=")).unwrap().contains("async=true"));
         assert!(!stop.contains("async"));
     }
@@ -316,11 +338,11 @@ mod tests {
 #[cfg(test)]
 mod manual {
     /// Linha de comando de uma aba, para testar com o Codex de verdade:
-    /// `cargo test codex::manual -- --ignored --nocapture` (porta 8765, token "tok").
+    /// `cargo test codex::manual -- --ignored --nocapture` (porta 8765, arquivo hooks.header).
     #[test]
     #[ignore]
     fn linha_de_comando() {
-        let ep = super::Endpoint { port: 8765, token: "tok", session_id: "s1" };
+        let ep = super::Endpoint { port: 8765, header: Some("hooks.header"), session_id: "s1" };
         let launch = super::Launch { bypass_hook_trust: true, effort: Some("low"), ..Default::default() };
         let (argv, _) = super::codex_argv(&launch, Some(&ep), None, Some("oi"));
         println!("CMD {}", argv.iter().map(|a| crate::pty::sh_quote(a)).collect::<Vec<_>>().join(" "));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
-import { canRelaunch, grantDiffers, grantFor, grantSessions, grantStamp, staleGrant, transferGuard, grantStarted } from "./grant";
+import { canRelaunch, needsTerminalStop, grantDiffers, grantFor, grantSessions, grantStamp, staleGrant, transferGuard, grantStarted } from "./grant";
 
 const work = { key: "PI-5877", kind: "pdd" as const };
 const at = new Date(2026, 11, 8).getTime();
@@ -12,6 +12,16 @@ const fora: Session = { ...base, id: "x", title: "outra", work: { key: "PI-1", k
 const all = [painel, maestro, filha, fora];
 
 describe("concessão por PDD", () => {
+  it("SessionEnd with a live shell still requires stopping the old grant before reopening", () => {
+    const ended: Session = { ...filha, status: "exited", grantApplied: grantStamp(grantFor(filha, all)) };
+    const revoked = all.map(s => s.id === maestro.id ? { ...maestro, grant: undefined } : s);
+    expect(grantDiffers(ended, revoked)).toBe(true);
+    expect(canRelaunch(ended)).toBe(true);
+    expect(needsTerminalStop(ended, "first")).toBe(true);
+    expect(needsTerminalStop(ended, undefined)).toBe(false);
+    expect(needsTerminalStop({ ...ended, grantRetry: "start" }, "failed")).toBe(false);
+  });
+
   it("aba do PDD aceita pedidos da coordenadora só no que foi concedido", () => {
     const g = grantFor(filha, all)!;
     expect(g.autoMode.allow).toHaveLength(1);

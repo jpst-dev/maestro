@@ -2,14 +2,13 @@
 //! Workspace: listar projetos e sessões, abrir tarefas, ler e salvar a
 //! receita de preparo.
 //!
-//! Roda em HTTP só em 127.0.0.1, numa porta livre, e exige um token gerado
-//! a cada execução do app. Cada sessão recebe a configuração com
-//! `claude --mcp-config`, junto com o id da sessão num cabeçalho. As
+//! Cada abertura do terminal usa chaves distintas para MCP, hooks e GitHub.
+//! O servidor local identifica a origem pela chave da finalidade. As
 //! ferramentas são executadas pelo frontend (que tem o estado do app): o
 //! servidor repassa a chamada em `mcp://call` e espera `mcp_respond`.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasher, Hasher};
+use crate::mcp_identity::{Agent, Origin, Purpose, Registry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -17,7 +16,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Listener, State};
 
 pub const SERVER_NAME: &str = "claude-workspace";
 pub const SESSION_HEADER: &str = "X-Claude-Workspace-Session";
@@ -27,36 +26,92 @@ pub const SESSION_HEADER: &str = "X-Claude-Workspace-Session";
 const MCP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub(crate) const MCP_CLIENT_TIMEOUT: Duration = Duration::from_secs(MCP_RESPONSE_TIMEOUT.as_secs() + 60);
 
-/// Chamadas esperando o frontend: id -> canal da resposta (sucesso, texto).
-type Pending = Arc<Mutex<HashMap<u64, Sender<(bool, String)>>>>;
+type Answer = (bool, String);
+struct Waiting {
+    origin: Origin,
+    claimed: bool,
+    tx: Sender<Answer>,
+}
+type Pending = Arc<Mutex<HashMap<u64, Waiting>>>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct McpState {
-    pub port: Mutex<Option<u16>>,
-    pub token: String,
+    pub port: Arc<Mutex<Option<u16>>>,
+    pub registry: Arc<Mutex<Registry>>,
+    pub github: Arc<crate::github::HelperAccount>,
     pending: Pending,
-    /// Pedidos de permissão segurados para o chat responder.
     pub permissions: Arc<crate::permission::Permissions>,
 }
 
+const GITHUB_PATH: &str = "/headers/github";
+const CLOSED: &str = "A sessão foi encerrada. Confira o resultado antes de repetir.";
+
 impl McpState {
-    pub fn new() -> Self {
-        Self { token: random_token(), ..Default::default() }
+    fn authorize(&self, method: &str, path: &str, tab: Option<&str>, secret: &str) -> Option<(Purpose, Origin)> {
+        let purpose = match (method, path) {
+            ("POST", "/mcp") if tab.is_some() => Purpose::Tools,
+            ("GET" | "DELETE", "/mcp") => Purpose::Tools,
+            ("POST", p) if p.starts_with("/hook/") => Purpose::Hooks,
+            ("GET", GITHUB_PATH) => Purpose::GithubHeaders,
+            _ => return None,
+        };
+        let origin = self.registry.lock().ok()?.resolve(secret, purpose).ok()?;
+        let scope = &origin.scope;
+        if tab.is_some_and(|t| t != scope.tab) { return None; }
+        if purpose == Purpose::Hooks {
+            let suffix = if scope.agent == Agent::Codex { "?agent=codex" } else { "" };
+            if path != format!("/hook/{}{suffix}", scope.tab) { return None; }
+        }
+        Some((purpose, origin))
+    }
+
+    fn settings_changed(&self, settings: &Value) {
+        if !crate::github::helper_enabled(settings) {
+            self.registry.lock().unwrap().disable(None, &[Purpose::GithubHeaders]);
+        }
+    }
+
+    pub fn close_window(&self, window: &str) {
+        let instances = self.registry.lock().unwrap().window_instances(window);
+        for id in instances { self.revoke(&id); }
+    }
+
+    pub fn revoke(&self, instance: &str) {
+        self.registry.lock().unwrap().revoke(instance);
+        self.pending.lock().unwrap().retain(|_, p| {
+            if p.origin.instance != instance { return true; }
+            let _ = p.tx.send((false, CLOSED.into()));
+            false
+        });
+        self.permissions.release_session(instance);
+    }
+
+    fn claim(&self, id: u64, instance: &str, window: &str) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        let Some(p) = pending.get_mut(&id) else { return false };
+        if p.claimed || !p.origin.matches(instance, window) { return false; }
+        p.claimed = true;
+        true
+    }
+
+    fn current(&self, id: u64, instance: &str, window: &str) -> bool {
+        self.pending.lock().unwrap().get(&id).is_some_and(|p| p.claimed && p.origin.matches(instance, window))
+    }
+
+    fn respond(&self, id: u64, instance: &str, window: &str, answer: Answer) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        if !pending.get(&id).is_some_and(|p| p.claimed && p.origin.matches(instance, window)) { return false; }
+        pending.remove(&id).is_some_and(|p| p.tx.send(answer).is_ok())
     }
 }
 
-fn random_token() -> String {
-    let s = std::collections::hash_map::RandomState::new();
-    let mut a = s.build_hasher();
-    a.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-    a.write_u32(std::process::id());
-    let mut b = std::collections::hash_map::RandomState::new().build_hasher();
-    b.write_u64(a.finish());
-    format!("{:016x}{:016x}", a.finish(), b.finish())
+pub fn github_enabled(app: &AppHandle) -> bool {
+    use tauri_plugin_store::StoreExt;
+    app.store("workspace.json").ok().and_then(|s| s.get("settings")).is_some_and(|s| crate::github::helper_enabled(&s))
 }
 
 /// Configuração para `claude --mcp-config`.
-pub fn mcp_config(port: u16, token: &str, session_id: &str, external: &[ExternalMcp]) -> String {
+pub fn mcp_config(port: u16, token: &str, session_id: &str, external: &[ExternalMcp], github_header: Option<&str>) -> String {
     let mut servers = serde_json::Map::new();
     servers.insert(
         SERVER_NAME.into(),
@@ -68,7 +123,9 @@ pub fn mcp_config(port: u16, token: &str, session_id: &str, external: &[External
         }),
     );
     for e in external {
-        servers.insert(e.name.clone(), e.server(port, token));
+        if let Some(server) = e.server(port, github_header) {
+            servers.insert(e.name.clone(), server);
+        }
     }
     json!({ "mcpServers": servers }).to_string()
 }
@@ -92,7 +149,7 @@ impl ExternalMcp {
         let base = base_url.trim_end_matches('/');
         match kind {
             // O servidor remoto atende o github.com; Enterprise Server fica de fora.
-            "github" if crate::gitlab::host_of(base) == "github.com" => {
+            "github" if base == crate::github::PUBLIC_BASE => {
                 Some(ExternalMcp { name: "github".into(), url: "https://api.githubcopilot.com/mcp/".into(), github_base: Some(base.into()) })
             }
             "gitlab" if !base.is_empty() => Some(ExternalMcp { name: "gitlab".into(), url: format!("{base}/api/v4/mcp"), github_base: None }),
@@ -101,52 +158,17 @@ impl ExternalMcp {
         }
     }
 
-    fn server(&self, port: u16, token: &str) -> Value {
-        match &self.github_base {
-            Some(base) => json!({
-                "type": "http",
-                "url": self.url,
-                // Roda no shell (Git Bash no Windows); curl existe nos dois.
-                "headersHelper": format!(
-                    "curl -sf -H \"Authorization: Bearer {token}\" \"http://127.0.0.1:{port}/headers/github?base={}\"",
-                    crate::github::encode(base)
-                ),
-            }),
-            None => json!({ "type": "http", "url": self.url }),
+    fn server(&self, port: u16, github_header: Option<&str>) -> Option<Value> {
+        let mut server = json!({ "type": "http", "url": self.url });
+        if self.github_base.is_some() {
+            // Lifetime::header rejects expansion and quote characters before writing.
+            let file = github_header?;
+            server["headersHelper"] = json!(format!(
+                r#"curl -q -sf --noproxy "*" -H "@{file}" "http://127.0.0.1:{port}{GITHUB_PATH}""#
+            ));
         }
+        Some(server)
     }
-}
-
-/// Cabeçalhos que o `headersHelper` pede: `GET /headers/github?base=...`.
-fn helper_headers(path: &str) -> Value {
-    let Some(rest) = path.strip_prefix("/headers/github") else { return json!({}) };
-    let base = rest
-        .strip_prefix("?base=")
-        .map(decode)
-        .unwrap_or_else(|| "https://github.com".into());
-    match crate::github::stored_token(&base) {
-        Ok(t) => json!({ "Authorization": format!("Bearer {t}") }),
-        Err(_) => json!({}),
-    }
-}
-
-fn decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Ferramentas oferecidas ao Claude. Os nomes ficam em inglês (padrão do
@@ -334,77 +356,61 @@ pub fn handle_rpc(msg: &Value, call: impl FnOnce(&str, &Value) -> (bool, String)
 struct CallEvent {
     request_id: u64,
     session_id: String,
+    instance: String,
+    launch: String,
     tool: String,
     args: Value,
 }
 
-/// Executa uma ferramenta: (sessão que chamou, ferramenta, argumentos).
-pub type ToolCall = Arc<dyn Fn(&str, &str, &Value) -> (bool, String) + Send + Sync>;
+pub type ToolCall = Arc<dyn Fn(&Origin, &str, &Value) -> Answer + Send + Sync>;
+pub type HookCall = Arc<dyn Fn(&Origin, &Value) -> Option<String> + Send + Sync>;
+type Headers = Arc<dyn Fn(&Origin) -> Option<Value> + Send + Sync>;
 
-/// Trata um hook já gravado: (sessão, evento) -> corpo da resposta, se houver decisão.
-pub type HookCall = Arc<dyn Fn(&str, &Value) -> Option<String> + Send + Sync>;
-
-/// Resposta sem corpo (o Claude Code trata corpo não-JSON como erro de hook).
-fn respond_empty(req: tiny_http::Request, code: u16) {
-    let _ = req.respond(tiny_http::Response::empty(code));
-}
-
-/// Atende o servidor HTTP: confere o token, lê o JSON-RPC e responde.
-pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall, hook: HookCall) {
+fn serve(server: Arc<tiny_http::Server>, state: McpState, call: ToolCall, hook: HookCall, headers: Headers) {
     for mut req in server.incoming_requests() {
-        let (token, call, hook) = (token.clone(), call.clone(), hook.clone());
+        let (state, call, hook, headers) = (state.clone(), call.clone(), hook.clone(), headers.clone());
         std::thread::spawn(move || {
-            let header = |name: &str| {
-                req.headers()
-                    .iter()
-                    .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
-                    .map(|h| h.value.as_str().to_string())
-            };
             let respond = |req: tiny_http::Request, code: u16, body: Option<Value>| {
                 let mut r = tiny_http::Response::from_string(body.map(|b| b.to_string()).unwrap_or_default()).with_status_code(code);
-                if let Ok(h) = tiny_http::Header::from_bytes("Content-Type", "application/json") {
-                    r = r.with_header(h);
+                for (name, value) in [("Content-Type", "application/json"), ("Cache-Control", "no-store")] {
+                    if let Ok(h) = tiny_http::Header::from_bytes(name, value) { r = r.with_header(h); }
                 }
                 let _ = req.respond(r);
             };
-            if header("Authorization").as_deref() != Some(&format!("Bearer {token}")) {
-                return respond(req, 401, None);
+            let header = |name: &str| {
+                let mut values = req.headers().iter().filter(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name));
+                let value = values.next().map(|h| h.value.as_str());
+                values.next().is_none().then_some(value)
+            };
+            let origin = header("Authorization").flatten().and_then(|h| h.strip_prefix("Bearer ")).and_then(|key| {
+                state.authorize(req.method().as_str(), req.url(), header(SESSION_HEADER)?, key)
+            });
+            let Some((purpose, origin)) = origin else { return respond(req, 401, None) };
+            if purpose == Purpose::Tools && req.method().as_str() != "POST" {
+                let mut response = tiny_http::Response::empty(405);
+                response.add_header(tiny_http::Header::from_bytes("Allow", "POST").unwrap());
+                let _ = req.respond(response);
+                return;
             }
-            if req.method() == &tiny_http::Method::Get && req.url().starts_with("/headers/") {
-                let body = helper_headers(req.url());
-                return respond(req, 200, Some(body));
-            }
-            if req.method() != &tiny_http::Method::Post {
-                return respond(req, 405, None);
-            }
-            let session = header(SESSION_HEADER).unwrap_or_default();
-            let mut body = String::new();
-            if req.as_reader().read_to_string(&mut body).is_err() {
-                return respond(req, 400, None);
-            }
-            // Hooks do Claude Code das sessões (POST /hook/<sessão>): registram
-            // o evento; o pedido de permissão pode esperar a decisão do chat.
-            // Resposta vazia = sem decisão.
-            if let Some(id) = req.url().strip_prefix("/hook/") {
-                let (id, query) = id.split_once('?').unwrap_or((id, ""));
-                let id = id.to_string();
-                // Codex: o pedido de permissão é respondido no terminal; o app só registra.
-                let codex = query.split('&').any(|kv| kv == "agent=codex");
-                if crate::activity::append_event(&id, &body).is_err() {
-                    return respond_empty(req, 400);
-                }
-                let decision = serde_json::from_str::<Value>(&body)
-                    .ok()
-                    .and_then(|ev| if codex && ev["hook_event_name"] == "PermissionRequest" { None } else { hook(&id, &ev) });
-                return match decision.and_then(|d| serde_json::from_str::<Value>(&d).ok()) {
-                    Some(d) => respond(req, 200, Some(d)),
-                    None => respond_empty(req, 200),
+            if purpose == Purpose::GithubHeaders {
+                return match headers(&origin).filter(|_| origin.github_active()) {
+                    Some(value) => respond(req, 200, Some(value)),
+                    None => respond(req, 403, None),
                 };
             }
-            let Ok(msg) = serde_json::from_str::<Value>(&body) else {
-                return respond(req, 400, None);
-            };
-            match handle_rpc(&msg, |tool, args| call(&session, tool, args)) {
+            let mut body = String::new();
+            if req.as_reader().read_to_string(&mut body).is_err() { return respond(req, 400, None); }
+            let Ok(msg) = serde_json::from_str::<Value>(&body) else { return respond(req, 400, None) };
+            if !origin.active() { return respond(req, 401, None); }
+            if purpose == Purpose::Hooks {
+                if crate::activity::append_event(&origin.instance, &body).is_err() { return respond(req, 400, None); }
+                if origin.scope.agent == Agent::Codex && msg["hook_event_name"] == "PermissionRequest" {
+                    return respond(req, 200, None);
+                }
+                let decision = hook(&origin, &msg).filter(|_| origin.active());
+                return respond(req, 200, decision.and_then(|s| serde_json::from_str(&s).ok()));
+            }
+            match handle_rpc(&msg, |tool, args| call(&origin, tool, args)) {
                 Some(r) => respond(req, 200, Some(r)),
                 None => respond(req, 202, None),
             }
@@ -412,9 +418,13 @@ pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall, hook
     }
 }
 
-fn dispatch(pending: &Pending, request_id: u64, timeout: Duration, emit: impl FnOnce() -> bool) -> (bool, String) {
+fn dispatch(pending: &Pending, origin: &Origin, request_id: u64, timeout: Duration, emit: impl FnOnce() -> bool) -> Answer {
     let (tx, rx) = channel();
-    pending.lock().unwrap().insert(request_id, tx);
+    {
+        let mut map = pending.lock().unwrap();
+        if !origin.active() { return (false, CLOSED.into()); }
+        map.insert(request_id, Waiting { origin: origin.clone(), claimed: false, tx });
+    }
     let answer = if emit() {
         // Expirar a espera não cancela o trabalho já encaminhado à interface.
         rx.recv_timeout(timeout).unwrap_or_else(|_| {
@@ -424,7 +434,7 @@ fn dispatch(pending: &Pending, request_id: u64, timeout: Duration, emit: impl Fn
         (false, "O Maestro não conseguiu encaminhar o pedido à interface.".into())
     };
     pending.lock().unwrap().remove(&request_id);
-    answer
+    if origin.active() { answer } else { (false, CLOSED.into()) }
 }
 
 /// Sobe o servidor numa porta livre de 127.0.0.1. As ferramentas rodam no
@@ -440,41 +450,74 @@ pub fn start(app: AppHandle, state: &McpState) {
         }
     };
     *state.port.lock().unwrap() = server.server_addr().to_ip().map(|a| a.port());
+    // Turning the integration back on must not reactivate old helper keys.
+    // An event may only revoke. Authorization always reads the current store.
+    let changes = state.clone();
+    app.listen("store://change", move |event| {
+        if let Ok(payload) = serde_json::from_str::<Value>(event.payload())
+            && payload["key"] == "settings"
+        {
+            changes.settings_changed(&payload["value"]);
+        }
+    });
     let pending = state.pending.clone();
     let next = AtomicU64::new(1);
     let hook_app = app.clone();
-    let call: ToolCall = Arc::new(move |session, tool, args| {
+    let helper_app = app.clone();
+    let call: ToolCall = Arc::new(move |origin, tool, args| {
         let request_id = next.fetch_add(1, Ordering::Relaxed);
-        let event = CallEvent { request_id, session_id: session.into(), tool: tool.into(), args: args.clone() };
-        dispatch(&pending, request_id, MCP_RESPONSE_TIMEOUT, || app.emit("mcp://call", event).is_ok())
+        let event = CallEvent {
+            request_id, session_id: origin.scope.tab.clone(), instance: origin.instance.clone(),
+            launch: origin.scope.launch.clone(), tool: tool.into(), args: args.clone(),
+        };
+        dispatch(&pending, origin, request_id, MCP_RESPONSE_TIMEOUT, || {
+            app.emit_to(origin.scope.window.as_str(), "mcp://call", event).is_ok()
+        })
     });
     let permissions = state.permissions.clone();
-    let hook: HookCall = Arc::new(move |session, ev| {
+    let hook: HookCall = Arc::new(move |origin, ev| {
         let notify = |n: crate::permission::Notice| match n {
             crate::permission::Notice::Open(ev) => {
-                let _ = hook_app.emit("chat://permission", ev);
+                let id = ev.id;
+                if hook_app.emit_to(origin.scope.window.as_str(), "chat://permission", ev).is_err() {
+                    permissions.release(id, &origin.scope.window);
+                }
             }
             crate::permission::Notice::Closed { id, session } => {
-                let _ = hook_app.emit("chat://permission-closed", json!({ "id": id, "session": session }));
+                let _ = hook_app.emit_to(origin.scope.window.as_str(), "chat://permission-closed", json!({ "id": id, "session": session }));
             }
         };
-        permissions.on_hook(session, ev, crate::permission::HOLD, &notify)
+        permissions.on_hook(origin, ev, crate::permission::HOLD, &notify)
     });
-    let token = state.token.clone();
-    std::thread::spawn(move || serve(Arc::new(server), token, call, hook));
+    let account = state.github.clone();
+    let headers: Headers = Arc::new(move |origin| {
+        account.helper_headers(origin, &helper_app.config().identifier,
+            || github_enabled(&helper_app), crate::github::helper_repo,
+            || crate::github::stored_token(crate::github::PUBLIC_BASE).ok())
+    });
+    let state = state.clone();
+    std::thread::spawn(move || serve(Arc::new(server), state, call, hook, headers));
 }
 
-/// Resposta do frontend para uma chamada de ferramenta.
 #[tauri::command]
-pub fn mcp_respond(state: State<'_, McpState>, request_id: u64, ok: bool, text: String) {
-    if let Some(tx) = state.pending.lock().unwrap().remove(&request_id) {
-        let _ = tx.send((ok, text));
-    }
+pub fn mcp_claim(state: State<'_, McpState>, window: tauri::WebviewWindow, request_id: u64, instance: String) -> bool {
+    state.claim(request_id, &instance, window.label())
+}
+
+#[tauri::command]
+pub fn mcp_current(state: State<'_, McpState>, window: tauri::WebviewWindow, request_id: u64, instance: String) -> bool {
+    state.current(request_id, &instance, window.label())
+}
+
+#[tauri::command]
+pub fn mcp_respond(state: State<'_, McpState>, window: tauri::WebviewWindow, request_id: u64, instance: String, ok: bool, text: String) {
+    state.respond(request_id, &instance, window.label(), (ok, text));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp_identity::Lease;
 
     #[test]
     fn protocolo_basico() {
@@ -520,11 +563,12 @@ mod tests {
     #[test]
     fn timeout_leaves_the_outcome_uncertain_and_discards_late_replies() {
         let pending = Pending::default();
+        let origin = test_lease(&McpState::default()).origin;
         let mut late = None;
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_project"}});
         let reply = handle_rpc(&call, |_, _| {
-            dispatch(&pending, 1, Duration::ZERO, || {
-                late = pending.lock().unwrap().get(&1).cloned();
+            dispatch(&pending, &origin, 1, Duration::ZERO, || {
+                late = pending.lock().unwrap().get(&1).map(|p| p.tx.clone());
                 true
             })
         }).unwrap();
@@ -540,7 +584,8 @@ mod tests {
     #[test]
     fn failed_dispatch_does_not_leave_a_pending_call() {
         let pending = Pending::default();
-        let result = dispatch(&pending, 1, Duration::ZERO, || false);
+        let origin = test_lease(&McpState::default()).origin;
+        let result = dispatch(&pending, &origin, 1, Duration::ZERO, || false);
         assert!(pending.lock().unwrap().is_empty());
         assert_eq!(result, (false, "O Maestro não conseguiu encaminhar o pedido à interface.".into()));
     }
@@ -548,12 +593,13 @@ mod tests {
     #[test]
     fn waits_for_a_delayed_reply_while_another_call_completes() {
         let pending = Pending::default();
+        let origin = test_lease(&McpState::default()).origin;
         let (started, ready) = channel();
         let (completed, first) = channel();
         let limit = Duration::from_secs(5);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let result = dispatch(&pending, 1, limit, || started.send(()).is_ok());
+                let result = dispatch(&pending, &origin, 1, limit, || started.send(()).is_ok());
                 let _ = completed.send(result);
             });
             ready.recv_timeout(limit).unwrap();
@@ -562,12 +608,12 @@ mod tests {
                 first.recv_timeout(Duration::from_millis(50)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             );
-            let second = dispatch(&pending, 2, Duration::ZERO, || {
-                let tx = pending.lock().unwrap().remove(&2).unwrap();
+            let second = dispatch(&pending, &origin, 2, Duration::ZERO, || {
+                let tx = pending.lock().unwrap().remove(&2).unwrap().tx;
                 tx.send((true, "segunda".into())).is_ok()
             });
             assert_eq!(second, (true, "segunda".into()));
-            let tx = pending.lock().unwrap().remove(&1).unwrap();
+            let tx = pending.lock().unwrap().remove(&1).unwrap().tx;
             tx.send((true, "primeira".into())).unwrap();
             assert_eq!(first.recv_timeout(limit).unwrap(), (true, "primeira".into()));
         });
@@ -577,9 +623,10 @@ mod tests {
     #[test]
     fn timely_reply_preserves_the_tool_result() {
         let pending = Pending::default();
+        let origin = test_lease(&McpState::default()).origin;
         for ok in [true, false] {
-            let result = dispatch(&pending, 1, Duration::ZERO, || {
-                let tx = pending.lock().unwrap().remove(&1).unwrap();
+            let result = dispatch(&pending, &origin, 1, Duration::ZERO, || {
+                let tx = pending.lock().unwrap().remove(&1).unwrap().tx;
                 tx.send((ok, "resposta".into())).unwrap();
                 true
             });
@@ -590,15 +637,13 @@ mod tests {
 
     #[test]
     fn config_por_sessao() {
-        let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &[])).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &[], None)).unwrap();
         let s = &v["mcpServers"][SERVER_NAME];
         assert_eq!(s["type"], "http");
         assert_eq!(s["url"], "http://127.0.0.1:4321/mcp");
         assert_eq!(s["timeout"], 1_260_000);
         assert_eq!(s["headers"]["Authorization"], "Bearer tok");
         assert_eq!(s["headers"][SESSION_HEADER], "s1");
-        assert_ne!(random_token(), random_token());
-        assert_eq!(random_token().len(), 32);
     }
 
     #[test]
@@ -608,7 +653,7 @@ mod tests {
             .filter_map(|(k, u)| ExternalMcp::for_kind(k, u))
             .collect();
         assert_eq!(ExternalMcp::for_kind("github", "https://ghe.empresa.com"), None);
-        let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &ext)).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &ext, Some("helper.header"))).unwrap();
         let s = &v["mcpServers"];
         assert_eq!(s[SERVER_NAME]["timeout"], 1_260_000);
         for name in ["github", "gitlab", "atlassian"] {
@@ -616,13 +661,13 @@ mod tests {
         }
         assert_eq!(s["github"]["url"], "https://api.githubcopilot.com/mcp/");
         let helper = s["github"]["headersHelper"].as_str().unwrap();
-        assert!(helper.contains("http://127.0.0.1:4321/headers/github?base=https%3A%2F%2Fgithub.com"), "{helper}");
-        assert!(helper.contains("Bearer tok"));
+        assert!(helper.contains("http://127.0.0.1:4321/headers/github"), "{helper}");
+        assert!(helper.contains("@helper.header") && !helper.contains("tok"));
         assert!(s["github"].get("headers").is_none(), "o token do GitHub não pode ir para o arquivo");
         assert_eq!(s["gitlab"], json!({ "type": "http", "url": "https://gitlab.miisy.me/api/v4/mcp" }));
         assert_eq!(s["atlassian"]["url"], "https://mcp.atlassian.com/v2/mcp");
-        assert_eq!(decode("https%3A%2F%2Fgithub.com"), "https://github.com");
-        assert_eq!(helper_headers("/headers/outro"), json!({}));
+        let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &ext, None)).unwrap();
+        assert!(v["mcpServers"].get("github").is_none());
     }
 
     /// Requisição HTTP simples, sem dependências.
@@ -645,47 +690,246 @@ mod tests {
         (code, out.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
     }
 
+    fn test_lease(state: &McpState) -> Lease {
+        state.registry.lock().unwrap().issue(crate::mcp_identity::fake_scope("sess-1")).unwrap()
+    }
+
     #[test]
-    fn servidor_http_de_verdade() {
+    fn disabling_the_helper_does_not_end_the_terminal() {
+        let state = McpState::default();
+        let lease = test_lease(&state);
+        let helper = lease.github.unwrap();
+        let (_, pending) = state.authorize("GET", GITHUB_PATH, None, &helper).unwrap();
+        state.settings_changed(&json!({"mcp":{"github":false},"githubUrl":"https://github.com"}));
+        state.settings_changed(&json!({"mcp":{"github":true},"githubUrl":"https://github.com"}));
+        assert!(state.authorize("GET", GITHUB_PATH, None, &helper).is_none());
+        assert!(!pending.github_active());
+        assert!(state.authorize("POST", "/mcp", Some("sess-1"), &lease.tools).is_some());
+    }
+
+    #[test]
+    fn reloading_a_window_revokes_only_its_openings() {
+        let state = McpState::default();
+        let main = test_lease(&state);
+        let mut other = crate::mcp_identity::fake_scope("sess-1");
+        other.window = "other".into();
+        let second = state.registry.lock().unwrap().issue(other).unwrap();
+        state.close_window("main");
+        assert!(!main.origin.active());
+        assert!(second.origin.active());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_github_helper_works_in_cmd_and_git_bash() {
+        use std::os::windows::process::CommandExt;
+        let state = McpState::default();
+        let lease = test_lease(&state);
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
-        let call: ToolCall = Arc::new(|session, tool, args| (true, format!("{session}:{tool}:{}", args["title"])));
+        let lifetime = crate::pty::Lifetime::new(state.clone(), &lease.origin.instance).unwrap();
+        let file = lifetime.dir.join("teste João.header");
+        let secret = lease.github.unwrap();
+        std::fs::write(&file, format!("Authorization: Bearer {secret}\n")).unwrap();
+        let github = ExternalMcp::for_kind("github", crate::github::PUBLIC_BASE).unwrap();
+        let config = github.server(port, Some(&crate::pty::hook_path(&file, true))).unwrap();
+        let script = config["headersHelper"].as_str().unwrap();
+        assert!(!script.contains(&secret));
+        std::thread::spawn(move || serve(server, state, Arc::new(|_, _, _| unreachable!()), Arc::new(|_, _| None),
+            Arc::new(|_| Some(json!({"fake":true})))));
+        let mut cmd = crate::hidden_command("cmd.exe");
+        cmd.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\""));
+        let bash = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap()).join("Git/bin/bash.exe");
+        let mut commands = vec![("cmd", cmd)];
+        if bash.is_file() {
+            let mut sh = crate::hidden_command(bash);
+            sh.args(["--noprofile", "--norc", "-c", script]);
+            commands.push(("git-bash", sh));
+        }
+        let results: Vec<_> = commands.into_iter().map(|(shell, mut cmd)| {
+            let out = cmd.env("http_proxy", "http://127.0.0.1:1").env("NO_PROXY", "").output().unwrap();
+            (shell, out.status.code(), serde_json::from_slice::<Value>(&out.stdout).ok() == Some(json!({"fake":true})))
+        }).collect();
+        let _ = std::fs::remove_file(file);
+        assert!(results.iter().all(|(_, code, ok)| *code == Some(0) && *ok), "{results:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_hook_files_route_two_codex_instances() {
+        let state = McpState::default();
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let backend = state.clone();
+        std::thread::spawn(move || serve(server, backend, Arc::new(|_, _, _| unreachable!()), Arc::new(|_, _| None), Arc::new(|_| None)));
+        let open = |tab| {
+            let mut scope = crate::mcp_identity::fake_scope(tab);
+            scope.agent = Agent::Codex;
+            scope.github = None;
+            let lease = state.registry.lock().unwrap().issue(scope).unwrap();
+            let dir = crate::pty::Lifetime::new(state.clone(), &lease.origin.instance).unwrap();
+            let path = dir.header(Purpose::Hooks, &lease.hooks).unwrap();
+            let ep = crate::codex::Endpoint { port, header: Some(&path), session_id: tab };
+            let command = crate::codex::hook_command(&ep, true);
+            assert!(!command.contains(&lease.hooks) && !command.contains(&lease.tools));
+            (lease, dir, command)
+        };
+        let (a, _dir_a, command_a) = open("alpha");
+        let (b, _dir_b, command_b) = open("beta");
+        let cases: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let post = |event: &Value, command: &str| {
+            let script = format!("'{}' | {command}", event);
+            let out = crate::hidden_command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
+            assert!(out.status.success());
+        };
+        let file = |lease: &Lease| crate::activity::events_file(&lease.origin.instance);
+        post(&cases["instanceHooks"][0], &command_a);
+        assert!(!file(&b).exists());
+        state.revoke(&a.origin.instance);
+        post(&cases["instanceHooks"][1], &command_a);
+        post(&cases["instanceHooks"][1], &command_b);
+        for (lease, i) in [(&a, 0), (&b, 1)] {
+            let text = std::fs::read_to_string(file(lease)).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), cases["instanceHooks"][i]);
+        }
+    }
+
+    #[test]
+    fn mcp_routes_require_matching_scope() {
+        let state = McpState::default();
+        let a = test_lease(&state);
+        for (path, tab, secret) in [
+            ("/mcp", "different", &a.tools),
+            ("/mcp", "sess-1", &a.hooks),
+            ("/other", "sess-1", &a.tools),
+            ("/hook/other", "sess-1", &a.hooks),
+            ("/hook/sess-1?agent=codex", "sess-1", &a.hooks),
+            ("/hook/sess-1", "different", &a.hooks),
+        ] {
+            assert!(state.authorize("POST", path, Some(tab), secret).is_none());
+        }
+        let helper = a.github.as_ref().unwrap();
+        assert!(state.authorize("GET", GITHUB_PATH, None, &a.tools).is_none());
+        assert!(state.authorize("GET", "/headers/github?base=https://other", None, helper).is_none());
+        assert!(state.authorize("GET", GITHUB_PATH, None, helper).is_some());
+        assert!(state.authorize("POST", "/hook/sess-1", None, &a.hooks).is_some());
+        state.revoke(&a.origin.instance);
+        assert!(state.authorize("GET", GITHUB_PATH, None, helper).is_none());
+        assert!(state.authorize("POST", "/mcp", Some("sess-1"), &a.tools).is_none());
+    }
+
+    #[test]
+    fn closed_instance_discards_pending_reply() {
+        let state = McpState::default();
+        let a = test_lease(&state);
+        let result = dispatch(&state.pending, &a.origin, 1, Duration::from_secs(5), || {
+            assert!(!state.claim(1, &a.origin.instance, "other"));
+            assert!(state.claim(1, &a.origin.instance, "main"));
+            assert!(!state.claim(1, &a.origin.instance, "main"));
+            assert!(!state.respond(1, &a.origin.instance, "other", (true, "wrong".into())));
+            state.revoke(&a.origin.instance);
+            assert!(state.pending.lock().unwrap().is_empty(), "the wait must be released before dispatch can time out");
+            assert!(!state.respond(1, &a.origin.instance, "main", (true, "late".into())));
+            true
+        });
+        assert!(!result.0 && result.1.contains("encerrada"));
+        assert!(state.pending.lock().unwrap().is_empty());
+        assert!(!dispatch(&state.pending, &a.origin, 2, Duration::ZERO, || panic!("revoked")).0);
+    }
+
+    #[test]
+    fn tools_cannot_record_another_tabs_hook() {
+        let state = McpState::default();
+        let lease = test_lease(&state);
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let tab = format!("p1-{port}");
+        let config: Value = serde_json::from_str(&mcp_config(port, &lease.tools, "sess-1", &[], None)).unwrap();
+        let tools = config["mcpServers"][SERVER_NAME]["headers"]["Authorization"].as_str().unwrap().strip_prefix("Bearer ").unwrap();
+        std::thread::spawn(move || serve(server, state, Arc::new(|_, _, _| (true, String::new())), Arc::new(|_, _| None), Arc::new(|_| None)));
+        assert_eq!(post(port, tools, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).0, 202);
+        let file = crate::activity::events_file(&lease.origin.instance);
+        let status = post_to(port, &format!("/hook/{tab}"), tools, r#"{"hook_event_name":"Stop"}"#).0;
+        assert_eq!((status, file.exists()), (401, false));
+    }
+
+    #[test]
+    fn mcp_stream_probes_require_valid_tools_and_method() {
+        let state = McpState::default();
+        let a = test_lease(&state);
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || serve(server, state, Arc::new(|_, _, _| unreachable!()), Arc::new(|_, _| None), Arc::new(|_| None)));
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
+            let probe = |token: &str, tab: &str| client.request(method.clone(), format!("http://127.0.0.1:{port}/mcp"))
+                .header(SESSION_HEADER, tab).bearer_auth(token).send().unwrap();
+            assert_eq!(probe(&a.hooks, "sess-1").status(), 401);
+            assert_eq!(probe(&a.tools, "other").status(), 401);
+            let response = probe(&a.tools, "sess-1");
+            assert_eq!(response.status(), 405);
+            assert_eq!(response.headers()["allow"], "POST");
+        }
+    }
+
+    #[test]
+    fn servidor_http_de_verdade() {
+        let state = McpState::default();
+        let a = test_lease(&state);
+        let mut codex = crate::mcp_identity::fake_scope("sess-1");
+        codex.agent = Agent::Codex;
+        codex.github = None;
+        codex.window = "other".into();
+        let b = state.registry.lock().unwrap().issue(codex).unwrap();
+        let _first = crate::pty::Lifetime::new(state.clone(), &a.origin.instance).unwrap();
+        let _second = crate::pty::Lifetime::new(state.clone(), &b.origin.instance).unwrap();
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let call: ToolCall = Arc::new(|origin, tool, args| (true, format!("{}:{tool}:{}", origin.scope.tab, args["title"])));
         let hook: HookCall = Arc::new(|_, ev| (ev["hook_event_name"] == "PermissionRequest").then(|| r#"{"ok":1}"#.to_string()));
-        std::thread::spawn(move || serve(server, "segredo".into(), call, hook));
+        let backend = state.clone();
+        std::thread::spawn(move || serve(server, backend, call, hook, Arc::new(|_| Some(json!({"fake":true})))));
 
         assert_eq!(post(port, "errado", "{}").0, 401);
-        let (code, body) = post(port, "segredo", r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"rename_session","arguments":{"title":"Novo"}}}"#);
+        let (code, body) = post(port, &a.tools, r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"rename_session","arguments":{"title":"Novo"}}}"#);
         assert_eq!(code, 200);
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["result"]["content"][0]["text"], "sess-1:rename_session:\"Novo\"");
-        assert_eq!(post(port, "segredo", r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).0, 202);
-
-        // Hook HTTP de uma sessão: grava o evento e responde sem corpo.
-        let id = format!("teste-srv-{}", std::process::id());
-        let f = crate::activity::events_file(&id);
-        let _ = std::fs::remove_file(&f);
-        assert_eq!(post_to(port, &format!("/hook/{id}"), "errado", "{}").0, 401);
-        assert_eq!(post_to(port, &format!("/hook/{id}"), "segredo", r#"{"hook_event_name":"Stop"}"#), (200, String::new()));
-        assert_eq!(post_to(port, "/hook/..%2Fx", "segredo", "{}").0, 400);
-        // Pedido de permissão: a resposta é a decisão que o app devolveu.
-        assert_eq!(post_to(port, &format!("/hook/{id}"), "segredo", r#"{"hook_event_name":"PermissionRequest"}"#), (200, r#"{"ok":1}"#.to_string()));
-        // Codex: o pedido é respondido no terminal, o app só registra (sem segurar).
-        assert_eq!(post_to(port, &format!("/hook/{id}?agent=codex"), "segredo", r#"{"hook_event_name":"PermissionRequest"}"#), (200, String::new()));
-        let mut offset = 0;
-        assert_eq!(crate::activity::read_new_lines(&f, &mut offset), [r#"{"hook_event_name":"Stop"}"#, r#"{"hook_event_name":"PermissionRequest"}"#, r#"{"hook_event_name":"PermissionRequest"}"#]);
-        let _ = std::fs::remove_file(&f);
+        assert_eq!(post(port, &a.tools, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).0, 202);
+        let path = "/hook/sess-1";
+        assert_eq!(post_to(port, path, &a.tools, "{}").0, 401);
+        assert_eq!(post_to(port, path, &a.hooks, r#"{"hook_event_name":"Stop"}"#), (200, String::new()));
+        assert_eq!(post_to(port, "/hook/..%2Fx", &a.hooks, "{}").0, 401);
+        let ask = r#"{"hook_event_name":"PermissionRequest"}"#;
+        assert_eq!(post_to(port, path, &a.hooks, ask), (200, r#"{"ok":1}"#.to_string()));
+        assert_eq!(post_to(port, "/hook/sess-1?agent=codex", &b.hooks, ask), (200, String::new()));
+        let lines = |lease: &Lease| crate::activity::read_new_lines(&crate::activity::events_file(&lease.origin.instance), &mut 0);
+        assert_eq!(lines(&a), [r#"{"hook_event_name":"Stop"}"#, ask]);
+        assert_eq!(lines(&b), [ask]);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let get = |token: &str| client.get(format!("http://127.0.0.1:{port}{GITHUB_PATH}")).bearer_auth(token).send().unwrap();
+        assert_eq!(get(&a.tools).status(), 401);
+        assert_eq!(get(a.github.as_ref().unwrap()).json::<Value>().unwrap(), json!({"fake":true}));
+        state.revoke(&a.origin.instance);
+        assert_eq!(get(a.github.as_ref().unwrap()).status(), 401);
+        assert_eq!(post_to(port, path, &a.hooks, ask).0, 401);
+        assert_eq!(lines(&a).len(), 2);
     }
 
-    /// Teste manual com o Claude Code de verdade: `cargo test servidor_manual -- --ignored --nocapture`
-    /// sobe o servidor por 60 s na porta de CW_MCP_PORT com o token "manual".
+    /// Teste manual com configuração efêmera, sem imprimir chaves.
     #[test]
     #[ignore]
     fn servidor_manual() {
         let port: u16 = std::env::var("CW_MCP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47999);
         let server = Arc::new(tiny_http::Server::http(("127.0.0.1", port)).unwrap());
-        let call: ToolCall = Arc::new(|session, tool, args| (true, format!("ok {session} {tool} {args}")));
-        std::thread::spawn(move || serve(server, "manual".into(), call, Arc::new(|_, _| None)));
-        println!("{}", mcp_config(port, "manual", "sess-manual", &[]));
+        let state = McpState::default();
+        let lease = test_lease(&state);
+        let temp = crate::pty::Lifetime::new(state.clone(), &lease.origin.instance).unwrap();
+        let call: ToolCall = Arc::new(|_, _, _| (true, "ok".into()));
+        std::thread::spawn(move || serve(server, state, call, Arc::new(|_, _| None), Arc::new(|_| None)));
+        let file = temp.dir.join("mcp.json");
+        std::fs::write(&file, mcp_config(port, &lease.tools, "sess-1", &[], None)).unwrap();
+        println!("--mcp-config {}", file.display());
         std::thread::sleep(Duration::from_secs(60));
     }
 }

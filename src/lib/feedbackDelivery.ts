@@ -13,6 +13,8 @@ export type DeliveryResult = "sent" | "busy" | "cancelled" | "failed" | "uncerta
 export type DeliveryDeps = {
   prepare: () => Promise<string>;
   valid: () => boolean;
+  /** A checagem assíncrona vem antes da última conferência local de interrupções. */
+  authorize?: () => Promise<void>;
   write: (data: string) => Promise<unknown>;
   enter: () => Promise<unknown>;
   /** O terminal recusou antes de escrever (automações pausadas). */
@@ -93,6 +95,7 @@ async function attempt(deps: DeliveryDeps, valid: () => boolean): Promise<Delive
   try {
     if (!valid()) return "cancelled";
     const data = await deps.prepare();
+    if (deps.authorize) await deps.authorize();
     if (!valid()) return "cancelled";
     if (deps.reserve) {
       await deps.reserve();
@@ -107,6 +110,7 @@ async function attempt(deps: DeliveryDeps, valid: () => boolean): Promise<Delive
       return deps.refused?.(error) ? "cancelled" : "uncertain";
     }
     await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    if (deps.authorize) await deps.authorize();
     if (!valid()) return "uncertain";
     await deps.enter();
     return "sent";
@@ -116,10 +120,11 @@ async function attempt(deps: DeliveryDeps, valid: () => boolean): Promise<Delive
 }
 
 /** A mensagem MCP disputa o mesmo terminal com os avisos. Não consome o limite de correções. */
-export function deliverDelegation(fromId: string, id: string, text: string, current: () => Session[], blocked: () => boolean, write: DeliveryDeps["write"], screenDraft?: DeliveryDeps["screenDraft"]) {
+export function deliverDelegation(fromId: string, id: string, text: string, current: () => Session[], blocked: () => boolean, write: DeliveryDeps["write"], screenDraft?: DeliveryDeps["screenDraft"], check?: () => Promise<void>) {
   const valid = transferGuard(fromId, id, current());
   return deliverFeedback({ id, origin: "mcp" }, {
     prepare: async () => text,
+    authorize: check,
     valid: () => !blocked() && valid(current()),
     write,
     enter: () => write("\r"),

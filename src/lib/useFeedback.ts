@@ -10,7 +10,7 @@ import { DRAFT_MESSAGE } from "./feedbackDelivery";
 import { openRequests } from "./permissions";
 import { resumeWithFollowup } from "./restore";
 import { saveSessions, type Settings } from "./storage";
-import { terminalDraft } from "./terminals";
+import { terminalDraft, terminalLaunch } from "./terminals";
 
 import { message } from "@tauri-apps/plugin-dialog";
 import { confirmScope, type RuleBook } from "./automationApi";
@@ -130,6 +130,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
     if (automaticReturn && deferred.has(attempt)) return;
     const custom = notice.origin !== "pdd" ? notice.custom : undefined;
     let verified = true;
+    const launch = terminalLaunch(id);
     void feedbackTransaction({ id, key, origin: notice.origin }, {
       current: () => latest.current.sessions.find((s) => s.id === id),
       mode: () => custom ? "button" : automatic ? heldMode(mode(), latest.current.held) : mode(),
@@ -192,8 +193,8 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
         return current?.key === key;
       },
       // O Rust confere a pausa de novo em cada escrita que ninguém clicou.
-      write: (data) => invoke("pty_write", { id, data, automatic }),
-      enter: () => invoke("pty_write", { id, data: "\r", automatic }),
+      write: (data) => invoke("pty_write", { id, launch, data, automatic }),
+      enter: () => invoke("pty_write", { id, launch, data: "\r", automatic }),
       refused: (error) => {
         if (error !== PAUSED) return false;
         verified = false;

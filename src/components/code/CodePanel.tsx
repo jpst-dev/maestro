@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "../../lib/diagnostics";
-import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { terminalLaunch } from "../../lib/terminals";
 import { Transaction, type Text, type TransactionSpec } from "@codemirror/state";
 import {
   baseName,
@@ -643,7 +644,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       if (document.hasFocus()) checkDisk(activeRef.current);
     }, 2500);
     let pending: number | undefined;
-    const off = listen<{ id: string }>("pty://activity", ({ payload }) => {
+    const off = getCurrentWindow().listen<{ id: string; launch: string }>("pty://activity", ({ payload }) => {
+      if (terminalLaunch(payload.id) !== payload.launch) return;
       if (payload.id !== sessionId) return;
       window.clearTimeout(pending);
       pending = window.setTimeout(() => {

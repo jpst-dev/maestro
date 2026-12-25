@@ -1,4 +1,8 @@
 {
+  "instanceHooks": [
+    { "hook_event_name": "SessionStart", "session_id": "sample-a", "source": "startup" },
+    { "hook_event_name": "SessionStart", "session_id": "sample-b", "source": "resume" }
+  ],
   "reviewPolicy": {
     "eligible": ["pending", "pending", "ok"],
     "failed": ["pending", "failed"],

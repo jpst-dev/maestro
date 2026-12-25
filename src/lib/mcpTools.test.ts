@@ -48,6 +48,64 @@ function ctx(over: Partial<McpContext> = {}): McpContext & { files: Record<strin
   };
 }
 
+describe("MCP request ownership", () => {
+  it("warns once about the bug task returned before the request expired", async () => {
+    const { handleCall } = await import("./mcpCalls");
+    const request = { sessionId: "s1", requestId: 8, instance: "a", launch: "one",
+      tool: "create_task", args: { project: "meweb", bug: "PF-123" } };
+    let valid = true;
+    const warn = vi.fn();
+    const open = vi.fn();
+    await handleCall(request, (check) => ctx({
+      classify: async (key) => ({ kind: "bug", work: { key, kind: "bug" }, card: { key, titulo: "sample" } as MeproCard }),
+      createTask: async () => {
+        valid = false;
+        await check({ kind: "card", key: "PF-456" });
+        return open();
+      },
+    }), () => "one", async () => valid, vi.fn(), warn);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("PF-456"));
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("keeps a completed clone visible to the user when the origin closes", async () => {
+    const { handleCall } = await import("./mcpCalls");
+    let launch = "one";
+    const request = { sessionId: "s1", requestId: 9, instance: "a", launch, tool: "add_project",
+      args: { clone_url: "https://example.invalid/demo.git", folder: "C:/work" } };
+    const c = ctx({ cloneRepo: vi.fn(async (_url, path) => { launch = "new"; return path; }) });
+    const warn = vi.fn();
+    const respond = vi.fn();
+    await handleCall(request, () => c, () => launch, async () => true, respond, warn);
+    expect(c.cloneRepo).toHaveBeenCalledTimes(1);
+    expect(c.addProject).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("C:/work/demo"));
+  });
+
+  it("drops an event delivered after the tab reopened", async () => {
+    const { handleCall } = await import("./mcpCalls");
+    const request = { sessionId: "s1", requestId: 9, instance: "a", launch: "old", tool: "rename_session", args: { title: "x" } };
+    const c = ctx();
+    const respond = vi.fn();
+    await handleCall(request, () => c, () => "new", async () => true, respond);
+    expect(c.renameSession).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("only the window that claims the call can perform the effect and respond", async () => {
+    const { handleCall } = await import("./mcpCalls");
+    const request = { sessionId: "s1", requestId: 9, instance: "a", launch: "one", tool: "rename_session", args: { title: "x" } };
+    const c = ctx();
+    const respond = vi.fn();
+    await handleCall(request, () => c, () => "one", async () => false, respond);
+    expect(c.renameSession).not.toHaveBeenCalled();
+    await handleCall(request, () => c, () => "one", async () => true, respond);
+    expect(c.renameSession).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("findProject", () => {
   it("sem nome usa o projeto da sessão; aceita nome, caminho e parte do nome", () => {
     const c = ctx();
@@ -60,6 +118,27 @@ describe("findProject", () => {
 });
 
 describe("ferramentas", () => {
+  it("a revoked tab cannot register a project after an asynchronous read", async () => {
+    let active = true;
+    const c = ctx({
+      check: async () => { if (!active) throw new Error("revoked"); },
+      gitBranch: async () => { active = false; return "develop"; },
+    });
+    await expect(runTool("add_project", { path: "C:/sample" }, c)).rejects.toThrow("revoked");
+    expect(c.addProject).not.toHaveBeenCalled();
+  });
+
+  it("a revoked caller cannot open a task after branch lookup", async () => {
+    let active = true;
+    const c = ctx({
+      check: async () => { if (!active) throw new Error("revoked"); },
+      branches: async () => { active = false; return []; },
+    });
+    const result = await runTool("create_task", { project: "meweb", name: "Demo" }, c);
+    expect(c.createTask).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+  });
+
   it("create_task a partir de card abre worktree com a branch da empresa", async () => {
     const c = ctx();
     const r = await runTool("create_task", { project: "meweb", from: "PF-123", name: "Login", profileInstructions: "Editar", launch: { mode: "auto" } }, c);
