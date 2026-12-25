@@ -14,7 +14,7 @@
 
 ## Revisão e validação
 
-- O Codex conduz o desenho, a implementação, os testes e a análise dos pareceres. Para a revisão independente com Claude Code, prepare um patch reproduzível e um roteiro com a base exata, riscos e verificações. Após ajustes pequenos e isolados, prefira revisão incremental. Recomende nova revisão completa quando as mudanças afetarem autorização, concorrência, persistência ou efeitos externos.
+- Um agente conduz cada entrega (desenho, implementação, testes e análise dos pareceres) e o outro faz a revisão independente antes da integração. O `STATUS.md` registra quem conduz. Para a revisão, prepare um patch reproduzível e um roteiro com a base exata, riscos e verificações. Após ajustes pequenos e isolados, prefira revisão incremental. Recomende nova revisão completa quando as mudanças afetarem autorização, concorrência, persistência ou efeitos externos.
 - Reproduza os achados antes de corrigir e explique a causa. Se discordar de um parecer, apresente evidências. A aprovação final cabe ao usuário.
 - Separe simulações locais das validações no ambiente da empresa. Quando necessário, prepare um roteiro para o Claude da empresa com a branch ou o build disponível lá, os critérios e o retorno esperado. Nunca solicite credenciais no chat.
 

@@ -1,4 +1,6 @@
 mod activity;
+#[cfg_attr(not(test), expect(dead_code, reason = "the P3b executor is the first use"))]
+mod agent_requests;
 mod automation_pause;
 mod automation_policy;
 mod automation_store;
