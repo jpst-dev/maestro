@@ -166,13 +166,24 @@ pub fn read(
     };
     let mut q = gate.state.lock().unwrap();
     q.observe(now(), status, retry, &key);
-    q.flights.remove(&key);
+    // Depois de uma escrita, a mesma chave pode ser de outra leitura.
+    if q.flights.get(&key).is_some_and(|f| Arc::ptr_eq(f, &flight)) {
+        q.flights.remove(&key);
+    }
     let _ = flight.set((status, answer.clone()));
     gate.changed.notify_all();
     if current() {
         reply(poll, status, answer)
     } else {
         cancelled()
+    }
+}
+
+/// Houve uma escrita: a leitura em andamento pode trazer o card antigo, e quem
+/// chegar agora lê de novo em vez de esperar por ela.
+pub fn written(base: &str) {
+    if let Some(gate) = GATES.lock().unwrap().get(base) {
+        gate.state.lock().unwrap().flights.clear();
     }
 }
 #[cfg(test)]
@@ -370,6 +381,32 @@ mod tests {
             operation("b", 1, "GET", "/me", &None)
         );
         assert!(read("cancel", "key".into(), false, || false, || panic!("cancelled")).is_err());
+    }
+    // A leitura que começou antes de uma escrita traz o card antigo: quem lê depois dela não pega carona.
+    #[test]
+    fn a_read_after_a_write_does_not_join_an_older_one() {
+        let run = |answer: i32, started: std::sync::mpsc::Sender<()>, hold: std::sync::mpsc::Receiver<()>| {
+            read("after-write", "card".into(), false, || true, move || {
+                started.send(()).unwrap();
+                hold.recv().unwrap();
+                (200, None, Ok(Value::from(answer)))
+            })
+        };
+        let (go, hold) = std::sync::mpsc::channel();
+        let (began, begins) = std::sync::mpsc::channel();
+        let old = std::thread::spawn(move || run(1, began, hold));
+        begins.recv().unwrap();
+        written("after-write");
+        let (go2, hold2) = std::sync::mpsc::channel();
+        let (began2, begins2) = std::sync::mpsc::channel();
+        let new = std::thread::spawn(move || run(2, began2, hold2));
+        begins2.recv_timeout(Duration::from_secs(2)).expect("a leitura nova pegou carona na antiga");
+        go.send(()).unwrap();
+        assert_eq!(old.join().unwrap(), Ok(Value::from(1)));
+        // O fim da antiga não derruba a nova, que segue valendo para quem chegar.
+        assert!(GATES.lock().unwrap()["after-write"].state.lock().unwrap().flights.contains_key("card"));
+        go2.send(()).unwrap();
+        assert_eq!(new.join().unwrap(), Ok(Value::from(2)));
     }
     #[test]
     fn same_request_two_windows() {

@@ -160,7 +160,6 @@ pub fn run() {
             mepro::mepro_transition,
             mepro::mepro_transitions,
             mepro::mepro_return_details,
-            mepro::mepro_comments,
             mepro::mepro_deployed,
             mepro::mepro_comment,
             mepro::mepro_issue,

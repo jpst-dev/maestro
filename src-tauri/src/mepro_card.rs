@@ -1,10 +1,11 @@
 //! O card do ME.PRO por inteiro, lido só ao abrir: campos, anexos, cards
 //! ligados, desenvolvimento e histórico. O que o ME.PRO não entregar volta
 //! como `None`, sem derrubar o resto.
-use crate::mepro::{call, cards, carry, run, stored, uuid_v4, valid_key, Card, API};
+use crate::mepro::{call, cards, carry, report_connection, run, stored, uuid_v4, valid_key, Card, API};
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::{collections::HashMap, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
 
 #[derive(Serialize, Debug, Default, PartialEq)]
 pub struct Fields {
@@ -19,6 +20,14 @@ pub struct File {
     pub name: String,
     pub author: String,
     pub at: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Comment {
+    pub author: String,
+    /// Data e hora ISO 8601.
+    pub at: String,
+    pub body: String,
 }
 
 /// `more`: há mais no ME.PRO do que o app leu.
@@ -78,6 +87,8 @@ pub struct CardPage {
     pub can: Option<Can>,
     pub mentions: Vec<Mention>,
     pub fields: Option<Fields>,
+    /// Os mais recentes primeiro.
+    pub comments: Option<Part<Comment>>,
     pub files: Option<Part<File>>,
     pub links: Option<Vec<Linked>>,
     pub dev: Option<Part<Dev>>,
@@ -172,35 +183,73 @@ fn mentions(v: &Value) -> Vec<Mention> {
     .collect()
 }
 
-/// O card com os campos vem primeiro: sem ele, o resto não tem o que completar.
-pub fn page(base: &str, token: &str, key: &str) -> Result<CardPage, String> {
-    let key = valid_key(key)?;
-    let read = |path: &str| call(base, token, Method::GET, &format!("/issues/{key}{path}"), None);
-    let mut v = read("?abas=campos")?;
-    let fields = v["campos"].as_array().map(|list| fields(list));
-    // Se a leitura com os campos não traz a descrição, ela vem na leitura simples.
-    if v.get("descricao").is_none() {
-        v = read("")?;
+/// As permissões mudam pouco e só decidem o que a tela oferece: quem deixa ou não
+/// gravar é o ME.PRO. Ficam na memória, por conexão.
+static WHO: LazyLock<Mutex<Permissions>> = LazyLock::new(Default::default);
+type Permissions = HashMap<(String, u64), (Instant, Value)>;
+const WHO_FOR: Duration = Duration::from_secs(3600);
+
+/// A conta mudou: nada dela fica guardado.
+pub(crate) fn forget() {
+    if let Ok(mut kept) = WHO.lock() {
+        kept.clear();
     }
-    let (version, mentions) = (v["version"].as_i64(), mentions(&v));
-    let card: Card = serde_json::from_value(v).map_err(|e| format!("Resposta inesperada do ME.PRO: {e}"))?;
+}
+
+fn who(base: &str, token: &str, fresh: bool) -> Option<Value> {
+    let id = (base.to_string(), report_connection());
+    let kept = WHO.lock().ok()?.get(&id).filter(|(at, _)| !fresh && at.elapsed() < WHO_FOR).map(|(_, v)| v.clone());
+    if kept.is_some() {
+        return kept;
+    }
+    let v = call(base, token, Method::GET, "/me/permissions", None).ok()?;
+    WHO.lock().ok()?.insert(id, (Instant::now(), v.clone()));
+    Some(v)
+}
+
+/// Uma aba do card. Vazia, ela vem sem a lista e com o motivo; sem um nem outro, não deu para ler.
+fn tab(v: &Value, name: &str) -> Value {
+    let empty = || v["abas"].as_array().into_iter().flatten().any(|a| a["aba"] == name && a["disponivel"] == false && (a["motivo"] == "vazia" || a["motivo"] == "nao_existe_neste_tipo"));
+    if v[name].is_null() && empty() { json!([]) } else { v[name].clone() }
+}
+
+fn tab_part<T>(v: &Value, name: &str, item: impl Fn(&Value) -> Option<T>) -> Option<Part<T>> {
+    let tab = tab(v, name);
+    if tab.is_array() { part(&json!({ "itens": tab }), item) } else { part(&tab, item) }
+}
+
+fn comments(v: &Value) -> Option<Part<Comment>> {
+    let found = tab_part(v, "comentarios", |c| Some(c["corpo"].as_str().map(|_| Comment { author: text(c, "autor"), at: text(c, "criado_em"), body: text(c, "corpo") })))?;
+    // Um comentário sem texto diria que a conversa está inteira.
+    Some(Part { list: found.list.into_iter().collect::<Option<_>>()?, more: found.more })
+}
+
+/// O card e as abas vêm em uma leitura; os vínculos, em outra, ao mesmo tempo.
+/// `fresh`: a pessoa pediu para atualizar, e as permissões também são lidas.
+pub fn page(base: &str, token: &str, key: &str, fresh: bool) -> Result<CardPage, String> {
+    let key = valid_key(key)?;
+    let (v, links, who) = std::thread::scope(|all| {
+        let links = all.spawn(carry(|| links(base, token, key)));
+        let who = all.spawn(carry(|| who(base, token, fresh)));
+        let v = call(base, token, Method::GET, &format!("/issues/{key}?abas=campos,comentarios,anexos,desenvolvimento"), None);
+        (v, links.join().ok().flatten(), who.join().ok().flatten())
+    });
+    let v = v?;
+    let card: Card = serde_json::from_value(v.clone()).map_err(|e| format!("Resposta inesperada do ME.PRO: {e}"))?;
     if card.key != key {
         return Err("O ME.PRO devolveu outro card.".into());
     }
-    // O que completa o card é lido ao mesmo tempo: a tela espera só pelo mais lento.
-    let files = || read("/attachments?limit=20").ok().and_then(|v| {
-        let tab = if v["anexos"].is_object() { v["anexos"].clone() } else { json!({ "itens": v["items"], "next_cursor": v["next_cursor"] }) };
-        part(&tab, |f| Some(File { id: text(f, "id"), name: Some(text(f, "nome")).filter(|n| !n.is_empty())?, author: text(f, "autor"), at: text(f, "criado_em") }))
-    });
-    let who = || call(base, token, Method::GET, "/me/permissions", None).ok().and_then(|who| can(&who, card.macro_.as_deref()));
-    let (files, links, can, dev) = std::thread::scope(|all| {
-        let files = all.spawn(carry(files));
-        let links = all.spawn(carry(|| links(base, token, key)));
-        let can = all.spawn(carry(who));
-        let dev = read("/development").ok().and_then(|v| part(&v["desenvolvimento"], dev));
-        (files.join().ok().flatten(), links.join().ok().flatten(), can.join().ok().flatten(), dev)
-    });
-    Ok(CardPage { card, version, can, mentions, fields, files, links, dev })
+    Ok(CardPage {
+        version: v["version"].as_i64(),
+        can: who.and_then(|who| can(&who, card.macro_.as_deref())),
+        mentions: mentions(&v),
+        fields: tab(&v, "campos").as_array().map(|list| fields(list)),
+        comments: comments(&v),
+        files: tab_part(&v, "anexos", |f| Some(File { id: text(f, "id"), name: Some(text(f, "nome")).filter(|n| !n.is_empty())?, author: text(f, "autor"), at: text(f, "criado_em") })),
+        links,
+        dev: tab_part(&v, "desenvolvimento", dev),
+        card,
+    })
 }
 
 /// As mudanças do card, da mais nova para a mais antiga.
@@ -234,8 +283,8 @@ pub fn link(base: &str, token: &str, key: &str, other: &str) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn mepro_card_page(key: String) -> Result<CardPage, String> {
-    run(false, move || page(API, &stored()?, &key)).await
+pub async fn mepro_card_page(key: String, fresh: Option<bool>) -> Result<CardPage, String> {
+    run(false, move || page(API, &stored()?, &key, fresh.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -281,48 +330,99 @@ pub(crate) mod tests {
         (base, log)
     }
 
-    fn campos() -> Value {
+    const TABS: &str = "/issues/PF-2?abas=campos,comentarios,anexos,desenvolvimento";
+
+    fn whole() -> Value {
         json!({"key":"PF-2","titulo":"Total","descricao":"Texto [~pessoa:7] e [~card:PF-9]","version":7,"macro":"PF","mencoes":[
             {"token":"[~pessoa:7]","tipo":"pessoa","nome":"Ana"},{"token":"[~card:PF-9]","tipo":"card","chave":"PF-9","nome":"Nove"},{"tipo":"card"}
         ],"campos":[
             {"field_id":"relator","nome":"Relator","valor":"Carla"},
             {"field_id":"sprint","valor":["Sprint 1","Sprint 2"]},
             {"field_id":"team_id","valor":"(vazio)"}
-        ]})
+        ],
+        "comentarios":{"itens":[{"autor":"Caio","corpo":" Retorno QA ","criado_em":"y"}],"next_cursor":"c"},
+        "anexos":{"itens":[{"id":"a1","nome":"tela.png","autor":"Ana","criado_em":"x"},{"id":"a2"}],"next_cursor":"b"},
+        "desenvolvimento":{"itens":[
+            {"tipo":"mr","estado":"merged","projeto":"g/web","titulo":"t","url":"https://git/7","quando":"q","detalhe":{"iid":7,"so_citado_na_descricao":false}},
+            {"tipo":"mr","estado":"opened","detalhe":{"iid":8,"so_citado_na_descricao":true}},
+            {"tipo":"commit","titulo":"c"},
+            {"tipo":"deploy","estado":"successful","url":"javascript:x","detalhe":{"ambiente":"trunk"}}
+        ]},
+        "abas":[{"aba":"campos","disponivel":true},{"aba":"comentarios","disponivel":true},{"aba":"anexos","disponivel":true},{"aba":"desenvolvimento","disponivel":true}]})
     }
 
-    #[test]
-    fn reads_the_whole_card() {
-        let (base, log) = server(|url| match url {
-            "/issues/PF-2?abas=campos" => Some(campos()),
+    fn opened(url: &str) -> Option<Value> {
+        match url {
+            TABS => Some(whole()),
             "/me/permissions" => Some(json!({"admin":false,"tipos":[{"tipo":"PF","editar":true}]})),
-            "/issues/PF-2/attachments?limit=20" => Some(json!({"anexos":{"itens":[{"id":"a1","nome":"tela.png","autor":"Ana","criado_em":"x"},{"id":"a2"}],"next_cursor":"b"}})),
             "/issues/PF-2/links" => Some(json!({"items":[
                 {"origem_key":"PF-2","destino_key":"PF-3","destino_titulo":"Três"},
                 {"origem_key":"PF-4","origem_titulo":"Quatro","destino_key":"PF-2"},
                 {"origem_key":"PF-2","destino_key":"PF-3","destino_titulo":"Três"}
             ]})),
             "/search" => Some(json!({"items":[{"key":"PF-4","titulo":"Quatro","status":"Code Review"}]})),
-            "/issues/PF-2/development" => Some(json!({"desenvolvimento":{"mais":false,"itens":[
-                {"tipo":"mr","estado":"merged","projeto":"g/web","titulo":"t","url":"https://git/7","quando":"q","detalhe":{"iid":7,"so_citado_na_descricao":false}},
-                {"tipo":"mr","estado":"opened","detalhe":{"iid":8,"so_citado_na_descricao":true}},
-                {"tipo":"commit","titulo":"c"},
-                {"tipo":"deploy","estado":"successful","url":"javascript:x","detalhe":{"ambiente":"trunk"}}
-            ]}})),
             _ => None,
-        });
-        let page = page(&base, "tok", "PF-2").unwrap();
+        }
+    }
+
+    #[test]
+    fn reads_the_whole_card() {
+        let (base, log) = server(opened);
+        let page = page(&base, "tok", "PF-2", false).unwrap();
         assert_eq!(page.card.descricao.as_deref(), Some("Texto [~pessoa:7] e [~card:PF-9]"));
         assert_eq!((page.version, page.can), (Some(7), Some(Can { title: true, description: true, assignee: true, sprint: true, files: true })));
         assert_eq!(page.mentions.iter().map(|m| (m.token.as_str(), m.name.as_str())).collect::<Vec<_>>(), [("[~pessoa:7]", "@Ana"), ("[~card:PF-9]", "PF-9")]);
         assert_eq!(page.fields.unwrap(), Fields { reporter: Some("Carla".into()), sprint: Some("Sprint 2".into()), team: None });
+        let comments = page.comments.unwrap();
+        assert_eq!((comments.list, comments.more), (vec![Comment { author: "Caio".into(), at: "y".into(), body: "Retorno QA".into() }], true));
         let files = page.files.unwrap();
         assert_eq!((files.list.len(), files.list[0].name.as_str(), files.more), (1, "tela.png", true));
         let links = page.links.unwrap();
         assert_eq!(links.iter().map(|l| (l.key.as_str(), l.title.as_str(), l.card.is_some())).collect::<Vec<_>>(), [("PF-3", "Três", false), ("PF-4", "Quatro", true)]);
         let dev = page.dev.unwrap();
         assert_eq!(dev.list.iter().map(|d| (d.kind.as_str(), d.iid, d.place.as_deref(), d.url.as_str())).collect::<Vec<_>>(), [("mr", Some(7), None, "https://git/7"), ("deploy", None, Some("trunk"), "")]);
-        assert_eq!(log.lock().unwrap().len(), 6);
+        // O card, os vínculos, os cards ligados e as permissões.
+        assert_eq!(log.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn permissions_are_read_once_until_the_person_refreshes() {
+        let (base, log) = server(opened);
+        let asked = |fresh| {
+            assert!(page(&base, "tok", "PF-2", fresh).unwrap().can.is_some());
+            log.lock().unwrap().iter().filter(|l| l.contains("/me/permissions")).count()
+        };
+        assert_eq!([asked(false), asked(false), asked(true)], [1, 1, 2]);
+    }
+
+    #[test]
+    fn a_failed_permission_read_is_not_kept() {
+        let (base, log) = server(|url| if url == "/me/permissions" { None } else { opened(url) });
+        for _ in 0..2 {
+            assert!(page(&base, "tok", "PF-2", false).unwrap().can.is_none());
+        }
+        assert_eq!(log.lock().unwrap().iter().filter(|l| l.contains("/me/permissions")).count(), 2);
+    }
+
+    // A aba vazia não traz a lista, só o motivo. A que falhou também não: as duas não podem parecer iguais.
+    #[test]
+    fn an_empty_tab_is_not_a_missing_one() {
+        let of = |reason: &str| {
+            let tabs: Vec<Value> = ["campos", "comentarios", "anexos", "desenvolvimento"].iter().map(|t| json!({"aba":t,"disponivel":false,"motivo":reason})).collect();
+            let (base, _) = server(move |url| (url == TABS).then(|| json!({"key":"PF-2","abas":tabs})));
+            let p = page(&base, "tok", "PF-2", false).unwrap();
+            [p.fields.is_some(), p.comments.is_some_and(|c| c.list.is_empty()), p.files.is_some_and(|f| f.list.is_empty()), p.dev.is_some_and(|d| d.list.is_empty())]
+        };
+        assert_eq!(of("vazia"), [true; 4]);
+        assert_eq!(of("nao_existe_neste_tipo"), [true; 4]);
+        assert_eq!(of("indisponivel"), [false; 4]);
+        assert_eq!(of("sem_permissao"), [false; 4]);
+    }
+
+    #[test]
+    fn a_comment_without_text_is_not_shown_as_complete() {
+        let (base, _) = server(|url| (url == TABS).then(|| json!({"key":"PF-2","comentarios":{"itens":[{"autor":"Ana"}]}})));
+        assert!(page(&base, "tok", "PF-2", false).unwrap().comments.is_none());
     }
 
     #[test]
@@ -353,18 +453,13 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_part_does_not_hide_the_card() {
-        let (base, _) = server(|url| match url {
-            "/issues/PF-2?abas=campos" => Some(json!({"key":"PF-2","campos":null})),
-            "/issues/PF-2" => Some(json!({"key":"PF-2","descricao":null})),
-            // Resposta sem a lista não é lista vazia.
-            "/issues/PF-2/development" => Some(json!({"desenvolvimento":{}})),
-            _ => None,
-        });
-        let page = page(&base, "tok", "PF-2").unwrap();
-        assert!(page.fields.is_none() && page.files.is_none() && page.links.is_none() && page.dev.is_none() && page.can.is_none() && page.version.is_none());
+        // Resposta sem a lista não é lista vazia.
+        let (base, _) = server(|url| (url == TABS).then(|| json!({"key":"PF-2","campos":null,"desenvolvimento":{}})));
+        let page = page(&base, "tok", "PF-2", false).unwrap();
+        assert!(page.fields.is_none() && page.comments.is_none() && page.files.is_none() && page.links.is_none() && page.dev.is_none() && page.can.is_none() && page.version.is_none());
         let (base, _) = server(|_| Some(json!({"key":"PF-9","descricao":"x"})));
-        assert!(super::page(&base, "tok", "PF-2").is_err());
-        assert!(super::page(&base, "tok", "PF-2/../x").is_err());
+        assert!(super::page(&base, "tok", "PF-2", false).is_err());
+        assert!(super::page(&base, "tok", "PF-2/../x", false).is_err());
     }
 
     #[test]

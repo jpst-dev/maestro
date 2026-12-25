@@ -6,6 +6,7 @@ import type { CellTone } from "./mrList";
 
 /** `more`: há mais no ME.PRO do que o app leu. */
 export type Part<T> = { list: T[]; more: boolean };
+export type CardComment = { author: string; at: string; body: string };
 export type CardFile = { id: string; name: string; author: string; at: string };
 export type LinkedCard = { key: string; title: string; card: MeproCard | null };
 export type Dev = { kind: string; project: string; state: string; title: string; url: string; at: string; iid: number | null; place: string | null };
@@ -19,10 +20,15 @@ export type CardPage = {
   can: CanEdit | null;
   mentions: Mention[];
   fields: { reporter: string | null; sprint: string | null; team: string | null } | null;
+  /** Os mais recentes primeiro. */
+  comments: Part<CardComment> | null;
   files: Part<CardFile> | null;
   links: LinkedCard[] | null;
   dev: Part<Dev> | null;
 };
+
+/** O ME.PRO entregou todas as partes. */
+export const wholePage = (p: CardPage) => !!(p.fields && p.comments && p.files && p.links && p.dev);
 
 export type DevLine = { id: string; label: string; text: string; tone: CellTone; url?: string; /** O repositório, quando há mais de um MR. */ where?: string };
 const MR_STATE: Record<string, [string, CellTone]> = { opened: ["Aberto", "calm"], open: ["Aberto", "calm"], merged: ["Mergeado", "success"], closed: ["Fechado", "calm"] };

@@ -90,7 +90,11 @@ try {
   await rows.first().press("Enter");
   await pane.getByRole("button", { name: "Abrir tarefa" }).click();
   await page.locator(".task-header h1").waitFor();
+  // De volta à página, o MR continua aberto.
   await nav.click();
+  assert.equal(await pane.locator("h2").first().innerText(), first);
+  await page.keyboard.press("Escape");
+  await pane.waitFor({ state: "detached" });
   await page.keyboard.press("Escape");
   await page.locator(".list-page").waitFor({ state: "detached" });
   console.log("Merge stays outside, the MR opens beside the list and Escape closes it first OK");

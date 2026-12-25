@@ -4,7 +4,7 @@ import type { CardPage } from "./cardPage";
 
 const page = (over: Partial<CardPage> = {}, card: Partial<CardPage["card"]> = {}): CardPage => ({
   card: { key: "PF-1", titulo: "Frete", descricao: "Texto", responsavelNome: "Ana", ...card } as CardPage["card"], version: 7, can: null, mentions: [],
-  fields: { reporter: null, sprint: "[OM] Sprint 1", team: "OM" }, files: null, links: null, dev: null, ...over,
+  fields: { reporter: null, sprint: "[OM] Sprint 1", team: "OM" }, comments: null, files: null, links: null, dev: null, ...over,
 });
 
 describe("canEdit", () => {
