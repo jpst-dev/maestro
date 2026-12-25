@@ -631,7 +631,16 @@ fn listing_a_partial_clone_never_reaches_its_origin() {
     p.write("out/.gitignore", "*.gen\n");
     p.write("out/deep/b.js", "x\n");
     p.git(&["add", "."]);
-    p.git(&["commit", "-q", "-m", "two folders"]);
+    p.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "-m",
+        "two folders",
+    ]);
     p.git(&["config", "uploadpack.allowFilter", "true"]);
     p.git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
     let url = format!(

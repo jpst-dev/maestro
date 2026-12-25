@@ -485,6 +485,48 @@ fn answer(agent: Agent, lines: &[Vec<u8>], version: &str) -> Result<Value, Cause
     }
 }
 
+/// Why the agent left with an error, only from what it reports as one. Nothing of the text is kept.
+fn why(output: &Output) -> Cause {
+    const QUOTA: [&str; 5] = [
+        "hit your usage limit",
+        "hit your session limit",
+        "hit your fast limit",
+        "hit your limit",
+        "usage limit reached",
+    ];
+    const LOGIN: [&str; 5] = [
+        "please run /login",
+        "sign in again",
+        "not logged in",
+        "token has expired",
+        "401 unauthorized",
+    ];
+    let mut said = String::from_utf8_lossy(&output.errors).into_owned();
+    for event in output
+        .lines
+        .iter()
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+    {
+        let text = match event["type"].as_str() {
+            Some("result") if event["is_error"] == true => &event["result"],
+            Some("turn.failed") => &event["error"]["message"],
+            Some("error") => &event["message"],
+            _ => continue,
+        };
+        said.push('\n');
+        said += text.as_str().unwrap_or_default();
+    }
+    let said = said.to_lowercase();
+    let any = |all: &[&str]| all.iter().any(|text| said.contains(text));
+    if any(&QUOTA) {
+        Cause::Quota
+    } else if any(&LOGIN) {
+        Cause::Login
+    } else {
+        Cause::Exit
+    }
+}
+
 impl Consultant for Isolated {
     fn agent(&self) -> Agent {
         self.agent
@@ -568,6 +610,9 @@ impl Consultant for Isolated {
             Ok(answer) => agent_evidence::judge(answer, order, material),
             Err(cause) => failed(cause),
         }
+    }
+    fn failed(&self, output: &Output) -> Cause {
+        why(output)
     }
 }
 

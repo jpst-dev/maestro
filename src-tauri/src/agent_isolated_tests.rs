@@ -1061,3 +1061,74 @@ fn leaving_the_app_ends_a_check_that_does_not_answer() {
     assert_eq!((t.rows(), *world.running.lock().unwrap()), (vec![], 0));
     assert_eq!(fs::read_dir(&project.base).map_or(0, Iterator::count), 0);
 }
+
+/// The texts exist in the installed versions. How each one leaves is only seen in the pilot.
+#[test]
+fn an_error_tells_an_expired_login_from_a_used_up_quota() {
+    let why = |agent, lines: &[Value], errors: &str| {
+        let lines = lines.iter().map(|line| line.to_string().into_bytes()).collect();
+        let errors = errors.as_bytes().to_vec();
+        Isolated::new(agent, PERSONAL).failed(&Output { lines, errors })
+    };
+    let (claude, codex) = (Agent::Claude, Agent::Codex);
+    let result = |text: &str| json!({"type": "result", "subtype": "success", "is_error": true, "result": text});
+    let turn = |text: &str| json!({"type": "turn.failed", "error": {"message": text}});
+    let error = |text: &str| json!({"type": "error", "message": text});
+    for (agent, lines, errors, cause) in [
+        (
+            claude,
+            vec![result("You've hit your session limit · resets 3pm")],
+            "",
+            Cause::Quota,
+        ),
+        (claude, vec![result("Claude usage limit reached")], "", Cause::Quota),
+        (
+            claude,
+            vec![result("Invalid API key · Please run /login")],
+            "",
+            Cause::Login,
+        ),
+        (claude, vec![], "OAuth token has expired\n", Cause::Login),
+        (codex, vec![turn("You’ve hit your usage limit.")], "", Cause::Quota),
+        (
+            codex,
+            vec![error(
+                "Your refresh token was revoked. Please log out and sign in again.",
+            )],
+            "",
+            Cause::Login,
+        ),
+        (codex, vec![], "unexpected status 401 Unauthorized", Cause::Login),
+        (codex, vec![error("stream disconnected")], "warning", Cause::Exit),
+        // What it read or answered explains nothing.
+        (
+            claude,
+            vec![json!({"type": "result", "is_error": false, "result": "usage limit reached"})],
+            "",
+            Cause::Exit,
+        ),
+        (
+            codex,
+            vec![json!({"type": "item.completed", "item": {"type": "agent_message", "text": "usage limit reached"}})],
+            "",
+            Cause::Exit,
+        ),
+        (
+            claude,
+            vec![json!({"type": "assistant", "message": {"content": "Please run /login"}})],
+            "",
+            Cause::Exit,
+        ),
+        (claude, vec![], "", Cause::Exit),
+    ] {
+        assert_eq!(why(agent, &lines, errors), cause, "{lines:?} {errors}");
+    }
+}
+
+#[test]
+fn a_cancelled_check_does_not_finish_the_list_nor_start_a_command() {
+    let mut case = Case::new("cancelled-list", Agent::Claude);
+    assert_eq!(case.isolated.check(&case.order, &|| false), Err(Cause::Stopped));
+    assert!(case.world.calls.lock().unwrap().is_empty());
+    case.over("cancelled-list");
+}

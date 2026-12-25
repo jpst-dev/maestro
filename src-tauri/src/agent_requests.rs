@@ -214,6 +214,8 @@ pub enum Cause {
     Output,
     /// The agent left with an error.
     Exit,
+    /// The agent said that the account has no use left for now.
+    Quota,
     /// It answered, but nothing proves that it analyzed the project.
     Unproven,
     /// The control stopped the run. The recorded state tells why.
