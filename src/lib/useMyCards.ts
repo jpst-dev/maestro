@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CardNews } from "./cardBoard";
+import { categoryOf, type CardNews } from "./cardBoard";
 import { invoke } from "./diagnostics";
 import { deferredMeproRead, meproReadError, type MeproCard } from "./mepro";
 
@@ -11,9 +11,12 @@ type State = {
   parents: Record<string, MeproCard>;
   /** O último comentário de cada card. */
   news: Record<string, CardNews>;
+  /** Hora da leitura que veio do disco; ela só vale enquanto `at` é zero. */
+  savedAt: number;
   at: number; loading: boolean; error: string | null;
 };
-const EMPTY: State = { cards: [], connection: 0, parents: {}, news: {}, at: 0, loading: false, error: null };
+export const EMPTY: State = { cards: [], connection: 0, parents: {}, news: {}, savedAt: 0, at: 0, loading: false, error: null };
+type Saved = { at: number; cards: Pick<MeproCard, "key" | "titulo" | "status" | "sprint" | "paiKey">[] };
 type Moves = Map<string, { status: string; category: string; at: number }>;
 
 /** A leitura que já estava a caminho quando o status mudou traz o antigo: vale o que a pessoa acabou de fazer. */
@@ -23,17 +26,25 @@ export function withMoves(cards: MeproCard[], moves: Moves, started: number): Me
     return m && m.at >= started ? { ...c, status: m.status, statusCategoria: m.category } : c;
   });
 }
+/** A lista guardada em disco aparece enquanto a primeira leitura não chega. */
+export function withSaved(state: State, saved: Saved | null): State {
+  if (!saved || state.at) return state;
+  const cards = saved.cards.map((c): MeproCard => ({ ...c, statusCategoria: categoryOf(c.status ?? ""), tipo: null, responsavelNome: null, macro: null, profundidade: null, raizKey: null }));
+  return { ...state, cards, savedAt: saved.at };
+}
 const byKey = <T extends { key: string }>(list: T[]) => Object.fromEntries(list.map((x) => [x.key, x]));
 
 /**
  * Meus cards no ME.PRO, para a página de Cards e a contagem da barra lateral.
  * Lê ao conectar e a cada dez minutos, cedendo a vez aos cliques; a página e o
  * botão Atualizar leem na hora. Os pais e os comentários novos completam a
- * lista: se falharem, ela aparece sem eles.
+ * lista: se falharem, ela aparece sem eles. Ao abrir o app, vale a última lista
+ * guardada em disco, só para mostrar.
  */
 export function useMyCards(connected: boolean, account: number) {
   const [state, setState] = useState(EMPTY);
   const turn = useRef(0);
+  const denied = useRef(false);
   const moves = useRef<Moves>(new Map());
   const read = useCallback(async (polling: boolean) => {
     const mine = ++turn.current;
@@ -51,9 +62,10 @@ export function useMyCards(connected: boolean, account: number) {
       if (open.length) void invoke<CardNews[]>("mepro_card_news", { keys: open, polling: true }).then((list) => { if (current()) setState((s) => ({ ...s, news: byKey(list) })); }, () => {});
     } catch (error) {
       if (!current()) return;
-      const { denied, text } = meproReadError(error);
+      const { denied: refused, text } = meproReadError(error);
+      denied.current = refused;
       // Leitura de fundo adiada não é erro: a próxima resolve.
-      setState((s) => ({ ...(denied ? EMPTY : s), at: s.at, loading: false, error: deferredMeproRead(error) ? s.error : text }));
+      setState((s) => ({ ...(refused ? EMPTY : s), at: s.at, loading: false, error: deferredMeproRead(error) ? s.error : text }));
     }
   }, []);
   /** O ME.PRO confirmou a mudança de status. */
@@ -66,10 +78,13 @@ export function useMyCards(connected: boolean, account: number) {
     turn.current++;
     moves.current.clear();
     setState(EMPTY);
+    denied.current = false;
     if (!connected) return;
+    let active = true;
+    void invoke<Saved | null>("mepro_kept_cards").then((saved) => { if (active && !denied.current) setState((s) => withSaved(s, saved)); }, () => {});
     void read(true);
     const timer = window.setInterval(() => void read(true), 600_000);
-    return () => window.clearInterval(timer);
+    return () => { active = false; window.clearInterval(timer); };
   }, [connected, account, read]);
   return { ...state, read, moved };
 }

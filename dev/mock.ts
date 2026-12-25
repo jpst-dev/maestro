@@ -990,6 +990,9 @@ mockIPC(
       }
       case "mepro_status":
         return true;
+      // ?saved: a lista do disco aparece antes, e a leitura só chega com window.__releaseCards().
+      case "mepro_kept_cards":
+        return params.has("saved") ? { at: Date.now() - 26 * 3_600_000, cards: [{ key: "PF-8860", titulo: "[loja-web] Cupom guardado", status: "To Do", sprint: null, paiKey: null }] } : null;
       case "mepro_cards":
       case "mepro_my_cards": {
         const cards = [
@@ -1000,7 +1003,8 @@ mockIPC(
           .map((c) => (moved[c.key] ? { ...c, statusCategoria: categoryOf(c.status) } : c))
           .filter((c) => !a.keys || a.keys.includes(c.key));
         if (cmd === "mepro_cards") return { connection: 1, cards };
-        return { connection: 1, cards: cards.map((c) => ({ ...c, sprint: MY_READ[c.key]?.sprint ?? null, updatedAt: MY_READ[c.key] ? new Date(Date.now() - MY_READ[c.key].hours * 3_600_000).toISOString() : null })) };
+        const mine = { connection: 1, cards: cards.map((c) => ({ ...c, sprint: MY_READ[c.key]?.sprint ?? null, updatedAt: MY_READ[c.key] ? new Date(Date.now() - MY_READ[c.key].hours * 3_600_000).toISOString() : null })) };
+        return params.has("saved") ? new Promise((resolve) => { (window as any).__releaseCards = () => resolve(mine); }) : mine;
       }
       case "mepro_ancestors": {
         const out: any[] = [];

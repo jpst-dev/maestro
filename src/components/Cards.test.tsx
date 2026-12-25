@@ -230,6 +230,11 @@ describe("Cards", () => {
     expect(html).toContain('data-card="PF-2"');
   });
 
+  it("se a primeira leitura falha, diz de quando é a lista guardada", () => {
+    const at = new Date(2026, 11, 24, 18, 2).getTime();
+    expect(text(render([], [], { mine: [card("PF-3", "To Do")], error: "Leitura incompleta do ME.PRO.", saved: true, checkedAt: at }))).toMatch(/Esta é a lista lida (em 24\/12, )?às 18:02\./);
+  });
+
   it("vazio, carregando e sem conexão são telas diferentes", () => {
     expect(render([], [])).toContain("Nenhum card aberto");
     expect(render([], [], { loading: true })).toContain("Buscando seus cards");

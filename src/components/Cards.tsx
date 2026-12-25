@@ -47,6 +47,8 @@ export type CardsProps = CardActions & {
   /** Falha ao ler os meus cards. */
   error: string | null;
   checkedAt: number | null;
+  /** A lista ainda é a guardada em disco. */
+  saved?: boolean;
   onRefresh: () => void;
   onConnect: () => void;
   /** O Bug ou a história, quando todas as tarefas já avançaram. */
@@ -71,7 +73,10 @@ const SCOPES: PickOption[] = [{ id: "sprint", label: "Sprint atual" }, { id: "al
 const SECTION_ICON: Record<CardSection, () => ReactNode> = {
   back: StageBackIcon, todo: StageTodoIcon, dev: StageDevIcon, review: StageReviewIcon, qa: StageQaIcon, other: MoreIcon, done: StageDoneIcon,
 };
-const clock = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+const clock = (ts: number) => {
+  const d = new Date(ts), time = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? `às ${time}` : `em ${d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}, às ${time}`;
+};
 const keep = (key: string, value: string) => localStorage.setItem(key, value);
 function loadClosed(): ReadonlySet<string> {
   try {
@@ -364,7 +369,7 @@ export function Cards(p: CardsProps) {
         <span className="spacer" />
         {mepro && p.connected && (
           <button type="button" className="icon-btn" aria-label={p.loading ? "Atualizando" : "Atualizar"} disabled={p.loading} data-spin={p.loading || undefined} onClick={refresh}
-            data-tip={p.loading ? "Atualizando…" : p.checkedAt ? `Atualizar. Última leitura às ${clock(p.checkedAt)}` : "Atualizar"}><RefreshIcon /></button>
+            data-tip={p.loading ? "Atualizando…" : p.checkedAt ? `Atualizar. Última leitura ${clock(p.checkedAt)}` : "Atualizar"}><RefreshIcon /></button>
         )}
         <label className="board-search" data-filled={!!query || undefined}>
           <SearchIcon />
@@ -378,7 +383,7 @@ export function Cards(p: CardsProps) {
           <kbd aria-hidden="true">/</kbd>
         </label>
       </div>
-      {p.error && <p className="list-note" role="status">{p.error} Os cards sem tarefa aqui podem faltar. <button type="button" className="link-btn" disabled={p.loading} onClick={refresh}>Tentar de novo</button></p>}
+      {p.error && <p className="list-note" role="status">{p.error} {p.saved && p.checkedAt ? `Esta é a lista lida ${clock(p.checkedAt)}.` : "Os cards sem tarefa aqui podem faltar."} <button type="button" className="link-btn" disabled={p.loading} onClick={refresh}>Tentar de novo</button></p>}
       <div className="mrs-body cards-body" data-open={!!row || undefined}>
         <div className="list-scroll" onKeyDown={(e) => moveFocus(e, "[data-card]")}>
           {!empty && list}

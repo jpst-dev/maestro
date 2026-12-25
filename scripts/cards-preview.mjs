@@ -414,6 +414,16 @@ try {
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     console.log("New task from a card OK");
+
+    // Ao abrir o app, a última lista aparece antes da leitura, sem oferecer mudança.
+    await page.goto(`${url.href}&saved`);
+    await nav.click();
+    await line("PF-8860").getByText("Cupom guardado").waitFor();
+    assert.equal(await line("PF-8860").getByRole("button", { name: /^Mudar o status/ }).count(), 0);
+    await page.evaluate(() => window.__releaseCards());
+    await line("PF-8860").getByRole("button", { name: /^Mudar o status/ }).waitFor();
+    assert.equal(await line("PF-8860").getByText("Cupom guardado").count(), 0);
+    console.log("Saved list on start OK");
   } else {
     assert.equal(await page.getByRole("button", { name: /Agrupar por|Sprint atual|^Bugs/ }).count(), 0);
     assert.equal(await page.locator("button.card-status").count(), 0);

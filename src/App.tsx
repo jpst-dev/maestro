@@ -1795,7 +1795,7 @@ export default function App() {
   const mrsTitle = mrsMark === "gitlab" ? "MRs no GitLab" : gitlab ? "PRs e MRs" : "PRs no GitHub";
   const cardTracker = EDITION.mepro || mepro ? "ME.PRO" as const : "Jira" as const;
   const cardsTitle = cardTracker === "ME.PRO" ? "Cards no ME.PRO" : "Issues no Jira";
-  const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stateOf: (s) => states.get(s.id)!, unverified: !!cardError });
+  const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stateOf: (s) => states.get(s.id)!, unverified: !!cardError, saved: !myCards.at });
   /** Cards que ainda não viraram tarefa aqui: a Nova tarefa e o Ctrl+K oferecem. */
   const startable = cardList.flatMap((r) => (!r.session && r.card && r.group !== "done" ? [{ ...r, card: r.card }] : []));
   const hasCards = cardTracker === "ME.PRO" || !!jira || cardList.length > 0;
@@ -2237,7 +2237,8 @@ export default function App() {
               connected={mepro}
               loading={myCards.loading}
               error={myCards.error}
-              checkedAt={myCards.at || null}
+              checkedAt={myCards.at || myCards.savedAt || null}
+              saved={!myCards.at && !!myCards.savedAt}
               asked={askedCard}
               onAsked={() => setAskedCard(null)}
               onRefresh={() => {
