@@ -22,6 +22,11 @@ use tauri::{AppHandle, Emitter, State};
 pub const SERVER_NAME: &str = "claude-workspace";
 pub const SESSION_HEADER: &str = "X-Claude-Workspace-Session";
 
+// add_project pode clonar um repositório grande. Os clientes precisam esperar
+// o suficiente para receber também o aviso de expiração do próprio Maestro.
+const MCP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+pub(crate) const MCP_CLIENT_TIMEOUT: Duration = Duration::from_secs(MCP_RESPONSE_TIMEOUT.as_secs() + 60);
+
 /// Chamadas esperando o frontend: id -> canal da resposta (sucesso, texto).
 type Pending = Arc<Mutex<HashMap<u64, Sender<(bool, String)>>>>;
 
@@ -58,6 +63,7 @@ pub fn mcp_config(port: u16, token: &str, session_id: &str, external: &[External
         json!({
             "type": "http",
             "url": format!("http://127.0.0.1:{port}/mcp"),
+            "timeout": MCP_CLIENT_TIMEOUT.as_millis(),
             "headers": { "Authorization": format!("Bearer {token}"), SESSION_HEADER: session_id },
         }),
     );
@@ -406,6 +412,21 @@ pub fn serve(server: Arc<tiny_http::Server>, token: String, call: ToolCall, hook
     }
 }
 
+fn dispatch(pending: &Pending, request_id: u64, timeout: Duration, emit: impl FnOnce() -> bool) -> (bool, String) {
+    let (tx, rx) = channel();
+    pending.lock().unwrap().insert(request_id, tx);
+    let answer = if emit() {
+        // Expirar a espera não cancela o trabalho já encaminhado à interface.
+        rx.recv_timeout(timeout).unwrap_or_else(|_| {
+            (false, "O Maestro não recebeu a resposta a tempo. A operação pode continuar. Confira o resultado antes de repetir.".into())
+        })
+    } else {
+        (false, "O Maestro não conseguiu encaminhar o pedido à interface.".into())
+    };
+    pending.lock().unwrap().remove(&request_id);
+    answer
+}
+
 /// Sobe o servidor numa porta livre de 127.0.0.1. As ferramentas rodam no
 /// frontend: a chamada vai em `mcp://call` e a resposta volta por `mcp_respond`.
 pub fn start(app: AppHandle, state: &McpState) {
@@ -424,16 +445,8 @@ pub fn start(app: AppHandle, state: &McpState) {
     let hook_app = app.clone();
     let call: ToolCall = Arc::new(move |session, tool, args| {
         let request_id = next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = channel();
-        pending.lock().unwrap().insert(request_id, tx);
         let event = CallEvent { request_id, session_id: session.into(), tool: tool.into(), args: args.clone() };
-        let _ = app.emit("mcp://call", event);
-        let answer = rx
-            // Folga para o add_project clonar um repositório grande.
-            .recv_timeout(Duration::from_secs(20 * 60))
-            .unwrap_or((false, "O Maestro não respondeu a tempo.".into()));
-        pending.lock().unwrap().remove(&request_id);
-        answer
+        dispatch(&pending, request_id, MCP_RESPONSE_TIMEOUT, || app.emit("mcp://call", event).is_ok())
     });
     let permissions = state.permissions.clone();
     let hook: HookCall = Arc::new(move |session, ev| {
@@ -499,11 +512,89 @@ mod tests {
     }
 
     #[test]
+    fn local_clients_outlast_the_server() {
+        assert_eq!(MCP_RESPONSE_TIMEOUT, Duration::from_secs(1_200));
+        assert_eq!(MCP_CLIENT_TIMEOUT - MCP_RESPONSE_TIMEOUT, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn timeout_leaves_the_outcome_uncertain_and_discards_late_replies() {
+        let pending = Pending::default();
+        let mut late = None;
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_project"}});
+        let reply = handle_rpc(&call, |_, _| {
+            dispatch(&pending, 1, Duration::ZERO, || {
+                late = pending.lock().unwrap().get(&1).cloned();
+                true
+            })
+        }).unwrap();
+        assert!(pending.lock().unwrap().is_empty());
+        assert!(late.unwrap().send((true, "ok".into())).is_err());
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(
+            reply["result"]["content"][0]["text"],
+            "O Maestro não recebeu a resposta a tempo. A operação pode continuar. Confira o resultado antes de repetir."
+        );
+    }
+
+    #[test]
+    fn failed_dispatch_does_not_leave_a_pending_call() {
+        let pending = Pending::default();
+        let result = dispatch(&pending, 1, Duration::ZERO, || false);
+        assert!(pending.lock().unwrap().is_empty());
+        assert_eq!(result, (false, "O Maestro não conseguiu encaminhar o pedido à interface.".into()));
+    }
+
+    #[test]
+    fn waits_for_a_delayed_reply_while_another_call_completes() {
+        let pending = Pending::default();
+        let (started, ready) = channel();
+        let (completed, first) = channel();
+        let limit = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let result = dispatch(&pending, 1, limit, || started.send(()).is_ok());
+                let _ = completed.send(result);
+            });
+            ready.recv_timeout(limit).unwrap();
+            // A primeira chamada deve continuar esperando, sem impedir a segunda.
+            assert_eq!(
+                first.recv_timeout(Duration::from_millis(50)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            );
+            let second = dispatch(&pending, 2, Duration::ZERO, || {
+                let tx = pending.lock().unwrap().remove(&2).unwrap();
+                tx.send((true, "segunda".into())).is_ok()
+            });
+            assert_eq!(second, (true, "segunda".into()));
+            let tx = pending.lock().unwrap().remove(&1).unwrap();
+            tx.send((true, "primeira".into())).unwrap();
+            assert_eq!(first.recv_timeout(limit).unwrap(), (true, "primeira".into()));
+        });
+        assert!(pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn timely_reply_preserves_the_tool_result() {
+        let pending = Pending::default();
+        for ok in [true, false] {
+            let result = dispatch(&pending, 1, Duration::ZERO, || {
+                let tx = pending.lock().unwrap().remove(&1).unwrap();
+                tx.send((ok, "resposta".into())).unwrap();
+                true
+            });
+            assert_eq!(result, (ok, "resposta".into()));
+            assert!(pending.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn config_por_sessao() {
         let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &[])).unwrap();
         let s = &v["mcpServers"][SERVER_NAME];
         assert_eq!(s["type"], "http");
         assert_eq!(s["url"], "http://127.0.0.1:4321/mcp");
+        assert_eq!(s["timeout"], 1_260_000);
         assert_eq!(s["headers"]["Authorization"], "Bearer tok");
         assert_eq!(s["headers"][SESSION_HEADER], "s1");
         assert_ne!(random_token(), random_token());
@@ -519,6 +610,10 @@ mod tests {
         assert_eq!(ExternalMcp::for_kind("github", "https://ghe.empresa.com"), None);
         let v: Value = serde_json::from_str(&mcp_config(4321, "tok", "s1", &ext)).unwrap();
         let s = &v["mcpServers"];
+        assert_eq!(s[SERVER_NAME]["timeout"], 1_260_000);
+        for name in ["github", "gitlab", "atlassian"] {
+            assert!(s[name].get("timeout").is_none(), "{name}");
+        }
         assert_eq!(s["github"]["url"], "https://api.githubcopilot.com/mcp/");
         let helper = s["github"]["headersHelper"].as_str().unwrap();
         assert!(helper.contains("http://127.0.0.1:4321/headers/github?base=https%3A%2F%2Fgithub.com"), "{helper}");
