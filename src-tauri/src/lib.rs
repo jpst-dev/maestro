@@ -5,6 +5,12 @@ mod agent_requests;
 mod agent_runner;
 #[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
 mod contained;
+#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
+mod agent_material;
+#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
+mod agent_evidence;
+#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
+mod agent_isolated;
 mod automation_pause;
 mod automation_policy;
 mod automation_store;
@@ -111,6 +117,8 @@ pub fn run() {
             let info = app.package_info();
             log::info("app", &format!("{} {} ({}) iniciado", info.name, info.version, app.config().identifier));
             std::thread::spawn(|| pty::cleanup_stale(&std::env::temp_dir()));
+            // Copies of a project that a crash left behind.
+            std::thread::spawn(|| agent_material::base().map(|base| agent_material::sweep(&base)));
             mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
             notify::setup(app.handle());
             // O título da janela (barra de tarefas, Alt+Tab) segue o nome da

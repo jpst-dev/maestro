@@ -665,6 +665,23 @@ fn an_output_that_is_not_an_answer_fails_with_its_cause() {
 }
 
 #[test]
+fn an_agent_without_quota_that_did_not_read_the_question_says_so() {
+    let d = Desk::new();
+    let case = d.case("tab-a");
+    case.sim.broken.store(true, SeqCst);
+    case.sim.says([Exit(false)]);
+    let mut fake = d.fake(&case);
+    fake.failed = |_| Cause::Quota;
+    d.consult(&case, fake).unwrap();
+    d.over();
+    assert_eq!(d.cause(&case), Some(Cause::Quota));
+    assert_eq!(
+        (case.sim.written(), d.t.rows()),
+        (String::new(), vec![row("failed", true)])
+    );
+}
+
+#[test]
 fn a_closed_output_is_not_the_end_of_the_process() {
     let d = Desk::new();
     let case = d.case("tab-a");

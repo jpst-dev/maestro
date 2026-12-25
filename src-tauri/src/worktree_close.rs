@@ -129,7 +129,7 @@ fn boot_counter() -> Option<u32> {
 }
 
 #[cfg(windows)]
-fn directory_id(path: &Path) -> Option<[u8; 24]> {
+pub(crate) fn directory_id(path: &Path) -> Option<[u8; 24]> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     #[link(name = "kernel32")]
     unsafe extern "system" {

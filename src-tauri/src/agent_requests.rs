@@ -13,7 +13,7 @@ use std::{
 
 const FILE: &str = "agent-requests.json";
 const LOCK: &str = "agent-requests.lock";
-const PERSONAL: &str = "com.claudeworkspace.app";
+pub(crate) const PERSONAL: &str = "com.claudeworkspace.app";
 /// How long a click stays valid until the reservation.
 const CLICK: Duration = Duration::from_secs(5 * 60);
 const RUN_SECONDS: u64 = 10 * 60;
@@ -191,6 +191,8 @@ pub trait Host: Send + Sync {
 pub enum Cause {
     /// Containment does not exist on this system.
     Unsupported,
+    /// The agent is not installed where Maestro looks for it.
+    Missing,
     Login,
     /// The real policy of the agent is not the required one.
     Policy,
@@ -200,6 +202,10 @@ pub enum Cause {
     Folder,
     /// The folder is not the authorized one any more.
     Moved,
+    /// The files could not be listed or copied.
+    Material,
+    /// More files or bytes than one consultation may copy.
+    Large,
     /// The process could not be created, contained or released.
     Start,
     /// The question was not fully delivered.
@@ -208,6 +214,10 @@ pub enum Cause {
     Output,
     /// The agent left with an error.
     Exit,
+    /// The agent said that the account has no use left for now.
+    Quota,
+    /// It answered, but nothing proves that it analyzed the project.
+    Unproven,
     /// The control stopped the run. The recorded state tells why.
     Stopped,
 }
