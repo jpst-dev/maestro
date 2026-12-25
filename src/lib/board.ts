@@ -58,7 +58,7 @@ export type ChangeRequest = {
   conflict: boolean;
   /** GitLab has finished checking this version for conflicts. */
   conflictChecked?: boolean;
-  /** O que mais segura o merge: "discussions" ou "rebase". */
+  /** O que mais segura o merge: "discussions", "rebase" ou uma regra do projeto no GitLab (`mergeRule`). */
   blocker: string | null;
   review: Review;
   approvedBy: string[];
@@ -236,6 +236,10 @@ export const threadWhere = (t: Pick<ReviewThread, "author" | "path" | "line">) =
 export const heldByReviewer = (cr: ChangeRequest) => cr.blocker === "discussions" && !!cr.threads && !cr.threads.length;
 export const HELD = "Revisor precisa resolver";
 
+const RULE: Record<string, string> = { ci: "Falta o pipeline", approval: "Falta outra aprovação", rule: "O GitLab segura o merge" };
+/** A regra do projeto que ainda segura um MR já aprovado. */
+export const mergeRule = (cr: ChangeRequest): string | null => RULE[cr.blocker ?? ""] ?? null;
+
 export const FIXING: Record<"ci" | "build" | "changes" | "conflict" | "comments" | "qa", string> = { ci: "Corrigindo CI", build: "Corrigindo build", qa: "Tratando o retorno", changes: "Ajustando review", conflict: "Resolvendo conflito", comments: "Ajustando comentários" };
 
 /** Raia e rótulo de uma sessão. O que pede ação vem primeiro. */
@@ -284,6 +288,8 @@ export function cardStatus(session: Pick<Session, "status" | "unseen" | "feedbac
   if (blocker) return { lane: "review", label: blocker, tone: "neutral" };
   const ci = worstCi(open.ci, ...currentBuilds(open, builds).map((b) => b.ci));
   if (ci === "running") return { lane: "review", label: "CI rodando", tone: "neutral" };
+  const rule = open.review === "approved" && mergeRule(open);
+  if (rule) return { lane: "review", label: rule, tone: "neutral" };
   if (open.review === "approved") return { lane: "ready", label: ci === "passed" ? "Pronto" : "Aprovado", tone: "success" };
   return { lane: "review", label: "Esperando review", tone: "neutral" };
 }

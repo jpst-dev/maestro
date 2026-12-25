@@ -118,18 +118,25 @@ export function nextStatus(card: MeproCard | undefined, event: MeproEvent): stri
   return status === WAITING_BUILD && (card.profundidade === "tarefa" || card.profundidade === "subtarefa") ? READY_TESTING : null;
 }
 
-export type Deployment = "confirmed" | "unconfirmed" | "unknown";
+/** O que o ME.PRO mostra sobre a chegada do MR ao trunk. `reported` é um deploy depois do merge, sem dizer o commit. */
+export type Deployment = { state: "reported"; title: string; at: string } | { state: "waiting" } | { state: "unknown" };
 
-/** A consulta de destinos já existente confere o status no servidor após o aceite. */
+export const deploySaid = ({ title, at }: { title: string; at: string }) =>
+  `O ME.PRO mostra ${title ? `o deploy "${title}"` : "um deploy no trunk"} em ${new Date(at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}, depois do merge.`;
+
+/**
+ * O deploy que o ME.PRO mostra não prova que levou este código: a pessoa
+ * confirma sempre, mesmo no "Mover sozinho". A consulta de destinos já
+ * existente confere o status no servidor após o aceite.
+ */
 export async function runDeployment(card: MeproCard, flow: MeproFlow, proof: Deployment, deps: {
   valid: () => boolean;
   approve: () => Promise<boolean>;
   allowed: () => Promise<string[] | null>;
   move: () => Promise<void>;
 }) {
-  if (flow === "off" || proof !== "confirmed" || !nextStatus(card, "deployed") || !deps.valid()) return;
-  if (flow === "ask" && !await deps.approve()) return;
-  if (!deps.valid()) return;
+  if (flow === "off" || proof.state !== "reported" || !nextStatus(card, "deployed") || !deps.valid()) return;
+  if (!await deps.approve() || !deps.valid()) return;
   const targets = await deps.allowed();
   if (targets?.includes(READY_TESTING) && deps.valid()) await deps.move();
 }

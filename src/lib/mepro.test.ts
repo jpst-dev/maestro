@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { meproReadError, currentReturn, runDeployment, acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
+import { meproReadError, currentReturn, deploySaid, runDeployment, acceptedStatus, backKey, cardLine, evidencePrompt, parentStatus, READY_TESTING, trackCard, CODE_REVIEW, IN_DEV, IN_REVIEW, meproKey, mrEvent, nextStatus, WAITING_BUILD, type MeproCard } from "./mepro";
 import type { Session } from "../types";
 
 const card = (status: string, statusCategoria: string, macro = "PI", profundidade: string | null = "subtarefa"): MeproCard => ({ key: `${macro}-1`, titulo: "t", tipo: "Tarefa", status, statusCategoria, responsavelNome: "Ana", paiKey: null, macro, profundidade, raizKey: null });
@@ -164,31 +164,31 @@ describe("evidência para o QA", () => {
 
 describe("deployment gate", () => {
   const waiting = card(WAITING_BUILD, "in_progress");
-  it("requires confirmation, a valid target and the original account even after approval", async () => {
+  const reported = { state: "reported", title: "TeamCity/app #9 → trunk", at: "2026-12-14T14:00:00Z" } as const;
+  it("sempre pergunta, mesmo no Mover sozinho, e só com o deploy à vista", async () => {
     for (const flow of ["ask", "auto", "off"] as const) {
-      for (const proof of ["unconfirmed", "unknown", "confirmed"] as const) {
+      for (const proof of [{ state: "waiting" }, { state: "unknown" }, reported] as const) {
         const approve = vi.fn(async () => true);
         const move = vi.fn(async () => {});
-        const deps = { valid: () => true, approve, allowed: async () => [READY_TESTING], move };
-        await runDeployment(waiting, flow, proof, deps);
-        const eligible = proof === "confirmed" && flow !== "off";
-        expect(move).toHaveBeenCalledTimes(eligible ? 1 : 0);
-        expect(approve).toHaveBeenCalledTimes(eligible && flow === "ask" ? 1 : 0);
+        await runDeployment(waiting, flow, proof, { valid: () => true, approve, allowed: async () => [READY_TESTING], move });
+        const times = proof.state === "reported" && flow !== "off" ? 1 : 0;
+        expect(move).toHaveBeenCalledTimes(times);
+        expect(approve).toHaveBeenCalledTimes(times);
       }
     }
-    for (const targets of [null, [], [IN_DEV]]) {
-      const move = vi.fn(async () => {});
-      await runDeployment(waiting, "auto", "confirmed", {
-        valid: () => true, allowed: async () => targets, approve: async () => true, move,
-      });
-      expect(move).not.toHaveBeenCalled();
-    }
-    let current = true;
+  });
+  it("não move sem o aceite, sem o destino ou se algo mudou enquanto perguntava", async () => {
     const move = vi.fn(async () => {});
-    await runDeployment(waiting, "ask", "confirmed", {
-      valid: () => current, allowed: async () => [READY_TESTING], approve: async () => { current = false; return true; }, move,
-    });
+    await runDeployment(waiting, "auto", reported, { valid: () => true, allowed: async () => [READY_TESTING], approve: async () => false, move });
+    for (const targets of [null, [], [IN_DEV]])
+      await runDeployment(waiting, "auto", reported, { valid: () => true, allowed: async () => targets, approve: async () => true, move });
+    let current = true;
+    await runDeployment(waiting, "ask", reported, { valid: () => current, allowed: async () => [READY_TESTING], approve: async () => { current = false; return true; }, move });
     expect(move).not.toHaveBeenCalled();
+  });
+  it("mostra qual deploy viu, para a pessoa conferir", () => {
+    expect(deploySaid(reported)).toMatch(/^O ME\.PRO mostra o deploy "TeamCity\/app #9 → trunk" em \d\d\/\d\d\/\d+,? \d\d:\d\d, depois do merge\.$/);
+    expect(deploySaid({ ...reported, title: "" })).toMatch(/^O ME\.PRO mostra um deploy no trunk em /);
   });
 });
 

@@ -57,6 +57,15 @@ describe("linha do tempo da entrega", () => {
     expect(step({ cr: cr(), builds: { builds: [build("passed", { revision: "b".repeat(40) })], error: null } }, "ci")).toMatchObject({ state: "now", hint: "Aguardando build atual" });
   });
 
+  it("aprovado, mas preso por uma regra do GitLab, diz o que falta em vez de pronto", () => {
+    const held = (blocker: string, over: Partial<ChangeRequest> = {}) => currentStep(run({ cr: cr({ review: "approved", approvedBy: ["Marina"], blocker, ...over }) }));
+    expect(held("ci", { ci: "none" })).toMatchObject({ id: "ci", state: "now", hint: "Falta o pipeline" });
+    expect(held("approval")).toMatchObject({ id: "review", state: "now", hint: "Falta outra aprovação" });
+    expect(held("rule")).toMatchObject({ id: "merge", state: "now", hint: "O GitLab segura o merge" });
+    // Enquanto falta a revisão, é ela que se espera.
+    expect(currentStep(run({ cr: cr({ ci: "none", blocker: "ci" }) }))).toMatchObject({ id: "review", hint: "Esperando revisão" });
+  });
+
   it("aprovado, mas com o merge preso no revisor, ainda não está pronto", () => {
     const held = { cr: cr({ review: "approved", approvedBy: ["Marina"], blocker: "discussions", threads: [] }) };
     expect(step(held, "review")).toMatchObject({ state: "now", hint: "Revisor precisa resolver" });

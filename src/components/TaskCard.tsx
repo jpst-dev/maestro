@@ -78,7 +78,7 @@ function extras(p: Props): { notes: ReactNode; menu: MenuItem[] } {
     notes: (
       <>
         {error && <span className="task-note" data-tone="danger" title={error}>{ask.request} não lido</span>}
-        {deploying && <span className="task-note" title="O ME.PRO ainda não confirmou a versão integrada deste MR no trunk.">Deploy não confirmado</span>}
+        {deploying && <span className="task-note" title="O ME.PRO ainda não mostra um deploy no trunk depois do merge deste MR.">Deploy não confirmado</span>}
         {suggestion && <span className="task-note">{suggestion.name} · {suggestion.action === "notify" ? "MR mergeado" : "Confira se já pode arquivar"}</span>}
         {check && <span className="task-note">Confira o projeto e o status do card em Automações.</span>}
         {base && <button type="button" className="link-btn task-note" aria-label={`Abrir Detalhes · ${base.label}`} onClick={() => ask.onOpen(session.id, base.key)}>{base.label}</button>}

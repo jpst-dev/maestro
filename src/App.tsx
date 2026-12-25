@@ -2262,7 +2262,7 @@ export default function App() {
                 return notice;
               }}
               findPeople={(term) => invoke("mepro_people", { term })}
-              readSprints={(key) => invoke("mepro_card_sprints", { key })}
+              readSprints={(project) => invoke("mepro_card_sprints", { project })}
               attachFile={async (key) => {
                 const path = await open({ multiple: false, title: `Escolha o arquivo para anexar ao ${key}` });
                 return typeof path === "string" ? invoke<string | null>("mepro_attach", { key, path }) : undefined;

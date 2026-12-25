@@ -262,28 +262,33 @@ pub struct Count {
     more: bool,
 }
 
-/// A lista traz no máximo os cinco mais recentes de cada card.
-fn count(tab: &Value) -> Count {
-    let n = tab["itens"].as_array().map_or(0, Vec::len);
-    let more = tab.get("next_cursor").map_or(n >= 5, |c| !c.is_null());
-    Count { n, more }
+/// Com abas, o ME.PRO devolve até 20 cards por página, e até cinco itens por aba, os mais recentes.
+const NEWS_BATCH: usize = 20;
+
+fn count(card: &Value, tab: &str) -> Count {
+    let n = card["partes"][tab].as_array().map_or(0, Vec::len);
+    Count { n, more: card["abas"].as_array().into_iter().flatten().any(|a| a["aba"] == tab && a["mais"] == true) }
 }
 
-/// Último comentário dos cards do usuário e quantos comentários e anexos cada um tem. Uma página só: o que passar dela fica sem os números.
-pub fn card_news(base: &str, token: &str) -> Result<Vec<News>, String> {
-    let read = |tabs: &str| call(base, token, reqwest::Method::GET, &format!("/issues?responsavel=eu&atualizado_desde=-60d&limit=100&fields=titulo&abas={tabs}"), None);
-    // Se o servidor recusar os anexos, ficam os comentários.
-    let page = match read("comentarios,anexos") {
-        Err(e) if refusal(&e) => read("comentarios")?,
-        page => page?,
-    };
+/// O último comentário de cada card pedido e quantos comentários e anexos ele tem.
+pub fn card_news(base: &str, token: &str, keys: &[String]) -> Result<Vec<News>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).filter(|k| valid_key(k).is_ok() && seen.insert(*k)).collect();
     let text = |c: &Value, f: &str| c[f].as_str().unwrap_or("").trim().to_string();
-    let list = page["items"].as_array().ok_or(pages::INVALID)?;
-    Ok(list.iter().filter_map(|card| {
-        let (comments, files) = (count(&card["comentarios"]), count(&card["anexos"]));
-        let latest = card["comentarios"]["itens"].as_array().and_then(|l| l.iter().max_by_key(|c| c["criado_em"].as_str())).unwrap_or(&Value::Null);
-        (comments.n + files.n > 0).then(|| News { key: text(card, "key"), author: text(latest, "autor"), at: text(latest, "criado_em"), body: text(latest, "corpo").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect(), comments, files })
-    }).collect())
+    let mut out = vec![];
+    for batch in keys.chunks(NEWS_BATCH) {
+        let body = json!({ "filtro": format!("key in ({})", batch.join(", ")), "fields": ["titulo"], "abas": ["comentarios", "anexos"], "limit": NEWS_BATCH });
+        let page = pages::post(base, token, &body, None)?;
+        for card in page["items"].as_array().ok_or(pages::INVALID)? {
+            let (comments, files) = (count(card, "comentarios"), count(card, "anexos"));
+            if comments.n + files.n == 0 {
+                continue;
+            }
+            let latest = card["partes"]["comentarios"].as_array().and_then(|l| l.iter().max_by_key(|c| c["criado_em"].as_str())).unwrap_or(&Value::Null);
+            out.push(News { key: text(card, "key"), author: text(latest, "autor"), at: text(latest, "criado_em"), body: text(latest, "corpo").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect(), comments, files });
+        }
+    }
+    Ok(out)
 }
 
 /// Um card com a hierarquia (macro, profundidade, raiz) e a descrição.
@@ -500,45 +505,48 @@ pub fn comment(base: &str, token: &str, key: &str, body: &str) -> Result<(), Str
     call(base, token, reqwest::Method::POST, &format!("/issues/{}/comments", valid_key(key)?), Some(req)).map(|_| ())
 }
 
+/// O que a aba Desenvolvimento diz sobre a chegada do MR ao trunk.
 #[derive(Debug, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(tag = "state", rename_all = "lowercase")]
 pub enum Deployment {
-    Confirmed,
-    Unconfirmed,
+    /// Há um deploy com sucesso no trunk depois do merge.
+    Reported { title: String, at: String },
+    Waiting,
     Unknown,
 }
 
-/// Um horário posterior não prova inclusão. A aba observada pode não trazer
-/// o SHA implantado ou o caminho canônico. Nesse caso não há autorização.
+/// O ME.PRO liga o deploy ao card, mas não diz o commit que ele levou: um
+/// horário posterior é um sinal, não uma prova. Quem chama sempre pergunta.
 fn check_deployment(v: &Value, key: &str, expected: &crate::gitlab::MrIdentity) -> Deployment {
     let tab = &v["desenvolvimento"];
     let Some(items) = tab["itens"].as_array() else { return Deployment::Unknown };
-    let Some(sha) = expected.merge_commit_sha.as_deref().filter(|s| crate::gitlab::full_sha(s)) else {
-        return Deployment::Unknown;
-    };
     if expected.role != crate::gitlab::MrRole::Own || expected.account_id == 0 || expected.project_id == 0 || expected.iid == 0
-        || v["key"] != key || tab["mais"] != false || !v["next_cursor"].is_null() || !tab["next_cursor"].is_null()
-        || v["mais"] == true || items.iter().any(|i| !i.is_object()) {
+        || v["key"] != key || tab["mais"] == true || !tab["next_cursor"].is_null() || items.iter().any(|i| !i.is_object()) {
         return Deployment::Unknown;
     }
-    let repo = format!("{}/{}/-", expected.instance, expected.project);
-    let url = format!("{repo}/merge_requests/{}", expected.iid);
-    let linked = items.iter().any(|i| {
+    // Datas em UTC no mesmo formato comparam como texto.
+    let time = |at: &Value| at.as_str().filter(|s| s.len() >= 20 && s.ends_with('Z')).map(|s| s[..19].to_string());
+    let url = format!("{}/{}/-/merge_requests/{}", expected.instance, expected.project, expected.iid);
+    let merged: Vec<&Value> = items.iter().filter(|i| i["tipo"] == "mr" && i["estado"] == "merged" && i["detalhe"]["so_citado_na_descricao"] == false).collect();
+    let linked = merged.iter().any(|i| {
         let d = &i["detalhe"];
-        i["tipo"] == "mr" && i["estado"] == "merged" && i["projeto"] == expected.project && i["url"] == url
-            && d["iid"] == expected.iid && d["so_citado_na_descricao"] == false
-            && d["origem"] == expected.branch && d["destino"] == expected.target_branch
+        i["projeto"] == expected.project && i["url"] == url && d["iid"] == expected.iid && d["origem"] == expected.branch && d["destino"] == expected.target_branch
     });
-    if !linked {
-        return Deployment::Unconfirmed;
+    // Com outro MR do projeto mergeado depois, só vale o deploy que vem depois dos dois.
+    let last = merged.iter().filter(|i| i["projeto"] == expected.project).map(|i| time(&i["detalhe"]["mergeado_em"])).collect::<Option<Vec<_>>>();
+    let Some(last) = last.filter(|_| linked).and_then(|all| all.into_iter().max()) else { return Deployment::Waiting };
+    // O deploy vem com o nome do servidor de build ("TeamCity/app"). Ele só pode ter outro nome se o card tiver um projeto só.
+    let name = |project: &str| project.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let alone = merged.iter().all(|i| i["projeto"] == expected.project);
+    let first = items.iter()
+        .filter(|i| i["tipo"] == "deploy" && i["estado"] == "successful" && i["detalhe"]["ambiente"] == "trunk"
+            && (alone || i["projeto"].as_str().is_some_and(|p| name(p) == name(&expected.project))))
+        .filter_map(|i| time(&i["quando"]).filter(|at| *at > last).map(|at| (at, i)))
+        .min_by(|a, b| a.0.cmp(&b.0));
+    match first {
+        Some((_, i)) => Deployment::Reported { title: i["titulo"].as_str().unwrap_or("").trim().into(), at: i["quando"].as_str().unwrap_or("").into() },
+        None => Deployment::Waiting,
     }
-    let prefix = format!("{repo}/deployments/");
-    let deployed = items.iter().any(|i| {
-        let id = i["url"].as_str().and_then(|s| s.strip_prefix(&prefix)).and_then(|s| s.parse::<u64>().ok());
-        i["tipo"] == "deploy" && i["estado"] == "successful" && i["projeto"] == expected.project
-            && id.is_some_and(|id| id > 0) && i["detalhe"]["ambiente"] == "trunk" && i["detalhe"]["sha"] == sha
-    });
-    if deployed { Deployment::Confirmed } else { Deployment::Unconfirmed }
 }
 
 fn deployed(base: &str, token: &str, key: &str, expected: &crate::gitlab::MrIdentity) -> Result<Deployment, String> {
@@ -670,8 +678,8 @@ pub async fn mepro_ancestors(keys: Vec<String>, polling: Option<bool>) -> Result
 }
 
 #[tauri::command]
-pub async fn mepro_card_news(polling: Option<bool>) -> Result<Vec<News>, String> {
-    run(polling.unwrap_or(false), move || card_news(API, &stored()?)).await
+pub async fn mepro_card_news(keys: Vec<String>, polling: Option<bool>) -> Result<Vec<News>, String> {
+    run(polling.unwrap_or(false), move || card_news(API, &stored()?, &keys)).await
 }
 
 #[tauri::command]
@@ -918,39 +926,41 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), 2);
     }
 
+    // Formato lido no ME.PRO: as abas vêm em `partes`, e `abas` diz quando há mais.
     #[test]
     fn card_news_bring_the_latest_comment_and_the_counts() {
         let old = json!({"criado_em":"2026-12-01T10:00:00Z","autor":"Ana"});
-        let (base, log) = page_server(move |_| (200, json!({"items":[
-            {"key":"PF-1","comentarios":{"itens":[
+        let (base, log) = page_server(move |_| (200, json!({"total":4,"items":[
+            {"key":"PF-1","partes":{"comentarios":[
                 {"autor":"Ana","criado_em":"2026-12-22T10:00:00Z","corpo":"antes"},
                 {"autor":"Paula","criado_em":"2026-12-23T10:00:00Z","corpo":"depois"}
-            ],"next_cursor":null},"anexos":{"itens":[{"nome":"a.png"}],"next_cursor":"mais"}},
-            {"key":"PF-2","comentarios":{"itens":[]}},
+            ],"anexos":[{"nome":"a.png"}]},"abas":[{"aba":"comentarios","disponivel":true},{"aba":"anexos","disponivel":true,"mais":true}]},
+            {"key":"PF-2","partes":{"comentarios":[]},"abas":[{"aba":"comentarios","disponivel":false,"motivo":"vazia"}]},
             {"key":"PF-3"},
-            // Cinco é o máximo por card: sem cursor, pode haver mais.
-            {"key":"PF-4","comentarios":{"itens":[old,old,old,old,old]}}
-        ],"next_cursor":"mais"})));
-        let list = card_news(&base, "tok").unwrap();
+            {"key":"PF-4","partes":{"comentarios":[old,old,old,old,old]},"abas":[{"aba":"comentarios","disponivel":true}]}
+        ]})));
+        let list = card_news(&base, "tok", &["PF-1".into(), "PF-2".into(), "PF-3".into(), "PF-4".into(), "PF-1".into(), "../x".into()]).unwrap();
         let count = |n: u32, more: bool| json!({"n": n, "more": more});
         assert_eq!(serde_json::to_value(&list).unwrap(), json!([
             {"key":"PF-1","author":"Paula","at":"2026-12-23T10:00:00Z","body":"depois","comments":count(2, false),"files":count(1, true)},
-            {"key":"PF-4","author":"Ana","at":"2026-12-01T10:00:00Z","body":"","comments":count(5, true),"files":count(0, false)}
+            {"key":"PF-4","author":"Ana","at":"2026-12-01T10:00:00Z","body":"","comments":count(5, false),"files":count(0, false)}
         ]));
-        assert_eq!(log.lock().unwrap().len(), 1);
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].starts_with("/search ") && log[0].contains("key in (PF-1, PF-2, PF-3, PF-4)") && log[0].contains(r#""abas":["comentarios","anexos"]"#), "{log:?}");
     }
 
+    // Com abas, o ME.PRO devolve no máximo 20 cards por página.
     #[test]
-    fn card_news_come_without_the_files_when_the_server_refuses_them() {
-        let (base, log) = page_server(|n| if n == 1 {
-            (422, json!({"mensagem":"aba desconhecida"}))
-        } else {
-            (200, json!({"items":[{"key":"PF-1","comentarios":{"itens":[{"autor":"Paula","criado_em":"2026-12-23T10:00:00Z"}]}}]}))
-        });
-        let list = card_news(&base, "tok").unwrap();
-        assert_eq!((list.len(), list[0].comments.n, list[0].files.n), (1, 1, 0));
-        let log = log.lock().unwrap();
-        assert!(log[0].contains("abas=comentarios,anexos") && log[1].contains("abas=comentarios ") , "{log:?}");
+    fn card_news_ask_for_twenty_cards_at_a_time() {
+        let (base, log) = page_server(|n| (200, json!({"items":[{"key":format!("PF-{n}"),"partes":{"comentarios":[{"autor":"Ana","criado_em":"2026-12-23T10:00:00Z"}]}}]})));
+        let keys: Vec<String> = (1..=45).map(|n| format!("PF-{n}")).collect();
+        assert_eq!(card_news(&base, "tok", &keys).unwrap().len(), 3);
+        assert_eq!(log.lock().unwrap().len(), 3);
+        assert!(card_news(&base, "tok", &[]).unwrap().is_empty());
+        assert_eq!(log.lock().unwrap().len(), 3);
+        let (base, _) = page_server(|_| (200, json!({})));
+        assert!(card_news(&base, "tok", &keys).is_err());
     }
 
     fn page_server(reply: impl Fn(usize) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -1115,44 +1125,67 @@ mod tests {
         assert!(token_for(0).unwrap_err().contains("mudou"));
     }
 
+    // Formato lido no ME.PRO: o deploy não traz o commit, e o projeto dele vem com o nome do servidor de build.
+    fn dev_tab(items: Value) -> Value {
+        json!({"key":"PF-5","tipo":"Tarefa","desenvolvimento":{"itens":items}})
+    }
+    fn merged_mr() -> Value {
+        json!({"tipo":"mr","estado":"merged","projeto":"group/app","url":"https://gitlab.test/group/app/-/merge_requests/42","quando":"2026-12-14T13:07:29Z",
+            "detalhe":{"iid":42,"so_citado_na_descricao":false,"origem":"feature/PF-5","destino":"develop","mergeado_em":"2026-12-14T13:07:29Z"}})
+    }
+    fn trunk(project: &str, at: &str) -> Value {
+        json!({"tipo":"deploy","estado":"successful","projeto":project,"titulo":format!("{project} #9 → trunk"),"quando":at,"url":"https://teamcity.test/viewLog.html?buildId=9","detalhe":{"ambiente":"trunk"}})
+    }
+
     #[test]
-    fn deployment_requires_direct_link_and_exact_integrated_version() {
+    fn a_trunk_deploy_after_the_merge_is_reported() {
         let expected = expected_mr();
-        // Evidência sintética. O contrato observado não garante um SHA no deploy.
-        let proof = json!({"key":"PF-5","desenvolvimento":{"mais":false,"itens":[
-            {"tipo":"mr","estado":"merged","projeto":"group/app","url":"https://gitlab.test/group/app/-/merge_requests/42",
-                "detalhe":{"iid":42,"so_citado_na_descricao":false,"origem":"feature/PF-5","destino":"develop"}},
-            {"tipo":"deploy","estado":"successful","projeto":"group/app","url":"https://gitlab.test/group/app/-/deployments/9",
-                "detalhe":{"ambiente":"trunk","sha":"b".repeat(40)}}
-        ]}});
         let check = |v: &Value| check_deployment(v, "PF-5", &expected);
-        assert_eq!(check(&proof), Deployment::Confirmed);
-        assert_eq!(check_deployment(&proof, "PF-6", &expected), Deployment::Unknown);
+        let good = dev_tab(json!([merged_mr(), trunk("TeamCity/app", "2026-12-14T14:00:00Z"), trunk("TeamCity/app", "2026-12-14T15:00:00Z")]));
+        // O primeiro depois do merge é o que levou o código.
+        assert_eq!(check(&good), Deployment::Reported { title: "TeamCity/app #9 → trunk".into(), at: "2026-12-14T14:00:00Z".into() });
         for (field, change) in [
-            ("/0/detalhe/so_citado_na_descricao", json!(true)), ("/0/detalhe/so_citado_na_descricao", Value::Null),
-            ("/0/projeto", json!("other/app")), ("/0/detalhe/iid", json!(43)),
-            ("/0/url", json!("https://other/group/app/-/merge_requests/42")),
-            ("/1/url", json!("https://gitlab.test/other/app/-/deployments/9")), ("/1/projeto", json!("other/app")),
-            ("/1/detalhe/sha", json!("a".repeat(40))), ("/1/detalhe/sha", Value::Null),
-            ("/1/detalhe/ambiente", json!("qa")), ("/1/estado", json!("failed")),
+            ("/1/quando", json!("2026-12-14T13:00:00Z")), ("/1/estado", json!("failed")), ("/1/detalhe/ambiente", json!("qa")),
+            ("/0/detalhe/so_citado_na_descricao", json!(true)), ("/0/estado", json!("opened")), ("/0/projeto", json!("other/app")),
+            ("/0/detalhe/iid", json!(43)), ("/0/url", json!("https://other/group/app/-/merge_requests/42")), ("/0/detalhe/origem", json!("outra")),
         ] {
-            let mut v = proof.clone();
+            let mut v = dev_tab(json!([merged_mr(), trunk("TeamCity/app", "2026-12-14T14:00:00Z")]));
             *v["desenvolvimento"]["itens"].pointer_mut(field).unwrap() = change;
-            assert_ne!(check(&v), Deployment::Confirmed, "{field}");
+            assert_eq!(check(&v), Deployment::Waiting, "{field}");
         }
-        for (field, value) in [("mais", json!(true)), ("next_cursor", json!("2")), ("itens", Value::Null)] {
-            let mut v = proof.clone();
+    }
+
+    #[test]
+    fn a_deploy_of_another_project_does_not_count() {
+        let expected = expected_mr();
+        let other = json!({"tipo":"mr","estado":"merged","projeto":"group/site","detalhe":{"iid":7,"so_citado_na_descricao":false,"mergeado_em":"2026-12-14T10:00:00Z"}});
+        let site = trunk("Jenkins/deploy-geral", "2026-12-14T15:00:00Z");
+        // Um projeto só no card: o deploy é dele, mesmo com outro nome no servidor.
+        assert!(matches!(check_deployment(&dev_tab(json!([merged_mr(), site])), "PF-5", &expected), Deployment::Reported { .. }));
+        assert_eq!(check_deployment(&dev_tab(json!([merged_mr(), other, site])), "PF-5", &expected), Deployment::Waiting);
+        assert!(matches!(check_deployment(&dev_tab(json!([merged_mr(), other, trunk("TeamCity/App", "2026-12-14T15:00:00Z")])), "PF-5", &expected), Deployment::Reported { .. }));
+        // Outro MR do mesmo projeto entrou depois: vale o deploy que vem depois dele.
+        let mut later = merged_mr();
+        later["detalhe"]["iid"] = json!(50);
+        later["detalhe"]["mergeado_em"] = json!("2026-12-14T16:00:00Z");
+        assert_eq!(check_deployment(&dev_tab(json!([merged_mr(), later, trunk("TeamCity/app", "2026-12-14T15:00:00Z")])), "PF-5", &expected), Deployment::Waiting);
+    }
+
+    #[test]
+    fn an_incomplete_or_foreign_read_says_nothing_about_the_deploy() {
+        let expected = expected_mr();
+        let good = dev_tab(json!([merged_mr(), trunk("TeamCity/app", "2026-12-14T14:00:00Z")]));
+        assert_eq!(check_deployment(&good, "PF-6", &expected), Deployment::Unknown);
+        for (field, value) in [("mais", json!(true)), ("next_cursor", json!("2")), ("itens", Value::Null), ("itens", json!(["x"]))] {
+            let mut v = good.clone();
             v["desenvolvimento"][field] = value;
-            assert_eq!(check(&v), Deployment::Unknown);
+            assert_eq!(check_deployment(&v, "PF-5", &expected), Deployment::Unknown);
         }
-        let mut nul = expected.clone();
-        nul.merge_commit_sha = Some("0".repeat(40));
-        let mut empty = proof.clone();
-        empty["desenvolvimento"]["itens"][1]["detalhe"]["sha"] = json!("0".repeat(40));
-        assert_ne!(check_deployment(&empty, "PF-5", &nul), Deployment::Confirmed);
         let mut stale = expected.clone();
         stale.role = crate::gitlab::MrRole::Other;
-        assert_eq!(check_deployment(&proof, "PF-5", &stale), Deployment::Unknown);
+        assert_eq!(check_deployment(&good, "PF-5", &stale), Deployment::Unknown);
+        assert_eq!(serde_json::to_value([check_deployment(&good, "PF-5", &expected), Deployment::Waiting]).unwrap(),
+            json!([{"state":"reported","title":"TeamCity/app #9 → trunk","at":"2026-12-14T14:00:00Z"}, {"state":"waiting"}]));
     }
 
     #[test]
@@ -1239,7 +1272,8 @@ mod tests {
         assert_eq!(transitions(&base, "tok", "PF-2", Some("In Development")).unwrap(), ["In Development", "Code Review", "Return QA"]);
         assert!(transitions(&base, "tok", "../x", None).is_err());
         for key in ["PF-5", "PF-6", "PF-7"] {
-            assert_ne!(deployed(&base, "tok", key, &expected_mr()).unwrap(), Deployment::Confirmed);
+            // Sem o MR esperado na aba, nenhum deploy conta.
+            assert_eq!(deployed(&base, "tok", key, &expected_mr()).unwrap(), Deployment::Waiting);
         }
         assert!(transitions(&base, "tok", "PF-2", Some("Waiting for Build")).is_err());
         comment(&base, "tok", "PF-2", "*Evidência de teste – PF-2*").unwrap();

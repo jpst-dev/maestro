@@ -53,7 +53,7 @@ export type CardActions = {
   /** Nomes de quem usa o ME.PRO. */
   findPeople: (term: string) => Promise<string[]>;
   /** As sprints em uso no projeto do card. */
-  readSprints: (key: string) => Promise<string[]>;
+  readSprints: (project: string | null) => Promise<string[]>;
   /** Escolhe um arquivo e anexa. `undefined` quando a pessoa desiste. */
   attachFile: (key: string) => Promise<string | null | undefined>;
 };
@@ -193,7 +193,7 @@ export function CardPane(p: CardPaneProps) {
   });
   const findPeople = async (term: string) => (term ? p.findPeople(term) : p.me && p.me !== assignee ? [p.me] : []);
   const findSprints = async (term: string) => {
-    sprints.current ??= p.readSprints(key);
+    sprints.current ??= p.readSprints(page?.card.macro ?? card?.macro ?? null);
     const all = await sprints.current.catch((e) => { sprints.current = null; throw e; });
     return sortSprints(all, sprint || null, page?.fields?.team ?? null).filter((s) => s.toLowerCase().includes(term.toLowerCase()));
   };

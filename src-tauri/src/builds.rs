@@ -1,7 +1,7 @@
-//! Builds da branch fora do GitHub/GitLab: TeamCity e Jenkins. Na empresa, o
-//! build do meweb roda no TeamCity e o deploy dos serviços gRPC/Core no
-//! Jenkins, e nenhum dos dois publica status no MR; por isso o quadro pergunta
-//! direto a eles, pela branch da sessão.
+//! Builds da branch fora do GitHub/GitLab: TeamCity e Jenkins. O Jenkins pode
+//! publicar o resultado no MR (pipeline externo, lido em `gitlab.rs`), mas o
+//! TeamCity não publica; por isso o quadro também pergunta direto a eles, pela
+//! branch da sessão.
 //!
 //! Só leitura: TeamCity com token de acesso (Bearer), Jenkins com usuário +
 //! API token (Basic). Os dois ficam no cofre do sistema, nunca em arquivo.
@@ -191,7 +191,16 @@ fn job_url(segments: &[String]) -> String {
 
 fn jk_send(base_url: &str, auth: &str, url: &str) -> Result<reqwest::blocking::Response, String> {
     let (user, token) = auth.split_once(':').unwrap_or(("", auth));
-    let full = if url.starts_with("http") { url.to_string() } else { format!("{}{url}", base(base_url)) };
+    let full = match reqwest::Url::parse(url) {
+        // O endereço que o Jenkins dá para um build pode ser de outro servidor: a senha só vai para o configurado.
+        Ok(given) => {
+            let mut own = reqwest::Url::parse(base(base_url)).map_err(|_| "Endereço do Jenkins inválido")?;
+            own.set_path(given.path());
+            own.set_query(given.query());
+            own.to_string()
+        }
+        Err(_) => format!("{}{url}", base(base_url)),
+    };
     let resp = client()?
         .get(full)
         .basic_auth(user, Some(token))
@@ -569,6 +578,9 @@ mod tests {
         let text = jenkins_details(&base, "joao:tok", &r);
         assert!(text.contains("Jenkins \"grpc/core-deploy\" falhou"));
         assert!(text.contains("ERROR: deploy failed"), "{text}");
+        // O Jenkins pode dizer outro endereço para ele mesmo. A senha só vai para o configurado.
+        let r = BuildRef { id: "http://jenkins.invalid:1/job/grpc/job/core-deploy/6/".into(), ..r };
+        assert!(jenkins_details(&base, "joao:tok", &r).contains("ERROR: deploy failed"));
     }
 
     #[test]

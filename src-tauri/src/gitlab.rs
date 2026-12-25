@@ -559,6 +559,20 @@ pub(crate) fn person(user: &Value) -> Option<String> {
     ["name", "username"].iter().find_map(|k| user[*k].as_str().filter(|t| !t.trim().is_empty())).map(String::from)
 }
 
+/// Por que o GitLab não deixa mergear. O que o cartão já lê de outro campo
+/// (rascunho, conflito, mudanças pedidas) e o que ele ainda calcula ficam de fora.
+fn blocker_of(status: &str) -> Option<&'static str> {
+    match status {
+        "" | "mergeable" | "draft_status" | "conflict" | "requested_changes" | "not_open" => None,
+        "checking" | "unchecked" | "preparing" | "approvals_syncing" => None,
+        "discussions_not_resolved" => Some("discussions"),
+        "need_rebase" => Some("rebase"),
+        "ci_must_pass" | "ci_still_running" => Some("ci"),
+        "not_approved" => Some("approval"),
+        _ => Some("rule"),
+    }
+}
+
 /// O MR no formato comum, com aprovações e os fios que esperam resposta.
 pub(crate) fn change_of(base_url: &str, token: &str, project: &str, Lookup { mr, identity, username }: Lookup) -> ChangeRequest {
     let iid = identity.iid;
@@ -602,11 +616,7 @@ pub(crate) fn change_of(base_url: &str, token: &str, project: &str, Lookup { mr,
         head_sha: s("sha"),
         conflict: mr.get("has_conflicts").and_then(Value::as_bool).unwrap_or(false) || status == "conflict",
         conflict_checked: Some(conflict_checked),
-        blocker: match status.as_str() {
-            "discussions_not_resolved" => Some("discussions".into()),
-            "need_rebase" => Some("rebase".into()),
-            _ => None,
-        },
+        blocker: blocker_of(&status).map(String::from),
         review: if status == "requested_changes" {
             Review::Changes
         } else if approved_by.is_empty() {
@@ -727,6 +737,17 @@ pub(crate) fn redirect_probe<T: Send>(
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn says_which_rule_holds_the_merge() {
+        for (status, blocker) in [
+            ("mergeable", None), ("draft_status", None), ("conflict", None), ("requested_changes", None), ("checking", None), ("unchecked", None), ("", None),
+            ("discussions_not_resolved", Some("discussions")), ("need_rebase", Some("rebase")), ("ci_must_pass", Some("ci")), ("ci_still_running", Some("ci")),
+            ("not_approved", Some("approval")), ("status_checks_must_pass", Some("rule")), ("um_motivo_novo", Some("rule")),
+        ] {
+            assert_eq!(blocker_of(status), blocker, "{status}");
+        }
+    }
 
     #[test]
     fn remotos() {

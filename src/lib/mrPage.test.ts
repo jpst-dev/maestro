@@ -46,6 +46,11 @@ describe("quadro do merge", () => {
     expect(lines(box({ conflict: true }))).toContain("warn Conflito com develop");
     expect(box({ conflict: true, review: "approved" }).why).toBe("Libera quando o conflito for resolvido.");
     expect(box({ draft: true, review: "approved" }).why).toBe("Libera quando ele sair de rascunho.");
+    expect(box({ blocker: "ci", ci: "none", review: "approved" })).toMatchObject({ ready: false, why: "Libera quando o pipeline que o projeto exige passar." });
+    expect(box({ blocker: "ci", ci: "running", review: "approved" }).why).toBe("Libera quando o CI terminar.");
+    expect(box({ blocker: "approval", review: "approved" })).toMatchObject({ ready: false, why: "Libera quando mais alguém aprovar." });
+    expect(box({ blocker: "approval" }).why).toBe("Libera quando alguém aprovar.");
+    expect(box({ blocker: "rule", review: "approved" })).toMatchObject({ ready: false, why: "Libera quando a regra que segura o merge no GitLab for cumprida." });
     expect(box({ blocker: "discussions", threads: [], review: "approved" }).why).toBe("Libera quando o revisor fechar a conversa.");
     expect(lines(box({ review: "changes" }))[2]).toBe("talk Mudanças pedidas");
   });
