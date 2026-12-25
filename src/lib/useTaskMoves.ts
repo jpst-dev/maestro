@@ -5,7 +5,7 @@ import { categoryOf } from "./cardBoard";
 import { crOf, sameReview, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
 import {
-  acceptedStatus, deferredMeproRead, meproKey, mrEvent, nextStatus, parentStatus, runDeployment,
+  acceptedStatus, deferredMeproRead, meproKey, mrEvent, nextStatus, parentStatus, runDeployment, deploySaid,
   type Deployment, type MeproCard, type MeproEvent, type MeproFlow,
 } from "./mepro";
 import { canApplyTaskEffect, requiresMoveApproval, taskMrKey, type ReviewSource, type TaskOrigin } from "./reviewPoll";
@@ -140,7 +140,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     const mrKey = taskMrKey(s, state);
     const sawOpen = !!mrKey && observedOpen.current.get(id) === mrKey;
     const inherited = cr?.provider === "gitlab" && cr.state === "merged" && !sawOpen;
-    const askFirst = !!custom || !manual && requiresMoveApproval(start.flow, origin, state, event, sawOpen);
+    const askFirst = !!custom || !manual && (event === "deployed" || requiresMoveApproval(start.flow, origin, state, event, sawOpen));
     const op = JSON.stringify([key, event, mrKey]);
     if (pending.current.has(key) || (!manual && (moved.current.has(op) || failed.current.has(op)))) return;
     const valid = (status = card.status) => {
@@ -168,16 +168,16 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
         return false;
       }
     };
-    const approve = async (to: string) => {
+    const approve = async (to: string, seen = "") => {
       if (!await verify()) return false;
       const why = inherited
-        ? `O Maestro encontrou o MR !${cr.number} já mergeado na branch ${s.branch}. Confirme que ele corresponde ao card ${key}.${event === "deployed" ? " A versão integrada chegou ao trunk." : ""}`
+        ? `O Maestro encontrou o MR !${cr.number} já mergeado na branch ${s.branch}. Confirme que ele corresponde ao card ${key}.${seen && ` ${seen}`}`
         : {
         open: origin === "reused" && !cr
           ? `Você reutilizou a branch ${s.branch} sem MR. A autoria não foi confirmada. Card ${key}${card.responsavelNome ? " de " + card.responsavelNome : ""}.`
           : `Você abriu uma aba para o card ${key}.`,
         review: `O MR do card ${key} está aberto para revisão.`,
-        merged: `O MR do card ${key} foi mergeado.`, deployed: `O código do card ${key} chegou ao trunk.`,
+        merged: `O MR do card ${key} foi mergeado.`, deployed: seen,
       }[event];
       const ok = await ask(`${custom ? custom.name + " · " : ""}${why} Mover de "${card.status}" para "${to}" no ME.PRO?`,
         { title: "ME.PRO", okLabel: "Mover", cancelLabel: "Agora não" }).catch(() => false);
@@ -225,13 +225,14 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     try {
       if (event === "deployed") {
         const expected = cr?.gitlab;
-        if (!expected?.mergeCommitSha || Date.now() - (checked.current.get(key) ?? 0) < 120_000) return;
+        if (!expected || Date.now() - (checked.current.get(key) ?? 0) < 120_000) return;
         checked.current.set(key, Date.now());
-        const proof = await invoke<Deployment>("mepro_deployed", { key, expected, connection: start.connection }).catch(() => "unknown" as const);
+        const proof = await invoke<Deployment>("mepro_deployed", { key, expected, connection: start.connection }).catch((): Deployment => ({ state: "unknown" }));
         if (!valid()) return;
-        setUnconfirmed(prev => ({ ...prev, [id]: proof === "confirmed" ? "" : JSON.stringify([key, expected]) }));
-        await runDeployment(card, askFirst ? "ask" : start.flow, proof, {
-          valid, approve: () => approve(next), allowed, move: () => submit(next),
+        const reported = proof.state === "reported" ? proof : null;
+        setUnconfirmed(prev => ({ ...prev, [id]: reported ? "" : JSON.stringify([key, expected]) }));
+        await runDeployment(card, custom ? "ask" : start.flow, proof, {
+          valid, approve: () => approve(next, reported ? deploySaid(reported) : ""), allowed, move: () => submit(next),
         });
       } else {
         if (askFirst && !await approve(next)) return;

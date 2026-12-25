@@ -6,7 +6,7 @@
  */
 import type { Session } from "../types";
 import {
-  buildBlocker, buildsOf, ciKey, crKind, crOf, crRef, currentBuilds, feedbackKey, FIXING, HELD, heldByReviewer, observedCr, threadsKey, threadsLabel, worstCi,
+  buildBlocker, buildsOf, ciKey, crKind, crOf, crRef, currentBuilds, feedbackKey, FIXING, HELD, heldByReviewer, mergeRule, observedCr, threadsKey, threadsLabel, worstCi,
   type BuildState, type ChangeState,
 } from "./board";
 import { lookOf, statusLabel } from "./attention";
@@ -92,7 +92,10 @@ export function deliverySteps({ session, state, builds: buildState, card, qa, re
     const stuck = open.conflict ? "Conflito" : open.blocker === "rebase" ? "Precisa de rebase" : null;
     if (stuck) {
       Object.assign(merge, handling(feedbackKey("conflict", open)) ? { state: "run", hint: FIXING.conflict } : { state: mine ? "you" : "now", tone: "attention", hint: stuck });
-    } else if (review.state === "done" && settled && !open.draft) Object.assign(merge, { state: "now", hint: READY });
+    } else if (review.state === "done" && settled && !open.draft) {
+      const rule = mergeRule(open);
+      Object.assign(rule && open.blocker === "ci" ? ci : rule && open.blocker === "approval" ? review : merge, { state: "now", hint: rule ?? READY });
+    }
   }
 
   const back = session.mepro?.back;

@@ -1013,7 +1013,7 @@ mockIPC(
         return params.has("cards") ? ([["PF-94533", "Paula Nunes", 3, 2], ["PF-8811", "João Teixeira", 1, 0], ["PF-1234", "João Teixeira", 2, 0], ["PI-6037", "João Teixeira", 5, 1], ["PF-8902", "", 0, 1], ["PF-8770", "João Teixeira", 4, 3]] as const)
           .map(([key, author, n, files]) => ({ key, author, at: author && newsAt, body: key === "PF-94533" ? "Com vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." : author && "Pode testar pela cotação de exemplo.", comments: { n, more: n === 5 }, files: { n: files, more: false } })) : [];
       case "mepro_deployed":
-        return "unknown";
+        return { state: "unknown" };
       case "mepro_transitions":
         return ["To Do", "In Development", "Code Review", "Revisão de Código", "Waiting for Build", "Ready for Testing", "Return QA", ...(a.key === "PF-8902" ? [] : ["Concluído"])];
       // window.__failMove = "msg": o ME.PRO recusa a mudança.

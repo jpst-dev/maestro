@@ -1,6 +1,6 @@
 /** O MR aberto na página de MRs: o que falta para o merge e as conversas com o trecho comentado. */
 import type { BuildState, ChangeRequest, Ci } from "./board";
-import type { Step } from "./deliverySteps";
+import { READY, type Step } from "./deliverySteps";
 import { crTrack, type TrackPoint } from "./mrList";
 import type { Patch } from "./reviewSession";
 
@@ -52,13 +52,14 @@ export function mergeBox(cr: ChangeRequest, builds: BuildState | undefined, step
       said: approval.state === "done" ? listed(cr.approvedBy) || undefined : missing.length ? `${listed(missing)} ainda não ${missing.length > 1 ? "aprovaram" : "aprovou"}` : "Nenhum revisor neste pedido" },
     ...(conflict ? [{ id: "merge" as const, state: end.state, title: cr.conflict ? `Conflito com ${cr.targetBranch}` : `Precisa de rebase com ${cr.targetBranch}` }] : []),
   ];
-  const ready = merge?.state === "now" && !conflict;
+  const ready = merge?.state === "now" && merge.hint === READY && !conflict;
   const needs = [
     cr.draft && "ele sair de rascunho",
-    ci.state === "fail" ? "o CI passar" : ci.state === "run" && "o CI terminar",
+    ci.state === "fail" ? "o CI passar" : ci.state === "run" ? "o CI terminar" : cr.blocker === "ci" && "o pipeline que o projeto exige passar",
     talk.state === "talk" ? "as conversas forem resolvidas" : held && "o revisor fechar a conversa",
     conflict && (cr.conflict ? "o conflito for resolvido" : "o rebase for feito"),
-    approval.state !== "done" && "alguém aprovar",
+    approval.state !== "done" ? "alguém aprovar" : cr.blocker === "approval" && "mais alguém aprovar",
+    cr.blocker === "rule" && "a regra que segura o merge no GitLab for cumprida",
   ].filter((x): x is string => !!x);
   return { lines, ready, why: ready ? "" : needs.length ? `Libera quando ${listed(needs)}.` : "Ainda não está liberado." };
 }

@@ -325,7 +325,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <details className="hint-more">
                 <summary>Ver os status de cada passo</summary>
                 <p className="muted small hint">
-                  Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando o ME.PRO comprova que o trunk recebeu a versão integrada do MR da tarefa, para {READY_TESTING}. Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
+                  Abrir a aba leva o card de um status "a fazer" (To Do, Tarefas pendentes, Ready for Development…) para {IN_DEV}; abrir o MR (fora de rascunho), para {CODE_REVIEW} no PD e no PF ou {IN_REVIEW} nas tarefas; mergear, para {WAITING_BUILD}; e, quando o ME.PRO mostra um deploy no trunk depois do merge, o app pergunta se move para {READY_TESTING}, mesmo no "Mover sozinho". Quando todas as tarefas de um Bug ou de uma tarefa do PD chegam ao mesmo status, o app pergunta se move o pai também. Card com o QA ou o suporte (Return QA, Devolvido Solicitante, STG, Preparation For Production) não é mexido. O tempo continua só no commit.
                 </p>
               </details>
               </>}

@@ -46,7 +46,9 @@ export function useMyCards(connected: boolean, account: number) {
       setState((s) => ({ ...s, cards: withMoves(cards, moves.current, started), connection, at: Date.now(), loading: false, error: null }));
       const above = [...new Set(cards.flatMap((c) => c.paiKey ?? []))].sort();
       if (above.length) void invoke<MeproCard[]>("mepro_ancestors", { keys: above, polling: true }).then((list) => { if (current()) setState((s) => ({ ...s, parents: byKey(list) })); }, () => {});
-      void invoke<CardNews[]>("mepro_card_news", { polling: true }).then((list) => { if (current()) setState((s) => ({ ...s, news: byKey(list) })); }, () => {});
+      // Só os abertos: com os comentários, o ME.PRO devolve vinte cards por leitura.
+      const open = cards.filter((c) => c.statusCategoria !== "done").map((c) => c.key);
+      if (open.length) void invoke<CardNews[]>("mepro_card_news", { keys: open, polling: true }).then((list) => { if (current()) setState((s) => ({ ...s, news: byKey(list) })); }, () => {});
     } catch (error) {
       if (!current()) return;
       const { denied, text } = meproReadError(error);

@@ -59,6 +59,8 @@ describe("cardStatus", () => {
     expect(cardStatus(idle, cr({ ci: "running" })).label).toBe("CI rodando");
     expect(cardStatus(idle, cr({ review: "approved", ci: "passed" }))).toMatchObject({ lane: "ready", label: "Pronto" });
     expect(cardStatus(idle, cr({ review: "approved" }))).toMatchObject({ lane: "ready", label: "Aprovado" });
+    for (const [blocker, label] of [["ci", "Falta o pipeline"], ["approval", "Falta outra aprovação"], ["rule", "O GitLab segura o merge"]])
+      expect(cardStatus(idle, cr({ review: "approved", blocker }))).toMatchObject({ lane: "review", label });
     expect(lane({ status: "input" }, cr({ state: "merged" }))).toBe("merged");
   });
   it("rodapé do cartão", () => {

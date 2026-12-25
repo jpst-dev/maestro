@@ -52,8 +52,28 @@ fn edit(base: &str, token: &str, key: &str, version: i64, field: Field, value: &
     if value.is_empty() && field != Field::Description {
         return Err("Falta o valor para salvar".into());
     }
+    let value = if field == Field::Assignee { email_of(base, token, &value)?.unwrap_or(value) } else { value };
     let body = json!({ "fields": { name: value }, "expected_version": version, "idempotency_key": uuid_v4() });
     write(base, token, Method::PATCH, &format!("/issues/{}", valid_key(key)?), Some(body)).map(|v| notice(&v)).map_err(why)
+}
+
+/// A API pede o e-mail do responsável, e a busca de pessoas não o devolve: ele
+/// vem de um card da pessoa. Sem achar, `None`, e o ME.PRO decide pelo nome.
+fn email_of(base: &str, token: &str, name: &str) -> Result<Option<String>, String> {
+    let body = json!({ "filtro": format!(r#"assignee = "{}""#, name.replace(['"', '\\'], "")), "fields": ["responsavel_nome", "responsavel_email"], "limit": 20 });
+    let Ok(page) = call(base, token, Method::POST, "/search", Some(body)) else { return Ok(None) };
+    let mut found: Vec<&str> = vec![];
+    for card in page["items"].as_array().into_iter().flatten().filter(|c| c["responsavel_nome"].as_str().is_some_and(|n| n.trim() == name)) {
+        let Some(mail) = card["responsavel_email"].as_str().map(str::trim).filter(|m| m.contains('@')) else { continue };
+        if !found.iter().any(|m| m.eq_ignore_ascii_case(mail)) {
+            found.push(mail);
+        }
+    }
+    match found[..] {
+        [] => Ok(None),
+        [mail] => Ok(Some(mail.into())),
+        _ => Err(format!("Há mais de uma pessoa chamada {name}. Troque o responsável pelo ME.PRO.")),
+    }
 }
 
 /// Nomes de quem usa o ME.PRO, até 8 por busca. Ele não devolve o e-mail.
@@ -65,9 +85,10 @@ fn people(base: &str, token: &str, term: &str) -> Result<Vec<String>, String> {
 }
 
 /// As sprints dos cards do mesmo projeto mexidos no último mês: o ME.PRO não
-/// tem uma lista delas. As com mais cards primeiro.
-fn sprints(base: &str, token: &str, key: &str) -> Result<Vec<String>, String> {
-    let project = valid_key(key)?.split('-').next().unwrap_or_default();
+/// tem uma lista delas. As com mais cards primeiro. Card sem projeto (`macro`)
+/// é do projeto Tarefas, e a chave dele pode ser TASK ou PI.
+fn sprints(base: &str, token: &str, project: Option<&str>) -> Result<Vec<String>, String> {
+    let project = valid_key(project.unwrap_or("tarefas"))?;
     let filter = format!(r#"project = {project} AND "Sprint" is not EMPTY AND updated >= -30d"#);
     let v = call(base, token, Method::POST, "/count", Some(json!({ "filtro": filter, "agrupar_por": ["Sprint"] })))?;
     let groups = v["grupos"].as_array().ok_or("O ME.PRO não devolveu as sprints.")?;
@@ -120,8 +141,8 @@ pub async fn mepro_people(term: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub async fn mepro_card_sprints(key: String) -> Result<Vec<String>, String> {
-    run(false, move || sprints(API, &stored()?, &key)).await
+pub async fn mepro_card_sprints(project: Option<String>) -> Result<Vec<String>, String> {
+    run(false, move || sprints(API, &stored()?, project.as_deref())).await
 }
 
 #[tauri::command]
@@ -139,14 +160,35 @@ mod tests {
         let (base, log) = answering(|_| (200, json!({"key":"PF-2","version":8,"fields":["summary"],"avisos":[]})));
         assert_eq!(edit(&base, "tok", "PF-2", 7, Field::Title, "  Novo  título\n"), Ok(None));
         edit(&base, "tok", "PF-2", 8, Field::Description, "h2. Oi\n\n[~pessoa:7]\n").unwrap();
-        edit(&base, "tok", "PF-2", 9, Field::Assignee, "Ana Souza").unwrap();
         edit(&base, "tok", "PF-2", 10, Field::Sprint, "[Compras] Sprint 2").unwrap();
         let sent: Vec<Value> = log.lock().unwrap().iter().map(|l| serde_json::from_str(l.strip_prefix("PATCH /issues/PF-2 ").unwrap()).unwrap()).collect();
         assert_eq!(sent.iter().map(|b| b["fields"].clone()).collect::<Vec<_>>(), [
-            json!({"summary":"Novo título"}), json!({"description":"h2. Oi\n\n[~pessoa:7]\n"}), json!({"assignee":"Ana Souza"}), json!({"sprint":"[Compras] Sprint 2"}),
+            json!({"summary":"Novo título"}), json!({"description":"h2. Oi\n\n[~pessoa:7]\n"}), json!({"sprint":"[Compras] Sprint 2"}),
         ]);
-        assert_eq!(sent.iter().map(|b| b["expected_version"].as_i64().unwrap()).collect::<Vec<_>>(), [7, 8, 9, 10]);
+        assert_eq!(sent.iter().map(|b| b["expected_version"].as_i64().unwrap()).collect::<Vec<_>>(), [7, 8, 10]);
         assert!(sent.iter().all(|b| b["idempotency_key"].as_str().is_some_and(|k| k.len() == 36) && b.as_object().unwrap().len() == 3));
+    }
+
+    // A API pede o e-mail, e a busca de pessoas só dá o nome: ele vem de um card da pessoa.
+    #[test]
+    fn the_assignee_goes_by_email() {
+        let change = |found: (u16, Value)| {
+            let (base, log) = answering(move |l| if l == "/search" { found.clone() } else { (200, json!({"key":"PF-2","version":8})) });
+            let done = edit(&base, "tok", "PF-2", 7, Field::Assignee, " Ana  Souza ");
+            let log = log.lock().unwrap().clone();
+            assert!(log[0].starts_with("POST /search ") && log[0].contains(r#"assignee = \"Ana Souza\""#), "{log:?}");
+            let sent = log.iter().find_map(|l| l.strip_prefix("PATCH /issues/PF-2 ")).map(|b| serde_json::from_str::<Value>(b).unwrap()["fields"].clone());
+            (done, sent)
+        };
+        let of = |name: &str, mail: &str| json!({"key":"PF-9","responsavel_nome":name,"responsavel_email":mail});
+        let found = |rows: Value| change((200, json!({"items":rows})));
+        assert_eq!(found(json!([of("Ana Souza", "ana@x.test"), of("Ana Souza", "ANA@x.test"), of("Ana Souza Lima", "lima@x.test")])), (Ok(None), Some(json!({"assignee":"ana@x.test"}))));
+        // Sem card dela ou sem a busca, vai o nome, e o ME.PRO decide.
+        assert_eq!(found(json!([])).1, Some(json!({"assignee":"Ana Souza"})));
+        assert_eq!(change((422, json!({"title":"filtro inválido"}))).1, Some(json!({"assignee":"Ana Souza"})));
+        // Duas pessoas com o mesmo nome: não escolhe por conta própria.
+        let (done, sent) = found(json!([of("Ana Souza", "ana@x.test"), of("Ana Souza", "ana2@x.test")]));
+        assert!(done.unwrap_err().contains("mais de uma pessoa") && sent.is_none());
     }
 
     #[test]
@@ -199,12 +241,16 @@ mod tests {
         let (base, log) = answering(|_| (200, json!({"total":9,"grupos":[
             {"valores":["[Compras] Sprint 2"],"total":5},{"valores":["[Compras] Sprint 1, [Compras] Sprint 2"],"total":2},{"valores":[null],"total":1},{"valores":["(vazio)"],"total":1}
         ]})));
-        assert_eq!(sprints(&base, "tok", "PF-2"), Ok(vec!["[Compras] Sprint 2".into(), "[Compras] Sprint 1".into()]));
+        assert_eq!(sprints(&base, "tok", Some("PF")), Ok(vec!["[Compras] Sprint 2".into(), "[Compras] Sprint 1".into()]));
         let log = log.lock().unwrap();
         assert!(log[0].starts_with("POST /count ") && log[0].contains("project = PF AND") && log[0].contains(r#""agrupar_por":["Sprint"]"#));
+        // Card sem projeto é do projeto Tarefas, seja a chave TASK ou PI.
+        let (base, log) = answering(|_| (200, json!({"total":0,"grupos":[]})));
+        sprints(&base, "tok", None).unwrap();
+        assert!(log.lock().unwrap()[0].contains("project = tarefas AND"));
         let (base, _) = answering(|_| (200, json!({"total":9})));
-        assert!(sprints(&base, "tok", "PF-2").is_err());
-        assert!(sprints(&base, "tok", "x or 1=1").is_err());
+        assert!(sprints(&base, "tok", Some("PF")).is_err());
+        assert!(sprints(&base, "tok", Some("x or 1=1")).is_err());
     }
 
     #[test]
