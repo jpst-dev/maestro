@@ -12,8 +12,12 @@ import { originLabel, staleGrant } from "./grant";
 import { meproKey } from "./mepro";
 import type { Classified } from "./work";
 
+export type CheckCall = (created?: { kind: "clone" | "worktree"; path: string } | { kind: "card"; key: string }) => Promise<void>;
+
 /** O que as ferramentas do MCP precisam do app. */
 export type McpContext = {
+  /** Conferir a instância após esperas e antes de retomar um efeito. */
+  check?: CheckCall;
   /** Sessão que chamou a ferramenta. */
   sessionId: string;
   projects: Project[];
@@ -344,6 +348,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     case "add_project": {
       const url = str(args.clone_url);
       let path = str(args.path);
+      let cloned = false;
       if (!url && !path) return { ok: false, text: "Informe path (pasta local) ou clone_url." };
       if (url) {
         const name = repoNameFromUrl(url);
@@ -354,6 +359,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         if (!repos(ctx).some((p) => samePath(p.path, path))) {
           try {
             await ctx.cloneRepo(url, path);
+            cloned = true;
           } catch (e) {
             return { ok: false, text: `Não foi possível clonar: ${String(e)}` };
           }
@@ -361,7 +367,9 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       }
       const existing = repos(ctx).find((p) => samePath(p.path, path));
       if (existing) return { ok: true, text: `O projeto ${existing.name} já está no Maestro (${existing.path}).` };
-      if (!(await ctx.gitBranch(path))) return { ok: false, text: `${path} não existe ou não é um repositório git.` };
+      const branch = await ctx.gitBranch(path);
+      await ctx.check?.(cloned ? { kind: "clone", path } : undefined);
+      if (!branch) return { ok: false, text: `${path} não existe ou não é um repositório git.` };
       const added = ctx.addProject(path);
       return added
         ? { ok: true, text: `Projeto ${added.name} adicionado ao Maestro (${added.path})${url ? ", clonado de " + url : ""}.` }
@@ -389,6 +397,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         const target: TaskTarget =
           where === "main" ? { kind: "main" } : { kind: "new-worktree", dirName: bugBase.dirName, branch: bugBase.branch, existing: false, base: str(args.base) || undefined };
         try {
+          await ctx.check?.();
           const s = await ctx.createTask(project.id, bugPlan, target);
           return { ok: true, text: `Tarefa do Bug ${bugKey} aberta numa aba nova do Maestro: "${s.title}" em ${s.cwd} (branch ${s.branch ?? "?"}). O Claude dessa aba começa lendo o Bug e as instruções.` };
         } catch (e) {
@@ -429,6 +438,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         target = { kind: "existing", path: wt.path, branch: wt.branch };
       }
       try {
+        await ctx.check?.();
         const s = await ctx.createTask(project.id, plan, target);
         return {
           ok: true,
@@ -471,8 +481,10 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       try {
         if (inRepo) {
           const current = (await ctx.readRepoConfig(project.path)) ?? {};
+          await ctx.check?.();
           await ctx.writeRepoConfig(project.path, { ...current, ...recipeToRepo(next) });
         }
+        await ctx.check?.();
         ctx.saveProjectRecipe(project.id, next);
       } catch (e) {
         return { ok: false, text: `Não foi possível salvar: ${String(e)}` };

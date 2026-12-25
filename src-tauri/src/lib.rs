@@ -14,6 +14,7 @@ mod incoming;
 mod issues;
 mod log;
 mod mcp;
+mod mcp_identity;
 mod mepro;
 mod mepro_budget;
 mod mepro_card;
@@ -47,17 +48,24 @@ mod transcript;
 mod update;
 mod workspace;
 
+fn close_terminals(manager: &impl tauri::Manager<tauri::Wry>, label: &str) {
+    manager.state::<mcp::McpState>().close_window(label);
+    manager.state::<pty::PtyManager>().close_window(label);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 review_investigation::invalidate_page(webview.label());
+                close_terminals(webview, webview.label());
             }
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 review_investigation::invalidate_page(window.label());
+                close_terminals(window, window.label());
             }
         })
         .plugin(tauri_plugin_opener::init())
@@ -67,7 +75,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Pending::default())
         .manage(pty::PtyManager::default())
-        .manage(mcp::McpState::new())
+        .manage(mcp::McpState::default())
         .manage(files::FileIndex::default())
         .manage(workspace::Recovery::default())
         .setup(|app| {
@@ -85,6 +93,7 @@ pub fn run() {
             }
             let info = app.package_info();
             log::info("app", &format!("{} {} ({}) iniciado", info.name, info.version, app.config().identifier));
+            std::thread::spawn(|| pty::cleanup_stale(&std::env::temp_dir()));
             mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
             notify::setup(app.handle());
             // O título da janela (barra de tarefas, Alt+Tab) segue o nome da
@@ -142,6 +151,8 @@ pub fn run() {
             orca::worktree_archive,
             safety::worktree_safety,
             prepare::repo_config_write,
+            mcp::mcp_claim,
+            mcp::mcp_current,
             mcp::mcp_respond,
             permission::permission_respond,
             permission::permission_release,
@@ -239,8 +250,14 @@ pub fn run() {
             builds::jenkins_disconnect,
             builds::jenkins_status,
         ])
-        .run(tauri::generate_context!())
-        .expect("erro ao iniciar o Maestro");
+        .build(tauri::generate_context!())
+        .expect("erro ao iniciar o Maestro")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                use tauri::Manager;
+                app.state::<pty::PtyManager>().finish_closing();
+            }
+        });
 }
 
 /// Processo sem janela de console: no Windows, um app gráfico que roda

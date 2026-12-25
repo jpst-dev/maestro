@@ -12,6 +12,153 @@ use serde_json::Value;
 use crate::gitlab::{host_of, TokenInfo};
 use crate::review::{ChangeRequest, Ci, Review};
 
+/// The vault is indexed by host. Tie the helper to a verified login and
+/// credential revision without keeping the provider token in app state.
+#[derive(Default)]
+pub struct HelperAccount(std::sync::Mutex<Connection>);
+
+#[derive(Default)]
+struct Connection {
+    attempt: u64,
+    epoch: u64,
+    verified: Option<(u64, ring::digest::Digest)>,
+}
+
+impl HelperAccount {
+    // Enterprise vault entries must not invalidate the github.com helper.
+    fn for_base(&self, base: &str) -> Option<&Self> {
+        (host_of(base) == "github.com").then_some(self)
+    }
+
+    fn begin(&self) -> u64 {
+        let mut state = self.0.lock().unwrap();
+        state.attempt += 1;
+        state.attempt
+    }
+
+    fn disconnect(&self, delete: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let mut state = self.0.lock().unwrap();
+        state.attempt += 1;
+        state.epoch += 1;
+        state.verified = None;
+        delete()
+    }
+
+    fn finish(&self, attempt: u64, user: Option<u64>, token: &str, save: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let mut state = self.0.lock().unwrap();
+        if state.attempt != attempt {
+            return Err("A conexão do GitHub mudou. Confira a conta nas configurações.".into());
+        }
+        save()?;
+        // Ignore any status read that started before the successful vault write.
+        state.epoch += 1;
+        state.verified = user.map(|id| (id, ring::digest::digest(&ring::digest::SHA256, token.as_bytes())));
+        Ok(())
+    }
+
+    fn refresh(&self, epoch: u64, verified: Option<(u64, &str)>) {
+        let mut state = self.0.lock().unwrap();
+        if state.epoch != epoch { return; }
+        let next = verified.map(|(id, token)| (id, ring::digest::digest(&ring::digest::SHA256, token.as_bytes())));
+        if let (Some((user, key)), Some((other, candidate))) = (&state.verified, &next)
+            && user == other && key.as_ref() == candidate.as_ref()
+        {
+            return;
+        }
+        state.epoch += 1;
+        state.verified = next;
+    }
+
+    pub fn bind(&self, cwd: &str, repo: &str) -> Option<crate::mcp_identity::GithubBinding> {
+        let state = self.0.lock().ok()?;
+        let (user, _) = state.verified.as_ref()?;
+        Some(crate::mcp_identity::GithubBinding {
+            epoch: state.epoch, user: *user, cwd: cwd.into(), repo: repo.into(),
+        })
+    }
+
+    pub fn helper_headers(&self, origin: &crate::mcp_identity::Origin, edition: &str,
+                          enabled: impl Fn() -> bool, repo: impl Fn(&str) -> Option<String>,
+                          read: impl FnOnce() -> Option<String>) -> Option<Value> {
+        let binding = origin.scope.github.as_ref()?;
+        self.headers(binding, || {
+            origin.github_active() && origin.scope.edition == edition
+                && enabled() && repo(&binding.cwd).as_ref() == Some(&binding.repo)
+        }, || {
+            if !origin.github_active() { return None; }
+            read()
+        })
+    }
+
+    fn headers(&self, binding: &crate::mcp_identity::GithubBinding, allowed: impl Fn() -> bool,
+                   read: impl FnOnce() -> Option<String>) -> Option<Value> {
+        let mut state = self.0.lock().ok()?;
+        let (user, fingerprint) = state.verified.as_ref()?;
+        if state.epoch != binding.epoch || *user != binding.user || !allowed() { return None; }
+        let Some(token) = read() else {
+            state.verified = None;
+            state.epoch += 1;
+            return None;
+        };
+        if ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref() != fingerprint.as_ref() {
+            state.verified = None;
+            state.epoch += 1;
+            return None;
+        }
+        allowed().then(|| serde_json::json!({ "Authorization": format!("Bearer {token}") }))
+    }
+}
+
+pub const PUBLIC_BASE: &str = "https://github.com";
+
+pub fn helper_enabled(settings: &Value) -> bool {
+    settings["mcp"]["github"] == true
+        && settings["githubUrl"].as_str().is_some_and(|base| base.trim_end_matches('/') == PUBLIC_BASE)
+}
+
+pub fn helper_repo(cwd: &str) -> Option<String> {
+    parse_helper_repo(&crate::review::origin(cwd)?)
+}
+
+fn parse_helper_repo(url: &str) -> Option<String> {
+    let url = url.trim_end_matches(['\r', '\n']);
+    // Parse the authority before the path. A substring like /@github.com/
+    // in a different host's path must never select the public credential.
+    let (authority, path, default_port) = if let Some((scheme, rest)) = url.split_once("://") {
+        let port = match scheme.to_ascii_lowercase().as_str() {
+            "https" => "443",
+            "http" => "80",
+            "ssh" => "22",
+            _ => return None,
+        };
+        let (authority, path) = rest.split_once('/')?;
+        (authority, path, Some(port))
+    } else {
+        let (authority, path) = url.split_once(':')?;
+        (authority, path.strip_prefix('/').unwrap_or(path), None)
+    };
+    let host = if let Some((user, host)) = authority.split_once('@') {
+        // Never retain userinfo. Only HTTP(S) remotes may include a password.
+        let username = match user.split_once(':') {
+            Some((name, password)) if matches!(default_port, Some("80" | "443"))
+                && !password.is_empty() && password.bytes().all(|c| c.is_ascii_graphic() && !b"/?#\\@".contains(&c)) => name,
+            Some(_) => return None,
+            None => user,
+        };
+        if username.is_empty() || !username.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) { return None; }
+        host
+    } else { authority };
+    let host = if let Some((host, port)) = host.split_once(':') {
+        if Some(port) != default_port { return None; }
+        host
+    } else { host };
+    if !host.eq_ignore_ascii_case("github.com") { return None; }
+    let repo = path.trim_start_matches('/').trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = repo.split('/');
+    let valid = |s: &str| !matches!(s, "" | "." | "..") && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c));
+    (valid(parts.next()?) && valid(parts.next()?) && parts.next().is_none()).then(|| repo.to_owned())
+}
+
 const KEYRING_SERVICE: &str = "claude-workspace-github";
 
 /// Raiz da API: api.github.com para o github.com, `/api/v3` no Enterprise.
@@ -76,7 +223,7 @@ pub(crate) fn encode(s: &str) -> String {
         .collect()
 }
 
-pub fn token_info(base_url: &str, token: &str) -> Result<TokenInfo, String> {
+fn profile(base_url: &str, token: &str) -> Result<(TokenInfo, Option<u64>), String> {
     let resp = send(base_url, token, "/user")?;
     let header = |k: &str| resp.headers().get(k).and_then(|v| v.to_str().ok()).map(String::from);
     // Token clássico informa os escopos; o fine-grained, a data de vencimento.
@@ -85,12 +232,12 @@ pub fn token_info(base_url: &str, token: &str) -> Result<TokenInfo, String> {
         .unwrap_or_default();
     let expires_at = header("github-authentication-token-expiration").map(|s| s.chars().take(10).collect());
     let me: Value = resp.json().map_err(|e| e.to_string())?;
-    Ok(TokenInfo {
+    Ok((TokenInfo {
         username: me.get("login").and_then(Value::as_str).map(String::from),
         name: None,
         scopes,
         expires_at,
-    })
+    }, me["id"].as_u64().filter(|id| *id > 0)))
 }
 
 /// Último review de cada pessoa decide: mudanças pedidas pesa mais que aprovação.
@@ -237,10 +384,17 @@ pub fn stored_token(base_url: &str) -> Result<String, String> {
 
 /// Confere o token e guarda no cofre do sistema.
 #[tauri::command]
-pub async fn github_connect(base_url: String, token: String) -> Result<TokenInfo, String> {
+pub async fn github_connect(mcp: tauri::State<'_, crate::mcp::McpState>, base_url: String, token: String) -> Result<TokenInfo, String> {
+    let account = mcp.github.clone();
+    let attempt = account.for_base(&base_url).map(HelperAccount::begin);
     tauri::async_runtime::spawn_blocking(move || {
-        let info = token_info(&base_url, token.trim())?;
-        keyring_entry(&base_url)?.set_password(token.trim()).map_err(|e| e.to_string())?;
+        let (info, user) = profile(&base_url, token.trim())?;
+        let save = || keyring_entry(&base_url)?.set_password(token.trim()).map_err(|e| e.to_string());
+        if let Some(attempt) = attempt {
+            account.finish(attempt, user.filter(|_| base_url.trim_end_matches('/') == PUBLIC_BASE), token.trim(), save)?;
+        } else {
+            save()?;
+        }
         Ok(info)
     })
     .await
@@ -248,19 +402,32 @@ pub async fn github_connect(base_url: String, token: String) -> Result<TokenInfo
 }
 
 #[tauri::command]
-pub fn github_disconnect(base_url: String) -> Result<(), String> {
-    match keyring_entry(&base_url)?.delete_credential() {
+pub fn github_disconnect(mcp: tauri::State<'_, crate::mcp::McpState>, base_url: String) -> Result<(), String> {
+    let delete = || match keyring_entry(&base_url)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
+    };
+    match mcp.github.for_base(&base_url) {
+        Some(account) => account.disconnect(delete),
+        None => delete(),
     }
 }
 
 /// Situação do token guardado (`None` se não houver).
 #[tauri::command]
-pub async fn github_status(base_url: String) -> Result<Option<TokenInfo>, String> {
+pub async fn github_status(mcp: tauri::State<'_, crate::mcp::McpState>, base_url: String) -> Result<Option<TokenInfo>, String> {
+    let account = mcp.github.clone();
+    let epoch = account.for_base(&base_url).map(|a| a.0.lock().unwrap().epoch);
     tauri::async_runtime::spawn_blocking(move || {
-        let Ok(token) = stored_token(&base_url) else { return Ok(None) };
-        token_info(&base_url, &token).map(Some)
+        let Ok(token) = stored_token(&base_url) else {
+            if let Some(epoch) = epoch { account.refresh(epoch, None); }
+            return Ok(None);
+        };
+        let result = profile(&base_url, &token);
+        let user = result.as_ref().ok().and_then(|(_, id)| *id)
+            .filter(|_| base_url.trim_end_matches('/') == PUBLIC_BASE);
+        if let Some(epoch) = epoch { account.refresh(epoch, user.map(|id| (id, token.as_str()))); }
+        result.map(|(info, _)| Some(info))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -293,6 +460,146 @@ pub async fn github_cli_token(base_url: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn helper_uses_real_scope_guards_before_vault_access() {
+        let state = crate::mcp::McpState::default();
+        state.github.refresh(0, Some((12, "fake")));
+        let mut scope = crate::mcp_identity::fake_scope("sess-1");
+        scope.github = state.github.bind("example", "org/project");
+        let lease = state.registry.lock().unwrap().issue(scope).unwrap();
+        let origin = &lease.origin;
+        for (edition, enabled, remote) in [
+            ("other", true, "org/project"),
+            (origin.scope.edition.as_str(), false, "org/project"),
+            (origin.scope.edition.as_str(), true, "org/other"),
+        ] {
+            assert!(state.github.helper_headers(origin, edition, || enabled, |_| Some(remote.into()),
+                || panic!("unexpected vault read")).is_none());
+        }
+        assert!(state.github.helper_headers(origin, &origin.scope.edition, || true, |_| Some("org/project".into()),
+            || Some("fake".into())).is_some());
+        state.revoke(&origin.instance);
+        assert!(state.github.helper_headers(origin, &origin.scope.edition, || true, |_| Some("org/project".into()),
+            || panic!("revoked")).is_none());
+    }
+
+    #[test]
+    fn github_helper_recognizes_the_remote_returned_by_git() {
+        let dir = std::env::temp_dir().join(format!("maestro-gh-{}", crate::mcp_identity::random_id().unwrap()));
+        let cwd = dir.to_str().unwrap();
+        assert!(crate::hidden_command("git").args(["init", "--quiet", cwd]).status().unwrap().success());
+        let check = |url: &str| {
+            assert!(crate::hidden_command("git").args(["config", "--local", "remote.origin.url", url])
+                .current_dir(&dir).status().unwrap().success());
+            // Keep personal and CI URL rewrite rules out of these parser fixtures.
+            let out = crate::hidden_command("git").args(["remote", "get-url", "origin"])
+                .current_dir(&dir).env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", dir.join("empty.gitconfig")).env("GIT_CONFIG_COUNT", "0")
+                .output().unwrap();
+            assert!(out.status.success());
+            parse_helper_repo(std::str::from_utf8(&out.stdout).unwrap())
+        };
+        let https = check("https://github.com/example/project.git");
+        let ssh = check("git@github.com:example/project.git");
+        let aliases = [
+            "https://sample@github.com/example/project.git", "https://GitHub.com/example/project",
+            "https://github.com:443/example/project", "http://github.com/example/project",
+            "git@github.com:/example/project", "ssh://git@github.com:22/example/project",
+            "org-123@github.com:example/project",
+            "https://sample:dummy@github.com/example/project.git", "https://x-access-token:fake@github.com/example/project",
+            "HTTPS://github.com/example/project", "https://github.com//example/project",
+        ].map(check);
+        for url in ["https://sample:other.invalid?x@github.com/example/project", "https://user:pw#x@github.com/example/project",
+                    r"https://sample:test\other@github.com/example/project", "https://wrong@other.invalid@github.com/example/project",
+                    "https://other.invalid/path/@github.com/example/project", "https://github.com:1234/example/project",
+                    "https://github.com@example.invalid/example/project", "file://github.com/example/project",
+                    "git@other.invalid:group/@github.com:example/project", "https://github.com/example/../example/project"] {
+            assert!(check(url).is_none(), "{url}");
+        }
+        let other = check("https://github.com.example.org/example/project");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(https.as_deref(), Some("example/project"));
+        assert_eq!(ssh.as_deref(), Some("example/project"));
+        assert!(aliases.iter().all(|r| r.as_deref() == Some("example/project")), "{aliases:?}");
+        assert!(other.is_none());
+    }
+
+    #[test]
+    fn failed_login_preserves_current_binding() {
+        let account = HelperAccount::default();
+        account.finish(account.begin(), Some(12), "old", || Ok(())).unwrap();
+        let binding = account.bind("sample", "test/repo").unwrap();
+        assert!(account.for_base("https://enterprise.example.org").is_none());
+        let stale = account.begin();
+        let _invalid_attempt = account.begin();
+        assert!(account.finish(stale, Some(13), "new", || panic!("superseded")).is_err());
+        assert!(account.finish(account.begin(), Some(13), "new", || Err("failed".into())).is_err());
+        assert!(account.headers(&binding, || true, || Some("old".into())).is_some());
+        let pending = account.begin();
+        account.disconnect(|| Ok(())).unwrap();
+        assert!(account.finish(pending, Some(12), "old", || panic!("disconnected")).is_err());
+        assert!(account.bind("sample", "test/repo").is_none());
+    }
+
+    #[test]
+    fn connecting_ignores_status_started_during_the_change() {
+        let account = HelperAccount::default();
+        let pending = account.begin();
+        let old_status = account.0.lock().unwrap().epoch;
+        account.finish(pending, Some(13), "new", || Ok(())).unwrap();
+        account.refresh(old_status, Some((12, "old")));
+        assert_eq!(account.bind("sample", "test/repo").unwrap().user, 13);
+    }
+
+    #[test]
+    fn helper_checks_destination_under_the_account_lock_before_reading() {
+        let account = HelperAccount::default();
+        account.finish(account.begin(), Some(12), "fake", || Ok(())).unwrap();
+        let binding = account.bind("sample", "test/repo").unwrap();
+        let called = std::cell::Cell::new(false);
+        let allowed = || {
+            if !called.get() {
+                called.set(true);
+                assert!(account.0.try_lock().is_err(), "account can change before the vault read");
+            }
+            true
+        };
+        assert!(account.headers(&binding, allowed, || Some("fake".into())).is_some());
+    }
+
+    #[test]
+    fn another_windows_status_does_not_rebind_an_open_tab() {
+        let account = HelperAccount::default();
+        account.finish(account.begin(), Some(12), "fake-a", || Ok(())).unwrap();
+        let binding = account.bind("sample", "test/repo").unwrap();
+        account.refresh(binding.epoch, Some((12, "fake-a")));
+        assert!(account.headers(&binding, || true, || Some("fake-a".into())).is_some());
+        account.refresh(binding.epoch, Some((13, "fake-b")));
+        account.refresh(binding.epoch, Some((12, "fake-a")));
+        assert!(account.headers(&binding, || true, || panic!("revoked")).is_none());
+        assert_eq!(account.bind("sample", "test/repo").unwrap().user, 13);
+    }
+
+    #[test]
+    fn github_helper_rechecks_enabled_account() {
+        let account = HelperAccount::default();
+        account.finish(account.begin(), Some(12), "fake-a", || Ok(())).unwrap();
+        let binding = account.bind("sample", "test/repo").unwrap();
+        let read = |enabled: bool, repo: &str| account.headers(&binding, || enabled && repo == "test/repo", || panic!("unexpected vault read"));
+        assert!(read(false, "test/repo").is_none());
+        assert!(read(true, "changed/repo").is_none());
+        assert!(account.headers(&binding, || true, || Some("fake-b".into())).is_none());
+        account.finish(account.begin(), Some(12), "fake-a", || Ok(())).unwrap();
+        let valid = account.bind("sample", "test/repo").unwrap();
+        assert!(account.headers(&valid, || true, || Some("fake-a".into())).is_some());
+        account.finish(account.begin(), Some(13), "fake-b", || Ok(())).unwrap();
+        assert!(read(true, "test/repo").is_none());
+        assert!(account.headers(&valid, || true, || panic!("old account")).is_none());
+        account.disconnect(|| Ok(())).unwrap();
+        assert!(account.bind("sample", "test/repo").is_none());
+    }
+
+
     use std::sync::Arc;
 
     #[test]
@@ -382,10 +689,10 @@ mod tests {
     #[test]
     fn le_token_e_pr_do_github_simulado() {
         let base = fake_github();
-        let info = token_info(&base, "tok").unwrap();
+        let info = profile(&base, "tok").unwrap().0;
         assert_eq!(info.username.as_deref(), Some("jpst-dev"));
         assert_eq!(info.expires_at.as_deref(), Some("2027-01-10"));
-        assert_eq!(token_info(&base, "errado").unwrap_err(), "Token do GitHub inválido ou vencido");
+        assert_eq!(profile(&base, "errado").unwrap_err(), "Token do GitHub inválido ou vencido");
 
         let pr = pull_request(&base, "tok", "jp/app", "feat/login").unwrap().unwrap();
         assert_eq!(pr.number, 7);

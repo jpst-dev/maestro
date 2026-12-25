@@ -35,6 +35,21 @@ describe("deliverFeedback", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { forgetDraft("a"); vi.useRealTimers(); });
 
+  it("a key pressed during the final MCP check prevents Enter", async () => {
+    const { bytes, deps } = terminal();
+    const confirmation = gate();
+    const check = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(() => confirmation.wait);
+    const sessions = [{ ...start, id: "m" }, start];
+    const result = deliverDelegation("m", "a", "texto", () => sessions, () => false, deps.write, undefined, check);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(bytes).toEqual([pasted]);
+    expect(check).toHaveBeenCalledTimes(2);
+    noteUserInput("a");
+    confirmation.release();
+    expect(await result).toBe("uncertain");
+    expect(bytes).toEqual([pasted]);
+  });
+
   it.each(["revogar", "reabrir", "aprovação", "normal"])("mensagem delegada entre texto e Enter · %s", async (change) => {
     const { bytes, deps } = terminal();
     const sender: Session = { ...start, id: "m", kind: "maestro", work: { kind: "pdd", key: "T-1" },

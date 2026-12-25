@@ -168,6 +168,11 @@ export function transferGuard(fromId: string, toId: string, initial: Session[]) 
   });
 }
 
+/** SessionEnd pode deixar o shell vivo. Só o fim do PTY libera a reabertura. */
+export function needsTerminalStop(s: Session, launch: string | undefined) {
+  return !!launch && s.grantRetry !== "start";
+}
+
 /** Pode reabrir agora para aplicar? Só com o Claude aberto e parado (não trabalhando, esperando você, pausado nem esperando o preparo). */
 export const canRelaunch = (s: Session) =>
   s.grantOpening === undefined && !s.pendingFeedback && s.deliveryIssue !== "uncertain" &&

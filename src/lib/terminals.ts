@@ -12,9 +12,34 @@ import { onThemeChange } from "./theme";
  * Um terminal por sessão, guardado fora do React para manter o histórico
  * quando a aba é trocada ou o componente remonta.
  */
-type Entry = { term: Terminal; fit: FitAddon; spawned: boolean; gpu: boolean; waiting?: boolean };
+type Entry = { launch: string; exited?: boolean; term: Terminal; fit: FitAddon; spawned: boolean; gpu: boolean; waiting?: boolean };
 
 const registry = new Map<string, Entry>();
+
+export function terminalLaunch(id: string) {
+  const entry = registry.get(id);
+  return entry?.spawned && !entry.exited ? entry.launch : undefined;
+}
+
+export function terminalExited(id: string, launch: string) {
+  const entry = registry.get(id);
+  if (entry?.launch === launch) entry.exited = true;
+}
+
+/** Só aguarda quando o Rust confirmou que a abertura ainda não começou. */
+export async function startTerminal(spawn: () => Promise<boolean>, current: () => boolean) {
+  const deadline = Date.now() + 30_000;
+  while (current()) {
+    if (await spawn() !== false) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (Date.now() >= deadline) throw new Error("O terminal anterior ainda está encerrando. Aguarde e abra a aba novamente.");
+  }
+}
+
+export function killTerminal(id: string): Promise<void> {
+  const launch = terminalLaunch(id);
+  return launch ? invoke("pty_kill", { id, launch }) : Promise.resolve();
+}
 
 /** Cores do terminal a partir dos tokens de src/styles.css (docs/UI.md). */
 function themeFromTokens() {
@@ -104,21 +129,24 @@ export function getTerminal(id: string): Entry {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const launch = crypto.randomUUID();
     term.onData((data) => {
       noteTerminalData(id, data);
-      invoke("pty_write", { id, data }).catch(() => {});
+      invoke("pty_write", { id, launch, data }).catch(() => {});
     });
     term.onResize(({ cols, rows }) => {
-      invoke("pty_resize", { id, cols, rows }).catch(() => {});
+      invoke("pty_resize", { id, launch, cols, rows }).catch(() => {});
     });
-    entry = { term, fit, spawned: false, gpu: false };
+    entry = { launch, term, fit, spawned: false, gpu: false };
     registry.set(id, entry);
   }
   return entry;
 }
 
-export function writeToTerminal(id: string, data: string) {
-  registry.get(id)?.term.write(data);
+/** O leitor pode entregar as últimas linhas depois do aviso de saída do processo. */
+export function writeToTerminal(id: string, data: string, launch: string) {
+  const entry = registry.get(id);
+  if (entry?.spawned && entry.launch === launch) entry.term.write(data);
 }
 
 export function disposeTerminal(id: string) {

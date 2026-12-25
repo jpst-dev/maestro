@@ -15,7 +15,8 @@ import { CommandPalette } from "./components/CommandPalette";
 import { TaskGlyph } from "./components/TaskGlyph";
 import { childrenOf } from "./lib/maestroNews";
 import { Brand, MeMark } from "./components/Brand";
-import { findSession, handleThreadReplyError, runTool, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
+import { handleCall, type Call } from "./lib/mcpCalls";
+import { findSession, handleThreadReplyError, type CheckCall, type McpContext, type ThreadReplyInput } from "./lib/mcpTools";
 import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
@@ -33,7 +34,7 @@ import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
 import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
-import { disposeTerminal, terminalDraft, terminalScreen, writeToTerminal } from "./lib/terminals";
+import { disposeTerminal, killTerminal, terminalDraft, terminalExited, terminalLaunch, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { Sidebar } from "./components/Sidebar";
 import { PublicationReceipt } from "./components/ReviewPublishDialog";
 import type { Outcome as PublicationOutcome } from "./lib/reviewPublication";
@@ -45,7 +46,7 @@ import { decisionQueue, type DecisionRow, type SummaryTarget } from "./lib/decis
 import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
 import { GrantMenu } from "./components/GrantPanel";
-import { canRelaunch, grantDiffers, grantFor, grantStamp, grantStarted, type Grant } from "./lib/grant";
+import { canRelaunch, needsTerminalStop, grantDiffers, grantFor, grantStamp, grantStarted, type Grant } from "./lib/grant";
 import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
 import { findLocalUrls } from "./lib/browser";
 import type { FileTab } from "./components/code/CodePanel";
@@ -441,8 +442,9 @@ export default function App() {
       setSessions((prev) => prev.map((s) => (s.id === id ? trackWork(s, fn(s), Date.now()) : s)));
     const lastStatus = new Map<string, Session["status"]>();
     const unlisteners = [
-      listen<{ id: string; data: string }>("pty://output", ({ payload }) => {
-        writeToTerminal(payload.id, payload.data);
+      getCurrentWindow().listen<{ id: string; data: string } & { launch: string }>("pty://output", ({ payload }) => {
+        writeToTerminal(payload.id, payload.data, payload.launch);
+        if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
         // Servidor local no terminal (do Claude ou do "+") vira atalho no Navegador.
         if (/localhost|127\.0\.0\.1|0\.0\.0\.0/.test(payload.data)) {
           const urls = findLocalUrls(payload.data);
@@ -455,7 +457,8 @@ export default function App() {
             });
         }
       }),
-      listen<ActivityPayload>("pty://activity", ({ payload }) => {
+      getCurrentWindow().listen<ActivityPayload & { launch: string }>("pty://activity", ({ payload }) => {
+        if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
         if (payload.status !== "finished") noteUserInput(payload.id);
         const watching = payload.id === visibleClaudeRef.current && document.hasFocus();
         // Estado anterior guardado aqui: dois eventos seguidos (pedido de
@@ -485,7 +488,8 @@ export default function App() {
         if (settingsLeave.current) settingsLeave.current(show);
         else show();
       }),
-      listen<Omit<Usage, "receivedAt"> & { id: string }>("pty://usage", ({ payload }) => {
+      getCurrentWindow().listen<Omit<Usage, "receivedAt"> & { id: string } & { launch: string }>("pty://usage", ({ payload }) => {
+        if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
         const { id, ...usage } = payload;
         update(id, (s) => ({ ...s, usage: { ...usage, receivedAt: Date.now() } }));
       }),
@@ -494,7 +498,8 @@ export default function App() {
         update(id, (s) => ({ ...s, prep }));
       }),
       // Histórico da conversa para a visão de chat (chega desde o começo da sessão).
-      listen<{ id: string; reset: boolean; replay?: boolean; entries: TranscriptEntry[] }>("pty://transcript", ({ payload }) => {
+      getCurrentWindow().listen<{ id: string; reset: boolean; replay?: boolean; entries: TranscriptEntry[] } & { launch: string }>("pty://transcript", ({ payload }) => {
+        if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
         if (payload.reset) clearReceipts(payload.id);
         appendTranscript(payload.id, payload.entries, payload.reset);
         // O histórico também sinaliza Esc em versões sem o hook Interrupt.
@@ -519,14 +524,20 @@ export default function App() {
         for (const id of settle(payload.id, payload.replay)) invoke("permission_release", { id }).catch(() => {});
       }),
       // Pedido de permissão segurado pelo app: vira cartão no chat.
-      listen<PermissionRequest>("chat://permission", ({ payload }) => {
+      getCurrentWindow().listen<PermissionRequest & { launch: string }>("chat://permission", ({ payload }) => {
+        if (!payload.launch || terminalLaunch(payload.session) !== payload.launch) {
+          void invoke("permission_release", { id: payload.id }).catch(() => {});
+          return;
+        }
         noteUserInput(payload.session);
         if (!addRequest(payload)) invoke("permission_release", { id: payload.id }).catch(() => {});
       }),
-      listen<{ id: number }>("chat://permission-closed", ({ payload }) => closeRequest(payload.id)),
-      listen<{ id: string }>("pty://exit", ({ payload }) => {
+      getCurrentWindow().listen<{ id: number }>("chat://permission-closed", ({ payload }) => closeRequest(payload.id)),
+      getCurrentWindow().listen<{ id: string } & { launch: string }>("pty://exit", ({ payload }) => {
+        if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
         noteUserInput(payload.id);
         endPermissionWait(payload.id);
+        terminalExited(payload.id, payload.launch);
         const shell = parseShellId(payload.id);
         if (shell) return dropShellRef.current(shell.sessionId, shell.n);
         if (relaunching.current.delete(payload.id)) {
@@ -605,7 +616,7 @@ export default function App() {
   /** Abre uma sessão. Pelo diálogo ela vai para a tela; pelo MCP, só aparece na lista. */
   /** Aba provisória da Nova tarefa: `id` dela e o aviso de cada etapa (a aba pronta toma o lugar dela). */
   type OpeningHooks = { id: string; step: (key: StepKey, patch: Partial<OpeningStep>) => void };
-  const createSession = async (projectId: string, plan: TaskPlan, target: TaskTarget, select = true, opening?: OpeningHooks): Promise<Session> => {
+  const createSession = async (projectId: string, plan: TaskPlan, target: TaskTarget, select = true, opening?: OpeningHooks, check?: CheckCall): Promise<Session> => {
     const project = projects.find((p) => p.id === projectId);
     if (!project) throw new Error("Projeto não encontrado");
     let cwd = project.path;
@@ -628,6 +639,7 @@ export default function App() {
     }
     if (target.kind === "new-worktree") {
       opening?.step("worktree", { state: "run", at: Date.now(), detail: target.branch });
+      await check?.();
       const wt = await invoke<Worktree>("worktree_create", {
         repo: project.path,
         name: target.dirName,
@@ -661,6 +673,7 @@ export default function App() {
     // Formato do Orca: o que copiar/ligar vem do checkout principal; o setup,
     // da worktree nova (segue a branch), como no Orca.
     const isNew = target.kind === "new-worktree";
+    const created = isNew ? { kind: "worktree" as const, path: cwd } : undefined;
     const orcaMain = isNew ? await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA) : EMPTY_ORCA;
     const orcaWt = isNew ? await invoke<OrcaConfig>("orca_config_read", { repo: cwd }).catch(() => EMPTY_ORCA) : EMPTY_ORCA;
     const orca = { ...orcaMain, setup: orcaWt.setup, waitForSetup: orcaWt.waitForSetup };
@@ -671,12 +684,14 @@ export default function App() {
     let script = orca.setup;
     const shared = [fromRepo ? setupLines.join("\n") : "", script ?? ""].filter(Boolean).join("\n");
     if (isNew && shared && !isTrusted(project.path, shared)) {
+      await check?.(created);
       const ok = await ask(approvalText(project.name, "para preparar a worktree", shared), {
         title: "Comandos de preparo do repositório",
         kind: "warning",
         okLabel: "Rodar",
         cancelLabel: "Pular",
       }).catch(() => false);
+      await check?.(created);
       if (ok) trustScript(project.path, shared);
       else {
         if (fromRepo) setupLines = [];
@@ -693,6 +708,7 @@ export default function App() {
     const waitForSetup = prepare && !!script && orca.waitForSetup;
     const session: Session = { id, projectId, title, branch, taskBase, cwd, worktreePath, status: "idle", card, parent, work, prompt, context, env, links, root, prep, waitForSetup, view: launch?.agent === "codex" ? "terminal" : settings.defaultView, launch, permissionMode: launch?.mode ?? undefined, ...(launch?.agent === "codex" && { agent: "codex" as const }), ...(plan.investigation && { kind: "investigation" as const }) };
     // A aba provisória vira a de verdade (mesmo id); se ela foi fechada no meio, nada abre.
+    await check?.(created);
     if (opening) {
       if (!sessionsRef.current.some((s) => s.id === id)) return session;
       setSessions((prev) => prev.map((s) => (s.id === id ? session : s)));
@@ -824,9 +840,9 @@ export default function App() {
   // é registrado uma vez; o estado atual vem por esta ref.
   const nextReplyId = useRef(0);
   const activeReplyId = useRef<number | null>(null);
-  const [replying, setReplying] = useState<{ id: number; sessionId: string; cr: ChangeRequest; source: typeof reviewSource; replies: ThreadReplyInput[]; resolve: (text: string) => void; reject: (text: string) => void } | null>(null);
-  const mcpRef = useRef<Omit<McpContext, "sessionId">>(null!);
-  mcpRef.current = {
+  const [replying, setReplying] = useState<{ id: number; check: () => Promise<void>; sessionId: string; cr: ChangeRequest; source: typeof reviewSource; replies: ThreadReplyInput[]; resolve: (text: string) => void; reject: (text: string) => void } | null>(null);
+  const mcpRef = useRef<(check: CheckCall) => Omit<McpContext, "sessionId">>(null!);
+  mcpRef.current = (check) => ({
     projects: allProjects,
     sessions,
     meproUrl: settings.meproUrl,
@@ -844,17 +860,20 @@ export default function App() {
     writeRepoConfig: (repo, config) => invoke("repo_config_write", { repo, config }),
     branches: (repo) => invoke<string[]>("git_branches", { repo }),
     createTask: async (projectId, plan, target) => {
+      let checkTask = check;
       // Bug (pedido pela aba de investigação): cria ou reusa a tarefa do projeto sob ele, como a Nova tarefa.
       if (plan.bug) {
         const project = projects.find((p) => p.id === projectId);
         if (!project) throw new Error("Projeto não encontrado");
         const card = await invoke<MeproCard>("mepro_bug_task", { bug: plan.bug.key, project: project.name, title: plan.bug.title });
+        checkTask = (created) => check(created ?? { kind: "card", key: card.key });
+        await checkTask();
         plan = bugTaskPlan(card, plan, settings.meproUrl);
         if (target.kind === "new-worktree") target = { ...target, dirName: plan.dirName, branch: plan.branch, existing: false };
         const open = findCardTab(sessionsRef.current, card.key);
         if (open) throw new Error(`a tarefa ${card.key} deste Bug em ${project.name} já tem a aba "${open.title}" (id ${open.id}). Use send_to_session.`);
       }
-      return createSession(projectId, plan, target, false);
+      return createSession(projectId, plan, target, false, undefined, checkTask);
     },
     classify: mepro ? (key) => classifyCard(key, meproApi) : undefined,
     saveProjectRecipe: (projectId, recipe) => setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, recipe } : p))),
@@ -865,13 +884,14 @@ export default function App() {
     markCommitted: (id) => setSessions((prev) => prev.map((s) => (s.id === id ? markCommitted(s, Date.now()) : s))),
     transcript: transcriptItems,
     sendText: async (id, text, from) => {
+      const launch = terminalLaunch(id);
       const transfer = { from, to: id };
       setDelegations((list) => [...list, transfer]);
       try {
         const result = await deliverDelegation(from, id, text, () => sessionsRef.current,
           () => relaunching.current.has(id) || relaunching.current.has(from) ||
             isPermissionPending(id) || !!openRequests(id).length || hasTrustCue(terminalScreen(id)),
-          (data) => invoke("pty_write", { id, data }), () => terminalDraft(id));
+          (data) => invoke("pty_write", { id, launch, data }), () => terminalDraft(id), check);
         if (result === "sent") return;
         if (result === "draft") throw new Error(`${DRAFT_MESSAGE} Nada foi enviado.`);
         if (result === "uncertain") {
@@ -893,6 +913,7 @@ export default function App() {
             cancelLabel: "Não enviar",
           }).catch(() => false);
           if (!ok) return `O usuário não aprovou o envio ao ${key}. Pergunte o que ajustar.`;
+          await check();
           await writeCard("mepro_comment", { key, body });
           return `Comentário enviado ao card ${key}.`;
         }
@@ -908,7 +929,7 @@ export default function App() {
             }
             const id = ++nextReplyId.current;
             activeReplyId.current = id;
-            setReplying({ id, sessionId, cr: crOf(mrs[sessionId])!, source: reviewSource, replies, resolve, reject });
+            setReplying({ id, check, sessionId, cr: crOf(mrs[sessionId])!, source: reviewSource, replies, resolve, reject });
           })
       : undefined,
     // Fechar sempre passa pelo usuário: com worktree, o diálogo de sempre
@@ -917,6 +938,7 @@ export default function App() {
       const s = sessionsRef.current.find((x) => x.id === id);
       if (!s) return "Sessão não encontrada.";
       if (!(await confirmUnsaved([id], "Fechar a sessão"))) return `O usuário preferiu manter a sessão "${s.title}" aberta.`;
+      await check();
       if (s.worktreePath) {
         setClosing(s);
         return `Pedi ao usuário, na janela do Maestro, para confirmar o fechamento de "${s.title}" e decidir se remove a worktree (o app mostra antes o que se perderia).`;
@@ -928,20 +950,20 @@ export default function App() {
         cancelLabel: "Manter",
       }).catch(() => false);
       if (!ok) return `O usuário preferiu manter a sessão "${s.title}" aberta.`;
+      await check();
       removeSession(id);
       return `Sessão "${s.title}" fechada.`;
     },
-  };
+  });
   useEffect(() => {
-    const off = listen<{ requestId: number; sessionId: string; tool: string; args: Record<string, unknown> }>(
-      "mcp://call",
-      async ({ payload }) => {
-        const result = await runTool(payload.tool, payload.args ?? {}, { ...mcpRef.current, sessionId: payload.sessionId }).catch(
-          (e) => ({ ok: false, text: String(e) }),
-        );
-        invoke("mcp_respond", { requestId: payload.requestId, ok: result.ok, text: result.text });
-      },
-    );
+    const off = getCurrentWindow().listen<Call>("mcp://call", ({ payload }) => {
+      const { requestId, instance } = payload;
+      void handleCall(payload, mcpRef.current, terminalLaunch,
+        (command) => invoke<boolean>(command, { requestId, instance }),
+        (result) => invoke("mcp_respond", { requestId, instance, ...result }),
+        (text) => void message(text, { title: "Pedido interrompido", kind: "warning" }).catch(() => {}),
+      ).catch(() => {});
+    });
     return () => {
       off.then((f) => f());
     };
@@ -949,12 +971,14 @@ export default function App() {
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-  const sendTerminalLine = (id: string, data: string) =>
-    typeLine(id, data, {
+  const sendTerminalLine = (id: string, data: string) => {
+    const launch = terminalLaunch(id);
+    return typeLine(id, data, {
       exited: () => sessionsRef.current.find((s) => s.id === id)?.status === "exited",
       blocked: () => isPermissionPending(id) || hasTrustCue(terminalScreen(id)),
-      write: (text) => invoke("pty_write", { id, data: text }),
+      write: (text) => invoke("pty_write", { id, launch, data: text }),
     });
+  };
   /** `false`: nada chegou ao terminal e o texto pode voltar para o campo. */
   const sendLine = (id: string, text: string): Promise<boolean> =>
     sendTerminalLine(id, text).then(() => true, (e) => {
@@ -1150,10 +1174,10 @@ export default function App() {
 
   const removeSession = (id: string) => {
     noteUserInput(id);
-    invoke("pty_kill", { id }).catch(() => {});
+    killTerminal(id).catch(() => {});
     disposeTerminal(id);
     for (const n of centersRef.current[id]?.shells ?? []) {
-      invoke("pty_kill", { id: shellId(id, n) }).catch(() => {});
+      killTerminal(shellId(id, n)).catch(() => {});
       disposeTerminal(shellId(id, n));
     }
     disposeCodePanel(id);
@@ -1220,7 +1244,7 @@ export default function App() {
       }
       // Encerra o Claude e os terminais da aba antes, para a pasta não estar em uso.
       const ids = [closing.id, ...(centersRef.current[closing.id]?.shells ?? []).map((n) => shellId(closing.id, n))];
-      await Promise.all(ids.map((id) => invoke("pty_kill", { id }).catch(() => {})));
+      await Promise.all(ids.map((id) => killTerminal(id).catch(() => {})));
       // Links da receita e pastas compartilhadas do orca.yaml são desfeitos
       // antes, para nada do checkout principal ser apagado.
       const orca = await invoke<OrcaConfig>("orca_config_read", { repo: project.path }).catch(() => EMPTY_ORCA);
@@ -1310,7 +1334,7 @@ export default function App() {
     const { id } = s;
     if (!canRelaunch(s) || relaunching.current.has(id) || isPermissionPending(id) || openRequests(id).length ||
         delegations.some((d) => d.from === id || d.to === id)) return;
-    if (s.status === "exited" || s.grantRetry === "start") {
+    if (!needsTerminalStop(s, terminalLaunch(id))) {
       // Sem processo, pty_kill não produziria outro evento de saída.
       disposeTerminal(id);
       setSessions((prev) => prev.map((tab) => tab.id === id ? restartSession(tab) : tab));
@@ -1318,7 +1342,7 @@ export default function App() {
     }
     noteUserInput(id);
     relaunching.current.add(id);
-    invoke("pty_kill", { id }).catch(() => {
+    killTerminal(id).catch(() => {
       if (!relaunching.current.delete(id)) return;
       setSessions((prev) => prev.map((tab) => tab.id === id && tab.restarts === s.restarts
         ? { ...tab, grantRetry: "stop" } : tab));
@@ -1631,7 +1655,7 @@ export default function App() {
   };
   dropShellRef.current = dropShell;
   const closeShell = (id: string, n: number) => {
-    invoke("pty_kill", { id: shellId(id, n) }).catch(() => {});
+    killTerminal(shellId(id, n)).catch(() => {});
     dropShell(id, n);
   };
   /** Atalho de fechar: o terminal extra ou o arquivo na tela; senão, a tarefa. */
@@ -2528,7 +2552,7 @@ export default function App() {
                 onSend={(text) => sendFromChat(current.id, text)}
                 onKeys={(data) => {
                   noteUserInput(current.id);
-                  invoke("pty_write", { id: current.id, data }).catch(() => {});
+                  invoke("pty_write", { id: current.id, launch: terminalLaunch(current.id), data }).catch(() => {});
                 }}
                 onShowTerminal={() => setSessionView(current.id, "terminal")}
                 onChanges={() => openChanges(current.id)}
@@ -2738,6 +2762,7 @@ export default function App() {
               try {
                 const approved = replies.map(r => ({ ...r, lastNote: replying.cr.threads?.find(t => t.id === r.thread)?.lastNote }));
                 if (approved.some(r => !r.lastNote)) return "Fio não disponível. Ele pode estar resolvido ou aguardando o revisor. Atualize as tarefas antes de responder.";
+                await replying.check();
                 const text = await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, expected: replying.cr.gitlab, replies: approved });
                 const edited = replies.some((r, i) => r.body !== replying.replies[i]?.body.trim() || r.resolve !== replying.replies[i]?.resolve);
                 finish(edited ? `${text} O usuário ajustou o texto ou o "resolvido" antes de enviar.` : text);

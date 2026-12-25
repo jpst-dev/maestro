@@ -23,9 +23,13 @@ pub fn session_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("claude-workspace")
 }
 
-/// Arquivo onde os eventos dos hooks de uma sessão são anexados.
+pub fn instance_dir(instance: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("maestro-{instance}"))
+}
+
+/// Arquivo onde os eventos dos hooks de uma instância são anexados.
 pub fn events_file(id: &str) -> std::path::PathBuf {
-    session_dir().join(format!("{id}.events.jsonl"))
+    instance_dir(id).join("events.jsonl")
 }
 
 /// Id de sessão aceito pelo servidor local (vira nome de arquivo).
@@ -40,7 +44,7 @@ pub fn append_event(id: &str, body: &str) -> Result<(), String> {
         return Err("sessão inválida".into());
     }
     let ev: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(session_dir()).map_err(|e| e.to_string())?;
+    // A late HTTP request must never recreate a closed instance directory.
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(events_file(id)).map_err(|e| e.to_string())?;
     f.write_all(format!("{ev}\n").as_bytes()).map_err(|e| e.to_string())
 }
@@ -699,6 +703,7 @@ mod tests {
     #[test]
     fn evento_http_vira_uma_linha_no_arquivo() {
         let id = format!("teste-http-{}", std::process::id());
+        let _temp = crate::pty::Lifetime::new(crate::mcp::McpState::default(), &id).unwrap();
         let f = events_file(&id);
         let _ = std::fs::remove_file(&f);
         append_event(&id, "{\n \"hook_event_name\": \"Stop\"\n}").unwrap();

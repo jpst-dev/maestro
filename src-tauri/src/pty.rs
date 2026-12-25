@@ -11,16 +11,231 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::activity::{self, Activity, Usage};
+use crate::mcp_identity::Purpose;
+
+/// The PTY owns the lease and its files, including during partial startup.
+pub(crate) struct Lifetime {
+    state: crate::mcp::McpState,
+    instance: String,
+    pub(crate) dir: std::path::PathBuf,
+    _owner: Option<std::fs::File>,
+    unpublished_context: Option<std::path::PathBuf>,
+}
+
+const OWNER: &str = ".maestro-owner-v1";
+
+fn remove_instance_files(dir: &std::path::Path) {
+    let mut complete = true;
+    for name in ["events.jsonl", "statusline.json", "statusline.json.tmp", "settings.json", "mcp.json", "hooks.header", "github.header"] {
+        if let Err(e) = std::fs::remove_file(dir.join(name))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            complete = false;
+        }
+    }
+    if complete {
+        let _ = std::fs::remove_file(dir.join(OWNER));
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// Both editions share the temp directory. Age alone never proves abandonment.
+pub(crate) fn cleanup_stale(root: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_prefix("maestro-")) else { continue };
+        if id.len() != 43 || !activity::valid_session_id(id) { continue; }
+        let dir = entry.path();
+        let Ok(meta) = dir.symlink_metadata() else { continue };
+        if !meta.is_dir() { continue; }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { continue; } // reparse point
+        }
+        let marker = dir.join(OWNER);
+        let Ok(meta) = marker.symlink_metadata() else { continue };
+        if !meta.is_file() || !meta.modified().ok().and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= Duration::from_secs(24 * 3600))
+        {
+            continue;
+        }
+        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(marker) else { continue };
+        if file.try_lock().is_ok() { remove_instance_files(&dir); }
+    }
+}
+
+impl Lifetime {
+    pub(crate) fn new(state: crate::mcp::McpState, instance: &str) -> Result<Self, String> {
+        Self::with_lock(state, instance, std::fs::File::try_lock)
+    }
+
+    fn with_lock(state: crate::mcp::McpState, instance: &str,
+                 lock: impl FnOnce(&std::fs::File) -> Result<(), std::fs::TryLockError>) -> Result<Self, String> {
+        let dir = activity::instance_dir(instance);
+        let builder = &mut std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        if builder.create(&dir).is_err() {
+            state.revoke(instance);
+            return Err("Não foi possível criar a pasta privada da sessão.".into());
+        }
+        // The marker is only for crash recovery. Without a usable lock,
+        // leave the directory unmarked so another instance will skip it.
+        let marker = dir.join(OWNER);
+        let owner = match std::fs::File::create_new(&marker) {
+            Ok(file) => match lock(&file) {
+                Ok(()) => Ok(Some(file)),
+                Err(std::fs::TryLockError::Error(_)) => {
+                    drop(file);
+                    std::fs::remove_file(&marker).map(|_| None)
+                }
+                Err(std::fs::TryLockError::WouldBlock) => Err(std::io::ErrorKind::WouldBlock.into()),
+            },
+            Err(_) if marker.try_exists().is_ok_and(|exists| !exists) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let owner = owner.map_err(|_| {
+            state.revoke(instance);
+            let _ = std::fs::remove_dir(&dir);
+            "Não foi possível reservar a pasta privada da sessão.".to_string()
+        })?;
+        Ok(Self { state, instance: instance.into(), dir, _owner: owner, unpublished_context: None })
+    }
+
+    // A resumed conversation refers to the original path. Never overwrite
+    // another conversation's description or keep its credentials with it.
+    fn save_context(&mut self, text: &str) -> Result<std::path::PathBuf, String> {
+        let path = self.dir.with_extension("task.md");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(|e| e.to_string())?;
+        self.unpublished_context = Some(path.clone());
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
+    fn started(&mut self) {
+        self.unpublished_context = None;
+    }
+
+    fn save_mcp(&self, config: String) -> Option<String> {
+        let f = self.dir.join("mcp.json");
+        if std::fs::write(&f, config).is_err() {
+            self.state.registry.lock().unwrap().disable(Some(&self.instance), &[Purpose::Tools, Purpose::GithubHeaders]);
+            let _ = std::fs::remove_file(f);
+            let _ = std::fs::remove_file(self.dir.join("github.header"));
+            return None;
+        }
+        Some(f.to_string_lossy().into_owned())
+    }
+
+    pub(crate) fn header(&self, purpose: Purpose, secret: &str) -> Option<String> {
+        let path = self.dir.join(match purpose {
+            Purpose::Hooks => "hooks.header",
+            Purpose::GithubHeaders => "github.header",
+            Purpose::Tools => return None,
+        });
+        let value = hook_path(&path, cfg!(windows));
+        if value.contains(['"', '$', '`', '%', '!', '\r', '\n'])
+            || std::fs::write(&path, format!("Authorization: Bearer {secret}\n")).is_err()
+        {
+            self.state.registry.lock().unwrap().disable(Some(&self.instance), &[purpose]);
+            let _ = std::fs::remove_file(path);
+            return None;
+        }
+        Some(value)
+    }
+}
+
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        self.state.revoke(&self.instance);
+        if let Some(path) = &self.unpublished_context {
+            let _ = std::fs::remove_file(path);
+        }
+        remove_instance_files(&self.dir);
+    }
+}
+
+fn check_agent(edition: &str, codex: bool) -> Result<(), String> {
+    if codex && edition != "com.claudeworkspace.app" {
+        return Err("O Codex só está disponível na edição pessoal.".into());
+    }
+    Ok(())
+}
+
+fn take_current<T>(map: &mut HashMap<String, T>, key: &str, instance: &str, id: impl FnOnce(&T) -> &str) -> Option<T> {
+    if id(map.get(key)?) != instance { return None; }
+    map.remove(key)
+}
+
+#[derive(Clone)]
+struct Target {
+    window: tauri::WebviewWindow,
+    launch: String,
+}
+
+impl Target {
+    fn emit<T: Serialize + Clone>(&self, name: &str, payload: T) -> tauri::Result<()> {
+        #[derive(Clone, Serialize)]
+        struct Event<'a, T> {
+            launch: &'a str,
+            #[serde(flatten)]
+            payload: T,
+        }
+        self.window.emit_to(self.window.label(), name, Event { launch: &self.launch, payload })
+    }
+}
 
 struct Session {
+    lifetime: Lifetime,
+    launch: String,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PtyManager {
+    opening: Arc<Mutex<HashMap<String, String>>>,
     sessions: Arc<Mutex<HashMap<String, Session>>>,
+    closing: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
+    stopping: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+struct Opening<'a> {
+    state: &'a PtyManager,
+    key: String,
+    launch: String,
+}
+
+impl Opening<'_> {
+    fn commit(self, spawn: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let mut opening = self.state.opening.lock().unwrap();
+        if opening.get(&self.key) != Some(&self.launch) {
+            return Err("A abertura da sessão foi cancelada.".into());
+        }
+        // Serialize only the process handoff with close/cancel, never CLI or UI waits.
+        let result = spawn();
+        opening.remove(&self.key);
+        result
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.state.cancel(&self.key, &self.launch);
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -447,6 +662,8 @@ pub fn existing_mcps(cwd: &std::path::Path, home: Option<&std::path::Path>) -> V
 #[allow(clippy::too_many_arguments)]
 pub fn pty_spawn(
     app: AppHandle,
+    window: tauri::WebviewWindow,
+    launch: String,
     state: State<'_, PtyManager>,
     mcp: State<'_, crate::mcp::McpState>,
     id: String,
@@ -463,7 +680,22 @@ pub fn pty_spawn(
     shell: Option<bool>,
     grant: Option<GrantRequest>,
     codex: Option<CodexRequest>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    use crate::mcp_identity::{Agent, Scope, random_id};
+    check_agent(&app.config().identifier, codex.is_some())?;
+    if program.is_some() && app.config().identifier != "com.claudeworkspace.app" {
+        return Err("Programa de terminal não reconhecido.".into());
+    }
+    if !activity::valid_session_id(&id) || !activity::valid_session_id(&launch) {
+        return Err("Identificação da aba inválida.".into());
+    }
+    let key = format!("{}:{id}", window.label());
+    // Only this preflight can return false. No PTY or credentials exist yet.
+    let opening = match state.begin(&key, &launch) {
+        Ok(opening) => opening,
+        Err(e) if e == CLOSING => return Ok(false),
+        Err(e) => return Err(e),
+    };
     // Aba reaberta cuja worktree foi apagada por fora do app.
     if !std::path::Path::new(&cwd).is_dir() {
         return Err(format!("A pasta desta sessão não existe mais: {cwd}"));
@@ -471,12 +703,44 @@ pub fn pty_spawn(
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())?;
-    let dir = activity::session_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let events_file = activity::events_file(&id);
-    let status_line_file = dir.join(format!("{id}.statusline.json"));
-    let _ = std::fs::remove_file(&events_file);
-    let _ = std::fs::remove_file(&status_line_file);
+    let agent = program.is_none() && !shell.unwrap_or(false);
+    let port = (*mcp.port.lock().unwrap()).filter(|_| agent);
+    let mut external = if port.is_some() && codex.is_none() {
+        external_mcps(&cwd, external_mcp.unwrap_or_default())
+    } else { Vec::new() };
+    let github = external.iter().any(|e| e.github_base.is_some())
+        .then(|| {
+            if !crate::mcp::github_enabled(&app) { return None; }
+            mcp.github.bind(&cwd, &crate::github::helper_repo(&cwd)?)
+        }).flatten();
+    let scope = Scope {
+        edition: app.config().identifier.clone(), window: window.label().into(),
+        tab: id.clone(), launch: launch.clone(),
+        agent: if codex.is_some() { Agent::Codex } else { Agent::Claude },
+        github,
+    };
+    let app = Target { window, launch: launch.clone() };
+    let warn = |message: &str| {
+        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\x1b[2m{message}\x1b[0m\r\n") });
+    };
+    let lease = port.and_then(|_| mcp.registry.lock().ok()?.issue(scope).ok());
+    let instance = match &lease {
+        Some(lease) => lease.origin.instance.clone(),
+        None => random_id().map_err(|_| "Não foi possível identificar a sessão.".to_string())?,
+    };
+    let mut lifetime = Lifetime::new(mcp.inner().clone(), &instance)?;
+    let dir = lifetime.dir.clone();
+    let events_file = activity::events_file(&instance);
+    let status_line_file = dir.join("statusline.json");
+    let endpoint = port.zip(lease.as_ref());
+    if agent && endpoint.is_none() {
+        warn("Servidor local indisponível. Use o terminal para acompanhar e responder.");
+    }
+    let github_header = lease.as_ref().and_then(|l| l.github.as_ref()).and_then(|key| lifetime.header(Purpose::GithubHeaders, key));
+    if github_header.is_none() && external.iter().any(|e| e.github_base.is_some()) {
+        external.retain(|e| e.github_base.is_none());
+        warn("GitHub indisponível nesta aba. Confira a conexão e reabra a aba.");
+    }
     let mut cmd = match program {
         Some(p) => build_command(&cwd, &p.split_whitespace().map(String::from).collect::<Vec<_>>()),
         // Aba "+": só o terminal na pasta da sessão, sem o Claude.
@@ -495,14 +759,14 @@ pub fn pty_spawn(
         // Aba do Codex: mesmo terminal, outro programa (ver `codex.rs`).
         None if codex.is_some() => {
             let req = codex.as_ref().unwrap();
-            let port = *mcp.port.lock().unwrap();
-            let endpoint = port
-                .filter(|_| activity::valid_session_id(&id))
-                .map(|port| crate::codex::Endpoint { port, token: &mcp.token, session_id: &id });
+            let header = lease.as_ref().and_then(|l| lifetime.header(Purpose::Hooks, &l.hooks));
+            if endpoint.is_some() && header.is_none() {
+                warn("Hooks do Codex indisponíveis. Acompanhe pelo terminal.");
+            }
+            let endpoint = endpoint.map(|(port, _)| crate::codex::Endpoint { port, header: header.as_deref(), session_id: &id });
             let prompt = match context.filter(|c| !c.trim().is_empty()) {
                 Some(text) => {
-                    let f = dir.join(format!("{id}.task.md"));
-                    std::fs::write(&f, text).map_err(|e| e.to_string())?;
+                    let f = lifetime.save_context(&text)?;
                     prompt_with_context(prompt, Some(&hook_path(&f, cfg!(windows))))
                 }
                 None => prompt_with_context(prompt, None),
@@ -541,36 +805,27 @@ pub fn pty_spawn(
             c.cwd(&cwd);
             c.env("TERM", "xterm-256color");
             c.env("COLORTERM", "truecolor");
-            c.env(crate::codex::TOKEN_ENV, &mcp.token);
             c
         }
         None => {
-            let settings = dir.join(format!("{id}.settings.json"));
+            let settings = dir.join("settings.json");
             let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
             let user_sl = activity::user_status_line(std::path::Path::new(&cwd), home.as_deref());
-            let port = *mcp.port.lock().unwrap();
-            // Hooks por HTTP ao servidor local; sem servidor, voltam a ser comandos no shell.
-            let endpoint = port
-                .filter(|_| activity::valid_session_id(&id))
-                .map(|port| activity::HookEndpoint { port, token: mcp.token.clone(), session_id: id.clone() });
+            let hook = endpoint.map(|(port, l)| activity::HookEndpoint { port, token: l.hooks.clone(), session_id: id.clone() });
             let auto_mode = grant.as_ref().map(|g| &g.auto_mode);
-            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), endpoint.as_ref(), auto_mode)).map_err(|e| e.to_string())?;
+            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), hook.as_ref(), auto_mode)).map_err(|e| e.to_string())?;
             // MCP do app: o Claude da sessão pode abrir tarefas, ver sessões e ajustar receitas.
-            let mcp_file = match port {
-                Some(port) => {
-                    let f = dir.join(format!("{id}.mcp.json"));
-                    let external = external_mcps(&cwd, external_mcp.unwrap_or_default());
-                    std::fs::write(&f, crate::mcp::mcp_config(port, &mcp.token, &id, &external)).map_err(|e| e.to_string())?;
-                    Some(f.to_string_lossy().into_owned())
-                }
-                None => None,
-            };
+            let mcp_file = endpoint.and_then(|(port, lease)| {
+                let config = crate::mcp::mcp_config(port, &lease.tools, &id, &external, github_header.as_deref());
+                let path = lifetime.save_mcp(config);
+                if path.is_none() { warn("MCP local indisponível. O terminal continua disponível."); }
+                path
+            });
             // Descrição da origem (issue do Jira/GitHub) vai num arquivo, não
             // na linha de comando: pode ser longa e ter várias linhas.
             let prompt = match context.filter(|c| !c.trim().is_empty()) {
                 Some(text) => {
-                    let f = dir.join(format!("{id}.task.md"));
-                    std::fs::write(&f, text).map_err(|e| e.to_string())?;
+                    let f = lifetime.save_context(&text)?;
                     prompt_with_context(prompt, Some(&hook_path(&f, cfg!(windows))))
                 }
                 None => prompt_with_context(prompt, None),
@@ -617,29 +872,31 @@ pub fn pty_spawn(
     for (k, v) in env.unwrap_or_default() {
         cmd.env(k, v);
     }
+    cmd.env_remove(crate::codex::TOKEN_ENV);
+    if codex.is_some() && let Some(l) = lease.as_ref() {
+        cmd.env(crate::codex::TOKEN_ENV, &l.tools);
+    }
     cmd.env("CLAUDE_WORKSPACE_EVENTS", hook_path(&events_file, cfg!(windows)));
     cmd.env("CLAUDE_WORKSPACE_STATUSLINE", hook_path(&status_line_file, cfg!(windows)));
-    let child = pair
-        .slave
-        .spawn_command(cmd)
-        .map_err(|e| format!("Não foi possível iniciar `{program}`: {e}"))?;
-    drop(pair.slave);
-
-    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-
-    state
-        .sessions
-        .lock()
-        .unwrap()
-        .insert(id.clone(), Session { master: pair.master, writer, child });
+    opening.commit(|| {
+        let child = pair.slave.spawn_command(cmd)
+            .map_err(|_| format!("Não foi possível iniciar {program}."))?;
+        lifetime.started();
+        state.sessions.lock().unwrap().insert(key.clone(), Session { lifetime, launch, master: pair.master, writer, child });
+        Ok(())
+    })?;
+    drop(pair.slave);
+    let mut reader = reader;
 
     // Observa os arquivos escritos pelos hooks e pela statusLine.
     // O histórico do Codex tem outro formato: a aba dele fica só no terminal.
     let chat = codex.is_none();
     let codex_effort = codex.as_ref().and_then(|c| c.effort.clone()).filter(|e| crate::codex::valid_effort(e));
     {
-        let permissions = mcp.permissions.clone();
+        let key = key.clone();
+        let instance = instance.clone();
         let app = app.clone();
         let id = id.clone();
         let sessions = state.sessions.clone();
@@ -658,13 +915,15 @@ pub fn pty_spawn(
                 // do terminal não termina sozinha quando o processo sai.
                 let exited = {
                     let mut map = sessions.lock().unwrap();
-                    match map.get_mut(&id) {
+                    match map.get_mut(&key).filter(|s| s.lifetime.instance == instance) {
                         None => break,
                         Some(s) => matches!(s.child.try_wait(), Ok(Some(_))),
                     }
                 };
                 if exited {
-                    if sessions.lock().unwrap().remove(&id).is_some() {
+                    let removed = take_current(&mut sessions.lock().unwrap(), &key, &instance, |s| &s.lifetime.instance);
+                    if let Some(s) = removed {
+                        drop(s);
                         let _ = app.emit("pty://exit", ExitEvent { id: id.clone() });
                     }
                     break;
@@ -723,14 +982,11 @@ pub fn pty_spawn(
                 }
                 thread::sleep(Duration::from_millis(250));
             }
-            // Sessão acabou: pedidos de permissão dela não esperam mais ninguém.
-            permissions.release_session(&id);
-            let _ = std::fs::remove_file(&events_file);
-            let _ = std::fs::remove_file(&status_line_file);
         });
     }
 
     let sessions = state.sessions.clone();
+    let stopping = state.stopping.clone();
     thread::spawn(move || {
         let mut buf = [0u8; 8192];
         let mut pending = Vec::new();
@@ -746,58 +1002,368 @@ pub fn pty_spawn(
             }
         }
         // Só quem tira a sessão do mapa avisa o fim, para não avisar duas vezes.
-        let removed = sessions.lock().unwrap().remove(&id);
+        let removed = {
+            let mut map = sessions.lock().unwrap();
+            let removed = take_current(&mut map, &key, &instance, |s| &s.lifetime.instance);
+            if removed.is_some() { stopping.lock().unwrap().insert(key.clone()); }
+            removed
+        };
         if let Some(mut s) = removed {
+            drop(s.lifetime);
             let _ = s.child.wait();
+            stopping.lock().unwrap().remove(&key);
             let _ = app.emit("pty://exit", ExitEvent { id });
         }
     });
-    Ok(())
+    Ok(true)
 }
 
 #[tauri::command]
-pub fn pty_write(app: AppHandle, state: State<'_, PtyManager>, id: String, data: String, automatic: Option<bool>) -> Result<(), String> {
+pub fn pty_write(window: tauri::WebviewWindow, launch: String, app: AppHandle, state: State<'_, PtyManager>, id: String, data: String, automatic: Option<bool>) -> Result<(), String> {
     // Ninguém clicou: a pausa vale até a última tecla, mesmo se veio de outra janela.
     if automatic == Some(true) {
         crate::automation_pause::check(&app)?;
     }
     let mut sessions = state.sessions.lock().unwrap();
-    let s = sessions.get_mut(&id).ok_or("sessão não encontrada")?;
+    let s = sessions.get_mut(&format!("{}:{id}", window.label())).filter(|s| s.launch == launch).ok_or("sessão não encontrada")?;
     s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
     s.writer.flush().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn pty_resize(state: State<'_, PtyManager>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+pub fn pty_resize(window: tauri::WebviewWindow, launch: String, state: State<'_, PtyManager>, id: String, cols: u16, rows: u16) -> Result<(), String> {
     let sessions = state.sessions.lock().unwrap();
-    let s = sessions.get(&id).ok_or("sessão não encontrada")?;
+    let s = sessions.get(&format!("{}:{id}", window.label())).filter(|s| s.launch == launch).ok_or("sessão não encontrada")?;
     s.master
         .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> {
-    if let Some(s) = state.sessions.lock().unwrap().get_mut(&id) {
-        // No Windows, encerra a árvore toda: matar só o shell deixaria o claude e
-        // os filhos dele vivos, com a pasta da worktree como diretório atual, e o
-        // git não conseguiria apagá-la ("Permission denied").
-        #[cfg(windows)]
-        if let Some(pid) = s.child.process_id() {
-            let pid = pid.to_string();
-            let tree = crate::hidden_command("taskkill").args(["/T", "/F", "/PID", &pid]).output();
-            if tree.is_ok_and(|o| o.status.success()) {
-                return Ok(());
-            }
-        }
-        s.child.kill().map_err(|e| e.to_string())?;
+const CLOSING: &str = "PTY_CLOSING";
+
+#[tauri::command(async)]
+pub fn pty_kill(window: tauri::WebviewWindow, launch: String, state: State<'_, PtyManager>, id: String) -> Result<(), String> {
+    let key = format!("{}:{id}", window.label());
+    if state.kill(&key, &launch)? {
+        let _ = Target { window, launch }.emit("pty://exit", ExitEvent { id });
     }
     Ok(())
+}
+
+impl PtyManager {
+    fn kill(&self, key: &str, launch: &str) -> Result<bool, String> {
+        if self.cancel(key, launch) { return Ok(false); }
+        let session = {
+            let mut sessions = self.sessions.lock().unwrap();
+            // The reader may already have taken this launch. Never kill its successor.
+            let Some(s) = take_current(&mut sessions, key, launch, |s| &s.launch) else { return Ok(false) };
+            self.stopping.lock().unwrap().insert(key.into());
+            s
+        };
+        session.lifetime.state.revoke(&session.lifetime.instance);
+        self.finish_stop(key, session)?;
+        Ok(true)
+    }
+
+    fn finish_stop(&self, key: &str, mut session: Session) -> Result<(), String> {
+        let result = stop(&mut session).and_then(|_| session.child.wait().map(|_| ()).map_err(|e| e.to_string()));
+        if result.is_err() {
+            // Preserve the revoked handle for another explicit stop, never a second process.
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions.insert(key.into(), session);
+            self.stopping.lock().unwrap().remove(key);
+        } else {
+            drop(session);
+            self.stopping.lock().unwrap().remove(key);
+        }
+        result
+    }
+
+    fn begin(&self, key: &str, launch: &str) -> Result<Opening<'_>, String> {
+        let mut opening = self.opening.lock().unwrap();
+        let sessions = self.sessions.lock().unwrap();
+        if opening.contains_key(key) || sessions.contains_key(key) {
+            return Err("O terminal desta aba já está aberto.".into());
+        }
+        if self.stopping.lock().unwrap().contains(key) { return Err(CLOSING.into()); }
+        opening.insert(key.into(), launch.into());
+        Ok(Opening { state: self, key: key.into(), launch: launch.into() })
+    }
+
+    fn cancel(&self, key: &str, launch: &str) -> bool {
+        take_current(&mut self.opening.lock().unwrap(), key, launch, |value| value).is_some()
+    }
+
+    pub fn close_window(&self, window: &str) {
+        let prefix = format!("{window}:");
+        let closing: Vec<_> = {
+            let mut opening = self.opening.lock().unwrap();
+            opening.retain(|key, _| !key.starts_with(&prefix));
+            let mut sessions = self.sessions.lock().unwrap();
+            let mut stopping = self.stopping.lock().unwrap();
+            let removed: Vec<_> = sessions.extract_if(|key, _| key.starts_with(&prefix)).collect();
+            stopping.extend(removed.iter().map(|(key, _)| key.clone()));
+            removed
+        };
+        if closing.is_empty() { return; }
+        for (_, s) in &closing { s.lifetime.state.revoke(&s.lifetime.instance); }
+        // Never run taskkill on the window event thread. Join at app exit.
+        let mut workers = self.closing.lock().unwrap();
+        workers.retain(|w| !w.is_finished());
+        for (key, session) in closing {
+            let manager = self.clone();
+            workers.push(thread::spawn(move || { let _ = manager.finish_stop(&key, session); }));
+        }
+    }
+
+    pub fn finish_closing(&self) {
+        for worker in self.closing.lock().unwrap().drain(..) { let _ = worker.join(); }
+    }
+}
+
+fn stop(s: &mut Session) -> Result<(), String> {
+    if matches!(s.child.try_wait(), Ok(Some(_))) { return Ok(()); }
+    // No Windows, encerra a árvore toda: matar só o shell deixaria o claude e
+    // os filhos dele vivos, com a pasta da worktree como diretório atual, e o
+    // git não conseguiria apagá-la ("Permission denied").
+    #[cfg(windows)]
+    if let Some(pid) = s.child.process_id() {
+        let pid = pid.to_string();
+        let tree = crate::hidden_command("taskkill").args(["/T", "/F", "/PID", &pid]).output();
+        if tree.is_ok_and(|o| o.status.success()) {
+            return Ok(());
+        }
+    }
+    match s.child.kill() {
+        Err(e) if !matches!(s.child.try_wait(), Ok(Some(_))) => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawn_rejects_codex_outside_personal() {
+        assert!(check_agent("com.claudeworkspace.app", true).is_ok());
+        for edition in ["com.maestro.me", "unknown", ""] {
+            assert!(check_agent(edition, true).is_err());
+        }
+        assert!(check_agent("com.maestro.me", false).is_ok());
+    }
+
+    #[test]
+    fn cancelled_opening_cannot_install_a_pty_or_cancel_its_replacement() {
+        let state = PtyManager::default();
+        let key = "main:tab";
+        let first = state.begin(key, "first").unwrap();
+        assert!(state.begin(key, "second").is_err());
+        assert!(state.cancel(key, "first"));
+        let next = state.begin(key, "second").unwrap();
+        assert!(first.commit(|| panic!("cancelled")).is_err());
+        assert!(!state.cancel(key, "first"));
+        assert!(next.commit(|| Ok(())).is_ok());
+        let last = state.begin(key, "third").unwrap();
+        state.close_window("main");
+        assert!(last.commit(|| panic!("window closed")).is_err());
+    }
+
+    #[test]
+    fn failed_mcp_config_revokes_tools_and_helper_but_keeps_hooks() {
+        use crate::mcp_identity::{Purpose, fake_scope};
+        let state = crate::mcp::McpState::default();
+        let lease = state.registry.lock().unwrap().issue(fake_scope("tab")).unwrap();
+        let guard = Lifetime::new(state.clone(), &lease.origin.instance).unwrap();
+        let helper = lease.github.as_ref().unwrap();
+        guard.header(Purpose::GithubHeaders, helper).unwrap();
+        let collision = guard.dir.join("mcp.json");
+        std::fs::create_dir(&collision).unwrap();
+        assert!(guard.save_mcp("fake".into()).is_none());
+        std::fs::remove_dir(collision).unwrap();
+        assert!(!guard.dir.join("github.header").exists());
+        let reg = state.registry.lock().unwrap();
+        assert!(reg.resolve(&lease.tools, Purpose::Tools).is_err());
+        assert!(reg.resolve(helper, Purpose::GithubHeaders).is_err());
+        assert!(reg.resolve(&lease.hooks, Purpose::Hooks).is_ok());
+    }
+
+    #[test]
+    fn task_reference_survives_terminal_exit() {
+        let state = crate::mcp::McpState::default();
+        let open = || Lifetime::new(state.clone(), &crate::mcp_identity::random_id().unwrap()).unwrap();
+        let mut first = open();
+        let path = first.save_context("first").unwrap();
+        first.started();
+        drop(first);
+        let mut next = open();
+        let other = next.save_context("second").unwrap();
+        drop(next);
+        assert!(!other.exists(), "failed spawn must discard the description");
+        let text = std::fs::read_to_string(&path).ok();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(text.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn kill_after_reader_exit_is_idempotent() {
+        let state = PtyManager::default();
+        assert!(state.kill("main:id", "done").is_ok());
+        let next = state.begin("main:id", "next").unwrap();
+        assert!(state.kill("main:id", "done").is_ok());
+        next.commit(|| Ok(())).unwrap();
+    }
+
+    struct ObservedChild(Box<dyn Fn() + Send + Sync>);
+    impl std::fmt::Debug for ObservedChild {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ObservedChild") }
+    }
+    impl portable_pty::ChildKiller for ObservedChild {
+        fn kill(&mut self) -> std::io::Result<()> { (self.0)(); Ok(()) }
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> { unreachable!() }
+    }
+    impl Child for ObservedChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> { Ok(None) }
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> { Ok(portable_pty::ExitStatus::with_exit_code(0)) }
+        fn process_id(&self) -> Option<u32> { None }
+        #[cfg(windows)]
+        fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> { None }
+    }
+
+    fn observe_kill(manager: &PtyManager) -> std::sync::mpsc::Receiver<(bool, bool)> {
+        let state = crate::mcp::McpState::default();
+        let lease = state.registry.lock().unwrap().issue(crate::mcp_identity::fake_scope("tab")).unwrap();
+        let lifetime = Lifetime::new(state, &lease.origin.instance).unwrap();
+        let sessions = manager.sessions.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let child = Box::new(ObservedChild(Box::new(move || {
+            tx.send((lease.origin.active(), sessions.try_lock().is_ok())).unwrap();
+        })));
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        manager.sessions.lock().unwrap().insert("main:tab".into(), Session {
+            lifetime, launch: "one".into(), writer, master: pair.master, child,
+        });
+        rx
+    }
+
+    #[test]
+    fn individual_close_revokes_before_kill_and_frees_the_tab() {
+        let manager = PtyManager::default();
+        let rx = observe_kill(&manager);
+        assert!(!manager.kill("main:tab", "old").unwrap());
+        assert!(rx.try_recv().is_err());
+        assert!(manager.kill("main:tab", "one").unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), (false, true));
+        let next = manager.begin("main:tab", "two").unwrap();
+        next.commit(|| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn reloading_cannot_spawn_over_a_still_closing_terminal() {
+        let manager = PtyManager::default();
+        let _rx = observe_kill(&manager);
+        let (started, starting) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        manager.sessions.lock().unwrap().get_mut("main:tab").unwrap().child = Box::new(ObservedChild(Box::new(move || {
+            started.send(()).unwrap();
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        })));
+        manager.close_window("main");
+        starting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let overlap = manager.begin("main:tab", "replacement").err();
+        assert!(manager.begin("main:other", "other").is_ok());
+        resume.send(()).unwrap();
+        manager.finish_closing();
+        assert_eq!(overlap.as_deref(), Some(CLOSING));
+        assert!(manager.begin("main:tab", "replacement").is_ok());
+    }
+
+    #[test]
+    fn window_revokes_before_kill_outside_session_lock() {
+        let manager = PtyManager::default();
+        let rx = observe_kill(&manager);
+        manager.close_window("main");
+        manager.finish_closing();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), (false, true));
+    }
+
+    #[test]
+    fn unsupported_cleanup_lock_still_allows_a_manual_terminal() {
+        let id = crate::mcp_identity::random_id().unwrap();
+        let session = Lifetime::with_lock(Default::default(), &id, |_| {
+            Err(std::fs::TryLockError::Error(std::io::ErrorKind::Unsupported.into()))
+        }).unwrap();
+        let dir = session.dir.clone();
+        assert!(!dir.join(OWNER).exists());
+        drop(session);
+        assert!(!dir.exists());
+        assert!(Lifetime::with_lock(Default::default(), &id, |_| Err(std::fs::TryLockError::WouldBlock)).is_err());
+        let _ = std::fs::remove_file(dir.join(OWNER));
+        let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn cleanup_skips_live_recent_and_unmarked_directories() {
+        let root = std::env::temp_dir().join(format!("cleanup-{}", crate::mcp_identity::random_id().unwrap()));
+        std::fs::create_dir(&root).unwrap();
+        let make = || {
+            let dir = root.join(format!("maestro-{}", crate::mcp_identity::random_id().unwrap()));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("mcp.json"), "fake").unwrap();
+            dir
+        };
+        let old = make();
+        let live = make();
+        let unmarked = make();
+        let recent = make();
+        let marker = |dir: &std::path::Path, hours: u64| {
+            let file = std::fs::File::create_new(dir.join(".maestro-owner-v1")).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(hours * 3600)).unwrap();
+            file
+        };
+        drop(marker(&old, 48));
+        let owner = marker(&live, 48);
+        owner.try_lock().unwrap();
+        drop(marker(&recent, 1));
+        cleanup_stale(&root);
+        let result = [old.exists(), live.join("mcp.json").exists(), unmarked.join("mcp.json").exists(), recent.exists()];
+        drop(owner);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(result, [false, true, true, true]);
+    }
+
+    #[test]
+    fn cleanup_removes_interrupted_status_write() {
+        let guard = Lifetime::new(Default::default(), &crate::mcp_identity::random_id().unwrap()).unwrap();
+        let dir = guard.dir.clone();
+        std::fs::write(dir.join("statusline.json.tmp"), "fake").unwrap();
+        drop(guard);
+        let left = dir.exists();
+        if left { std::fs::remove_dir_all(dir).unwrap(); }
+        assert!(!left);
+    }
+
+    #[test]
+    fn failed_spawn_revokes_lease() {
+        let state = crate::mcp::McpState::default();
+        let scope = crate::mcp_identity::fake_scope("tab");
+        let lease = state.registry.lock().unwrap().issue(scope).unwrap();
+        let guard = Lifetime::new(state.clone(), &lease.origin.instance).unwrap();
+        let path = guard.dir.clone();
+        std::fs::write(path.join("settings.json"), "fake").unwrap();
+        drop(guard);
+        assert!(!path.exists());
+        assert!(!lease.origin.active());
+    }
+
+    #[test]
+    fn late_reader_cannot_remove_reopened_pty() {
+        let mut map = HashMap::from([("tab".to_owned(), "new".to_owned())]);
+        assert!(take_current(&mut map, "tab", "old", |value| value).is_none());
+        assert!(take_current(&mut map, "tab", "new", |value| value).is_some());
+    }
 
     #[test]
     fn concessao_no_system_prompt() {

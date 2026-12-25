@@ -19,7 +19,7 @@ import type { OptionGroup, OptionQuery } from "../src/lib/reportApi";
 import { routineFacts } from "../src/lib/routines";
 import { buildTeamReport, type FixedReport } from "../src/lib/teamReport";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { emit } from "@tauri-apps/api/event";
+import { emit as emitEvent } from "@tauri-apps/api/event";
 
 // O seletor e o relatório usam os mesmos cards, inclusive ao mudar de sprint.
 const example = demoTeam.rows.map(row => row.project === "GAMA" ? { ...row, type:"História" } : row);
@@ -460,6 +460,14 @@ if (params.has("cards") && EDITION.mepro) store.settings = { ...(store.settings 
 const byKey = Object.fromEntries([...OWN_CARDS, ...hierarchy].map((c) => [c.key, c]));
 
 mockWindows("main");
+const launches = new Map<string, string>();
+function emit(event: string, payload: Record<string, unknown>) {
+  const id = String(payload.sessionId ?? payload.session ?? payload.id);
+  if (event.startsWith("pty://") || event === "chat://permission" || event === "mcp://call") {
+    return emitEvent(event, { launch: launches.get(id), instance: "fixture-" + id, ...payload });
+  }
+  return emitEvent(event, payload);
+}
 // Status movidos no ME.PRO simulado.
 const moved: Record<string, string> = {};
 const linked: Record<string, string[]> = {};
@@ -1121,6 +1129,9 @@ mockIPC(
         ((window as any).__attached ??= []).push({ key: a.key, paths: a.paths });
         return (a.paths as string[]).map((p) => `anexos/${p.split(/[\\/]/).pop()}`);
       // Resposta das ferramentas do MCP do app (ex.: create_task): fica em window.__mcpReplies.
+      case "mcp_claim":
+      case "mcp_current":
+        return true;
       case "mcp_respond":
         ((window as any).__mcpReplies ??= []).push({ requestId: a.requestId, ok: a.ok, text: a.text });
         return null;
@@ -1211,10 +1222,11 @@ mockIPC(
         return later({ path: lastWorktree, branch: a.branch, main: false,
           base:a.existing ? undefined : (a.base ?? "develop").replace(/^origin\//,"") });
       case "pty_spawn": {
+        launches.set(a.id, a.launch);
         ((window as any).__spawns ??= []).push(a);
         if (a.shell) {
           setTimeout(() => emit("pty://output", { id: a.id, data: `PS ${a.cwd}> ` }), 50);
-          return null;
+          return true;
         }
         const r = a.resume;
         // Aba do Codex: só o aviso do que abriria (a linha real tem hooks e MCP por -c).
@@ -1222,7 +1234,7 @@ mockIPC(
           const args = [a.codex.model && `-m ${a.codex.model}`, a.codex.effort && `-c model_reasoning_effort="${a.codex.effort}"`].filter(Boolean).join(" ");
           setTimeout(() => emit("pty://output", { id: a.id, data: `\x1b[2m$ codex${r ? ` resume ${r.sessionId}` : ""} ${args} (+ hooks e MCP do Maestro)\x1b[0m\r\n\r\n\x1b[1m>_ OpenAI Codex\x1b[0m\r\n\x1b[2mdirectory: ${a.cwd}\x1b[0m\r\n\r\n› ` }), 50);
           if (a.codex.model) setTimeout(() => emit("pty://usage", { id: a.id, model: a.codex.model, modelId: a.codex.model, effort: a.codex.effort, contextPercent: null, fiveHour: null, sevenDay: null }), 120);
-          return null;
+          return true;
         }
         // Concessão do PDD: o autoMode vai no --settings; aqui só o aviso.
         const grant = a.grant ? `\x1b[2m  --append-system-prompt "${a.grant.systemPrompt}"\x1b[0m\r\n\x1b[2m  autoMode.allow: ${a.grant.autoMode.allow.length} · hard_deny: ${a.grant.autoMode.hard_deny.length}\x1b[0m\r\n` : "";
@@ -1241,12 +1253,12 @@ mockIPC(
           setTimeout(() => window.preview.activity("v7", "finished", "Atualização concluída"), 350);
         if (r) setTimeout(() => emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId }), 120);
         if (demo && DEMO[a.id]) setTimeout(DEMO[a.id], 400);
-        return null;
+        return true;
       }
       case "__unused_pty_spawn":
         return null;
       case "pty_kill":
-        setTimeout(() => emit("pty://exit", { id: a.id }), 30);
+        setTimeout(() => emit("pty://exit", { id: a.id, launch: a.launch }), 30);
         return null;
       case "pty_write": {
         // window.__writeFails = true recusa o que a pessoa manda ao terminal.

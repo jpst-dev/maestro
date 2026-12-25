@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "../lib/diagnostics";
-import { enableGpu, getTerminal } from "../lib/terminals";
+import { enableGpu, getTerminal, startTerminal, terminalLaunch } from "../lib/terminals";
 import { isMac, matchShortcut, terminalKey } from "../lib/shortcuts";
 import type { resumeRequest } from "../lib/restore";
 import { grantStamp, type GrantSpec } from "../lib/grant";
@@ -64,8 +64,9 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
     entry.spawned = true;
     const stamp = grantStamp(grant ?? null);
     onStarting?.(sessionId, generation, stamp);
-    invoke("pty_spawn", {
+    startTerminal(() => invoke<boolean>("pty_spawn", {
       id: sessionId,
+      launch: entry.launch,
       cwd,
       cols: entry.term.cols,
       rows: entry.term.rows,
@@ -78,9 +79,13 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       shell,
       grant: grant ?? null,
       codex: codex ?? null,
-    })
-      .then(() => onStarted(sessionId, generation, stamp))
+    }), () => entry.launch === terminalLaunch(sessionId))
+      .then(() => {
+        if (entry.launch === terminalLaunch(sessionId)) onStarted(sessionId, generation, stamp);
+      })
       .catch((e) => {
+        if (entry.launch !== terminalLaunch(sessionId)) return;
+        entry.exited = true;
         entry.term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
         onSpawnError(sessionId, generation, String(e));
       });
