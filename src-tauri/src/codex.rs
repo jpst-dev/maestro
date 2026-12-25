@@ -104,10 +104,11 @@ pub fn mcp_args(port: u16, session_id: &str) -> Vec<String> {
     vec![
         "-c".into(),
         format!(
-            "mcp_servers.{}={{url={},bearer_token_env_var={},http_headers={{{}={}}}}}",
+            "mcp_servers.{}={{url={},bearer_token_env_var={},tool_timeout_sec={},http_headers={{{}={}}}}}",
             crate::mcp::SERVER_NAME,
             toml_str(&format!("http://127.0.0.1:{port}/mcp")),
             toml_str(TOKEN_ENV),
+            crate::mcp::MCP_CLIENT_TIMEOUT.as_secs(),
             toml_str(crate::mcp::SESSION_HEADER),
             toml_str(session_id)
         ),
@@ -233,9 +234,22 @@ mod tests {
         assert_eq!(a[0], "-c");
         assert_eq!(
             a[1],
-            "mcp_servers.claude-workspace={url=\"http://127.0.0.1:4321/mcp\",bearer_token_env_var=\"MAESTRO_MCP_TOKEN\",http_headers={\"X-Claude-Workspace-Session\"=\"s-1\"}}"
+            "mcp_servers.claude-workspace={url=\"http://127.0.0.1:4321/mcp\",bearer_token_env_var=\"MAESTRO_MCP_TOKEN\",tool_timeout_sec=1260,http_headers={\"X-Claude-Workspace-Session\"=\"s-1\"}}"
         );
         assert!(!a[1].contains("Bearer"));
+    }
+
+    #[test]
+    fn local_mcp_timeout_survives_resume_and_relaunch() {
+        let resume = ResumeRequest { session_id: "019a-b".into(), ..Default::default() };
+        for request in [None, Some(&resume)] {
+            let (argv, sticky) = codex_argv(&Launch::default(), Some(&ep()), request, None);
+            for args in [&argv, &sticky] {
+                let settings: Vec<_> = args.iter().filter(|arg| arg.starts_with("mcp_servers.")).collect();
+                assert_eq!(settings.len(), 1);
+                assert!(settings[0].contains("tool_timeout_sec=1260,"));
+            }
+        }
     }
 
     #[test]

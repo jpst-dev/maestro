@@ -195,6 +195,29 @@ describe("ferramentas", () => {
     expect(JSON.parse((await runTool("list_sessions", {}, c)).text)[1].project).toBe("Maestro");
   });
 
+  it.each([90, 360])("add_project termina uma vez se o cliente desistir durante um clone de %i s", async (seconds) => {
+    vi.useFakeTimers();
+    try {
+      const c = ctx({
+        cloneRepo: vi.fn((_url: string, dest: string) => new Promise<string>((resolve) => {
+          setTimeout(() => resolve(dest), seconds * 1000);
+        })),
+      });
+      const call = runTool("add_project", { clone_url: "https://example.invalid/demo.git", folder: "C:/work" }, c);
+      const client = Promise.race([call, new Promise((resolve) => setTimeout(() => resolve("timeout"), 60_000))]);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await client).toBe("timeout");
+      expect(c.addProject).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync((seconds - 60) * 1000);
+      expect(await call).toMatchObject({ ok: true });
+      expect(c.cloneRepo).toHaveBeenCalledTimes(1);
+      expect(c.addProject).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("add_project por pasta ou clonando na pasta dos projetos", async () => {
     const same = [
       { id: "a", name: "meweb", path: "C:\\Projetos\\meweb", color: "", mono: "" },
