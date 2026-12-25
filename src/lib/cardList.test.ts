@@ -30,6 +30,11 @@ const rowsOf = (sessions: Session[], cards: MeproCard[], { mine = [], states = {
 });
 
 describe("cardRows", () => {
+  it("card que veio do disco aparece, mas só muda depois de confirmado no ME.PRO", () => {
+    const list = cardRows({ sessions: [], cards: byKey([card("PF-1", "To Do")]), mine: [card("PF-1", "To Do"), card("PF-2", "To Do")], trees: {}, states: {}, stateOf: () => null as never, saved: true });
+    expect(list.map((r) => [r.key, r.movable])).toEqual([["PF-1", true], ["PF-2", false]]);
+  });
+
   it("junta os cards das tarefas abertas com os meus, sem repetir", () => {
     const list = rowsOf([task("a", "PF-1"), task("solta", null)], [card("PF-1", "In Development")], { mine: [card("PF-1", "To Do"), card("PF-2", "To Do")] });
     expect(list.map((r) => [r.key, r.group, r.session?.id])).toEqual([["PF-2", "ready", undefined], ["PF-1", "dev", "a"]]);

@@ -4,7 +4,7 @@
 //! do sistema, nunca em arquivo.
 
 use std::time::Duration;
-use crate::{mepro_budget as budget, mepro_pages as pages};
+use crate::{mepro_budget as budget, mepro_kept, mepro_pages as pages};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -85,6 +85,13 @@ pub(crate) fn with_report_cancel<T>(flag: std::sync::Arc<std::sync::atomic::Atom
 
 pub(crate) fn report_active() -> bool {
     REPORT_CANCEL.with_borrow(|flag| !flag.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+const NO_TOKEN: &str = "Token do ME.PRO inválido ou vencido";
+const NO_ACCESS: &str = "Sem acesso ao ME.PRO (403)";
+
+fn denied(error: &str) -> bool {
+    error == NO_TOKEN || error == NO_ACCESS
 }
 
 /// O que o ME.PRO respondeu quando não fez o que foi pedido.
@@ -181,8 +188,8 @@ fn request(base: &str, token: &str, method: reqwest::Method, path: &str, body: O
     // Erros vêm como problem+json: o `title` já é uma frase em português.
     let title = v.get("title").and_then(Value::as_str).unwrap_or("");
     let message = match code {
-        401 => "Token do ME.PRO inválido ou vencido".into(),
-        403 => "Sem acesso ao ME.PRO (403)".into(),
+        401 => NO_TOKEN.into(),
+        403 => NO_ACCESS.into(),
         504 => "ME.PRO respondeu 504".into(),
         429 => format!("Muitas chamadas ao ME.PRO; tente em {}s", retry.as_deref().unwrap_or("60")),
         _ if !title.is_empty() => format!("ME.PRO: {title}"),
@@ -626,26 +633,38 @@ pub(crate) async fn run<T: Send + 'static>(polling: bool, f: impl FnOnce() -> Re
     }).await.map_err(|e| e.to_string())?
 }
 
+/// Na pasta local do computador: a outra pode ser copiada para a rede pelo Windows.
+fn kept_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    app.path().app_local_data_dir().map_err(|e| e.to_string())
+}
+
+fn forget_kept(app: &tauri::AppHandle) -> Result<(), String> {
+    crate::mepro_card::forget();
+    mepro_kept::forget(&kept_dir(app)?).map_err(|e| format!("Não consegui apagar a lista de cards guardada: {e}"))
+}
+
 #[tauri::command]
-pub async fn mepro_connect(token: String) -> Result<(), String> {
+pub async fn mepro_connect(app: tauri::AppHandle, token: String) -> Result<(), String> {
     blocking(move || {
         check(API, token.trim())?;
         let mut current = connection()?;
+        forget_kept(&app)?;
         entry()?.set_password(token.trim()).map_err(|e| e.to_string())?;
         *current += 1;
-        crate::mepro_card::forget();
         Ok(())
     })
     .await
 }
 
 #[tauri::command]
-pub fn mepro_disconnect() -> Result<(), String> {
+pub fn mepro_disconnect(app: tauri::AppHandle) -> Result<(), String> {
     let mut current = connection()?;
     *current += 1;
-    crate::mepro_card::forget();
+    let forgotten = forget_kept(&app);
     match entry()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        // Sem o token, o que tiver sobrado no arquivo não abre mais.
+        Ok(()) | Err(keyring::Error::NoEntry) => forgotten,
         Err(e) => Err(e.to_string()),
     }
 }
@@ -666,11 +685,34 @@ pub async fn mepro_cards(keys: Vec<String>, polling: Option<bool>) -> Result<Car
 }
 
 #[tauri::command]
-pub async fn mepro_my_cards(polling: Option<bool>) -> Result<CardBatch, String> {
+pub async fn mepro_my_cards(app: tauri::AppHandle, polling: Option<bool>) -> Result<CardBatch, String> {
     run(polling.unwrap_or(false), move || {
-        let connection = *connection()?;
-        let cards = my_cards(API, &token_for(connection)?)?;
-        Ok(CardBatch { connection, cards })
+        let id = *connection()?;
+        let token = token_for(id)?;
+        let read = my_cards(API, &token);
+        // Com a conexão presa: a lista de uma conta não chega depois de ela sair.
+        let current = connection()?;
+        if *current == id {
+            match &read {
+                Ok(cards) => {
+                    let at = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64);
+                    // Falhar aqui só faz a próxima abertura esperar a leitura.
+                    let _ = kept_dir(&app).and_then(|dir| mepro_kept::save(&dir, &token, at, cards));
+                }
+                Err(e) if denied(e) => { let _ = forget_kept(&app); }
+                Err(_) => {}
+            }
+        }
+        Ok(CardBatch { connection: id, cards: read? })
+    }).await
+}
+
+/// A última lista lida, para mostrar enquanto a nova não chega.
+#[tauri::command]
+pub async fn mepro_kept_cards(app: tauri::AppHandle) -> Result<Option<mepro_kept::Kept>, String> {
+    run(false, move || {
+        let _current = connection()?;
+        Ok(mepro_kept::load(&kept_dir(&app)?, &stored()?))
     }).await
 }
 

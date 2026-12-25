@@ -18,6 +18,7 @@ mod mepro;
 mod mepro_budget;
 mod mepro_card;
 mod mepro_edit;
+mod mepro_kept;
 mod mepro_options;
 mod mepro_pages;
 mod mepro_reports;
@@ -149,6 +150,7 @@ pub fn run() {
             mepro::mepro_status,
             mepro::mepro_cards,
             mepro::mepro_my_cards,
+            mepro::mepro_kept_cards,
             mepro::mepro_ancestors,
             mepro::mepro_card_news,
             mepro_options::mepro_report_options,

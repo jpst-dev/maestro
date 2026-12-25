@@ -77,10 +77,12 @@ type Input = {
   stateOf: (s: Session) => TaskState;
   /** A última leitura dos cards falhou: mostra o que se sabia, sem oferecer mudança. */
   unverified?: boolean;
+  /** `mine` veio do disco: mostra, sem oferecer mudança. */
+  saved?: boolean;
 };
 
 /** As linhas na ordem das etapas; em cada uma, primeiro o atrasado e depois o que mudou por último. */
-export function cardRows({ sessions, cards, mine, trees, states, stateOf, unverified }: Input): CardRow[] {
+export function cardRows({ sessions, cards, mine, trees, states, stateOf, unverified, saved }: Input): CardRow[] {
   const rows = new Map<string, CardRow>();
   const row = (key: string, card: MeproCard | null, s: Session | null) => {
     const back: MeproBack | null = s && currentReturn(s, cards) ? s.mepro!.back ?? null : card?.status === RETURN_QA ? "qa" : null;
@@ -89,7 +91,7 @@ export function cardRows({ sessions, cards, mine, trees, states, stateOf, unveri
     rows.set(key, {
       key, card, session: s, back, cr, group: groupOf(card, back, cr),
       late: own && card && !unverified ? lateOf(own, card, states[own.id]) : null,
-      movable: !unverified && !!card && (s ? !s.kind && !s.opening : true),
+      movable: !unverified && !!card && !(saved && !cards[key]) && (s ? !s.kind && !s.opening : true),
       here: s && stateOf(s),
     });
   };

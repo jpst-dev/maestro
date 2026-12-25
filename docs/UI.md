@@ -329,7 +329,10 @@ A lista de elementos que recebem o hover padrão fica no começo de
     (`lib/kept.ts`): o card aberto continua aberto ao trocar de página e só é lido de novo
     depois de um minuto, de uma gravação ou do Atualizar. Os status que o card aceita, as
     sprints e as pessoas também ficam guardados. Nada disso autoriza uma gravação: a versão
-    e os destinos são conferidos no ME.PRO. Trocar de conta ou desconectar apaga tudo. A parte que o ME.PRO não entrega é dita pelo nome, com
+    e os destinos são conferidos no ME.PRO. Trocar de conta ou desconectar apaga tudo. Ao abrir o app, a última lista
+    aparece antes da leitura (`src-tauri/src/mepro_kept.rs`): só chave, título, status,
+    sprint e pai dos cards abertos, em um arquivo cifrado na pasta local. Esses cards não
+    oferecem mudança até o ME.PRO confirmar. A parte que o ME.PRO não entrega é dita pelo nome, com
     Tentar de novo; nunca vira lista vazia. Toda mudança de status passa por `useTaskMoves`,
     só vale quando o ME.PRO confirma e tem Desfazer. Ligar dois cards não tem volta pela
     API: o campo avisa antes.
