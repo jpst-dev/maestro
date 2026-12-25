@@ -96,6 +96,10 @@ pub struct Activity {
     pub last_message: Option<String>,
     #[serde(skip)]
     agents: BTreeSet<String>,
+    #[serde(rename = "turnId")]
+    turn: Option<String>,
+    #[serde(skip)]
+    accepting_answer: bool,
 }
 
 impl Default for Activity {
@@ -111,6 +115,8 @@ impl Default for Activity {
             permission_mode: None,
             last_message: None,
             agents: BTreeSet::new(),
+            turn: None,
+            accepting_answer: false,
         }
     }
 }
@@ -225,10 +231,22 @@ pub fn user_status_line(cwd: &Path, home: Option<&Path>) -> Option<Value> {
 pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
     let before = a.clone();
     let s = |k: &str| ev.get(k).and_then(Value::as_str);
+    let event = s("hook_event_name").unwrap_or("");
+    let turn = s("prompt_id").or_else(|| s("turn_id")).filter(|id| !id.is_empty());
+    if matches!(event, "Stop" | "StopFailure" | "Interrupt") &&
+        (a.turn.as_deref().is_some_and(|current| match turn {
+            Some(id) => id != current,
+            None => event == "Stop",
+        })
+        || s("session_id").is_some_and(|id| a.claude_session.as_deref().is_some_and(|current| current != id))) {
+        return false;
+    }
     // Todo hook traz a conversa atual: guardamos para retomar ao reabrir o app.
     // Subagentes mandam o id da conversa principal, então não atrapalham.
     if let Some(id) = s("session_id").filter(|id| is_session_id(id) && a.claude_session.as_deref() != Some(*id)) {
         a.claude_session = Some(id.to_string());
+        a.turn = None;
+        a.accepting_answer = false;
         a.transcript = None;
         a.last_message = None;
     }
@@ -251,12 +269,13 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
             a.error = None;
         }
         "UserPromptSubmit" => {
+            a.turn = turn.map(String::from);
+            a.accepting_answer = true;
+            a.last_message = None;
             a.status = Status::Working;
             a.tool = None;
             a.error = None;
-            if let Some(sum) = s("prompt").and_then(summarize) {
-                a.summary = Some(sum);
-            }
+            a.summary = s("prompt").and_then(summarize);
         }
         "PreToolUse" => {
             a.status = Status::Working;
@@ -291,7 +310,8 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
         "Stop" => {
             a.status = Status::Finished;
             a.tool = None;
-            if let Some(m) = s("last_assistant_message").map(str::trim).filter(|m| !m.is_empty()) {
+            if a.accepting_answer && a.turn.is_some() && a.turn.as_deref() == turn
+                && let Some(m) = s("last_assistant_message").map(str::trim).filter(|m| !m.is_empty()) {
                 a.last_message = Some(m.chars().take(LAST_MESSAGE_CHARS).collect());
             }
         }
@@ -318,6 +338,9 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
             a.agents.clear();
         }
         _ => {}
+    }
+    if matches!(event, "SessionStart" | "SessionEnd" | "Interrupt" | "Stop" | "StopFailure") {
+        a.accepting_answer = false;
     }
     a.subagents = a.agents.len();
     *a != before
@@ -512,6 +535,32 @@ mod tests {
     }
 
     #[test]
+    fn unverified_answer_is_not_attached_to_current_prompt() {
+        let mut a = Activity::default();
+        for _ in 0..2 {
+            apply_event(&mut a, &json!({"hook_event_name":"UserPromptSubmit","prompt":"same"}));
+        }
+        apply_event(&mut a, &json!({"hook_event_name":"Stop","last_assistant_message":"old"}));
+        assert!(a.last_message.is_none());
+        apply_event(&mut a, &json!({"hook_event_name":"UserPromptSubmit","turn_id":"new"}));
+        apply_event(&mut a, &json!({"hook_event_name":"Stop","last_assistant_message":"late"}));
+        assert_eq!(a.status, Status::Working);
+    }
+
+    #[test]
+    fn previous_answer_cannot_follow_a_new_turn() {
+        let mut a = Activity::default();
+        let data: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let turns = data["twoTurns"].as_array().unwrap();
+        for ev in turns { apply_event(&mut a, ev); }
+        assert_eq!(a.last_message, None);
+        apply_event(&mut a, &turns[1]);
+        assert_eq!(a.status, Status::Working);
+        apply_event(&mut a, &json!({"hook_event_name":"Stop","prompt_id":"b","last_assistant_message":"B"}));
+        assert_eq!(a.last_message.as_deref(), Some("B"));
+    }
+
+    #[test]
     fn eventos_do_codex() {
         // Formato do codex-cli 0.179.0 (ids e caminhos fictícios).
         let mut a = Activity::default();
@@ -533,6 +582,7 @@ mod tests {
         assert_eq!(a.status, Status::Input);
         let mut stop = base("Stop");
         stop["last_assistant_message"] = json!("  Plano revisado: 2 ajustes.  ");
+        stop["turn_id"] = json!("t1");
         stop["stop_hook_active"] = json!(false);
         apply_event(&mut a, &stop);
         assert_eq!(a.status, Status::Finished);

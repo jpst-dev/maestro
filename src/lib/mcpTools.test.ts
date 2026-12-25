@@ -1,3 +1,4 @@
+import { EDITION } from "./edition";
 import { describe, expect, it, vi } from "vitest";
 import type { Project, Session } from "../types";
 import { findProject, handleThreadReplyError, runTool, type McpContext } from "./mcpTools";
@@ -103,6 +104,75 @@ describe("MCP request ownership", () => {
     await handleCall(request, () => c, () => "one", async () => true, respond);
     expect(c.renameSession).toHaveBeenCalledTimes(1);
     expect(respond).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("session boundaries", () => {
+  const target = { ...sessions[0], id: "target", title: "Review API", status: "idle" as const };
+  const secret = { ...target, id: "secret", projectId: "p1", title: "Private", summary: "hidden" };
+  it("lists minimal local identities and does not enumerate inaccessible tabs", async () => {
+    const c = ctx({ sessions: [...sessions, secret] });
+    expect(JSON.parse((await runTool("list_sessions", {}, c)).text)).toEqual([
+      { id: "s1", title: "API", agent: "Claude", status: "Trabalhando", thisSession: true },
+    ]);
+    expect((await runTool("read_session", { session: "absent" }, c)).text).not.toContain("Private");
+  });
+
+  it("does not read before approval or across projects", async () => {
+    const transcript = vi.fn(() => []);
+    const c = ctx({ sessions: [...sessions, target, secret], transcript });
+    for (const session of ["Review API", "Private"]) expect((await runTool("read_session", { session }, c)).ok).toBe(false);
+    expect(transcript).not.toHaveBeenCalled();
+  });
+
+  it("reads the current tool in the same turn after confirmation", async () => {
+    const working: Session = { ...target, status: "working", tool: "Read", claudeSession: "c1" };
+    const c = ctx({ sessions: [...sessions, working] });
+    c.confirmRead = async () => {
+      c.sessions = [...sessions, { ...working, tool: "Grep" }];
+      return true;
+    };
+    const result = await runTool("read_session", { session_id: target.id }, c);
+    expect(result.ok).toBe(true);
+    expect(result.text).toContain("Grep");
+  });
+
+  it.each([{turnId:"b"}, {claudeSession:"other"}, {restarts:1}, {projectId:"hidden"}])("blocks changed read scope %o", async change => {
+    const working = { ...target, status: "working" as const, summary: "same", claudeSession: "c1", turnId: "a" };
+    const c = ctx({ sessions: [...sessions, working], transcript: vi.fn(() => []) });
+    c.confirmRead = async () => {
+      c.sessions = [...sessions, { ...working, ...change }];
+      return true;
+    };
+    expect((await runTool("read_session", {session_id: target.id}, c)).ok).toBe(false);
+    expect(c.transcript).not.toHaveBeenCalled();
+  });
+
+  it("does not mix an approved snapshot with the next turn", async () => {
+    const transcript = vi.fn(() => []);
+    const c = ctx({ sessions: [...sessions, target], transcript });
+    c.confirmRead = async () => {
+      c.sessions = [...sessions, { ...target, summary: "new", status: "working" }];
+      return true;
+    };
+    expect((await runTool("read_session", { session_id: target.id }, c)).ok).toBe(false);
+    expect(transcript).not.toHaveBeenCalled();
+  });
+
+  it.each(["close_task", "read_session", "send_to_session"])("%s rejects ambiguous and expired targets", async (tool) => {
+    const expired = "61111111-1111-4111-8111-111111111111";
+    const c = ctx({ sessions: [...sessions, target, { ...target, id: "b", title: "Review UI" }, { ...target, id: "c", title: expired }],
+      requestClose: vi.fn(), transcript: vi.fn(), sendText: vi.fn() });
+    for (const args of [{ session: "Review" }, { session: expired }, { session_id: "gone", session: "Review API" }])
+      expect((await runTool(tool, { ...args, message: "test" }, c)).ok).toBe(false);
+    expect(c.requestClose).not.toHaveBeenCalled();
+    expect(c.transcript).not.toHaveBeenCalled();
+    expect(c.sendText).not.toHaveBeenCalled();
+  });
+
+  it("accepts an exact explicit ID for close", async () => {
+    const c = ctx({ sessions: [...sessions, target], requestClose: async () => "done" });
+    expect((await runTool("close_task", { session_id: "target" }, c)).ok).toBe(true);
   });
 });
 
@@ -235,8 +305,8 @@ describe("ferramentas", () => {
     const c = ctx({ sessions: [...sessions, aba] });
     const r = await runTool("create_task", { project: "meweb", from: "pi-6034" }, c);
     expect(r.ok).toBe(false);
-    expect(r.text).toContain("s9");
-    expect(r.text).toContain("PI-6034 · backend");
+    expect(r.text).not.toContain("s9");
+    expect(r.text).not.toContain("PI-6034 · backend");
     expect(c.createTask).not.toHaveBeenCalled();
   });
 
@@ -246,19 +316,19 @@ describe("ferramentas", () => {
     const c = ctx({ sessions: [...sessions, local, wt] });
     const r = await runTool("create_task", { project: "meweb", where: "main" }, c);
     expect(r.ok).toBe(false);
-    expect(r.text).toContain("ajuste local");
+    expect(r.text).not.toContain("ajuste local");
     expect(c.createTask).not.toHaveBeenCalled();
     // Aba em worktree não ocupa a pasta principal.
     const c2 = ctx({ sessions: [...sessions, wt] });
     expect((await runTool("create_task", { project: "meweb", where: "main" }, c2)).ok).toBe(true);
   });
 
-  it("list_sessions e read_session mostram work e kind", async () => {
-    const m: Session = { id: "m", projectId: "p1", title: "PI-5877 · Maestro", status: "idle", branch: null, cwd: "c", kind: "maestro", work: { key: "PI-5877", kind: "pdd" } };
-    const c = ctx({ sessions: [...sessions, m] });
+  it("only an approved read includes task details", async () => {
+    const m: Session = { id: "m", projectId: "p2", title: "PI-5877 · Maestro", status: "idle", branch: null, cwd: "c", kind: "maestro", work: { key: "PI-5877", kind: "pdd" } };
+    const c = ctx({ sessions: [...sessions, m], confirmRead: async () => true });
     const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
-    expect(list[1]).toMatchObject({ work: { key: "PI-5877", kind: "pdd" }, kind: "maestro" });
-    expect(list[0]).toMatchObject({ work: null, kind: null });
+    expect(list[1]).not.toHaveProperty("work");
+    expect(list[0]).not.toHaveProperty("kind");
     expect((await runTool("read_session", { session: "m" }, c)).text).toContain('"kind": "maestro"');
   });
 
@@ -271,7 +341,7 @@ describe("ferramentas", () => {
     // Do maestro, create_task precisa dizer o projeto.
     const r = await runTool("create_task", { from: "PI-6034" }, c);
     expect(r).toEqual({ ok: false, text: 'Projeto "(desta sessão)" não encontrado. Projetos: meweb, service-sheet-api.' });
-    expect(JSON.parse((await runTool("list_sessions", {}, c)).text)[1].project).toBe("Maestro");
+    expect(JSON.parse((await runTool("list_sessions", {}, c)).text).map((x: Session) => x.id)).toEqual(["m"]);
   });
 
   it.each([90, 360])("add_project termina uma vez se o cliente desistir durante um clone de %i s", async (seconds) => {
@@ -314,12 +384,12 @@ describe("ferramentas", () => {
     expect((await runTool("add_project", { path: "C:/x" }, ctx({ gitBranch: async () => null }))).ok).toBe(false);
   });
 
-  it("read_session traz estado, PR e as últimas mensagens; list_sessions traz o PR", async () => {
-    const sub: Session = { id: "sub", projectId: "p1", title: "PF-1 · Endpoint", status: "finished", branch: "feature/PF-1", cwd: "c", card: { key: "PF-1", url: "u" }, parent: "PI-6024" };
+  it("read_session traz estado, PR e as últimas mensagens; list_sessions omite o PR", async () => {
+    const sub: Session = { id: "sub", projectId: "p2", title: "PF-1 · Endpoint", status: "finished", branch: "feature/PF-1", cwd: "c", card: { key: "PF-1", url: "u" }, parent: "PI-6024" };
     const cr = { provider: "gitlab" as const, gitlab: { role: "self" as const, accountId: 7, projectId: 17, project: "g/r", instance: "https://gl", iid: 1, branch: "fix", targetBranch: "main", headSha: "a".repeat(40), mergeCommitSha: null }, number: 7, title: "PF-1", state: "open" as const, draft: false, webUrl: "https://gl/mr/7", targetBranch: "develop", headSha: "a", conflict: false, blocker: null, review: "pending" as const, approvedBy: [], comments: 2, ci: "failed" as const };
     const c = ctx({
       sessions: [...sessions, sub],
-      changes: { sub: { cr } },
+      changes: { sub: { cr } }, confirmRead: async () => true,
       transcript: () => [
         { kind: "user", key: "1", text: "faz o endpoint", images: 0 },
         { kind: "tools", key: "2", tools: [{ id: "t", name: "Edit", input: {} }] },
@@ -331,15 +401,21 @@ describe("ferramentas", () => {
     expect(r.text).toContain('"ci": "failed"');
     expect(r.text).toContain("Usuário: faz o endpoint\n\n(ferramentas: Edit)\n\nClaude: Pronto, MR aberto.");
     const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
-    expect(list[1]).toMatchObject({ parent: "PI-6024", board: "CI falhou", pr: { ref: "MR !7 · aberto", ci: "failed" } });
-    expect((await runTool("read_session", { session: "nada" }, c)).text).toContain("PF-1 (PF-1 · Endpoint)");
+    expect(list[1]).not.toHaveProperty("pr");
+    expect((await runTool("read_session", { session: "nada" }, c)).text).not.toContain("PF-1 (PF-1 · Endpoint)");
   });
 
   it("aba do Codex: read_session traz o último pedido e a última resposta; send_to_session fala com o Codex", async () => {
-    const codex: Session = { id: "cx", projectId: "p1", title: "Plano no Codex", status: "finished", branch: "feature/x", cwd: "c", agent: "codex", summary: "Escreva o plano", lastMessage: "Plano em docs/plano.md" };
+    const codex: Session = { id: "cx", projectId: "p2", title: "Plano no Codex", status: "finished", branch: "feature/x", cwd: "c", agent: "codex", summary: "Escreva o plano", lastMessage: "Plano em docs/plano.md" };
     const sendText = vi.fn(async () => {});
-    const c = ctx({ sessions: [...sessions, codex], sendText, transcript: () => [] });
+    const c = ctx({ sessions: [...sessions, codex], sendText, confirmRead: async () => true, transcript: () => [] });
     const r = await runTool("read_session", { session: "codex" }, c);
+    if (!EDITION.codex) {
+      expect(r.ok).toBe(false);
+      expect((await runTool("send_to_session", { session_id: "cx", message: "test" }, c)).ok).toBe(false);
+      expect(sendText).not.toHaveBeenCalled();
+      return;
+    }
     expect(r.text).toContain('"agent": "Codex"');
     expect(r.text).toContain("Último pedido: Escreva o plano\n\nÚltima resposta do Codex:\nPlano em docs/plano.md");
     const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
@@ -351,7 +427,7 @@ describe("ferramentas", () => {
 
   it("send_to_session só com a sessão parada, marcando a origem", async () => {
     const sendText = vi.fn(async () => {});
-    const mk = (status: Session["status"]): Session => ({ id: "alvo", projectId: "p1", title: "Alvo", status, branch: null, cwd: "c" });
+    const mk = (status: Session["status"]): Session => ({ id: "alvo", projectId: "p2", title: "Alvo", status, branch: null, cwd: "c" });
     const c = (status: Session["status"]) => ctx({ sessions: [...sessions, mk(status)], sendText });
     expect((await runTool("send_to_session", { session: "Alvo", message: "contrato mudou" }, c("finished"))).ok).toBe(true);
     expect(sendText).toHaveBeenCalledWith("alvo", "[Mensagem da aba API, pelo Maestro]\ncontrato mudou", "s1");
@@ -385,8 +461,9 @@ describe("ferramentas", () => {
     }
     expect(sendText).not.toHaveBeenCalled();
     expect((await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [coord, revoked, fresh], sendText }))).ok).toBe(true);
-    // Com a concessão valendo, também.
-    expect((await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [coord, maestro, old], sendText }))).ok).toBe(true);
+    // As duas pontas precisam ter aplicado a autorização.
+    expect((await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [coord, maestro, old], sendText }))).ok).toBe(false);
+    expect((await runTool("send_to_session", { session: "Aba", message: "x" }, ctx({ sessionId: "co", sessions: [staleSource, maestro, old], sendText }))).ok).toBe(true);
   });
 
   it("commit_info dá o começo do commit com a sigla e o tempo, e zera depois do commit", async () => {
@@ -404,7 +481,7 @@ describe("ferramentas", () => {
 
   it("close_task pede ao usuário e não fecha a própria sessão", async () => {
     const requestClose = vi.fn(async () => "Sessão fechada.");
-    const c = ctx({ sessions: [...sessions, { id: "x", projectId: "p1", title: "Velha", status: "idle", branch: null, cwd: "c" }], requestClose });
+    const c = ctx({ sessions: [...sessions, { id: "x", projectId: "p2", title: "Velha", status: "idle", branch: null, cwd: "c" }], requestClose });
     expect(await runTool("close_task", { session: "velha" }, c)).toEqual({ ok: true, text: "Sessão fechada." });
     expect((await runTool("close_task", { session: "API" }, c)).ok).toBe(false);
     expect(requestClose).toHaveBeenCalledTimes(1);
@@ -440,7 +517,7 @@ describe("ferramentas", () => {
   it("list_sessions marca a sessão que chamou e rename_session renomeia", async () => {
     const c = ctx();
     const list = JSON.parse((await runTool("list_sessions", {}, c)).text);
-    expect(list[0]).toMatchObject({ project: "service-sheet-api", title: "API", status: "Trabalhando", thisSession: true });
+    expect(list[0]).toMatchObject({ id: "s1", title: "API", status: "Trabalhando", thisSession: true });
     expect((await runTool("rename_session", { title: " Nova " }, c)).ok).toBe(true);
     expect(c.renameSession).toHaveBeenCalledWith("s1", "Nova");
     expect((await runTool("outra", {}, c)).ok).toBe(false);

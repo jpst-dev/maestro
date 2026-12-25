@@ -59,14 +59,16 @@ const NEEDS_USER_PT = "push, abrir MR/PR, gravar em ambiente compartilhado, muda
 /** Como a aba aparece na marca do send_to_session ("[Mensagem da aba X, pelo Maestro]"). */
 export const originLabel = (s: Session) => (s.card ? `${s.card.key} (${s.title})` : s.title);
 
-export type GrantSpec = { autoMode: { environment: string[]; allow: string[]; hard_deny: string[] }; systemPrompt: string };
+export type GrantSpec = { coordinator: string; approvedAt: number; autoMode: { environment: string[]; allow: string[]; hard_deny: string[] }; systemPrompt: string };
 
 const day = (ms: number) => new Date(ms).toLocaleDateString("pt-BR");
 
 /** O maestro dono da concessão que vale para a sessão, se houver. */
 function grantOwner(s: Session, sessions: Session[]): Session | null {
-  const key = s.work?.key;
-  return sessions.find((m) => m.kind === "maestro" && m.grant && (m.grant.coordinator === s.id || (key && m.work?.key === key))) ?? null;
+  if (s.work?.kind !== "pdd" || !s.work.key) return null;
+  const key = s.work.key;
+  const owners = sessions.filter(m => m.kind === "maestro" && m.grant && m.work?.kind === "pdd" && m.work.key === key);
+  return owners.length === 1 ? owners[0] : null;
 }
 
 /** Configuração da concessão para o Claude desta sessão (null: nenhuma). */
@@ -76,7 +78,8 @@ export function grantFor(s: Session, sessions: Session[]): GrantSpec | null {
   const pdd = owner?.work?.key;
   if (!grant || !pdd) return null;
   const coordinator = sessions.find((x) => x.id === grant.coordinator);
-  if (!coordinator) return null;
+  if (coordinator?.work?.kind !== "pdd" || coordinator.work.key !== pdd) return null;
+  const scope = { coordinator: coordinator.id, approvedAt: grant.at };
   const origin = originLabel(coordinator);
   const mark = `[Mensagem da aba ${origin}, pelo Maestro]`;
   const tabs = grant.items.filter((i) => GRANT_ITEMS[i].who === "tabs");
@@ -92,6 +95,7 @@ export function grantFor(s: Session, sessions: Session[]): GrantSpec | null {
       ...(own.length ? [`In PDD ${pdd}: ${en(own)}. ${since}`] : []),
     ];
     return {
+      ...scope,
       autoMode: {
         environment: [`This session coordinates PDD ${pdd} in the Maestro app and sends work to the PDD's sessions with send_to_session. ${shared}`],
         allow,
@@ -108,6 +112,7 @@ export function grantFor(s: Session, sessions: Session[]): GrantSpec | null {
   if (s.kind === "maestro" || s.work?.key !== pdd) return null;
   const where = [`folder ${s.cwd}`, s.branch ? `branch ${s.branch}` : null].filter(Boolean).join(", ");
   return {
+    ...scope,
     autoMode: {
       environment: [`This session works on PDD ${pdd} in the Maestro app (${where}). The PDD coordinator is the session "${origin}". ${shared}`],
       allow: tabs.length
@@ -130,7 +135,7 @@ export const grantStamp = (spec: GrantSpec | null) => (spec ? JSON.stringify(spe
 /** Sessões do PDD que a concessão alcança: a coordenadora e as abas do PDD. */
 export function grantSessions(maestro: Session, sessions: Session[], coordinator: string | null): Session[] {
   const key = maestro.work?.key;
-  return sessions.filter((s) => s.id === coordinator || (s.kind !== "maestro" && !!key && s.work?.key === key));
+  return sessions.filter(s => s.work?.kind === "pdd" && !!key && s.work.key === key && (s.id === coordinator || s.kind !== "maestro"));
 }
 
 /** Uma resposta atrasada não atualiza o terminal que substituiu o original. */
@@ -153,19 +158,38 @@ export function grantDiffers(s: Session, sessions: Session[]): boolean {
 export const staleGrant = (s: Session, sessions: Session[]) =>
   !!(s.grantApplied || s.grantOpening) && grantDiffers(s, sessions);
 
+export function canTransfer(from: Session, to: Session, sessions: Session[]) {
+  const owner = grantOwner(to, sessions);
+  const grant = owner?.grant;
+  const delegated = !!grant && grant.coordinator === from.id && !!owner?.work?.key &&
+    from.work?.kind === "pdd" && from.work.key === owner.work.key && to.work?.key === owner.work.key &&
+    grant.items.some(item => GRANT_ITEMS[item].who === "tabs") && to.kind !== "maestro";
+  if (delegated) return [from, to].every(s => {
+    const desired = grantStamp(grantFor(s, sessions));
+    return !!desired && s.grantApplied === desired && s.grantOpening === undefined && !s.grantRetry;
+  });
+  if (from.projectId !== to.projectId || from.kind === "maestro" || to.kind === "maestro") return false;
+  return !grant || grant.coordinator === to.id || !grant.items.some(item => GRANT_ITEMS[item].who === "tabs");
+}
+
 /** A autorização e os dois processos precisam continuar os mesmos até o Enter. */
 export function transferGuard(fromId: string, toId: string, initial: Session[]) {
   const endpoints = [fromId, toId].map((id) => {
     const start = initial.find((s) => s.id === id);
     return { id, start, stamp: start && grantStamp(grantFor(start, initial)) };
   });
-  return (sessions: Session[]) => endpoints.every(({ id, start, stamp }) => {
-    const now = sessions.find((s) => s.id === id);
-    if (!start || !now || now.restarts !== start.restarts || now.claudeSession !== start.claudeSession ||
-        now.grantOpening !== undefined || now.grantRetry || now.status === "paused" || now.status === "exited") return false;
-    if (id === toId && (now.status === "working" || now.status === "input" || now.pendingFeedback || now.deliveryIssue === "uncertain")) return false;
-    return !staleGrant(now, sessions) && grantStamp(grantFor(now, sessions)) === stamp;
-  });
+  return (sessions: Session[]) => {
+    const from = sessions.find(s => s.id === fromId);
+    const to = sessions.find(s => s.id === toId);
+    return !!from && !!to && canTransfer(from, to, sessions) && endpoints.every(({ id, start, stamp }) => {
+      const now = id === fromId ? from : to;
+      if (!start || start.projectId !== now.projectId || start.cwd !== now.cwd || start.work?.key !== now.work?.key ||
+          now.restarts !== start.restarts || now.claudeSession !== start.claudeSession || now.grantOpening !== undefined ||
+          now.grantRetry || now.status === "paused" || now.status === "exited") return false;
+      if (id === toId && (now.status === "working" || now.status === "input" || now.pendingFeedback || now.deliveryIssue === "uncertain")) return false;
+      return (now.grantApplied ?? "") === stamp && grantStamp(grantFor(now, sessions)) === stamp;
+    });
+  };
 }
 
 /** SessionEnd pode deixar o shell vivo. Só o fim do PTY libera a reabertura. */

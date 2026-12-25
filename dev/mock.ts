@@ -165,6 +165,9 @@ if (has("retomar")) {
     { id: "b2", projectId: "p2", work: { key: "PF-94400", kind: "bug" }, parent: "PF-94400", card: { key: "PF-94533", url: "https://me.pro.mercadoe.rocks/pf-94533" }, title: "PF-94533 · [service-sheet-api] Flag Emissor", branch: "feature/PF-94533", cwd: "C:/wt/PF-94533/service-sheet-api", worktreePath: "C:/wt/PF-94533/service-sheet-api", claudeSession: "c-b2" },
   ];
 }
+if (params.has("close-test")) {
+  store.settings = { ...(store.settings as object), onboarded: true, resumeMode: "all" };
+}
 // ?retomar&comentarios: MRs do GitLab com fios de revisão abertos (retorno dos comentários do MR).
 if (has("comentarios")) {
   const T = (id: string, author: string, path: string | null, line: number | null, body: string, lastNote: number, replies = 0) =>
@@ -1131,7 +1134,7 @@ mockIPC(
       // Resposta das ferramentas do MCP do app (ex.: create_task): fica em window.__mcpReplies.
       case "mcp_claim":
       case "mcp_current":
-        return true;
+        return !(window as any).__expiredCall;
       case "mcp_respond":
         ((window as any).__mcpReplies ??= []).push({ requestId: a.requestId, ok: a.ok, text: a.text });
         return null;
@@ -1212,6 +1215,12 @@ mockIPC(
         return params.has("arquivar-risco") ? { exists: true, extra: 1, commits: ["9c1d2e3 Ajusta o gap do card"] } : { exists: true, extra: 0, commits: [] };
       case "branch_delete_merged":
         return true;
+      case "worktree_identity":
+        return { path: a.path, branch: a.branch };
+      case "worktree_reserve":
+        return "fixture-reservation";
+      case "worktree_release":
+      case "worktree_wait":
       case "worktree_remove":
         return null;
       // window.__failWorktree = "msg": a criação da worktree falha (ver o erro da aba).
@@ -1241,7 +1250,8 @@ mockIPC(
         const text = r
           ? `\x1b[2m$ claude --resume ${r.sessionId}${r.model ? ` --model ${r.model}` : ""}${r.effort ? ` --effort ${r.effort}` : ""}${r.permissionMode ? ` --permission-mode ${r.permissionMode}` : ""}\x1b[0m\r\n${grant}\r\n` + banner(a.cwd)
           : grant + banner(a.cwd);
-        setTimeout(() => emit("pty://output", { id: a.id, data: text }), 50);
+        const composer = params.has("automacoes") ? "\r\n──────\r\n❯ \r\n──────\x1b[1A\r\x1b[2C" : "";
+        setTimeout(() => emit("pty://output", { id: a.id, data: text + composer }), 50);
         // ?vitrine&central: oito sessões, uma aprovação, um CI falho e um resultado novo.
         if (vitrine && params.has("central") && a.id === "v1") {
           setTimeout(async () => {
@@ -1251,19 +1261,24 @@ mockIPC(
         }
         if (vitrine && params.has("central") && a.id === "v7")
           setTimeout(() => window.preview.activity("v7", "finished", "Atualização concluída"), 350);
-        if (r) setTimeout(() => emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId }), 120);
+        if (r) setTimeout(async () => {
+          await emit("pty://activity", { id: a.id, status: "idle", summary: null, tool: null, subagents: 0, error: null, claudeSession: r.sessionId });
+          ((window as any).__resumed ??= []).push(a.id);
+        }, 120);
         if (demo && DEMO[a.id]) setTimeout(DEMO[a.id], 400);
         return true;
       }
       case "__unused_pty_spawn":
         return null;
       case "pty_kill":
+        if (params.has("stop-fails")) throw "Terminal ainda aberto";
         setTimeout(() => emit("pty://exit", { id: a.id, launch: a.launch }), 30);
         return null;
       case "pty_write": {
         // window.__writeFails = true recusa o que a pessoa manda ao terminal.
         if (!a.automatic && (window as any).__writeFails) throw "sessão não encontrada";
         if (a.automatic && automationsPaused) throw "As automações estão pausadas.";
+        if (params.has("automacoes") && a.automatic) emit("pty://output", { id: a.id, data: a.data === "\r" ? "\r\x1b[K❯ " : "[texto colado]" });
         if (params.has("automacoes")) ((window as any).__ruleWrites ??= []).push({ id: a.id, data: a.data });
         // Shift+Tab: avança o modo e redesenha o rodapé, como o Claude Code.
         if (a.data === "\x1b[Z") {

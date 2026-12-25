@@ -104,13 +104,13 @@ function fixedPrompt(key: string, focus: string | null): string {
     "   - abra as abas marcadas com create_task: project = o repositório, from = a chave da tarefa, parent = a história, where e base como na tabela, e instructions com o escopo daquele repositório, o que não é com ele e o caminho completo do contrato.md.",
     "",
     "Pergunte sempre, mesmo depois do ok: antes de clonar um repositório novo (add_project), de editar ou cancelar um card que já existe, de mudar o escopo de uma aba filha que está trabalhando e de mudar status de card.",
-    "Não precisa perguntar para ler, comparar, escrever nesta pasta e mandar avisos informativos às abas filhas (send_to_session).",
+    "Você pode ler, comparar e escrever nesta pasta. Use send_to_session apenas como coordenador com concessão aplicada nas duas abas e dentro do escopo autorizado. Sem concessão, apresente o aviso aqui.",
     "Regra: não edite código. Você lê os repositórios e escreve só nesta pasta (o PDD.md é do app; o contrato.md e suas notas são seus).",
   ].join("\n");
 }
 
 describe("modelo do maestro", () => {
-  it("o padrão gera exatamente o texto de antes, com e sem história em foco", () => {
+  it("o padrão explica os limites da concessão, com e sem história em foco", () => {
     expect(maestroPrompt("PI-5877", null)).toBe(fixedPrompt("PI-5877", null));
     expect(maestroPrompt("PI-5877", "PI-6024")).toBe(fixedPrompt("PI-5877", "PI-6024"));
     // Sem modelo salvo (ou com ele em branco), vale o padrão: é a restauração.

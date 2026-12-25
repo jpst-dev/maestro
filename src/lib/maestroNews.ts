@@ -50,7 +50,7 @@ export function newsMessage(pdd: string, news: MaestroNews[]): string | null {
   if (!news.length) return null;
   return (
     `Novidades nas abas do PDD ${pdd}:\n${news.map((n) => `- ${n.text}`).join("\n")}\n` +
-    "Veja se alguma outra aba precisa saber disso (por exemplo, um contrato de API que já está no backend) e avise por send_to_session. " +
+    "Use send_to_session apenas como coordenador com concessão aplicada nas duas abas e dentro do escopo autorizado. Sem concessão, apresente o aviso aqui. " +
     "Não mude status de card nem o escopo de uma aba sem me perguntar."
   );
 }

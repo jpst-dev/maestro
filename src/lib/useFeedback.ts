@@ -6,15 +6,16 @@ import { invoke } from "./diagnostics";
 import { canResumeWith, commentsTail, decideFeedback, feedbacksFor, modeOf, nextAuto, type Feedback } from "./feedback";
 import { feedbackTransaction, observeNews, pendingNews, verifyFeedback } from "./feedbackDispatch";
 import { currentReturn, deferredMeproRead, type MeproCard } from "./mepro";
-import { DRAFT_MESSAGE } from "./feedbackDelivery";
+import { DRAFT_MESSAGE, refusedBeforeWrite } from "./feedbackDelivery";
 import { openRequests } from "./permissions";
 import { resumeWithFollowup } from "./restore";
 import { saveSessions, type Settings } from "./storage";
-import { terminalDraft, terminalLaunch } from "./terminals";
+import { hasTrustCue, parseTerminalPrompt } from "./chat";
+import { terminalDraft, terminalLaunch, terminalScreen } from "./terminals";
 
 import { message } from "@tauri-apps/plugin-dialog";
 import { confirmScope, type RuleBook } from "./automationApi";
-import { heldMode, PAUSED } from "./automationPause";
+import { heldMode } from "./automationPause";
 import { feedbackPolicy, handledInAnotherSession } from "./ruleRuntime";
 import { safeRequest, type Rule } from "./rulePolicy";
 
@@ -176,6 +177,7 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
         const s = now.sessions.find((x) => x.id === id);
         if (notice.origin !== "pdd" && notice.fb.kind === "mepro" && now.meproAccount !== initial.meproAccount) return false;
         if ((automaticReturn || (custom && notice.origin !== "pdd" && notice.fb.kind === "mepro")) && (!s || !now.settings.meproUrl || !currentReturn(s, now.cards))) return false;
+        if (automatic && (now.held || !launch || terminalLaunch(id) !== launch || hasTrustCue(terminalScreen(id)) || parseTerminalPrompt(terminalScreen(id)))) return false;
         if (!verified || !s || openRequests(id).length || mode() !== startMode) return false;
         if (now.book !== initial.book || s.projectId !== start.projectId) return false;
         if (notice.origin === "pdd" && now.meproAccount !== initial.meproAccount) return false;
@@ -196,11 +198,11 @@ export function useFeedback(snapshot: Snapshot, setSessions: Dispatch<SetStateAc
       write: (data) => invoke("pty_write", { id, launch, data, automatic }),
       enter: () => invoke("pty_write", { id, launch, data: "\r", automatic }),
       refused: (error) => {
-        if (error !== PAUSED) return false;
+        if (!refusedBeforeWrite(error)) return false;
         verified = false;
         return true;
       },
-      screenDraft: () => terminalDraft(id),
+      screenDraft: () => terminalDraft(id, automatic),
     }).then(result => {
       if (result === "draft") {
         if (notice.origin === "manual") void message(DRAFT_MESSAGE, { title: "Maestro" });

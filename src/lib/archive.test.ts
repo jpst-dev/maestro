@@ -21,6 +21,12 @@ describe("canArchive", () => {
 });
 
 describe("archivePlan", () => {
+  it("preserves a clean checkout and its branch when exit evidence is missing", () => {
+    const plan = archivePlan(wt, clean, { exists: true, extra: 0, commits: [] }, "Sem prova de saída");
+    expect(plan).toMatchObject({ removeWorktree: false, deleteBranch: false, note: "Sem prova de saída" });
+    expect(plan.steps.map(s => s.done)).toEqual([true, false, false]);
+  });
+
   it("tudo limpo: remove a worktree e apaga a branch", () => {
     const p = archivePlan(wt, clean, { exists: true, extra: 0, commits: [] });
     expect([p.removeWorktree, p.deleteBranch, p.note]).toEqual([true, true, null]);

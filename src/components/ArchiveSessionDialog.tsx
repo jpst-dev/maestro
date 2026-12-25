@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "../lib/diagnostics";
 import type { Session } from "../types";
 import { crKind, crRef, type ChangeRequest } from "../lib/board";
-import { archivePlan, type ArchivePlan, type BranchCheck } from "../lib/archive";
+import { ArchiveScriptError, type ArchiveDecision, archivePlan, type ArchivePlan, type BranchCheck } from "../lib/archive";
 import type { Safety } from "../lib/safety";
 
 type Props = {
@@ -12,7 +12,7 @@ type Props = {
   mainPath: string;
   /** O card é do ME.PRO: avisa que o status dele não muda. */
   meproCard: string | null;
-  onConfirm: (plan: ArchivePlan) => Promise<void>;
+  onConfirm: (plan: ArchivePlan, decision?: ArchiveDecision) => Promise<void>;
   onCancel: () => void;
 };
 
@@ -27,6 +27,7 @@ export function ArchiveSessionDialog({ session, cr, mainPath, meproCard, onConfi
   const [branch, setBranch] = useState<BranchCheck | null | undefined>(session.worktreePath && session.branch ? undefined : null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scriptIssue, setScriptIssue] = useState<ArchiveScriptError["outcome"]>();
 
   useEffect(() => {
     ref.current?.showModal();
@@ -44,20 +45,28 @@ export function ArchiveSessionDialog({ session, cr, mainPath, meproCard, onConfi
   const loading = safety === undefined || branch === undefined;
   const plan = loading ? null : archivePlan(session, safety, branch);
 
-  const run = async () => {
+  const run = async (keep = false, decision?: ArchiveDecision) => {
     if (!plan) return;
     setBusy(true);
     setError(null);
     try {
-      await onConfirm(plan);
+      await onConfirm(keep ? archivePlan(session, safety ?? null, branch ?? null, "A pessoa escolheu manter a pasta e a branch.") : plan, decision);
     } catch (e) {
+      setScriptIssue(e instanceof ArchiveScriptError ? e.outcome : undefined);
       setError(String(e));
       setBusy(false);
     }
   };
 
   return (
-    <dialog ref={ref} className="dialog dialog-scroll archive-dialog" onClose={onCancel}>
+    <dialog ref={ref} className="dialog dialog-scroll archive-dialog" onCancel={e => { if (busy) e.preventDefault(); }}
+      onKeyDown={e => { if (busy && e.key === "Escape") e.preventDefault(); }}
+      onClose={e => {
+        const dialog = e.currentTarget;
+        if (ref.current !== dialog || !dialog.isConnected || dialog.open) return;
+        if (busy) dialog.showModal();
+        else onCancel();
+      }}>
       <h2>Arquivar “{session.title}”</h2>
       <p className="muted">
         O {crKind(cr.provider)} <span className="mono">{crRef(cr)}</span> já entrou. Arquivar tira a sessão da lista e guarda um registro em
@@ -88,6 +97,8 @@ export function ArchiveSessionDialog({ session, cr, mainPath, meproCard, onConfi
         </ul>
       )}
       {meproCard && <p className="muted small">O card {meproCard} no ME.PRO não muda: depois do merge ele segue com o QA.</p>}
+      {scriptIssue === "timeout" && <p className="muted">A limpeza aguarda a saída dos processos. Confira o resultado antes de remover a pasta.</p>}
+      {scriptIssue === "failed" && <p className="muted">O script falhou. Se remover sem ele, você pode perder arquivos que seriam copiados.</p>}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -97,9 +108,21 @@ export function ArchiveSessionDialog({ session, cr, mainPath, meproCard, onConfi
         <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
           Cancelar
         </button>
-        <button type="button" className="btn btn-accent" onClick={run} disabled={busy || !plan} autoFocus>
+        {plan?.removeWorktree && (
+          <button type="button" className="btn btn-ghost" onClick={() => run(true)} disabled={busy}>
+            Arquivar e manter a worktree
+          </button>
+        )}
+        {scriptIssue && plan?.removeWorktree ? <>
+          {scriptIssue === "failed" && <button type="button" className="btn btn-accent" onClick={() => run(false, "retry")} disabled={busy}>
+            Rodar de novo
+          </button>}
+          <button type="button" className="btn btn-danger" onClick={() => run(false, "skip")} disabled={busy}>
+            Remover sem o script
+          </button>
+        </> : <button type="button" className="btn btn-accent" onClick={() => run()} disabled={busy || !plan} autoFocus>
           {busy ? "Arquivando…" : plan && session.worktreePath && !plan.removeWorktree ? "Arquivar e manter a worktree" : "Arquivar e limpar"}
-        </button>
+        </button>}
       </div>
     </dialog>
   );

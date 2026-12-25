@@ -249,7 +249,7 @@ pub fn run_script(label: &str, script: &str, cwd: &Path, env: &HashMap<String, S
         c.arg(&file);
         c
     };
-    let result = cmd.current_dir(cwd).envs(env).output();
+    let result = crate::worktree_close::script_output(cmd.current_dir(cwd).envs(env), cwd);
     for ext in ["sh", "cmd"] {
         let _ = std::fs::remove_file(tmp.with_extension(ext));
     }
@@ -264,11 +264,15 @@ fn unique() -> u128 {
 /// Roda o `scripts.archive` antes de remover a worktree. Se falhar, a
 /// remoção espera a pessoa decidir.
 #[tauri::command(async)]
-pub fn worktree_archive(main: String, worktree: String, script: String, env: Option<HashMap<String, String>>) -> Result<(), String> {
-    let (main, wt) = (Path::new(&main), Path::new(&worktree));
-    let mut all = env.unwrap_or_default();
-    all.extend(script_env(main, wt));
-    run_script("O script de arquivamento (scripts.archive)", &script, wt, &all)
+pub fn worktree_archive(window: tauri::WebviewWindow, state: tauri::State<'_, crate::mcp::McpState>, token: String, main: String, worktree: String, script: String, env: Option<HashMap<String, String>>) -> Result<(), String> {
+    let archive = crate::worktree_close::check(window.label(), &token, &state, &main, &worktree, false)?
+        .ok_or("Reserva de arquivamento inválida.")?;
+    archive.run(std::time::Duration::from_secs(120), move || {
+        let (main, wt) = (Path::new(&main), Path::new(&worktree));
+        let mut all = env.unwrap_or_default();
+        all.extend(script_env(main, wt));
+        run_script("O script de arquivamento (scripts.archive)", &script, wt, &all)
+    })
 }
 
 #[cfg(test)]

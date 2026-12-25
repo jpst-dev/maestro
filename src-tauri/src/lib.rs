@@ -47,8 +47,10 @@ mod templates;
 mod transcript;
 mod update;
 mod workspace;
+mod worktree_close;
 
 fn close_terminals(manager: &impl tauri::Manager<tauri::Wry>, label: &str) {
+    worktree_close::release(label, None);
     manager.state::<mcp::McpState>().close_window(label);
     manager.state::<pty::PtyManager>().close_window(label);
 }
@@ -142,7 +144,11 @@ pub fn run() {
             git::worktree_list,
             git::worktree_create,
             git::worktree_is_dirty,
-            git::worktree_remove,
+            worktree_close::worktree_identity,
+            worktree_close::worktree_reserve,
+            worktree_close::worktree_release,
+            worktree_close::worktree_wait,
+            worktree_close::worktree_remove,
             git::branch_check,
             git::branch_delete_merged,
             prepare::worktree_prepare,
@@ -255,7 +261,8 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 use tauri::Manager;
-                app.state::<pty::PtyManager>().finish_closing();
+                app.state::<pty::PtyManager>().shutdown();
+                worktree_close::finish_closing();
             }
         });
 }

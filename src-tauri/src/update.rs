@@ -8,12 +8,17 @@
 //! pacote que não daria para conferir.
 
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[derive(Default)]
-pub struct Pending(Mutex<Option<Update>>);
+pub struct Pending(Mutex<Option<PendingUpdate>>);
+
+struct PendingUpdate {
+    update: Update,
+    shutdown: Arc<AtomicBool>,
+}
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct UpdateInfo {
@@ -61,6 +66,26 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, pending: State<'_, Pend
     if pubkey(&app).is_none() {
         return Err("A atualização automática não está configurada nesta versão.".into());
     }
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let builder = app.updater_builder();
+    #[cfg(windows)]
+    let builder = {
+        let app = app.clone();
+        let shutdown = shutdown.clone();
+        builder.on_before_exit(move || {
+            shutdown.store(true, Ordering::Release);
+            // The Windows updater calls process::exit. Preserve Tauri's original
+            // cleanup hook after revoking all windows and joining the PTYs.
+            let terminals = app.state::<crate::pty::PtyManager>();
+            for label in app.webview_windows().keys() {
+                crate::worktree_close::release(label, None);
+                app.state::<crate::mcp::McpState>().close_window(label);
+            }
+            terminals.shutdown();
+            crate::worktree_close::finish_closing();
+            app.cleanup_before_exit();
+        })
+    };
     let updater = if channel.as_deref() == Some("beta") {
         let urls = endpoints(&app)
             .iter()
@@ -70,9 +95,9 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, pending: State<'_, Pend
         if urls.is_empty() {
             return Err("O canal Beta não está configurado nesta versão.".into());
         }
-        app.updater_builder().endpoints(urls).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?
+        builder.endpoints(urls).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?
     } else {
-        app.updater().map_err(|e| e.to_string())?
+        builder.build().map_err(|e| e.to_string())?
     };
     let found = updater.check().await.map_err(|e| format!("Não deu para procurar atualização: {e}"))?;
     let info = found.as_ref().map(|u| UpdateInfo {
@@ -81,7 +106,7 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, pending: State<'_, Pend
         notes: u.body.clone().filter(|b| !b.trim().is_empty()),
         date: u.date.map(|d| d.to_string()),
     });
-    *pending.0.lock().unwrap() = found;
+    *pending.0.lock().unwrap() = found.map(|update| PendingUpdate { update, shutdown });
     Ok(info)
 }
 
@@ -89,10 +114,10 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, pending: State<'_, Pend
 /// depois reinicia o app. No Windows o instalador fecha o app sozinho.
 #[tauri::command]
 pub async fn update_install<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
-    let update = app.state::<Pending>().0.lock().unwrap().take().ok_or("Procure a atualização de novo.")?;
+    let PendingUpdate { update, shutdown } = app.state::<Pending>().0.lock().unwrap().take().ok_or("Procure a atualização de novo.")?;
     let mut downloaded = 0u64;
     let emitter = app.clone();
-    update
+    let result = update
         .download_and_install(
             move |chunk, total| {
                 downloaded += chunk as u64;
@@ -101,13 +126,34 @@ pub async fn update_install<R: Runtime>(app: AppHandle<R>) -> Result<(), String>
             || {},
         )
         .await
-        .map_err(|e| format!("Não deu para instalar a atualização: {e}"))?;
-    app.restart();
+        .map_err(|e| format!("Não deu para instalar a atualização: {e}"));
+    finish_install(result, shutdown.load(Ordering::Acquire), || app.restart())
+}
+
+fn finish_install(result: Result<(), String>, shutdown: bool, restart: impl FnOnce()) -> Result<(), String> {
+    // Download and verification failures leave the app usable. After the Windows
+    // hook ran, its windows are hidden and the terminal manager cannot reopen.
+    if let Err(error) = result {
+        if !shutdown { return Err(error); }
+        crate::log::warn("update", "O instalador não abriu. Reiniciando o Maestro na versão atual.");
+    }
+    restart();
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_failure_recovers_only_after_shutdown() {
+        for (result, shutdown, expected) in [(Err("download"), false, false), (Err("installer"), true, true), (Ok(()), false, true)] {
+            let mut restarted = false;
+            let outcome = finish_install(result.map_err(String::from), shutdown, || restarted = true);
+            assert_eq!(restarted, expected, "{result:?}");
+            if !restarted { assert_eq!(outcome.err().as_deref(), result.err()); }
+        }
+    }
 
     #[test]
     fn beta_endpoint_de_cada_edicao() {

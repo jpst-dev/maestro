@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
 import type { FeedbackMode } from "./feedback";
 import { deliverDelegation, deliverFeedback, forgetDraft, noteTerminalData, noteUserInput, NotSent, typeLine, type DeliveryDeps, type DeliveryRequest, type DeliveryResult } from "./feedbackDelivery";
+import { grantFor, grantStamp } from "./grant";
 import { hasTrustCue } from "./chat";
 import samples from "../../dev/fixtures/claude-code.json";
 import { canDispatch, deliveryUpdate, feedbackTransaction } from "./feedbackDispatch";
@@ -35,12 +36,41 @@ describe("deliverFeedback", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { forgetDraft("a"); vi.useRealTimers(); });
 
+  it.each([false, true])("blocks unknown screen before paste or Enter (after paste %s)", async (after) => {
+    const { bytes, deps } = terminal();
+    const result = deliverDelegation("m", "a", "test", () => [{ ...start, id: "m" }, start],
+      () => false, deps.write, () => after && !bytes.length ? false : null);
+    await vi.runAllTimersAsync();
+    expect(await result).toBe(after ? "uncertain" : "cancelled");
+    expect(bytes).toHaveLength(after ? 1 : 0);
+  });
+
+  it("treats an agent refusal before paste as safe, and after paste as uncertain", async () => {
+    for (const after of [false, true]) {
+      const bytes: string[] = [];
+      const result = deliverDelegation("m", "a", "test", () => [{ ...start, id: "m" }, start], () => false, async data => {
+        if (!after || bytes.length) throw "Agente indisponível. Confira o terminal.";
+        bytes.push(data);
+      }, () => !!bytes.length);
+      await vi.runAllTimersAsync();
+      expect(await result).toBe(after ? "uncertain" : "cancelled");
+    }
+  });
+
+  it("refuses MCP delivery without a screen reader", async () => {
+    const { bytes, deps } = terminal();
+    const result = deliverDelegation("m", "a", "test", () => [{ ...start, id: "m" }, start], () => false, deps.write);
+    await vi.runAllTimersAsync();
+    expect(await result).toBe("cancelled");
+    expect(bytes).toHaveLength(0);
+  });
+
   it("a key pressed during the final MCP check prevents Enter", async () => {
     const { bytes, deps } = terminal();
     const confirmation = gate();
     const check = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(() => confirmation.wait);
     const sessions = [{ ...start, id: "m" }, start];
-    const result = deliverDelegation("m", "a", "texto", () => sessions, () => false, deps.write, undefined, check);
+    const result = deliverDelegation("m", "a", "texto", () => sessions, () => false, deps.write, () => !!bytes.length, check);
     await vi.advanceTimersByTimeAsync(150);
     expect(bytes).toEqual([pasted]);
     expect(check).toHaveBeenCalledTimes(2);
@@ -55,8 +85,9 @@ describe("deliverFeedback", () => {
     const sender: Session = { ...start, id: "m", kind: "maestro", work: { kind: "pdd", key: "T-1" },
       grant: { coordinator: "m", items: ["code"], at: 1 } };
     let sessions = [sender, { ...start, work: sender.work }];
+    sessions = sessions.map(s => ({ ...s, grantApplied: grantStamp(grantFor(s, sessions)) }));
     let screen: string[] = [];
-    const result = deliverDelegation("m", "a", "texto", () => sessions, () => hasTrustCue(screen), deps.write);
+    const result = deliverDelegation("m", "a", "texto", () => sessions, () => hasTrustCue(screen), deps.write, () => !!bytes.length);
     await vi.advanceTimersByTimeAsync(1);
     expect(bytes).toEqual([pasted]);
     if (change === "revogar") sessions = [{ ...sender, grant: null }, sessions[1]];

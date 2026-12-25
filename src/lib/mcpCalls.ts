@@ -11,7 +11,7 @@ export type Call = {
 
 export async function handleCall(
   call: Call,
-  context: (check: CheckCall) => Omit<McpContext, "sessionId">,
+  context: (check: CheckCall, call: Call) => Omit<McpContext, "sessionId">,
   launchOf: (id: string) => string | undefined,
   authorize: (command: "mcp_claim" | "mcp_current") => Promise<boolean>,
   respond: (result: ToolResult) => Promise<void>,
@@ -35,7 +35,7 @@ export async function handleCall(
   let result: ToolResult;
   try {
     await check();
-    result = await runTool(call.tool, call.args ?? {}, { ...context(check), check, sessionId: call.sessionId });
+    result = await runTool(call.tool, call.args ?? {}, { ...context(check, call), check, sessionId: call.sessionId });
   } catch (e) {
     result = { ok: false, text: String(e) };
   }

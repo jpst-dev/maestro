@@ -90,7 +90,7 @@ export function terminalSuggestion(id: string): string | null {
 }
 
 /** Texto digitado e não enviado na caixa do Claude (ver `composerDraft`). */
-export function terminalDraft(id: string): boolean | null {
+export function terminalDraft(id: string, automatic = false): boolean | null {
   const term = registry.get(id)?.term;
   if (!term) return null;
   const buf = term.buffer.active;
@@ -107,7 +107,7 @@ export function terminalDraft(id: string): boolean | null {
     }
     rows.push({ text: line?.translateToString(true) ?? "", typed, cursor });
   }
-  return composerDraft(rows);
+  return composerDraft(rows, automatic ? buf.cursorY : undefined);
 }
 
 export function getTerminal(id: string): Entry {

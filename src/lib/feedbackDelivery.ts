@@ -1,6 +1,9 @@
 import { agentPaste } from "./chat";
 import type { Session } from "../types";
 import { transferGuard } from "./grant";
+import { PAUSED } from "./automationPause";
+
+export const refusedBeforeWrite = (error: unknown) => error === PAUSED || error === "Agente indisponível. Confira o terminal.";
 
 export type DeliveryRequest = {
   id: string;
@@ -90,7 +93,7 @@ export async function typeLine(id: string, data: string, { exited, blocked, writ
   forgetDraft(id);
 }
 
-async function attempt(deps: DeliveryDeps, valid: () => boolean): Promise<DeliveryResult> {
+async function attempt(deps: DeliveryDeps, valid: () => boolean, automatic: boolean): Promise<DeliveryResult> {
   let writing = false;
   try {
     if (!valid()) return "cancelled";
@@ -102,6 +105,7 @@ async function attempt(deps: DeliveryDeps, valid: () => boolean): Promise<Delive
       if (!valid()) return "cancelled";
     }
 
+    if (automatic && deps.screenDraft && deps.screenDraft() !== false) return "cancelled";
     // Uma rejeição do PTY pode ocorrer depois de aceitar parte do texto.
     writing = true;
     try {
@@ -111,7 +115,7 @@ async function attempt(deps: DeliveryDeps, valid: () => boolean): Promise<Delive
     }
     await new Promise<void>((resolve) => setTimeout(resolve, 150));
     if (deps.authorize) await deps.authorize();
-    if (!valid()) return "uncertain";
+    if (!valid() || (automatic && deps.screenDraft && deps.screenDraft() !== true)) return "uncertain";
     await deps.enter();
     return "sent";
   } catch {
@@ -125,21 +129,22 @@ export function deliverDelegation(fromId: string, id: string, text: string, curr
   return deliverFeedback({ id, origin: "mcp" }, {
     prepare: async () => text,
     authorize: check,
+    refused: refusedBeforeWrite,
     valid: () => !blocked() && valid(current()),
     write,
     enter: () => write("\r"),
-    screenDraft,
+    screenDraft: screenDraft ?? (() => null),
   });
 }
 
-export async function deliverFeedback({ id }: DeliveryRequest | { id: string; origin: "mcp" }, deps: DeliveryDeps): Promise<DeliveryResult> {
+export async function deliverFeedback({ id, origin }: DeliveryRequest | { id: string; origin: "mcp" }, deps: DeliveryDeps): Promise<DeliveryResult> {
   if (active.has(id)) return "busy";
   // Nada foi reservado: o aviso continua pendente e sai depois que a caixa esvaziar.
   if (hasDraft(id, deps.screenDraft?.() ?? null)) return "draft";
   const delivery = { interrupted: false };
   active.set(id, delivery);
   try {
-    const result = await attempt(deps, () => !delivery.interrupted && deps.valid());
+    const result = await attempt(deps, () => !delivery.interrupted && deps.valid(), origin !== "manual");
     try {
       await deps.finish?.(result);
       return result;

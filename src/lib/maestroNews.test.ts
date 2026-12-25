@@ -50,6 +50,7 @@ describe("avisos ao maestro", () => {
     const text = newsMessage("PI-1", [{ key: "k", text: "PI-2: MR !41 mergeado" }])!;
     expect(text).toContain("Novidades nas abas do PDD PI-1:\n- PI-2: MR !41 mergeado");
     expect(text).toContain("send_to_session");
+    expect(text).toContain("Sem concessão, apresente o aviso aqui.");
     expect(text).toContain("Não mude status");
   });
 

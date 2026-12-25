@@ -71,6 +71,7 @@ export type ActivityPayload = {
   permissionMode?: string | null;
   /** Última resposta do agente (hook Stop). */
   lastMessage?: string | null;
+  turnId?: string | null;
 };
 
 export type Session = {
@@ -151,6 +152,7 @@ export type Session = {
   view?: SessionView;
   /** CLI da aba: o Codex no lugar do Claude Code (só no terminal). Vazio = Claude. */
   agent?: Agent;
+  turnId?: string | null;
   /** Última resposta do agente (hook Stop), para outra aba ler pelo read_session. */
   lastMessage?: string | null;
   /** Aba maestro: coordena um PDD inteiro, na pasta do PDD. */

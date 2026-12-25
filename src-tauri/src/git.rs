@@ -249,8 +249,7 @@ pub fn worktree_is_dirty(path: String) -> Result<bool, String> {
 /// Antes, desfaz os links da receita (`links`), para o git não seguir uma
 /// junction e apagar o conteúdo do checkout principal. Depois, apaga a
 /// pasta da tarefa (`root`) se tiver ficado vazia.
-#[tauri::command]
-pub fn worktree_remove(repo: String, path: String, force: bool, links: Option<Vec<String>>, root: Option<String>) -> Result<(), String> {
+pub(crate) fn remove_checkout(repo: String, path: String, force: bool, links: Option<Vec<String>>, root: Option<String>) -> Result<(), String> {
     crate::prepare::remove_links(Path::new(&path), &links.unwrap_or_default());
     let mut args = vec!["worktree", "remove"];
     if force {
@@ -264,7 +263,9 @@ pub fn worktree_remove(repo: String, path: String, force: bool, links: Option<Ve
         if !e.contains("failed to delete") {
             return Err(e);
         }
-        remove_dir_retrying(Path::new(&path)).map_err(|_| e)?;
+        remove_dir_retrying(Path::new(&path)).map_err(|_| format!(
+            "O Git pode ter removido parte da worktree. Confira a pasta {path} e salve os arquivos restantes antes de limpar manualmente.\n{e}"
+        ))?;
     }
     if let Some(root) = root {
         // Só apaga pastas vazias, subindo de dentro da worktree até a raiz.
@@ -283,12 +284,13 @@ pub fn worktree_remove(repo: String, path: String, force: bool, links: Option<Ve
     Ok(())
 }
 
-/// Apaga `dir`, tentando de novo por até 5 s enquanto estiver em uso.
+/// Só a pasta vazia pode sobrar. Nunca apagar arquivos que surgiram após o Git.
 fn remove_dir_retrying(dir: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
-        match std::fs::remove_dir_all(dir) {
+        match std::fs::remove_dir(dir) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => return Err(e),
             Err(_) if tries < 10 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(500));
@@ -358,7 +360,7 @@ pub fn branch_delete_merged(repo: String, branch: String, head: String) -> Resul
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -371,7 +373,7 @@ mod tests {
         }
     }
 
-    fn temp_repo(name: &str) -> PathBuf {
+    pub(crate) fn temp_repo(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("cw-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let repo = base.join("meu-repo");
@@ -396,6 +398,49 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn locked_file_survives_partial_cleanup_with_instructions() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let repo = temp_repo("locked-file");
+        let main = repo.to_string_lossy().into_owned();
+        let wt = worktree_create(main.clone(), "locked".into(), None, None, None, None, None).unwrap();
+        let file = Path::new(&wt.path).join("keep.txt");
+        std::fs::write(&file, "synthetic").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+        let result = remove_checkout(main, wt.path, true, None, None);
+        drop(lock);
+        let content = std::fs::read_to_string(&file);
+        std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+        assert_eq!(content.unwrap(), "synthetic");
+        let err = result.unwrap_err();
+        assert!(err.contains("Confira a pasta"), "{err}");
+    }
+
+    #[test]
+    fn residual_cleanup_preserves_new_files() {
+        let repo = temp_repo("residual");
+        let directory = repo.join("recreated");
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("new.txt");
+        std::fs::write(&file, "keep").unwrap();
+        assert!(remove_dir_retrying(&directory).is_err() && file.is_file());
+        std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn unconfirmed_process_preserves_the_checkout_even_with_force() {
+        let repo = temp_repo("unconfirmed");
+        let main = repo.to_string_lossy().into_owned();
+        let wt = worktree_create(main.clone(), "busy".into(), None, None, None, None, None).unwrap();
+        let sentinel = Path::new(&wt.path).join("keep.txt");
+        std::fs::write(&sentinel, "sample").unwrap();
+        let result = crate::worktree_close::remove("sample", &Default::default(), "missing", &main, &wt.path, ||
+            remove_checkout(main.clone(), wt.path.clone(), true, None, None));
+        assert!(result.is_err() && sentinel.is_file());
+        std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn cria_lista_e_remove_worktree() {
         let repo = temp_repo("ciclo");
         let repo_s = repo.to_string_lossy().into_owned();
@@ -416,8 +461,8 @@ mod tests {
         // Com alteração pendente, só remove com force.
         std::fs::write(Path::new(&wt.path).join("novo.txt"), "x").unwrap();
         assert!(worktree_is_dirty(wt.path.clone()).unwrap());
-        assert!(worktree_remove(repo_s.clone(), wt.path.clone(), false, None, None).is_err());
-        worktree_remove(repo_s.clone(), wt.path.clone(), true, None, None).unwrap();
+        assert!(remove_checkout(repo_s.clone(), wt.path.clone(), false, None, None).is_err());
+        remove_checkout(repo_s.clone(), wt.path.clone(), true, None, None).unwrap();
         assert!(!Path::new(&wt.path).exists());
 
         // A branch continua existindo.
@@ -434,7 +479,7 @@ mod tests {
         // Processo com a worktree como diretório atual, que sai em ~2 s (como o
         // claude logo depois de ser encerrado).
         let mut busy = std::process::Command::new("ping").args(["-n", "3", "127.0.0.1"]).current_dir(&wt.path).stdout(std::process::Stdio::null()).spawn().unwrap();
-        worktree_remove(repo_s.clone(), wt.path.clone(), false, None, None).unwrap();
+        remove_checkout(repo_s.clone(), wt.path.clone(), false, None, None).unwrap();
         let _ = busy.wait();
         assert!(!Path::new(&wt.path).exists());
         assert_eq!(worktree_list(repo_s).unwrap().len(), 1);
@@ -450,7 +495,7 @@ mod tests {
         let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), None, None, None, None).unwrap();
         assert_eq!(wt.branch.as_deref(), Some("feature/PF-123-login"));
         assert!(Path::new(&wt.path).ends_with(Path::new("meu-repo.worktrees").join("PF-123-login")), "{}", wt.path);
-        worktree_remove(repo_s.clone(), wt.path.clone(), true, None, None).unwrap();
+        remove_checkout(repo_s.clone(), wt.path.clone(), true, None, None).unwrap();
 
         // Abrir a branch que já existe, sem criar outra.
         let wt = worktree_create(repo_s.clone(), "PF-123-login".into(), Some("feature/PF-123-login".into()), Some(true), None, None, None).unwrap();
@@ -540,7 +585,7 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         assert!(crate::prepare::is_link(&Path::new(&wt.path).join("packages")));
 
-        worktree_remove(repo_s.clone(), wt.path.clone(), true, Some(vec!["packages".into()]), wt.root.clone()).unwrap();
+        remove_checkout(repo_s.clone(), wt.path.clone(), true, Some(vec!["packages".into()]), wt.root.clone()).unwrap();
         assert!(repo.join("packages/lib/x.dll").exists(), "o checkout principal não pode perder nada");
         assert!(!Path::new(wt.root.as_deref().unwrap()).exists(), "pasta da tarefa vazia é apagada");
         let _ = std::fs::remove_dir_all(repo.parent().unwrap());

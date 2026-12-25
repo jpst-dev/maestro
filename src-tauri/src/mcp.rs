@@ -94,8 +94,13 @@ impl McpState {
         true
     }
 
-    fn current(&self, id: u64, instance: &str, window: &str) -> bool {
+    pub(crate) fn current(&self, id: u64, instance: &str, window: &str) -> bool {
         self.pending.lock().unwrap().get(&id).is_some_and(|p| p.claimed && p.origin.matches(instance, window))
+    }
+
+    pub(crate) fn caller_tab(&self, id: u64, instance: &str, window: &str) -> Option<String> {
+        self.pending.lock().ok()?.get(&id).filter(|p| p.claimed && p.origin.matches(instance, window))
+            .map(|p| p.origin.scope.tab.clone())
     }
 
     fn respond(&self, id: u64, instance: &str, window: &str, answer: Answer) -> bool {
@@ -183,24 +188,26 @@ pub fn tools() -> Value {
         },
         {
             "name": "list_sessions",
-            "description": "Lista as sessões abertas no Maestro: projeto, título, estado, resumo do último pedido, branch, pasta, card do ME.PRO, tarefa mãe (parent), raia no quadro, o agente da aba (Claude ou Codex) e o PR/MR (CI, review, conflito). Use para acompanhar as subtarefas de uma PI.",
+            "description": "Lista ID, título, agente e estado das sessões no escopo permitido. Prefira session_id para selecionar uma aba.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "read_session",
-            "description": "Lê outra sessão do Maestro: estado, PR/MR e as últimas mensagens da conversa (pedidos, respostas e ferramentas usadas; numa aba do Codex, o último pedido e a última resposta). Use para saber em que pé está uma subtarefa antes de responder sobre ela.",
+            "description": "Pede confirmação para ler outra sessão do projeto: estado, PR/MR e as últimas mensagens da conversa (pedidos, respostas e ferramentas usadas; numa aba do Codex, o último pedido e a última resposta). Use para saber em que pé está uma subtarefa antes de responder sobre ela.",
             "inputSchema": { "type": "object", "properties": {
+                "session_id": { "type": "string", "description": "ID exato de list_sessions. Informe apenas session_id ou session." },
                 "session": { "type": "string", "description": "Chave do card (ex.: PF-123), título ou parte do título da sessão." },
                 "last": { "type": "integer", "description": "Quantos itens da conversa trazer (padrão 12, máximo 60)." }
-            }, "required": ["session"] }
+            } }
         },
         {
             "name": "send_to_session",
-            "description": "Manda uma mensagem ao agente de outra sessão (Claude Code ou Codex; veja `agent` em list_sessions). Ela chega colada e marcada como vinda desta aba, e o agente de lá a trata como pedido de outro agente, não do usuário. Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado) ou pedir trabalho que o usuário já aprovou. Não escreva que o usuário autorizou algo: a outra sessão não tem como conferir. O que precisa do usuário (push, abrir MR, gravar em ambiente compartilhado, mudar status de card, usar credenciais) ele pede na própria aba.",
+            "description": "Manda uma mensagem a outra sessão quando o Maestro consegue verificar o agente e a caixa de entrada. Ela chega colada e marcada como vinda desta aba, e o agente de lá a trata como pedido de outro agente, não do usuário. Só funciona com a sessão parada (não trabalhando nem esperando o usuário). Use para avisar uma subtarefa de algo que mudou (ex.: contrato de API combinado) ou pedir trabalho que o usuário já aprovou. Não escreva que o usuário autorizou algo: a outra sessão não tem como conferir. O que precisa do usuário (push, abrir MR, gravar em ambiente compartilhado, mudar status de card, usar credenciais) ele pede na própria aba.",
             "inputSchema": { "type": "object", "properties": {
+                "session_id": { "type": "string", "description": "ID exato de list_sessions. Informe apenas session_id ou session." },
                 "session": { "type": "string", "description": "Chave do card, título ou parte do título da sessão." },
                 "message": { "type": "string", "description": "O texto a mandar." }
-            }, "required": ["session", "message"] }
+            }, "required": ["message"] }
         },
         {
             "name": "commit_info",
@@ -232,8 +239,9 @@ pub fn tools() -> Value {
             "name": "close_task",
             "description": "Pede para fechar outra sessão do Maestro (ex.: subtarefa com MR mergeado). O usuário sempre confirma na janela do app; numa worktree, ele também decide se remove a pasta, depois de o app mostrar o que se perderia. A branch e os commits ficam.",
             "inputSchema": { "type": "object", "properties": {
+                "session_id": { "type": "string", "description": "ID exato de list_sessions. Informe apenas session_id ou session." },
                 "session": { "type": "string", "description": "Chave do card, título ou parte do título da sessão." }
-            }, "required": ["session"] }
+            } }
         },
         {
             "name": "create_task",
@@ -532,6 +540,11 @@ mod tests {
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "commit_info", "mepro_comment", "mr_reply", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
         let tools = list["result"]["tools"].as_array().unwrap();
+        for tool in tools {
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["type"], "object");
+            assert!(schema.get("oneOf").is_none());
+        }
         let create = &tools.iter().find(|t| t["name"] == "create_task").unwrap()["inputSchema"]["properties"];
         assert!(create["base"]["description"].as_str().unwrap().contains("branch padrão do remoto"));
         assert!(create["bug"]["description"].as_str().unwrap().contains("tarefa do projeto sob o Bug"));

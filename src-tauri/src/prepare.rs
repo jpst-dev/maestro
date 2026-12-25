@@ -168,7 +168,7 @@ fn run_command(line: &str, cwd: &Path, env: &HashMap<String, String>) -> Result<
         c.args(["-c", line]);
         c
     };
-    let out = cmd.current_dir(cwd).envs(env).output().map_err(|e| format!("{line}: {e}"))?;
+    let out = crate::worktree_close::script_output(cmd.current_dir(cwd).envs(env), cwd).map_err(|e| format!("{line}: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -298,11 +298,17 @@ pub fn apply(main: &Path, worktree: &Path, recipe: &Recipe, mut report: impl FnM
 /// `worktree://prepare`.
 #[tauri::command]
 pub fn worktree_prepare(app: AppHandle, id: String, main: String, worktree: String, recipe: Recipe) {
+    let usage = crate::worktree_close::enter(&worktree, &id, "prepare");
     std::thread::spawn(move || {
         let emit = |step: &str, done: bool, problems: Vec<String>| {
             let _ = app.emit("worktree://prepare", Progress { id: id.clone(), step: step.into(), done, problems });
         };
+        let usage = match usage {
+            Ok(usage) => usage,
+            Err(e) => return emit("", true, vec![e]),
+        };
         let problems = apply(Path::new(&main), Path::new(&worktree), &recipe, |s| emit(s, false, vec![]));
+        drop(usage);
         emit("", true, problems);
     });
 }
