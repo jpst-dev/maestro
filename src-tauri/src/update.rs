@@ -76,13 +76,11 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, pending: State<'_, Pend
             shutdown.store(true, Ordering::Release);
             // The Windows updater calls process::exit. Preserve Tauri's original
             // cleanup hook after revoking all windows and joining the PTYs.
-            let terminals = app.state::<crate::pty::PtyManager>();
             for label in app.webview_windows().keys() {
                 crate::worktree_close::release(label, None);
                 app.state::<crate::mcp::McpState>().close_window(label);
             }
-            terminals.shutdown();
-            crate::worktree_close::finish_closing();
+            crate::stop_everything(&app.state(), &app.state());
             app.cleanup_before_exit();
         })
     };

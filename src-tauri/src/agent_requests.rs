@@ -7,7 +7,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -22,6 +22,10 @@ const ROUNDS: u8 = 2;
 const DAILY: usize = 10;
 const TOGETHER: usize = 2;
 const KEEP_SECONDS: u64 = 30 * 86_400;
+/// The last reading of the terms, when an answer arrives, never holds the end of a run for longer.
+const READING: Duration = Duration::from_secs(2);
+/// How often a send that waits for the terms looks at the deadline and at a cancellation.
+const PACE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -48,6 +52,8 @@ pub enum Refused {
     Paused,
     /// The answer was authorized for the person only.
     Private,
+    /// The answer has gaps, so only the person may use it.
+    Partial,
     TabBusy,
     /// Another run in the same task, or one that left without proving its end.
     TaskBusy,
@@ -111,7 +117,7 @@ impl Target {
                 Self::Tab(tab) => tab.scope.edition == PERSONAL && tab.scope.tab != origin.scope.tab,
             }
     }
-    fn same(&self, other: &Self) -> bool {
+    pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Isolated(a), Self::Isolated(b)) => a == b,
             (Self::Tab(a), Self::Tab(b)) => a.instance == b.instance,
@@ -180,10 +186,54 @@ pub trait Host: Send + Sync {
     fn current(&self, terms: &Terms) -> Option<Terms>;
 }
 
+/// Why nothing useful came back. Fixed, so the raw text of an agent never reaches the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// Containment does not exist on this system.
+    Unsupported,
+    Login,
+    /// The real policy of the agent is not the required one.
+    Policy,
+    /// The prepared process is not the authorized target.
+    Target,
+    /// The folder is being removed, or can not be protected.
+    Folder,
+    /// The folder is not the authorized one any more.
+    Moved,
+    /// The process could not be created, contained or released.
+    Start,
+    /// The question was not fully delivered.
+    Input,
+    /// The agent wrote more than the limit.
+    Output,
+    /// The agent left with an error.
+    Exit,
+    /// The control stopped the run. The recorded state tells why.
+    Stopped,
+}
+/// What was authorized, to prepare the execution.
+#[derive(Clone)]
+pub struct Order {
+    pub id: String,
+    pub round: u8,
+    pub terms: Terms,
+    pub target: Target,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Done(String),
-    Failed,
+    /// Useful to the person, with what is missing. It never goes back to the origin.
+    Partial(String, Vec<String>),
+    Failed(Cause),
+}
+/// A change that the executor noticed by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The folder is not the authorized one any more.
+    Context,
+    /// Something that was read is different now.
+    Material,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +433,10 @@ struct Job {
     /// Reservation without a proven end.
     held: bool,
     answer: Option<(u8, String)>,
+    /// What is missing in the answer.
+    gaps: Vec<String>,
+    /// Why the last round failed. Only in memory.
+    cause: Option<Cause>,
 }
 impl Job {
     fn open(&self, now: Duration) -> bool {
@@ -415,13 +469,27 @@ impl Job {
         }
         self.stopped.map_or(Ok(()), Err)
     }
-    /// Remembers a change of the authorized terms. A request that has not started ends with it.
+    /// Remembers a change of the authorized terms. A request that has not started ends with it. One
+    /// that is running only stops if the context or the access was lost, and then for good.
     fn observe(&mut self, current: Option<&Terms>) {
-        if current.is_some_and(|now| *now != self.terms) {
-            self.changed = true;
-            if matches!(self.stage, Stage::Proposed | Stage::Approved) {
-                self.stage = Stage::Discarded;
+        let Some(now) = current.filter(|now| **now != self.terms) else {
+            return;
+        };
+        let change = if self.terms.visible(now) {
+            Change::Material
+        } else {
+            Change::Context
+        };
+        self.change(change);
+    }
+    fn change(&mut self, change: Change) {
+        self.changed = true;
+        match self.stage {
+            Stage::Proposed | Stage::Approved => self.stage = Stage::Discarded,
+            Stage::Running if change == Change::Context => {
+                self.stopped.get_or_insert(Refused::Changed);
             }
+            _ => (),
         }
     }
     /// First final reason not to use the authorization any more.
@@ -512,6 +580,10 @@ pub struct Content {
     pub current: bool,
     /// Round and text.
     pub answer: Option<(u8, String)>,
+    /// What is missing in the answer. Empty when it is complete.
+    pub gaps: Vec<String>,
+    /// Why the last round brought no answer, when the executor told.
+    pub cause: Option<Cause>,
 }
 impl Control {
     pub fn new(dir: &Path, clock: Box<dyn Clock>, host: Box<dyn Host>) -> Self {
@@ -548,6 +620,10 @@ impl Control {
             state.job(id)?.observe(current.as_ref());
             return Ok((state, current));
         }
+    }
+    /// Reads the terms now, so that a loss of access is remembered. It may take as long as the disk.
+    pub fn refresh(&self, id: &str) {
+        let _ = self.enter(id).map(drop);
     }
     pub fn propose(&self, origin: &Origin, target: Target, terms: Terms) -> Result<String, Refused> {
         if origin.scope.edition != PERSONAL {
@@ -602,6 +678,8 @@ impl Control {
             changed: false,
             held: false,
             answer: None,
+            gaps: vec![],
+            cause: None,
         };
         state.jobs.insert(id.clone(), job);
         Ok(id)
@@ -655,6 +733,9 @@ impl Control {
         if job.stage != Stage::Closed(Status::Done) || job.held {
             return Err(Refused::NotReady);
         }
+        if !job.gaps.is_empty() {
+            return Err(Refused::Partial);
+        }
         if job.round >= job.terms.rounds {
             return Err(Refused::Rounds);
         }
@@ -699,6 +780,9 @@ impl Control {
         );
         let answer = job.answer.as_ref().filter(|_| kept);
         let (_, text) = answer.ok_or(Refused::NotReady)?;
+        if !job.gaps.is_empty() {
+            return Err(Refused::Partial);
+        }
         if current.is_none() {
             return Err(Refused::Unconfirmed);
         }
@@ -729,6 +813,8 @@ impl Control {
                 terms: job.terms.clone(),
                 current: !job.changed && *now == job.terms,
                 answer: job.answer.clone(),
+                gaps: job.gaps.clone(),
+                cause: job.cause,
             });
         Some(View {
             stage: job.stage,
@@ -736,6 +822,25 @@ impl Control {
             content,
             id,
         })
+    }
+    /// The only use of a reservation, decided right after reading the terms.
+    fn claim(&self, id: &str) -> Result<(Terms, Target), Refused> {
+        let (mut state, current) = self.enter(id)?;
+        let job = state.job(id)?;
+        job.stop(&self.0)?;
+        if job.sent || job.stage != Stage::Running {
+            return Err(Refused::Used);
+        }
+        if !job.origin.active() {
+            job.stopped = Some(Refused::Revoked);
+        } else if job.changed {
+            job.stopped = Some(Refused::Changed);
+        } else if current.is_none() {
+            job.stopped = Some(Refused::Unconfirmed);
+        }
+        job.stopped.map_or(Ok(()), Err)?;
+        job.sent = true;
+        Ok((job.terms.clone(), job.target.clone()))
     }
     /// Recorded state of the consultations of a tab, even from before a restart. Never the answer.
     pub fn history(&self, tab: &str) -> Result<Vec<Row>, Refused> {
@@ -764,6 +869,20 @@ impl Viewer {
     }
 }
 impl Permit {
+    pub fn control(&self) -> Control {
+        self.control.clone()
+    }
+    /// What to prepare. Reading it reserves and authorizes nothing.
+    pub fn order(&self) -> Result<Order, Refused> {
+        let mut state = self.control.state();
+        let job = state.job(&self.id)?;
+        Ok(Order {
+            id: self.id.clone(),
+            round: self.round,
+            terms: job.terms.clone(),
+            target: job.target.clone(),
+        })
+    }
     pub fn reserve(&self) -> Result<Running, Refused> {
         let (mut state, current) = self.control.enter(&self.id)?;
         let control = &self.control.0;
@@ -859,31 +978,34 @@ impl Drop for Permit {
 impl Running {
     /// Last check, right before the external effect. The effect is called at most once.
     /// It receives the target that was authorized, so that no other one can be used.
+    /// The terms are read on another thread: one that does not return must hold neither the deadline
+    /// nor a cancellation. Both are final, so the claim that is left behind finds the run stopped.
     pub fn send<T>(&self, effect: impl FnOnce(&Terms, &Target) -> T) -> Result<T, Refused> {
-        let (mut state, current) = self.control.enter(&self.id)?;
-        let job = state.job(&self.id)?;
-        job.stop(&self.control.0)?;
-        if job.sent || job.stage != Stage::Running {
-            return Err(Refused::Used);
-        }
-        if !job.origin.active() {
-            job.stopped = Some(Refused::Revoked);
-        } else if job.changed {
-            job.stopped = Some(Refused::Changed);
-        } else if current.is_none() {
-            job.stopped = Some(Refused::Unconfirmed);
-        }
-        job.stopped.map_or(Ok(()), Err)?;
-        job.sent = true;
-        let (terms, target) = (job.terms.clone(), job.target.clone());
+        let (control, id) = (self.control.clone(), self.id.clone());
+        let (tx, claimed) = mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(control.claim(&id));
+            })
+            .map_err(|_| Refused::Unconfirmed)?;
+        let (terms, target) = loop {
+            match claimed.recv_timeout(PACE) {
+                Ok(claim) => break claim?,
+                Err(mpsc::RecvTimeoutError::Timeout) => self.check()?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Refused::Unconfirmed),
+            }
+        };
         // Without holding the mutex: a slow send must not prevent a cancellation.
-        drop(state);
         Ok(effect(&terms, &target))
     }
     pub fn check(&self) -> Result<(), Refused> {
         self.control.state().job(&self.id)?.stop(&self.control.0)
     }
+    /// Reads the terms once more: an answer that arrives together with the loss of access is refused.
     pub fn finish(&self, outcome: Outcome) -> Result<(), Refused> {
+        if self.check().is_ok() {
+            self.reread();
+        }
         let mut state = self.control.state();
         let job = state.job(&self.id)?;
         if job.stage != Stage::Running {
@@ -892,10 +1014,18 @@ impl Running {
         let (status, result) = match (job.stop(&self.control.0), outcome) {
             (Err(Refused::Cancelled), _) => (Status::Cancelled, Err(Refused::Cancelled)),
             (Err(reason), _) => (Status::Interrupted, Err(reason)),
-            (_, Outcome::Failed) => (Status::Failed, Ok(())),
+            (_, Outcome::Failed(cause)) => {
+                job.cause = Some(cause);
+                (Status::Failed, Ok(()))
+            }
             _ if !job.sent => (Status::Failed, Err(Refused::NotSent)),
             (_, Outcome::Done(text)) => {
                 job.answer = Some((self.round, text));
+                (Status::Done, Ok(()))
+            }
+            (_, Outcome::Partial(text, gaps)) => {
+                job.answer = Some((self.round, text));
+                job.gaps = gaps;
                 (Status::Done, Ok(()))
             }
         };
@@ -906,6 +1036,25 @@ impl Running {
         }
         state.record(&self.id, self.round, |row| row.state = status);
         result
+    }
+    /// On its own thread, which may stay behind. A reading that does not return counts as one that
+    /// could not be done, and that alone interrupts nothing.
+    fn reread(&self) {
+        let (control, id) = (self.control.clone(), self.id.clone());
+        let (tx, done) = mpsc::channel();
+        let reading = std::thread::Builder::new().spawn(move || {
+            control.refresh(&id);
+            let _ = tx.send(());
+        });
+        if reading.is_ok() {
+            let _ = done.recv_timeout(READING);
+        }
+    }
+    /// What the executor noticed by itself counts like a change that was read.
+    pub fn notice(&self, change: Change) {
+        if let Ok(job) = self.control.state().job(&self.id) {
+            job.change(change);
+        }
     }
     /// Only after proving the end of the whole process tree, or that none was created.
     pub fn ended(mut self) {
@@ -937,4 +1086,4 @@ impl Drop for Running {
 
 #[cfg(test)]
 #[path = "agent_requests_tests.rs"]
-mod tests;
+pub(crate) mod tests;

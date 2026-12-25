@@ -1,6 +1,10 @@
 mod activity;
 #[cfg_attr(not(test), expect(dead_code, reason = "the P3b executor is the first use"))]
 mod agent_requests;
+#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
+mod agent_runner;
+#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
+mod contained;
 mod automation_pause;
 mod automation_policy;
 mod automation_store;
@@ -57,6 +61,14 @@ fn close_terminals(manager: &impl tauri::Manager<tauri::Wry>, label: &str) {
     manager.state::<pty::PtyManager>().close_window(label);
 }
 
+/// Leaving the app and updating it. The consultations hold their folders until the end of their
+/// processes is proven, so they stop before the use of the folders is closed.
+pub(crate) fn stop_everything(consultations: &agent_runner::Runner, terminals: &pty::PtyManager) {
+    consultations.shutdown();
+    terminals.shutdown();
+    worktree_close::finish_closing();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -79,6 +91,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Pending::default())
         .manage(pty::PtyManager::default())
+        .manage(agent_runner::Runner::default())
         .manage(mcp::McpState::default())
         .manage(files::FileIndex::default())
         .manage(workspace::Recovery::default())
@@ -263,8 +276,7 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 use tauri::Manager;
-                app.state::<pty::PtyManager>().shutdown();
-                worktree_close::finish_closing();
+                stop_everything(&app.state(), &app.state());
             }
         });
 }
