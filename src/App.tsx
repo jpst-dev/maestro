@@ -88,6 +88,7 @@ import type { CardDetails } from "./components/CardPane";
 import type { CardPage } from "./lib/cardPage";
 import { cardRows, countCards } from "./lib/cardList";
 import { keepReads, keptStore, writeCard } from "./lib/kept";
+import { cardFeed, keptAnd, touchesTree } from "./lib/cardFeed";
 import { useMyCards } from "./lib/useMyCards";
 import { changeRows, countOpen } from "./lib/mrList";
 import type { MrPage } from "./lib/mrPage";
@@ -254,7 +255,10 @@ export default function App() {
   const [cardConnection, setCardConnection] = useState(0);
   const cardRead = useRef(0);
   const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
-  const myCards = useMyCards(mepro, meproAccount);
+  const feed = useMemo(() => cardFeed(), [meproAccount, mepro]);
+  /** Quando começou a última leitura de cada card das sessões. */
+  const cardReads = useRef<{ connection: number; at: Record<string, number> }>({ connection: 0, at: {} });
+  const myCards = useMyCards(mepro, meproAccount, feed);
   // Conservar os cards na tela, mas suspender ações até confirmar a leitura.
   const verifiedCards = cardError ? NO_CARDS : meproCards;
   const reviewSource = useMemo(() => ({
@@ -580,6 +584,7 @@ export default function App() {
     setCardsAt(0);
     setTrees({});
     setMeproCards({});
+    cardReads.current = { connection: 0, at: {} };
   };
 
   // Pasta escolhida em "Adicionar projeto": um repositório vira projeto na hora;
@@ -960,12 +965,26 @@ export default function App() {
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
 
-  // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: 1 chamada só.
+  // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: só os que mudaram, segundo o feed.
   const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent, s.work?.key]).filter((k): k is string => !!k))].sort().join(",");
-  const refreshCards = useCallback(async (polling = true) => {
+  const refreshCards = useCallback(async (polling = true): Promise<void> => {
     if (!mepro || !meproKeys) return;
     const read = ++cardRead.current;
-    const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys: meproKeys.split(","), polling }).catch(error => {
+    const wanted = meproKeys.split(",");
+    if (polling) {
+      await feed.check();
+      if (read !== cardRead.current) return;
+    }
+    const known = cardReads.current;
+    const keys = polling ? wanted.filter((k) => !feed.fresh(k, known.at[k])) : wanted;
+    if (!keys.length) {
+      setCardError(null);
+      setCardsAt((at) => Math.max(at, feed.checkedAt()));
+      setMeproCards((prev) => keptAnd(prev, wanted, [], {}));
+      return;
+    }
+    const started = Date.now();
+    const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys, polling }).catch(error => {
       if (read !== cardRead.current) return null;
       const issue = meproReadError(error);
       setCardError(issue);
@@ -974,15 +993,19 @@ export default function App() {
         setTrees({});
         setCardConnection(0);
         setCardsAt(0);
+        cardReads.current = { connection: 0, at: {} };
       }
       return null;
     });
     if (!batch || read !== cardRead.current) return;
+    // Parte de uma conta não se junta com parte de outra.
+    if (keys.length < wanted.length && batch.connection !== known.connection) return refreshCards(false);
+    cardReads.current = { connection: batch.connection, at: Object.fromEntries(wanted.map((k) => [k, keys.includes(k) ? started : known.at[k]])) };
     setCardError(null);
     setCardConnection(batch.connection);
-    setCardsAt(Date.now());
+    setCardsAt((at) => (keys.length < wanted.length ? Math.max(at, feed.checkedAt()) : Date.now()));
     const byKey = Object.fromEntries(batch.cards.map((c) => [c.key, c]));
-    setMeproCards(byKey);
+    setMeproCards((prev) => keptAnd(prev, wanted, keys, byKey));
     // Volta do QA ou card reaberto: marca a sessão, que vai para "Precisa de você".
     setSessions((prev) => {
       let changed = false;
@@ -996,14 +1019,17 @@ export default function App() {
       });
       return changed ? next : prev;
     });
-  }, [mepro, meproKeys, meproAccount]);
+  }, [mepro, meproKeys, meproAccount, feed]);
   useEffect(() => {
     refreshCards();
     const timer = window.setInterval(() => refreshCards(), 120_000);
     return () => window.clearInterval(timer);
   }, [refreshCards]);
-  // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral), a cada 2 minutos.
+  // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral): a cada 2 minutos, se algo nela mudou.
   const [trees, setTrees] = useState<Record<string, MeproCard[]>>({});
+  const treesRef = useRef(trees);
+  treesRef.current = trees;
+  const treeReads = useRef<Record<string, number>>({});
   const pddKeys = [...new Set(sessions.flatMap((s) => (s.work?.kind === "pdd" ? [s.work.key] : [])))].sort().join(",");
   useEffect(() => {
     if (!mepro || !pddKeys) { setTreeError(null); setTrees({}); return; }
@@ -1014,9 +1040,15 @@ export default function App() {
       const polling = !manualTreeRead.current;
       manualTreeRead.current = false;
       let warning: ReadIssue | null = null;
+      if (polling) await feed.check();
+      if (!active) return;
       for (const key of pddKeys.split(",")) {
+        const tree = treesRef.current[key];
+        if (polling && tree && feed.settled(treeReads.current[key] ?? 0, touchesTree(key, tree))) continue;
+        const started = Date.now();
         try {
           next[key] = await invoke<MeproCard[]>("mepro_tree", { key, polling });
+          if (active) treeReads.current[key] = started;
         } catch (error) {
           const issue = meproReadError(error);
           if (issue.denied) denied.add(key);
@@ -1030,7 +1062,7 @@ export default function App() {
     load();
     const timer = window.setInterval(load, 120_000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [mepro, pddKeys, meproAccount, retryTrees]);
+  }, [mepro, pddKeys, meproAccount, retryTrees, feed]);
   const retryMepro = () => {
     void refreshCards(false);
     manualTreeRead.current = true;
@@ -2245,7 +2277,7 @@ export default function App() {
                 keptCards.people.clear();
                 keptCards.sprints.clear();
                 taskMoves.forgetStatuses();
-                void myCards.read(false);
+                void myCards.read(false, true);
                 retryMepro();
               }}
               onConnect={() => openSettings("connections")}

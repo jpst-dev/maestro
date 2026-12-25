@@ -333,7 +333,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
     aparece antes da leitura (`src-tauri/src/mepro_kept.rs`): só chave, título, status,
     sprint e pai dos cards abertos, em um arquivo cifrado na pasta local. Esses cards não
     oferecem mudança até o ME.PRO confirmar. A parte que o ME.PRO não entrega é dita pelo nome, com
-    Tentar de novo; nunca vira lista vazia. Toda mudança de status passa por `useTaskMoves`,
+    Tentar de novo; nunca vira lista vazia. A cada dois minutos, uma chamada
+    ao feed do ME.PRO (`lib/cardFeed.ts`, `src-tauri/src/mepro_changes.rs`) diz quais cards
+    mudaram, e só esses são relidos. Sem o feed, vale a leitura de sempre; mesmo com ele, tudo
+    é relido a cada meia hora, e o Atualizar sempre lê. O feed não avisa de MR, build nem
+    deploy: Desenvolvimento segue lido à parte, só em Waiting for Build. Toda mudança de status passa por `useTaskMoves`,
     só vale quando o ME.PRO confirma e tem Desfazer. Ligar dois cards não tem volta pela
     API: o campo avisa antes.
   - **Editar (`CardEdit`, `lib/cardEdit.ts`, `src-tauri/src/mepro_edit.rs`):** o lápis ao

@@ -424,6 +424,39 @@ try {
     await line("PF-8860").getByRole("button", { name: /^Mudar o status/ }).waitFor();
     assert.equal(await line("PF-8860").getByText("Cupom guardado").count(), 0);
     console.log("Saved list on start OK");
+
+    // O feed: sem novidade, o ciclo de dois minutos só pergunta o que mudou; com novidade, relê só o card dela.
+    const timed = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    timed.on("pageerror", (error) => errors.push(error.message));
+    await timed.clock.install();
+    await timed.goto(url.href);
+    await timed.locator(".nav-cards").click();
+    await timed.locator('article [data-card="PF-1234"]').waitFor();
+    const reads = ["mepro_changes", "mepro_cards", "mepro_tree", "mepro_my_cards", "mepro_ancestors", "mepro_card_news"];
+    const cycle = async (setup) => {
+      const before = await timed.evaluate((run) => { if (run) Object.assign(window, run); return { ...window.__calls }; }, setup);
+      await timed.clock.runFor(120_000);
+      const after = await timed.evaluate(() => ({ ...window.__calls }));
+      return reads.map((k) => (after[k] ?? 0) - (before[k] ?? 0));
+    };
+    await cycle();
+    await cycle();
+    assert.deepEqual(await cycle(), [1, 0, 0, 0, 0, 0]);
+    assert.deepEqual(await cycle({ __changes: [{ key: "PF-0000" }] }), [1, 0, 0, 0, 0, 0]);
+    assert.deepEqual(await cycle({ __changes: [{ key: "PF-94533", fields: false }] }), [1, 0, 0, 0, 0, 1]);
+    assert.deepEqual(await cycle({ __changes: [{ key: "PF-1234" }] }), [1, 1, 0, 1, 0, 1]);
+    // Adiado, vale a leitura de sempre; a lista de cards espera os dez minutos dela.
+    const deferred = await cycle({ __feedFails: "MEPRO_READ_DEFERRED" });
+    assert.deepEqual([deferred[0], deferred[1], deferred[2] > 0, deferred[3]], [1, 1, true, 0]);
+    assert.deepEqual(await cycle({ __feedFails: null }), [1, 0, 0, 0, 0, 0]);
+    // O Atualizar não pergunta ao feed: lê tudo.
+    const asked = await timed.evaluate(() => ({ ...window.__calls }));
+    await timed.getByRole("button", { name: /^Atualizar/ }).first().click();
+    await timed.waitForFunction((n) => window.__calls.mepro_card_news > n, asked.mepro_card_news);
+    const refreshed = await timed.evaluate(() => ({ ...window.__calls }));
+    assert(reads.slice(1).every((k) => refreshed[k] > asked[k]) && refreshed.mepro_changes === asked.mepro_changes);
+    await timed.close();
+    console.log("Changes feed OK");
   } else {
     assert.equal(await page.getByRole("button", { name: /Agrupar por|Sprint atual|^Bugs/ }).count(), 0);
     assert.equal(await page.locator("button.card-status").count(), 0);

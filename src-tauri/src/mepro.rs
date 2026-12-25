@@ -4,7 +4,7 @@
 //! do sistema, nunca em arquivo.
 
 use std::time::Duration;
-use crate::{mepro_budget as budget, mepro_kept, mepro_pages as pages};
+use crate::{mepro_budget as budget, mepro_changes, mepro_kept, mepro_pages as pages};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -605,6 +605,13 @@ pub struct CardBatch {
     cards: Vec<Card>,
 }
 
+#[derive(Serialize)]
+pub struct ChangeBatch {
+    connection: u64,
+    #[serde(flatten)]
+    changes: mepro_changes::Changes,
+}
+
 /// Roda fora da thread da interface (as chamadas são bloqueantes).
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     run(false, f).await
@@ -716,6 +723,16 @@ pub async fn mepro_kept_cards(app: tauri::AppHandle) -> Result<Option<mepro_kept
     }).await
 }
 
+/// O que mudou desde o cursor. `skip`: só anda até o fim do feed, sem trazer nada.
+#[tauri::command]
+pub async fn mepro_changes(cursor: Option<String>, skip: bool, polling: Option<bool>) -> Result<ChangeBatch, String> {
+    run(polling.unwrap_or(false), move || {
+        let connection = *connection()?;
+        let changes = mepro_changes::changes(API, &token_for(connection)?, cursor.as_deref(), skip)?;
+        Ok(ChangeBatch { connection, changes })
+    }).await
+}
+
 #[tauri::command]
 pub async fn mepro_ancestors(keys: Vec<String>, polling: Option<bool>) -> Result<Vec<Card>, String> {
     run(polling.unwrap_or(false), move || ancestors(API, &stored()?, &keys)).await
@@ -791,7 +808,7 @@ pub async fn mepro_comment(key: String, body: String) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -1019,7 +1036,7 @@ mod tests {
         assert!(card_news(&base, "tok", &keys).is_err());
     }
 
-    fn page_server(reply: impl Fn(usize) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+    pub(crate) fn page_server(reply: impl Fn(usize) -> (u16, Value) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
         let log = Arc::new(Mutex::new(vec![]));

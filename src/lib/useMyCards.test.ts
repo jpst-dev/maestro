@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
-import { EMPTY, withMoves, withSaved } from "./useMyCards";
+import { EMPTY, withMoves, withNews, withSaved } from "./useMyCards";
 
 const card = (key: string, status: string): MeproCard => ({ key, titulo: null, tipo: null, status, statusCategoria: "in_progress", responsavelNome: null, paiKey: null, macro: null, profundidade: null, raizKey: null });
 
@@ -21,4 +21,11 @@ it("o que veio do disco aparece até a primeira leitura, e nunca por cima dela",
   const read = { ...EMPTY, at: 90, cards: [card("PF-3", "To Do")] };
   expect(withSaved(read, saved)).toBe(read);
   expect(withSaved(EMPTY, null)).toBe(EMPTY);
+});
+
+it("só os comentários relidos mudam; o card que fechou ou ficou sem nada sai", () => {
+  const news = (key: string, body: string) => ({ key, author: "Ana", at: "2026-12-24T10:00:00Z", body, comments: { n: 1, more: false }, files: { n: 0, more: false } });
+  const was = { "PF-1": news("PF-1", "antes"), "PF-2": news("PF-2", "igual"), "PF-3": news("PF-3", "fechou"), "PF-4": news("PF-4", "sumiu") };
+  const next = withNews(was, ["PF-1", "PF-2", "PF-4"], ["PF-1", "PF-4"], [news("PF-1", "depois")]);
+  expect(Object.values(next).map((n) => [n.key, n.body])).toEqual([["PF-1", "depois"], ["PF-2", "igual"]]);
 });
