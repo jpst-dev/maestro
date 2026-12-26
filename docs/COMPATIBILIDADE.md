@@ -112,4 +112,14 @@ Se a pasta temporária não aceitar trava de arquivo, a aba pode abrir sem marca
 
 Quando uma chamada é encerrada durante a criação ou reutilização da tarefa de um Bug, o aviso informa a chave devolvida pelo ME.PRO. A prévia usou um card fictício e verificou que não houve abertura de aba nem preparo da worktree.
 
-O pré-teste de configuração com `codex mcp get` usou um diretório temporário e dois exemplos, no executável nativo e no pacote npm via Node. Faltam validar o lançador `codex.cmd` separadamente e conferir hooks, retomada, eventual reutilização pelo daemon e prazo longo em abas autenticadas. Não houve conversa com modelo nem consulta a credenciais reais.
+O pré-teste de configuração com `codex mcp get` usou um diretório temporário e dois exemplos, no executável nativo e no pacote npm via Node. Não houve conversa com modelo nem consulta a credenciais reais.
+
+## Codex instalado pelo npm no Windows · 26/12/2026
+
+Na abertura pelo `codex.cmd`, o [modo legado do PowerShell para arquivos de lote](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing?view=powershell-7.6#passing-arguments-that-contain-quote-characters) removeu as aspas internas da configuração TOML. O Codex CLI 0.180.0 recusou o servidor MCP com erro de tipo em `RawMcpServerConfig` antes da primeira pergunta.
+
+Quando o primeiro aplicativo é o `codex.cmd` padrão conferido no teste, o Maestro verifica o SHA-256 do arquivo inteiro e a presença do `codex.js` da mesma instalação. Se ambos conferirem, usa o Node, com preferência pelo `node.exe` ao lado do lançador. No PowerShell 7.3 ou posterior, usa o modo `Standard` apenas durante essa chamada. A abertura e o comando `codex` digitado na mesma aba usam a mesma instalação. O perfil do PowerShell e a confiança dos hooks ficam intactos.
+
+Executáveis nativos, lançadores personalizados e outras versões do arquivo do npm seguem pelo caminho original. Se o npm mudar o arquivo, valide a nova versão com o CLI fictício antes de reconhecê-la. Um lançador personalizado pode definir a conta ou o perfil mesmo quando chama o mesmo `codex.js`.
+
+Para repetir no Windows com Node instalado, rode `cargo test --manifest-path src-tauri/Cargo.toml windows_codex`. O teste usa um CLI fictício e confere o que chegou ao processo na abertura e em `codex resume`, inclusive os dez hooks, a configuração MCP com e sem a consulta entre agentes e o pedido com aspas e acentos. Cobre também o modo `Legacy` do PowerShell 7 e um lançador com perfil próprio. Conferido no PowerShell 7.6.9 e no Windows PowerShell 5.1. A retomada autenticada, os eventos de uma tarefa real, a reutilização pelo daemon e a espera de cinco minutos no CLI continuam pendentes.
