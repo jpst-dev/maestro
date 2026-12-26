@@ -91,6 +91,7 @@ export function launchArgs(extra: string, settings: { model: string; effort: str
   const args = sessionArgs(extra, launch?.model || settings.model, launch?.effort || settings.effort);
   const mode = launch?.mode;
   const has = /(^|\s)--permission-mode(=|\s|$)/.test(extra);
-  if (!mode || mode === "default" || has || /(^|\s)--dangerously-skip-permissions(\s|$)/.test(extra) || !(LAUNCH_MODES as readonly string[]).includes(mode)) return args;
+  // "default" é Pedir aprovação. Omitir a opção deixaria valer o padrão local do Claude.
+  if (!mode || has || /(^|\s)--dangerously-skip-permissions(\s|$)/.test(extra) || !(LAUNCH_MODES as readonly string[]).includes(mode)) return args;
   return [`--permission-mode ${mode}`, args].filter(Boolean).join(" ");
 }

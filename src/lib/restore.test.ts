@@ -1,9 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { followupStarted, pausedLabel, restoreSessions, resumeRequest, resumeWithFollowup, sessionsOnOpen, toSaved } from "./restore";
+import { claudeLaunch, followupStarted, pausedLabel, restoreSessions, resumeRequest, resumeWithFollowup, sessionsOnOpen, toSaved } from "./restore";
+import { launchArgs } from "./model";
 import { decideFeedback, recordFeedback } from "./feedback";
 import type { Session } from "../types";
 
 const base: Session = { id: "a", projectId: "p", title: "PF-1", status: "working", branch: "feature/PF-1", cwd: "C:/wt/PF-1/meweb" };
+
+describe("claudeLaunch", () => {
+  const settings = { model: "", effort: "" };
+  const args = (s: Session) => launchArgs("", settings, claudeLaunch(s));
+
+  it("mantém a aprovação manual da conversa ao reabrir, mesmo sem histórico", () => {
+    for (const claudeSession of [undefined, "sample-02"]) {
+      const [s] = restoreSessions(toSaved([{ ...base, claudeSession, permissionMode: "default", launch: { mode: "auto" } }]), ["p"]);
+      expect(args(s)).toBe("--permission-mode default");
+    }
+  });
+
+  it("uma aba com acesso total volta a pedir aprovação a menos que haja argumentos explícitos", () => {
+    for (const claudeSession of [undefined, "sample-02"]) {
+      const [s] = restoreSessions(toSaved([{ ...base, claudeSession, permissionMode: "bypassPermissions" }]), ["p"]);
+      expect(args(s)).toBe("--permission-mode default");
+      for (const extra of ["--dangerously-skip-permissions", "--permission-mode=bypassPermissions", "--permission-mode plan"]) {
+        expect(launchArgs(extra, settings, claudeLaunch(s))).toBe(extra);
+      }
+    }
+  });
+
+  it("não reaplica o modo inicial sobre o modo da conversa", () => {
+    for (const permissionMode of ["plan", "acceptEdits", "auto", undefined]) {
+      const [s] = restoreSessions(toSaved([{ ...base, permissionMode, launch: { mode: "default" } }]), ["p"]);
+      expect(args(s)).toBe("");
+    }
+  });
+});
 
 describe("sessionsOnOpen", () => {
   it("ao recarregar sem abas, preserva só a consulta da janela e mantém a sessão pausada", async () => {

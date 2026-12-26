@@ -29,7 +29,7 @@ import { applyTheme, THEMES } from "./lib/theme";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { ArchiveScriptError, type ArchiveDecision, addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
-import { followupStarted, resumeRequest, sessionsOnOpen } from "./lib/restore";
+import { claudeLaunch, followupStarted, resumeRequest, sessionsOnOpen } from "./lib/restore";
 import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
 import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -2666,8 +2666,7 @@ export default function App() {
                 key={`${s.id}:${s.restarts ?? 0}`}
                 sessionId={s.id}
                 cwd={s.cwd}
-                // Ao retomar, o modo vem da conversa (pode ter mudado); o da Nova tarefa só vale na primeira abertura.
-                claudeArgs={isCodex(s) ? settings.codexArgs : launchArgs(settings.claudeArgs, settings, s.status === "paused" ? { ...s.launch, mode: null } : s.launch)}
+                claudeArgs={isCodex(s) ? settings.codexArgs : launchArgs(settings.claudeArgs, settings, claudeLaunch(s))}
                 codex={isCodex(s) ? codexLaunch(settings, s.launch) : null}
                 prompt={s.prompt}
                 context={s.context}

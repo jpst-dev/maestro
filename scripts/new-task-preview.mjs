@@ -30,7 +30,7 @@ try {
   const chip = (name) => dialog.locator(".new-task-chips").getByRole("button", { name });
   const popover = dialog.locator(".popover");
   const prompt = dialog.locator("#task-request");
-  const spawns = () => page.evaluate(() => (window.__spawns ?? []).map((s) => ({ prompt: s.prompt ?? null, cwd: s.cwd, codex: s.codex ?? null, args: JSON.stringify(s) })));
+  const spawns = () => page.evaluate(() => (window.__spawns ?? []).map((s) => ({ prompt: s.prompt ?? null, cwd: s.cwd, codex: s.codex ?? null, extraArgs: s.extraArgs })));
   const start = async (text) => {
     if (!(await dialog.count())) await page.keyboard.press("Control+Shift+T");
     await entry.waitFor();
@@ -60,7 +60,11 @@ try {
   await entry.fill("Corrigir o login SSO.\nO erro aparece no segundo acesso.");
   assert.match(await chip(/Onde trabalhar/).innerText(), /corrigir-o-login-sso/);
   assert.equal(await dialog.getByRole("button", { name: /Primeiro pedido/ }).count(), 0, "o texto já é o pedido");
+  await chip(/^Modo:/).click();
+  await popover.getByRole("menuitemradio", { name: "Pedir aprovação" }).click();
+  await entry.focus();
   const free = await submit();
+  assert.match(free.extraArgs, /(?:^|\s)--permission-mode default(?:\s|$)/);
   assert.equal(free.prompt, "Corrigir o login SSO.\nO erro aparece no segundo acesso.");
   await page.locator(".task-header h1", { hasText: "Corrigir o login SSO" }).waitFor();
   console.log("Free text OK");
@@ -98,7 +102,7 @@ try {
   const full = await submit();
   assert.equal(full.prompt, 'Exportar as faturas da tela em CSV\n\n@"C:/Users/joao/Desktop/print do erro.png"');
   assert(!full.cwd.startsWith("C:/wt/"));
-  for (const part of ["sonnet", "high", "plan"]) assert(full.args.includes(part), part);
+  for (const part of ["--model sonnet", "--effort high", "--permission-mode plan"]) assert(full.extraArgs.includes(part), part);
   await page.locator(".task-header h1", { hasText: "Faturas em CSV" }).waitFor();
   console.log("Choices, attachments and keyboard OK");
 
@@ -186,6 +190,7 @@ try {
     await entry.focus();
     const codex = await submit();
     assert.equal(codex.codex?.model, "gpt-5-codex");
+    assert.doesNotMatch(codex.extraArgs, /--permission-mode/);
     console.log("Codex OK");
   }
 

@@ -70,7 +70,11 @@ describe("launchArgs", () => {
   });
   it("sem escolha usa as Configurações e não passa modo", () => {
     expect(launchArgs("", settings, null)).toBe("--model opus --effort high");
-    expect(launchArgs("", settings, { model: null, effort: null, mode: "default" })).toBe("--model opus --effort high");
+    expect(launchArgs("", settings, { mode: null })).toBe("--model opus --effort high");
+  });
+  it("Pedir aprovação é uma escolha explícita mesmo com modelo e esforço herdados", () => {
+    expect(launchArgs("", settings, { mode: "default" })).toBe("--permission-mode default --model opus --effort high");
+    expect(launchArgs("--permission-mode=plan", settings, { mode: "default" })).toBe("--model opus --effort high --permission-mode=plan");
   });
   it("não repete o que já está nos argumentos extras nem aceita modo desconhecido", () => {
     expect(launchArgs("--permission-mode bypassPermissions", settings, { mode: "plan" })).toBe("--model opus --effort high --permission-mode bypassPermissions");
