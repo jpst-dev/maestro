@@ -26,7 +26,7 @@ it("respeita CLI, ajuste manual, perfil e padrão nessa ordem", () => {
   expect(cli.launch).toMatchObject({ model: "sonnet", effort: "medium", profileName: "Investigar", mode: "default" });
   expect(cli.origins.model).toBe("cli");
   expect(cli.warnings.join(" ")).toContain("--model");
-  expect(launchArgs("--model sonnet --effort=medium", settings, cli.launch)).toBe("--model sonnet --effort=medium");
+  expect(launchArgs("--model sonnet --effort=medium", settings, cli.launch)).toBe("--permission-mode default --model sonnet --effort=medium");
   expect(resolveProfile({ settings, profile, manual }).launch.model).toBe("haiku");
   expect(resolveProfile({ settings, profile }).launch.model).toBe("opus");
   expect(resolveProfile({ settings, manual }).launch.model).toBe("haiku");

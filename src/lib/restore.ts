@@ -57,6 +57,15 @@ export function restoreSessions(saved: unknown, projectIds: string[]): Session[]
     }));
 }
 
+/** Escolhas da tarefa para o terminal do Claude. Na retomada, vale o modo da conversa. */
+export function claudeLaunch(s: Session) {
+  if (s.status !== "paused") return s.launch;
+  // O Rust repõe plano, edições e auto com o histórico. Acesso total só
+  // volta pelos argumentos extras, mesmo se o Claude tiver um padrão permissivo.
+  const manual = s.permissionMode === "default" || s.permissionMode === "bypassPermissions";
+  return { ...s.launch, mode: manual ? "default" : null };
+}
+
 /** Pedido de retomada para o backend (`claude --resume`), ou null para abrir uma conversa nova. */
 export function resumeRequest(s: Session) {
   if (!s.claudeSession) return null;

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import samples from "../../dev/fixtures/claude-code.json";
+import { resolveProfile, savedLaunch } from "./agentProfiles";
+import { sameModes } from "./feedback";
+import { launchArgs } from "./model";
 import { buildChat, describeChatTool, latestTodos, hasTrustCue, parseTerminalPrompt, pendingTool, promptReply, screenMode, type TranscriptEntry } from "./chat";
 import { endsInterrupted, todoProgress } from "./glance";
 import { addRequest, approvalToolId, beginPermissionWait, isPermissionPending, closeRequest, endPermissionWait, hasHookPrompt, openRequests, handledByCard, questionsOf, type PermissionRequest } from "./permissions";
@@ -13,6 +16,16 @@ const question = { question: "Qual pasta?", options: [{ label: "Uma" }, { label:
 const ask = (...questions: unknown[]) => ({ ...approval, toolName: "AskUserQuestion", toolInput: { questions }, suggestions: null });
 // O Rust descarta os blocos inválidos da amostra antes de enviar o histórico.
 const bashEntry = { ...samples.history, message: { content: [samples.history.message.content[0]] } } as TranscriptEntry;
+
+it("Pedir aprovação na nova tarefa prevalece sobre um padrão permissivo do Claude", () => {
+  const { mode, args, cliDefault } = samples.manualLaunch;
+  const settings = { permissionMode: "bypassPermissions", model: "", effort: "", claudeArgs: "", feedbackModes: sameModes("button") };
+  const launch = savedLaunch(resolveProfile({ settings, manual: { mode } }));
+  const extra = launchArgs(settings.claudeArgs, settings, launch);
+  const selected = /(?:^|\s)--permission-mode (\S+)/.exec(extra)?.[1] ?? cliDefault;
+  expect(selected).toBe("default");
+  expect(extra).toBe(args);
+});
 
 describe("Claude Code · pedidos estruturados", () => {
   it("não atribui um novo pedido à chamada interrompida da conversa anterior", () => {

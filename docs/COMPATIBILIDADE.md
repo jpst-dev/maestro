@@ -14,6 +14,12 @@ Manter a integração por hooks como caminho principal e o terminal acessível q
 
 A [documentação de hooks do Claude Code](https://code.claude.com/docs/en/hooks#interrupt) indica que o evento Interrupt existe desde a versão 2.1.335. Ver também os contratos de [PermissionRequest](https://code.claude.com/docs/en/hooks#permissionrequest) e [SessionStart](https://code.claude.com/docs/en/hooks#sessionstart). O menu visual e o histórico local são testados por amostras do projeto.
 
+## Aprovação manual em 26/12/2026
+
+Ao escolher **Pedir aprovação**, o Maestro envia `--permission-mode default` na abertura. Sem essa opção, o Claude poderia usar um [modo inicial](https://code.claude.com/docs/en/permission-modes) mais permissivo. Ao reabrir uma aba em modo manual ou com acesso total, o Maestro pede aprovação manual mesmo se a conversa anterior estiver ausente. Argumentos extras que definem o modo têm prioridade nesses casos.
+
+No Windows, o Claude Code 2.1.358 aceitou `--permission-mode default --help` e rejeitou um modo inválido. A prévia das duas edições e os testes com argumentos e preferências fictícias verificam o que o Maestro envia. A confirmação do modo efetivo em uma sessão real continua pendente.
+
 ## Sessões e pausa em 25/12/2026
 
 Versões observadas no Windows com `claude --version` e `codex --version` — Claude Code 2.1.358 e Codex CLI 0.180.0. Os testes usaram eventos fictícios, processos auxiliares locais e prévias do Maestro e do ME.Maestro. Não houve conversa autenticada. O Codex continua restrito à edição pessoal.

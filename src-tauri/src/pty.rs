@@ -1879,6 +1879,16 @@ mod tests {
     }
 
     #[test]
+    fn compatibility_manual_mode_reaches_claude_before_the_first_prompt() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let extra = cases["manualLaunch"]["args"].as_str().unwrap();
+        let argv = claude_argv(extra, "s.json", None, Some("Confira a fatura"));
+        assert_eq!(argv, ["claude", "--permission-mode", "default", "--settings", "s.json", "--", "Confira a fatura"]);
+        let win = session_argv(&argv, true, "", "pwsh.exe");
+        assert!(win[4].contains("& $c.Source '--permission-mode' 'default' '--settings'"));
+    }
+
+    #[test]
     fn retoma_com_modelo_esforco_e_modo() {
         let r = ResumeRequest {
             session_id: "abc-1".into(),
