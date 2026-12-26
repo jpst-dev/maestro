@@ -63,7 +63,9 @@ fn secret(path: &str) -> bool {
         ".kdbx",
     ];
     const STARTS: [&str; 5] = [".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 11] = [
+        ".claude",
+        ".codex",
         ".npmrc",
         ".netrc",
         "_netrc",
@@ -96,7 +98,7 @@ fn secret(path: &str) -> bool {
     })
 }
 /// A relative path that means the same for Git and for the system, and never the repository itself.
-fn ordinary(path: &str) -> bool {
+pub(crate) fn ordinary(path: &str) -> bool {
     path.split('/').all(|name| {
         !matches!(name, "" | "." | "..") && !name.contains(['\\', ':']) && !name.eq_ignore_ascii_case(".git")
     })
@@ -110,11 +112,11 @@ fn inside(root: &Path, path: &str) -> PathBuf {
 
 /// The same folder, and not only the same path.
 #[cfg(windows)]
-fn identity(path: &Path) -> Option<[u8; 24]> {
+pub(crate) fn identity(path: &Path) -> Option<[u8; 24]> {
     crate::worktree_close::directory_id(path)
 }
 #[cfg(unix)]
-fn identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     fs::metadata(path).ok().map(|found| (found.dev(), found.ino()))
 }
@@ -123,7 +125,7 @@ type Identity = [u8; 24];
 #[cfg(unix)]
 type Identity = (u64, u64);
 
-struct Source {
+pub(crate) struct Source {
     root: PathBuf,
     id: Identity,
 }
@@ -133,8 +135,31 @@ enum Found {
     Out(Gap),
 }
 impl Source {
+    pub fn open(root: &Path) -> std::io::Result<Self> {
+        let root = root.canonicalize()?;
+        let id = identity(&root).ok_or_else(|| std::io::Error::other("folder identity"))?;
+        Ok(Self { root, id })
+    }
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+    pub fn task(&self, project: &str) -> String {
+        format!("{project}\n{:?}\n{}", self.id, self.root.display())
+    }
     fn same(&self) -> bool {
-        identity(&self.root) == Some(self.id)
+        !is_link(&self.root) && identity(&self.root) == Some(self.id)
+    }
+    /// Keep the directory itself from being renamed or deleted until the pass ends.
+    #[cfg(windows)]
+    fn pin(&self) -> Result<fs::File, Cause> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(&self.root)
+            .map_err(|_| Cause::Moved)?;
+        self.same().then_some(handle).ok_or(Cause::Moved)
     }
     /// The first link on the way, checked folder by folder: Git may see a junction as a folder.
     fn link<'a>(&self, path: &'a str) -> Option<&'a str> {
@@ -201,12 +226,23 @@ pub struct Survey {
     limits: Limits,
 }
 impl Survey {
-    /// `alive` is asked while Git works and before each file.
+    /// Bind the survey to the grant before running Git, even if a redirected alias is restored later.
+    pub fn authorized(terms: &crate::agent_requests::Terms, alive: &dyn Fn() -> bool) -> Result<Self, Cause> {
+        let source = Source::open(Path::new(&terms.root)).map_err(|_| Cause::Folder)?;
+        if source.task(&terms.project) != terms.task {
+            return Err(Cause::Moved);
+        }
+        Self::scan(source, LIMITS, alive)
+    }
+    pub fn root(&self) -> &Path {
+        self.source.path()
+    }
+    #[cfg(test)]
     pub fn new(root: &Path, limits: Limits, alive: &dyn Fn() -> bool) -> Result<Self, Cause> {
-        let source = Source {
-            root: root.canonicalize().map_err(|_| Cause::Folder)?,
-            id: identity(root).ok_or(Cause::Folder)?,
-        };
+        Self::scan(Source::open(root).map_err(|_| Cause::Folder)?, limits, alive)
+    }
+    fn listed(source: &Source, alive: &dyn Fn() -> bool) -> Result<(BTreeSet<String>, Gaps), Cause> {
+        let root = source.path();
         let mut gaps = Gaps::new();
         let mut listed = BTreeSet::new();
         // Folders whose ignore file is not on the disk, in a sparse checkout.
@@ -239,6 +275,22 @@ impl Survey {
                 None => _ = listed.insert(path),
             }
         }
+        Ok((listed, gaps))
+    }
+    fn scan(source: Source, limits: Limits, alive: &dyn Fn() -> bool) -> Result<Self, Cause> {
+        #[cfg(windows)]
+        let _root = source.pin()?;
+        // Git lists names relative to the session folder. Check its own components as far as
+        // the repository boundary, so a checkout under a private tool's worktrees still works.
+        for dir in source.path().ancestors() {
+            if dir.file_name().and_then(|s| s.to_str()).is_some_and(secret) {
+                return Err(Cause::Material);
+            }
+            if dir.join(".git").try_exists().map_err(|_| Cause::Material)? {
+                break;
+            }
+        }
+        let (listed, mut gaps) = Self::listed(&source, alive)?;
         let mut known = HashMap::new();
         let mut files = vec![];
         let mut bytes = 0;
@@ -285,6 +337,9 @@ impl Survey {
     }
     /// `alive` is asked before each file.
     pub fn copy(mut self, base: &Path, name: &str, alive: &dyn Fn() -> bool) -> Result<Material, Cause> {
+        #[cfg(windows)]
+        let _root = self.source.pin()?;
+        #[cfg(not(windows))]
         if !self.source.same() {
             return Err(Cause::Moved);
         }
@@ -298,6 +353,10 @@ impl Survey {
                 return Err(Cause::Stopped);
             }
             // Checked again for each file: a folder may be replaced in the middle.
+            #[cfg(not(windows))]
+            if !self.source.same() {
+                return Err(Cause::Moved);
+            }
             if let Some(link) = self.source.link(path) {
                 note(&mut self.gaps, Gap::Link, link);
                 continue;
@@ -325,6 +384,14 @@ impl Survey {
         }
         if !self.source.same() {
             return Err(Cause::Moved);
+        }
+        // Login and copying take time. Only release files Git still permits.
+        let (allowed, _) = Self::listed(&self.source, alive)?;
+        if !self.source.same() {
+            return Err(Cause::Moved);
+        }
+        if !files.is_subset(&allowed) {
+            return Err(Cause::Material);
         }
         Ok(Material {
             source: self.source,
@@ -486,6 +553,7 @@ pub struct Home {
     pub path: PathBuf,
     /// The same folder, in the form that accepts long paths.
     long: PathBuf,
+    id: Identity,
     lock: Option<fs::File>,
 }
 impl Home {
@@ -496,15 +564,22 @@ impl Home {
             .ok_or(Cause::Material)
     }
     fn create(base: &Path, name: &str) -> Option<Self> {
+        use std::io::Write;
         fs::create_dir_all(base).ok()?;
         if is_link(base) {
             return None;
         }
-        let lock = hold(base, name)?;
         let long = base.canonicalize().ok()?.join(name);
+        if long.try_exists().ok()? {
+            return None;
+        }
+        let mut lock = hold(&long, true)?;
         fs::create_dir(&long).ok()?;
+        let id = identity(&long)?;
+        lock.write_all(&marker(id)).ok()?;
         Some(Self {
             path: base.join(name),
+            id,
             long,
             lock: Some(lock),
         })
@@ -512,37 +587,50 @@ impl Home {
 }
 impl Drop for Home {
     fn drop(&mut self) {
-        // An antivirus may hold a new file for a moment. Whatever stays goes at the next opening.
+        // The lock and the original directory must still be ours, even on a retry.
+        if self.lock.is_none() {
+            return;
+        }
         for _ in 0..5 {
+            if is_link(&self.long) || identity(&self.long) != Some(self.id) {
+                return;
+            }
             match fs::remove_dir_all(&self.long) {
                 Err(e) if e.kind() != ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(100)),
                 _ => {
                     self.lock = None;
-                    let _ = fs::remove_file(self.path.with_extension("lock"));
+                    let _ = fs::remove_file(self.long.with_extension("lock"));
                     return;
                 }
             }
         }
     }
 }
-fn hold(base: &Path, name: &str) -> Option<fs::File> {
-    let path = base.join(name).with_extension("lock");
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-        .ok()?;
+/// A temporary lock contains only the identity of the copy, never a path or project data.
+fn marker(id: Identity) -> Vec<u8> {
+    #[cfg(windows)]
+    let bytes = id.to_vec();
+    #[cfg(unix)]
+    let bytes = [id.0.to_le_bytes(), id.1.to_le_bytes()].concat();
+    [b"maestro-copy-v1\0".as_slice(), &bytes].concat()
+}
+fn hold(folder: &Path, create: bool) -> Option<fs::File> {
+    let path = folder.with_extension("lock");
+    if !create && (is_link(&path) || !path.is_file()) {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(3);
+    }
+    let file = options.create_new(create).read(true).write(true).open(path).ok()?;
     file.try_lock().ok()?;
     Some(file)
 }
 
-/// `None` where consultations do not exist.
-pub fn base() -> Option<PathBuf> {
-    let local = std::env::var_os("LOCALAPPDATA").filter(|dir| cfg!(windows) && !dir.is_empty())?;
-    Some(PathBuf::from(local).join("Maestro").join("consultations"))
-}
-/// Deletes what a crash left behind. A copy in use by any Maestro process is locked, and stays.
+/// Never adopt an empty, damaged, busy or mismatched lock, even for a valid request name.
 pub fn sweep(base: &Path) {
     if is_link(base) {
         return;
@@ -553,19 +641,36 @@ pub fn sweep(base: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name();
-        let Some(name) = name
-            .to_str()
-            .filter(|name| ours(name) && path.is_dir() && !is_link(&path))
-        else {
+        let Some(name) = name.to_str() else { continue };
+        let run = name.strip_suffix("-check").unwrap_or(name);
+        let Some((key, "1" | "2")) = run.rsplit_once('-') else {
             continue;
         };
-        if let Some(lock) = hold(base, name)
-            && fs::remove_dir_all(&path).is_ok()
+        if key.len() != 43 || !ours(key) || is_link(&path) || !path.is_dir() {
+            continue;
+        }
+        let Some(mut lock) = hold(&path, false) else { continue };
+        let Some(id) = identity(&path) else { continue };
+        let expected = marker(id);
+        let mut found = vec![0; expected.len()];
+        if lock.metadata().is_ok_and(|m| m.len() == expected.len() as u64)
+            && lock.read_exact(&mut found).is_ok()
+            && found == expected
         {
-            drop(lock);
-            let _ = fs::remove_file(path.with_extension("lock"));
+            drop(Home {
+                long: path.clone(),
+                path,
+                id,
+                lock: Some(lock),
+            });
         }
     }
+}
+
+/// `None` where consultations do not exist.
+pub fn base() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|dir| cfg!(windows) && !dir.is_empty())?;
+    Some(PathBuf::from(local).join("Maestro").join("consultations"))
 }
 
 #[cfg(test)]

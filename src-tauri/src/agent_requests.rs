@@ -16,10 +16,15 @@ const LOCK: &str = "agent-requests.lock";
 pub(crate) const PERSONAL: &str = "com.claudeworkspace.app";
 /// How long a click stays valid until the reservation.
 const CLICK: Duration = Duration::from_secs(5 * 60);
+/// How long a request waits for the click.
+const PROPOSAL: Duration = Duration::from_secs(5 * 60);
+/// From the request to the reservation, with the click and every new attempt. With the time of the run it
+/// stays below what the call of the agent waits.
+const OPENING: Duration = Duration::from_secs(8 * 60);
 const RUN_SECONDS: u64 = 10 * 60;
 const ROUNDS: u8 = 2;
 /// Counts reservations, including failed and uncertain ones.
-const DAILY: usize = 10;
+pub const DAILY: usize = 10;
 const TOGETHER: usize = 2;
 const KEEP_SECONDS: u64 = 30 * 86_400;
 /// The last reading of the terms, when an answer arrives, never holds the end of a run for longer.
@@ -27,7 +32,8 @@ const READING: Duration = Duration::from_secs(2);
 /// How often a send that waits for the terms looks at the deadline and at a cancellation.
 const PACE: Duration = Duration::from_millis(100);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Refused {
     /// Only the personal edition consults.
     Edition,
@@ -47,6 +53,7 @@ pub enum Refused {
     Expired,
     NotSent,
     NotReady,
+    #[cfg_attr(not(test), expect(dead_code, reason = "only one round is offered for now"))]
     Rounds,
     /// Applies only to what acts without a click.
     Paused,
@@ -64,6 +71,17 @@ pub enum Refused {
     /// The daily limit.
     Limit,
     Storage,
+    /// The record was written by a newer Maestro.
+    Newer,
+}
+
+/// Outcome of returning the answer over MCP, never proof that the agent read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Delivery {
+    Kept(Refused),
+    Uncertain,
+    Returned,
 }
 
 /// Everything the person saw and authorized, besides origin and target. Never edited.
@@ -88,16 +106,18 @@ pub struct Terms {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deliver {
+    #[cfg_attr(not(test), expect(dead_code, reason = "every answer goes back to its tab for now"))]
     Person,
     Origin,
 }
 #[derive(Clone)]
 pub enum Target {
     Isolated(Agent),
+    #[cfg_attr(not(test), expect(dead_code, reason = "P5 is the first use"))]
     Tab(Box<Origin>),
 }
 impl Target {
-    fn agent(&self) -> Agent {
+    pub fn agent(&self) -> Agent {
         match self {
             Self::Isolated(agent) => *agent,
             Self::Tab(tab) => tab.scope.agent,
@@ -181,13 +201,16 @@ impl Clock for SystemClock {
 }
 pub trait Host: Send + Sync {
     fn paused(&self) -> bool;
-    /// The same terms read again from the current app state. A lost access must come back as different
+    /// Changes with the workspace. Must never wait for the store or the disk.
+    fn revision(&self) -> u64;
+    /// The same terms read again from the current app state, for the tab that asked. A lost access must come back as different
     /// terms. `None` only means that they cannot be read now, which is temporary.
-    fn current(&self, terms: &Terms) -> Option<Terms>;
+    fn current(&self, origin: &Origin, terms: &Terms) -> Option<Terms>;
 }
 
 /// Why nothing useful came back. Fixed, so the raw text of an agent never reaches the screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Cause {
     /// Containment does not exist on this system.
     Unsupported,
@@ -289,25 +312,41 @@ impl Row {
     }
 }
 impl Book {
+    fn new() -> Self {
+        Self {
+            version: 1,
+            rows: vec![],
+        }
+    }
     /// It does not relate the rounds of a request: the end of the first one may have failed to be
     /// written, or the retention may have removed it.
     fn valid(&self) -> bool {
         let mut keys = HashSet::new();
         self.version == 1 && self.rows.iter().all(|r| r.valid() && keys.insert((&r.id, r.round)))
     }
+    /// How many reservations count for a day.
+    fn used(&self, day: u32) -> usize {
+        self.rows.iter().filter(|r| r.day >= day).count()
+    }
     fn read(dir: &Path) -> Result<Option<Self>, Refused> {
+        Self::load(dir)?.as_deref().map(Self::parse).transpose()
+    }
+    fn load(dir: &Path) -> Result<Option<Vec<u8>>, Refused> {
         #[cfg(test)]
         tests::disk(dir);
-        let raw = match fs::read(dir.join(FILE)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            raw => raw.map_err(|_| Refused::Storage)?,
-        };
-        let book: Self = serde_json::from_slice(&raw).map_err(|_| Refused::Storage)?;
-        if book.valid() {
-            Ok(Some(book))
-        } else {
-            Err(Refused::Storage)
+        match fs::read(dir.join(FILE)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            raw => raw.map(Some).map_err(|_| Refused::Storage),
         }
+    }
+    fn parse(raw: &[u8]) -> Result<Self, Refused> {
+        // Another version may have other fields, so it is asked before them.
+        let raw: serde_json::Value = serde_json::from_slice(raw).map_err(|_| Refused::Storage)?;
+        if raw["version"].as_u64().is_some_and(|version| version > 1) {
+            return Err(Refused::Newer);
+        }
+        let book: Self = serde_json::from_value(raw).map_err(|_| Refused::Storage)?;
+        if book.valid() { Ok(book) } else { Err(Refused::Storage) }
     }
 }
 
@@ -340,8 +379,8 @@ fn lock_file(path: &Path) -> std::io::Result<fs::File> {
     };
     Ok(file)
 }
-impl Ledger {
-    fn open(dir: &Path) -> Result<Self, Refused> {
+impl Lock {
+    fn take(dir: &Path) -> Result<Self, Refused> {
         #[cfg(test)]
         tests::disk(dir);
         fs::create_dir_all(dir).map_err(|_| Refused::Storage)?;
@@ -350,15 +389,20 @@ impl Ledger {
             fs::TryLockError::WouldBlock => Refused::InUse,
             fs::TryLockError::Error(_) => Refused::Storage,
         })?;
-        let lock = Lock(lock);
+        Ok(Self(lock))
+    }
+    /// It is only marked after the first write: without the mark, this is the first use.
+    fn unused(&self) -> bool {
+        self.0.metadata().is_ok_and(|m| m.len() == 0)
+    }
+}
+impl Ledger {
+    fn open(dir: &Path) -> Result<Self, Refused> {
+        let lock = Lock::take(dir)?;
         let saved = Book::read(dir)?;
         let book = match &saved {
             Some(book) => book.clone(),
-            // The lock is only marked after the first write: without the mark, this is the first use.
-            None if lock.0.metadata().is_ok_and(|m| m.len() == 0) => Book {
-                version: 1,
-                rows: vec![],
-            },
+            None if lock.unused() => Book::new(),
             None => return Err(Refused::Storage),
         };
         let mut ledger = Self {
@@ -381,9 +425,13 @@ impl Ledger {
     /// A file that others removed or changed meanwhile is never written over, and nothing is written
     /// that could not be read back.
     fn save(&mut self) -> Result<(), Refused> {
+        self.save_if(|| Ok(()))
+    }
+    fn save_if(&mut self, check: impl FnOnce() -> Result<(), Refused>) -> Result<(), Refused> {
         if !self.book.valid() || Book::read(&self.dir)? != self.saved {
             return Err(Refused::Storage);
         }
+        check()?;
         crate::automation_store::write(&self.dir.join(FILE), &self.book).map_err(|_| Refused::Storage)?;
         self.saved = Some(self.book.clone());
         if self.lock.0.metadata().is_ok_and(|m| m.len() > 0) {
@@ -395,7 +443,7 @@ impl Ledger {
             .and_then(|()| self.lock.0.sync_all())
             .map_err(|_| Refused::Storage)
     }
-    fn reserve(&mut self, row: Row) -> Result<(), Refused> {
+    fn reserve(&mut self, row: Row, check: impl FnOnce() -> Result<(), Refused>) -> Result<(), Refused> {
         let (now, day) = (row.at, row.day);
         // A row more than a day ahead came from a wrong clock. It counts as today and is rewritten, so
         // it does not block until that date. A smaller step back keeps the day it was spent on.
@@ -405,7 +453,7 @@ impl Ledger {
             row.at = row.at.min(now);
             moved = true;
         }
-        if self.book.rows.iter().filter(|r| r.day >= day).count() >= DAILY {
+        if self.book.used(day) >= DAILY {
             if moved {
                 self.save()?;
             }
@@ -416,11 +464,12 @@ impl Ledger {
             .rows
             .retain(|r| r.state == Status::Running || now.saturating_sub(r.at) <= KEEP_SECONDS);
         self.book.rows.push(row);
-        self.save().inspect_err(|_| self.book.rows = before)
+        self.save_if(check).inspect_err(|_| self.book.rows = before)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Stage {
     Proposed,
     Approved,
@@ -437,6 +486,8 @@ struct Job {
     stage: Stage,
     /// Order of the proposals.
     order: u64,
+    /// When the tab asked.
+    asked: Duration,
     /// The click while approved, the reservation while running.
     since: Duration,
     sent: bool,
@@ -444,9 +495,14 @@ struct Job {
     stopped: Option<Refused>,
     /// The terms were seen to change. The authorization is over, but not what was already sent.
     changed: bool,
+    /// Why it was discarded. Unlike `stopped`, it leaves a previous answer available.
+    refused: Option<Refused>,
+    /// The tab was closed. It only stays here because its end was not proven.
+    forgotten: bool,
     /// Reservation without a proven end.
     held: bool,
     answer: Option<(u8, String)>,
+    delivery: Option<Delivery>,
     /// What is missing in the answer.
     gaps: Vec<String>,
     /// Why the last round failed. Only in memory.
@@ -454,12 +510,34 @@ struct Job {
 }
 impl Job {
     fn open(&self, now: Duration) -> bool {
-        self.held
-            || match self.stage {
-                Stage::Proposed => self.linked(),
-                Stage::Approved => self.linked() && now.saturating_sub(self.since) < CLICK,
-                _ => false,
-            }
+        self.held || (matches!(self.stage, Stage::Proposed | Stage::Approved) && self.linked() && !self.late(now))
+    }
+    /// Until the request, the click or the run expires.
+    fn left(&self, now: Duration) -> Option<Duration> {
+        let end = match self.stage {
+            Stage::Proposed => self.asked + PROPOSAL,
+            Stage::Approved => (self.since + CLICK).min(self.asked + OPENING),
+            Stage::Running => self.since + Duration::from_secs(self.terms.seconds),
+            _ => return None,
+        };
+        Some(end.saturating_sub(now))
+    }
+    fn late(&self, now: Duration) -> bool {
+        self.left(now) == Some(Duration::ZERO)
+    }
+    fn discard(&mut self, reason: Refused) {
+        self.stage = Stage::Discarded;
+        self.refused.get_or_insert(reason);
+    }
+    /// A request that nobody can use any more ends by itself.
+    fn lapse(&mut self, now: Duration) {
+        if matches!(self.stage, Stage::Proposed | Stage::Approved) && !self.open(now) {
+            self.discard(if self.linked() {
+                Refused::Expired
+            } else {
+                Refused::Revoked
+            });
+        }
     }
     fn linked(&self) -> bool {
         self.origin.active() && self.target.active()
@@ -499,7 +577,7 @@ impl Job {
     fn change(&mut self, change: Change) {
         self.changed = true;
         match self.stage {
-            Stage::Proposed | Stage::Approved => self.stage = Stage::Discarded,
+            Stage::Proposed | Stage::Approved => self.discard(Refused::Changed),
             Stage::Running if change == Change::Context => {
                 self.stopped.get_or_insert(Refused::Changed);
             }
@@ -509,6 +587,10 @@ impl Job {
     /// First final reason not to use the authorization any more.
     fn over(&self) -> Option<Refused> {
         self.stopped.or(self.changed.then_some(Refused::Changed))
+    }
+    /// Why it can not start any more.
+    fn ended(&self) -> Option<Refused> {
+        self.over().or(self.refused)
     }
     fn owned_by(&self, origin: &Origin) -> Result<(), Refused> {
         let same = self.origin.instance == origin.instance && self.origin.active();
@@ -578,10 +660,32 @@ pub struct Viewer {
 pub struct View {
     pub id: String,
     pub stage: Stage,
+    pub delivery: Option<Delivery>,
+    /// Who answers.
+    pub agent: Agent,
     /// Reservation without a proven end.
     pub held: bool,
+    /// Seconds until the request or the run expires.
+    pub left: Option<u64>,
+    /// Why it stopped or was refused.
+    pub reason: Option<Refused>,
     /// Only while the context and the access are confirmed to be the authorized ones.
     pub content: Option<Content>,
+}
+/// Where a request is. It says nothing about its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Phase {
+    pub stage: Stage,
+    /// Reservation without a proven end.
+    pub held: bool,
+    /// Why it stopped or was refused.
+    pub reason: Option<Refused>,
+}
+impl Phase {
+    /// Nothing else happens to it.
+    pub fn over(&self) -> bool {
+        !self.held && matches!(self.stage, Stage::Discarded | Stage::Closed(_))
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Content {
@@ -630,23 +734,31 @@ impl Control {
             *ledger = None;
         }
     }
+    pub fn elapsed(&self) -> Duration {
+        self.0.clock.elapsed()
+    }
     /// Reads the terms again and enters the state right after. The mutex is free during the reading,
     /// which may use the disk, so that it never delays a cancellation. If the mutex was busy, the
     /// terms may have changed during the wait, so they are read once more.
     fn enter(&self, id: &str) -> Result<(MutexGuard<'_, State>, Option<Terms>), Refused> {
-        let terms = self.state().job(id)?.terms.clone();
+        let (origin, terms) = {
+            let mut state = self.state();
+            let job = state.job(id)?;
+            (job.origin.clone(), job.terms.clone())
+        };
         loop {
-            let current = self.0.host.current(&terms);
-            let mut state = match self.0.state.try_lock() {
-                Ok(state) => state,
-                Err(TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(TryLockError::WouldBlock) => {
-                    drop(self.state());
-                    continue;
-                }
+            let revision = self.0.host.revision();
+            let current = self.0.host.current(&origin, &terms);
+            let (mut state, waited) = match self.0.state.try_lock() {
+                Ok(state) => (state, false),
+                Err(TryLockError::Poisoned(e)) => (e.into_inner(), false),
+                Err(TryLockError::WouldBlock) => (self.state(), true),
             };
+            // Never throw away a loss we saw, even if the next reading restores access.
             state.job(id)?.observe(current.as_ref());
-            return Ok((state, current));
+            if !waited && revision == self.0.host.revision() {
+                return Ok((state, current));
+            }
         }
     }
     /// Reads the terms now, so that a loss of access is remembered. It may take as long as the disk.
@@ -661,7 +773,7 @@ impl Control {
             return Err(Refused::Invalid);
         }
         self.0.clock.today().map_err(|_| Refused::Unsupported)?;
-        match self.0.host.current(&terms) {
+        match self.0.host.current(origin, &terms) {
             Some(current) if current == terms => (),
             Some(_) => return Err(Refused::Changed),
             None => return Err(Refused::Unconfirmed),
@@ -678,10 +790,17 @@ impl Control {
             state = self.enter(&id).map_or_else(|_| self.state(), |(state, _)| state);
         }
         let now = self.0.clock.elapsed();
-        if let Some((id, job)) = state.open(tab, now) {
+        let same = |job: &Job| {
             let same = job.origin.instance == origin.instance && job.target.same(&target) && job.terms == terms;
-            let live = !matches!(job.stage, Stage::Closed(_)) && job.stopped.is_none() && !job.changed;
-            return if same && live {
+            same && job.over().is_none()
+        };
+        // The same question again gets the answer that is already here.
+        let done = |job: &Job| job.stage == Stage::Closed(Status::Done) && same(job);
+        if let Some((id, _)) = state.jobs.iter().find(|(_, job)| done(job)) {
+            return Ok(id.clone());
+        }
+        if let Some((id, job)) = state.open(tab, now) {
+            return if same(job) && !matches!(job.stage, Stage::Closed(_)) {
                 Ok(id.clone())
             } else {
                 Err(Refused::TabBusy)
@@ -700,12 +819,16 @@ impl Control {
             round: 1,
             stage: Stage::Proposed,
             order: state.order,
+            asked: now,
             since: now,
             sent: false,
             stopped: None,
             changed: false,
+            refused: None,
+            forgotten: false,
             held: false,
             answer: None,
+            delivery: None,
             gaps: vec![],
             cause: None,
         };
@@ -716,14 +839,12 @@ impl Control {
         let (mut state, current) = self.enter(id)?;
         let now = self.0.clock.elapsed();
         let job = state.job(id)?;
-        if let Some(reason) = job.over() {
+        job.lapse(now);
+        if let Some(reason) = job.ended() {
             return Err(reason);
         }
         if job.stage != Stage::Proposed {
             return Err(Refused::Used);
-        }
-        if !job.linked() {
-            return Err(Refused::Revoked);
         }
         if job.origin.scope.window != window {
             return Err(Refused::Window);
@@ -749,6 +870,7 @@ impl Control {
         }
     }
     /// A new round of the same terms, without another click.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only one round is offered for now"))]
     pub fn next(&self, id: &str, origin: &Origin) -> Result<Permit, Refused> {
         let (mut state, current) = self.enter(id)?;
         let now = self.0.clock.elapsed();
@@ -782,6 +904,8 @@ impl Control {
         }
         job.round += 1;
         job.stage = Stage::Approved;
+        job.refused = None;
+        job.asked = now;
         job.since = now;
         job.sent = false;
         Ok(Permit {
@@ -819,6 +943,48 @@ impl Control {
         }
         Ok(text.clone())
     }
+    /// The HTTP thread may have waited after collection. Do not read the disk again here.
+    pub fn can_return(&self, id: &str, origin: &Origin, revision: u64) -> Result<(), Refused> {
+        let mut state = self.state();
+        let job = state.job(id)?;
+        job.owned_by(origin)?;
+        if let Some(reason) = job.over() {
+            return Err(reason);
+        }
+        if job.stage != Stage::Closed(Status::Done) || job.answer.is_none() {
+            return Err(Refused::NotReady);
+        }
+        if self.0.host.paused() {
+            return Err(Refused::Paused);
+        }
+        if revision != self.0.host.revision() {
+            return Err(Refused::Unconfirmed);
+        }
+        Ok(())
+    }
+    pub fn delivery(&self, id: &str, status: Delivery) -> bool {
+        let mut state = self.state();
+        let Ok(job) = state.job(id) else { return false };
+        if job.forgotten
+            || job.delivery == Some(Delivery::Returned)
+            || (job.delivery == Some(Delivery::Uncertain) && status != Delivery::Returned)
+        {
+            return false;
+        }
+        job.delivery = Some(status);
+        true
+    }
+    /// On a reload these tabs must survive the next session autosave, even with resume disabled.
+    pub fn retained_tabs(&self, window: &str) -> Vec<String> {
+        let now = self.elapsed();
+        self.state()
+            .jobs
+            .values()
+            .filter(|job| job.origin.scope.window == window && !job.forgotten)
+            .filter(|job| job.held || job.answer.is_some() || job.stage == Stage::Approved && !job.late(now))
+            .map(|job| job.origin.scope.tab.clone())
+            .collect()
+    }
     /// For the person, even after a reload. The tab alone is not enough: the context must be the
     /// authorized one. The caller builds `viewer` from the app state, never from screen data.
     /// Newest first: the previous answer may stand beside the open request.
@@ -833,7 +999,9 @@ impl Control {
     }
     fn look(&self, id: String) -> Option<View> {
         let (mut state, current) = self.enter(&id).ok()?;
-        let job = state.job(&id).ok()?;
+        let now = self.0.clock.elapsed();
+        let job = state.job(&id).ok().filter(|job| !job.forgotten)?;
+        job.lapse(now);
         let content = current
             .as_ref()
             .filter(|now| job.terms.visible(now))
@@ -846,10 +1014,53 @@ impl Control {
             });
         Some(View {
             stage: job.stage,
+            delivery: job.answer.as_ref().and(job.delivery),
+            agent: job.target.agent(),
             held: job.held,
+            left: job.left(now).map(|left| left.as_secs()),
+            reason: job.ended(),
             content,
             id,
         })
+    }
+    /// Only from memory, so it can be asked often.
+    pub fn phase(&self, id: &str) -> Option<Phase> {
+        let mut state = self.state();
+        let job = state.job(id).ok()?;
+        job.lapse(self.0.clock.elapsed());
+        Some(Phase {
+            stage: job.stage,
+            held: job.held,
+            reason: job.ended(),
+        })
+    }
+    /// The agent gave up. After the click, only the person stops it.
+    pub fn withdraw(&self, id: &str) {
+        if let Ok(job) = self.state().job(id)
+            && job.stage == Stage::Proposed
+        {
+            job.discard(Refused::Cancelled);
+        }
+    }
+    /// The person closed the tab. Everything about it goes away, but a run keeps its slot, hidden, until
+    /// its end is proven.
+    pub fn forget(&self, tab: &str) {
+        self.state().jobs.retain(|_, job| {
+            if job.origin.scope.tab != tab {
+                return true;
+            }
+            job.stopped.get_or_insert(Refused::Cancelled);
+            job.forgotten = true;
+            job.answer = None;
+            job.gaps.clear();
+            job.held
+        });
+    }
+    /// The window and the tab of a request.
+    pub fn place(&self, id: &str) -> Option<(String, String)> {
+        let state = self.state();
+        let scope = &state.jobs.get(id)?.origin.scope;
+        Some((scope.window.clone(), scope.tab.clone()))
     }
     /// The only use of a reservation, decided right after reading the terms.
     fn claim(&self, id: &str) -> Result<(Terms, Target), Refused> {
@@ -872,17 +1083,56 @@ impl Control {
     }
     /// Recorded state of the consultations of a tab, even from before a restart. Never the answer.
     pub fn history(&self, tab: &str) -> Result<Vec<Row>, Refused> {
-        let ledger = self.ledger();
-        let rows = match &*ledger {
-            Some(ledger) => ledger.book.rows.clone(),
-            None => match Ledger::open(&self.0.dir) {
-                Ok(ledger) => ledger.book.rows,
-                // Another process is running: read without recovering or rewriting.
-                Err(Refused::InUse) => Book::read(&self.0.dir)?.map_or(vec![], |b| b.rows),
-                Err(reason) => return Err(reason),
-            },
-        };
+        let rows = self.book()?.rows;
         Ok(rows.into_iter().filter(|r| r.tab == tab).collect())
+    }
+    /// How much of the daily limit is spent.
+    pub fn used(&self) -> Result<usize, Refused> {
+        let day = self.0.clock.today().map_err(|_| Refused::Unsupported)?;
+        Ok(self.book()?.used(day))
+    }
+    fn book(&self) -> Result<Book, Refused> {
+        match &*self.ledger() {
+            Some(ledger) => Ok(ledger.book.clone()),
+            None => match Ledger::open(&self.0.dir) {
+                Ok(ledger) => Ok(ledger.book),
+                // Another process is running: read without recovering or rewriting.
+                Err(Refused::InUse) => Ok(Book::read(&self.0.dir)?.unwrap_or_else(Book::new)),
+                Err(reason) => Err(reason),
+            },
+        }
+    }
+    /// Only when the person asks: keeps the damaged record under another name, which it returns, and
+    /// starts a new one. The count of the day starts again. `Invalid` when nothing is damaged.
+    pub fn recover(&self) -> Result<Option<String>, Refused> {
+        let ledger = self.ledger();
+        if ledger.is_some() || self.state().jobs.values().any(|j| j.held) {
+            return Err(Refused::TaskBusy);
+        }
+        let dir = &self.0.dir;
+        let lock = Lock::take(dir)?;
+        // An I/O error says nothing about corruption. Only move bytes we actually read.
+        let raw = Book::load(dir)?;
+        let kept = match raw.as_deref().map(Book::parse).transpose() {
+            Ok(None) if !lock.unused() => None,
+            Ok(_) => return Err(Refused::Invalid),
+            Err(Refused::Storage) => {
+                let now = self.0.clock.now();
+                let mut names = (0..100).map(|n| format!("agent-requests.damaged-{now}-{n}.json"));
+                let free = |name: &String| {
+                    let found = fs::symlink_metadata(dir.join(name));
+                    found.is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                };
+                let name = names.find(free).ok_or(Refused::Storage)?;
+                fs::rename(dir.join(FILE), dir.join(&name)).map_err(|_| Refused::Storage)?;
+                Some(name)
+            }
+            Err(reason) => return Err(reason),
+        };
+        let (dir, book) = (dir.clone(), Book::new());
+        let saved = None;
+        Ledger { lock, dir, book, saved }.save()?;
+        Ok(kept)
     }
 }
 impl Viewer {
@@ -913,8 +1163,17 @@ impl Permit {
         if !job.linked() {
             return Err(Refused::Revoked);
         }
-        let waited = self.control.0.clock.elapsed().saturating_sub(job.since);
-        if waited < CLICK { Ok(()) } else { Err(Refused::Expired) }
+        let late = job.late(self.control.0.clock.elapsed());
+        if late { Err(Refused::Expired) } else { Ok(()) }
+    }
+    /// The executor could not even reserve. The click is spent, and the person can see why.
+    pub fn fail(self, cause: Cause) {
+        if let Ok(job) = self.control.state().job(&self.id)
+            && job.stage == Stage::Approved
+            && job.round == self.round
+        {
+            job.cause = Some(cause);
+        }
     }
     /// What to prepare. Reading it reserves and authorizes nothing.
     pub fn order(&self) -> Result<Order, Refused> {
@@ -941,7 +1200,7 @@ impl Permit {
         }
         let refusal = if !job.linked() {
             Some(Refused::Revoked)
-        } else if now.saturating_sub(job.since) >= CLICK {
+        } else if job.late(now) {
             Some(Refused::Expired)
         } else if current.is_none() {
             Some(Refused::Unconfirmed)
@@ -971,6 +1230,7 @@ impl Permit {
         // An authorization refused from here on does not come back: it takes another click.
         job.stage = Stage::Discarded;
         if let Some(reason) = refusal {
+            job.refused = Some(reason);
             return Err(reason);
         }
         let day = control.clock.today().map_err(|_| Refused::Unsupported)?;
@@ -986,18 +1246,26 @@ impl Permit {
         };
         let job = state.job(&self.id)?;
         let clicked = std::mem::replace(&mut job.since, now);
+        let deadline = (clicked + CLICK).min(job.asked + OPENING);
         job.stage = Stage::Running;
         job.held = true;
         drop(state);
 
         let mut ledger = self.control.ledger();
-        if let Err(reason) = self.write(&mut ledger, row) {
+        if let Err(reason) = self.write(&mut ledger, row, deadline) {
             let mut state = self.control.state();
             let job = state.job(&self.id)?;
             job.held = false;
             job.since = clicked;
             let waits = reason == Refused::InUse && job.over().is_none();
-            job.stage = if waits { Stage::Approved } else { Stage::Discarded };
+            if waits {
+                job.stage = Stage::Approved;
+            } else {
+                job.discard(reason);
+            }
+            if job.forgotten {
+                state.jobs.remove(&self.id);
+            }
             drop(state);
             self.control.release(ledger);
             return Err(reason);
@@ -1011,7 +1279,13 @@ impl Permit {
     }
 }
 impl Permit {
-    fn write(&self, ledger: &mut Option<Ledger>, row: Row) -> Result<(), Refused> {
+    fn write(&self, ledger: &mut Option<Ledger>, row: Row, deadline: Duration) -> Result<(), Refused> {
+        let timely = || {
+            (self.control.elapsed() < deadline)
+                .then_some(())
+                .ok_or(Refused::Expired)
+        };
+        timely()?;
         {
             // It may have waited for another use of the disk. Stopped meanwhile, it spends nothing.
             let mut state = self.control.state();
@@ -1023,7 +1297,7 @@ impl Permit {
             Some(ledger) => ledger,
             none => none.insert(Ledger::open(&self.control.0.dir)?),
         };
-        ledger.reserve(row)
+        ledger.reserve(row, timely)
     }
 }
 /// Giving up before the reservation needs no other call. A previous answer stays available.
@@ -1148,8 +1422,14 @@ impl Drop for Running {
                 row.state = status;
             }
         });
-        if let Ok(job) = self.control.state().job(&self.id) {
-            job.held = !self.proven;
+        {
+            let mut state = self.control.state();
+            if let Ok(job) = state.job(&self.id) {
+                job.held = !self.proven;
+                if job.forgotten && self.proven {
+                    state.jobs.remove(&self.id);
+                }
+            }
         }
         self.control.release(ledger);
     }

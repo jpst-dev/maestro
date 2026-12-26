@@ -32,6 +32,15 @@ export function toSaved(sessions: Session[]): SavedSession[] {
   });
 }
 
+export async function sessionsOnOpen(mode: ResumeMode, read: () => Promise<Session[]>, retained: () => Promise<string[] | null>) {
+  if (mode !== "off") return read();
+  // Only a reload of this same window can have an in-memory consultation.
+  const ids = await retained();
+  if (ids === null) return read();
+  const tabs = new Set(ids);
+  return tabs.size ? (await read()).filter(s => tabs.has(s.id)) : [];
+}
+
 /** Abas guardadas voltam pausadas; as de projetos removidos ficam de fora. */
 export function restoreSessions(saved: unknown, projectIds: string[]): Session[] {
   if (!Array.isArray(saved)) return [];

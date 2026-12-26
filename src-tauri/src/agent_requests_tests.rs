@@ -14,6 +14,7 @@ pub(crate) struct World {
     /// Zero simulates a system without a local date.
     day: AtomicU64,
     paused: AtomicBool,
+    revision: AtomicU64,
     /// The change the app would find when reading the terms again.
     edit: Mutex<Option<fn(&mut Terms)>>,
     pub lost: AtomicBool,
@@ -36,10 +37,13 @@ impl Clock for Fake {
     }
 }
 impl Host for Fake {
+    fn revision(&self) -> u64 {
+        self.0.revision.load(SeqCst)
+    }
     fn paused(&self) -> bool {
         self.0.paused.load(SeqCst)
     }
-    fn current(&self, terms: &Terms) -> Option<Terms> {
+    fn current(&self, _: &Origin, terms: &Terms) -> Option<Terms> {
         let mut terms = terms.clone();
         if let Some(edit) = *self.0.edit.lock().unwrap() {
             edit(&mut terms);
@@ -1097,15 +1101,15 @@ fn damaged_or_newer_records_stay_intact_and_block() {
     let mut repeated = t.json();
     let first = repeated["rows"][0].clone();
     repeated["rows"].as_array_mut().unwrap().push(first);
-    for raw in [
-        "".into(),
-        "{".into(),
-        newer.to_string(),
-        extra.to_string(),
-        repeated.to_string(),
+    for (raw, reason) in [
+        ("".into(), Refused::Storage),
+        ("{".into(), Refused::Storage),
+        (newer.to_string(), Refused::Newer),
+        (extra.to_string(), Refused::Storage),
+        (repeated.to_string(), Refused::Storage),
     ] {
         fs::write(t.dir.join(FILE), &raw).unwrap();
-        assert_eq!(t.spend(1), Err(Refused::Storage), "{raw}");
+        assert_eq!(t.spend(1), Err(reason), "{raw}");
         assert_eq!(fs::read_to_string(t.dir.join(FILE)).unwrap(), raw);
     }
 }
@@ -1152,7 +1156,9 @@ fn cancelling_during_the_effect_does_not_wait_and_discards_the_answer() {
 
 impl Fixture {
     pub fn edit(&self, edit: Option<fn(&mut Terms)>) {
-        *self.world.edit.lock().unwrap() = edit;
+        let mut current = self.world.edit.lock().unwrap();
+        *current = edit;
+        self.world.revision.fetch_add(1, SeqCst);
     }
     pub fn wait(&self, seconds: u64) {
         self.world.now.fetch_add(seconds, SeqCst);
@@ -1185,6 +1191,45 @@ fn two_rounds() -> Terms {
     let mut two = terms("task");
     two.rounds = 2;
     two
+}
+
+#[test]
+fn a_revocation_during_a_read_blocks_the_send() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "a");
+    let gate = Arc::new(Barrier::new(2));
+    *t.world.reading.lock().unwrap() = Some(gate.clone());
+    std::thread::scope(|s| {
+        let send = s.spawn(|| t.call(&run));
+        gate.wait();
+        t.edit(Some(|terms| terms.access.clear()));
+        gate.wait();
+        assert_eq!(send.join().unwrap(), Err(Refused::Changed));
+    });
+    assert_eq!(t.calls(), 0);
+    run.ended();
+}
+
+#[test]
+fn a_loss_seen_while_the_control_is_busy_still_counts() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "a");
+    let gate = Arc::new(Barrier::new(2));
+    *t.world.reading.lock().unwrap() = Some(gate.clone());
+    t.edit(Some(|terms| terms.access.clear()));
+    std::thread::scope(|s| {
+        let send = s.spawn(|| t.call(&run));
+        gate.wait();
+        let busy = t.control.state();
+        gate.wait();
+        // Keep the lock through the first attempt, as in change_while_busy.
+        std::thread::sleep(Duration::from_millis(150));
+        t.edit(None);
+        drop(busy);
+        assert_eq!(send.join().unwrap(), Err(Refused::Changed));
+    });
+    assert_eq!(t.calls(), 0);
+    run.ended();
 }
 
 #[test]
@@ -1265,7 +1310,8 @@ fn a_record_changed_by_others_during_a_run_is_never_overwritten() {
         tamper(&t);
         let disk = || fs::read(t.dir.join(FILE)).ok();
         let foreign = disk();
-        assert_eq!(t.spend(1), Err(Refused::Storage), "{i}");
+        let reason = if i == 2 { Refused::Newer } else { Refused::Storage };
+        assert_eq!(t.spend(1), Err(reason), "{i}");
         assert_eq!(disk(), foreign, "{i}: a reservation");
         run.finish(Outcome::Done("parecer".into())).unwrap();
         assert_eq!(disk(), foreign, "{i}: a conclusion");
@@ -1273,7 +1319,7 @@ fn a_record_changed_by_others_during_a_run_is_never_overwritten() {
         assert_eq!(disk(), foreign, "{i}: an end");
         assert!(answer(&t.seen("tab-a")).is_some(), "{i}: the answer stays in memory");
         if i < 3 {
-            assert_eq!(t.spend(2), Err(Refused::Storage), "{i}: still blocked without a run");
+            assert_eq!(t.spend(2), Err(reason), "{i}: still blocked without a run");
             assert_eq!(disk(), foreign, "{i}: a new opening");
         }
     }
@@ -1921,6 +1967,32 @@ fn reading_the_history_on_a_stuck_disk_does_not_hold_a_cancellation() {
 }
 
 #[test]
+fn the_click_and_opening_deadlines_still_apply_while_reserving() {
+    for (click, wait, block_history) in [(290, 189, true), (0, 299, false)] {
+        let t = Fixture::new();
+        let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("a")).unwrap();
+        t.wait(click);
+        let permit = t.control.confirm(&id, "main").unwrap();
+        t.wait(wait);
+        let disk = t.stick();
+        std::thread::scope(|s| {
+            if block_history {
+                s.spawn(|| t.control.history("tab-a"));
+                waits(&disk);
+            }
+            let writing = s.spawn(|| permit.reserve());
+            crate::agent_runner::tests::until("reservation", || t.control.phase(&id).unwrap().held);
+            waits(&disk);
+            t.wait(2);
+            drop(disk);
+            assert_eq!(writing.join().unwrap().err(), Some(Refused::Expired));
+        });
+        assert!(t.rows().is_empty());
+        assert!(!t.control.phase(&id).unwrap().held);
+    }
+}
+
+#[test]
 fn a_reservation_being_written_already_holds_its_slot_and_can_be_cancelled() {
     let t = Fixture::new();
     let permit = t.permit(&t.origin("tab-a"), terms("a"));
@@ -2019,4 +2091,267 @@ fn a_click_given_back_keeps_its_own_five_minutes_and_a_cancelled_one_frees_the_t
     drop(click("d"));
     drop(permit);
     run.ended();
+}
+
+// ---- What the tool needs (P4) ----
+
+#[test]
+fn a_request_without_a_click_expires_in_five_minutes() {
+    let t = Fixture::new();
+    let propose = |tab| t.control.propose(&t.origin(tab), CODEX, terms(tab)).unwrap();
+    let id = propose("tab-a");
+    t.wait(299);
+    assert!(t.control.confirm(&id, "main").is_ok());
+
+    let id = propose("tab-b");
+    t.wait(300);
+    assert_eq!(t.control.confirm(&id, "main").err(), Some(Refused::Expired));
+    let phase = t.control.phase(&id).unwrap();
+    assert_eq!((phase.stage, phase.reason), (Stage::Discarded, Some(Refused::Expired)));
+    assert_eq!(t.control.confirm(&id, "main").err(), Some(Refused::Expired));
+
+    // Nobody has to click for it to end.
+    let id = propose("tab-c");
+    t.wait(300);
+    assert_eq!(t.control.phase(&id).unwrap().stage, Stage::Discarded);
+    assert_eq!((t.rows(), t.calls()), (vec![], 0));
+}
+
+#[test]
+fn every_consultation_starts_within_eight_minutes_of_the_request() {
+    let t = Fixture::new();
+    let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("a")).unwrap();
+    t.wait(290);
+    let permit = t.control.confirm(&id, "main").unwrap();
+    t.wait(189);
+    assert_eq!(permit.check(), Ok(()));
+    t.wait(1);
+    assert_eq!(permit.check(), Err(Refused::Expired));
+    assert_eq!(permit.reserve().err(), Some(Refused::Expired));
+    assert_eq!((t.rows(), t.calls()), (vec![], 0));
+
+    let id = t.control.propose(&t.origin("tab-b"), CODEX, terms("b")).unwrap();
+    t.wait(290);
+    let permit = t.control.confirm(&id, "main").unwrap();
+    t.wait(189);
+    assert!(permit.reserve().is_ok());
+}
+
+#[test]
+fn the_deadline_of_the_request_ignores_the_date() {
+    let t = Fixture::new();
+    let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("a")).unwrap();
+    t.world.now.fetch_add(86_400, SeqCst);
+    assert_eq!(t.control.phase(&id).unwrap().stage, Stage::Proposed);
+    t.world.now.fetch_sub(2 * 86_400, SeqCst);
+    t.world.up.fetch_add(300, SeqCst);
+    assert_eq!(t.control.phase(&id).unwrap().stage, Stage::Discarded);
+}
+
+#[test]
+fn the_person_sees_the_time_left_and_the_reason_of_the_end() {
+    let t = Fixture::new();
+    let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("task")).unwrap();
+    t.wait(100);
+    assert_eq!(t.seen("tab-a").left, Some(200));
+    let permit = t.control.confirm(&id, "main").unwrap();
+    t.wait(100);
+    assert_eq!(t.seen("tab-a").left, Some(200), "five minutes from the click");
+    t.wait(190);
+    assert_eq!(t.seen("tab-a").left, Some(10));
+    let run = permit.reserve().unwrap();
+    t.wait(150);
+    assert_eq!(t.seen("tab-a").left, Some(450));
+    t.control.cancel(&id);
+    run.ended();
+    let seen = t.seen("tab-a");
+    assert_eq!((seen.left, seen.reason), (None, Some(Refused::Cancelled)));
+
+    // Late in the eight minutes, those are the ones that count.
+    let id = t.control.propose(&t.origin("tab-b"), CODEX, terms("task")).unwrap();
+    t.wait(280);
+    let _permit = t.control.confirm(&id, "main").unwrap();
+    assert_eq!(t.seen("tab-b").left, Some(200));
+}
+
+#[test]
+fn what_refused_a_click_is_remembered() {
+    let t = Fixture::new();
+    for tab in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] {
+        t.answered(&t.origin(tab), terms(tab));
+    }
+    let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("task")).unwrap();
+    let permit = t.control.confirm(&id, "main").unwrap();
+    assert_eq!(permit.reserve().err(), Some(Refused::Limit));
+    drop(permit);
+    assert_eq!(t.control.phase(&id).unwrap().reason, Some(Refused::Limit));
+    assert_eq!(t.control.used(), Ok(10));
+    t.world.day.store(20_261_226, SeqCst);
+    assert_eq!(t.control.used(), Ok(0));
+
+    let id = t.control.propose(&t.origin("tab-b"), CODEX, terms("task")).unwrap();
+    t.control.confirm(&id, "main").unwrap().fail(Cause::Login);
+    let seen = t.seen("tab-b");
+    assert_eq!(
+        (seen.stage, seen.content.unwrap().cause),
+        (Stage::Discarded, Some(Cause::Login))
+    );
+}
+
+#[test]
+fn the_same_question_gets_the_kept_answer_until_something_changes() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let id = t.answered(&origin, terms("task"));
+    assert_eq!(t.control.propose(&origin, CODEX, terms("task")), Ok(id.clone()));
+    assert_eq!(t.rows().len(), 1);
+    // The new instance of the tab does not inherit it.
+    let reloaded = t.origin("tab-a");
+    let other = t.control.propose(&reloaded, CODEX, terms("task")).unwrap();
+    assert_ne!(other, id);
+    t.control.cancel(&other);
+
+    t.edit(Some(|t| t.version.push('x')));
+    t.control.refresh(&id);
+    t.edit(None);
+    assert_ne!(
+        t.control.propose(&origin, CODEX, terms("task")),
+        Ok(id),
+        "it is outdated"
+    );
+}
+
+#[test]
+fn a_failed_question_can_be_asked_again() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let run = t.permit(&origin, terms("task")).reserve().unwrap();
+    let id = run.id.clone();
+    t.call(&run).unwrap();
+    run.finish(Outcome::Failed(Cause::Exit)).unwrap();
+    run.ended();
+    assert_ne!(t.control.propose(&origin, CODEX, terms("task")).unwrap(), id);
+}
+
+#[test]
+fn the_agent_gives_up_only_before_the_click() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let id = t.control.propose(&origin, CODEX, terms("task")).unwrap();
+    t.control.withdraw(&id);
+    assert_eq!(t.control.confirm(&id, "main").err(), Some(Refused::Cancelled));
+    let permit = t.permit(&origin, terms("task"));
+    t.control.withdraw(&permit.id);
+    let run = permit.reserve().unwrap();
+    t.control.withdraw(&run.id);
+    assert_eq!(run.check(), Ok(()));
+}
+
+#[test]
+fn closing_a_tab_forgets_its_requests_and_keeps_a_stuck_run_held() {
+    let t = Fixture::new();
+    let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("a")).unwrap();
+    t.control.forget("tab-a");
+    assert_eq!(t.control.phase(&id), None);
+    let id = t.answered(&t.origin("tab-a"), terms("a"));
+    let permit = t.permit(&t.origin("tab-b"), terms("b"));
+    t.control.forget("tab-b");
+    assert_eq!(permit.reserve().err(), Some(Refused::Unknown));
+    assert!(t.control.phase(&id).is_some(), "another tab was forgotten");
+    t.control.forget("tab-a");
+    assert_eq!(t.control.phase(&id), None);
+
+    let run = t.start("tab-c", "task");
+    let id = run.id.clone();
+    t.call(&run).unwrap();
+    t.control.forget("tab-c");
+    assert_eq!(run.check(), Err(Refused::Cancelled));
+    assert_eq!(run.finish(Outcome::Done("tarde".into())), Err(Refused::Cancelled));
+    assert!(t.control.view(&viewer("tab-c")).is_empty());
+    let busy = t.permit(&t.origin("tab-d"), terms("task"));
+    assert_eq!(busy.reserve().err(), Some(Refused::TaskBusy), "nothing proved its end");
+    run.ended();
+    assert!(busy.reserve().is_ok());
+    assert_eq!(t.control.phase(&id), None);
+    assert_eq!(t.rows()[1], row(1, "cancelled", true));
+
+    // Closed between the answer and the proof of the end.
+    let run = t.start("tab-e", "e");
+    t.call(&run).unwrap();
+    run.finish(Outcome::Done("parecer".into())).unwrap();
+    t.control.forget("tab-e");
+    let mut viewer = viewer("tab-e");
+    (viewer.task, viewer.root) = ("e".into(), "sample/e".into());
+    assert!(t.control.view(&viewer).is_empty());
+}
+
+#[test]
+#[cfg(windows)]
+fn recovery_never_moves_a_record_it_cannot_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Fixture::new();
+    let path = t.dir.join(FILE);
+    let raw = r#"{"version":2,"rows":[]}"#;
+    fs::write(&path, raw).unwrap();
+    let busy = fs::OpenOptions::new().read(true).share_mode(4).open(&path).unwrap();
+    let result = t.control.recover();
+    drop(busy);
+    assert_eq!(result, Err(Refused::Storage));
+    assert_eq!(fs::read_to_string(path).unwrap(), raw);
+    assert_eq!(t.control.recover(), Err(Refused::Newer));
+}
+
+#[test]
+fn a_record_from_a_newer_maestro_is_left_alone() {
+    let t = Fixture::new();
+    let raw = r#"{"version":2,"rows":[],"extra":1}"#;
+    fs::write(t.dir.join(FILE), raw).unwrap();
+    let permit = t.permit(&t.origin("tab-a"), terms("task"));
+    assert_eq!(permit.reserve().err(), Some(Refused::Newer));
+    assert_eq!(t.control.history("tab-a").err(), Some(Refused::Newer));
+    assert_eq!(t.control.recover(), Err(Refused::Newer));
+    assert_eq!(fs::read_to_string(t.dir.join(FILE)).unwrap(), raw);
+}
+
+#[test]
+fn a_damaged_record_is_kept_aside_only_when_the_person_asks() {
+    let t = Fixture::new();
+    // Nothing to recover.
+    assert_eq!(t.control.recover(), Err(Refused::Invalid));
+    t.answered(&t.origin("tab-a"), terms("a"));
+    let healthy = fs::read(t.dir.join(FILE)).unwrap();
+    assert_eq!(t.control.recover(), Err(Refused::Invalid));
+    assert_eq!(fs::read(t.dir.join(FILE)).unwrap(), healthy);
+
+    // During a run, not even a damaged one is touched.
+    let run = t.start("tab-b", "b");
+    fs::write(t.dir.join(FILE), "damaged").unwrap();
+    assert_eq!(t.control.recover(), Err(Refused::TaskBusy));
+    run.ended();
+    assert_eq!(fs::read_to_string(t.dir.join(FILE)).unwrap(), "damaged");
+
+    // Another Maestro holds it.
+    let lock = lock_file(&t.dir.join(LOCK)).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(t.control.recover(), Err(Refused::InUse));
+    lock.unlock().unwrap();
+    drop(lock);
+
+    let mut kept = vec![];
+    for raw in ["damaged", "damaged again"] {
+        fs::write(t.dir.join(FILE), raw).unwrap();
+        assert_eq!(t.control.used(), Err(Refused::Storage));
+        let name = t.control.recover().unwrap().unwrap();
+        assert_eq!(fs::read_to_string(t.dir.join(&name)).unwrap(), raw);
+        kept.push(name);
+        assert_eq!((t.control.used(), t.rows()), (Ok(0), vec![]));
+    }
+    assert_ne!(kept[0], kept[1], "the first copy was written over");
+    t.answered(&t.origin("tab-c"), terms("c"));
+
+    // The record disappeared after being used.
+    fs::remove_file(t.dir.join(FILE)).unwrap();
+    assert_eq!(t.control.used(), Err(Refused::Storage));
+    assert_eq!(t.control.recover(), Ok(None));
+    assert_eq!(t.control.used(), Ok(0));
 }

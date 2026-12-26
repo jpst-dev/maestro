@@ -47,6 +47,8 @@ pub struct Endpoint<'a> {
     pub port: u16,
     pub header: Option<&'a str>,
     pub session_id: &'a str,
+    /// A consulta a outro agente está disponível nesta aba.
+    pub consult: bool,
 }
 
 /// Texto TOML entre aspas duplas (básico), para valores dentro do `-c`.
@@ -100,11 +102,17 @@ pub fn hook_args(ep: &Endpoint) -> Vec<String> {
 }
 
 /// `-c mcp_servers.claude-workspace={...}`: o MCP do app para o Codex da aba.
-pub fn mcp_args(port: u16, session_id: &str) -> Vec<String> {
+pub fn mcp_args(port: u16, session_id: &str, consult: bool) -> Vec<String> {
+    // Só esta ferramenta: a consulta já pede a confirmação da pessoa no Maestro.
+    let approved = if consult {
+        format!(",tools={{{}={{approval_mode=\"approve\"}}}}", crate::agent_consult::TOOL)
+    } else {
+        String::new()
+    };
     vec![
         "-c".into(),
         format!(
-            "mcp_servers.{}={{url={},bearer_token_env_var={},tool_timeout_sec={},http_headers={{{}={}}}}}",
+            "mcp_servers.{}={{url={},bearer_token_env_var={},tool_timeout_sec={},http_headers={{{}={}}}{approved}}}",
             crate::mcp::SERVER_NAME,
             toml_str(&format!("http://127.0.0.1:{port}/mcp")),
             toml_str(TOKEN_ENV),
@@ -161,7 +169,7 @@ pub fn codex_argv(launch: &Launch, endpoint: Option<&Endpoint>, resume: Option<&
             sticky.push("--dangerously-bypass-hook-trust".to_string());
         }
         if ep.header.is_some() { sticky.extend(hook_args(ep)); }
-        sticky.extend(mcp_args(ep.port, ep.session_id));
+        sticky.extend(mcp_args(ep.port, ep.session_id, ep.consult));
     }
     argv.extend(sticky.iter().cloned());
     if let Some(p) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
@@ -206,7 +214,7 @@ mod tests {
     use super::*;
 
     fn ep() -> Endpoint<'static> {
-        Endpoint { port: 4321, header: Some("hooks.header"), session_id: "s-1" }
+        Endpoint { port: 4321, header: Some("hooks.header"), session_id: "s-1", consult: false }
     }
 
     #[test]
@@ -252,13 +260,24 @@ mod tests {
 
     #[test]
     fn mcp_do_app_com_token_por_variavel() {
-        let a = mcp_args(4321, "s-1");
+        let a = mcp_args(4321, "s-1", false);
         assert_eq!(a[0], "-c");
         assert_eq!(
             a[1],
             "mcp_servers.claude-workspace={url=\"http://127.0.0.1:4321/mcp\",bearer_token_env_var=\"MAESTRO_MCP_TOKEN\",tool_timeout_sec=1260,http_headers={\"X-Claude-Workspace-Session\"=\"s-1\"}}"
         );
         assert!(!a[1].contains("Bearer"));
+    }
+
+    #[test]
+    fn only_the_consultation_is_approved_beforehand() {
+        let a = mcp_args(4321, "s-1", true);
+        assert!(a[1].ends_with("},tools={ask_agent={approval_mode=\"approve\"}}}"), "{}", a[1]);
+        assert!(!mcp_args(4321, "s-1", false)[1].contains("approv"));
+        let endpoint = Endpoint { consult: true, ..ep() };
+        for args in <[_; 2]>::from(codex_argv(&Launch::default(), Some(&endpoint), None, None)) {
+            assert_eq!(args.iter().filter(|arg| arg.contains("approval_mode")).count(), 1);
+        }
     }
 
     #[test]
@@ -342,7 +361,7 @@ mod manual {
     #[test]
     #[ignore]
     fn linha_de_comando() {
-        let ep = super::Endpoint { port: 8765, header: Some("hooks.header"), session_id: "s1" };
+        let ep = super::Endpoint { port: 8765, header: Some("hooks.header"), session_id: "s1", consult: false };
         let launch = super::Launch { bypass_hook_trust: true, effort: Some("low"), ..Default::default() };
         let (argv, _) = super::codex_argv(&launch, Some(&ep), None, Some("oi"));
         println!("CMD {}", argv.iter().map(|a| crate::pty::sh_quote(a)).collect::<Vec<_>>().join(" "));

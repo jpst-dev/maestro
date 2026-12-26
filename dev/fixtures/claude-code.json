@@ -1,4 +1,15 @@
 {
+  "consultationTranscript": [
+    { "type": "assistant", "message": { "content": [
+      { "type": "tool_use", "id": "private", "name": "mcp__claude-workspace__ask_agent", "input": { "question": "private question", "files": ["private.rs"] } },
+      { "type": "tool_use", "id": "public", "name": "mcp__other__ask_agent", "input": { "note": "visible" } }
+    ] } },
+    { "type": "user", "message": { "content": [
+      { "type": "tool_result", "tool_use_id": "private", "content": "private answer" },
+      { "type": "tool_result", "tool_use_id": "public", "content": "visible" },
+      { "type": "tool_result", "tool_use_id": "unknown", "content": "unknown answer" }
+    ] } }
+  ],
   "twoTurns": [
     { "hook_event_name": "UserPromptSubmit", "prompt": "Review", "session_id": "sample", "prompt_id": "a" },
     { "hook_event_name": "Stop", "last_assistant_message": "Answer A", "session_id": "sample", "prompt_id": "a" },

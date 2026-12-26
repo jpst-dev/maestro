@@ -29,7 +29,7 @@ import { applyTheme, THEMES } from "./lib/theme";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { ArchiveScriptError, type ArchiveDecision, addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
-import { followupStarted, resumeRequest } from "./lib/restore";
+import { followupStarted, resumeRequest, sessionsOnOpen } from "./lib/restore";
 import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
 import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -340,8 +340,16 @@ export default function App() {
       });
     Promise.all([part("projetos", loadProjects(), []), part("configurações", loadSettings(), DEFAULT_SETTINGS)]).then(async ([p, st]) => {
       // Abas da última vez voltam pausadas; o Claude retoma cada conversa com --resume.
-      const restored = st.resumeMode === "off" ? [] : await part("abas", loadSessions([...p.map((x) => x.id), MAESTRO_PROJECT_ID]), []);
-      const notes = [...((await invoke<string[] | null>("workspace_recovery").catch(() => null)) ?? [])];
+      const notes: string[] = [];
+      const restored = await sessionsOnOpen(
+        st.resumeMode,
+        () => part("abas", loadSessions([...p.map((x) => x.id), MAESTRO_PROJECT_ID]), []),
+        () => invoke<string[]>("consultation_tabs").catch(() => {
+          notes.push("Não foi possível conferir quais abas têm consultas. As abas salvas voltaram pausadas para preservar o trabalho.");
+          return null;
+        }),
+      );
+      notes.push(...((await invoke<string[] | null>("workspace_recovery").catch(() => null)) ?? []));
       if (problems.length) {
         const kept = await invoke<string>("workspace_preserve", { file: "workspace.json" }).catch(() => null);
         notes.push(loadProblemMessage(problems, kept));
@@ -357,7 +365,7 @@ export default function App() {
       }
       setSettings(st);
       setSessions(restored);
-      setSelectedId(restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
+      setSelectedId(st.resumeMode === "off" ? null : restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
       setLoaded(true);
       loadArchived().then(setArchived).catch(() => {});
       checkGitlab(st.gitlabUrl);
@@ -2618,7 +2626,7 @@ export default function App() {
                 env={s.env}
                 hold={!!s.waitForSetup && !!s.prep && !s.prep.done}
                 resume={s.status === "paused" ? resumeRequest(s) : null}
-                deferred={s.status === "paused" && settings.resumeMode === "lazy" && !s.restarts}
+                deferred={s.status === "paused" && settings.resumeMode !== "all" && !s.restarts}
                 grant={grantFor(s, sessions)}
                 generation={s.restarts ?? 0}
                 onStarting={onStarting}

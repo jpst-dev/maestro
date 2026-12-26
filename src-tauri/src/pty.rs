@@ -803,6 +803,7 @@ pub fn pty_spawn(
     let events_file = activity::events_file(&instance);
     let status_line_file = dir.join("statusline.json");
     let endpoint = port.zip(lease.as_ref());
+    let consult = lease.as_ref().is_some_and(|l| mcp.consultations.offers(&l.origin));
     if agent && endpoint.is_none() {
         warn("Servidor local indisponível. Use o terminal para acompanhar e responder.");
     }
@@ -833,7 +834,7 @@ pub fn pty_spawn(
             if endpoint.is_some() && header.is_none() {
                 warn("Hooks do Codex indisponíveis. Acompanhe pelo terminal.");
             }
-            let endpoint = endpoint.map(|(port, _)| crate::codex::Endpoint { port, header: header.as_deref(), session_id: &id });
+            let endpoint = endpoint.map(|(port, _)| crate::codex::Endpoint { port, header: header.as_deref(), session_id: &id, consult });
             let prompt = match context.filter(|c| !c.trim().is_empty()) {
                 Some(text) => {
                     let f = lifetime.save_context(&text)?;
@@ -883,7 +884,7 @@ pub fn pty_spawn(
             let user_sl = activity::user_status_line(std::path::Path::new(&cwd), home.as_deref());
             let hook = endpoint.map(|(port, l)| activity::HookEndpoint { port, token: l.hooks.clone(), session_id: id.clone() });
             let auto_mode = grant.as_ref().map(|g| &g.auto_mode);
-            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), hook.as_ref(), auto_mode)).map_err(|e| e.to_string())?;
+            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), hook.as_ref(), auto_mode, consult)).map_err(|e| e.to_string())?;
             // MCP do app: o Claude da sessão pode abrir tarefas, ver sessões e ajustar receitas.
             let mcp_file = endpoint.and_then(|(port, lease)| {
                 let config = crate::mcp::mcp_config(port, &lease.tools, &id, &external, github_header.as_deref());
@@ -1022,7 +1023,7 @@ pub fn pty_spawn(
             let mut last_sl: Option<std::time::SystemTime> = None;
             // Histórico da conversa (visão de chat): arquivo e posição lida.
             let mut transcript: Option<std::path::PathBuf> = None;
-            let mut transcript_offset = 0u64;
+            let mut reader = crate::transcript::Transcript::default();
             let mut replay = false;
             // Codex não tem statusLine: o modelo vem nos próprios hooks.
             let mut codex_model: Option<String> = None;
@@ -1061,7 +1062,7 @@ pub fn pty_spawn(
                             && transcript.as_ref() != Some(&path)
                         {
                             transcript = Some(path);
-                            transcript_offset = 0;
+                            reader = crate::transcript::Transcript::default();
                             // Os lotes iniciais de uma conversa retomada podem conter
                             // interrupções e resultados anteriores ao pedido atual.
                             replay = matches!(ev["source"].as_str(), Some("resume" | "fork"));
@@ -1079,15 +1080,12 @@ pub fn pty_spawn(
                     }
                 }
                 if let Some(path) = &transcript {
-                    let entries: Vec<serde_json::Value> = activity::read_new_lines(path, &mut transcript_offset)
-                        .iter()
-                        .filter_map(|l| crate::transcript::compact_line(l))
-                        .collect();
+                    let entries = reader.read(path);
                     // Em lotes, para o histórico de um --resume longo não travar a tela.
                     for chunk in entries.chunks(200) {
                         let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: false, replay, entries: chunk.to_vec() });
                     }
-                    if transcript_offset > 0 {
+                    if reader.offset > 0 {
                         replay = false;
                     }
                 }

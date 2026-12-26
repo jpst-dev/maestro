@@ -10,25 +10,25 @@ use std::{
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
-enum Say {
+pub(crate) enum Say {
     Line(&'static str),
     Flood,
     /// Closes the output and stays alive.
     Close,
     Exit(bool),
 }
-use Say::*;
+pub(crate) use Say::*;
 
 type Stop = (&'static str, Sender<()>, Receiver<()>);
 /// What a simulated consultation does, and what the executor did with it.
 #[derive(Default)]
-struct Sim {
+pub(crate) struct Sim {
     steps: Mutex<Vec<&'static str>>,
     hold: Mutex<Option<Stop>>,
     /// Bytes that reached the agent.
     written: Mutex<Vec<u8>>,
     /// The question arrived whole and the input was closed.
-    heard: AtomicBool,
+    pub heard: AtomicBool,
     /// The agent never reads its input, or closed it.
     deaf: AtomicBool,
     broken: AtomicBool,
@@ -36,19 +36,19 @@ struct Sim {
     swapped: AtomicBool,
     say: Mutex<VecDeque<Say>>,
     /// The system does not confirm that the group is empty.
-    stuck: AtomicBool,
+    pub stuck: AtomicBool,
     /// Somebody asked the group to end.
-    asked: AtomicBool,
-    ended: AtomicBool,
+    pub asked: AtomicBool,
+    pub ended: AtomicBool,
     read: Mutex<Vec<String>>,
 }
 /// Stops the consultation at a step. Dropping it lets go, even when the test fails.
-struct Hold {
+pub(crate) struct Hold {
     reached: Receiver<()>,
     _go: Sender<()>,
 }
 impl Hold {
-    fn wait(self) -> Self {
+    pub fn wait(self) -> Self {
         self.reached.recv_timeout(PATIENCE).expect("the step was never reached");
         self
     }
@@ -62,18 +62,18 @@ impl Sim {
             let _ = go.recv_timeout(PATIENCE);
         }
     }
-    fn hold(&self, step: &'static str) -> Hold {
+    pub fn hold(&self, step: &'static str) -> Hold {
         let ((reached, wait), (go, let_go)) = (channel(), channel());
         *self.hold.lock().unwrap() = Some((step, reached, let_go));
         Hold { reached: wait, _go: go }
     }
-    fn says(&self, all: impl IntoIterator<Item = Say>) {
+    pub fn says(&self, all: impl IntoIterator<Item = Say>) {
         self.say.lock().unwrap().extend(all);
     }
-    fn steps(&self) -> Vec<&'static str> {
+    pub fn steps(&self) -> Vec<&'static str> {
         self.steps.lock().unwrap().clone()
     }
-    fn written(&self) -> String {
+    pub fn written(&self) -> String {
         String::from_utf8(self.written.lock().unwrap().clone()).unwrap()
     }
 }
@@ -145,16 +145,16 @@ impl Process for Group {
     }
 }
 
-struct Fake {
-    sim: Arc<Sim>,
-    agent: Agent,
-    fail: Option<(&'static str, Cause)>,
+pub(crate) struct Fake {
+    pub sim: Arc<Sim>,
+    pub agent: Agent,
+    pub fail: Option<(&'static str, Cause)>,
     /// When it fails to start, a process that never ran is left.
-    left: bool,
-    verdict: fn(Vec<String>) -> Verdict,
-    failed: fn(&Output) -> Cause,
+    pub left: bool,
+    pub verdict: fn(Vec<String>) -> Verdict,
+    pub failed: fn(&Output) -> Cause,
     /// The check only ends when it is told to stop.
-    patient: bool,
+    pub patient: bool,
 }
 impl Fake {
     fn step(&self, step: &'static str) -> Result<(), Cause> {
@@ -224,7 +224,7 @@ impl Consultant for Fake {
         (self.verdict)(lines)
     }
 }
-fn done(lines: Vec<String>) -> Verdict {
+pub(crate) fn done(lines: Vec<String>) -> Verdict {
     Verdict {
         outcome: Outcome::Done(lines.concat()),
         outdated: false,
@@ -360,6 +360,7 @@ fn what_fails_before_the_reservation_spends_nothing() {
     let mut fake = d.fake(&case);
     fake.fail = Some(("check", Cause::Login));
     assert_eq!(d.consult(&case, fake), Err(NotStarted::Failed(Cause::Login)));
+    assert_eq!(d.cause(&case), Some(Cause::Login), "the reason was lost");
     // A tab as the target belongs to P5.
     let to = Target::Tab(Box::new(d.t.codex("tab-b")));
     let id = d.t.control.propose(&case.origin, to, case.terms.clone()).unwrap();
