@@ -281,6 +281,7 @@ const INBOX_ICONS = {
   review: Eye,
   reminder: Bell,
   result: CircleCheck,
+  opinion: MessagesSquare,
 } as const;
 export const InboxIcon = ({ kind }: { kind: keyof typeof INBOX_ICONS }) => {
   const Icon = INBOX_ICONS[kind];

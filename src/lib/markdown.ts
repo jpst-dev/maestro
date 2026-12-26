@@ -31,3 +31,19 @@ const md = new Marked({
 export function renderMarkdown(text: string): string {
   return md.parse(text, { async: false }) as string;
 }
+
+// The report already has headings and quotes from Rust. Even a cited line of code can
+// contain a link or HTML. Keep them inert, including automatic links and images.
+const opinion = new Marked({
+  gfm: false,
+  renderer: {
+    blockquote: ({ text }) => "<blockquote><pre>" + escape(text) + "</pre></blockquote>",
+    html: ({ text }) => escape(text),
+    link: ({ text }) => escape(text),
+    image: ({ text }) => escape(text),
+  },
+});
+
+export function renderOpinion(text: string): string {
+  return opinion.parse(text, { async: false }) as string;
+}

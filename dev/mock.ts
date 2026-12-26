@@ -19,6 +19,7 @@ import type { OptionGroup, OptionQuery } from "../src/lib/reportApi";
 import { routineFacts } from "../src/lib/routines";
 import { buildTeamReport, type FixedReport } from "../src/lib/teamReport";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { opinionMock } from "./opinion";
 import { emit as emitEvent } from "@tauri-apps/api/event";
 
 // O seletor e o relatório usam os mesmos cards, inclusive ao mudar de sprint.
@@ -491,6 +492,7 @@ let scheduled:Scheduled[]=params.has("agenda")?[{
     request:{kind:"myHygiene",projectCodes:["DEMO"],types:{mode:"exclude",values:[]}}}
 }]:[];
 let automationsPaused = params.has("pausadas");
+const opinion = params.has("opinion") ? opinionMock(params, store) : null;
 /** Resposta (ou erro) depois de `window.__slow` ms; sem ele, na hora. */
 const later = <T,>(value: T, error?: string): Promise<T> =>
   new Promise((ok, fail) => setTimeout(() => (error ? fail(error) : ok(value)), (window as any).__slow ?? 0));
@@ -501,6 +503,8 @@ mockIPC(
     const calls = ((window as any).__calls ??= {});
     const name = cmd === "plugin:store|set" ? `set:${a.key}` : cmd;
     calls[name] = (calls[name] ?? 0) + 1;
+    if (opinion && (cmd.startsWith("consultation_") || cmd === "notify_session")) return opinion(cmd, a);
+    if (cmd.startsWith("consultation_")) return cmd === "consultation_tabs" ? [] : Promise.reject("unsupported");
     const failure=draftQueue && (window as any).__draftFailure;
     const action=cmd==="automation_rules"?a.request.op:cmd;
     for(const reason of ["credential_unconfirmed","account_changed","investigation_metadata_unconfirmed"])

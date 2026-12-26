@@ -76,9 +76,10 @@ export function successor(before: string[], now: string[], id: string | null): s
 
 /** attention: decidir. danger: quebrou. talk: gente falando. success: pronto. calm: só aviso. */
 export type InboxTone = "attention" | "danger" | "talk" | "success" | "calm";
-export type InboxIcon = "permission" | "question" | "error" | "qa" | "failed" | "comments" | "conflict" | "base" | "files" | "review" | "reminder" | "result";
+export type InboxIcon = "permission" | "question" | "opinion" | "error" | "qa" | "failed" | "comments" | "conflict" | "base" | "files" | "review" | "reminder" | "result";
 
 const LOOKS: Record<DecisionKind, [InboxTone, InboxIcon]> = {
+  opinion: ["attention", "opinion"], opinionResult: ["calm", "opinion"],
   input: ["attention", "question"], uncertain: ["attention", "error"], opening: ["danger", "error"], error: ["danger", "error"], failed: ["danger", "error"],
   qa: ["danger", "qa"], review: ["talk", "comments"], base: ["calm", "base"], conflict: ["attention", "conflict"], ci: ["danger", "failed"],
   overlap: ["calm", "files"], result: ["success", "result"],

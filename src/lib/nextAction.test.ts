@@ -7,6 +7,11 @@ const steps = (over: Partial<Record<Step["id"], Partial<Step>>> = {}): Step[] =>
 const base = { status: "idle" as const, tab: "chat" as const, steps: steps(), provider: null, changes: 0, canShip: true, canArchive: false, request: "MR" as const };
 
 describe("ação sugerida da tarefa", () => {
+  it("opens the opinion from another tab while work continues", () => {
+    const pending = { ...base, opinion: true, status: "working" as const };
+    expect(nextAction(pending)).toEqual({ id: "opinion", label: "Ver pedido de opinião", urgent: true });
+    expect(nextAction({ ...pending, tab: "opinion" })).toBeNull();
+  });
   it("leva ao pedido do agente quando a pessoa está em outra aba", () => {
     expect(nextAction({ ...base, status: "input", tab: "changes" })).toMatchObject({ id: "agent", label: "Responder", urgent: true });
     expect(nextAction({ ...base, status: "input", tab: "chat" })).toBeNull();

@@ -21,6 +21,7 @@ import { WindowControls } from "./WindowControls";
 import { DecisionLabel } from "./DecisionLabel";
 
 export type InboxProps = {
+  opinions?: ReturnType<typeof import("../lib/useConsultations").useConsultations>;
   /** A fila única (`decisionQueue` + revisões + lembretes), já em ordem. */
   items: InboxItem[];
   selected: string | null;
@@ -112,7 +113,7 @@ export function Inbox(p: InboxProps) {
     if (!routine && (!document.activeElement || document.activeElement === document.body)) focusSelection();
     root.current?.querySelector(".inbox-focus")?.scrollTo(0, 0);
     item()?.scrollIntoView({ block: "nearest" });
-  }, [currentKey]);
+  }, [currentKey, current?.kind === "task" ? current.row.reasons[0].key : null]);
 
   // Vinda da lateral, a tecla vale para a página. Na janela estreita, o foco segue o que ficou à vista.
   useEffect(() => { if (document.activeElement?.closest(".sidebar")) item()?.focus({ preventScroll: true }); }, []);
@@ -127,7 +128,11 @@ export function Inbox(p: InboxProps) {
   const mrUrl = current?.kind === "review" ? current.mr.url : session && observedCr(p.states[session.id])?.webUrl;
   const cardUrl = session?.card?.url;
   const open = () => {
-    if (current?.kind === "task") p.onTask(current.row.sessionId);
+    if (current?.kind === "task") {
+      const [reason] = current.row.reasons;
+      if (reason.target === "opinion") p.onOpen(current.row.sessionId, reason.key);
+      else p.onTask(current.row.sessionId);
+    }
     if (current?.kind === "review") p.onReview(current.mr.id);
   };
   const move = (step: 1 | -1) => {

@@ -8,6 +8,21 @@ use tauri_plugin_notification::NotificationExt;
 /// Chave, nos dados da notificação, com o id da sessão.
 const SESSION_KEY: &str = "session";
 
+fn destination(opinion: Option<bool>) -> (&'static str, &'static str) {
+    if opinion == Some(true) {
+        ("opinion", "notification://opinion")
+    } else {
+        (SESSION_KEY, OPEN_EVENT)
+    }
+}
+
+#[test]
+fn opinion_routes_only_to_the_request_view() {
+    assert_eq!(destination(None), (SESSION_KEY, OPEN_EVENT));
+    assert_eq!(destination(Some(false)), (SESSION_KEY, OPEN_EVENT));
+    assert_eq!(destination(Some(true)), ("opinion", "notification://opinion"));
+}
+
 /// Evento para o frontend abrir a sessão da notificação clicada.
 pub const OPEN_EVENT: &str = "notification://open";
 
@@ -19,29 +34,29 @@ pub fn setup(app: &AppHandle) {
         if action.action_id() != "tap" {
             return;
         }
-        let session = action
-            .notification()
-            .and_then(|n| n.extra().get(SESSION_KEY))
-            .and_then(|v| v.as_str())
-            .map(String::from);
+        let session = action.notification().and_then(|n| {
+            [destination(Some(true)), destination(None)].into_iter().find_map(|(key, event)| {
+                n.extra().get(key)?.as_str().map(|id| (event, id.to_owned()))
+            })
+        });
         if let Some(win) = handle.get_webview_window("main") {
             let _ = win.unminimize();
             let _ = win.show();
             let _ = win.set_focus();
         }
-        if let Some(id) = session {
-            let _ = handle.emit(OPEN_EVENT, id);
+        if let Some((event, id)) = session {
+            let _ = handle.emit(event, id);
         }
     });
 }
 
 #[tauri::command]
-pub fn notify_session(app: AppHandle, session_id: String, title: String, body: String) -> Result<(), String> {
+pub fn notify_session(app: AppHandle, session_id: String, title: String, body: String, opinion: Option<bool>) -> Result<(), String> {
     app.notification()
         .builder()
         .title(title)
         .body(body)
-        .extra(SESSION_KEY, session_id)
+        .extra(destination(opinion).0, session_id)
         .show()
         .map_err(|e| e.to_string())
 }

@@ -26,6 +26,7 @@ const PERSONAL: &str = crate::agent_requests::PERSONAL;
 struct Hands {
     now: AtomicU64,
     up: AtomicU64,
+    reads: AtomicU64,
 }
 struct Watch(Arc<Hands>);
 impl Clock for Watch {
@@ -33,6 +34,7 @@ impl Clock for Watch {
         self.0.now.load(SeqCst)
     }
     fn elapsed(&self) -> Duration {
+        self.0.reads.fetch_add(1, SeqCst);
         Duration::from_secs(self.0.up.load(SeqCst))
     }
     fn today(&self) -> Result<u32, String> {
@@ -93,6 +95,7 @@ impl Bench {
         let hands = Arc::new(Hands {
             now: AtomicU64::new(1_798_194_600),
             up: AtomicU64::new(5_000),
+            reads: AtomicU64::new(0),
         });
         let (state, runner) = (McpState::default(), Runner::default());
         let (sim, events) = (Arc::<Sim>::default(), Arc::<Mutex<Vec<_>>>::default());
@@ -791,6 +794,52 @@ fn cancelling_a_waiting_click_gives_it_back() {
     assert!(!call.answer().0);
     assert_eq!(b.consultations().retry(&id, "main").err(), Some(Refused::Cancelled));
     assert_eq!(b.seen("tab-b")["waiting"], false);
+}
+
+#[test]
+fn a_reused_partial_explains_how_to_request_another_opinion() {
+    let b = Bench::new();
+    *b.fake.lock().unwrap() = |fake| {
+        fake.verdict = |lines| Verdict {
+            outcome: Outcome::Partial(lines.concat(), vec!["src/tax.ts".into()]),
+            outdated: false,
+        };
+    };
+    let a = b.tab("tab-a");
+    let (call, _) = b.running(&a);
+    b.sim.says([Line(ANSWER), Exit(true)]);
+    let initial = call.answer();
+    b.over();
+    let (ok, text) = b.ask(&a).answer();
+    assert!(!initial.0 && !ok && text != initial.1, "{text}");
+    assert!(text.contains("pergunta diferente") && text.contains("autorização"), "{text}");
+    assert!(!text.contains(ANSWER) && !text.contains("src/") && !text.contains(QUESTION));
+    assert_eq!(b.starts(), 1);
+    assert_eq!(b.page("tab-a")["used"], 1);
+}
+
+#[test]
+fn callers_share_one_observer_that_slows_down_until_the_end_is_proven() {
+    let b = Bench::new();
+    b.sim.stuck.store(true, SeqCst);
+    let a = b.tab("tab-a");
+    let (first, id) = b.running(&a);
+    let second = b.ask(&a);
+    until("both calls", || b.consultations().waiting(&id) == 2);
+    b.sim.says([Line(ANSWER), Exit(true)]);
+    assert!(first.answer().0 && second.answer().0);
+    assert_eq!(b.seen("tab-a")["running"], true);
+    // With both calls gone only the observer looks at the monotonic clock.
+    let reads = b.hands.reads.load(SeqCst);
+    std::thread::sleep(Duration::from_millis(450));
+    let extra = b.hands.reads.load(SeqCst) - reads;
+    assert!(extra <= 1, "{extra} reads after the result");
+    let events = b.events.lock().unwrap().len();
+    b.sim.stuck.store(false, SeqCst);
+    b.over();
+    until("final notification", || b.events.lock().unwrap().len() > events);
+    assert_eq!(b.seen("tab-a")["running"], false);
+    assert_eq!(b.page("tab-a")["history"][0]["ended"], true);
 }
 
 #[test]

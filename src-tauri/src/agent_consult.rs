@@ -13,7 +13,7 @@ use crate::mcp_identity::{Agent, Origin, random_id};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -31,6 +31,8 @@ pub const TOOL: &str = "ask_agent";
 const CHANGED: &str = "consultation://changed";
 /// How often a call that waits looks at the request.
 const PACE: Duration = Duration::from_millis(100);
+/// The result is known and only the proof of termination is pending.
+const END_PACE: Duration = Duration::from_secs(1);
 /// The longest wait of a call. The control ends every request before it, and the server only after it.
 const WAIT: Duration = Duration::from_secs(19 * 60);
 /// Of the run, in seconds.
@@ -359,6 +361,8 @@ struct Desk {
     /// Clicks that wait for another attempt. Letting one go discards it. Never taken while the state of
     /// the control is held.
     waiting: Mutex<HashMap<String, Permit>>,
+    /// Several calls can be waiting for the very same request.
+    following: Mutex<HashSet<String>>,
     calls: Mutex<Vec<Open>>,
     last: AtomicU64,
 }
@@ -563,6 +567,7 @@ impl Consultations {
             load: setup.load,
             paused: setup.paused,
             waiting: Mutex::default(),
+            following: Mutex::default(),
             calls: Mutex::default(),
             last: AtomicU64::new(0),
         });
@@ -854,7 +859,11 @@ impl Desk {
                     let revision = self.app.revision();
                     let text = self.control.collect(&id, origin).map_err(|reason| {
                         self.delivery(&id, Delivery::Kept(reason));
-                        kept(reason)
+                        if again && reason == Refused::Partial {
+                            "Esta pergunta já teve um parecer parcial, que ficou com a pessoa. Para outra consulta, combine com ela uma pergunta diferente e aguarde nova autorização."
+                        } else {
+                            kept(reason)
+                        }
                     })?;
                     return Ok(Collected {
                         id,
@@ -872,6 +881,9 @@ impl Desk {
     }
     /// Tells the screen about each change of a request until its end, even after the call is gone.
     fn follow(self: &Arc<Self>, id: &str) {
+        if !lock(&self.following).insert(id.into()) {
+            return;
+        }
         let (desk, id) = (self.clone(), id.to_string());
         std::thread::spawn(move || {
             let mut last: Option<Phase> = None;
@@ -883,8 +895,10 @@ impl Desk {
                     break;
                 }
                 last = Some(phase);
-                std::thread::sleep(PACE);
+                // Only the proof of termination is missing. The agent's call has its own deadline.
+                std::thread::sleep(if matches!(phase.stage, Stage::Closed(_)) { END_PACE } else { PACE });
             }
+            lock(&desk.following).remove(&id);
             desk.sweep();
         });
     }

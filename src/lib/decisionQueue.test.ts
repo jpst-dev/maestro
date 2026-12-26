@@ -12,6 +12,18 @@ const change: ChangeRequest = {
 const queue = (sessions: Session[], input: Partial<DecisionInput> = {}) => decisionQueue({ sessions, ...input });
 
 describe("fila de decisões", () => {
+  it("keeps a single row and independent reasons across proposal, retry and kept opinion", () => {
+    const sessions = [tab("A", { status: "finished", unseen: true, deliveryIssue: "failed" })];
+    const opinions = new Map([["A", { request: "new", result: "old", waiting: false }]]);
+    const rows = queue(sessions, { opinions, requests: new Map([["A", "terminal"]]), mrs: { A: { cr: change } } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reasons.map(r => r.kind)).toEqual(["input", "opinion", "failed", "ci", "opinionResult", "result"]);
+    const [row] = queue(sessions, { opinions });
+    expect(row).toMatchObject({ group: 0, target: "opinion" });
+    opinions.get("A")!.waiting = true;
+    expect(queue(sessions, { opinions })[0].reasons[0].key).not.toBe(row.reasons[0].key);
+    expect(queue([tab("A")], { opinions: new Map([["A", { result: "old" }]]) })[0]).toMatchObject({ group: 2, target: "opinion" });
+  });
   it("keeps the same lane and queue while Claude works, including a conflict already being handled", () => {
     const working = tab("a",{status:"working",feedback:{key:"conflict:1:" + change.headSha,at:1}});
     const baseNotice = {key:"base",label:"2 commits atrás de main"};

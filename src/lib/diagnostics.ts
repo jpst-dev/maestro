@@ -72,7 +72,8 @@ export async function invoke<T>(cmd: string, args?: InvokeArgs, options?: Invoke
   try {
     return await tauriInvoke<T>(cmd, args, options);
   } catch (e) {
-    if (!SKIP.has(cmd)) logLine("warn", cmd, errorText(e));
+    // Transport errors may quote private consultation content.
+    if (!SKIP.has(cmd) && !cmd.startsWith("consultation_")) logLine("warn", cmd, errorText(e));
     throw e;
   }
 }

@@ -62,6 +62,9 @@ import { ChatView } from "./components/ChatView";
 import { commitPrefix, markCommitted, roundedMinutes, trackWork, workedMs } from "./lib/worktime";
 import { prTitle, sendBlock } from "./lib/ship";
 import { EDITION } from "./lib/edition";
+import { useConsultations } from "./lib/useConsultations";
+import { opinionOf, opinionSignals } from "./lib/consultations";
+import { OpinionPanel } from "./components/OpinionPanel";
 import type { LeaveGuard } from "./components/PromptTemplates";
 import { PddHeader, PddPodium, PddProgress, PddSide } from "./components/PddPage";
 import { endsInterrupted, todoProgress } from "./lib/glance";
@@ -303,6 +306,8 @@ export default function App() {
   const [browserFor, setBrowserFor] = useState<string | null>(null);
   // Centro de cada tarefa: a aba na tela e os terminais do "+".
   const [centers, setCenters] = useState<Record<string, Center>>({});
+  const opinions = useConsultations(loaded, sessions, projects, settings);
+  const [revealOpinion, setRevealOpinion] = useState<string>();
   const [fileTabs, setFileTabs] = useState<Record<string, FileTab[]>>({});
   const fileTabsRef = useRef(fileTabs);
   fileTabsRef.current = fileTabs;
@@ -496,6 +501,22 @@ export default function App() {
         update(payload.id, (s) => applyActivity(s, payload, watching));
       }),
       // Clique numa notificação: abre a sessão dela.
+      listen<string>("notification://opinion", async ({ payload }) => {
+        const { book } = opinions;
+        const page = await book.refresh(payload);
+        if (!page) return;
+        const show = () => {
+          const entry = book.snapshot().get(payload);
+          if (!entry || !opinionOf(entry).decision || !sessionsRef.current.some(s => s.id === payload)) return;
+          setSettingsOpen(false);
+          setOnboardingOpen(false);
+          setSelectedId(payload);
+          setView("sessions");
+          openTab(payload, "opinion");
+        };
+        if (settingsLeave.current) settingsLeave.current(show);
+        else show();
+      }),
       listen<string>("notification://open", ({ payload }) => {
         const show = () => {
           if (!sessionsRef.current.some(s => s.id === payload)) return;
@@ -1508,9 +1529,10 @@ export default function App() {
   };
   const bases = useBaseNotices(custom.book, sessions, mrs, checkedAt, heldMode(settings.feedbackModes.conflict, pause.held), view === "sessions" && !pageOpen ? selectedId : null, pause.held);
   const previousRows = useRef<DecisionRow[]>([]);
+  const signals = useMemo(() => opinionSignals(opinions.entries), [opinions.entries]);
   const decisions = useMemo(() =>
-    decisionQueue({ sessions, mrs: bases.board, builds, checkedAt, requests, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
-    [sessions, bases.board, builds, checkedAt, requests, overlap.comparison]);
+    decisionQueue({ sessions, mrs: bases.board, builds, checkedAt, requests, opinions: signals, comparison: overlap.comparison, previous: previousRows.current, now: Date.now() }),
+    [sessions, bases.board, builds, checkedAt, requests, signals, overlap.comparison]);
   useEffect(() => { previousRows.current = decisions; }, [decisions]);
 
   const openDecision = (id: string, key: string) => {
@@ -1522,8 +1544,13 @@ export default function App() {
       setOnboardingOpen(false);
       setSelectedId(id);
       setView("sessions");
-      showAgent(id);
       const { target } = reason;
+      if (target === "opinion") {
+        setRevealOpinion(reason.kind === "opinionResult" ? reason.key : undefined);
+        openTab(id, "opinion");
+        return;
+      }
+      showAgent(id);
       if (target === "base") bases.acknowledge(reason.key);
       if (target === "base" || target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
       else if (target === "terminal" || target === "chat") setSessionView(id, target);
@@ -1673,6 +1700,12 @@ export default function App() {
   const current = sessions.find((s) => s.id === selectedId) ?? null;
   const onClaude = !!current && centerOf(current.id).active === "agent";
   const currentTab = current ? tabOf(centerOf(current.id), current) : "chat";
+  const currentOpinion = current && opinions.entries.get(current.id);
+  const opinion = opinionOf(currentOpinion ?? undefined);
+  useEffect(() => {
+    if (current && currentTab === "opinion" && !opinion.visible)
+      patchCenter(current.id, c => ({ ...c, active: current.status === "paused" ? "changes" : "agent" }));
+  }, [current, currentTab, opinion.visible]);
   /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
   const [savedWidth, setSavedWidth] = useState(() => clamp(loadNumber("sidebarWidth", SIDEBAR.initial), SIDEBAR.min, SIDEBAR.max));
   const [savedRail, setSavedRail] = useState(() => loadFlag("sidebarCollapsed"));
@@ -1853,7 +1886,7 @@ export default function App() {
       if (action.type === "new-terminal" && selectedId) newTerminal(selectedId);
       if (action.type === "cycle-tab" && selectedId && view === "sessions") {
         const s = sessions.find((x) => x.id === selectedId);
-        if (s) openTab(s.id, cycleTab(centerTabs(s), tabOf(centerOf(s.id), s), action.step));
+        if (s) openTab(s.id, cycleTab(centerTabs(s, opinion.visible), tabOf(centerOf(s.id), s), action.step));
       }
       if (action.type === "toggle-attention") toggleInbox();
       if (action.type === "next-attention") goToNext();
@@ -1889,12 +1922,13 @@ export default function App() {
   const requestName = EDITION.id === "me" || currentCr?.provider === "gitlab" || (gitlab && !github) ? "MR" : "PR";
   // A aba do maestro e a pasta sem git não entregam nada: sem linha do tempo.
   const stepsOf = (s: Session): Step[] => s.branch && s.kind !== "maestro"
-    ? deliverySteps({ session: s, state: mrs[s.id], builds: builds[s.id], card: meproCards[meproKey(s) ?? ""], qa: mepro && !!meproKey(s), request: requestName })
+    ? deliverySteps({ session: s, opinion: !!signals.get(s.id)?.request, state: mrs[s.id], builds: builds[s.id], card: meproCards[meproKey(s) ?? ""], qa: mepro && !!meproKey(s), request: requestName })
     : [];
   const states = new Map(sessions.map((s) => [s.id, taskState({ session: s, steps: stepsOf(s), decision: decisions.find((d) => d.sessionId === s.id) })]));
   const steps = current ? stepsOf(current) : [];
   const action = current && !current.opening
     ? nextAction({
+        opinion: decisions.find(d => d.sessionId === current.id)?.reasons[0].kind === "opinion",
         status: current.status, tab: currentTab, extraShell: centerOf(current.id).active.startsWith("sh:"), steps,
         provider: currentMr?.state === "open" ? currentMr.provider : null, changes: changeCounts[current.id] ?? 0,
         canShip: !!current.branch && current.kind !== "maestro", canArchive: canArchive(current, currentMr), request: requestName,
@@ -1903,6 +1937,7 @@ export default function App() {
   const revealReview = (id: string) => setSummaryRequest({ id, section: "pr" });
   const revealReturn = (id: string) => setSummaryRequest({ id, section: "task" });
   const onAction = async (s: Session, { id }: NextAction) => {
+    if (id === "opinion") openTab(s.id, "opinion");
     if (id === "agent") showAgent(s.id);
     if (id === "changes") openTab(s.id, "changes");
     if (id === "review") revealReview(s.id);
@@ -1912,6 +1947,13 @@ export default function App() {
   };
   /** Tarefa na tela, na aba em que ela estava ou na que `show` escolher. */
   const openTask = (id: string, show?: (id: string) => void) => {
+    if (!show) {
+      const first = decisions.find(d => d.sessionId === id)?.reasons[0];
+      if (first?.target === "opinion") return openDecision(id, first.key);
+      const entry = opinions.entries.get(id);
+      if (!first && entry && (entry.problem || opinionOf(entry).running || entry.page?.requests.some(r => r.stage === "approved" || r.content?.answer)))
+        openTab(id, "opinion");
+    }
     setSelectedId(id);
     setView("sessions");
     show?.(id);
@@ -1923,6 +1965,7 @@ export default function App() {
   /** Cada etapa leva ao que existe nela. */
   const onStep = (s: Session, step: Step) => {
     const cr = observedCr(mrs[s.id]);
+    if (step.id === "code" && decisions.find(d => d.sessionId === s.id)?.target === "opinion") return openTask(s.id);
     if (step.id === "code") return step.state === "you" || step.state === "run" ? openTask(s.id, showAgent) : openChanges(s.id);
     if (step.id === "qa" && s.card) return void openUrl(s.card.url);
     if (!cr) return openChanges(s.id);
@@ -1998,17 +2041,21 @@ export default function App() {
 
   // Esc sai de Tarefas e das outras páginas, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
-    if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs" && view !== "cards") || pageOpen) return;
+    const opinionDetails = taskPage && currentTab === "opinion" && detailsOpen;
+    if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs" && view !== "cards" && !opinionDetails) || pageOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
-      if (view === "automations") closeAutomations();
+      if (opinionDetails) {
+        showDetails(false);
+        document.querySelector<HTMLButtonElement>(".task-details-btn")?.focus();
+      } else if (view === "automations") closeAutomations();
       else setView("sessions");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, pageOpen]);
+  }, [view, pageOpen, taskPage, currentTab, detailsOpen]);
 
   // Menu da sessão: o "…" do cabeçalho e o clique direito na aba do Claude.
   /** Menu de opções de uma sessão: o mesmo no "…" do cabeçalho, na aba e na barra lateral. */
@@ -2309,6 +2356,7 @@ export default function App() {
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {inboxPage && (
             <Inbox
+              opinions={opinions}
               items={inbox}
               selected={inboxItem}
               onSelect={setInboxItem}
@@ -2527,7 +2575,8 @@ export default function App() {
             />
             )}
             <TaskTabs
-              tabs={centerTabs(current)}
+              tabs={centerTabs(current, opinion.visible)}
+              opinionPending={!!opinion.decision}
               active={currentTab}
               pdd={pdd ? { tasks: pdd.tasks, asking: current.status === "input" } : undefined}
               changes={current.kind === "maestro" ? 0 : (changeCounts[current.id] ?? 0)}
@@ -2681,6 +2730,12 @@ export default function App() {
               />
             )}
           </div>
+          {taskPage && current && currentTab === "opinion" && currentOpinion && (
+            <OpinionPanel key={current.id} tab={current.id} entry={currentOpinion} book={opinions.book} details={detailsOpen}
+              reveal={revealOpinion} onReveal={() => setRevealOpinion(undefined)}
+              paused={pause.held} broad={current.permissionMode === "bypassPermissions" || current.permissionMode === "auto"}
+              onTerminal={() => newTerminal(current.id)} />
+          )}
           {maestro && pdd && currentTab === "score" && (
             <PddProgress page={pdd} loading={pddLoading} qa={mepro} request={requestName} onOpen={(id) => openTask(id)} onStory={(story) => {
               setMaestroDraft({ id: maestro.session.id, text: storyRequest(story), n: Date.now() });

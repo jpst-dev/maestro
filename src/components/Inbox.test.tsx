@@ -8,6 +8,7 @@ import { composeInbox, type ReviewItem } from "../lib/reviewInbox";
 import type { Project, Session } from "../types";
 import type { ChangeState } from "../lib/board";
 import { Inbox } from "./Inbox";
+import { ConsultationBook, opinionSignals, type Consultation, type OpinionEntry } from "../lib/consultations";
 
 const project = { id: "p", name: "loja-web", mono: "LW", color: "#7ab", path: "x" } as Project;
 const tab = (id: string, over: Partial<Session>): Session => ({ id, projectId: "p", title: id, status: "idle", cwd: "x", branch: "feature/" + id, ...over });
@@ -24,6 +25,27 @@ function render(sessions: Session[], over: Partial<Parameters<typeof Inbox>[0]> 
 }
 const bash = { id: 1, session: "Frete", toolName: "Bash", toolInput: { command: "npm test" }, suggestions: [{ type: "addRules", behavior: "allow", rules: [{ toolName: "Bash", ruleContent: "npm test" }] }] };
 afterEach(() => { closeRequest(1); closeRequest(2); });
+
+it("shows the shared decision only in the focused pane and leaves kept text out of results", () => {
+  const item: Consultation = { id: "opaque", stage: "proposed", left: 200, running: false, waiting: false, reason: null, delivery: null, agent: "Claude",
+    content: { goal: "Objetivo", question: "Pergunta privada", files: [], folder: "x", branch: "b", roles: ["a", "b"],
+      seconds: 600, rounds: 1, model: "", effort: "", current: true, returns: true, answer: null, cause: null, gaps: [] } };
+  const entries = new Map<string, OpinionEntry>([["A", { readAt: performance.now(), page: { requests: [item], history: [], used: 1, limit: 10, record: null } }]]);
+  const sessions = [tab("A", {})];
+  const show = () => {
+    const rows = decisionQueue({ sessions, opinions: opinionSignals(entries) });
+    expect(JSON.stringify(rows)).not.toContain("privada");
+    return render(sessions, { items: composeInbox(rows, []), opinions: { entries, book: new ConsultationBook(async () => {}) } });
+  };
+  const html = show();
+  expect(html.match(/Pergunta privada/g)).toHaveLength(1);
+  expect([...html.matchAll(/data-act[^>]*>([^<]+)</g)].map(m => m[1].trim())).toEqual(["Autorizar uma consulta", "Recusar"]);
+  item.stage = { closed: "done" };
+  item.delivery = { kept: "paused" };
+  item.content!.answer = "Resposta privada";
+  expect(show()).toContain("Ver parecer");
+  expect(show()).not.toContain("privada");
+});
 
 it("lista cada pendência uma vez, com filtros e contagem, e abre a primeira", () => {
   const html = render([tab("Frete", { status: "input" }), tab("Cotação", { status: "finished", unseen: true })]);
