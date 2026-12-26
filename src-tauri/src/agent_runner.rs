@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg_attr(not(any(test, windows)), expect(dead_code, reason = "only Windows starts a process"))]
 pub enum Event {
     Line(Vec<u8>),
     /// Nothing arrived within the wait.
