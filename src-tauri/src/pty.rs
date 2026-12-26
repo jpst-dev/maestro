@@ -382,9 +382,33 @@ pub fn agent_session_argv(argv: &[String], sticky: &[String], missing: &str, win
         let program = &argv[0];
         let args = argv[1..].iter().map(arg).collect::<Vec<_>>().join(" ");
         let hooks = sticky.iter().map(arg).collect::<Vec<_>>().join(" ");
+        // PowerShell 7 also uses legacy quoting for .cmd. Only bypass the
+        // exact npm cmd-shim in the Windows test, never a customized wrapper.
+        let (launcher, initial) = if program == "codex" {
+            (r"& {
+                if ($c.Name -ne 'codex.cmd') { return $c.Source }
+                $dir = Split-Path -LiteralPath $c.Source
+                $entry = Join-Path $dir 'node_modules\@openai\codex\bin\codex.js'
+                if (![IO.File]::Exists($entry)) { return $c.Source }
+                $shim = Get-FileHash -LiteralPath $c.Source -Algorithm SHA256 -ErrorAction SilentlyContinue
+                if (!$shim -or $shim.Hash -ne 'C54DB6755E710C39703F7C37512F9E35ED41042D8080558D2B84B8D2694323C3') {
+                    return $c.Source
+                }
+                $node = Join-Path $dir 'node.exe'
+                if (![IO.File]::Exists($node)) {
+                    $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+                }
+                return {
+                    if ($PSVersionTable.PSVersion -ge [version]'7.3') { $PSNativeCommandArgumentPassing = 'Standard' }
+                    & $node $entry @args
+                }.GetNewClosure()
+            }", "$__cw")
+        } else {
+            ("$c.Source", "$c.Source")
+        };
         let line = format!(
             "$c = Get-Command {program} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; \
-             if ($c) {{ $__cw = $c.Source; function global:{program} {{ & $__cw @args {hooks} }}; & $c.Source {args} }} \
+             if ($c) {{ $__cw = {launcher}; function global:{program} {{ & $__cw @args {hooks} }}; & {initial} {args} }} \
              else {{ Write-Host {} }}",
             ps_quote(missing)
         );
@@ -1828,6 +1852,94 @@ mod tests {
         assert!(is_windows_powershell("powershell.exe") && is_windows_powershell("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\PowerShell.EXE"));
         assert!(is_windows_powershell("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe") && is_windows_powershell("powershell"));
         assert!(!is_windows_powershell("pwsh.exe") && !is_windows_powershell("") && !is_windows_powershell("C:\\powershell\\pwsh.exe"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_codex_keeps_arguments_on_start_and_resume() {
+        use crate::codex::{Endpoint, Launch, codex_argv};
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let sample = &cases["codexWindows"];
+        let mut endpoint = Endpoint {
+            port: sample["port"].as_u64().unwrap() as u16,
+            header: Some("C:/Lab com espaço/hooks.header"),
+            session_id: sample["session"].as_str().unwrap(),
+            consult: true,
+        };
+        let launch = Launch { effort: Some("high"), ..Default::default() };
+        let resume = sample["resume"].as_str().unwrap();
+
+        // The npm launcher forwards to Node. The fake CLI only records its received arguments.
+        let dir = std::env::temp_dir().join(format!("cw codex ação {}", crate::mcp_identity::random_id().unwrap()));
+        let bin = dir.join("node_modules/@openai/codex/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let shim = dir.join("codex.cmd");
+        std::fs::write(bin.join("codex.js"), r#"require("fs").appendFileSync("calls.jsonl", JSON.stringify(process.argv.slice(2)) + "\n")"#).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&path))).unwrap();
+        let mut shells = vec![find_powershell()];
+        if !is_windows_powershell(&shells[0]) {
+            shells.push("powershell.exe".into());
+        }
+        let run = |shell: &str, argv: &[String], sticky: &[String], legacy_profile: bool| {
+            let line = agent_session_argv(argv, sticky, "missing", true, "", shell).pop().unwrap();
+            let guard = "if ((Get-Command codex -CommandType Application | Select-Object -First 1).Source -ne $env:TEST_CODEX_SHIM) { exit 2 }";
+            let profile = if legacy_profile { "$PSNativeCommandArgumentPassing = 'Legacy';" } else { "" };
+            let check = "if ($PSNativeCommandArgumentPassing -ne $before) { exit 3 }";
+            let script = format!("{guard}; {profile} $before = $PSNativeCommandArgumentPassing; {line}; {check}; codex resume {resume}; {check}");
+            let output = crate::hidden_command(shell)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .current_dir(&dir)
+                .env("PATH", &path)
+                .env("TEST_CODEX_SHIM", &shim)
+                .env_remove(crate::codex::TOKEN_ENV)
+                .output().unwrap();
+            assert!(output.status.success(), "{shell} {}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+            let calls = std::fs::read_to_string(dir.join("calls.jsonl")).unwrap();
+            std::fs::remove_file(dir.join("calls.jsonl")).unwrap();
+            calls.lines().map(|line| serde_json::from_str(line).unwrap()).collect::<Vec<Vec<String>>>()
+        };
+        // Standard npm cmd-shim for @openai/codex on Windows, including CRLF.
+        let npm = r#"@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*
+"#.replace('\n', "\r\n");
+        for shell in shells {
+            std::fs::write(&shim, &npm).unwrap();
+            for (consult, legacy_profile) in [(true, false), (false, false), (true, true)] {
+                if legacy_profile && is_windows_powershell(&shell) { continue; }
+                endpoint.consult = consult;
+                let (argv, sticky) = codex_argv(&launch, Some(&endpoint), None, sample["prompt"].as_str());
+                let calls = run(&shell, &argv, &sticky, legacy_profile);
+                assert_eq!(calls.len(), 2, "{shell}");
+                let mcp = calls[0].iter().find(|arg| arg.starts_with("mcp_servers.")).unwrap();
+                assert!(mcp.contains(r#"url="http://127.0.0.1:4321/mcp""#), "{shell}: {mcp}");
+                assert_eq!(mcp.contains(r#"ask_agent={approval_mode="approve"}"#), consult);
+                assert_eq!(calls[0], argv[1..], "{shell}");
+                assert_eq!(&calls[1][..2], ["resume", resume], "{shell}");
+                assert_eq!(calls[1][2..], sticky, "{shell}");
+            }
+            // A wrapper can select a profile even when it targets the same package.
+            std::fs::write(&shim, npm.replace(" %*", " --profile team %*")).unwrap();
+            let calls = run(&shell, &["codex".into()], &[], false);
+            assert_eq!(calls[0], ["--profile", "team"], "{shell}");
+            assert_eq!(calls[1], ["--profile", "team", "resume", resume], "{shell}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

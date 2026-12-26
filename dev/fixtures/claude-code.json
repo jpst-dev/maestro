@@ -1,4 +1,10 @@
 {
+  "codexWindows": {
+    "prompt": "Confira o arquivo \"ação de hoje\" e o diretório d'água.",
+    "session": "test-tab",
+    "port": 4321,
+    "resume": "019a-b"
+  },
   "consultationTranscript": [
     { "type": "assistant", "message": { "content": [
       { "type": "tool_use", "id": "private", "name": "mcp__claude-workspace__ask_agent", "input": { "question": "private question", "files": ["private.rs"] } },
