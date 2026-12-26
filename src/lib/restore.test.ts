@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { followupStarted, pausedLabel, restoreSessions, resumeRequest, resumeWithFollowup, toSaved } from "./restore";
+import { followupStarted, pausedLabel, restoreSessions, resumeRequest, resumeWithFollowup, sessionsOnOpen, toSaved } from "./restore";
 import { decideFeedback, recordFeedback } from "./feedback";
 import type { Session } from "../types";
 
 const base: Session = { id: "a", projectId: "p", title: "PF-1", status: "working", branch: "feature/PF-1", cwd: "C:/wt/PF-1/meweb" };
+
+describe("sessionsOnOpen", () => {
+  it("ao recarregar sem abas, preserva só a consulta da janela e mantém a sessão pausada", async () => {
+    const saved = toSaved([base, { ...base, id: "b" }, { ...base, id: "c", projectId: "removed" }]);
+    const read = async () => restoreSessions(saved, ["p"]);
+    const sessions = await sessionsOnOpen("off", read, async () => ["a", "c"]);
+    expect(sessions.map(s => [s.id, s.status])).toEqual([["a", "paused"]]);
+    expect(toSaved(sessions).map(s => s.id)).toEqual(["a"]);
+    expect(await sessionsOnOpen("off", read, async () => [])).toEqual([]);
+    expect(await sessionsOnOpen("lazy", read, async () => [])).toHaveLength(2);
+  });
+  it("se não puder confirmar a lista de consultas, preserva as abas pausadas no próximo salvamento", async () => {
+    const read = async () => restoreSessions(toSaved([base]), ["p"]);
+    const restored = await sessionsOnOpen("off", read, async () => null);
+    expect(restored.map(s => [s.id, s.status])).toEqual([["a", "paused"]]);
+  });
+});
 
 describe("toSaved", () => {
   it("não grava a abertura nem a recuperação de permissões do processo local", () => {

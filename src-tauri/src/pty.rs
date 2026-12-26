@@ -1023,7 +1023,7 @@ pub fn pty_spawn(
             let mut last_sl: Option<std::time::SystemTime> = None;
             // Histórico da conversa (visão de chat): arquivo e posição lida.
             let mut transcript: Option<std::path::PathBuf> = None;
-            let mut transcript_offset = 0u64;
+            let mut reader = crate::transcript::Transcript::default();
             let mut replay = false;
             // Codex não tem statusLine: o modelo vem nos próprios hooks.
             let mut codex_model: Option<String> = None;
@@ -1062,7 +1062,7 @@ pub fn pty_spawn(
                             && transcript.as_ref() != Some(&path)
                         {
                             transcript = Some(path);
-                            transcript_offset = 0;
+                            reader = crate::transcript::Transcript::default();
                             // Os lotes iniciais de uma conversa retomada podem conter
                             // interrupções e resultados anteriores ao pedido atual.
                             replay = matches!(ev["source"].as_str(), Some("resume" | "fork"));
@@ -1080,15 +1080,12 @@ pub fn pty_spawn(
                     }
                 }
                 if let Some(path) = &transcript {
-                    let entries: Vec<serde_json::Value> = activity::read_new_lines(path, &mut transcript_offset)
-                        .iter()
-                        .filter_map(|l| crate::transcript::compact_line(l))
-                        .collect();
+                    let entries = reader.read(path);
                     // Em lotes, para o histórico de um --resume longo não travar a tela.
                     for chunk in entries.chunks(200) {
                         let _ = app.emit("pty://transcript", TranscriptEvent { id: id.clone(), reset: false, replay, entries: chunk.to_vec() });
                     }
-                    if transcript_offset > 0 {
+                    if reader.offset > 0 {
                         replay = false;
                     }
                 }

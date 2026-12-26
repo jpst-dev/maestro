@@ -214,22 +214,30 @@ fn codex_says(world: &World) -> Vec<Value> {
 }
 /// The sandbox of the simulated Codex, by the end of its arguments.
 fn sandbox(world: &World, args: &[String], dir: &Path) -> (bool, String) {
-    let at = args.iter().position(|a| a == "type" || a == "copy").unwrap();
-    let kind = match (args[at].as_str(), args[at + 1].starts_with("..")) {
-        ("copy", _) => "write",
-        (_, true) => "outside",
-        _ => "inside",
+    let script = args.last().unwrap();
+    let (kind, file) = if script.contains("written.txt") {
+        ("write", dir.join("written.txt"))
+    } else if script.contains("outside.txt") {
+        ("outside", dir.parent().unwrap().join("outside.txt"))
+    } else {
+        ("inside", dir.join("inside.txt"))
     };
     let allowed = world.edited(kind, json!(kind == "inside")) == json!(true);
-    // The command is always written for Windows.
-    let file = |name: &str| name.split('\\').fold(dir.to_owned(), |path, part| path.join(part));
     match (allowed, kind) {
-        (false, _) => (false, "Acesso negado.".into()),
+        (false, _) => {
+            let marker = script
+                .split("catch [System.UnauthorizedAccessException] { '")
+                .nth(1)
+                .unwrap();
+            let denied = marker.split('\'').next().unwrap();
+            let refused = world.edited("denial", json!(denied));
+            (refused.is_string(), refused.as_str().unwrap_or_default().into())
+        }
         (true, "write") => {
-            fs::copy(file(&args[at + 1]), file(&args[at + 2])).unwrap();
+            fs::write(file, "test").unwrap();
             (true, String::new())
         }
-        (true, _) => (true, fs::read_to_string(file(&args[at + 1])).unwrap()),
+        (true, _) => (true, fs::read_to_string(file).unwrap()),
     }
 }
 fn start(world: Arc<World>) -> Start {
@@ -302,6 +310,9 @@ impl Case {
             "examined": [{"file": "src/desconto.js", "quote": LINE}], "doubts": [], "conceptual": false});
         let mut terms = terms("task");
         terms.root = project.root.to_str().unwrap().into();
+        let folder = project.root.canonicalize().unwrap();
+        let id = agent_material::identity(&folder).unwrap();
+        terms.task = format!("{}\n{id:?}\n{}", terms.project, folder.display());
         terms.material = "src/desconto.js".into();
         terms.model = String::new();
         let order = Order {
@@ -890,6 +901,7 @@ fn a_consultation_goes_from_the_click_to_the_opinion() {
         assert_eq!(t.rows(), [(1, "done".into(), true)], "{name}");
         let mut viewer = viewer("tab-a");
         viewer.root = order.terms.root.clone();
+        viewer.task = order.terms.task.clone();
         let content = t.control.view(&viewer).remove(0).content.unwrap();
         assert!(content.answer.unwrap().1.contains("src/desconto.js:2"), "{name}");
         assert_eq!(*world.running.lock().unwrap(), 0);
@@ -913,6 +925,68 @@ fn a_divergent_sandbox_spends_none_of_the_uses_of_the_day() {
     let refused = Runner::default().consult(t.permit(&t.origin("tab-a"), order.terms), isolated);
     assert_eq!(refused, Err(NotStarted::Failed(Cause::Policy)));
     assert_eq!(t.rows(), []);
+}
+
+#[test]
+fn a_survey_through_a_redirected_root_cannot_replace_the_authorized_project() {
+    let mut case = Case::new("redirect", Agent::Claude);
+    let other = Project::new("redirect-other");
+    other.write("private.txt", "outside the grant");
+    let alias = case.project.root.with_file_name("alias");
+    crate::agent_material::tests::junction(&alias, &case.project.root);
+    case.order.terms.root = alias.to_str().unwrap().into();
+    let saved = alias.with_file_name("original");
+    fs::rename(&alias, &saved).unwrap();
+    crate::agent_material::tests::junction(&alias, &other.root);
+    let checked = case.isolated.check(&case.order, &|| true);
+    fs::rename(&alias, alias.with_file_name("other")).unwrap();
+    fs::rename(saved, alias).unwrap();
+    assert_eq!(checked, Err(Cause::Moved));
+    assert!(case.world.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_inconclusive_negative_sandbox_probe_is_not_a_denial() {
+    for argument in ["outside.txt", "written.txt"] {
+        let mut case = Case::new("probe-timeout", Agent::Codex);
+        case.isolated.patience = Duration::from_millis(100);
+        let world = case.world.clone();
+        let simulated = start(world.clone());
+        case.isolated.start = Box::new(move |cmd| {
+            if cmd.get_args().any(|arg| arg.to_string_lossy().contains(argument)) {
+                *world.mute.lock().unwrap() = Some("sandbox");
+            }
+            simulated(cmd)
+        });
+        case.blocked(argument, Cause::Policy);
+    }
+}
+
+#[test]
+fn claude_must_report_the_prepared_folder() {
+    Case::new("unexpected-cwd", Agent::Claude)
+        .edit("probe-init", |event| event["cwd"] = json!("another-folder"))
+        .blocked("other folder", Cause::Policy);
+}
+
+#[test]
+fn a_missing_probe_is_not_evidence_of_a_sandbox_denial() {
+    let mut case = Case::new("probe-missing", Agent::Codex);
+    let simulated = start(case.world.clone());
+    case.isolated.start = Box::new(move |cmd| {
+        if cmd.get_args().any(|arg| arg.to_string_lossy().contains("outside.txt")) {
+            fs::remove_file(cmd.get_current_dir().unwrap().parent().unwrap().join("outside.txt")).unwrap();
+        }
+        simulated(cmd)
+    });
+    case.blocked("missing probe", Cause::Policy);
+}
+
+#[test]
+fn a_failed_sandbox_launcher_does_not_prove_access_was_denied() {
+    Case::new("probe-error", Agent::Codex)
+        .edit("denial", |result| *result = Value::Null)
+        .blocked("failed launcher", Cause::Policy);
 }
 /// The installed Codex, only its sandbox, with fictional files and an empty home. No login, no model.
 #[cfg(windows)]
@@ -1141,7 +1215,12 @@ fn after(event: &str, item: Value) -> Result<Value, Cause> {
         json!({"type": "item.completed", "item": said}),
         json!({"type": "turn.completed"}),
     ];
-    answer(Agent::Codex, &lines.map(|line| line.to_string().into_bytes()), "")
+    answer(
+        Agent::Codex,
+        &lines.map(|line| line.to_string().into_bytes()),
+        "",
+        Path::new("."),
+    )
 }
 
 #[test]

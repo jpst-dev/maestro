@@ -4,8 +4,8 @@
 //! that called: never to a log, an event or the record.
 use crate::agent_material;
 use crate::agent_requests::{
-    Cause, Clock, Control, DAILY, Deliver, Host, PERSONAL, Permit, Phase, Refused, Row, Stage, Status, SystemClock,
-    Target, Terms, View, Viewer,
+    Cause, Clock, Control, DAILY, Deliver, Delivery, Host, PERSONAL, Permit, Phase, Refused, Row, Stage, Status,
+    SystemClock, Target, Terms, View, Viewer,
 };
 use crate::agent_runner::{NotStarted, Runner};
 use crate::mcp::McpState;
@@ -268,6 +268,7 @@ impl Pause {
 #[derive(Clone, Default)]
 struct App {
     workspace: Arc<Mutex<Workspace>>,
+    revision: Arc<AtomicU64>,
     pause: Arc<Pause>,
 }
 impl App {
@@ -303,13 +304,12 @@ impl App {
         let Some((place, grant)) = place else {
             return Some(terms);
         };
-        let folder = match fs::canonicalize(&place.cwd) {
+        let folder = match agent_material::Source::open(Path::new(&place.cwd)) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Some(terms),
             folder => folder.ok()?,
         };
-        let identity = agent_material::identity(&folder)?;
-        terms.task = format!("{}\n{identity:?}\n{}", place.project, folder.display());
-        terms.version = branch(&folder)?;
+        terms.task = folder.task(&place.project);
+        terms.version = branch(folder.path())?;
         terms.access = vec![format!("read:{}", place.project), format!("grant:{grant}")];
         terms.project = place.project;
         terms.root = place.cwd;
@@ -317,6 +317,9 @@ impl App {
     }
 }
 impl Host for App {
+    fn revision(&self) -> u64 {
+        self.revision.load(SeqCst)
+    }
     fn paused(&self) -> bool {
         self.pause.held(START.elapsed())
     }
@@ -368,6 +371,11 @@ struct Open {
     /// The request, once there is one.
     id: Option<String>,
 }
+struct Collected {
+    id: String,
+    text: String,
+    revision: u64,
+}
 /// Empty when the consultations are not available.
 #[derive(Clone, Default)]
 pub struct Consultations(Arc<OnceLock<Arc<Desk>>>);
@@ -399,6 +407,7 @@ pub struct Page {
 struct Card {
     id: String,
     stage: Stage,
+    delivery: Option<Delivery>,
     /// The target.
     agent: &'static str,
     /// It holds a reservation without a proven end.
@@ -436,6 +445,7 @@ impl From<View> for Card {
         Self {
             id: view.id,
             stage: view.stage,
+            delivery: view.delivery,
             agent: name(view.agent),
             running: view.held,
             waiting: false,
@@ -517,9 +527,17 @@ fn quoted(agent: Agent, text: &str, again: bool) -> Result<String, &'static str>
 }
 /// Takes the question and the answer out of what the hooks of a tab tell about this tool. `true` when
 /// the event is about it.
-pub fn scrub(event: &mut Value) -> bool {
-    // By the end of the name: each agent may write the server before it in its own way.
-    if !event["tool_name"].as_str().is_some_and(|name| name.ends_with(TOOL)) {
+pub fn scrub(event: &mut Value, agent: Agent) -> bool {
+    let Some(name) = event["tool_name"].as_str() else {
+        return false;
+    };
+    let server = event["server_name"].as_str().or_else(|| event["server"].as_str());
+    if server.is_some_and(|s| s != crate::mcp::SERVER_NAME) {
+        return false;
+    }
+    let ours = name == full_name() || (name == TOOL && server.is_some());
+    // Codex can report a bare name. Keep its payload private without claiming an unrelated permission.
+    if !ours && !(agent == Agent::Codex && matches!(name, TOOL | "mcp__claude_workspace__ask_agent")) {
         return false;
     }
     for key in ["tool_input", "tool_response"] {
@@ -527,7 +545,7 @@ pub fn scrub(event: &mut Value) -> bool {
             *value = json!({});
         }
     }
-    true
+    ours
 }
 
 impl Consultations {
@@ -567,14 +585,19 @@ impl Consultations {
         self.desk().is_ok() && origin.scope.edition == PERSONAL
     }
     /// The whole call of the agent. It waits for the click and for the answer.
-    pub fn ask(&self, origin: &Origin, call: &Value, args: &Value) -> (bool, String) {
+    pub fn ask(&self, origin: &Origin, call: &Value, args: &Value) -> ((bool, String), Option<String>) {
         let answer = match self.desk() {
             Ok(desk) if self.offers(origin) => desk.ask(origin, call, args),
             _ => Err(OFF),
         };
         match answer {
-            Ok(text) => (true, text),
-            Err(notice) => (false, notice.into()),
+            Ok((id, text)) => ((true, text), Some(id)),
+            Err(notice) => ((false, notice.into()), None),
+        }
+    }
+    pub fn replied(&self, id: &str, sent: bool) {
+        if let Ok(desk) = self.desk() {
+            desk.delivery(id, if sent { Delivery::Returned } else { Delivery::Uncertain });
         }
     }
     #[cfg(test)]
@@ -588,7 +611,15 @@ impl Consultations {
         let (Some(key), Some("workspace.json")) = (change["key"].as_str(), path.rsplit(['/', '\\']).next()) else {
             return;
         };
-        let gone = lock(&desk.app.workspace).set(key, change["value"].clone());
+        if !KEYS.contains(&key) {
+            return;
+        }
+        let gone = {
+            let mut workspace = lock(&desk.app.workspace);
+            let gone = workspace.set(key, change["value"].clone());
+            desk.app.revision.fetch_add(1, SeqCst);
+            gone
+        };
         for tab in &gone {
             desk.control.forget(tab);
         }
@@ -606,15 +637,10 @@ impl Consultations {
     /// call is waiting for.
     pub fn cancelled(&self, origin: &Origin, call: &Value) {
         let Ok(desk) = self.desk() else { return };
-        let mut ids = vec![];
-        lock(&desk.calls).retain(|open| {
-            let same = open.instance == origin.instance && open.call == *call;
-            ids.extend(open.id.clone().filter(|_| same));
-            !same
-        });
-        for id in ids {
-            desk.leave(&id);
-        }
+        desk.remove_calls(
+            |open| open.instance == origin.instance && open.call == *call,
+            Some(Refused::Cancelled),
+        );
     }
     /// Another attempt with the same click, after another consultation was in the way.
     pub fn retry(&self, id: &str, window: &str) -> Result<Reply, Refused> {
@@ -687,23 +713,53 @@ impl Desk {
         }
     }
     /// How many calls wait for a request.
+    #[cfg(test)]
     fn waited(&self, id: &str) -> usize {
         lock(&self.calls)
             .iter()
             .filter(|open| open.id.as_deref() == Some(id))
             .count()
     }
-    fn leave(&self, id: &str) {
-        if self.waited(id) == 0 {
-            self.control.withdraw(id);
+    fn remove_calls(&self, remove: impl Fn(&Open) -> bool, kept: Option<Refused>) -> bool {
+        let mut calls = lock(&self.calls);
+        let before = calls.len();
+        let mut ids = Vec::new();
+        calls.retain(|open| {
+            let gone = remove(open);
+            if gone {
+                ids.extend(open.id.clone());
+            }
+            !gone
+        });
+        let removed = before != calls.len();
+        if let Some(reason) = kept {
+            ids.retain(|id| self.leave(&calls, id, reason));
+            drop(calls);
+            for id in ids {
+                self.changed(&id);
+            }
         }
+        removed
+    }
+    fn leave(&self, calls: &[Open], id: &str, reason: Refused) -> bool {
+        if calls.iter().any(|open| open.id.as_deref() == Some(id)) {
+            return false;
+        }
+        self.control.withdraw(id);
+        self.control.delivery(id, Delivery::Kept(reason))
     }
     fn changed(&self, id: &str) {
         if let Some((window, tab)) = self.control.place(id) {
             (self.notify)(&window, &tab);
         }
     }
-    fn ask(self: &Arc<Self>, origin: &Origin, call: &Value, args: &Value) -> Result<String, &'static str> {
+    fn delivery(&self, id: &str, status: Delivery) {
+        if self.control.delivery(id, status) {
+            self.changed(id);
+        }
+    }
+    fn ask(self: &Arc<Self>, origin: &Origin, call: &Value, args: &Value) -> Result<(String, String), &'static str> {
+        let limit = self.control.elapsed() + WAIT;
         let ask = Ask::read(args)?;
         let number = self.last.fetch_add(1, SeqCst);
         // Known before the request exists, so that giving it up is never missed.
@@ -713,11 +769,49 @@ impl Desk {
             call: call.clone(),
             id: None,
         });
-        let answer = self.wait(origin, number, &ask);
-        lock(&self.calls).retain(|open| open.number != number);
-        answer
+        // Both the first reading and the final access check can block on the disk. Keep the
+        // deadline on the server thread and discard any late answer.
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let (desk, caller) = (self.clone(), origin.clone());
+        let _worker = std::thread::Builder::new().spawn(move || {
+            let _ = send.send(desk.wait(&caller, number, &ask, limit));
+        });
+        let answer = loop {
+            let remaining = limit.saturating_sub(self.control.elapsed());
+            if remaining.is_zero() {
+                break Err(LATE);
+            }
+            match receive.recv_timeout(PACE.min(remaining)) {
+                Ok(_) if self.control.elapsed() >= limit => break Err(LATE),
+                Ok(answer) => break answer,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(FAILED),
+                Err(_) => {
+                    if !lock(&self.calls).iter().any(|open| open.number == number) {
+                        break Err(CANCELLED);
+                    }
+                }
+            }
+        };
+        let expired = matches!(answer, Err(LATE)).then_some(Refused::Expired);
+        if !self.remove_calls(|open| open.number == number, expired) {
+            return Err(CANCELLED);
+        }
+        self.release(origin, answer?)
     }
-    fn wait(self: &Arc<Self>, origin: &Origin, number: u64, ask: &Ask) -> Result<String, &'static str> {
+    fn release(&self, origin: &Origin, answer: Collected) -> Result<(String, String), &'static str> {
+        if let Err(reason) = self.control.can_return(&answer.id, origin, answer.revision) {
+            self.delivery(&answer.id, Delivery::Kept(reason));
+            return Err(kept(reason));
+        }
+        Ok((answer.id, answer.text))
+    }
+    fn wait(
+        self: &Arc<Self>,
+        origin: &Origin,
+        number: u64,
+        ask: &Ask,
+        limit: Duration,
+    ) -> Result<Collected, &'static str> {
         self.seed();
         let agent = other(origin.scope.agent);
         let chosen = [&*ask.question, &*ask.goal, &*ask.material];
@@ -725,27 +819,48 @@ impl Desk {
         // A tab that has just opened may not be saved yet.
         let terms = terms.filter(|terms| !terms.access.is_empty());
         let terms = terms.ok_or(refused(Refused::Unconfirmed))?;
+        if self.control.elapsed() >= limit {
+            return Err(LATE);
+        }
+        if !lock(&self.calls).iter().any(|open| open.number == number) {
+            return Err(CANCELLED);
+        }
         let target = Target::Isolated(agent);
         let id = self.control.propose(origin, target, terms).map_err(refused)?;
-        match lock(&self.calls).iter_mut().find(|open| open.number == number) {
-            Some(open) => open.id = Some(id.clone()),
-            None => self.leave(&id),
+        {
+            let mut calls = lock(&self.calls);
+            let Some(open) = calls.iter_mut().find(|open| open.number == number) else {
+                self.leave(&calls, &id, Refused::Cancelled);
+                return Err(CANCELLED);
+            };
+            open.id = Some(id.clone());
         }
         let done = |phase: &Phase| phase.stage == Stage::Closed(Status::Done);
         let again = self.control.phase(&id).as_ref().is_some_and(done);
         if !again {
             self.follow(&id);
         }
-        let limit = Instant::now() + WAIT;
-        while Instant::now() < limit {
+        while self.control.elapsed() < limit {
+            if !lock(&self.calls).iter().any(|open| open.number == number) {
+                return Err(CANCELLED);
+            }
             if !origin.active() {
+                self.delivery(&id, Delivery::Kept(Refused::Revoked));
                 return Err(CLOSED);
             }
             let phase = self.control.phase(&id).ok_or(GONE)?;
             match phase.stage {
                 Stage::Closed(Status::Done) => {
-                    let text = self.control.collect(&id, origin).map_err(kept)?;
-                    return quoted(agent, &text, again);
+                    let revision = self.app.revision();
+                    let text = self.control.collect(&id, origin).map_err(|reason| {
+                        self.delivery(&id, Delivery::Kept(reason));
+                        kept(reason)
+                    })?;
+                    return Ok(Collected {
+                        id,
+                        text: quoted(agent, &text, again)?,
+                        revision,
+                    });
                 }
                 Stage::Closed(Status::Cancelled) => return Err(CANCELLED),
                 Stage::Closed(_) => return Err(FAILED),
@@ -884,6 +999,14 @@ async fn away<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || work(&consultations))
         .await
         .map_err(|_| Refused::Unknown)?
+}
+#[tauri::command]
+pub fn consultation_tabs(state: State<'_, McpState>, window: WebviewWindow) -> Vec<String> {
+    state
+        .consultations
+        .desk()
+        .map(|desk| desk.control.retained_tabs(window.label()))
+        .unwrap_or_default()
 }
 #[tauri::command]
 pub async fn consultation_view(

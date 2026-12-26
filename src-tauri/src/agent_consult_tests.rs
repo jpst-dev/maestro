@@ -461,17 +461,63 @@ fn two_names_of_one_folder_are_the_same_task() {
 }
 
 #[test]
+fn a_reload_keeps_a_click_waiting_for_the_reservation() {
+    let b = Bench::new();
+    let a = b.tab("tab-a");
+    let _call = b.ask(&a);
+    let id = b.proposed("tab-a");
+    let desk = b.consultations().desk().unwrap();
+    let _permit = desk.control.confirm(&id, "main").unwrap();
+    assert_eq!(desk.control.retained_tabs("main"), ["tab-a"]);
+}
+
+#[test]
+fn a_pause_or_loss_between_collection_and_the_http_reply_keeps_the_answer_private() {
+    for pause in [true, false] {
+        let b = Bench::new();
+        let a = b.tab("tab-a");
+        let (call, id) = b.running(&a);
+        b.pause(true);
+        b.sim.says([Line(ANSWER), Exit(true)]);
+        assert!(!call.answer().0);
+        b.over();
+        b.pause(false);
+        let desk = b.consultations().desk().unwrap();
+        let revision = desk.app.revision();
+        let text = desk.control.collect(&id, &a.origin).unwrap();
+        if pause {
+            b.pause(true);
+        } else {
+            b.save(|saved| saved["projects"] = json!([]));
+        }
+        assert!(desk.release(&a.origin, Collected { id, text, revision }).is_err());
+    }
+}
+
+#[test]
 fn reloading_the_window_keeps_the_run_and_gives_the_answer_only_to_the_person() {
     let b = Bench::new();
     let a = b.tab("tab-a");
     let (call, id) = b.running(&a);
     b.state.close_window("main");
+    let control = &b.consultations().desk().unwrap().control;
+    assert!(control.retained_tabs("other").is_empty());
+    let kept = control.retained_tabs("main");
+    assert_eq!(kept, ["tab-a"]);
+    b.save(|saved| {
+        saved["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|s| kept.iter().any(|id| s["id"] == *id))
+    });
     let (ok, text) = call.answer();
     assert!(!ok && text.contains("encerrada"), "{text}");
     let reloaded = b.lease("tab-a", Agent::Claude);
     b.sim.says([Line(ANSWER), Exit(true)]);
     b.over();
     assert_eq!(b.shown("tab-a"), ANSWER);
+    assert_eq!(control.retained_tabs("main"), ["tab-a"]);
+    assert_eq!(b.seen("tab-a")["delivery"], json!({"kept": "revoked"}));
     // The new instance asks again and gets a new request, not the answer.
     let again = b.ask(&reloaded);
     assert_ne!(b.proposed("tab-a"), id);
@@ -507,6 +553,19 @@ fn closing_the_tab_cancels_and_forgets_without_releasing_a_stuck_run() {
 }
 
 #[test]
+fn a_cancelled_caller_cannot_receive_a_late_answer() {
+    let b = Bench::new();
+    let a = b.tab("tab-a");
+    let (call, _) = b.running(&a);
+    b.consultations().cancelled(&a.origin, &json!(7));
+    assert_eq!(call.answer(), (false, CANCELLED.into()));
+    b.sim.says([Line(ANSWER), Exit(true)]);
+    b.over();
+    assert_eq!(b.shown("tab-a"), ANSWER);
+    assert_eq!(b.seen("tab-a")["delivery"], json!({"kept": "cancelled"}));
+}
+
+#[test]
 fn a_pause_keeps_the_answer_with_the_person() {
     let b = Bench::new();
     let a = b.tab("tab-a");
@@ -517,10 +576,12 @@ fn a_pause_keeps_the_answer_with_the_person() {
     assert!(!ok && text.contains("pausadas") && !text.contains(ANSWER), "{text}");
     assert_eq!(b.shown("tab-a"), ANSWER);
     b.over();
+    assert_eq!(b.seen("tab-a")["delivery"], json!({"kept": "paused"}));
     // Asked again after the pause, it is the same answer, without another run.
     b.pause(false);
     let (ok, text) = b.ask(&a).answer();
     assert!(ok && text.contains(ANSWER) && text.contains("já tinha"), "{text}");
+    assert_eq!(b.seen("tab-a")["delivery"], "returned");
     assert_eq!(b.starts(), 1);
 }
 
@@ -669,6 +730,52 @@ fn the_agent_cancels_only_before_the_click_and_the_person_at_any_time() {
     }
     b.over();
     assert!(b.record().unwrap().contains("cancelled"));
+}
+
+#[test]
+fn the_call_deadline_also_covers_a_blocked_workspace_read() {
+    let b = Bench::new();
+    let a = b.tab("tab-a");
+    let desk = b.consultations().desk().unwrap();
+    let workspace = lock(&desk.app.workspace);
+    let call = b.ask(&a);
+    until("open call", || !lock(&desk.calls).is_empty());
+    b.wait(19 * 60);
+    let limit = Instant::now() + Duration::from_secs(2);
+    while call.open() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let expired = !call.open();
+    drop(workspace);
+    assert!(expired, "the call is still waiting for the workspace");
+    assert_eq!(call.answer(), (false, LATE.to_string()));
+    assert!(lock(&desk.calls).is_empty());
+    assert_eq!(b.starts(), 0);
+}
+
+#[test]
+fn cancelling_before_the_id_is_known_leaves_the_next_call_free() {
+    let b = Bench::new();
+    let a = b.tab("tab-a");
+    let desk = b.consultations().desk().unwrap();
+    let workspace = lock(&desk.app.workspace);
+    let first = b.ask(&a);
+    until("call before proposal", || {
+        lock(&desk.calls).iter().any(|c| c.id.is_none())
+    });
+    b.consultations().cancelled(&a.origin, &json!(7));
+    drop(workspace);
+    let limit = Instant::now() + Duration::from_secs(3);
+    while first.open() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!first.open(), "cancellation blocked the call registry");
+    assert!(!first.answer().0);
+    let next = b.ask(&a);
+    let id = b.proposed("tab-a");
+    b.consultations().cancel(&id, "main").unwrap();
+    assert!(!next.answer().0);
+    assert_eq!(b.starts(), 0);
 }
 
 #[test]
@@ -896,6 +1003,35 @@ fn the_branch_is_read_without_git_even_in_a_worktree() {
     assert_eq!(branch(&tree).as_deref(), Some("0123456789abcdef"));
     fs::remove_file(own.join("HEAD")).unwrap();
     assert_eq!(branch(&tree), None, "it can not be told now");
+}
+
+#[test]
+fn codex_hooks_respect_an_explicit_server() {
+    let event = json!({"tool_name": TOOL, "tool_input": {"question": QUESTION}});
+    let mut ours = event.clone();
+    ours["server_name"] = json!(crate::mcp::SERVER_NAME);
+    assert!(scrub(&mut ours, Agent::Codex));
+    assert_eq!(ours["tool_input"], json!({}));
+    let mut other = event.clone();
+    other["server_name"] = json!("other");
+    assert!(!scrub(&mut other, Agent::Codex));
+    assert_eq!(other["tool_input"], event["tool_input"]);
+}
+
+#[test]
+fn unrelated_tools_keep_their_input_with_and_without_consultations() {
+    for switch in [None, Some("1")] {
+        let b = Bench::with(switch, PERSONAL, true);
+        let a = b.tab("tab-a");
+        let _files = crate::pty::Lifetime::new(b.state.clone(), &a.origin.instance).unwrap();
+        for tool in ["mcp__other__task_agent", "mcp__other__ask_agent"] {
+            let hook =
+                json!({"hook_event_name":"PermissionRequest", "tool_name":tool, "tool_input":{"note": "public"}});
+            assert_eq!(b.send("/hook/tab-a", &a.hooks, "tab-a", &hook).0, 200);
+        }
+        let events = fs::read_to_string(crate::activity::events_file(&a.origin.instance)).unwrap();
+        assert_eq!(events.matches("public").count(), 2);
+    }
 }
 
 #[test]

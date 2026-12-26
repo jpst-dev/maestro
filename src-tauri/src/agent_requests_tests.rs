@@ -14,6 +14,7 @@ pub(crate) struct World {
     /// Zero simulates a system without a local date.
     day: AtomicU64,
     paused: AtomicBool,
+    revision: AtomicU64,
     /// The change the app would find when reading the terms again.
     edit: Mutex<Option<fn(&mut Terms)>>,
     pub lost: AtomicBool,
@@ -36,6 +37,9 @@ impl Clock for Fake {
     }
 }
 impl Host for Fake {
+    fn revision(&self) -> u64 {
+        self.0.revision.load(SeqCst)
+    }
     fn paused(&self) -> bool {
         self.0.paused.load(SeqCst)
     }
@@ -1152,7 +1156,9 @@ fn cancelling_during_the_effect_does_not_wait_and_discards_the_answer() {
 
 impl Fixture {
     pub fn edit(&self, edit: Option<fn(&mut Terms)>) {
-        *self.world.edit.lock().unwrap() = edit;
+        let mut current = self.world.edit.lock().unwrap();
+        *current = edit;
+        self.world.revision.fetch_add(1, SeqCst);
     }
     pub fn wait(&self, seconds: u64) {
         self.world.now.fetch_add(seconds, SeqCst);
@@ -1185,6 +1191,45 @@ fn two_rounds() -> Terms {
     let mut two = terms("task");
     two.rounds = 2;
     two
+}
+
+#[test]
+fn a_revocation_during_a_read_blocks_the_send() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "a");
+    let gate = Arc::new(Barrier::new(2));
+    *t.world.reading.lock().unwrap() = Some(gate.clone());
+    std::thread::scope(|s| {
+        let send = s.spawn(|| t.call(&run));
+        gate.wait();
+        t.edit(Some(|terms| terms.access.clear()));
+        gate.wait();
+        assert_eq!(send.join().unwrap(), Err(Refused::Changed));
+    });
+    assert_eq!(t.calls(), 0);
+    run.ended();
+}
+
+#[test]
+fn a_loss_seen_while_the_control_is_busy_still_counts() {
+    let t = Fixture::new();
+    let run = t.start("tab-a", "a");
+    let gate = Arc::new(Barrier::new(2));
+    *t.world.reading.lock().unwrap() = Some(gate.clone());
+    t.edit(Some(|terms| terms.access.clear()));
+    std::thread::scope(|s| {
+        let send = s.spawn(|| t.call(&run));
+        gate.wait();
+        let busy = t.control.state();
+        gate.wait();
+        // Keep the lock through the first attempt, as in change_while_busy.
+        std::thread::sleep(Duration::from_millis(150));
+        t.edit(None);
+        drop(busy);
+        assert_eq!(send.join().unwrap(), Err(Refused::Changed));
+    });
+    assert_eq!(t.calls(), 0);
+    run.ended();
 }
 
 #[test]
@@ -1922,6 +1967,32 @@ fn reading_the_history_on_a_stuck_disk_does_not_hold_a_cancellation() {
 }
 
 #[test]
+fn the_click_and_opening_deadlines_still_apply_while_reserving() {
+    for (click, wait, block_history) in [(290, 189, true), (0, 299, false)] {
+        let t = Fixture::new();
+        let id = t.control.propose(&t.origin("tab-a"), CODEX, terms("a")).unwrap();
+        t.wait(click);
+        let permit = t.control.confirm(&id, "main").unwrap();
+        t.wait(wait);
+        let disk = t.stick();
+        std::thread::scope(|s| {
+            if block_history {
+                s.spawn(|| t.control.history("tab-a"));
+                waits(&disk);
+            }
+            let writing = s.spawn(|| permit.reserve());
+            crate::agent_runner::tests::until("reservation", || t.control.phase(&id).unwrap().held);
+            waits(&disk);
+            t.wait(2);
+            drop(disk);
+            assert_eq!(writing.join().unwrap().err(), Some(Refused::Expired));
+        });
+        assert!(t.rows().is_empty());
+        assert!(!t.control.phase(&id).unwrap().held);
+    }
+}
+
+#[test]
 fn a_reservation_being_written_already_holds_its_slot_and_can_be_cancelled() {
     let t = Fixture::new();
     let permit = t.permit(&t.origin("tab-a"), terms("a"));
@@ -2212,6 +2283,22 @@ fn closing_a_tab_forgets_its_requests_and_keeps_a_stuck_run_held() {
     let mut viewer = viewer("tab-e");
     (viewer.task, viewer.root) = ("e".into(), "sample/e".into());
     assert!(t.control.view(&viewer).is_empty());
+}
+
+#[test]
+#[cfg(windows)]
+fn recovery_never_moves_a_record_it_cannot_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Fixture::new();
+    let path = t.dir.join(FILE);
+    let raw = r#"{"version":2,"rows":[]}"#;
+    fs::write(&path, raw).unwrap();
+    let busy = fs::OpenOptions::new().read(true).share_mode(4).open(&path).unwrap();
+    let result = t.control.recover();
+    drop(busy);
+    assert_eq!(result, Err(Refused::Storage));
+    assert_eq!(fs::read_to_string(path).unwrap(), raw);
+    assert_eq!(t.control.recover(), Err(Refused::Newer));
 }
 
 #[test]

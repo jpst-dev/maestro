@@ -2,7 +2,7 @@
 //! policy is checked in every consultation, before the question. Any difference, or any format that is
 //! not known, blocks it, and there is never another attempt with less restriction.
 use crate::agent_evidence;
-use crate::agent_material::{self, Home, LIMITS, Material, Survey};
+use crate::agent_material::{self, Home, Material, Survey};
 use crate::agent_requests::{Cause, Order, Outcome, PERSONAL};
 use crate::agent_runner::{Consultant, Event, Output, Process, Unstarted, Verdict};
 use crate::mcp_identity::{Agent, random_id};
@@ -100,12 +100,17 @@ impl Isolated {
         if stopped {
             return Err(Cause::Stopped);
         }
+        let success = success.ok_or(Cause::Policy)?;
         // What was written right before leaving.
-        while let Event::Line(line) = process.next(PACE) {
-            text.extend([line, vec![b'\n']].concat());
+        loop {
+            match process.next(PACE) {
+                Event::Line(line) => text.extend([line, vec![b'\n']].concat()),
+                Event::Closed => break,
+                Event::Quiet | Event::Flood => return Err(Cause::Policy),
+            }
         }
         Ok(Ran {
-            success: success == Some(true),
+            success,
             text,
             errors: process.errors(),
         })
@@ -137,23 +142,38 @@ impl Isolated {
             .and_then(|()| fs::write(home.join("outside.txt"), &outside))
             .map_err(|_| Cause::Material)?;
         let system = std::env::var("SystemRoot").unwrap_or_default();
-        let shell = format!("{system}\\System32\\cmd.exe");
-        let run = |command: &[&str]| {
+        let shell = format!("{system}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        let denied = random_id().map_err(|_| Cause::Policy)?;
+        // A missing file, sharing violation, timeout or launcher error is not a sandbox denial.
+        // The probes contain only fixed names and a fresh URL-safe marker.
+        let run = |command: &str| {
             let mut args = owned(&["sandbox"]);
             args.extend(profile());
-            args.extend(owned(&["-P", PROFILE, "--", &shell, "/d", "/c"]));
-            args.extend(owned(command));
+            args.extend(owned(&[
+                "-P",
+                PROFILE,
+                "--",
+                &shell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+            ]));
+            args.push(format!(
+                "try {{ {command} }} catch [System.UnauthorizedAccessException] {{ '{denied}' }} catch {{ exit 1 }}"
+            ));
             self.run(&dir, &args, alive)
         };
-        let read = run(&["type", "inside.txt"])?;
-        let escaped = run(&["type", "..\\outside.txt"])?;
-        let written = run(&["copy", "inside.txt", "written.txt"])?;
+        let read = run("[IO.File]::ReadAllText('inside.txt')")?;
+        let escaped = run("[IO.File]::ReadAllText('..\\outside.txt')")?;
+        let written = run("[IO.File]::WriteAllText('written.txt', 'test')")?;
+        let refused = |ran: &Ran| ran.success && String::from_utf8_lossy(&ran.text).trim() == denied;
         let restricted = read.success
             && read.said(&inside)
-            && !escaped.success
+            && refused(&escaped)
             && !escaped.said(&outside)
-            && !written.success
-            && !dir.join("written.txt").exists();
+            && refused(&written)
+            && fs::read_to_string(home.join("outside.txt")).is_ok_and(|text| text == outside)
+            && matches!(dir.join("written.txt").try_exists(), Ok(false));
         restricted.then_some(()).ok_or(Cause::Policy)
     }
 }
@@ -325,7 +345,7 @@ fn is_init(event: &Value) -> bool {
     event["type"] == "system" && event["subtype"] == "init"
 }
 /// Exactly the three tools and the one that delivers the structured answer.
-fn restricted(init: &Value, version: &str) -> bool {
+fn restricted(init: &Value, version: &str, folder: &Path) -> bool {
     let mut expected = [&TOOLS[..], &["StructuredOutput"]].concat();
     let mut tools: Vec<_> = init["tools"]
         .as_array()
@@ -336,6 +356,7 @@ fn restricted(init: &Value, version: &str) -> bool {
     expected.sort_unstable();
     tools.sort_unstable();
     tools == expected.into_iter().map(Some).collect::<Vec<_>>()
+        && init["cwd"].as_str().map(Path::new) == Some(folder)
         && init["mcp_servers"] == json!([])
         && init["permissionMode"] == "dontAsk"
         && init["apiKeySource"] == "none"
@@ -414,7 +435,7 @@ impl Dialog<'_> {
         }
     }
     /// The version of the checked process.
-    fn check(&mut self) -> Result<String, Cause> {
+    fn check(&mut self, folder: &Path) -> Result<String, Cause> {
         let started = self.control(json!({}), "initialize")?;
         let account = &started["account"];
         let version = started["claude_code_version"].as_str().unwrap_or_default().to_owned();
@@ -437,7 +458,7 @@ impl Dialog<'_> {
         loop {
             let event = self.hear()?;
             if is_init(&event) {
-                if !restricted(&event, &version) {
+                if !restricted(&event, &version, folder) {
                     return Err(Cause::Policy);
                 }
                 told = true;
@@ -450,7 +471,7 @@ impl Dialog<'_> {
 }
 
 /// The structured answer, without judging it.
-fn answer(agent: Agent, lines: &[Vec<u8>], version: &str) -> Result<Value, Cause> {
+fn answer(agent: Agent, lines: &[Vec<u8>], version: &str, folder: &Path) -> Result<Value, Cause> {
     let events = lines
         .iter()
         .map(|line| serde_json::from_slice::<Value>(line).map_err(|_| Cause::Unproven));
@@ -459,7 +480,7 @@ fn answer(agent: Agent, lines: &[Vec<u8>], version: &str) -> Result<Value, Cause
         Agent::Claude => {
             if events
                 .iter()
-                .any(|event| unexpected(event) || is_init(event) && !restricted(event, version))
+                .any(|event| unexpected(event) || is_init(event) && !restricted(event, version, folder))
             {
                 return Err(Cause::Policy);
             }
@@ -561,13 +582,19 @@ impl Consultant for Isolated {
             self.program = Some(options.open(&exe).map_err(|_| Cause::Missing)?);
             self.exe = Some(exe);
         }
-        self.survey = Some(Survey::new(Path::new(&order.terms.root), LIMITS, alive)?);
+        self.survey = Some(Survey::authorized(&order.terms, alive)?);
         let home = Home::new(&base, &format!("{}-{}-check", order.id, order.round))?;
         self.login(&home.path, alive)?;
         if self.agent == Agent::Codex {
             self.sandbox(&home.path, alive)?;
         }
         Ok(())
+    }
+    fn folder<'a>(&'a self, _: &'a Order) -> Result<&'a str, Cause> {
+        self.survey
+            .as_ref()
+            .and_then(|s| s.root().to_str())
+            .ok_or(Cause::Folder)
     }
     fn prepare(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause> {
         let base = self.base.clone().ok_or(Cause::Unsupported)?;
@@ -599,7 +626,8 @@ impl Consultant for Isolated {
                 until,
                 sequence: 0,
             };
-            self.version = dialog.check()?;
+            let (_, material) = self.asked.as_ref().ok_or(Cause::Material)?;
+            self.version = dialog.check(&material.dir())?;
         }
         Ok(())
     }
@@ -621,7 +649,7 @@ impl Consultant for Isolated {
         let Some((order, material)) = &self.asked else {
             return failed(Cause::Material);
         };
-        match answer(self.agent, &output.lines, &self.version) {
+        match answer(self.agent, &output.lines, &self.version, &material.dir()) {
             Ok(answer) => agent_evidence::judge(answer, order, material),
             Err(cause) => failed(cause),
         }

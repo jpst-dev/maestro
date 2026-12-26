@@ -56,6 +56,10 @@ pub trait Consultant: Send + 'static {
     /// Everything that can fail without spending one of the uses of the day.
     /// `alive` tells whether the click still counts.
     fn check(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause>;
+    /// Hold the same checkout that was checked, even when the tab uses an alias.
+    fn folder<'a>(&'a self, order: &'a Order) -> Result<&'a str, Cause> {
+        Ok(&order.terms.root)
+    }
     /// After the reservation, with the folder protected. No process of the agent exists yet.
     fn prepare(&mut self, order: &Order, alive: &dyn Fn() -> bool) -> Result<(), Cause>;
     /// Creates the process, contained. The question is never part of the command line.
@@ -282,7 +286,8 @@ struct Asked {
 fn ask(running: &Running, consultant: &mut impl Consultant, order: &Order, held: &mut Held) -> Result<Asked, Cause> {
     let check = || running.check().map_err(|_| Cause::Stopped);
     let key = format!("agent-request:{}", order.id);
-    let usage = worktree_close::enter(&order.terms.root, &key, &order.round.to_string()).map_err(|_| Cause::Folder)?;
+    let usage =
+        worktree_close::enter(consultant.folder(order)?, &key, &order.round.to_string()).map_err(|_| Cause::Folder)?;
     let usage = held.usage.insert(usage);
     consultant.prepare(order, &|| running.check().is_ok())?;
     check()?;

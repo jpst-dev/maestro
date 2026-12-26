@@ -474,11 +474,16 @@ pub fn parse_status_line(v: &Value) -> Usage {
 /// Lê as linhas completas novas de um arquivo que só cresce. `offset` avança
 /// até o fim da última linha completa; uma linha pela metade fica para depois.
 pub fn read_new_lines(path: &Path, offset: &mut u64) -> Vec<String> {
+    read_lines(path, offset, || {})
+}
+
+pub fn read_lines(path: &Path, offset: &mut u64, reset: impl FnOnce()) -> Vec<String> {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(path) else { return vec![] };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     if len < *offset {
         *offset = 0; // arquivo recriado
+        reset();
     }
     if len == *offset || f.seek(SeekFrom::Start(*offset)).is_err() {
         return vec![];

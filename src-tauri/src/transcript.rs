@@ -7,6 +7,7 @@
 //!
 //! O terminal continua sendo o Claude de verdade; o chat só lê e digita nele.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -72,7 +73,21 @@ fn compact_input(input: &Value) -> Value {
     }
 }
 
-fn compact_block(block: &Value) -> Option<Value> {
+/// One conversation, including all batches of a resumed file. Only results of known public calls
+/// can leave the reader. A later duplicate id cannot make a private call public.
+#[derive(Default)]
+pub struct Transcript {
+    pub offset: u64,
+    public: HashMap<String, bool>,
+}
+impl Transcript {
+    pub fn read(&mut self, path: &Path) -> Vec<Value> {
+        let lines = crate::activity::read_lines(path, &mut self.offset, || self.public.clear());
+        lines.iter().filter_map(|line| compact(line, &mut self.public)).collect()
+    }
+}
+
+fn compact_block(block: &Value, public: &mut HashMap<String, bool>) -> Option<Value> {
     let kind = block.get("type").and_then(Value::as_str)?;
     let identifier = |key: &str| block.get(key)?.as_str().filter(|s| !s.trim().is_empty());
     Some(match kind {
@@ -84,18 +99,28 @@ fn compact_block(block: &Value) -> Option<Value> {
             }
             json!({ "type": "thinking", "text": cut(text, MAX_INPUT) })
         }
-        "tool_use" => json!({
-            "type": "tool_use",
-            "id": identifier("id")?,
-            "name": identifier("name")?,
-            "input": compact_input(block.get("input").filter(|v| v.is_object())?),
-        }),
-        "tool_result" => json!({
-            "type": "tool_result",
-            "tool_use_id": identifier("tool_use_id")?,
-            "content": compact_result_content(block.get("content").unwrap_or(&Value::Null)),
-            "is_error": block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-        }),
+        "tool_use" => {
+            let id = identifier("id")?;
+            let name = identifier("name")?;
+            let visible = public.entry(id.to_owned()).or_insert(true);
+            *visible &= name != crate::agent_consult::full_name() && block["input"].is_object();
+            if !*visible {
+                return None;
+            }
+            json!({ "type": "tool_use", "id": id, "name": name, "input": compact_input(&block["input"]) })
+        }
+        "tool_result" => {
+            let id = identifier("tool_use_id")?;
+            if public.get(id) != Some(&true) {
+                return None;
+            }
+            json!({
+                "type": "tool_result",
+                "tool_use_id": id,
+                "content": compact_result_content(block.get("content").unwrap_or(&Value::Null)),
+                "is_error": block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+            })
+        }
         "image" => json!({ "type": "image" }),
         _ => return None,
     })
@@ -103,7 +128,7 @@ fn compact_block(block: &Value) -> Option<Value> {
 
 /// Uma linha do JSONL do Claude Code, só com o que o chat usa.
 /// `None` para o que o chat não mostra (subagentes, uso, instantâneos...).
-pub fn compact_line(line: &str) -> Option<Value> {
+fn compact(line: &str, public: &mut HashMap<String, bool>) -> Option<Value> {
     let v: Value = serde_json::from_str(line).ok()?;
     let kind = v.get("type").and_then(Value::as_str)?;
     if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
@@ -126,7 +151,7 @@ pub fn compact_line(line: &str) -> Option<Value> {
             let msg = v.get("message")?;
             let content = match msg.get("content")? {
                 Value::String(s) => Value::String(cut(s, MAX_INPUT)),
-                Value::Array(blocks) => Value::Array(blocks.iter().filter_map(compact_block).collect()),
+                Value::Array(blocks) => Value::Array(blocks.iter().filter_map(|b| compact_block(b, public)).collect()),
                 _ => return None,
             };
             let mut m = Map::new();
@@ -231,6 +256,30 @@ pub async fn chat_commands(cwd: String) -> Result<Vec<SlashCommand>, String> {
 mod tests {
     use super::*;
 
+    fn compact_line(line: &str) -> Option<Value> {
+        compact(line, &mut HashMap::new())
+    }
+
+    #[test]
+    fn compatibility_consultation_is_private_across_transcript_batches() {
+        let fixture: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let path = std::env::temp_dir().join(format!("maestro-history-{}", crate::mcp_identity::random_id().unwrap()));
+        let mut reader = Transcript::default();
+        let mut history = String::new();
+        for line in fixture["consultationTranscript"].as_array().unwrap() {
+            history.push_str(&format!("{line}\n"));
+            std::fs::write(&path, &history).unwrap();
+            let out = json!(reader.read(&path)).to_string();
+            assert!(out.contains("visible"));
+            assert!(!out.contains("private") && !out.contains("unknown"));
+        }
+        // A new file with an orphan result must not inherit the previous tool id.
+        std::fs::write(&path, format!("{}\n", fixture["consultationTranscript"][1])).unwrap();
+        let out = json!(reader.read(&path)).to_string();
+        std::fs::remove_file(&path).unwrap();
+        assert!(!out.contains("visible") && !out.contains("private") && !out.contains("unknown"));
+    }
+
     #[test]
     fn compatibility_skips_bad_blocks_and_keeps_interruptions() {
         let cases: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
@@ -266,7 +315,8 @@ mod tests {
             { "type": "tool_result", "tool_use_id": "t2", "content": [{ "type": "text", "text": "ok" }, { "type": "image", "source": { "data": "AAAA" } }], "is_error": true },
         ] } })
         .to_string();
-        let v = compact_line(&line).unwrap();
+        let mut public = HashMap::from([("t1".into(), true), ("t2".into(), true)]);
+        let v = compact(&line, &mut public).unwrap();
         let blocks = v["message"]["content"].as_array().unwrap();
         assert!(blocks[0]["content"].as_str().unwrap().contains("10 caracteres a mais"));
         assert_eq!(blocks[1]["content"], json!("ok\n[imagem]"));

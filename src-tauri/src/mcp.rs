@@ -383,12 +383,15 @@ pub(crate) fn serve(server: Arc<tiny_http::Server>, state: McpState, call: ToolC
     for mut req in server.incoming_requests() {
         let (state, call, hook, headers) = (state.clone(), call.clone(), hook.clone(), headers.clone());
         std::thread::spawn(move || {
-            let respond = |req: tiny_http::Request, code: u16, body: Option<Value>| {
+            let response = |code: u16, body: Option<Value>| {
                 let mut r = tiny_http::Response::from_string(body.map(|b| b.to_string()).unwrap_or_default()).with_status_code(code);
                 for (name, value) in [("Content-Type", "application/json"), ("Cache-Control", "no-store")] {
                     if let Ok(h) = tiny_http::Header::from_bytes(name, value) { r = r.with_header(h); }
                 }
-                let _ = req.respond(r);
+                r
+            };
+            let respond = |req: tiny_http::Request, code, body| {
+                let _ = req.respond(response(code, body));
             };
             let header = |name: &str| {
                 let mut values = req.headers().iter().filter(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name));
@@ -418,7 +421,8 @@ pub(crate) fn serve(server: Arc<tiny_http::Server>, state: McpState, call: ToolC
             if purpose == Purpose::Hooks {
                 // A consulta a outro agente fica fora do arquivo de eventos e da tela. Um pedido de
                 // permissão dela é respondido no terminal.
-                let consultation = crate::agent_consult::scrub(&mut msg);
+                let consultation = crate::agent_consult::scrub(&mut msg, origin.scope.agent)
+                    && state.consultations.offers(&origin);
                 if crate::activity::append_event(&origin.instance, &msg.to_string()).is_err() { return respond(req, 400, None); }
                 if (consultation || origin.scope.agent == Agent::Codex) && msg["hook_event_name"] == "PermissionRequest" {
                     return respond(req, 200, None);
@@ -430,12 +434,28 @@ pub(crate) fn serve(server: Arc<tiny_http::Server>, state: McpState, call: ToolC
             if msg["method"] == "notifications/cancelled" {
                 consultations.cancelled(&origin, &msg["params"]["requestId"]);
             }
+            let mut returning = None;
             let run = |tool: &str, args: &Value| match tool {
                 // Nunca passa pela tela, que só recebe o aviso de que algo mudou.
-                crate::agent_consult::TOOL => consultations.ask(&origin, &msg["id"], args),
+                crate::agent_consult::TOOL => {
+                    let (answer, id) = consultations.ask(&origin, &msg["id"], args);
+                    returning = id;
+                    answer
+                }
                 _ => call(&origin, tool, args),
             };
             match handle_rpc(&msg, consultations.offers(&origin), run) {
+                Some(r) if let Some(id) = returning => {
+                    // Request::respond treats a disconnected client as success. Keep write and
+                    // flush errors for this answer, without recording its contents.
+                    let version = req.http_version().clone();
+                    let headers = req.headers().to_vec();
+                    let mut writer = req.into_writer();
+                    let sent = response(200, Some(r))
+                        .raw_print(&mut writer, version, &headers, false, None)
+                        .and_then(|()| writer.flush());
+                    consultations.replied(&id, sent.is_ok());
+                }
                 Some(r) => respond(req, 200, Some(r)),
                 None => respond(req, 202, None),
             }

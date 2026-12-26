@@ -112,7 +112,7 @@ pub fn run() {
             let info = app.package_info();
             log::info("app", &format!("{} {} ({}) iniciado", info.name, info.version, app.config().identifier));
             std::thread::spawn(|| pty::cleanup_stale(&std::env::temp_dir()));
-            // Copies of a project that a crash left behind.
+            // Only verified copies left after a crash.
             std::thread::spawn(|| agent_material::base().map(|base| agent_material::sweep(&base)));
             agent_consult::start(app.handle(), &app.state::<mcp::McpState>().consultations, &app.state::<agent_runner::Runner>());
             mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
@@ -179,6 +179,7 @@ pub fn run() {
             mcp::mcp_claim,
             mcp::mcp_current,
             mcp::mcp_respond,
+            agent_consult::consultation_tabs,
             agent_consult::consultation_view,
             agent_consult::consultation_confirm,
             agent_consult::consultation_retry,

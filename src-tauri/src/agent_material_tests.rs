@@ -58,7 +58,7 @@ fn gap(material: &Material, gap: Gap) -> Vec<&str> {
         .collect()
 }
 #[cfg(windows)]
-fn junction(link: &Path, to: &Path) {
+pub(crate) fn junction(link: &Path, to: &Path) {
     let made = crate::hidden_command("cmd")
         .args(["/c", "mklink", "/J"])
         .arg(link)
@@ -271,6 +271,31 @@ fn a_folder_that_git_can_not_list_is_refused() {
 }
 
 #[test]
+fn restoring_the_original_folder_cannot_hide_a_swap_between_files() {
+    let p = Project::new("temporary-swap");
+    for name in ["a.js", "b.js"] {
+        p.write(name, "authorized");
+    }
+    let survey = p.survey().unwrap();
+    let old = p.root.with_file_name("old");
+    let calls = Cell::new(0);
+    let copied = survey.copy(&p.base, "run-1", &|| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 && fs::rename(&p.root, &old).is_ok() {
+            p.write("a.js", "other folder");
+        } else if calls.get() == 2 && old.exists() {
+            fs::rename(&p.root, p.root.with_file_name("other")).unwrap();
+            fs::rename(&old, &p.root).unwrap();
+        }
+        true
+    });
+    match copied {
+        Ok(copy) => assert_eq!(copy.read("a.js").unwrap(), b"authorized"),
+        Err(reason) => assert_eq!(reason, Cause::Moved),
+    }
+}
+
+#[test]
 fn another_folder_in_the_same_place_interrupts_the_copy() {
     for before in [true, false] {
         let p = Project::new(if before { "moved-before" } else { "moved-during" });
@@ -291,11 +316,18 @@ fn another_folder_in_the_same_place_interrupts_the_copy() {
         let copied = survey.copy(&p.base, "run-1", &|| {
             calls.set(calls.get() + 1);
             if !before && calls.get() == 2 {
+                #[cfg(windows)]
+                assert!(fs::rename(&p.root, p.root.with_file_name("old")).is_err());
+                #[cfg(not(windows))]
                 swap();
             }
             true
         });
-        assert_eq!(copied.err(), Some(Cause::Moved), "before={before}");
+        if cfg!(windows) && !before {
+            assert_eq!(copied.unwrap().read("b.js").unwrap(), b"x\n");
+        } else {
+            assert_eq!(copied.err(), Some(Cause::Moved), "before={before}");
+        }
         assert!(!before || calls.get() == 0, "it copied from another folder");
         assert_eq!(p.left(), 0);
     }
@@ -369,27 +401,37 @@ fn notices_what_changed_after_the_copy() {
 }
 
 #[test]
-fn the_copy_goes_away_with_its_owner_and_leftovers_at_the_next_opening() {
+fn the_copy_goes_away_with_its_owner_and_verified_leftovers_at_the_next_opening() {
     let p = Project::new("leftovers");
     p.write("a.js", "x\n");
     let live = p.copy();
+    let name = format!("{}-1-check", crate::mcp_identity::random_id().unwrap());
+    let mut abandoned = Home::new(&p.base, &name).unwrap();
+    fs::write(abandoned.path.join("fiction"), "data").unwrap();
+    sweep(&p.base);
+    assert!(abandoned.path.is_dir(), "a live lock must prevent cleanup");
+    drop(abandoned.lock.take());
     // What a crash leaves: the folder, without anybody holding its lock.
-    fs::create_dir_all(p.base.join("run-0/project")).unwrap();
-    fs::write(p.base.join("run-0/project/a.js"), "x").unwrap();
-    fs::write(p.base.join("run-0.lock"), "").unwrap();
+    let stale = p.base.join(format!("{}-1", crate::mcp_identity::random_id().unwrap()));
+    fs::create_dir_all(stale.join("project")).unwrap();
+    fs::write(stale.join("project/a.js"), "x").unwrap();
+    fs::write(stale.with_extension("lock"), "").unwrap();
     // Not one of ours.
     fs::create_dir_all(p.base.join("not ours")).unwrap();
     fs::write(p.base.join("other.txt"), "x").unwrap();
     sweep(&p.base);
-    assert!(!p.base.join("run-0").exists());
-    assert!(!p.base.join("run-0.lock").exists());
+    assert!(!abandoned.path.exists());
+    assert!(!abandoned.path.with_extension("lock").exists());
+    assert!(Home::new(&p.base, stale.file_name().unwrap().to_str().unwrap()).is_err());
     assert!(p.base.join("other.txt").exists() && p.base.join("not ours").exists());
     assert_eq!(live.read("a.js").unwrap(), b"x\n", "a copy in use was deleted");
     let dir = live.dir();
     assert!(dir.starts_with(&p.base) && dir.exists());
     drop(live);
     assert!(!dir.exists());
-    assert_eq!(p.left(), 2);
+    assert!(stale.join("project/a.js").exists());
+    assert!(stale.with_extension("lock").exists());
+    assert_eq!(p.left(), 4);
 }
 
 #[test]
@@ -507,6 +549,7 @@ fn copies_are_neither_made_nor_deleted_through_a_junction() {
     fs::create_dir_all(&p.base).unwrap();
     junction(&p.base.join("run-0"), &outside);
     sweep(&p.base);
+    assert!(Home::new(&p.base, "run-0").is_err());
     assert!(p.base.join("run-0").exists() && outside.join("run-0/dela.txt").exists());
 }
 
@@ -524,7 +567,7 @@ fn a_link_to_a_file_is_not_followed() {
 }
 
 #[cfg(unix)]
-fn junction(link: &Path, to: &Path) {
+pub(crate) fn junction(link: &Path, to: &Path) {
     std::os::unix::fs::symlink(to, link).unwrap();
 }
 
@@ -546,9 +589,15 @@ fn a_folder_that_becomes_a_link_in_the_middle_of_the_copy_is_not_followed() {
         }
         true
     });
-    let m = m.unwrap();
-    assert_eq!(files(&m), ["src/a.js"]);
-    assert_eq!(gap(&m, Gap::Link), ["src"]);
+    // Git on Unix no longer lists the copied file under the new symlink.
+    #[cfg(unix)]
+    assert_eq!(m.err(), Some(Cause::Material));
+    #[cfg(windows)]
+    {
+        let m = m.unwrap();
+        assert_eq!(files(&m), ["src/a.js"]);
+        assert_eq!(gap(&m, Gap::Link), ["src"]);
+    }
 }
 
 /// Windows does not rename a folder with an open file.
@@ -775,4 +824,100 @@ fn a_cancelled_survey_stops() {
         true
     });
     assert!(all.is_ok() && calls.get() >= 400, "asked {} times", calls.get());
+}
+
+#[test]
+fn opening_a_copy_never_claims_an_unrecognized_folder() {
+    let p = Project::new("unowned");
+    let orphan = format!("{}-1", "a".repeat(43));
+    for name in ["archive", &orphan] {
+        fs::create_dir_all(p.base.join(name)).unwrap();
+        fs::write(p.base.join(name).join("keep"), "unrelated").unwrap();
+    }
+    fs::write(p.base.join("archive.lock"), "").unwrap();
+    sweep(&p.base);
+    for name in ["archive", &orphan] {
+        assert!(Home::new(&p.base, name).is_err());
+        assert!(p.base.join(name).join("keep").is_file(), "{name}");
+    }
+    assert!(!p.base.join(orphan).with_extension("lock").exists());
+}
+
+#[test]
+fn dropping_a_copy_leaves_a_replacement_folder_intact() {
+    let p = Project::new("replacement");
+    let home = Home::new(&p.base, "run-1").unwrap();
+    let path = home.path.clone();
+    fs::rename(&path, p.base.join("moved")).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("keep"), "unrelated").unwrap();
+    drop(home);
+    assert!(path.join("keep").is_file());
+}
+
+#[test]
+fn a_stale_lock_cannot_authorize_cleaning_a_replacement_folder() {
+    let p = Project::new("stale-lock");
+    let name = format!("{}-1", crate::mcp_identity::random_id().unwrap());
+    let mut home = Home::new(&p.base, &name).unwrap();
+    drop(home.lock.take());
+    fs::rename(&home.path, p.base.join("old")).unwrap();
+    fs::create_dir(&home.path).unwrap();
+    fs::write(home.path.join("keep"), "other").unwrap();
+    drop(home);
+    sweep(&p.base);
+    assert!(Home::new(&p.base, &name).is_err());
+    assert!(p.base.join(name).join("keep").exists());
+}
+
+#[test]
+fn cleanup_preserves_a_corrupted_marker_and_the_folder() {
+    let p = Project::new("corrupt-lock");
+    let name = format!("{}-1", crate::mcp_identity::random_id().unwrap());
+    let mut home = Home::new(&p.base, &name).unwrap();
+    drop(home.lock.take());
+    let marker = home.path.with_extension("lock");
+    fs::write(&marker, "damaged").unwrap();
+    sweep(&p.base);
+    assert!(home.path.is_dir());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "damaged");
+}
+
+#[test]
+fn a_session_inside_an_agent_folder_must_not_copy_its_contents() {
+    let p = Project::new("private-root");
+    for name in [".codex", ".claude/local"] {
+        p.write(&format!("{name}/history.jsonl"), "fiction");
+        assert_eq!(
+            Survey::new(&p.root.join(name), LIMITS, &|| true).err(),
+            Some(Cause::Material)
+        );
+    }
+}
+
+#[test]
+fn local_agent_accounts_and_history_stay_out_of_the_copy() {
+    let p = Project::new("private-agents");
+    p.write("main.rs", "source");
+    for file in [
+        ".codex/auth.json",
+        ".codex/history.jsonl",
+        ".claude/.credentials.json",
+        "src/.Claude/history.jsonl",
+    ] {
+        p.write(file, "fiction");
+    }
+    assert_eq!(files(&p.copy()), ["main.rs"]);
+}
+
+#[test]
+fn a_file_ignored_since_the_survey_is_not_released_to_the_agent() {
+    let p = Project::new("ignore-changed");
+    p.write("local.txt", "public");
+    let survey = p.survey().unwrap();
+    p.write(".gitignore", "local.txt\n");
+    p.write("local.txt", "now private");
+    let result = survey.copy(&p.base, "run-1", &|| true);
+    assert_eq!(result.err(), Some(Cause::Material));
+    assert_eq!(p.left(), 0);
 }
