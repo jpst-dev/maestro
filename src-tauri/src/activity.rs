@@ -132,7 +132,7 @@ impl Default for Activity {
 ///
 /// `user_status_line` é a statusLine que o usuário já usa (das configurações
 /// dele); ela continua aparecendo no terminal, recebendo o mesmo JSON.
-pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoint>, auto_mode: Option<&Value>) -> String {
+pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoint>, auto_mode: Option<&Value>, consult: bool) -> String {
     let command = |extra: Value| {
         let mut h = json!({ "type": "command", "command": APPEND_EVENT });
         if let (Some(h), Some(extra)) = (h.as_object_mut(), extra.as_object()) {
@@ -180,6 +180,10 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
     });
     if let Some(a) = auto_mode.and_then(auto_mode_setting) {
         settings["autoMode"] = a;
+    }
+    // Só esta ferramenta: a consulta já pede a confirmação da pessoa no Maestro.
+    if consult {
+        settings["permissions"] = json!({ "allow": [crate::agent_consult::full_name()] });
     }
     settings.to_string()
 }
@@ -708,7 +712,7 @@ mod tests {
 
     #[test]
     fn settings_tem_hooks_e_statusline() {
-        let v: Value = serde_json::from_str(&hooks_settings(None, None, None)).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(None, None, None, false)).unwrap();
         for e in ["UserPromptSubmit", "PermissionRequest", "Interrupt", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
             assert_eq!(v["hooks"][e][0]["hooks"][0]["command"], APPEND_EVENT, "{e}");
         }
@@ -717,7 +721,7 @@ mod tests {
         assert!(!v["statusLine"]["command"].as_str().unwrap().contains("( "));
 
         let user = json!({"type": "command", "command": "bash ~/.claude/sl.sh", "padding": 1});
-        let v: Value = serde_json::from_str(&hooks_settings(Some(&user), None, None)).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(Some(&user), None, None, false)).unwrap();
         assert_eq!(v["statusLine"]["padding"], 1);
         assert!(v["statusLine"]["command"].as_str().unwrap().ends_with("( bash ~/.claude/sl.sh\n) < \"$f\""));
     }
@@ -725,7 +729,7 @@ mod tests {
     #[test]
     fn hooks_por_http_sem_shell() {
         let ep = HookEndpoint { port: 4321, token: "tok".into(), session_id: "abc-1".into() };
-        let v: Value = serde_json::from_str(&hooks_settings(None, Some(&ep), None)).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(None, Some(&ep), None, false)).unwrap();
         for e in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Interrupt", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"] {
             let h = &v["hooks"][e][0]["hooks"][0];
             assert_eq!(h["type"], "http", "{e}");
@@ -743,11 +747,18 @@ mod tests {
     #[test]
     fn concessao_vai_no_auto_mode() {
         let grant = json!({ "allow": ["pedido da coordenadora", "", 3, "$defaults"], "hard_deny": ["credencial de config"], "environment": [], "outra": ["x"] });
-        let v: Value = serde_json::from_str(&hooks_settings(None, None, Some(&grant))).unwrap();
+        let v: Value = serde_json::from_str(&hooks_settings(None, None, Some(&grant), false)).unwrap();
         // Sempre soma às regras padrão; listas vazias e chaves desconhecidas ficam de fora.
         assert_eq!(v["autoMode"], json!({ "allow": ["$defaults", "pedido da coordenadora"], "hard_deny": ["$defaults", "credencial de config"] }));
         assert_eq!(auto_mode_setting(&json!({ "allow": [] })), None);
         assert_eq!(auto_mode_setting(&json!("texto")), None);
+    }
+
+    #[test]
+    fn only_the_consultation_is_allowed_beforehand() {
+        let settings = |consult| serde_json::from_str::<Value>(&hooks_settings(None, None, None, consult)).unwrap();
+        assert_eq!(settings(true)["permissions"], json!({ "allow": ["mcp__claude-workspace__ask_agent"] }));
+        assert!(settings(false).get("permissions").is_none());
     }
 
     #[test]

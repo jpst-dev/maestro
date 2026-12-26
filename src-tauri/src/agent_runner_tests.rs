@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Waits for something that another thread or process does. Generous, because it only fails late.
-fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) fn until(what: &str, mut done: impl FnMut() -> bool) {
     let limit = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < limit, "never happened: {what}");
@@ -19,7 +19,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[path = "agent_runner_simulated_tests.rs"]
-mod simulated;
+pub(crate) mod simulated;
 
 #[cfg(windows)]
 mod real {

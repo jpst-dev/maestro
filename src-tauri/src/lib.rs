@@ -1,15 +1,10 @@
 mod activity;
-#[cfg_attr(not(test), expect(dead_code, reason = "the P3b executor is the first use"))]
+mod agent_consult;
 mod agent_requests;
-#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
 mod agent_runner;
-#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
 mod contained;
-#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
 mod agent_material;
-#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
 mod agent_evidence;
-#[cfg_attr(not(test), expect(dead_code, reason = "P4 is the first use"))]
 mod agent_isolated;
 mod automation_pause;
 mod automation_policy;
@@ -119,6 +114,7 @@ pub fn run() {
             std::thread::spawn(|| pty::cleanup_stale(&std::env::temp_dir()));
             // Copies of a project that a crash left behind.
             std::thread::spawn(|| agent_material::base().map(|base| agent_material::sweep(&base)));
+            agent_consult::start(app.handle(), &app.state::<mcp::McpState>().consultations, &app.state::<agent_runner::Runner>());
             mcp::start(app.handle().clone(), &app.state::<mcp::McpState>());
             notify::setup(app.handle());
             // O título da janela (barra de tarefas, Alt+Tab) segue o nome da
@@ -183,6 +179,11 @@ pub fn run() {
             mcp::mcp_claim,
             mcp::mcp_current,
             mcp::mcp_respond,
+            agent_consult::consultation_view,
+            agent_consult::consultation_confirm,
+            agent_consult::consultation_retry,
+            agent_consult::consultation_cancel,
+            agent_consult::consultation_recover,
             permission::permission_respond,
             permission::permission_release,
             notify::notify_session,

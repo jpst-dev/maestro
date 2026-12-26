@@ -803,6 +803,7 @@ pub fn pty_spawn(
     let events_file = activity::events_file(&instance);
     let status_line_file = dir.join("statusline.json");
     let endpoint = port.zip(lease.as_ref());
+    let consult = lease.as_ref().is_some_and(|l| mcp.consultations.offers(&l.origin));
     if agent && endpoint.is_none() {
         warn("Servidor local indisponível. Use o terminal para acompanhar e responder.");
     }
@@ -833,7 +834,7 @@ pub fn pty_spawn(
             if endpoint.is_some() && header.is_none() {
                 warn("Hooks do Codex indisponíveis. Acompanhe pelo terminal.");
             }
-            let endpoint = endpoint.map(|(port, _)| crate::codex::Endpoint { port, header: header.as_deref(), session_id: &id });
+            let endpoint = endpoint.map(|(port, _)| crate::codex::Endpoint { port, header: header.as_deref(), session_id: &id, consult });
             let prompt = match context.filter(|c| !c.trim().is_empty()) {
                 Some(text) => {
                     let f = lifetime.save_context(&text)?;
@@ -883,7 +884,7 @@ pub fn pty_spawn(
             let user_sl = activity::user_status_line(std::path::Path::new(&cwd), home.as_deref());
             let hook = endpoint.map(|(port, l)| activity::HookEndpoint { port, token: l.hooks.clone(), session_id: id.clone() });
             let auto_mode = grant.as_ref().map(|g| &g.auto_mode);
-            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), hook.as_ref(), auto_mode)).map_err(|e| e.to_string())?;
+            std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), hook.as_ref(), auto_mode, consult)).map_err(|e| e.to_string())?;
             // MCP do app: o Claude da sessão pode abrir tarefas, ver sessões e ajustar receitas.
             let mcp_file = endpoint.and_then(|(port, lease)| {
                 let config = crate::mcp::mcp_config(port, &lease.tools, &id, &external, github_header.as_deref());

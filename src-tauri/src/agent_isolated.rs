@@ -205,6 +205,17 @@ fn choice(model: &str, effort: &str, efforts: &[&str]) -> Option<Vec<String>> {
     }
     Some(args)
 }
+const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const CODEX_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
+/// The model and the effort that the agent accepts. Empty means its own default, as in a new tab.
+pub fn usable(agent: Agent, model: &str, effort: &str) -> [String; 2] {
+    let efforts = match agent {
+        Agent::Claude => CLAUDE_EFFORTS,
+        Agent::Codex => CODEX_EFFORTS,
+    };
+    let kept = |value: &str, model, effort| choice(model, effort, efforts).map_or(String::new(), |_| value.into());
+    [kept(model, model, ""), kept(effort, "", effort)]
+}
 fn claude(model: &str, effort: &str) -> Option<Vec<String>> {
     let mut args = owned(&[
         "-p",
@@ -229,7 +240,7 @@ fn claude(model: &str, effort: &str) -> Option<Vec<String>> {
         "--json-schema",
         &agent_evidence::schema().to_string(),
     ]);
-    args.extend(choice(model, effort, &["low", "medium", "high", "xhigh", "max"])?);
+    args.extend(choice(model, effort, CLAUDE_EFFORTS)?);
     Some(args)
 }
 /// What Codex turns on by itself and could reach something besides the copy, or run something that nobody
@@ -297,7 +308,7 @@ fn codex(model: &str, effort: &str, schema: &str) -> Option<Vec<String>> {
     ]));
     args.extend(features());
     args.extend(owned(&["--output-schema", schema]));
-    args.extend(choice(model, effort, &["minimal", "low", "medium", "high", "xhigh"])?);
+    args.extend(choice(model, effort, CODEX_EFFORTS)?);
     args.push("-".into());
     Some(args)
 }

@@ -25,7 +25,7 @@ pub struct State {
     used: Option<u8>,
 }
 
-fn paused(dir: &Path) -> bool {
+pub(crate) fn paused(dir: &Path) -> bool {
     !fs::symlink_metadata(dir.join(FILE)).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 fn set(dir: &Path, value: bool) -> Result<(), String> {
@@ -71,7 +71,9 @@ pub async fn automation_state(app: tauri::AppHandle) -> Result<State, String> {
 #[tauri::command]
 pub async fn automation_pause(app: tauri::AppHandle, value: bool) -> Result<State, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        set(&dir(&app)?, value)?;
+        let changed = set(&dir(&app)?, value);
+        app.state::<crate::mcp::McpState>().consultations.pause_changed();
+        changed?;
         if value {
             crate::review_runner::stop_all_automatic();
         }

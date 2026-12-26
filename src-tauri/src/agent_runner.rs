@@ -141,6 +141,7 @@ impl Runner {
         runs.live.is_empty()
     }
     /// Consultations whose end was not proven yet.
+    #[cfg(test)]
     pub fn live(&self) -> usize {
         self.runs().live.len()
     }
@@ -200,6 +201,10 @@ fn run(permit: Permit, mut consultant: impl Consultant, order: &Order, started: 
             let reason = match reason {
                 NotStarted::Refused(reason @ (Refused::TaskBusy | Refused::Full | Refused::InUse)) => {
                     NotStarted::Busy(reason, permit)
+                }
+                NotStarted::Failed(cause) => {
+                    permit.fail(cause);
+                    NotStarted::Failed(cause)
                 }
                 reason => {
                     // Whoever hears the refusal may ask again at once, so the tab is already free.
@@ -369,4 +374,4 @@ impl Asked {
 
 #[cfg(test)]
 #[path = "agent_runner_tests.rs"]
-mod tests;
+pub(crate) mod tests;

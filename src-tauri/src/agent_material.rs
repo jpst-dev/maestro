@@ -96,7 +96,7 @@ fn secret(path: &str) -> bool {
     })
 }
 /// A relative path that means the same for Git and for the system, and never the repository itself.
-fn ordinary(path: &str) -> bool {
+pub(crate) fn ordinary(path: &str) -> bool {
     path.split('/').all(|name| {
         !matches!(name, "" | "." | "..") && !name.contains(['\\', ':']) && !name.eq_ignore_ascii_case(".git")
     })
@@ -110,11 +110,11 @@ fn inside(root: &Path, path: &str) -> PathBuf {
 
 /// The same folder, and not only the same path.
 #[cfg(windows)]
-fn identity(path: &Path) -> Option<[u8; 24]> {
+pub(crate) fn identity(path: &Path) -> Option<[u8; 24]> {
     crate::worktree_close::directory_id(path)
 }
 #[cfg(unix)]
-fn identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     fs::metadata(path).ok().map(|found| (found.dev(), found.ino()))
 }
