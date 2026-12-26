@@ -1,0 +1,55 @@
+.opinion-panel { flex: 1; min-width: 0; overflow: auto; container: opinion / inline-size; }
+.opinion-panel:focus-visible { outline-offset: -3px; }
+.opinion-inbox { display: grid; gap: var(--space-3); min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.opinion-report:focus-visible { outline-offset: var(--space-1); }
+.opinion-content { max-width: 816px; margin-inline: auto; padding: var(--space-6); }
+.opinion-content, .opinion-item, .opinion-report, .opinion-box, .opinion-history { display: flex; flex-direction: column; gap: var(--space-3); }
+.opinion-content, .opinion-box { line-height: 1.45; font-size: var(--text-md); overflow-wrap: anywhere; }
+.opinion-content { gap: var(--space-6); }
+.opinion-content :is(h3, h4, p), .opinion-box :is(h3, p, ul) { margin: 0; }
+.opinion-box { --tone: var(--accent); background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-4); }
+.opinion-box[data-tone="attention"] { --tone: var(--attention); }
+.opinion-box[data-tone="danger"] { --tone: var(--danger); }
+.opinion-box[data-tone] { background: color-mix(in srgb, var(--tone) 7%, var(--raised)); border-color: color-mix(in srgb, var(--tone) 30%, transparent); }
+.opinion-box > header, .opinion-progress, .opinion-history > div { display: flex; align-items: center; gap: var(--space-3); }
+.opinion-box h3, .opinion-report > header h3 { font: 600 var(--text-lg)/1.3 var(--font-title); }
+.opinion-time { margin-left: auto; flex-shrink: 0; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.opinion-question { background: var(--bg); border-radius: var(--radius); padding: var(--space-3); }
+.opinion-question > span, .opinion-box :is(.opinion-actions, .inbox-actions) > span, .opinion-history, .opinion-report > header span { font-size: var(--text-sm); color: var(--text-secondary); }
+.opinion-question p { margin-top: var(--space-1); white-space: pre-wrap; unicode-bidi: plaintext; }
+.opinion-terms { margin: 0; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: var(--space-2) var(--space-3); }
+.opinion-terms + .opinion-terms { margin-top: calc(-1 * var(--space-1)); }
+.opinion-terms dt, .opinion-terms dd span { color: var(--text-secondary); }
+.opinion-terms dd { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
+.opinion-terms dd.mono { font-size: var(--text-sm); }
+.opinion-actions, .opinion-record { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.opinion-record > p { flex: 1 1 100%; }
+.opinion-actions .btn { min-height: var(--control-md); }
+.opinion-box > .btn { align-self: flex-start; }
+.opinion-history, .opinion-report > details { border-top: 1px solid var(--border); padding-top: var(--space-4); }
+.opinion-history h4 { font-size: var(--text-md); color: var(--text); }
+.opinion-history time { font-variant-numeric: tabular-nums; }
+.opinion-report > header h3 { margin-bottom: var(--space-1); }
+.opinion-report summary { font-weight: 600; cursor: pointer; }
+.opinion-report details > :is(.opinion-question, dl) { margin-top: var(--space-3); }
+.opinion-report .chat-md { user-select: text; overflow-wrap: anywhere; }
+.opinion-report .chat-md pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.opinion-question, .opinion-terms { user-select: text; }
+@container opinion (max-width: 640px) {
+  .opinion-content { padding: var(--space-4); }
+}
+@media (max-height: 700px) {
+  .opinion-content { padding: var(--space-3) var(--space-4); }
+  .opinion-box { gap: var(--space-2); padding: var(--space-3); }
+  .opinion-terms { row-gap: var(--space-1); }
+  .opinion-question { padding: var(--space-2); }
+}
+@container session-panel (max-width: 960px) {
+  .task-tabs:has([data-tab="opinion"]) .task-tab { padding-inline: var(--space-2); gap: var(--space-1); }
+  .task-tabs:has([data-tab="opinion"]) .task-tab:not([aria-selected="true"]) > svg { display: none; }
+}
+@container session-panel (max-width: 760px) {
+  .task-tabs:has([data-tab="opinion"]) [role="tablist"] { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+  .task-tabs:has([data-tab="opinion"]) .task-tab { padding-inline: var(--space-1); }
+  .task-tabs:has([data-tab="opinion"]) .task-tab > svg { display: none; }
+}

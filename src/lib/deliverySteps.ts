@@ -26,6 +26,7 @@ export type Step = {
 };
 
 type Input = {
+  opinion?: boolean;
   session: Session;
   state: ChangeState | undefined;
   builds?: BuildState;
@@ -45,7 +46,7 @@ const isCurrent = (s: Step) => s.state === "you" || s.state === "run" || s.state
 /** Onde a tarefa está: a etapa que pede a pessoa ou a primeira que ainda anda. `null` = tudo entregue. */
 export const currentStep = (steps: Step[]): Step | null => steps.find((s) => s.state === "you") ?? steps.find(isCurrent) ?? null;
 
-export function deliverySteps({ session, state, builds: buildState, card, qa, request = "MR" }: Input): Step[] {
+export function deliverySteps({ session, state, builds: buildState, card, qa, request = "MR", opinion }: Input): Step[] {
   const seen = observedCr(state);
   const cr = seen?.state === "closed" ? null : seen;
   const mine = !!crOf(state);
@@ -110,6 +111,8 @@ export function deliverySteps({ session, state, builds: buildState, card, qa, re
     Object.assign(steps.find(isCurrent) ?? code, { state: "you", tone: look === "error" ? "danger" : "attention", hint: statusLabel(session) });
   }
   // A cor é só de quem pede a pessoa.
+  if (opinion && !steps.some(s => s.state === "you"))
+    Object.assign(steps.find(isCurrent) ?? code, { state: "you", tone: "attention", hint: "Pede opinião" });
   for (const s of steps) if (s.state !== "you") delete s.tone;
   return steps;
 }

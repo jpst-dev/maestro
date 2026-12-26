@@ -217,6 +217,20 @@ A lista de elementos que recebem o hover padrão fica no começo de
   eles, a tarefa. À direita, um só próximo passo (`src/lib/nextAction.ts`,
   na ordem da fila: com dois motivos, o botão fala do mesmo que o estado),
   Detalhes e o menu "…". Trocar de aba nunca desmonta os terminais.
+- **Opinião (`OpinionPanel`, `OpinionCard`, `styles/opinion.css`)** aparece por último
+  quando há pedido, parecer ou histórico na tarefa. Só na pessoal para Windows com
+  a trava de compilação ligada. Um pedido novo preserva a aba e o foco, mostra um ponto
+  âmbar e oferece “Ver pedido de opinião” quando for a próxima decisão.
+  - O mesmo cartão aparece em **Decidir**. Pergunta literal, destino, pasta, material,
+    acessos, custo, prazo e risco do repasse vêm antes da autorização. A pergunta e
+    o parecer ficam na janela. Não os copie para a fila, notificações ou histórico.
+  - Na fila, **1** autoriza e **2** recusa. Se estiver ocupada, **1** tenta de novo e
+    **2** desiste. Respeite os 400 ms de proteção após exibir ou trocar o pedido.
+    Mantenha o foco fora da autorização e o contador fora dos anúncios de estado.
+    Na aba, Esc fecha Detalhes. O cartão fica inativo sob o painel sobreposto.
+  - O Rust informa separadamente a reserva, o resultado e o repasse. Só o parecer
+    retido, visível e ainda não visto entra em **Resultados**. Citações são texto.
+    O Maestro confere a existência dos trechos, sem validar as opiniões do agente.
 - **Página do PDD (`PddPage`, `styles/pdd.css`):** a aba do maestro. Abas
   Maestro (a conversa), Andamento, Arquivos e Terminal; as contas e os estados
   saem de `src/lib/pddPage.ts`, que só projeta `groupByWork` e `taskItems`. A
@@ -467,7 +481,10 @@ só aparecem na edição ME ou quando a pessoa já configurou.
 `npm run dev` (ou `npm run dev:me`, para o ME.Maestro) e abra `http://localhost:1420/dev/preview.html`: a interface roda
 no navegador com projetos de exemplo, sem o Tauri. No console, `preview.task(...)`,
 `preview.activity(...)` e `preview.usage(...)` criam sessões e mudam o estado
-(veja `dev/mock.ts`). Antes de abrir um PR visual, confira:
+(veja `dev/mock.ts`). Para Opinião, use `?opinion=request` ou `?opinion=partial`.
+Rode `node scripts/opinion-preview.mjs --personal` com a prévia pessoal e
+`node scripts/opinion-preview.mjs` com a ME. A simulação não chama agentes.
+Antes de abrir um PR visual, confira os itens abaixo.
 
 - [ ] Só tokens, nenhuma cor/tamanho/espaço solto novo
 - [ ] Os três temas conferidos

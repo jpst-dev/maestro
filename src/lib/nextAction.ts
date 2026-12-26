@@ -4,11 +4,12 @@ import type { CenterTab } from "./centerTabs";
 import type { Step } from "./deliverySteps";
 
 /** agent: ir ao agente. return: o retorno do QA nos Detalhes. review: Detalhes do MR. merge: abrir o MR lá fora. changes: aba Alterações. */
-export type NextAction = { id: "agent" | "return" | "review" | "merge" | "changes" | "archive"; label: string; urgent?: boolean };
+export type NextAction = { id: "agent" | "return" | "review" | "merge" | "changes" | "archive" | "opinion"; label: string; urgent?: boolean };
 
 type Input = {
   status: SessionStatus;
   tab: CenterTab;
+  opinion?: boolean;
   /** Na aba Terminal, olhando um terminal que não é o do agente. */
   extraShell?: boolean;
   steps: Step[];
@@ -23,7 +24,8 @@ type Input = {
 };
 
 /** O botão ao lado das abas: um passo por vez, e nenhum quando a pessoa já está no lugar certo. */
-export function nextAction({ status, tab, extraShell, steps, provider, changes, canShip, canArchive, request }: Input): NextAction | null {
+export function nextAction({ status, tab, opinion, extraShell, steps, provider, changes, canShip, canArchive, request }: Input): NextAction | null {
+  if (opinion) return tab === "opinion" ? null : { id: "opinion", label: "Ver pedido de opinião", urgent: true };
   const onAgent = tab === "chat" || (tab === "terminal" && !extraShell);
   if (status === "input" || status === "error") {
     if (onAgent) return null;

@@ -4,8 +4,8 @@ import { pendingBase, buildsOf, ciKey, crOf, feedbackKey, threadsKey, threadsLab
 import { BACK_LABEL, backKey } from "./mepro";
 
 export type SummaryTarget = "task" | "pr" | "feedback" | "overlap" | "base";
-type Target = "terminal" | "chat" | "session" | SummaryTarget;
-export type DecisionKind = "input" | "uncertain" | "opening" | "error" | "failed" | "qa" | "review" | "base" | "conflict" | "ci" | "overlap" | "result";
+type Target = "terminal" | "chat" | "session" | "opinion" | SummaryTarget;
+export type DecisionKind = "input" | "opinion" | "uncertain" | "opening" | "error" | "failed" | "qa" | "review" | "base" | "conflict" | "ci" | "overlap" | "opinionResult" | "result";
 type Reason = {
   kind: DecisionKind;
   key: string;
@@ -29,18 +29,19 @@ export type DecisionInput = {
   builds?: Record<string, BuildState>;
   checkedAt?: Record<string, number>;
   requests?: ReadonlyMap<string, "card" | "terminal">;
+  opinions?: ReadonlyMap<string, { request?: string; waiting?: boolean; result?: string }>;
   comparison?: { at: number; pairs: Overlap[] };
   previous?: DecisionRow[];
   now?: number;
 };
 
 const priority: Record<DecisionKind, number> = {
-  input: 0, uncertain: 1, opening: 2, error: 2, failed: 2,
-  qa: 3, review: 4, base: 5, conflict: 5, ci: 6, overlap: 7, result: 8,
+  input: 0, opinion: 1, uncertain: 2, opening: 3, error: 3, failed: 3,
+  qa: 4, review: 5, base: 6, conflict: 6, ci: 7, overlap: 8, opinionResult: 9, result: 9,
 };
 
 /** Só projeta sinais já disponíveis. O horário acompanha a causa, não a linha ou o último refresh. */
-export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comparison, previous, now }: DecisionInput): DecisionRow[] {
+export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, opinions, comparison, previous, now }: DecisionInput): DecisionRow[] {
   const old = new Map(previous?.map(row => [row.sessionId, row.reasons]));
   const rows: DecisionRow[] = [];
   const shared = new Map<string, boolean>();
@@ -60,6 +61,10 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comp
       add("input", "Claude aguarda resposta", card ? "Abrir pedido" : "Ver no terminal", card ? "chat" : "terminal",
         "input", session.attentionAt ?? session.statusAt);
     }
+    const opinion = opinions?.get(id);
+    if (opinion?.request)
+      add("opinion", opinion.waiting ? "Consulta ocupada" : "Pede opinião", "Ver pedido de opinião", "opinion",
+        (opinion.waiting ? "retry:" : "opinion:") + opinion.request);
     const inactive = status === "paused" || status === "exited";
     if (session.deliveryIssue === "uncertain")
       add("uncertain", "Envio incerto", inactive ? "Ver sessão" : "Conferir terminal", inactive ? "session" : "terminal", "uncertain");
@@ -95,11 +100,12 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, comp
     }
     if (comparison && shared.has(id))
       add("overlap", shared.get(id) ? "Pasta compartilhada" : "Arquivos em comum", "Ver comparação", "overlap", "overlap:" + comparison.at, comparison.at);
+    if (opinion?.result) add("opinionResult", "Parecer disponível", "Ver parecer", "opinion", "kept:" + opinion.result);
     if (status === "finished" && session.unseen)
       add("result", "Claude terminou", "Ver resultado", "session", "finished", session.attentionAt ?? session.statusAt);
     if (!reasons.length) continue;
     const { kind, target, since } = reasons[0];
-    rows.push({ sessionId: id, session, reasons, target, since, group: priority[kind] <= 2 ? 0 : kind === "result" ? 2 : 1 });
+    rows.push({ sessionId: id, session, reasons, target, since, group: priority[kind] < priority.qa ? 0 : priority[kind] === priority.result ? 2 : 1 });
   }
   return rows.sort((a, b) => priority[a.reasons[0].kind] - priority[b.reasons[0].kind]
     || (a.since ?? Infinity) - (b.since ?? Infinity) || a.sessionId.localeCompare(b.sessionId));

@@ -16,6 +16,8 @@ import { DeliveryTrack } from "./DeliveryTrack";
 import { FeedbackControls } from "./FeedbackControls";
 import { BugIcon, ForwardIcon, InboxIcon, LinkIcon, PddIcon, PrivateIcon } from "./Icons";
 import type { InboxProps } from "./Inbox";
+import { InboxOpinion } from "./OpinionCard";
+import { opinionOf } from "../lib/consultations";
 import { Markdown } from "./Markdown";
 import { Monogram } from "./Monogram";
 import { PermissionCard } from "./PermissionCard";
@@ -122,6 +124,13 @@ export function InboxTask({ row, title, look, page: p, onNextDecision }: { row: 
   const { session } = row;
   const { id } = session;
   const [reason, ...others] = row.reasons;
+  const entry = p.opinions?.entries.get(id);
+  const { decision, result } = opinionOf(entry);
+  const opinion = entry && p.opinions && {
+    tab: id, entry, book: p.opinions.book, paused: !!p.held,
+    broad: session.permissionMode === "bypassPermissions" || session.permissionMode === "auto",
+  };
+  const open = () => reason.target === "opinion" ? p.onOpen(id, reason.key) : p.onTask(id);
   const words = useLastWords(id);
   const project = p.projects.find((x) => x.id === session.projectId);
   const where = whereOf(session, p.cards, p.trees);
@@ -141,7 +150,7 @@ export function InboxTask({ row, title, look, page: p, onNextDecision }: { row: 
         {key && (session.card || p.cards[key]) && <span className="mono">{key}</span>}
         {session.kind === "maestro" && session.work && !session.card && <span className="mono">{session.work.key}</span>}
         {where && where.work.key !== key && <span className="inbox-work" title={where.workTitle ?? where.work.key}>{where.work.kind === "bug" ? <BugIcon /> : <PddIcon />}<span>{where.workTitle ?? where.work.key}</span></span>}
-        <button type="button" className="btn btn-quiet btn-small" onClick={() => p.onTask(id)}>Abrir tarefa <ForwardIcon /> <kbd>↵</kbd></button>
+        <button type="button" className="btn btn-quiet btn-small" onClick={open}>Abrir tarefa <ForwardIcon /> <kbd>↵</kbd></button>
       </div>
       {steps.length > 0 && <DeliveryTrack wide steps={steps} lines={linesAdded != null ? { added: linesAdded, removed: linesRemoved ?? 0 } : null} onStep={(step) => p.onStep(session, step)} />}
       {working ? (
@@ -149,8 +158,14 @@ export function InboxTask({ row, title, look, page: p, onNextDecision }: { row: 
           <span className="meter" aria-hidden="true"><i /><i /><i /></span>
           <div><strong>{agentName(session)} trabalhando</strong>{session.summary && <p title={session.summary}>{session.summary}</p>}</div>
         </div>
-      ) : words && reason.kind !== "result" && <div className="inbox-said"><Markdown text={words} /></div>}
-      <TaskAsk row={row} look={look} page={p} onNextDecision={working ? onNextDecision : undefined} />
+      ) : words && reason.kind !== "result" && reason.target !== "opinion" && <div className="inbox-said"><Markdown text={words} /></div>}
+      {reason.kind === "opinion" && opinion && decision ? <InboxOpinion key={reason.key} {...opinion} item={decision} />
+        : reason.kind === "opinionResult" && opinion && result ?
+        <Box look={look} title="O parecer ficou com você" actions={<>
+          <button type="button" className="btn btn-small btn-accent" data-act onClick={open}>Ver parecer</button>
+          <button type="button" className="btn btn-small btn-primary" data-act-done onClick={() => opinion.book.seen(id, result.id)}>Marcar como visto <kbd>E</kbd></button>
+        </>} />
+        : <TaskAsk row={row} look={look} page={p} onNextDecision={working ? onNextDecision : undefined} />}
       {others.length > 0 && (
         <div className="inbox-others">
           <h3>Também nesta tarefa</h3>

@@ -19,6 +19,7 @@ import "./styles/pdd.css";
 import "./styles/palette.css";
 import "./styles/new-task.css";
 import "./styles/inbox.css";
+import "./styles/opinion.css";
 import "./styles/lists.css";
 import "./styles/cards.css";
 import "./styles/mrs.css";

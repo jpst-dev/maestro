@@ -20,7 +20,7 @@ export type TaskState = {
   brief: string;
 };
 
-const BRIEF: Partial<Record<DecisionKind, string>> = { opening: "Não abriu", error: "Parou com erro", result: "Terminou" };
+const BRIEF: Partial<Record<DecisionKind, string>> = { opening: "Não abriu", error: "Parou com erro", result: "Terminou", opinionResult: "Parecer" };
 
 function asked(row: DecisionRow): TaskState {
   const { kind, label } = row.reasons[0];

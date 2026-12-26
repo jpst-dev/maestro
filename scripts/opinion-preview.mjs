@@ -1,0 +1,391 @@
+// Local, simulated agents only. Start npm run dev (--personal) or npm run dev:me.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdir } from "node:fs/promises";
+
+const require = createRequire(import.meta.url);
+const url = new URL(process.env.PREVIEW_URL ?? "http://127.0.0.1:1420/dev/preview.html");
+assert(["localhost", "127.0.0.1"].includes(url.hostname) && url.pathname === "/dev/preview.html");
+const personal = process.argv.includes("--personal");
+const shots = process.env.OPINION_SHOTS;
+if (shots) await mkdir(shots, { recursive: true });
+const chromium = (() => {
+  try { return require("playwright").chromium; }
+  catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; return require("playwright-core").chromium; }
+})();
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+try {
+  const wide = { width: 1380, height: 860 }, narrow = { width: 900, height: 600 };
+  const context = await browser.newContext({ viewport: wide, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(30_000);
+  const errors = [];
+  page.on("pageerror", error => { errors.push(error.message); console.error(error.message); });
+  const tab = page.locator('[data-tab="opinion"]');
+  const panel = page.locator(".opinion-panel");
+  const inbox = page.locator(".nav-attention:visible").first();
+  const button = name => page.getByRole("button", { name, exact: true });
+  const allow = button("Autorizar uma consulta");
+  const calls = name => page.evaluate(k => window.__calls[k] ?? 0, name);
+  const arm = () => page.waitForTimeout(450);
+  const set = (state, id) => page.evaluate(([s, i]) => window.opinion.set(s, i), [state, id]);
+  const check = async () => {
+    if (personal) assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter(k => k.startsWith("mepro_"))), []);
+    assert.deepEqual(errors, []);
+    assert(!await page.evaluate(() => /O cupom é aplicado|return subtotal|src\/desconto/.test(window.opinion.stored() + JSON.stringify(localStorage))));
+  };
+  const open = async (mode, size = wide) => {
+    console.log(mode, size.width);
+    await page.setViewportSize(size);
+    url.search = "?opinion=" + mode;
+    await page.goto(url.href);
+    await inbox.waitFor();
+  };
+  const shot = async name => {
+    await check();
+    await page.evaluate(() => document.fonts.ready);
+    if (shots) await page.screenshot({ path: shots + "/" + name + ".png" });
+    assert(await page.evaluate(() => [...document.querySelectorAll(".opinion-content,.inbox-focus,.task-tabs,.opinion-box")].every(el => el.scrollWidth <= el.clientWidth + 1)), "horizontal overflow " + name);
+  };
+
+  await open(personal ? "off" : "request");
+  await page.locator(".task-tabs").waitFor();
+  await page.evaluate(() => window.opinion.changed());
+  await arm();
+  assert.equal(await calls("consultation_view"), personal ? 1 : 0);
+  assert.equal(await tab.count(), 0);
+  assert.equal(await calls("consultation_confirm"), 0);
+  await check();
+  if (personal) {
+    await page.evaluate(() => localStorage.setItem("selectedSession", "other"));
+    await open("history");
+    await button("Tarefas").click();
+    await page.getByRole("button", { name: /Retomar.*Desconto/ }).first().click();
+    await page.waitForFunction(() => window.__spawns?.some(s => s.id === "shop"));
+    await page.locator('[data-tab="chat"][aria-selected=true]').waitFor();
+    await check();
+
+    await open("request&two");
+    await inbox.click();
+    const selected = page.locator(".inbox-item[aria-current=true]");
+    await allow.waitFor();
+    await selected.focus();
+    const first = await selected.innerText();
+    await page.keyboard.press("j");
+    assert.notEqual(await selected.innerText(), first);
+    await page.keyboard.press("k");
+    assert.equal(await selected.innerText(), first);
+    await page.keyboard.press("1");
+    await arm();
+    await inbox.focus();
+    await page.keyboard.press("1");
+    assert.equal(await calls("consultation_confirm"), 0);
+    const other = await context.newPage();
+    await other.goto(new URL("?opinion=empty", url).href);
+    await other.locator(".task-tabs").waitFor();
+    await other.evaluate(() => window.opinion.changed());
+    await other.evaluate(() => window.opinion.open());
+    await arm();
+    assert.equal(await other.locator("[data-tab=opinion]").count(), 0);
+    assert.equal(await other.evaluate(() => window.__calls.consultation_confirm ?? 0), 0);
+    await other.close();
+    await page.bringToFront();
+    await check();
+
+    await open("returned");
+    await tab.click();
+    await panel.getByText("Parecer disponível").waitFor();
+    await page.locator('[data-tab="chat"]').click();
+    await page.evaluate(() => window.opinion.deny());
+    await tab.click();
+    await panel.waitFor();
+    assert.equal(await panel.locator(".opinion-report").count(), 0, "cached answer while revalidating access");
+    await panel.getByText(/conteúdo não está disponível/).waitFor();
+    await check();
+    await open("request");
+    await tab.waitFor();
+    await page.evaluate(() => window.opinion.deny());
+    await inbox.click();
+    await page.locator(".inbox-focus").waitFor();
+    assert.equal(await allow.count(), 0);
+    await page.getByText(/confirmar o acesso/).waitFor();
+    await check();
+
+    await open("request", { width: 900, height: 1100 });
+    await inbox.click();
+    await button("Mostrar a barra lateral").click();
+    await page.locator(".inbox-item").focus();
+    await arm();
+    assert.equal(await allow.isVisible(), false);
+    await page.setViewportSize({ width: 1380, height: 1100 });
+    await allow.click();
+    await page.keyboard.press("1");
+    assert.equal(await calls("consultation_confirm"), 0);
+    await check();
+
+    for (const via of ["sidebar", "tasks"]) {
+      await open("kept&retain");
+      const row = page.locator(".session-row").filter({ hasText: "Parecer" });
+      await row.waitFor();
+      if (via === "sidebar") await row.click();
+      else {
+        await button("Tarefas").click();
+        await page.locator(".task-open:visible").filter({ hasText: "Desconto" }).first().click();
+      }
+      await panel.getByText(/Não devolvido/).waitFor();
+      assert.equal(await calls("pty_spawn"), 0);
+      await check();
+    }
+    await open("error&retain");
+    await page.waitForFunction(() => window.__calls.consultation_view);
+    await arm();
+    const before = await calls("consultation_view");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.waitForFunction(n => window.__calls.consultation_view > n, before);
+    assert.equal(await calls("pty_spawn"), 0);
+    await check();
+
+    await open("long&prior");
+    await tab.click();
+    await allow.waitFor();
+    await arm();
+    assert(!await panel.locator(".opinion-report").evaluate(el => el.getBoundingClientRect().top < innerHeight));
+    await inbox.click();
+    await page.locator(".inbox-others").getByText("Ver parecer").click();
+    await panel.getByText("Parecer disponível").waitFor();
+    await arm();
+    assert(await panel.locator(".opinion-report").evaluate(el => el.getBoundingClientRect().top < innerHeight));
+    await inbox.click();
+    await allow.waitFor();
+    assert.equal(await page.locator(".inbox-others").count(), 0);
+    await check();
+
+    await open("empty&busy");
+    const chat = page.locator('[data-tab="chat"]');
+    await chat.focus();
+    await set("request");
+    await tab.waitFor();
+    assert(await chat.evaluate(el => el === document.activeElement));
+    await button("Ver pedido de opinião").waitFor();
+    await shot("02-aviso");
+    await page.evaluate(() => window.opinion.changed());
+    await chat.press("ArrowLeft");
+    assert(await tab.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Space");
+    await allow.waitFor();
+    await allow.evaluate(b => b.click());
+    assert.equal(await calls("consultation_confirm"), 0);
+    await shot("01-pedido");
+    const accessibility = await panel.ariaSnapshot();
+    assert(accessibility.includes("Autorizar uma consulta") && accessibility.includes("sem pedir outra confirmação"));
+    await panel.focus();
+    await page.keyboard.press("Tab");
+    assert(await allow.evaluate(b => b.matches(":focus-visible") && !!b.getAttribute("aria-describedby")));
+    assert.deepEqual(await page.evaluate(() => window.opinion.notices.filter(n => n.opinion)), [
+      { sessionId: "shop", opinion: true, title: "Maestro", body: "Uma tarefa pede uma segunda opinião." },
+    ]);
+    await inbox.click();
+    await allow.waitFor();
+    await page.keyboard.press("1");
+    assert.equal(await calls("consultation_confirm"), 0);
+    await shot("03-decidir");
+    await arm();
+    await page.keyboard.press("1");
+    if (!await calls("consultation_confirm")) { await arm(); await page.keyboard.press("1"); }
+    await button("Tentar de novo").waitFor();
+    await page.keyboard.press("1");
+    assert.equal(await calls("consultation_retry"), 0);
+    assert.equal(await calls("consultation_confirm"), 1);
+    await page.locator(".inbox-item[aria-current=true]").press("Enter");
+    await panel.getByText(/Já há uma consulta/).waitFor();
+    await shot("08-ocupada");
+    await arm();
+    await button("Tentar de novo").dblclick();
+    await button("Parar consulta").waitFor();
+    assert.equal(await calls("consultation_retry"), 1);
+    assert.equal(await calls("consultation_cancel"), 0);
+    await page.evaluate(() => window.getSelection().removeAllRanges());
+    await shot("04-andamento");
+    assert(await panel.locator(".meter i").first().evaluate(el => getComputedStyle(el).animationName === "none" || parseFloat(getComputedStyle(el).animationDuration) <= 0.01));
+    await set("returned");
+    await panel.getByText(/Devolvido na chamada/).waitFor();
+    await shot("05-parecer");
+    await set("partial");
+    await panel.getByText(/Feito sobre uma versão/).waitFor();
+    await shot("06-parcial");
+    await set("login");
+    await button("Abrir um terminal").waitFor();
+    await shot("07-falha");
+    const writes = await calls("pty_write");
+    await button("Abrir um terminal").click();
+    await page.locator('[data-tab="terminal"][aria-selected=true]').waitFor();
+    assert.equal(await calls("pty_write"), writes);
+    await check();
+
+    await open("request&quiet", narrow);
+    await button("Ver pedido de opinião").click();
+    await allow.waitFor();
+    await shot("09-pedido-900");
+    // With only the rail the useful width is still above the overlay breakpoint.
+    await button("Mostrar a barra lateral").click();
+    await button("Detalhes").click();
+    assert.equal(await button("Detalhes").getAttribute("aria-pressed"), "true");
+    await page.locator(".opinion-panel[inert]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator('.task-details-btn[aria-pressed=false]').waitFor();
+    assert(await button("Detalhes").evaluate(b => b === document.activeElement));
+    await button("Recolher a barra lateral").click();
+    await tab.focus();
+    await page.keyboard.press("Control+Tab");
+    await page.locator('[data-tab=chat][aria-selected=true]').waitFor();
+    await page.keyboard.press("Control+Shift+Tab");
+    await allow.waitFor();
+    await set("returned");
+    await panel.getByText("Parecer disponível").waitFor();
+    await shot("10-parecer-900");
+    await set("long-report");
+    assert(await panel.evaluate(el => el.scrollHeight > el.clientHeight));
+    await set("long", "long");
+    await allow.waitFor();
+    assert.equal(await panel.locator(".opinion-question p").evaluate(el => el.textContent.length), 20000);
+    assert.equal(await panel.locator("bdi").count(), 50);
+    await shot("13-extensa");
+    await set("hidden");
+    await panel.getByText(/confirmar o acesso/).waitFor();
+    assert.equal(await allow.count(), 0);
+    assert.equal(await panel.locator("bdi").count(), 0);
+    await set("error");
+    await panel.getByText(/conferir esta tarefa/).waitFor();
+    await set("history");
+    await panel.getByText("Consultas anteriores desta tarefa").waitFor();
+    await set("empty");
+    await tab.waitFor({ state: "detached" });
+    await page.evaluate(() => window.opinion.open());
+    await arm();
+    assert.equal(await panel.count(), 0);
+    assert.equal(await calls("notify_session"), 0);
+    await check();
+
+    for (const [theme, n] of [["noite", 11], ["cafe", 12]]) {
+      await open("request&theme=" + theme);
+      await tab.press("Enter");
+      await allow.waitFor();
+      assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+      await shot(n + "-" + theme);
+    }
+    await open("request&codex&pausadas&checking");
+    await tab.click();
+    assert.equal(await chat.count(), 0);
+    await panel.getByText(/Anthropic/).waitFor();
+    await panel.getByText(/automações estiverem pausadas/).waitFor();
+    await arm();
+    await allow.click();
+    await panel.getByText("Conferindo a consulta").waitFor();
+    await arm();
+    await button("Desistir").click();
+    await panel.getByText("Consulta recusada").waitFor();
+    assert.equal(await calls("consultation_cancel"), 1);
+    await set("held");
+    await panel.getByText(/fim do processo/).waitFor();
+    assert.equal(await button("Parar consulta").count(), 0);
+    await set("uncertain");
+    await panel.getByText(/Entrega incerta/).waitFor();
+    await set("pending");
+    await panel.getByText(/Repasse sem confirmação/).waitFor();
+    await check();
+
+    await open("storage");
+    await tab.click();
+    await allow.waitFor();
+    assert(await allow.isDisabled());
+    await page.evaluate(() => { window.__dialogNo = true; });
+    await button("Recuperar registro…").click();
+    assert.equal(await calls("consultation_recover"), 0);
+    await page.evaluate(() => { window.__dialogNo = false; });
+    await button("Recuperar registro…").click();
+    await panel.getByText(/anterior preservado/).waitFor();
+    assert.equal(await calls("consultation_recover"), 1);
+    await set("newer");
+    await panel.getByText(/versão mais nova/).waitFor();
+    assert.equal(await button("Recuperar registro…").count(), 0);
+    await set("limit");
+    await panel.getByText(/limite de consultas/).waitFor();
+    assert(await allow.isDisabled());
+    await set("expires");
+    await panel.getByText("Pedido expirado").waitFor();
+    assert.equal(await calls("consultation_confirm"), 0);
+    await check();
+
+    await open("request&broad", narrow);
+    await tab.waitFor();
+    await page.evaluate(() => window.opinion.open());
+    await panel.getByText(/acesso amplo/).waitFor();
+    await page.evaluate(() => window.opinion.open(true));
+    await chat.and(page.locator("[aria-selected=true]")).waitFor();
+    await inbox.click();
+    await button("Mostrar a barra lateral").click();
+    await page.locator(".inbox-list").waitFor();
+    await page.locator(".inbox-item").focus();
+    await arm();
+    await page.keyboard.press("1");
+    await allow.waitFor();
+    assert.equal(await calls("consultation_confirm"), 0);
+    await page.keyboard.press("2");
+    assert.equal(await calls("consultation_cancel"), 0);
+    await arm();
+    await page.keyboard.press("2");
+    if (!await calls("consultation_cancel")) { await arm(); await page.keyboard.press("2"); }
+    await page.getByText("Tudo em dia").waitFor();
+    assert.equal(await calls("consultation_cancel"), 1);
+    await set("kept", "kept");
+    await page.getByText("Ver parecer", { exact: true }).waitFor();
+    assert(!await page.getByText(/return subtotal/).count());
+    await arm();
+    await page.keyboard.press("e");
+    await page.getByText("Tudo em dia").waitFor();
+    await check();
+
+    await open("kept&retain");
+    await inbox.click();
+    await page.getByText("Ver parecer", { exact: true }).waitFor();
+    await arm();
+    await page.getByText("Ver parecer", { exact: true }).click();
+    await panel.getByText(/Não devolvido/).waitFor();
+    assert.equal(await calls("pty_spawn"), 0);
+    await inbox.click();
+    await page.getByText("Tudo em dia").waitFor();
+    await page.reload();
+    await inbox.click();
+    await page.getByText("Ver parecer", { exact: true }).waitFor();
+    assert.equal(await calls("pty_spawn"), 0);
+    await check();
+
+    await open("request");
+    await tab.click();
+    await arm();
+    await allow.focus();
+    await allow.evaluate(b => b.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true })))
+      .then(accepted => assert.equal(accepted, false, "held Enter must cancel default activation"));
+    await set("request", "replaced");
+    await page.locator('[data-opinion="replaced"]').waitFor();
+    assert(!await allow.evaluate(b => b === document.activeElement));
+    await arm();
+    await allow.click();
+    await button("Parar consulta").waitFor();
+    await page.evaluate(() => { window.opinion.hold(); window.dispatchEvent(new Event("focus")); });
+    await panel.getByText("Conferindo acesso à consulta…").waitFor();
+    assert.equal(await panel.locator(".opinion-question").count(), 0);
+    await arm();
+    await button("Parar consulta").click();
+    await panel.getByText("Cancelada", { exact: true }).waitFor();
+    await page.evaluate(() => window.opinion.release());
+    await arm();
+    assert.equal(await button("Parar consulta").count(), 0);
+    assert.equal(await calls("consultation_cancel"), 1);
+    await check();
+  }
+  console.log(personal ? "Maestro pessoal OK" : "ME.Maestro OK");
+} finally {
+  await browser.close();
+}

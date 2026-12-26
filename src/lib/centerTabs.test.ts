@@ -6,6 +6,14 @@ const chat = { view: "chat" as const };
 const codex = { agent: "codex" as const, view: "chat" as const };
 
 describe("abas da tarefa", () => {
+  it("adds the opinion only while available, preserving the agent and extra terminal", () => {
+    expect(centerTabs(claude, true)).toEqual(["chat", "changes", "terminal", "browser", "opinion"]);
+    expect(centerTabs(codex, true)).toEqual(["changes", "terminal", "browser", "opinion"]);
+    const selected = selectTab(addShell(NEW_CENTER), "opinion");
+    expect(tabOf(selected, chat)).toBe("opinion");
+    expect(cycleTab(centerTabs(codex, true), "opinion", 1)).toBe("changes");
+    expect(selectTab(selected, "terminal").active).toBe("sh:1");
+  });
   it("são quatro, sempre na mesma ordem", () => {
     expect(centerTabs(claude)).toEqual(["chat", "changes", "terminal", "browser"]);
   });
