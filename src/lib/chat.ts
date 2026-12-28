@@ -422,11 +422,16 @@ const LABELS: [RegExp, string][] = [
   [/^No, and tell Claude what to do differently$/i, "Não, e dizer ao Claude o que fazer"],
   [/^No, keep planning$/i, "Não, continuar planejando"],
   [/^No, exit$/i, "Não, sair"],
+  [/^Yes, switch to (.+)$/i, "Trocar para $1"],
+  [/^No, go back$/i, "Manter o modelo atual"],
 ];
 
 export function translateOption(label: string): string {
   const clean = label.replace(/\s*\((?:esc|shift\+tab|tab)\)\s*$/i, "").trim();
-  for (const [re, pt] of LABELS) if (re.test(clean)) return pt;
+  for (const [re, pt] of LABELS) {
+    const m = re.exec(clean);
+    if (m) return pt.replace("$1", m[1] ?? "");
+  }
   return clean;
 }
 
@@ -490,6 +495,8 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
   })) return null;
   if (options.some(o => /trust this folder|No, exit/i.test(o.original)) &&
       (options.length !== 2 || !/^Yes, I trust this folder$/i.test(options[0].original) || !/^No, exit$/i.test(options[1].original))) return null;
+  // "Yes, switch to…" também aparece em outras telas (plugins): aqui, só a troca de modelo.
+  if (isModelSwitch({ options }) && !lines.slice(Math.max(0, found[0].idx - 10), found[0].idx).some(l => /^Switch model\?$/i.test(l))) return null;
   let question: string | null = null;
   for (let i = found[0].idx - 1; i >= 0 && found[0].idx - i < 8; i--) {
     const t = lines[i].trim();
@@ -592,6 +599,9 @@ export function composerDraft(rows: ComposerRow[], cursorRow?: number): boolean 
   }
   return null;
 }
+
+/** O `/model` pede confirmação quando a conversa já está em cache no modelo atual. Nenhum hook avisa. */
+export const isModelSwitch = (p: Pick<TerminalPrompt, "options"> | null) => !!p?.options.some((o) => /^(?:Yes, switch to |No, go back$)/i.test(o.original));
 
 /** Pergunta do Claude Code ao abrir numa pasta nova: confiar nos arquivos dela? */
 export const isTrustPrompt = (p: TerminalPrompt | null) => !!p?.options.some((o) => /^Yes, I trust this folder/i.test(o.original));

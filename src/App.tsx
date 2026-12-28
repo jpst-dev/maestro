@@ -70,7 +70,7 @@ import { PddHeader, PddPodium, PddProgress, PddSide } from "./components/PddPage
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
-import { agentPaste, hasTrustCue, parseTerminalPrompt, opensTerminal, slashItems, typedText, type QueueEntry, type TranscriptEntry } from "./lib/chat";
+import { agentPaste, hasTrustCue, isModelSwitch, parseTerminalPrompt, opensTerminal, slashItems, typedText, type QueueEntry, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CardReadNotice } from "./components/NewTaskParts";
 import { captureTask, stopTask, type CloseTarget } from "./lib/sessionClose";
@@ -1015,7 +1015,7 @@ export default function App() {
     const launch = terminalLaunch(id);
     return typeLine(id, data, {
       exited: () => sessionsRef.current.find((s) => s.id === id)?.status === "exited",
-      blocked: () => isPermissionPending(id) || hasTrustCue(terminalScreen(id)),
+      blocked: () => isPermissionPending(id) || hasTrustCue(terminalScreen(id)) || isModelSwitch(parseTerminalPrompt(terminalScreen(id))),
       write: (text) => invoke("pty_write", { id, launch, data: text }),
     });
   };

@@ -79,7 +79,7 @@ export class NotSent extends Error {}
 export async function typeLine(id: string, data: string, { exited, blocked, write }: LineDeps) {
   // Sem o Claude, o terminal da sessão é um shell: o texto rodaria como comando.
   if (exited()) throw new NotSent("O Claude não está rodando nesta sessão. Nada foi enviado.");
-  if (blocked()) throw new NotSent("Responda ao pedido no terminal antes de enviar uma mensagem.");
+  if (blocked()) throw new NotSent("Responda ao pedido do Claude antes de enviar uma mensagem.");
   noteUserInput(id);
   try {
     await write(data);

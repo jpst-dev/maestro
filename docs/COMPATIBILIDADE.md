@@ -133,3 +133,7 @@ Conferido no Claude Code 2.1.358 em um terminal Linux, com chave fictícia, um s
 - Puxada de volta com a seta para cima: `popAll` com o texto, um por mensagem.
 
 Avisos de tarefas em segundo plano usam a mesma fila e não aparecem como mensagem da pessoa. Uma colagem longa vem entre marcas `pasted_content`, que a Conversa retira. O teste usa as amostras `queued` do [arquivo compartilhado](../dev/fixtures/claude-code.json) no Rust e no TypeScript. O formato não foi conferido no Windows.
+
+## Troca de modelo
+
+Conferido no Claude Code 2.1.358 em um terminal Linux, no mesmo ensaio da fila. Com a conversa em cache, `/model sonnet` abre o menu "Switch model?" com "Yes, switch to…" e "No, go back". As teclas 1 e 2 respondem na hora e Esc mantém o modelo. Nenhum hook avisa e a sessão continua parada, então a Conversa lê esse menu da tela do terminal. Uma mensagem digitada por cima do menu confirmaria a troca com o Enter, e por isso o envio fica bloqueado até a resposta. `/effort` não pediu confirmação em nenhum nível. O menu não foi conferido no Windows.
