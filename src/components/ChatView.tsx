@@ -35,7 +35,7 @@ import {
   type ToolCall,
   type ToolGroup,
 } from "../lib/chat";
-import { useChatItems } from "../lib/chatStore";
+import { useChatItems, useQueued } from "../lib/chatStore";
 import { newsLines } from "../lib/maestroNews";
 import { approvalToolId, closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
@@ -109,6 +109,7 @@ const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onChanges, onCommand, onMode, maestro, draft }: Props) {
   const items = useChatItems(session.id);
+  const queued = useQueued(session.id);
   const [slash, setSlash] = useState<SlashItem[]>([]);
   useEffect(() => {
     let live = true;
@@ -240,7 +241,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   useLayoutEffect(() => {
     if (stick.current) toEnd();
     findCurrent();
-  }, [items, prompt, session.status, active, req?.id]);
+  }, [items, queued, prompt, session.status, active, req?.id]);
 
   // Links das mensagens abrem no navegador.
   const onClick = useCallback((e: React.MouseEvent) => {
@@ -289,6 +290,12 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
           ))}
           {asking && !req && <PromptCard sessionId={session.id} prompt={hookPrompt ? null : prompt} tool={trust ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
+          {session.status !== "exited" && queued.map((q, i) => (
+            <div className="chat-user" data-queued key={i}>
+              <div className="chat-byline">Na fila</div>
+              <div className="chat-user-text">{q.text}</div>
+            </div>
+          ))}
         </div>
       </div>
       {marks.length >= 2 && <ChatHistory marks={marks} current={currentQ} onGo={goTo} />}

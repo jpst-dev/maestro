@@ -25,6 +25,31 @@ export type TranscriptEntry = {
   message?: { id?: string; content: string | Block[] };
 };
 
+/** Mensagem que entrou ou saiu da fila do Claude Code enquanto ele trabalhava. */
+export type QueueEntry = { type: "queue"; operation: string; text?: string; timestamp?: string };
+export type QueuedMessage = { text: string; timestamp?: string };
+
+/**
+ * A fila depois de cada linha do histórico: `enqueue` põe no fim, `dequeue`
+ * tira a primeira (vira o próximo pedido) e `remove`/`popAll` tiram a que
+ * citam (lida no meio da rodada, ou puxada de volta com a seta para cima).
+ */
+export function applyQueue(queue: QueuedMessage[], e: QueueEntry): QueuedMessage[] {
+  if (e.operation === "enqueue") return [...queue, { text: e.text ?? "", timestamp: e.timestamp }];
+  if (e.operation === "popAll" && e.text === undefined) return [];
+  if (!["dequeue", "remove", "popAll"].includes(e.operation)) return queue;
+  const at = e.text === undefined ? 0 : queue.findIndex((q) => q.text === e.text);
+  return at < 0 ? queue : queue.filter((_, i) => i !== at);
+}
+
+/** O que a pessoa mandou e ainda espera: avisos de tarefas em segundo plano também passam pela fila. */
+export function waitingMessages(queue: QueuedMessage[]): QueuedMessage[] {
+  return queue
+    .filter((q) => !q.text.includes("<task-notification>"))
+    .map((q) => ({ ...q, text: ownText(q.text) }))
+    .filter((q) => q.text);
+}
+
 export type ToolCall = {
   id: string;
   name: string;
@@ -48,9 +73,12 @@ function tag(text: string, name: string): string | null {
   return m ? m[1] : null;
 }
 
-/** Tira lembretes do sistema que o Claude Code anexa ao texto do usuário. */
-function stripReminders(text: string): string {
-  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+/** Tira o que o Claude Code acrescenta ao texto da pessoa: lembretes do sistema e as marcas em volta de uma colagem longa. */
+function ownText(text: string): string {
+  return text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
+    .replace(/^<\/?pasted_content(?: id="[^"\n]*")?>\n?/gm, "")
+    .trim();
 }
 
 /** Texto de usuário que não é pergunta: comando, saída de comando, interrupção. */
@@ -76,7 +104,7 @@ function userTextItems(text: string, key: string): ChatItem[] {
     const summary = tag(text, "summary") ?? tag(text, "status") ?? "Tarefa em segundo plano terminou";
     return [{ kind: "notice", key, text: summary.trim() }];
   }
-  const clean = stripReminders(text);
+  const clean = ownText(text);
   return clean ? [{ kind: "user", key, text: clean, images: 0 }] : [];
 }
 

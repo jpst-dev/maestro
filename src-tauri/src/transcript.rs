@@ -126,6 +126,15 @@ fn compact_block(block: &Value, public: &mut HashMap<String, bool>) -> Option<Va
     })
 }
 
+/// Conteúdo de uma mensagem: texto ou lista de blocos.
+fn compact_content(content: &Value, public: &mut HashMap<String, bool>) -> Option<Value> {
+    Some(match content {
+        Value::String(s) => Value::String(cut(s, MAX_INPUT)),
+        Value::Array(blocks) => Value::Array(blocks.iter().filter_map(|b| compact_block(b, public)).collect()),
+        _ => return None,
+    })
+}
+
 /// Uma linha do JSONL do Claude Code, só com o que o chat usa.
 /// `None` para o que o chat não mostra (subagentes, uso, instantâneos...).
 fn compact(line: &str, public: &mut HashMap<String, bool>) -> Option<Value> {
@@ -149,13 +158,8 @@ fn compact(line: &str, public: &mut HashMap<String, bool>) -> Option<Value> {
     match kind {
         "user" | "assistant" => {
             let msg = v.get("message")?;
-            let content = match msg.get("content")? {
-                Value::String(s) => Value::String(cut(s, MAX_INPUT)),
-                Value::Array(blocks) => Value::Array(blocks.iter().filter_map(|b| compact_block(b, public)).collect()),
-                _ => return None,
-            };
             let mut m = Map::new();
-            m.insert("content".into(), content);
+            m.insert("content".into(), compact_content(msg.get("content")?, public)?);
             if let Some(id) = msg.get("id") {
                 m.insert("id".into(), id.clone());
             }
@@ -168,6 +172,25 @@ fn compact(line: &str, public: &mut HashMap<String, bool>) -> Option<Value> {
                 return None;
             }
             out.insert("subtype".into(), json!(sub));
+        }
+        // Mensagem mandada com o Claude trabalhando: entra e sai da fila.
+        "queue-operation" => {
+            out.insert("type".into(), json!("queue"));
+            out.insert("operation".into(), json!(v.get("operation")?.as_str()?));
+            if let Some(text) = v.get("content").and_then(Value::as_str) {
+                out.insert("text".into(), json!(cut(text, MAX_INPUT)));
+            }
+        }
+        // Lida no meio da rodada, ela não vira uma linha "user": só este anexo.
+        "attachment" => {
+            let a = v.get("attachment")?;
+            let field = |key: &str| a.get(key).and_then(Value::as_str);
+            let human = a.pointer("/origin/kind").and_then(Value::as_str).is_none_or(|k| k == "human");
+            if field("type") != Some("queued_command") || field("commandMode") != Some("prompt") || !human {
+                return None;
+            }
+            out.insert("type".into(), json!("user"));
+            out.insert("message".into(), json!({ "content": compact_content(a.get("prompt")?, public)? }));
         }
         _ => return None,
     }
@@ -288,6 +311,13 @@ mod tests {
         assert_eq!(line["message"]["content"], json!([history["message"]["content"][0], {"type":"text","text":"Retomado"}]));
         let interrupted = &cases["interruptedLine"];
         assert_eq!(compact_line(&interrupted.to_string()).unwrap(), *interrupted);
+    }
+
+    #[test]
+    fn compatibility_queued_messages_reach_the_chat() {
+        let cases: Value = serde_json::from_str(include_str!("../../dev/fixtures/claude-code.json")).unwrap();
+        let sent: Vec<Value> = cases["queued"]["lines"].as_array().unwrap().iter().filter_map(|l| compact_line(&l.to_string())).collect();
+        assert_eq!(json!(sent), cases["queued"]["entries"]);
     }
 
     #[test]

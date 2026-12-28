@@ -20,6 +20,7 @@
 .chat-user:has(.chat-byline) { padding: 0; border: 0; background: transparent; max-width: 85%; }
 .chat-user .chat-byline { justify-content: flex-end; color: var(--muted); }
 .chat-user:has(.chat-byline) .chat-user-text { padding: var(--space-2) var(--space-4); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg); background: var(--selected); }
+.chat-user[data-queued] .chat-user-text { border: 1px dashed var(--border); background: transparent; color: var(--text-secondary); }
 .chat-batch, .chat-batch-toggle, .chat-batch-toggle span, .chat-batch .chat-link { display: flex; align-items: center; gap: var(--space-2); }
 .chat-batch { padding: 0 var(--space-3); background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius); font-size: var(--text-sm); }
 .chat-batch-toggle { flex: 1; flex-wrap: wrap; padding: var(--space-2) 0; min-width: 0; min-height: 36px; border: 0; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; }
