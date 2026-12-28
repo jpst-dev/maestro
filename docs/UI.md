@@ -258,6 +258,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
   Recolha em uma linha só blocos concluídos de ferramentas conhecidas.
   Preserve erros, recibos e pedidos. Ctrl+F abre os resumos durante a busca.
   O plano fica nos Detalhes. No PDD, preserve o plano acima do campo.
+  Mensagem que o Claude ainda não leu fica depois da linha de estado, com
+  "Na fila" no lugar de "Você" e contorno tracejado (`data-queued`).
 - **Autorizações na tarefa** mostram o comando e a branch. "Permitir uma vez"
   é a ação principal. "Mais opções" contém a regra para a sessão, se houver,
   e o terminal. "Recusar…" abre o motivo opcional. Ir ao código preserva o

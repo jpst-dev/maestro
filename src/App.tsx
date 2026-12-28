@@ -70,7 +70,7 @@ import { PddHeader, PddPodium, PddProgress, PddSide } from "./components/PddPage
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
-import { agentPaste, hasTrustCue, parseTerminalPrompt, opensTerminal, slashItems, typedText, type TranscriptEntry } from "./lib/chat";
+import { agentPaste, hasTrustCue, isModelSwitch, parseTerminalPrompt, opensTerminal, slashItems, typedText, type QueueEntry, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CardReadNotice } from "./components/NewTaskParts";
 import { captureTask, stopTask, type CloseTarget } from "./lib/sessionClose";
@@ -539,13 +539,14 @@ export default function App() {
         update(id, (s) => ({ ...s, prep }));
       }),
       // Histórico da conversa para a visão de chat (chega desde o começo da sessão).
-      getCurrentWindow().listen<{ id: string; reset: boolean; replay?: boolean; entries: TranscriptEntry[] } & { launch: string }>("pty://transcript", ({ payload }) => {
+      getCurrentWindow().listen<{ id: string; reset: boolean; replay?: boolean; entries: (TranscriptEntry | QueueEntry)[] } & { launch: string }>("pty://transcript", ({ payload }) => {
         if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
         if (payload.reset) clearReceipts(payload.id);
-        appendTranscript(payload.id, payload.entries, payload.reset);
+        appendTranscript(payload.id, payload.entries, payload.reset, payload.replay);
+        const said = payload.entries.filter((e): e is TranscriptEntry => e.type !== "queue");
         // O histórico também sinaliza Esc em versões sem o hook Interrupt.
-        const todos = todoProgress(payload.entries);
-        const stopped = !payload.reset && !payload.replay && endsInterrupted(payload.entries);
+        const todos = todoProgress(said);
+        const stopped = !payload.reset && !payload.replay && endsInterrupted(said);
         if (todos || payload.reset || stopped) {
           if (stopped) {
             lastStatus.set(payload.id, "idle");
@@ -1014,7 +1015,7 @@ export default function App() {
     const launch = terminalLaunch(id);
     return typeLine(id, data, {
       exited: () => sessionsRef.current.find((s) => s.id === id)?.status === "exited",
-      blocked: () => isPermissionPending(id) || hasTrustCue(terminalScreen(id)),
+      blocked: () => isPermissionPending(id) || hasTrustCue(terminalScreen(id)) || isModelSwitch(parseTerminalPrompt(terminalScreen(id))),
       write: (text) => invoke("pty_write", { id, launch, data: text }),
     });
   };

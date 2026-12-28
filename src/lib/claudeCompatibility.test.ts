@@ -3,7 +3,7 @@ import samples from "../../dev/fixtures/claude-code.json";
 import { resolveProfile, savedLaunch } from "./agentProfiles";
 import { sameModes } from "./feedback";
 import { launchArgs } from "./model";
-import { buildChat, describeChatTool, latestTodos, hasTrustCue, parseTerminalPrompt, pendingTool, promptReply, screenMode, type TranscriptEntry } from "./chat";
+import { buildChat, describeChatTool, latestTodos, hasTrustCue, isModelSwitch, parseTerminalPrompt, pendingTool, promptReply, screenMode, type TranscriptEntry } from "./chat";
 import { endsInterrupted, todoProgress } from "./glance";
 import { addRequest, approvalToolId, beginPermissionWait, isPermissionPending, closeRequest, endPermissionWait, hasHookPrompt, openRequests, handledByCard, questionsOf, type PermissionRequest } from "./permissions";
 import { restoreSessions, resumeRequest, toSaved } from "./restore";
@@ -110,6 +110,17 @@ describe("Claude Code · menus do terminal", () => {
     expect(promptReply(menu, "1", samples.ambiguous)).toBeNull();
     const trust = parseTerminalPrompt(samples.trust)!;
     expect(promptReply(trust, trust.options[0].key, samples.trust)).toBe("\r");
+  });
+
+  it("oferece a confirmação da troca de modelo, e só ela", () => {
+    const menu = parseTerminalPrompt(samples.modelSwitch)!;
+    expect(isModelSwitch(menu)).toBe(true);
+    expect(menu.options.map((o) => [o.key, o.label])).toEqual([["1", "Trocar para Sonnet 5.6"], ["2", "Manter o modelo atual"]]);
+    expect(promptReply(menu, "2", samples.modelSwitch)).toBe("2");
+    // A mesma opção em outra tela, ou a pergunta já respondida, não vira cartão.
+    expect(parseTerminalPrompt(samples.modelSwitch.filter((l) => !l.includes("Switch model?")))).toBeNull();
+    expect(parseTerminalPrompt([...samples.modelSwitch, "❯ ", " ⏸ manual mode on"])).toBeNull();
+    expect(isModelSwitch(parseTerminalPrompt(samples.numbered))).toBe(false);
   });
 
   it("mantém o terminal como saída para a confirmação parcial de uma pasta", () => {
