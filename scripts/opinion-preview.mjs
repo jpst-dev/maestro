@@ -57,6 +57,7 @@ try {
   await arm();
   assert.equal(await calls("consultation_view"), personal ? 1 : 0);
   assert.equal(await tab.count(), 0);
+  assert.equal(await page.getByText("Dupla", { exact: true }).count(), 0);
   assert.equal(await calls("consultation_review"), 0);
   assert.equal(await page.locator(".opinion-version").count(), 0);
   assert.equal(await calls("consultation_confirm"), 0);
@@ -581,6 +582,63 @@ try {
       await panel.getByText("Parecer disponível").waitFor();
       await check();
     }
+    // One shared choice. The second question stays on MCP in the same turn.
+    await open("request&tabs&quiet&duo", narrow);
+    await button("Mostrar a barra lateral").click();
+    await boxOf("");
+    await button("Recolher a barra lateral").click();
+    await tab.click();
+    const twice = page.getByRole("checkbox", { name: /Permitir até duas rodadas/ });
+    const swap = page.getByRole("checkbox", { name: /Inverter funções/ });
+    assert(await twice.isDisabled() && !await twice.isChecked());
+    await version.selectOption("staged");
+    await panel.getByText("const total = 36;").waitFor();
+    await checkout.check();
+    await swap.focus();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Tab");
+    assert(await isFocused(twice));
+    await page.keyboard.press("Space");
+    await shot("30-dupla-900");
+    await inbox.click();
+    assert(await twice.isChecked() && await swap.isChecked());
+    const pair = button("Autorizar até duas rodadas e chamar a aba");
+    await pair.focus();
+    await arm();
+    await page.keyboard.press("Enter");
+    await page.getByText("Tudo em dia").waitFor();
+    await button("Mostrar a barra lateral").click();
+    await row("Desconto do cliente").click();
+    if (await button("Recolher a barra lateral").isVisible()) await button("Recolher a barra lateral").click();
+    await tab.click();
+    await panel.getByText(/enviou o pedido na aba/).waitFor();
+    await set("reviewing");
+    await panel.getByText(/Avaliação pendente/).waitFor();
+    await button("Parar consulta").waitFor();
+    await set("clarifying");
+    await panel.getByText("Rodada 2 · Esclarecimento").waitFor();
+    await panel.getByText(/A regra dá 36/).waitFor();
+    assert.equal(await button("Ir para a aba").count(), 0);
+    await set("resolved");
+    await panel.getByText(/O total não muda/).waitFor();
+    assert.equal(await panel.locator(".opinion-round").count(), 2);
+    assert.deepEqual([await calls("consultation_confirm"), await calls("consultation_call"), await calls("consultation_enter")], [1, 1, 1]);
+    await shot("31-dupla-900");
+    const secondReport = panel.locator(".opinion-round").last().locator(".opinion-report");
+    await page.keyboard.press("Tab");
+    await secondReport.focus();
+    assert(await isFocused(secondReport));
+    await page.evaluate(() => { window.opinion.hold(); return window.opinion.changed(); });
+    await secondReport.getByText("Conferindo acesso à consulta…").waitFor();
+    assert(await isFocused(secondReport));
+    assert(!/O total não muda|A regra dá 36/.test(await page.locator("body").innerText()));
+    await page.evaluate(() => window.opinion.release());
+    await panel.getByText(/O total não muda/).waitFor();
+    assert(await isFocused(secondReport));
+    await page.evaluate(() => { window.opinion.deny(); return window.opinion.changed(); });
+    await panel.getByText(/conteúdo não está disponível/).waitFor();
+    assert(!/O total não muda|A regra dá 36/.test(await page.locator("body").innerText()));
+
     // A draft that the screen shows late never goes with the message, and a stop counts before the Enter.
     for (const start of ["panel", "inbox"]) for (const what of ["late draft", "first columns", "late change", "slow screen", "stop", "stop after a failed read"]) {
       await open("request&tabs&quiet");
@@ -710,7 +768,7 @@ try {
     assert.equal(new Set(names).size, 3);
     const twin = page.getByRole("radio", { name: /\(feature\/LOJA-139\)/ });
     await twin.check();
-    await panel.locator(".choices").scrollIntoViewIfNeeded();
+    await panel.getByRole("group", { name: "Quem responde", exact: true }).scrollIntoViewIfNeeded();
     await shot("16-homonimas-900");
     await arm();
     await allow.click();
@@ -729,7 +787,7 @@ try {
     const last = page.getByRole("radio", { name: /\(feature\/LOJA-139, 2ª de 2 iguais/ });
     assert.equal(await last.count(), 1);
     await last.check();
-    await panel.locator(".choices").scrollIntoViewIfNeeded();
+    await panel.getByRole("group", { name: "Quem responde", exact: true }).scrollIntoViewIfNeeded();
     await shot("18-dois-pares-900");
     await arm();
     await allow.click();

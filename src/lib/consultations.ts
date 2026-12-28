@@ -20,7 +20,16 @@ export type ExactReview = {
   /** Whether an isolated agent can prove that it read any side. */
   quotable: boolean;
 };
+type Duo = { reverse: boolean; rounds: 1 | 2 };
+type Decision = "agree" | "disagree" | "unclear" | "rounding" | "boundary" | "missingValue" | "failure" | "concurrency";
+export type OpinionRound = {
+  number: number; question: string; answer: string | null; delivery: Delivery | null;
+  assessment: { decision: Decision; conclusion: string; citation: string } | null;
+  gaps: string[]; reason: Refused | null; cause: Cause | null; ended: boolean;
+};
 export type Consultation = {
+  round?: number;
+  pending?: boolean;
   id: string;
   stage: Stage;
   delivery: Delivery | null;
@@ -45,6 +54,8 @@ export type Consultation = {
   content: {
     question: string; goal: string; roles: [string, string]; files: string[];
     review?: ExactReview | null;
+    canReverse?: boolean;
+    timeline?: OpinionRound[];
     folder: string; branch: string; model: string; effort: string; seconds: number; rounds: number;
     returns: boolean; current: boolean; answer: string | null; gaps: string[]; cause: Cause | null;
   } | null;
@@ -70,6 +81,7 @@ export type OpinionEntry = {
   stopId?: string;
   stopNow?: boolean;
   signal?: OpinionSignal;
+  duo?: Duo & { id: string; key?: string };
   selection?: { id: string; kind: ReviewKind | ""; failed?: boolean };
   sending?: string;
   cancelling?: string;
@@ -88,8 +100,8 @@ export function opinionOf(entry?: OpinionEntry) {
   const running = requests.find(r => r.running);
   // A question sent to an open tab still needs the person, unless Maestro called that tab and it did not fail.
   // Until then it stays there, because it can still be stopped.
-  const decision = requests.find(r => r.stage === "proposed" || (r.stage === "approved" && (r.waiting || r.tab))
-    || (r.stage === "running" && r.running && r.tab && !r.read && !r.reading && r.call !== "sent" && r.call !== "heard"));
+  const decision = requests.find(r => r.stage === "proposed" || (r.stage === "approved" && r.round !== 2 && (r.waiting || r.tab))
+    || (r.stage === "running" && r.round !== 2 && r.running && r.tab && !r.read && !r.reading && r.call !== "sent" && r.call !== "heard"));
   const result = requests.find(r => r.content?.answer && r.delivery && typeof r.delivery === "object" && r.delivery.kept && r.id !== entry?.seen);
   return { running, decision, result, visible: !!(requests.length || page?.history.length || entry?.problem) };
 }
@@ -151,7 +163,7 @@ export function secondsLeft(item: Consultation, readAt: number, now: number) {
 /** The only effect allowed before a new read completes. Rust verifies ownership again. */
 export function knownStop(entry: OpinionEntry) {
   if (!entry.page) return entry.stopId === entry.ended ? undefined : entry.stopId;
-  return entry.page.requests.find(r => r.id !== entry.ended && ((r.running && r.stage === "running") || r.stage === "approved"
+  return entry.page.requests.find(r => r.id !== entry.ended && (r.pending || (r.running && r.stage === "running") || r.stage === "approved"
     || (r.stage === "proposed" && r.id === entry.sending)))?.id;
 }
 
@@ -171,7 +183,7 @@ export function canStart(entry: OpinionEntry, item: Consultation, now: number) {
     && (item.stage === "proposed" || (item.stage === "approved" && item.waiting));
 }
 
-type Send = (command: string, args?: Record<string, string | number | boolean>) => Promise<unknown>;
+type Send = (command: string, args?: Record<string, string | number | boolean | Duo>) => Promise<unknown>;
 /** Writes the fixed message in the terminal of a tab, for one request. */
 type CallTab = (tab: string, id: string, stopped: () => boolean) => Promise<CallResult>;
 
@@ -274,7 +286,10 @@ export class ConsultationBook {
       this.missed.delete(tab);
       this.keepPick(tab, page);
       const old = this.pages.get(tab);
-      const next = { page, readAt, problem: false, checking: false, hidden: false, stopId: undefined, stopNow: undefined, signal: undefined };
+      const choice = old?.duo;
+      const duo = choice && page.requests.some(r => r.id === choice.id && r.stage === "proposed" && r.content
+        && r.content.review?.key === choice.key && (!choice.reverse || r.content.canReverse)) ? choice : undefined;
+      const next = { page, readAt, duo, problem: false, checking: false, hidden: false, stopId: undefined, stopNow: undefined, signal: undefined };
       if (opinionOf(next).visible) this.update(tab, next);
       else if (old) this.update(tab);
       // A reservation in a different tab also changes the daily count shown before a click.
@@ -312,13 +327,22 @@ export class ConsultationBook {
     if (opinionOf(this.pages.get(tab)).result?.id === id) this.update(tab, { seen: id });
   }
 
+  chooseDuo(tab: string, id: string, choice: Duo) {
+    const entry = this.pages.get(tab);
+    const item = entry?.page?.requests.find(r => r.id === id);
+    if (!entry || entry.hidden || entry.checking || entry.sending || entry.cancelling || entry.selection?.id === id
+      || item?.stage !== "proposed" || !item.content || (choice.reverse && !item.content.canReverse)
+      || (choice.rounds === 2 && !item.content.review)) return;
+    this.update(tab, { duo: { id, key: item.content.review?.key, ...choice } });
+  }
+
   async selectReview(tab: string, id: string, kind: ReviewKind | "") {
     const entry = this.pages.get(tab);
     const item = entry?.page?.requests.find(r => r.id === id);
     if (!entry || entry.hidden || entry.checking || entry.sending || entry.cancelling || !item?.content || item.stage !== "proposed") return;
     if (entry.selection?.id === id && !entry.selection.failed) return;
     const selection = { id, kind };
-    this.update(tab, { selection });
+    this.update(tab, { selection, duo: undefined });
     let failed = false;
     try {
       await this.send("consultation_review", { id, ...(kind && { kind }) });
@@ -352,12 +376,14 @@ export class ConsultationBook {
     // Decided with the click, and Rust keeps it: a request that Maestro calls never takes the phrase instead.
     const opening = action === "confirm" ? pick?.opening : undefined;
     const review = action === "confirm" ? item?.content?.review?.key : undefined;
+    const duo = action === "confirm" && entry.duo?.id === id && entry.duo.key === review
+      ? { reverse: entry.duo.reverse, rounds: entry.duo.rounds } : undefined;
     const calls = !!this.callTab && !cancel && (opening != null ? target?.agent === "Claude" : !!item?.calls);
     let reply: OpinionEntry["reply"];
     let uncalled: OpinionEntry["uncalled"];
     let pressed = false;
     try {
-      const value = await this.send("consultation_" + action, { id, ...(review && { review }), ...(opening != null ? { opening } : {}), ...(opening != null && calls ? { call: true } : {}) }) as Reply | undefined;
+      const value = await this.send("consultation_" + action, { id, ...(review && { review }), ...(duo && { duo }), ...(opening != null ? { opening } : {}), ...(opening != null && calls ? { call: true } : {}) }) as Reply | undefined;
       if (value) reply = { id, value };
       if (cancel && this.pages.has(tab)) this.update(tab, { ended: id });
     } catch {

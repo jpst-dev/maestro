@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { knownStop, opinionOf, type Cause, type Consultation, type ConsultationPage, type Refused } from "../lib/consultations";
+import { knownStop, opinionOf, type Cause, type Consultation, type ConsultationPage, type OpinionRound, type Refused } from "../lib/consultations";
 import { renderOpinion } from "../lib/markdown";
-import { OpinionBox, OpinionCard, PrivateRead, RecordNotice, Terms, reviewNames, tabName, useOpinionAccess, type OpinionProps, type OpinionTabs } from "./OpinionCard";
+import { OpinionBox, OpinionCard, PrivateRead, blockRepeat, RecordNotice, Terms, reviewNames, tabName, useOpinionAccess, type OpinionProps, type OpinionTabs } from "./OpinionCard";
 
 const failure: Record<Cause, string> = {
   unsupported: "O isolamento está indisponível neste sistema. Confira a versão do app e do Windows.",
@@ -22,6 +22,11 @@ const failure: Record<Cause, string> = {
   stopped: "A execução foi interrompida. Confira o estado da tarefa.",
 };
 const reasons: Partial<Record<Refused, string>> = {
+  invalid: "Não foi possível comprovar a avaliação da origem. Confira o parecer antes de decidir.",
+  rounds: "Sem outro ponto verificável ou sem rodadas disponíveis. A decisão fica com você.",
+  taskBusy: "Outra consulta já está usando esta pasta.",
+  full: "Todas as vagas de consulta estão ocupadas.",
+  inUse: "Outra janela está usando o registro de consultas.",
   paused: "As automações estavam pausadas.",
   revoked: "A sessão de origem foi encerrada ou reaberta.",
   cancelled: "A chamada foi cancelada.",
@@ -66,6 +71,47 @@ function Report({ item, tabs, hidden }: { item: Consultation; tabs?: OpinionTabs
       <details><summary>O que foi enviado</summary><Terms item={item} tabs={tabs} /></details>
     </article>
   );
+}
+
+const findings = {
+  agree: "A origem concorda", disagree: "Há divergência. Cabe a você decidir", unclear: "A análise é inconclusiva. Cabe a você decidir",
+  rounding: "Dúvida sobre arredondamento", boundary: "Dúvida sobre um caso limite", missingValue: "Dúvida sobre valor ausente",
+  failure: "Dúvida sobre tratamento de erro", concurrency: "Dúvida sobre acesso simultâneo",
+};
+
+function Timeline({ item, steps, props }: { item: Consultation; steps: OpinionRound[]; props: OpinionProps }) {
+  const { tab, tabs, entry, book } = props;
+  const c = item.content!;
+  const here = tabName(tabs, tab, item.from);
+  const there = item.tab ? tabName(tabs, item.tab, item.agent) : "em segundo plano";
+  return <>
+    {item.pending && <div className="opinion-actions" onKeyDown={blockRepeat}>
+      <p role="status">Aguardando a avaliação ou o fim da primeira execução.</p>
+      <button type="button" className="btn btn-small btn-primary" disabled={!!entry.cancelling || entry.ended === item.id}
+        onClick={event => { if (event.detail <= 1) void book.act(tab, item.id, "cancel"); }}>Parar consulta</button>
+    </div>}
+    {steps.map(step => {
+      const { number, question, answer, gaps, assessment, delivery, reason, cause, ended } = step;
+      const round = { ...item, delivery, content: { ...c, question, answer, gaps, cause } };
+      return <section className="opinion-round" key={number} aria-label={"Rodada " + number}>
+        {!entry.hidden && <>
+        <h4>Rodada {number}</h4>
+        <p className="small muted">Origem · {item.from}, {here} · {c.roles[0]}<br />Resposta · {item.agent}, {there} · {c.roles[1]}</p>
+        <div className="opinion-question"><p>{question}</p></div>
+        </>}
+        {answer ? <Report item={round} tabs={tabs} hidden={entry.hidden} /> : <p>Sem resposta confirmada.</p>}
+        {!entry.hidden && <>
+        {assessment ? <div className="opinion-question">
+          <span>{findings[assessment.decision]} · {item.from} na origem</span>
+          <p>{assessment.conclusion}</p>
+          <p className="mono">{assessment.citation}</p>
+        </div> : answer && <p>Avaliação pendente de comprovação pela origem.</p>}
+        {(cause || reason) && <p className="warning">{cause ? failure[cause] : reason && (reasonOf(item, reason) ?? "Não foi possível continuar a consulta.")}</p>}
+        {!ended && <p className="warning" role="status">{item.tab ? "O encerramento do pedido na aba ainda não foi comprovado." : unproven}</p>}
+        </>}
+      </section>;
+    })}
+  </>;
 }
 
 function Closed({ item, tabs, onTerminal }: { item: Consultation; tabs?: OpinionTabs; onTerminal: () => void }) {
@@ -159,10 +205,16 @@ export function OpinionPanel(props: OpinionProps & { onTerminal: () => void; det
         {!ready || !page ? <PrivateRead key={knownStop(entry)} {...props} /> : <>
           <RecordNotice {...props} />
           {items.map(item => <div className="opinion-item" key={item.id}>
-            {item.running && typeof item.stage === "object" && <p className="warning" role="status">{unproven}</p>}
+            {item.running && typeof item.stage === "object" && !item.content?.timeline && <p className="warning" role="status">{unproven}</p>}
             {item.stage === "proposed" || item.stage === "approved" || (item.running && item.stage === "running")
-              ? <OpinionCard {...props} item={item} />
+              ? <>
+                <OpinionCard {...props} item={item} />
+                {item.round === 2 && item.content?.timeline && <Timeline item={item} steps={item.content.timeline.slice(0, 1)} props={props} />}
+              </>
+              : item.content?.timeline && (item.content.answer || item.round === 2)
+                ? <Timeline item={item} steps={item.content.timeline} props={props} />
               : item.content?.answer ? <Report item={item} tabs={props.tabs} hidden={entry.hidden} />
+              : !item.content && item.pending ? <PrivateRead {...props} />
               : !item.content ? <p role="alert">O conteúdo não está disponível com o acesso atual.</p>
               : <Closed item={item} tabs={props.tabs} onTerminal={onTerminal} />}
           </div>)}

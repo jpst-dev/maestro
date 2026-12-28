@@ -593,6 +593,7 @@ fn a_pause_or_loss_between_collection_and_the_http_reply_keeps_the_answer_privat
             desk.release(
                 &a.origin,
                 Collected {
+                    round: 1,
                     asker: None,
                     id,
                     text,
@@ -5179,3 +5180,6 @@ fn versioned_pause_or_stop_during_the_last_look_leaves_nothing_else_written() {
         }
     }
 }
+
+#[path = "agent_duo_tests.rs"]
+mod duo;

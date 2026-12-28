@@ -333,3 +333,19 @@ it("explains before the click why the isolated agent cannot review only tiny fil
   expect(html).toMatch(/<input[^>]*type="radio"[^>]*disabled/);
   expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Autorizar uma consulta/);
 });
+
+it("keeps a private timeline through failure and never mistakes transport for an assessment", () => {
+  const first = { number: 1, question: "Total?", answer: "Na linha after/total.ts:1", delivery: "returned" as const,
+    assessment: { decision: "rounding" as const, conclusion: "Cálculo correto <img>", citation: "after/total.ts:1" },
+    ended: true, reason: null, cause: null, gaps: [] };
+  const second = { ...first, number: 2, question: "Arredondamento?", answer: null, assessment: null, delivery: null, cause: "exit" as const };
+  const failed: Consultation = { ...done, stage: { closed: "failed" }, agent: "Claude", tab: "b", round: 2,
+    content: { ...done.content!, rounds: 2, timeline: [first, second] } };
+  const html = render([failed]);
+  for (const text of ["Rodada 1", "Total?", "Cálculo correto &lt;img&gt;", "after/total.ts:1", "Rodada 2", "Arredondamento?", "terminou com erro", "Cupom &lt;novo&gt;"])
+    expect(html).toContain(text);
+  expect(html).not.toContain("<img");
+  const waiting = render([{ ...done, pending: true, content: { ...done.content!, timeline: [{ ...first, assessment: null }] } }]);
+  expect(waiting).toMatch(/Avaliação pendente/);
+  expect(waiting).toContain("Parar consulta");
+});

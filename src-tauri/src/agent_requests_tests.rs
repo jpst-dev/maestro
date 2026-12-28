@@ -4160,3 +4160,75 @@ pub(crate) fn proving(open: &Conversation) -> bool {
 pub(crate) fn hold_state(control: &Control) -> impl Drop + '_ {
     control.state()
 }
+
+#[test]
+fn duo_only_one_window_can_take_the_tenth_reservation() {
+    let t = Fixture::new();
+    for n in 0..9 {
+        t.spend(n).unwrap();
+    }
+    let other = open(&t.dir, &t.world);
+    let permits = [(&t.control, "a"), (&other, "b")].map(|(control, tab)| {
+        let mut scope = fake_scope(tab);
+        scope.window = tab.into();
+        let origin = t.registry.lock().unwrap().issue(scope).unwrap().origin;
+        let id = control.propose(&origin, CODEX, terms(tab)).unwrap();
+        control.confirm(&id, tab).unwrap()
+    });
+    let gate = Barrier::new(2);
+    let runs = std::thread::scope(|s| {
+        let threads = permits.each_ref().map(|permit| s.spawn(|| {
+            gate.wait();
+            permit.reserve()
+        }));
+        threads.map(|thread| thread.join().unwrap())
+    });
+    assert_eq!(runs.iter().filter(|r| r.is_ok()).count(), 1);
+    for run in runs.into_iter().flatten() {
+        run.ended();
+    }
+    assert_eq!(t.rows().len(), 10);
+    assert_eq!(t.spend(11), Err(Refused::Limit));
+}
+
+#[test]
+fn duo_deadline_is_preserved_when_the_call_notices_before_the_runner() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let id = t.answered(&origin, two_rounds());
+    let run = t.control.next(&id, &origin).unwrap().reserve().unwrap();
+    t.call(&run).unwrap();
+    t.wait(600);
+    // The MCP wait expired before the process checked its clock.
+    t.control.end_clarification(&id, Refused::Unconfirmed);
+    let phase = t.control.phase(&id).unwrap();
+    assert_eq!(phase.reason, Some(Refused::Expired));
+    assert!(phase.held);
+    assert_eq!(run.finish(Outcome::Done("late".into())), Err(Refused::Expired));
+    run.ended();
+    assert!(!t.control.phase(&id).unwrap().held);
+}
+
+#[test]
+fn resumed_tab_reoffers_the_question_before_anyone_polls_the_pending_assessment() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let from = t.control.conversation(&a).unwrap();
+    let to = t.control.conversation(&b).unwrap();
+    let ask = || t.control.propose_for(&a, Some(&from), CODEX, two_rounds(), Some(&proof(&from)));
+    let id = ask().unwrap();
+    let run = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap().reserve().unwrap();
+    t.control.hear(&b, &prompt("thread-b", "review"));
+    t.call_as(&run, Some(&to)).unwrap();
+    run.finish_from(Some(&proof(&to)), Outcome::Done("parecer".into())).unwrap();
+    run.ended();
+    assert!(t.control.delivery(&id, 1, Delivery::Returned));
+    assert!(t.control.phase(&id).unwrap().pending);
+    // A pause started and ended between two polls of the original request.
+    t.world.pauses.fetch_add(1, SeqCst);
+    let next = ask().expect("the old tab must not block another click");
+    assert_ne!(next, id);
+    assert_eq!(t.control.phase(&next).unwrap().stage, Stage::Proposed);
+    assert_eq!(t.control.phase(&id).unwrap().reason, Some(Refused::Paused));
+    assert_eq!(t.calls(), 1);
+}

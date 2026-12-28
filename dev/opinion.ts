@@ -36,6 +36,8 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
   let since = Date.now();
   let denied = false;
   let review: ExactReview | undefined;
+  let duo: { reverse: boolean; rounds: number } | undefined;
+  const analysis = "Análise: o desconto leva o total para 36.\nO cálculo confere?";
   let edited = false;
   let unread = false;
   let tiny = false;
@@ -89,6 +91,30 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
         gaps: !review && mode === "partial" ? ["Faltou conferir o arredondamento em src/carrinho.ts."] : [], cause: mode === "login" ? "login" : null,
       },
     };
+    if (params.has("duo") && request.content) {
+      const content = request.content;
+      content.question = analysis;
+      content.canReverse = true;
+      content.rounds = duo?.rounds ?? 1;
+      if (duo?.reverse) content.roles.reverse();
+      if (duo?.rounds === 2 && review && ["reviewing", "clarifying", "resolved"].includes(mode)) {
+        const second = mode !== "reviewing";
+        const done = mode === "resolved";
+        request.pending = !second;
+        request.round = second ? 2 : 1;
+        request.running = second && !done;
+        request.stage = request.running ? "running" : { closed: "done" };
+        request.delivery = request.running ? null : "returned";
+        const citation = "after/src/desconto.ts:1";
+        const first = "A regra dá 36 em " + citation;
+        content.answer = done ? "O total já é inteiro em " + citation : first;
+        content.question = second ? "Como o arredondamento afeta o resultado em " + citation + "?" : analysis;
+        content.timeline = [{ number: 1, question: analysis, answer: first, delivery: "returned", ended: true, gaps: [], cause: null,
+          reason: null, assessment: second ? { decision: "rounding", conclusion: "O desconto confere. Falta conferir os centavos.", citation } : null }];
+        if (second) content.timeline.push({ number: 2, question: content.question, answer: done ? content.answer : null, delivery: request.delivery,
+          ended: done, reason: null, cause: null, gaps: [], assessment: done ? { decision: "agree", conclusion: "O total não muda.", citation } : null });
+      }
+    }
     const history: ConsultationPage["history"] = report || mode === "history"
       ? [{ id: "old", tab, at: 1798243200, day: 20261225, state: "done", round: 1, ended: true }] : [];
     const requests = mode === "empty" || mode === "history" ? [] : [request];
@@ -147,6 +173,7 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
     }
     if (cmd !== "consultation_confirm" && cmd !== "consultation_retry") throw "unknown";
     if (cmd === "consultation_confirm" && a.review !== review?.key) throw "changed";
+    if (cmd === "consultation_confirm") duo = a.duo as typeof duo;
     if (a.opening != null) {
       picked = offered.find(t => t.opening === a.opening);
       if (!picked) throw "unknown";

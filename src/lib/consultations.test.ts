@@ -926,3 +926,31 @@ it("never swaps the target of a version that does not fit in the chosen tab", as
   await book.act("a", "new", "confirm");
   expect(send.mock.calls.filter(([cmd]) => cmd === "consultation_confirm")).toHaveLength(1);
 });
+
+it("shares one explicit authorization across surfaces and never carries two rounds to a different version", async () => {
+  const review = { key: "index", kind: "staged" as const, files: { "after/a": "total = 36" }, omitted: [], base: "base", fits: true, quotable: true };
+  const exact = { ...request, content: { ...request.content!, review, canReverse: true } };
+  let state = page(exact);
+  const send = vi.fn(async (cmd: string) => cmd === "consultation_view" ? state : undefined);
+  const book = new ConsultationBook(send);
+  book.sync(new Map([["a", "project"]]));
+  await book.refresh("a");
+  book.chooseDuo("a", "new", { reverse: true, rounds: 2 });
+  expect(book.snapshot().get("a")?.duo).toMatchObject({ id: "new", key: "index", reverse: true, rounds: 2 });
+  await book.act("a", "new", "confirm");
+  expect(send).toHaveBeenCalledWith("consultation_confirm", { id: "new", review: "index", duo: { reverse: true, rounds: 2 } });
+  state = page(request);
+  await book.refresh("a");
+  book.chooseDuo("a", "new", { reverse: true, rounds: 2 });
+  expect(book.snapshot().get("a")?.duo).toBeUndefined();
+});
+
+it("keeps stop available while evaluating and never asks the person to start the clarification", () => {
+  const pending = { ...prior, pending: true, tab: "b", delivery: "returned" as const };
+  expect(knownStop(entry(pending))).toBe("old");
+  for (const stage of ["approved", "running"] as const) {
+    const next = { ...pending, pending: false, round: 2, running: stage === "running", stage };
+    expect(opinionOf(entry(next)).decision).toBeUndefined();
+    expect(knownStop(entry(next))).toBe("old");
+  }
+});

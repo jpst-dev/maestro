@@ -12,6 +12,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "agent_duo.rs"]
+mod duo;
+pub use duo::Round;
+
 const FILE: &str = "agent-requests.json";
 const LOCK: &str = "agent-requests.lock";
 pub(crate) const PERSONAL: &str = "com.claudeworkspace.app";
@@ -65,7 +69,6 @@ pub enum Refused {
     NotReady,
     /// The terminal showed something else after the screen was read.
     Redrawn,
-    #[cfg_attr(not(test), expect(dead_code, reason = "only one round is offered for now"))]
     Rounds,
     /// Applies only to what acts without a click.
     Paused,
@@ -96,6 +99,26 @@ pub enum Delivery {
     Kept(Refused),
     Uncertain,
     Returned,
+}
+
+/// Only the click can choose these. The question must already contain the origin's review.
+#[derive(Clone, Copy)]
+pub struct Plan<'a> {
+    pub key: Option<&'a str>,
+    pub reverse: bool,
+    pub rounds: u8,
+}
+impl<'a> Plan<'a> {
+    pub fn single(key: Option<&'a str>) -> Self {
+        Self { key, reverse: false, rounds: 1 }
+    }
+}
+pub fn has_analysis(question: &str) -> bool {
+    question.lines().any(|line| {
+        line.trim().strip_prefix("Análise:").is_some_and(|text| {
+            text.split_whitespace().count() >= 3 && !text.trim_end().ends_with('?')
+        })
+    })
 }
 
 /// Everything the person saw and authorized, besides origin and target. Never edited.
@@ -916,6 +939,7 @@ pub enum Called {
     Missed,
 }
 struct Job {
+    duo: duo::Duo,
     origin: Origin,
     /// The conversation that was open there when it asked.
     asker: Option<Arc<Conversation>>,
@@ -985,7 +1009,8 @@ impl Job {
         }
     }
     fn open(&self, now: Duration) -> bool {
-        self.held || (matches!(self.stage, Stage::Proposed | Stage::Approved) && self.linked() && !self.late(now))
+        self.held || self.between_rounds()
+            || (matches!(self.stage, Stage::Proposed | Stage::Approved) && self.linked() && !self.late(now))
     }
     /// Until the request, the click or the run expires.
     fn left(&self, now: Duration) -> Option<Duration> {
@@ -1007,7 +1032,8 @@ impl Job {
     /// A request that nobody can use any more ends by itself.
     fn lapse(&mut self, inner: &Inner) {
         let now = inner.clock.elapsed();
-        if self.stage == Stage::Approved && self.target.held_by_pause(&*inner.host, self.pauses) {
+        self.lapse_continuation(inner);
+        if self.stage == Stage::Approved && self.held_by_pause(&*inner.host) {
             return self.discard(Refused::Paused);
         }
         if matches!(self.stage, Stage::Proposed | Stage::Approved) && !self.open(now) {
@@ -1027,7 +1053,16 @@ impl Job {
     /// The first round of an isolated agent comes from a click. The next one, and everything that an
     /// open tab does, acts without it and respects the pause.
     fn held_by_pause(&self, host: &dyn Host) -> bool {
-        (self.round > 1 && host.paused()) || self.target.held_by_pause(host, self.pauses)
+        (self.terms.rounds > 1 && self.duo.origin_turn.is_some() && (host.paused() || self.pauses != host.pauses()))
+            || (self.round > 1 && host.paused()) || self.target.held_by_pause(host, self.pauses)
+    }
+    /// An isolated report already returned to its conversation can be read again after resume.
+    /// Keep the pause history for the first delivery, tab requests and all continuation checks.
+    fn return_paused(&self, host: &dyn Host) -> bool {
+        if self.delivery == Some(Delivery::Returned) && matches!(self.target, Target::Isolated(_)) {
+            return host.paused();
+        }
+        host.paused() || self.held_by_pause(host)
     }
     /// The question was read in a turn that is not running any more.
     fn turn_over(&self) -> bool {
@@ -1055,6 +1090,9 @@ impl Job {
                     Some(Refused::Expired)
                 } else if !self.target.active() || !self.review_open() {
                     Some(Refused::Revoked)
+                } else if self.terms.rounds > 1 && self.duo.origin_turn.is_some()
+                    && let Some(reason) = self.continuation_error(inner) {
+                    Some(reason)
                 } else if self.turn_over() {
                     Some(Refused::Turn)
                 } else if !self.delivered && self.reader.as_ref().is_some_and(Proof::given_up) {
@@ -1125,6 +1163,9 @@ impl Job {
             // Only the turn that called, still running, and if the call left after it was asked for: with the
             // message of this click, or by the person after it. Otherwise the request still waits.
             let asked = |proof: &&Proof| match self.message.as_ref().map(|message| message.step) {
+                _ if self.round > 1 && self.duo.tab_call.is_some() => {
+                    self.duo.tab_call.as_ref().is_some_and(|call| call.made == proof.made && call.turn == proof.turn)
+                }
                 Some(Step::Heard { turn, at }) if self.calls => proof.turn == turn && proof.made > at,
                 _ => !self.calls && proof.asked > self.clicked,
             };
@@ -1154,7 +1195,7 @@ impl Job {
             Some(to) if to.origin.scope.agent == Agent::Claude => to.clone(),
             _ => return Err(Refused::Unsupported),
         };
-        if !self.calls {
+        if !self.calls || self.round != 1 {
             return Err(Refused::Unsupported);
         }
         self.stop(inner)?;
@@ -1384,6 +1425,9 @@ pub struct Choice {
     pub busy: bool,
 }
 pub struct View {
+    pub round: u8,
+    pub timeline: Vec<Round>,
+    pub pending: bool,
     pub id: String,
     pub stage: Stage,
     pub delivery: Option<Delivery>,
@@ -1412,6 +1456,8 @@ pub struct View {
 /// Where a request is. It says nothing about its content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Phase {
+    pub round: u8,
+    pending: bool,
     pub stage: Stage,
     /// Reservation without a proven end.
     pub held: bool,
@@ -1421,7 +1467,7 @@ pub struct Phase {
 impl Phase {
     /// Nothing else happens to it.
     pub fn over(&self) -> bool {
-        !self.held && matches!(self.stage, Stage::Discarded | Stage::Closed(_))
+        !self.held && !self.pending && matches!(self.stage, Stage::Discarded | Stage::Closed(_))
     }
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -1503,7 +1549,9 @@ impl Control {
             // Never throw away a loss we saw, even if the next reading restores access.
             let job = state.job(id)?;
             // A reading of an earlier selection does not judge the new preview.
-            if linked && job.terms.review == terms.review {
+            if linked && job.terms.review == terms.review
+                && job.terms.roles == terms.roles && job.terms.rounds == terms.rounds
+            {
                 job.observe(&terms, current.as_ref());
             }
             // The person may have chosen another target meanwhile. Its terms were not read here.
@@ -1832,7 +1880,7 @@ impl Control {
     }
     #[cfg(test)]
     pub fn propose(&self, origin: &Origin, target: Target, terms: Terms) -> Result<String, Refused> {
-        self.propose_for(origin, self.conversation(origin).as_ref(), target, terms)
+        self.propose_for(origin, self.conversation(origin).as_ref(), target, terms, None)
     }
     /// `asker` is the conversation that was open when the call arrived. If it ends meanwhile, the one that
     /// came after it does not take its place.
@@ -1842,6 +1890,7 @@ impl Control {
         asker: Option<&Arc<Conversation>>,
         target: Target,
         terms: Terms,
+        proof: Option<&Proof>,
     ) -> Result<String, Refused> {
         let left = || asker.is_some_and(|asker| !asker.active());
         if origin.scope.edition != PERSONAL {
@@ -1890,6 +1939,10 @@ impl Control {
                 && job.asks(&target, &terms)
                 && job.over().is_none()
         };
+        // A repeated question may arrive before the next poll releases a tab waiting for assessment.
+        for job in state.jobs.values_mut().filter(|job| job.origin.instance == origin.instance) {
+            job.lapse_continuation(&self.0);
+        }
         // Do not let a cached answer bypass a busy conversation, including a reverse request.
         let open = state.open(origin, asker, &target, now);
         if let Some((_, pending)) = open
@@ -1918,6 +1971,7 @@ impl Control {
             .retain(|_, j| j.origin.scope.tab != *tab || j.answer.is_some());
         state.order += 1;
         let job = Job {
+            duo: duo::Duo::new(proof),
             origin: origin.clone(),
             asker: asker.cloned(),
             target,
@@ -1993,25 +2047,31 @@ impl Control {
         calls: bool,
         key: &str,
     ) -> Result<Permit, Refused> {
+        self.confirm_plan(id, window, opening, calls, Plan::single(Some(key)))
+    }
+
+    pub fn confirm_plan(
+        &self, id: &str, window: &str, opening: Option<u64>, calls: bool, plan: Plan<'_>,
+    ) -> Result<Permit, Refused> {
         match opening {
-            Some(opening) => self.confirm_tab(id, window, opening, calls, Some(key)),
-            None => self.approve(id, window, self.0.host.pauses(), None, false, Some(key)),
+            Some(opening) => self.confirm_tab(id, window, opening, calls, plan),
+            None => self.approve(id, window, self.0.host.pauses(), None, false, plan),
         }
     }
 
     pub fn confirm(&self, id: &str, window: &str) -> Result<Permit, Refused> {
-        self.approve(id, window, self.0.host.pauses(), None, false, None)
+        self.approve(id, window, self.0.host.pauses(), None, false, Plan::single(None))
     }
     /// The same click, sent to a conversation that is open in another tab. A choice that is refused
     /// leaves the request waiting for another one.
     pub fn confirm_to(&self, id: &str, window: &str, opening: u64) -> Result<Permit, Refused> {
-        self.confirm_tab(id, window, opening, false, None)
+        self.confirm_tab(id, window, opening, false, Plan::single(None))
     }
     /// The same, and Maestro asks that tab for the person. Only Claude has a box that Maestro can read.
     pub fn confirm_calling(&self, id: &str, window: &str, opening: u64) -> Result<Permit, Refused> {
-        self.confirm_tab(id, window, opening, true, None)
+        self.confirm_tab(id, window, opening, true, Plan::single(None))
     }
-    fn confirm_tab(&self, id: &str, window: &str, opening: u64, calls: bool, key: Option<&str>) -> Result<Permit, Refused> {
+    fn confirm_tab(&self, id: &str, window: &str, opening: u64, calls: bool, plan: Plan<'_>) -> Result<Permit, Refused> {
         // Before reading the terms, which may take longer than a pause.
         let pauses = self.0.host.pauses();
         // This click never counts, even if the pause ends meanwhile. Another one may.
@@ -2047,7 +2107,7 @@ impl Control {
         if !asked.leads_to(&terms) {
             return Err(Refused::Changed);
         }
-        self.approve(id, window, pauses, Some((target, terms, opening)), calls, key)
+        self.approve(id, window, pauses, Some((target, terms, opening)), calls, plan)
     }
     /// The tab where Maestro may write for the person, if both tabs still have the access of the click. It reads
     /// the terms, so no lock may be held here. A loss is remembered for good, even if the access comes back. The
@@ -2098,7 +2158,7 @@ impl Control {
         }
         job.stop(&self.0)?;
         job.over().map_or(Ok(()), Err)?;
-        if !job.calls || job.message.is_some() || job.sent {
+        if job.round != 1 || !job.calls || job.message.is_some() || job.sent {
             return Err(Refused::Used);
         }
         job.calls = false;
@@ -2191,7 +2251,7 @@ impl Control {
         pauses: u64,
         choice: Option<(Target, Terms, u64)>,
         calls: bool,
-        key: Option<&str>,
+        plan: Plan<'_>,
     ) -> Result<Permit, Refused> {
         let (mut state, current) = self.enter(id)?;
         let now = self.0.clock.elapsed();
@@ -2210,8 +2270,20 @@ impl Control {
             return Err(Refused::Unconfirmed);
         }
         let review = job.terms.review.as_deref();
-        if review.map(|v| v.key.as_str()) != key || review.is_some_and(|v| v.files.is_empty()) {
+        if review.map(|v| v.key.as_str()) != plan.key || review.is_some_and(|v| v.files.is_empty()) {
             return Err(Refused::Changed);
+        }
+        if !(1..=ROUNDS).contains(&plan.rounds)
+            || plan.rounds > 1 && (review.is_none() || job.duo.origin_turn.is_none())
+            || plan.reverse && !has_analysis(&job.terms.question)
+        {
+            return Err(Refused::Invalid);
+        }
+        if plan.rounds > 1 && job.asker.as_ref().and_then(|a| a.turn()) != job.duo.origin_turn {
+            return Err(Refused::Turn);
+        }
+        if plan.rounds > 1 && (self.0.host.paused() || pauses != self.0.host.pauses()) {
+            return Err(Refused::Paused);
         }
         if choice.is_none() && review.is_some_and(|v| !v.quotable) {
             return Err(Refused::Invalid);
@@ -2240,6 +2312,13 @@ impl Control {
         if let Some((target, terms, _)) = choice {
             let asked = std::mem::replace(&mut job.terms, terms);
             job.first = Some((std::mem::replace(&mut job.target, target), asked));
+        }
+        if plan.reverse || plan.rounds > 1 {
+            job.first.get_or_insert_with(|| (job.target.clone(), job.terms.clone()));
+            if plan.reverse {
+                job.terms.roles.swap(0, 1);
+            }
+            job.terms.rounds = plan.rounds;
         }
         job.stage = Stage::Approved;
         job.since = now;
@@ -2280,7 +2359,7 @@ impl Control {
         }
     }
     /// A new round of the same terms, without another click.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only one round is offered for now"))]
+    #[cfg(test)]
     pub fn next(&self, id: &str, origin: &Origin) -> Result<Permit, Refused> {
         self.next_for(id, Caller::Instance(origin))
     }
@@ -2289,9 +2368,9 @@ impl Control {
         let now = self.0.clock.elapsed();
         let request = state.jobs.get(id).ok_or(Refused::Unknown)?;
         request.owned_by(caller)?;
-        let busy = state
-            .open(&request.origin, request.asker.as_ref(), &request.target, now)
-            .is_some();
+        let busy = state.jobs.iter().any(|(other, job)| {
+            other != id && job.open(now) && job.conflicts(&request.origin, request.asker.as_ref(), &request.target)
+        });
         let job = state.job(id)?;
         if let Some(reason) = job.over() {
             return Err(reason);
@@ -2314,6 +2393,19 @@ impl Control {
         }
         if self.0.host.paused() || job.held_by_pause(&*self.0.host) {
             return Err(Refused::Paused);
+        }
+        if job.duo.origin_turn.is_some() {
+            if let Some(reason) = job.continuation_error(&self.0) {
+                return Err(reason);
+            }
+            let question = job.clarification().ok_or(Refused::Invalid)?;
+            job.duo.first = job.timeline().pop();
+            job.duo.until = None;
+            job.duo.assessment = None;
+            job.terms.question = question;
+            job.delivery = None;
+            job.delivered = false;
+            job.reader = None;
         }
         job.round += 1;
         job.stage = Stage::Approved;
@@ -2355,7 +2447,7 @@ impl Control {
         if current.is_none() {
             return Err(Refused::Unconfirmed);
         }
-        if self.0.host.paused() || job.held_by_pause(&*self.0.host) {
+        if job.return_paused(&*self.0.host) {
             return Err(Refused::Paused);
         }
         Ok(text.clone())
@@ -2370,20 +2462,28 @@ impl Control {
             let (_state, current) = self.enter(id)?;
             current.ok_or(Refused::Unconfirmed)?;
         }
-        self.ready_to_return(id, caller, revision)
+        self.ready_to_return(id, caller, revision, None)
     }
     /// The HTTP thread may have waited after collection. Only memory under the calls lock.
-    pub fn ready_to_return(&self, id: &str, caller: Caller<'_>, revision: u64) -> Result<(), Refused> {
+    pub fn ready_to_return(&self, id: &str, caller: Caller<'_>, revision: u64, round: Option<u8>) -> Result<(), Refused> {
         let mut state = self.state();
         let job = state.job(id)?;
         job.owned_by(caller)?;
         if let Some(reason) = job.over() {
             return Err(reason);
         }
-        if job.stage != Stage::Closed(Status::Done) || job.answer.is_none() {
+        // Replaying a delivered report in its conversation is not a continuation of the original turn.
+        if job.delivery != Some(Delivery::Returned)
+            && job.terms.rounds > 1
+            && job.duo.origin_turn.is_some()
+            && let Some(reason) = job.continuation_error(&self.0)
+        {
+            return Err(reason);
+        }
+        if job.stage != Stage::Closed(Status::Done) || job.answer.is_none() || round.is_some_and(|r| r != job.round) {
             return Err(Refused::NotReady);
         }
-        if self.0.host.paused() || job.held_by_pause(&*self.0.host) {
+        if job.return_paused(&*self.0.host) {
             return Err(Refused::Paused);
         }
         if revision != self.0.host.revision() {
@@ -2391,16 +2491,22 @@ impl Control {
         }
         Ok(())
     }
-    pub fn delivery(&self, id: &str, status: Delivery) -> bool {
+    pub fn delivery(&self, id: &str, round: u8, status: Delivery) -> bool {
         let mut state = self.state();
         let Ok(job) = state.job(id) else { return false };
-        if job.forgotten
+        if job.forgotten || job.round != round
             || job.delivery == Some(Delivery::Returned)
             || (job.delivery == Some(Delivery::Uncertain) && status != Delivery::Returned)
         {
             return false;
         }
         job.delivery = Some(status);
+        if status != Delivery::Returned && job.between_rounds() {
+            job.stopped = Some(match status {
+                Delivery::Kept(reason) => reason,
+                _ => Refused::Unconfirmed,
+            });
+        }
         true
     }
     /// On a reload these tabs must survive the next session autosave, even with resume disabled.
@@ -2442,6 +2548,9 @@ impl Control {
                 cause: job.cause,
             });
         Some(View {
+            round: job.round,
+            timeline: if content.is_some() { job.timeline() } else { vec![] },
+            pending: job.between_rounds(),
             stage: job.stage,
             delivery: job.answer.as_ref().and(job.delivery),
             from: job.origin.scope.agent,
@@ -2464,17 +2573,24 @@ impl Control {
         let job = state.job(id).ok()?;
         job.lapse(&self.0);
         Some(Phase {
+            round: job.round,
+            pending: job.between_rounds(),
             stage: job.stage,
             held: job.held,
             reason: job.ended(),
         })
     }
-    /// The agent gave up. After the click, only the person stops it.
+    /// A single run survives the caller. A pair needs the last waiting call for its assessment.
     pub fn withdraw(&self, id: &str) {
-        if let Ok(job) = self.state().job(id)
-            && job.stage == Stage::Proposed
-        {
+        let mut state = self.state();
+        let Ok(job) = state.job(id) else { return };
+        if job.stage == Stage::Proposed {
             job.discard(Refused::Cancelled);
+        } else if job.round == 1 && job.terms.rounds == 2 && job.delivery != Some(Delivery::Returned) {
+            job.stopped.get_or_insert(Refused::Cancelled);
+            if job.stage == Stage::Approved {
+                job.discard(Refused::Cancelled);
+            }
         }
     }
     /// The person closed the tab. Everything about it goes away, but a run keeps its slot, hidden, until
@@ -2490,6 +2606,7 @@ impl Control {
             job.stopped.get_or_insert(Refused::Cancelled);
             job.forgotten = true;
             job.answer = None;
+            job.duo = duo::Duo::default();
             job.gaps.clear();
             job.held
         });
@@ -2712,13 +2829,13 @@ impl Permit {
                 .ok_or(Refused::Expired)
         };
         timely()?;
-        let (target, pauses) = {
+        let (target, pauses, duo) = {
             // It may have waited for another use of the disk. Stopped meanwhile, it spends nothing.
             let mut state = self.control.state();
             let job = state.job(&self.id)?;
             job.stop(&self.control.0)?;
             job.over().map_or(Ok(()), Err)?;
-            (job.target.clone(), job.pauses)
+            (job.target.clone(), job.pauses, job.terms.rounds == 2 && job.duo.origin_turn.is_some())
         };
         let ledger = match ledger {
             Some(ledger) => ledger,
@@ -2726,6 +2843,15 @@ impl Permit {
         };
         ledger.reserve(row, || {
             timely()?;
+            if duo {
+                // Opening or reading the record can block. Count nothing until the same version,
+                // both conversations, active calls, pause and deadline have survived that wait.
+                let (mut state, current) = self.control.enter(&self.id)?;
+                let job = state.job(&self.id)?;
+                job.stop(&self.control.0)?;
+                job.deliverable(current.as_ref())?;
+                return timely();
+            }
             if !target.active() {
                 return Err(Refused::Revoked);
             }
@@ -2829,6 +2955,12 @@ impl Running {
         };
         job.stage = Stage::Closed(status);
         if status == Status::Done {
+            if job.duo.origin_turn.is_some() && job.gaps.is_empty() && job.over().is_none() {
+                job.duo.until = Some(self.control.elapsed() + CLICK);
+                if job.round == 1 && job.terms.rounds > 1 {
+                    job.duo.tab_call = recipient.cloned();
+                }
+            }
             let tab = job.origin.scope.tab.clone();
             state.jobs.retain(|id, j| *id == self.id || j.origin.scope.tab != tab);
         }

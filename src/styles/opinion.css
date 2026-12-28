@@ -63,3 +63,6 @@
 .opinion-files summary { cursor: pointer; }
 .opinion-files pre { max-height: 14rem; overflow: auto; background: var(--bg); white-space: pre-wrap; padding: var(--space-2); margin: var(--space-1) 0; border-radius: var(--radius); font-size: var(--text-sm); }
 .opinion-files details + details, .opinion-files details > div { margin-top: var(--space-2); }
+.opinion-round { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.opinion-round + .opinion-round { border-top: 1px solid var(--border); padding-top: var(--space-4); }
+.opinion-round h4 { color: var(--text-secondary); font-size: var(--text-sm); }

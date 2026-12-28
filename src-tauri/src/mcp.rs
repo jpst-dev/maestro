@@ -447,7 +447,11 @@ pub(crate) fn serve(server: Arc<tiny_http::Server>, state: McpState, call: ToolC
                     answer
                 }
                 crate::agent_consult::GET => consultations.read(&origin, &msg["id"], args, &msg["params"]["_meta"]),
-                crate::agent_consult::REPLY => consultations.reply(&origin, args, &msg["params"]["_meta"]),
+                crate::agent_consult::REPLY => {
+                    let (answer, receipt) = consultations.reply(&origin, &msg["id"], args, &msg["params"]["_meta"]);
+                    returning = receipt;
+                    answer
+                }
                 _ => call(&origin, tool, args),
             };
             match handle_rpc(&msg, consultations.offers(&origin).then_some(origin.scope.agent), run) {
