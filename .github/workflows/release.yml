@@ -6,10 +6,11 @@ name: Release
 #
 # Atualização automática: com o segredo TAURI_SIGNING_PRIVATE_KEY (e
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD, se a chave tiver senha), o build assina os
-# pacotes e o job "updater" monta latest.json (Maestro) e latest-me.json
-# (ME.Maestro) na mesma release. O app só enxerga a versão nova depois que o
-# rascunho é publicado. A chave pública vai em plugins.updater.pubkey do
-# src-tauri/tauri.conf.json.
+# pacotes e o job "updater" monta o latest.json na mesma release. O app só
+# enxerga a versão nova depois que o rascunho é publicado. A chave pública vai em
+# plugins.updater.pubkey do src-tauri/tauri.conf.json.
+#
+# Só a edição pessoal sai daqui. O ME.Maestro é distribuído fora deste repositório.
 #
 # Canal Beta (rodar manualmente com canal = beta, normalmente na branch develop):
 # a versão vira <versão do tauri.conf.json>-beta.N sem precisar de PR de versão
@@ -31,7 +32,7 @@ on:
         default: estavel
 
 jobs:
-  # Cria o rascunho uma vez só. Sem isso, os 6 builds em paralelo podiam criar
+  # Cria o rascunho uma vez só. Sem isso, os builds em paralelo podiam criar
   # cada um o seu rascunho da mesma versão (aconteceu na v0.1.1) e os arquivos
   # ficavam espalhados.
   release:
@@ -81,7 +82,7 @@ jobs:
           if [ -z "$id" ]; then
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
               -f name="Maestro $tag" -F draft=true -F prerelease="$([ "$CANAL" = "beta" ] && echo true || echo false)" \
-              -f body="$([ "$CANAL" = "beta" ] && echo "Versão de teste (canal Beta). Pode ter defeitos. Para receber as próximas betas pelo app: Configurações › Sobre › Canal de atualização › Beta." || echo "Baixe o instalador do seu sistema abaixo. ME.Maestro é a edição da ME (ME.PRO e GitLab da empresa já configurados).")" \
+              -f body="$([ "$CANAL" = "beta" ] && echo "Versão de teste (canal Beta). Pode ter defeitos. Para receber as próximas betas pelo app: Configurações › Sobre › Canal de atualização › Beta." || echo "Baixe o instalador do seu sistema abaixo.")" \
               --jq .id)
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
@@ -95,7 +96,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Maestro (genérico)
           - platform: macos-latest
             args: --target aarch64-apple-darwin
           - platform: macos-latest
@@ -104,11 +104,6 @@ jobs:
             args: ""
           - platform: windows-latest
             args: ""
-          # ME.Maestro (edição da empresa): mesmo código, src-tauri/tauri.me.conf.json
-          - platform: windows-latest
-            args: --config src-tauri/tauri.me.conf.json
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin --config src-tauri/tauri.me.conf.json
     runs-on: ${{ matrix.platform }}
     env:
       HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
@@ -158,7 +153,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.release.outputs.id }}
-          # As duas edições vão na mesma release: o job "updater" monta um json para cada.
+          # O job "updater" monta o json depois que todos os sistemas terminam.
           uploadUpdaterJson: false
           args: ${{ matrix.args }}${{ env.HAS_UPDATER_KEY == 'true' && ' --config src-tauri/tauri.updater.conf.json' || '' }}${{ needs.release.outputs.beta == 'true' && ' --config src-tauri/tauri.beta.conf.json' || '' }}
 
@@ -176,7 +171,7 @@ jobs:
         if: env.HAS_UPDATER_KEY == 'true'
         with:
           node-version: 22
-      - name: latest.json de cada edição
+      - name: latest.json
         if: env.HAS_UPDATER_KEY == 'true'
         shell: bash
         env:

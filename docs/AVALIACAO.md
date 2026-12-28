@@ -2,7 +2,7 @@
 
 A ideia é acompanhar duas tarefas em paralelo, descobrir qual precisa de uma decisão e conferir uma alteração sem publicar nada. Comece pela simulação. Para avaliar o aplicativo, use um repositório de teste que você possa compartilhar com o Claude Code.
 
-[Voltar ao projeto](../README.md) · [Última release](https://github.com/jpst-dev/maestro/releases/latest) · [Recursos em detalhe](RECURSOS.md)
+[Voltar ao projeto](../README.md) · [Recursos em detalhe](RECURSOS.md)
 
 ## 1. Conhecer o fluxo sem instalar
 
@@ -12,16 +12,9 @@ No [Quadro da vitrine](../site/src/assets/prints/03-quadro.png), há três pend�
 
 Para navegar pela interface completa com dados fictícios, siga as [instruções da vitrine local](../README.md#executar-a-vitrine-local). Essa etapa dispensa credenciais e acesso ao ambiente da empresa.
 
-## 2. Escolher o instalador
+## 2. Instalar
 
-Abra os **Assets** da [última release](https://github.com/jpst-dev/maestro/releases/latest). Os nomes da edição da equipe começam com **`ME.Maestro_`**. A edição Maestro também aparece na lista e usa dados separados.
-
-| Ambiente | Arquivo da edição ME |
-| --- | --- |
-| Windows x64 | `ME.Maestro_…_x64-setup.exe` ou `ME.Maestro_…_x64_en-US.msi`, conforme orientação da TI |
-| macOS com Apple Silicon | `ME.Maestro_…_aarch64.dmg` |
-
-Os arquivos `.sig` e `.json` servem à atualização. Em equipamento corporativo, use o método de instalação autorizado. Se houver bloqueio, consulte a TI.
+Peça o instalador ao responsável pelo ME.Maestro na equipe. As releases deste repositório publicam só o Maestro, que usa dados separados. Em equipamento corporativo, use o método de instalação autorizado. Se houver bloqueio, consulte a TI.
 
 Abra o ME.Maestro e confira [a verificação de ambiente](../site/src/assets/prints/06-primeiro-uso.png). Você precisa de Git, Git Bash no Windows e Claude Code autenticado. **As sessões reais consomem a cota da conta do Claude.** Os endereços de ME.PRO e GitLab vêm configurados, mas o acesso depende da rede e das permissões da sua conta. Deixe essas conexões para depois se quiser testar apenas com Git local.
 

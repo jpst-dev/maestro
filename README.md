@@ -31,7 +31,7 @@ Para executar sessões reais, instale o **Git** e o **Claude Code** e faça logi
 | Edição | Quando usar | Instalação |
 | --- | --- | --- |
 | **Maestro** | Projetos com GitHub, GitLab ou Jira, ou só um repositório local | [Windows, macOS e Linux](https://jpst-dev.github.io/maestro/#instalar) |
-| **ME.Maestro** | Time da ME, com os endereços de ME.PRO e GitLab da empresa pré-configurados | [Roteiro de avaliação e instaladores](docs/AVALIACAO.md) |
+| **ME.Maestro** | Time da ME, com os endereços de ME.PRO e GitLab da empresa pré-configurados | Instalador com o responsável na equipe · [Roteiro de avaliação](docs/AVALIACAO.md) |
 
 As edições têm dados separados. Instalar a edição da ME não concede acesso aos serviços da empresa. Em uma máquina corporativa, siga o canal de instalação da TI.
 

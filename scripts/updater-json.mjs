@@ -1,7 +1,8 @@
-// Monta o latest.json de cada edição (Maestro e ME.Maestro) a partir dos
-// arquivos de uma release do GitHub e envia para a mesma release. O
-// atualizador do app lê .../releases/latest/download/latest.json (ou
-// latest-me.json). Uso no CI (precisa de GH_TOKEN e GITHUB_REPOSITORY):
+// Monta o latest.json do Maestro a partir dos arquivos de uma release do GitHub
+// e envia para a mesma release. O atualizador do app lê
+// .../releases/latest/download/latest.json. As releases antigas também têm
+// arquivos do ME.Maestro, que não é mais publicado aqui: eles ficam de fora.
+// Uso no CI (precisa de GH_TOKEN e GITHUB_REPOSITORY):
 //   node scripts/updater-json.mjs <tag>              estável: json na própria release (rascunho)
 //   node scripts/updater-json.mjs <tag> --beta       beta: publica a release como pre-release e
 //                                                    atualiza o canal Beta
@@ -9,9 +10,9 @@
 //                                                    para o canal Beta, se for mais nova
 //
 // Canal Beta: release fixa `canal-beta` (pre-release, nunca vira "latest") com
-// latest-beta.json e latest-me-beta.json. O app no canal Beta lê esses arquivos
-// (src-tauri/src/update.rs, beta_endpoint). Eles apontam sempre para a versão
-// mais nova, beta ou estável, então quem testa também recebe a estável.
+// latest-beta.json. O app no canal Beta lê esse arquivo (src-tauri/src/update.rs,
+// beta_endpoint). Ele aponta sempre para a versão mais nova, beta ou estável,
+// então quem testa também recebe a estável.
 
 /** Qual arquivo da release atende cada plataforma do atualizador. */
 const PLATFORMS = {
@@ -39,10 +40,9 @@ export function manifest(assets, sigs, o) {
   return { version: o.version, notes: o.notes ?? "", pub_date: o.date ?? new Date().toISOString(), platforms };
 }
 
-/** Edições: prefixo dos arquivos (productName com espaço virando ponto) e nome do json. */
+/** Edições publicadas aqui: prefixo dos arquivos (productName com espaço virando ponto) e nome do json. */
 export const EDITIONS = [
   { prefix: "Maestro", file: "latest.json", beta: "latest-beta.json" },
-  { prefix: "ME.Maestro", file: "latest-me.json", beta: "latest-me-beta.json" },
 ];
 
 /** Release fixa do canal Beta. */

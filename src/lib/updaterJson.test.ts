@@ -15,16 +15,14 @@ const sigs = Object.fromEntries(assets.filter((a) => !a.name.endsWith(".msi")).m
 const o = { repo: "dono/repo", tag: "v0.2.0", version: "0.2.0", date: "2026-12-08T00:00:00Z" };
 
 describe("latest.json do atualizador", () => {
-  it("separa as edições pelo prefixo e usa o instalador NSIS no Windows", () => {
+  it("ignora os arquivos do ME.Maestro e usa o instalador NSIS no Windows", () => {
     const m = manifest(assets, sigs, { ...o, prefix: EDITIONS[0].prefix });
     expect(Object.keys(m.platforms).sort()).toEqual(["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"]);
     expect(m.platforms["windows-x86_64"]).toEqual({
       signature: "sig-Maestro_0.2.0_x64-setup.exe",
       url: "https://github.com/dono/repo/releases/download/v0.2.0/Maestro_0.2.0_x64-setup.exe",
     });
-    const me = manifest(assets, sigs, { ...o, prefix: EDITIONS[1].prefix });
-    expect(Object.keys(me.platforms).sort()).toEqual(["darwin-aarch64", "windows-x86_64"]);
-    expect(me.platforms["windows-x86_64"].url).toContain("ME.Maestro_0.2.0_x64-setup.exe");
+    expect(JSON.stringify(m)).not.toContain("ME.Maestro");
   });
   it("arquivo sem assinatura fica de fora", () => {
     const m = manifest(assets, {}, { ...o, prefix: "Maestro" });
@@ -47,7 +45,7 @@ describe("canal Beta", () => {
     expect(nextBeta("0.5.0", ["v0.5.0-beta.10", "v0.5.0-beta.9"])).toBe("0.5.0-beta.11");
   });
 
-  it("cada edição tem o seu json do canal Beta", () => {
-    expect(EDITIONS.map((e: { beta: string }) => e.beta)).toEqual(["latest-beta.json", "latest-me-beta.json"]);
+  it("só a edição pessoal é publicada, com o seu json do canal Beta", () => {
+    expect(EDITIONS).toEqual([{ prefix: "Maestro", file: "latest.json", beta: "latest-beta.json" }]);
   });
 });

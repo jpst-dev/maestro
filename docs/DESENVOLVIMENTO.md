@@ -37,11 +37,11 @@ O que muda por edição fica em `src/lib/edition.ts` (valores do app) e `src-tau
 
 ## Instaladores para o time
 
-Quem vai instalar uma versão publicada pode consultar o [guia de avaliação](AVALIACAO.md). Para preparar uma nova versão, siga os passos abaixo.
+A release deste repositório publica só o Maestro. O ME.Maestro é distribuído fora daqui, e as versões antigas dele continuam nas releases em que saíram. Para preparar uma nova versão, siga os passos abaixo.
 
 1. Sincronize a versão em `src-tauri/tauri.conf.json`, `package.json` e `src-tauri/Cargo.toml`, incluindo os arquivos de lock correspondentes.
-2. Execute o [workflow Release](../.github/workflows/release.yml) no commit aprovado ou envie a tag correspondente. O workflow usa a versão de `tauri.conf.json` e reúne as duas edições no mesmo rascunho.
-3. Revise os instaladores, as assinaturas e os dois manifestos antes de publicar. Para validar em ambiente corporativo, use o canal aceito pela TI. Se o sistema bloquear a instalação, registre o aviso e confirme a política aplicável com a TI.
+2. Execute o [workflow Release](../.github/workflows/release.yml) no commit aprovado ou envie a tag correspondente. O workflow usa a versão de `tauri.conf.json` e reúne os instaladores de todos os sistemas em um rascunho.
+3. Revise os instaladores, as assinaturas e o `latest.json` antes de publicar. Para validar em ambiente corporativo, use o canal aceito pela TI. Se o sistema bloquear a instalação, registre o aviso e confirme a política aplicável com a TI.
 
 ### Branches, beta e correção urgente
 
@@ -51,11 +51,11 @@ Quem vai instalar uma versão publicada pode consultar o [guia de avaliação](A
 - **Versão estável:** PR `develop → main` com a versão nova nos três arquivos, depois o workflow Release na `main` com canal = estavel, como antes. Ao publicar o rascunho, o job `canal-beta` leva a versão para quem está no Beta também.
 - **Correção urgente:** branch a partir da `main`, PR para a `main`, versão de patch e release estável. Depois, um PR `main → develop` para a correção não se perder.
 
-Para testar, a pessoa escolhe **Configurações › Suporte › Canal de atualização › Beta**. O app passa a ler `latest-beta.json` (ou `latest-me-beta.json`) da release `canal-beta`, que aponta sempre para a versão mais nova, beta ou estável. Quem instala uma beta direto pelo instalador já fica no Beta. Voltar para o Estável não volta a versão: o app só atualiza de novo quando sair uma estável mais nova que a beta instalada.
+Para testar, a pessoa escolhe **Configurações › Suporte › Canal de atualização › Beta**. O app passa a ler `latest-beta.json` da release `canal-beta`, que aponta sempre para a versão mais nova, beta ou estável. Quem instala uma beta direto pelo instalador já fica no Beta. Voltar para o Estável não volta a versão: o app só atualiza de novo quando sair uma estável mais nova que a beta instalada.
 
 ### Atualização automática
 
-O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` (Maestro) ou `latest-me.json` (ME.Maestro) da última release publicada deste repositório. Quando acha, o pé da lateral mostra "Atualizar para X". O app só baixa depois que você confirma, confere a assinatura, instala e reinicia. Por padrão, as abas voltam pausadas e a sessão é retomada ao abrir a aba. Em **Configurações › Suporte**, confira a versão e clique em **Procurar atualização**.
+O app procura versão nova ao abrir e a cada 6 horas, no `latest.json` da última release publicada deste repositório. Quando acha, o pé da lateral mostra "Atualizar para X". O app só baixa depois que você confirma, confere a assinatura, instala e reinicia. Por padrão, as abas voltam pausadas e a sessão é retomada ao abrir a aba. Em **Configurações › Suporte**, confira a versão e clique em **Procurar atualização**.
 
 Para ligar, uma vez só:
 
@@ -64,7 +64,7 @@ Para ligar, uma vez só:
 3. Cole o conteúdo de `maestro.key.pub` em `plugins.updater.pubkey` do `src-tauri/tauri.conf.json`.
 4. O repositório precisa ser público, porque o app baixa sem login.
 
-Daí em diante, cada release assina os pacotes e envia os dois `latest*.json`. No Linux, só o AppImage se atualiza sozinho.
+Daí em diante, cada release assina os pacotes e envia o `latest.json`. Um ME.Maestro instalado a partir das releases antigas não recebe mais versões por aqui. Depois da próxima estável, a procura automática dele falha sem aviso, e a manual mostra o erro. No Linux, só o AppImage se atualiza sozinho.
 
 ### Log e suporte
 
