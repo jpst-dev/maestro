@@ -328,11 +328,15 @@ pub fn handle_rpc(msg: &Value, consult: Option<Agent>, call: impl FnOnce(&str, &
     match method {
         "initialize" => {
             let version = msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
+            let mut instructions = String::from("Ferramentas do Maestro, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees.");
+            if consult.is_some() {
+                instructions.push_str(" Quando a mensagem for “Atenda a consulta do Maestro”, com ou sem código, chame get_agent_request e responda no mesmo turno com reply_agent. O código só identifica o pedido.");
+            }
             ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {}, "prompts": {} },
                 "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Ferramentas do Maestro, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees."
+                "instructions": instructions
             }))
         }
         "ping" => ok(json!({})),
@@ -573,6 +577,34 @@ pub fn mcp_respond(state: State<'_, McpState>, window: tauri::WebviewWindow, req
 mod tests {
     use super::*;
     use crate::mcp_identity::Lease;
+
+    #[test]
+    fn consultation_instructions_only_in_enabled_sessions() {
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize"});
+        let instructions = |agent| handle_rpc(&init, agent, |_, _| unreachable!()).unwrap()["result"]["instructions"].clone();
+        let base = "Ferramentas do Maestro, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees.";
+        assert_eq!(instructions(None), base);
+        let enabled = format!("{base} Quando a mensagem for “Atenda a consulta do Maestro”, com ou sem código, chame get_agent_request e responda no mesmo turno com reply_agent. O código só identifica o pedido.");
+        for agent in [Agent::Claude, Agent::Codex] {
+            assert_eq!(instructions(Some(agent)), enabled);
+        }
+    }
+
+    #[test]
+    fn consultation_metadata_only_loads_the_two_response_tools_up_front() {
+        let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        for agent in [Agent::Claude, Agent::Codex] {
+            let response = handle_rpc(&list, Some(agent), |_, _| unreachable!()).unwrap();
+            let tools = response["result"]["tools"].as_array().unwrap();
+            let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+            assert!(tool("ask_agent").get("_meta").is_none());
+            for name in ["get_agent_request", "reply_agent"] {
+                assert_eq!(tool(name)["_meta"], json!({
+                    "anthropic/maxResultSizeChars": 500_000, "anthropic/alwaysLoad": true
+                }), "{name}");
+            }
+        }
+    }
 
     #[test]
     fn protocolo_basico() {

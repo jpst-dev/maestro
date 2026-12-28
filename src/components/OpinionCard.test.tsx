@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { callTab } from "../lib/consultationCall";
 import { ConsultationBook, tabPlace, type Consultation, type ConsultationPage } from "../lib/consultations";
 import type { Session } from "../types";
 import { InboxOpinion } from "./OpinionCard";
@@ -231,6 +232,65 @@ it("tells before the click that Maestro calls a tab of Claude, and that the pers
   const codex = await view("Codex");
   expect(codex).toMatch(/>Autorizar uma consulta</);
   expect(codex).toMatch(/você envia[\s\S]*Atenda a consulta do Maestro/i);
+});
+
+it.each(["event first", "response first", "Enter refused"])("shows the actual Enter outcome across a consultation change: %s", async order => {
+  const offer: Consultation = { ...request, tabs: [{ opening: 7, tab: "b", agent: "Claude", busy: false }] };
+  const typed: Consultation = { ...claudeTab, call: "typed" };
+  const sent: Consultation = { ...claudeTab, call: "sent" };
+  const page = (item: Consultation): ConsultationPage => ({ requests: [item], used: 1, limit: 10, history: [], record: null });
+  const reads: ((item: Consultation) => void)[] = [];
+  let current: Consultation | undefined = offer;
+  const book: ConsultationBook = new ConsultationBook(async command => {
+    if (command === "consultation_confirm") return { started: true, retry: false, reason: null, cause: null };
+    if (command !== "consultation_view") throw new Error(command);
+    return current ? page(current) : new Promise<ConsultationPage>(resolve => reads.push(item => resolve(page(item))));
+  }, (tab, id, stopped) => callTab(tab, id, {
+    same: () => true, asks: () => false, draft: () => false, shown: () => 1,
+    text: () => "Atenda a consulta do Maestro. Código 7K3Q9FXDMB4T2W.",
+  }, async command => {
+    if (command === "consultation_call") {
+      current = typed;
+      await book.refresh("a", true);
+    } else if (command === "consultation_enter") {
+      current = undefined;
+      if (order === "Enter refused") throw "notReady";
+    }
+  }, stopped));
+  book.sync(new Map([["a", "project"]]));
+  await book.refresh("a");
+  book.pick("a", "one", 7);
+
+  const titles: string[] = [];
+  const after: Consultation["call"][] = [];
+  book.subscribe(() => {
+    const entry = book.snapshot().get("a")!;
+    const active = entry.page?.requests[0];
+    if (active?.running && !entry.sending) after.push(active.call);
+    const html = renderToStaticMarkup(<OpinionPanel tab="a" book={book} entry={entry} paused={false}
+      onTerminal={() => {}} tabs={{ title: () => "Checkout", open: () => {} }} />);
+    const title = html.match(/<h3[^>]*>([^<]+)<\/h3>/)?.[1];
+    if (title && title !== titles[titles.length - 1]) titles.push(title);
+  });
+  vi.useFakeTimers();
+  try {
+    const click = book.act("a", "one", "confirm");
+    await vi.advanceTimersByTimeAsync(200);
+    // consultation://changed can invalidate act's read before its response arrives.
+    const changed = order === "event first" ? book.refresh("a", true) : undefined;
+    reads[0](typed);
+    await click;
+    const next = changed ?? book.refresh("a", true);
+    reads[1](order === "Enter refused" ? typed : sent);
+    await next;
+  } finally {
+    vi.useRealTimers();
+  }
+  const calling = titles.indexOf("Chamando a outra aba");
+  expect(calling).toBeGreaterThanOrEqual(0);
+  const refused = order === "Enter refused";
+  expect(titles.slice(calling + 1)).toEqual([refused ? "Falta enviar na outra aba" : "Pedido enviado à outra aba"]);
+  expect(after).not.toContain(refused ? "sent" : "typed");
 });
 
 it("follows the call and only asks for the person when the other tab needs it", () => {

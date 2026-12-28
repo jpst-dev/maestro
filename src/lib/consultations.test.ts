@@ -775,6 +775,23 @@ it("keeps the stop in the inbox from the click to the Enter, whatever fails in b
   }
 });
 
+it("uses the confirmed Enter only for a running call without a more recent outcome", async () => {
+  for (const call of [null, undefined, "typed", "heard", "missed"] as const) {
+    const active: Consultation = { ...request, agent: "Claude", tab: "b", stage: "running", running: true, calls: true, call };
+    let now = page(offering);
+    const book = new ConsultationBook(async command => command === "consultation_view" ? now : { started: true },
+      async () => { now = page(prior, active); return "sent"; });
+    book.sync(new Map([["a", "project"]]));
+    await book.refresh("a");
+    book.pick("a", "new", 7);
+    await book.act("a", "new", "confirm");
+    const items = book.snapshot().get("a")!.page!.requests;
+    expect(items[0]).toBe(prior);
+    expect(items[1].call).toBe(call === "heard" || call === "missed" ? call : "sent");
+    expect(active.call).toBe(call);
+  }
+});
+
 it("leaves the inbox after the Enter, even when nothing can be read", async () => {
   let fails = false;
   const book = new ConsultationBook(async command => {

@@ -400,9 +400,16 @@ export class ConsultationBook {
     await this.refresh(tab);
     const current = this.pages.get(tab);
     if (current?.[key] !== id) return;
-    const active = current.page?.requests.find(r => r.id === id);
-    // Without a new read, only the click knows that the Enter went.
-    this.update(tab, { ...(pressed && !current.page ? { signal: undefined } : {}), [key]: undefined, reply: active && (!active.running || cancel) ? reply : undefined, ...(cancel ? {} : { uncalled }) });
+    let page = current.page;
+    const active = page?.requests.find(r => r.id === id);
+    // A change event can supersede our read and leave the pre-Enter page in the panel.
+    if (pressed && page && active?.stage === "running" && (active.call == null || active.call === "typed")) {
+      page = { ...page, requests: page.requests.map(r => r === active ? { ...r, call: "sent" } : r) };
+    }
+    this.update(tab, {
+      page, ...(pressed && !page ? { signal: undefined } : {}), [key]: undefined,
+      reply: active && (!active.running || cancel) ? reply : undefined, ...(cancel ? {} : { uncalled }),
+    });
   }
 
   /** Another click, when Maestro wrote nothing there: from here on the person asks the other tab. */
