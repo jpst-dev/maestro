@@ -72,6 +72,266 @@ fn reply_later(tab: &Tab, turn: &str, text: &str, answer: &str) -> Call {
 }
 
 #[test]
+fn a_single_round_cannot_be_authorized_after_the_origin_stops() {
+    for agent in AGENTS {
+        let b = Bench::new();
+        let a = b.talk("tab-a", agent, "a");
+        let dest = b.talk("tab-b", Agent::Claude, "b");
+        a.prompt("origin", "Confira o cálculo.");
+        let call = pending(&a, "origin", TOOL, asking());
+        let id = b.proposed("tab-a");
+        let opening = b.opening("tab-a", &dest.id).0;
+        a.hook("Stop", "origin");
+        let click = b.consultations().confirm_calling(&id, "main", opening);
+        assert_eq!(click.err(), Some(Refused::OriginTurn));
+        assert_eq!(b.seen("tab-a")["stage"], "discarded");
+        assert_eq!(b.seen("tab-a")["reason"], "originTurn");
+        let (ok, text) = call.answer();
+        assert!(!ok && text.contains("turno da aba de origem"), "{text}");
+        assert_eq!((b.starts(), b.typed(), b.record()), (0, 0, None));
+    }
+}
+
+#[test]
+fn a_new_origin_turn_without_stop_cannot_approve_an_isolated_proposal() {
+    let b = Bench::new();
+    let a = b.talk("tab-a", Agent::Claude, "a");
+    a.prompt("origin", "Confira o cálculo.");
+    let call = pending(&a, "origin", TOOL, asking());
+    let id = b.proposed("tab-a");
+    a.prompt("next", "Outro pedido.");
+    assert_eq!(b.confirm(&id).err(), Some(Refused::OriginTurn));
+    assert!(!call.answer().0);
+    assert_eq!(b.seen("tab-a")["stage"], "discarded");
+    assert_eq!((b.starts(), b.record()), (0, None));
+}
+
+#[test]
+fn same_turn_message_keeps_the_duo_card_until_stop_even_without_a_click() {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.talk("tab-a", Agent::Codex, "a");
+    let dest = b.talk("tab-b", Agent::Codex, "b");
+    a.prompt("origin", "Confira o cálculo.");
+    let call = pending(&a, "origin", TOOL, invoice_of(&["src/discount.ts"]));
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    let opening = b.opening("tab-a", &dest.id).0;
+    a.prompt("origin", "Responda só OK.");
+    let card = b.seen("tab-a");
+    assert_eq!(card["stage"], "proposed");
+    assert_eq!(card["id"], id);
+    assert_eq!(card["content"]["review"]["key"], key);
+    assert!(call.open());
+    a.hook("Stop", "origin");
+    let card = b.seen("tab-a");
+    assert_eq!(card["stage"], "discarded");
+    assert_eq!(card["reason"], "originTurn");
+    let plan = Plan { key: Some(&key), rounds: 2, reverse: false };
+    let click = b.desk().control.confirm_plan(&id, "main", Some(opening), false, plan);
+    assert_eq!(click.err(), Some(Refused::OriginTurn));
+    assert!(!call.answer().0);
+    assert_eq!((b.starts(), b.typed(), b.record()), (0, 0, None));
+}
+
+// Keep the first click waiting, then free the task or both slots before the retry.
+fn retry_origin(busy: Refused, to_tab: bool, event: &str) {
+    let b = Bench::new();
+    let a = b.talk("tab-a", Agent::Codex, "a");
+    let dest = to_tab.then(|| b.talk("tab-b", Agent::Codex, "b"));
+    let mut occupied = Vec::new();
+    for tab in if busy == Refused::Full { &["tab-c", "tab-d"][..] } else { &["tab-c"][..] } {
+        let folder = if busy == Refused::Full { b.dir.join(tab) } else { b.folder.clone() };
+        fs::create_dir_all(&folder).unwrap();
+        let sim = b.another();
+        let (call, _) = b.running(&b.tab_in(tab, Agent::Claude, &folder));
+        occupied.push((sim, call));
+    }
+    let next = b.another();
+    a.prompt("origin", "Confira o cálculo.");
+    let call = pending(&a, "origin", TOOL, asking());
+    let id = b.proposed("tab-a");
+    let click = match &dest {
+        Some(tab) => b.send_to("tab-a", &tab.id).1,
+        None => b.confirm(&id),
+    }.unwrap();
+    assert_eq!((click.started, click.retry, click.reason), (false, true, Some(busy)));
+    let used = occupied.len();
+    for (sim, other) in occupied {
+        sim.says([Line(ANSWER), Exit(true)]);
+        assert!(other.answer().0);
+    }
+    b.over();
+    let before = b.record();
+    assert_eq!(b.page("tab-a")["used"], used);
+    match event {
+        "stop" => a.hook("Stop", "origin"),
+        "next" => a.prompt("next", "Outro pedido."),
+        "same" => a.prompt("origin", "Responda só OK."),
+        "checking" => *b.fake.lock().unwrap() = |fake| fake.patient = true,
+        _ => unreachable!(),
+    }
+    let retry = if event == "checking" {
+        let checks = || next.steps().iter().filter(|step| **step == "check").count();
+        let before = checks();
+        std::thread::scope(|s| {
+            let retry = s.spawn(|| b.consultations().retry(&id, "main"));
+            until("the check before reserving", || checks() > before);
+            a.hook("Stop", "origin");
+            b.desk().control.phase(&id);
+            retry.join().unwrap()
+        })
+    } else {
+        b.consultations().retry(&id, "main")
+    };
+    if event == "same" {
+        assert!(retry.unwrap().started);
+        if let Some(dest) = &dest {
+            dest.prompt("review", PHRASE);
+            let reference = dest.read();
+            assert!(dest.reply(&reference, ANSWER).0);
+        } else {
+            until("the isolated input", || next.heard.load(SeqCst));
+            next.says([Line(ANSWER), Exit(true)]);
+        }
+        let (ok, text) = call.answer();
+        assert!(ok, "{busy:?}, tab={to_tab}: {text} / {:?}", b.seen("tab-a")["reason"]);
+        assert_eq!(b.page("tab-a")["used"], used + 1);
+        return;
+    }
+    match retry {
+        Err(reason) => assert_eq!(reason, Refused::OriginTurn),
+        Ok(reply) => assert_eq!(reply, Reply { reason: Some(Refused::OriginTurn), ..Reply::default() }),
+    }
+    assert_eq!(call.answer(), (false, ORIGIN_TURN.into()));
+    assert_eq!(b.seen("tab-a")["reason"], "originTurn");
+    assert_eq!(b.seen("tab-a")["stage"], "discarded");
+    assert!(!next.steps().contains(&"start") && !next.heard.load(SeqCst));
+    if let Some(dest) = dest {
+        dest.prompt("review", PHRASE);
+        assert!(!dest.call(GET, json!({})).0);
+    }
+    assert_eq!(b.typed(), 0);
+    assert_eq!(b.page("tab-a")["used"], used);
+    assert_eq!(b.record(), before);
+}
+
+#[test]
+fn retry_origin_stop_blocks_an_isolated_agent() {
+    for busy in [Refused::TaskBusy, Refused::Full] {
+        retry_origin(busy, false, "stop");
+    }
+}
+
+#[test]
+fn retry_origin_new_turn_blocks_an_isolated_agent() {
+    for busy in [Refused::Full, Refused::TaskBusy] {
+        retry_origin(busy, false, "next");
+    }
+}
+
+#[test]
+fn retry_origin_stop_blocks_an_open_tab() {
+    for busy in [Refused::Full, Refused::TaskBusy] {
+        retry_origin(busy, true, "stop");
+    }
+}
+
+#[test]
+fn retry_origin_new_turn_blocks_an_open_tab() {
+    for busy in [Refused::TaskBusy, Refused::Full] {
+        retry_origin(busy, true, "next");
+    }
+}
+
+#[test]
+fn retry_origin_can_still_send_in_the_same_turn() {
+    retry_origin(Refused::Full, true, "same");
+    retry_origin(Refused::TaskBusy, false, "same");
+}
+
+#[test]
+fn retry_origin_stop_during_the_isolated_check_keeps_the_reason() {
+    retry_origin(Refused::TaskBusy, false, "checking");
+}
+
+fn stop_before_first_reservation(rounds: u8, during_write: bool) {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.talk("tab-a", Agent::Claude, "a");
+    a.prompt("origin", "Confira o cálculo.");
+    let call = pending(&a, "origin", TOOL, asking());
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    let plan = Plan { key: Some(&key), rounds, reverse: false };
+    let control = &b.desk().control;
+    let permit = control.confirm_plan(&id, "main", None, false, plan).unwrap();
+    let result = if during_write {
+        let disk = crate::agent_requests::tests::stick(&b.dir.join("data"));
+        std::thread::scope(|s| {
+            let reserve = s.spawn(|| permit.reserve());
+            until("the record", || disk.waiting() > 0);
+            a.hook("Stop", "origin");
+            drop(disk);
+            reserve.join().unwrap()
+        })
+    } else {
+        a.hook("Stop", "origin");
+        let phase = control.phase(&id).unwrap();
+        let result = permit.reserve();
+        assert_eq!((phase.stage, phase.reason), (Stage::Discarded, Some(Refused::OriginTurn)));
+        result
+    };
+    assert_eq!(result.err(), Some(Refused::OriginTurn));
+    assert_eq!(permit.reserve().err(), Some(Refused::OriginTurn));
+    assert_eq!(call.answer(), (false, ORIGIN_TURN.into()));
+    assert_eq!(b.seen("tab-a")["reason"], "originTurn");
+    assert_eq!((b.starts(), b.typed(), b.record()), (0, 0, None));
+}
+
+#[test]
+fn single_stop_before_first_reservation() {
+    stop_before_first_reservation(1, false);
+}
+
+#[test]
+fn duo_stop_before_first_reservation() {
+    stop_before_first_reservation(2, false);
+}
+
+#[test]
+fn stop_before_first_reservation_while_the_record_is_blocked() {
+    for rounds in [1, 2] {
+        stop_before_first_reservation(rounds, true);
+    }
+}
+
+#[test]
+fn stopping_the_origin_after_the_single_reservation_keeps_the_run() {
+    let b = Bench::new();
+    let a = b.talk("tab-a", Agent::Claude, "a");
+    a.prompt("origin", "Confira o cálculo.");
+    let call = pending(&a, "origin", TOOL, asking());
+    let id = b.proposed("tab-a");
+    assert!(b.confirm(&id).unwrap().started);
+    until("the isolated input", || b.sim.heard.load(SeqCst));
+    a.hook("Stop", "origin");
+    b.sim.says([Line(ANSWER), Exit(true)]);
+    let (ok, report) = call.answer();
+    assert!(ok && report.contains(ANSWER));
+    assert_eq!(b.page("tab-a")["used"], 1);
+}
+
+#[test]
+fn assessment_instructions_explain_when_to_request_clarification_before_closing() {
+    let b = Bench::new();
+    let (_, _, report) = first(&b, Agent::Codex);
+    assert!(report.contains("agree, disagree e unclear encerram a consulta"), "{report}");
+    assert!(report.contains("Antes de decidir") && report.contains("ponto novo"), "{report}");
+    assert!(report.contains("decisão de esclarecimento") && report.contains("rounding"), "{report}");
+}
+
+#[test]
 fn same_turn_over_mcp_in_all_four_pairs_without_another_paste_or_enter() {
     for from in AGENTS {
         for to in AGENTS {
@@ -438,6 +698,8 @@ fn replay_after_two_rounds_returns_the_last_report_in_this_turn_or_another() {
     let (ok, last) = follow.answer();
     assert!(ok && last.contains(SECOND));
     assert!(report.contains("cinco minutos") && last.contains("cinco minutos"));
+    assert!(last.contains("agree, disagree e unclear encerram a consulta"));
+    assert!(!last.contains("rounding"));
     assert!(a.reply(reference(&last), &assess("agree")).0);
     b.over();
     repeat_invoice(&a, "origin", SECOND);
@@ -535,6 +797,7 @@ fn single_review_mentions_the_assessment_deadline() {
     let b = Bench::new();
     let (_, report) = single_review(&b, FIRST);
     assert!(report.contains("cinco minutos"), "{report}");
+    assert!(report.contains("agree, disagree e unclear encerram a consulta"));
     assert!(!report.contains("rounding"));
 }
 
@@ -665,7 +928,7 @@ fn lapse_without_assessment(reason: &str) {
     assert_eq!(b.seen("tab-a")["pending"], true);
     let mut turn = "origin";
     match reason {
-        "turn" => {
+        "originTurn" => {
             turn = "later";
             a.prompt(turn, "Confira novamente.");
         }
@@ -691,7 +954,7 @@ fn lapse_without_assessment(reason: &str) {
 
 #[test]
 fn unassessed_report_survives_a_turn_change() {
-    lapse_without_assessment("turn");
+    lapse_without_assessment("originTurn");
 }
 
 #[test]

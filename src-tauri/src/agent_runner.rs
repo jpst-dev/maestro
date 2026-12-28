@@ -199,9 +199,9 @@ fn run(permit: Permit, mut consultant: impl Consultant, order: &Order, started: 
     } else {
         Err(Cause::Target)
     };
-    // The agent only hears that the click is over. The person needs to know that it was the time.
+    // The preflight only knows that the click is over. Keep the reason for the person.
     let ready = ready.map_err(|cause| match permit.check() {
-        Err(reason @ Refused::Expired) if cause == Cause::Stopped => NotStarted::Refused(reason),
+        Err(reason @ (Refused::Expired | Refused::OriginTurn)) if cause == Cause::Stopped => NotStarted::Refused(reason),
         _ => NotStarted::Failed(cause),
     });
     let control = permit.control();

@@ -7,7 +7,7 @@ type Status = "running" | "done" | "failed" | "cancelled" | "interrupted" | "unc
 type Stage = "proposed" | "approved" | "running" | "discarded" | { closed: Status };
 export type Refused = "edition" | "unsupported" | "invalid" | "unknown" | "revoked" | "window" | "changed" | "unconfirmed"
   | "used" | "cancelled" | "expired" | "notSent" | "notReady" | "redrawn" | "rounds" | "paused" | "private" | "partial"
-  | "turn" | "tabBusy" | "taskBusy" | "full" | "inUse" | "limit" | "storage" | "newer";
+  | "originTurn" | "turn" | "tabBusy" | "taskBusy" | "full" | "inUse" | "limit" | "storage" | "newer";
 export type Cause = "unsupported" | "missing" | "login" | "policy" | "target" | "folder" | "moved" | "material"
   | "large" | "start" | "input" | "output" | "exit" | "quota" | "unproven" | "stopped";
 type Agent = "Claude" | "Codex";

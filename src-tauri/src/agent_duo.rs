@@ -109,7 +109,7 @@ impl Job {
             // Only the opportunity to assess has ended. A first delivery still needs its original proof.
             if self.delivery == Some(Delivery::Returned)
                 && self.duo.assessment.is_none()
-                && matches!(reason, Refused::Turn | Refused::Expired | Refused::Paused)
+                && matches!(reason, Refused::OriginTurn | Refused::Turn | Refused::Expired | Refused::Paused)
             {
                 self.refused.get_or_insert(reason);
             } else {
@@ -128,8 +128,8 @@ impl Job {
         if self.duo.until.is_some_and(|end| inner.clock.elapsed() >= end) {
             return Some(Refused::Expired);
         }
-        if self.duo.origin_turn.is_none() || self.asker.as_ref().and_then(|a| a.turn()) != self.duo.origin_turn {
-            return Some(Refused::Turn);
+        if !self.origin_turn_open() {
+            return Some(Refused::OriginTurn);
         }
         if self.duo.origin_call.as_ref().is_some_and(Proof::given_up) {
             return Some(Refused::Cancelled);
@@ -248,16 +248,17 @@ impl Control {
         } else {
             " Confira a revisão recebida."
         };
-        text += " Registre sua avaliação neste turno com reply_agent. Em answer envie apenas JSON com decision (agree, disagree ou unclear), conclusion (sua conclusão em uma linha) e citation (";
+        text += " As decisões agree, disagree e unclear encerram a consulta.";
+        if job.terms.rounds > round {
+            text += " Antes de decidir, examine qualquer ponto novo sobre a linha citada. Se ainda precisar esclarecer esse ponto, use em decision uma decisão de esclarecimento (rounding, boundary, missingValue, failure ou concurrency) e aguarde o retorno na mesma chamada. Não peça outra rodada se houver divergência, lacuna ou repetição.";
+        }
+        text += " Registre sua avaliação neste turno com reply_agent. Em answer envie apenas JSON com decision, conclusion (sua conclusão em uma linha) e citation (";
         text += if job.terms.review.is_some() {
             "uma referência literal do parecer no formato after/caminho:linha ou before/caminho:linha)."
         } else {
             "trecho literal do parecer com pelo menos oito caracteres)."
         };
         text += " Você tem até cinco minutos para avaliar.";
-        if job.terms.rounds > round {
-            text += " Somente para esclarecer um ponto novo sobre essa linha, use como decision rounding, boundary, missingValue, failure ou concurrency. Não peça outra rodada se houver divergência, lacuna ou repetição. Aguarde o retorno nesta chamada.";
-        }
         Ok(format!("{text}\nreference: {reference}"))
     }
 

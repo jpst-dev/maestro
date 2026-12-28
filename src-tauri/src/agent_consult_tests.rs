@@ -911,35 +911,40 @@ fn a_failure_gives_the_agent_no_details() {
 #[test]
 fn the_agent_cancels_only_before_the_click_and_the_person_at_any_time() {
     let b = Bench::new();
-    let a = b.tab("tab-a");
+    let origin = b.talk("tab-a", Agent::Claude, "thread-a");
+    let a = &origin.lease;
     let give_up = |lease: &Lease, call: u64| {
         let body = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": call } });
         assert_eq!(b.send("/mcp", &lease.tools, &lease.origin.scope.tab, &body).0, 202);
     };
-    let call = b.ask(&a);
+    let call = b.ask(a);
     let id = b.proposed("tab-a");
     let other = b.tab("tab-b");
     give_up(&other, 7);
-    give_up(&a, 99);
+    give_up(a, 99);
     assert_eq!(b.seen("tab-a")["stage"], "proposed", "somebody else gave it up");
-    give_up(&a, 7);
+    give_up(a, 7);
     let (ok, text) = call.answer();
     assert!(!ok && text.contains("cancelada"), "{text}");
     assert_eq!(b.confirm(&id).err(), Some(Refused::Cancelled));
     assert_eq!(b.sim.steps(), Vec::<&str>::new());
 
-    // Another call still waits for the same request.
-    let first = b.ask(&a);
+    // Two calls in the same turn can still share a proposal.
+    origin.prompt("shared", "Confira o cálculo.");
+    let ask = |number| {
+        let (args, meta) = origin.announce("shared", None, TOOL, asking());
+        b.post_ask(a, number, args, meta)
+    };
+    let first = ask(7);
     let id = b.proposed("tab-a");
-    let arguments = json!({ "question": QUESTION, "goal": "Revisar o cálculo", "files": ["src/discount.ts"] });
-    let second = b.ask_with(&a, 8, arguments);
+    let second = ask(8);
     until("both calls", || b.consultations().waiting(&id) == 2);
-    give_up(&a, 7);
+    give_up(a, 7);
     assert_eq!(b.seen("tab-a")["stage"], "proposed");
 
     assert!(b.confirm(&id).unwrap().started);
     until("the question", || b.sim.heard.load(SeqCst));
-    give_up(&a, 8);
+    give_up(a, 8);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(b.seen("tab-a")["stage"], "running");
     assert_eq!(b.consultations().cancel(&id, "other").err(), Some(Refused::Window));
@@ -1803,23 +1808,49 @@ fn a_call_never_passes_to_the_conversation_that_replaced_the_one_that_made_it() 
             assert!(!ok && text.contains("encerrada"), "{text}");
             assert_eq!(b.page("tab-a")["requests"], json!([]));
         }
-        // The end of the turn alone changes nothing: the call goes on in the background.
+    }
+}
+
+#[test]
+fn a_turn_ending_during_preparation_leaves_no_card_to_authorize() {
+    for agent in AGENTS {
         let b = Bench::new();
         let (a, _dest) = (
             b.talk("tab-a", agent, "thread-a"),
             b.talk("tab-b", Agent::Codex, "thread-b"),
         );
         a.hook("UserPromptSubmit", "turn-a");
+        let (args, meta) = a.announce("turn-a", None, TOOL, asking());
         let desk = b.desk();
         let reading = desk.app.workspace.lock().unwrap();
-        let call = b.ask(&a.lease);
+        let call = b.post_ask(&a.lease, 7, args, meta);
         until("the call", || !desk.calls.lock().unwrap().is_empty());
         a.hook("Stop", "turn-a");
         a.hook("UserPromptSubmit", "turn-z");
         drop(reading);
-        b.proposed("tab-a");
-        assert!(call.open());
-        assert_eq!(b.offered("tab-a"), ["tab-b"]);
+        until("the end of the preparation", || b.settled(&call, "tab-a"));
+        assert!(!call.open(), "another turn inherited the card");
+        let (ok, text) = call.answer();
+        assert!(!ok && text.contains("turno da aba de origem"), "{text}");
+        assert!(b.offered("tab-a").is_empty());
+        assert_eq!((b.starts(), b.record()), (0, None));
+    }
+}
+
+#[test]
+fn a_late_ask_ticket_cannot_open_a_new_card_after_stop() {
+    for agent in AGENTS {
+        let b = Bench::new();
+        let a = b.talk("tab-a", agent, "a");
+        a.prompt("origin", "Confira o cálculo.");
+        let (args, meta) = a.announce("origin", None, TOOL, asking());
+        a.hook("Stop", "origin");
+        let call = b.post_ask(&a.lease, 7, args, meta);
+        until("the late call", || b.settled(&call, "tab-a"));
+        assert!(!call.open(), "a ticket of a finished turn opened a new card");
+        let (ok, text) = call.answer();
+        assert!(!ok && text.contains("turno da aba de origem"), "{text}");
+        assert_eq!(b.page("tab-a")["requests"], json!([]));
     }
 }
 

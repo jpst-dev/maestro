@@ -88,6 +88,8 @@ pub enum Refused {
     Storage,
     /// The record was written by a newer Maestro.
     Newer,
+    /// The turn that asked for the consultation ended.
+    OriginTurn,
     /// The tab that answers has no open turn, or the one that read the question is over.
     Turn,
 }
@@ -1042,7 +1044,20 @@ impl Job {
             } else {
                 Refused::Revoked
             });
+        } else {
+            self.lapse_origin_turn();
         }
+    }
+    fn first_turn_ended(&self) -> bool {
+        self.round == 1 && self.duo.origin_turn.is_some() && !self.origin_turn_open()
+    }
+    fn lapse_origin_turn(&mut self) {
+        if matches!(self.stage, Stage::Proposed | Stage::Approved) && self.first_turn_ended() {
+            self.discard(Refused::OriginTurn);
+        }
+    }
+    fn origin_turn_open(&self) -> bool {
+        self.duo.origin_turn.is_some() && self.asker.as_ref().and_then(|a| a.turn()) == self.duo.origin_turn
     }
     fn review_open(&self) -> bool {
         self.terms.review.is_none() || self.asker.as_ref().is_some_and(|asker| asker.active())
@@ -1236,13 +1251,14 @@ impl Job {
     }
     /// Whether the click of that round still waits. Whoever looks at a late one first already closes it, and
     /// it was not used because of that.
-    fn waits(&self, round: u8) -> Result<(), Refused> {
+    fn waits(&mut self, round: u8) -> Result<(), Refused> {
+        self.lapse_origin_turn();
         if self.stage == Stage::Approved && self.round == round {
             return Ok(());
         }
         Err(self
             .refused
-            .filter(|reason| *reason == Refused::Expired)
+            .filter(|reason| matches!(reason, Refused::Expired | Refused::OriginTurn))
             .unwrap_or(Refused::Used))
     }
     fn owned_by(&self, caller: Caller<'_>) -> Result<(), Refused> {
@@ -1319,8 +1335,7 @@ impl State {
             self.replace_turn(&opening, None);
         }
     }
-    /// The turn that was running is over, and so are its calls that did not arrive. Whoever asks may go on
-    /// after its turn, so that call only ends with the conversation.
+    /// An ASK ticket can still identify the conversation for a cached answer after the turn ends.
     fn replace_turn(&mut self, open: &Conversation, next: Option<Turn>) {
         if let Some(name) = next.as_ref().and_then(|next| next.id.clone()) {
             open.heard.lock().unwrap_or_else(PoisonError::into_inner).insert(name);
@@ -1939,9 +1954,9 @@ impl Control {
                 && job.asks(&target, &terms)
                 && job.over().is_none()
         };
-        // A repeated question may arrive before the next poll releases a tab waiting for assessment.
+        // A new turn can arrive before the next poll closes an old proposal or assessment.
         for job in state.jobs.values_mut().filter(|job| job.origin.instance == origin.instance) {
-            job.lapse_continuation(&self.0);
+            job.lapse(&self.0);
         }
         // Do not let a cached answer bypass a busy conversation, including a reverse request.
         let open = state.open(origin, asker, &target, now);
@@ -1956,6 +1971,10 @@ impl Control {
         let done = |job: &Job| job.stage == Stage::Closed(Status::Done) && same(job) && !ended(job);
         if let Some((id, _)) = state.jobs.iter().find(|(_, job)| done(job)) {
             return Ok(id.clone());
+        }
+        // The hook can precede Stop even when the MCP call or its preparation finishes afterwards.
+        if proof.is_some_and(|p| p.conversation().turn() != Some(p.turn)) {
+            return Err(Refused::OriginTurn);
         }
         if let Some((id, job)) = open {
             return if same(job) && !matches!(job.stage, Stage::Closed(_)) {
@@ -2278,9 +2297,6 @@ impl Control {
             || plan.reverse && !has_analysis(&job.terms.question)
         {
             return Err(Refused::Invalid);
-        }
-        if plan.rounds > 1 && job.asker.as_ref().and_then(|a| a.turn()) != job.duo.origin_turn {
-            return Err(Refused::Turn);
         }
         if plan.rounds > 1 && (self.0.host.paused() || pauses != self.0.host.pauses()) {
             return Err(Refused::Paused);
@@ -2720,8 +2736,9 @@ impl Permit {
         if !job.target.active() {
             return Err(Refused::Revoked);
         }
-        if job.refused == Some(Refused::Expired) {
-            return Err(Refused::Expired);
+        job.lapse_origin_turn();
+        if let Some(reason @ (Refused::Expired | Refused::OriginTurn)) = job.refused {
+            return Err(reason);
         }
         Ok(Order {
             id: self.id.clone(),
@@ -2855,8 +2872,16 @@ impl Permit {
             if !target.active() {
                 return Err(Refused::Revoked);
             }
-            let paused = target.held_by_pause(&*self.control.0.host, pauses);
-            if paused { Err(Refused::Paused) } else { Ok(()) }
+            if target.held_by_pause(&*self.control.0.host, pauses) {
+                return Err(Refused::Paused);
+            }
+            // The slot is held, but the first reservation has not been written yet.
+            // A single round no longer needs its origin turn once this check passes.
+            let mut state = self.control.state();
+            if state.job(&self.id)?.first_turn_ended() {
+                return Err(Refused::OriginTurn);
+            }
+            timely()
         })
     }
 }

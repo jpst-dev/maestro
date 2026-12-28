@@ -177,6 +177,12 @@ it("does not call the answer of a tab a checked analysis and says why it ended w
   expect(render([{ ...over, reason: "revoked" }])).toMatch(/Uma das duas abas/);
 });
 
+it("distinguishes the end of the origin turn before a click from a silent destination", () => {
+  const html = render([{ ...request, stage: "discarded", reason: "originTurn" }]);
+  expect(html).toMatch(/turno da aba de origem terminou[\s\S]*nenhuma consulta foi gasta/);
+  expect(html).not.toMatch(/outra aba terminou|Autorizar/);
+});
+
 it("does not authorize a tab while the automations are paused", () => {
   expect(render([open], {}, { paused: true })).toMatch(/pausadas[\s\S]*disabled=""[^>]*>Tentar de novo/);
   expect(render([{ ...open, tab: null }], {}, { paused: true })).not.toMatch(/disabled=""[^>]*>Tentar de novo/);

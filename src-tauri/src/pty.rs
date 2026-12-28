@@ -790,6 +790,17 @@ const PROFILE_LOADER: &str = r#"foreach ($__profilePath in @($PROFILE.AllUsersAl
     finally { $__profileRunner.Dispose() }
 }; "#;
 
+fn tab_env(cmd: &mut CommandBuilder, env: Option<HashMap<String, String>>, consult: bool, claude_mcp: Option<&str>) {
+    // Variáveis da receita do projeto (ex.: ME_HOME por worktree).
+    for (k, v) in env.unwrap_or_default() {
+        cmd.env(k, v);
+    }
+    // Backgrounding ends the turn needed for authorization and assessment.
+    if consult && claude_mcp.is_some() {
+        cmd.env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0");
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn pty_spawn(
@@ -877,6 +888,7 @@ pub fn pty_spawn(
         external.retain(|e| e.github_base.is_none());
         warn("GitHub indisponível nesta aba. Confira a conexão e reabra a aba.");
     }
+    let mut claude_mcp = None;
     let mut cmd = match program {
         Some(p) => build_command(&cwd, &p.split_whitespace().map(String::from).collect::<Vec<_>>()),
         // Aba "+": só o terminal na pasta da sessão, sem o Claude.
@@ -951,7 +963,7 @@ pub fn pty_spawn(
             let auto_mode = grant.as_ref().map(|g| &g.auto_mode);
             std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), hook.as_ref(), auto_mode, consult)).map_err(|e| e.to_string())?;
             // MCP do app: o Claude da sessão pode abrir tarefas, ver sessões e ajustar receitas.
-            let mcp_file = endpoint.and_then(|(port, lease)| {
+            claude_mcp = endpoint.and_then(|(port, lease)| {
                 let config = crate::mcp::mcp_config(port, &lease.tools, &id, &external, github_header.as_deref());
                 let path = lifetime.save_mcp(config);
                 if path.is_none() { warn("MCP local indisponível. O terminal continua disponível."); }
@@ -981,7 +993,7 @@ pub fn pty_spawn(
             let mut claude = claude_argv(
                 extra_args.as_deref().unwrap_or(""),
                 &settings.to_string_lossy(),
-                mcp_file.as_deref(),
+                claude_mcp.as_deref(),
                 None,
             );
             if let Some(r) = resumed {
@@ -1004,10 +1016,7 @@ pub fn pty_spawn(
         }
     };
     let program = "o terminal da sessão";
-    // Variáveis da receita do projeto (ex.: ME_HOME por worktree).
-    for (k, v) in env.unwrap_or_default() {
-        cmd.env(k, v);
-    }
+    tab_env(&mut cmd, env, consult, claude_mcp.as_deref());
     cmd.env_remove(crate::codex::TOKEN_ENV);
     if codex.is_some() && let Some(l) = lease.as_ref() {
         cmd.env(crate::codex::TOKEN_ENV, &l.tools);
@@ -1373,6 +1382,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_claude_tabs_offering_consultations_keep_mcp_in_the_foreground() {
+        let key = "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS";
+        let parent = std::env::var_os(key);
+        let claude = Some("mcp.json");
+        // Codex can also consult, but only a Claude tab gets a local MCP config file.
+        for (consult, config, expected) in [(false, claude, "30000"), (true, None, "30000"), (true, claude, "0")] {
+            let mut cmd = CommandBuilder::new("fixture");
+            tab_env(&mut cmd, Some(HashMap::from([(key.into(), "30000".into())])), consult, config);
+            assert_eq!(cmd.get_env(key), Some(std::ffi::OsStr::new(expected)));
+        }
+        let mut cmd = CommandBuilder::new("fixture");
+        cmd.env_remove(key);
+        tab_env(&mut cmd, None, false, None);
+        assert!(cmd.get_env(key).is_none());
+        tab_env(&mut cmd, None, true, claude);
+        assert_eq!(cmd.get_env(key), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(std::env::var_os(key), parent);
+    }
+
+    #[test]
     fn spawn_rejects_codex_outside_personal() {
         assert!(check_agent("com.claudeworkspace.app", true).is_ok());
         for edition in ["com.maestro.me", "unknown", ""] {
@@ -1407,7 +1436,13 @@ mod tests {
         guard.header(Purpose::GithubHeaders, helper).unwrap();
         let collision = guard.dir.join("mcp.json");
         std::fs::create_dir(&collision).unwrap();
-        assert!(guard.save_mcp("fake".into()).is_none());
+        let path = guard.save_mcp("fake".into());
+        assert!(path.is_none());
+        let key = "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS";
+        let mut cmd = CommandBuilder::new("fixture");
+        cmd.env_remove(key);
+        tab_env(&mut cmd, None, true, path.as_deref());
+        assert!(cmd.get_env(key).is_none(), "no consultation tools without the local MCP config");
         std::fs::remove_dir(collision).unwrap();
         assert!(!guard.dir.join("github.header").exists());
         let reg = state.registry.lock().unwrap();

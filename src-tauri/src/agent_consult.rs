@@ -61,6 +61,7 @@ const INVALID: &str = "Pedido inválido. Envie question, goal (uma linha) e file
 const FAILED: &str =
     "O outro agente não entregou um parecer. A pessoa vê o motivo no Maestro. Fale com ela antes de repetir.";
 
+const ORIGIN_TURN: &str = "O turno da aba de origem terminou. Fale com a pessoa antes de repetir.";
 const SILENT: &str = "A outra aba terminou o turno sem responder. Fale com a pessoa antes de repetir.";
 const NOTHING: &str =
     "Não há consulta autorizada para esta conversa. A pessoa precisa escolher esta aba no Maestro antes de você ler.";
@@ -823,6 +824,7 @@ fn refused(reason: Refused) -> &'static str {
     match reason {
         Refused::Window | Refused::Revoked => CLOSED,
         Refused::Cancelled => CANCELLED,
+        Refused::OriginTurn => ORIGIN_TURN,
         Refused::Invalid => INVALID,
         Refused::Edition | Refused::Unsupported => OFF,
         Refused::Expired => {
@@ -1749,6 +1751,7 @@ impl Desk {
             match phase.stage {
                 Stage::Closed(Status::Done) => return self.collect(&id, origin, asker, cached.is_some(), round),
                 Stage::Closed(Status::Cancelled) => return Err(CANCELLED),
+                Stage::Closed(_) if phase.reason == Some(Refused::OriginTurn) => return Err(ORIGIN_TURN),
                 Stage::Closed(_) if phase.reason == Some(Refused::Turn) => return Err(SILENT),
                 Stage::Closed(_) if phase.reason == Some(Refused::Paused) => return Err(PAUSED),
                 Stage::Closed(_) => return Err(FAILED),

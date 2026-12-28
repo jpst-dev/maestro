@@ -30,6 +30,7 @@ const reasons: Partial<Record<Refused, string>> = {
   paused: "As automações estavam pausadas.",
   revoked: "A sessão de origem foi encerrada ou reaberta.",
   cancelled: "A chamada foi cancelada.",
+  originTurn: "O turno da aba de origem terminou. Para continuar, peça outra consulta ao agente.",
   turn: "A outra aba terminou o turno sem responder. Para tentar de novo, peça outra consulta ao agente.",
   expired: "O prazo da consulta terminou.",
   changed: "A pasta, os arquivos ou as configurações mudaram.",
