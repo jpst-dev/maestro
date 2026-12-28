@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { canStart, knownStop, pickedTarget, secondsLeft, stops, type Consultation, type ConsultationBook, type OpinionAction, type OpinionEntry, type Pick as Choice } from "../lib/consultations";
+import { canStart, knownStop, pickedTarget, secondsLeft, stops, type Consultation, type ConsultationBook, type ExactReview, type ReviewKind, type OpinionAction, type OpinionEntry, type Pick as Choice } from "../lib/consultations";
 import { isArmed } from "../lib/permissions";
 import { useNow } from "../lib/useNow";
 import { ChatIcon } from "./Icons";
@@ -128,6 +128,40 @@ function Question({ item }: { item: Consultation }) {
 
 const Checking = () => <p role="status">Conferindo acesso à consulta…</p>;
 
+export const reviewNames: Record<ReviewKind, string> = {
+  staged: "Preparado para commit",
+  local: "Alteração local",
+};
+const sides = {
+  staged: ["Base Git", "Índice"], local: ["Índice", "Arquivo salvo"],
+};
+
+function ReviewFiles({ review }: { review: ExactReview }) {
+  const [before, after] = sides[review.kind];
+  const paths = Object.keys(review.files).filter(key => key.startsWith("after/")).map(key => key.slice(6));
+  return <>
+    <dt>Base Git</dt><dd className="mono">{review.base || "Sem commit"}</dd>
+    <dt>Versão</dt><dd>{reviewNames[review.kind]} · {before} → {after}</dd>
+    <dt>Arquivos inteiros</dt><dd className="opinion-files">
+      {paths.map((path, i) => <details key={path} open={i === 0}>
+        <summary><bdi>{path}</bdi>{review.files["before/" + path] == null && " · arquivo novo"}</summary>
+        {(["before", "after"] as const).map(side => {
+          const text = review.files[side + "/" + path];
+          return text != null && <div key={side}>
+            <strong>{side === "before" ? before : after}</strong>
+            <pre tabIndex={0}>{text || "(arquivo vazio)"}</pre>
+          </div>;
+        })}
+      </details>)}
+      {!paths.length && <p role="status">Nenhum dos arquivos citados entra nesta versão. Escolha outra versão.</p>}
+    </dd>
+    <dt>Ficam de fora</dt><dd>
+      {review.omitted.map(line => <div key={line}><bdi>{line}</bdi></div>)}
+      <span>{review.kind === "staged" ? "Alterações só no disco, " : "Outros arquivos, "}trechos, renomeações, remoções, conflitos e binários.</span>
+    </dd>
+  </>;
+}
+
 export function Terms({ item, tabs, target = item, hidden, children }: { item: Consultation; tabs?: OpinionTabs; target?: Pick<Consultation, "agent" | "tab"> | null; hidden?: boolean; children?: ReactNode }) {
   const c = item.content;
   if (!c) return null;
@@ -146,11 +180,14 @@ export function Terms({ item, tabs, target = item, hidden, children }: { item: C
           ? "modelo e esforço padrão do agente" : (c.model || "modelo padrão") + " · " + (c.effort || "esforço padrão")}</span></dd>}
         <dt>Funções</dt><dd>{item.from} · {c.roles[0]}<span> / </span>{agent} · {c.roles[1]}</dd>
         <dt>Pasta</dt><dd className="mono">{c.folder}{c.branch && <span> · {c.branch}</span>}</dd>
+        {c.review && <ReviewFiles review={c.review} />}
         {tab ? <>
-          <dt>Material</dt><dd>A pergunta, o objetivo, a pasta{c.files.length ? <> e os nomes {c.files.map((file, i) => <span key={file}>{i > 0 && ", "}<bdi>{file}</bdi></span>)}</> : " e nenhum arquivo citado"}. A conversa desta aba fica de fora.</dd>
+          {c.review ? <><dt>Material</dt><dd>A pergunta, o objetivo, a pasta e o conteúdo acima vão para a outra conversa.</dd></> : <><dt>Material</dt><dd>A pergunta, o objetivo, a pasta{c.files.length ? <> e os nomes {c.files.map((file, i) => <span key={file}>{i > 0 && ", "}<bdi>{file}</bdi></span>)}</> : " e nenhum arquivo citado"}. A conversa desta aba fica de fora.</dd></>}
           <dt>Pedido</dt><dd>{agent === "Claude" ? "Ao autorizar, o Maestro envia nessa aba: " + REQUEST.slice(0, -1) + ", com um código de uso único." : "Depois de autorizar, você envia nessa aba: " + REQUEST}
             <span> A pergunta não vai para o terminal. Aquela conversa trabalha para responder e usa a cota da conta dela.</span></dd>
           <dt>Acessos</dt><dd>Os da outra aba. Conforme as permissões dela, o {agent} pode editar arquivos e rodar comandos para responder.</dd>
+        </> : c.review ? <>
+          <dt>Acessos</dt><dd>Só lê a cópia dos arquivos acima. A conversa fica de fora. O código pode conter segredos.</dd>
         </> : <>
         <dt>Material</dt><dd>Cópia do projeto, inclusive arquivos novos e alterações salvas sem commit. A conversa fica de fora.
           {!!c.files.length && <span> Ler ao menos {c.files.map((file, i) => <span key={file}>{i > 0 && ", "}<bdi>{file}</bdi></span>)}.</span>}
@@ -200,22 +237,26 @@ function Targets({ item, tabs, pick, onPick }: { item: Consultation; tabs?: Opin
   const others = item.tabs ?? [];
   // A lost choice leaves none marked, so the next one is explicit.
   const opening = pick?.lost ? undefined : pick?.opening ?? null;
+  const large = item.content?.review?.fits === false;
+  const tiny = item.content?.review?.quotable === false;
   return (
     <fieldset className="choices">
       <legend>Quem responde</legend>
       <label className="choice">
-        <input type="radio" name={name} checked={opening === null} onChange={() => onPick(null)} />
+        <input type="radio" name={name} checked={opening === null} disabled={tiny} onChange={() => onPick(null)} />
         <span>Novo {item.agent} em segundo plano<span className="muted small block">Só lê uma cópia do projeto. Não conhece nenhuma conversa.</span></span>
       </label>
       {others.map(choice => {
         const place = tabs?.place?.(choice.tab);
         return <label key={choice.tab} className="choice">
-          <input type="radio" name={name} checked={opening === choice.opening} disabled={choice.busy} onChange={() => onPick(choice.opening)} />
+          <input type="radio" name={name} checked={opening === choice.opening} disabled={choice.busy || large} onChange={() => onPick(choice.opening)} />
           <span>{tabName(tabs, choice.tab, choice.agent)}<span className="muted small block">{choice.agent}, aba aberta. {choice.busy
             ? "Ocupada com outra consulta." : choice.agent === "Claude" ? "Responde com o contexto da conversa dela. O Maestro faz o pedido lá." : "Responde com o contexto da conversa dela, quando você pedir lá."}</span>
             {place && <span className="muted small block opinion-place">{place.where}{place.last && <span className="block">Último pedido: {place.last}</span>}</span>}</span>
         </label>;
       })}
+      {tiny && <p className="muted small">Os arquivos desta versão são curtos demais para o Maestro conferir se o agente em segundo plano os leu. Só uma aba aberta pode responder.</p>}
+      {large && !!others.length && <p className="muted small">Esta versão é grande demais para uma aba aberta.</p>}
       {!others.length && <p className="muted small">{item.tabs
         ? "Nenhuma outra aba deste projeto está pronta para responder. Uma aba aparece aqui depois que você envia uma mensagem nela."
         : "O Maestro ainda não reconheceu a conversa desta aba, então não oferece as outras. Envie uma mensagem aqui e peça a consulta de novo."}</p>}
@@ -235,6 +276,7 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
   const hidden = entry.hidden;
   const reply = entry.reply?.id === item.id ? entry.reply.value : undefined;
   const { content: c } = item;
+  const selection = entry.selection?.id === item.id ? entry.selection : undefined;
   const pick = book.picked(tab, item.id);
   const target = pickedTarget(item, pick);
   const { agent } = target;
@@ -249,7 +291,7 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
     reset();
     window.addEventListener("focus", reset);
     return () => window.removeEventListener("focus", reset);
-  }, [item.id, item.stage, item.waiting, sending, cancelling, hidden, broad, paused, c?.current, page.record, page.used, pick?.opening, pick?.lost, target.open]);
+  }, [item.id, item.stage, item.waiting, sending, cancelling, hidden, broad, paused, c?.current, page.record, page.used, pick?.opening, pick?.lost, target.open, selection, c?.review?.key]);
 
   // The other tab is about to get the message, or already has it.
   const asking = !!target.tab && (sending || item.stage !== "proposed");
@@ -283,7 +325,19 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
   const time = left ? (running ? "Restam " : "Vale por ") + duration(left) : "Conferindo o prazo…";
   const stop = running || asking ? "Parar consulta" : waiting || checking || sending ? "Desistir" : "Recusar";
   const choosing = !running && !checking && !sending;
-  const targets = item.stage === "proposed" && <Targets item={item} tabs={tabs} pick={pick} onPick={opening => book.pick(tab, item.id, opening)} />;
+  const targets = item.stage === "proposed" && <>
+    {!!c?.files.length && <label className="opinion-version">Versão para revisar
+      <select value={selection?.kind ?? c.review?.kind ?? ""} aria-disabled={hidden || (!!selection && !selection.failed) || undefined}
+        onChange={event => void book.selectReview(tab, item.id, event.target.value as ReviewKind | "")}>
+        <option value="">Pergunta aberta</option>
+        {Object.entries(reviewNames).map(([kind, title]) => <option key={kind} value={kind}>{title}</option>)}
+      </select>
+    </label>}
+    {selection && (selection.failed ? <div role="alert">Não foi possível ler essa versão no Git. Nenhum arquivo foi enviado.{" "}
+      <button type="button" className="btn btn-small btn-ghost" onClick={() => void book.selectReview(tab, item.id, selection.kind)}>Tentar ler de novo</button>
+    </div> : <p role="status">Lendo a versão escolhida…</p>)}
+    <Targets item={item} tabs={tabs} pick={pick} onPick={opening => book.pick(tab, item.id, opening)} />
+  </>;
   return (
     <div data-opinion={item.id}>
       <OpinionBox title={title} timer={time} tone={checking || (running && alone) ? undefined : "attention"}>
@@ -293,8 +347,9 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
             ? "A aba " + other + " leu a pergunta. A resposta volta sozinha se vier neste mesmo turno."
             : "A aba " + other + " pediu a pergunta. O Maestro confere os acessos antes de entregar.") : running ? "Analisando a cópia do projeto. Você pode continuar em outra tarefa." : other ? "Verificando os acessos e a pasta. Quem responde é a aba " + other + "." : "Verificando os acessos e a pasta…"}
         </div>}
+        {!hidden && c?.review && (running || checking) && <p>{reviewNames[c.review.kind]} · {c.review.base || "Sem commit"}</p>}
         {!c ? <p role="alert">Não foi possível confirmar o acesso a esta consulta.</p> : running || checking ? (hidden ? <Checking /> : <Question item={item} />) : <>
-          <Terms item={item} tabs={tabs} target={target.open || target.tab ? target : null} hidden={hidden}>{targets}</Terms>
+          <Terms item={item} tabs={tabs} target={!selection && (target.open || target.tab) ? target : null} hidden={hidden}>{targets}</Terms>
           {!hidden && <dl className="opinion-terms">
             <dt>Limites</dt><dd>Até {c.seconds / 60} minutos, {c.rounds} {c.rounds === 1 ? "rodada" : "rodadas"}
               <span> · {page.used == null ? "Uso indisponível" : page.used + " de " + page.limit + " consultas usadas hoje"}</span></dd>
@@ -305,7 +360,7 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
           </dl>}
         </>}
         {waiting && <p className="warning" role="status">{occupied[reply?.reason ?? ""] ?? "A consulta está ocupada."} Nada foi enviado. Sua autorização vale pelo tempo restante.</p>}
-        {choosing && !target.open && <p role="alert">A aba escolhida fechou, mudou de conversa ou entrou em outra consulta. Escolha de novo quem responde.</p>}
+        {choosing && !target.open && <p role="alert">{c?.review?.fits === false ? "A versão não cabe em uma aba aberta." : c?.review?.quotable === false && !pick?.lost && pick?.opening == null ? "O agente em segundo plano não pode responder sobre esta versão." : "A aba escolhida fechou, mudou de conversa ou entrou em outra consulta."} Escolha de novo quem responde.</p>}
         {choosing && held && <p role="alert">As automações estão pausadas, e uma aba aberta só responde com elas ligadas.</p>}
         {choosing && c && !c.current && <p role="alert">Os dados da tarefa mudaram. Confira de novo antes de decidir.</p>}
         {reply?.reason === "unknown" && <p role="alert">Não foi possível confirmar a ação. Confira o estado antes de tentar novamente.</p>}

@@ -57,6 +57,8 @@ try {
   await arm();
   assert.equal(await calls("consultation_view"), personal ? 1 : 0);
   assert.equal(await tab.count(), 0);
+  assert.equal(await calls("consultation_review"), 0);
+  assert.equal(await page.locator(".opinion-version").count(), 0);
   assert.equal(await calls("consultation_confirm"), 0);
   await check();
   if (personal) {
@@ -66,6 +68,87 @@ try {
     await page.getByRole("button", { name: /Retomar.*Desconto/ }).first().click();
     await page.waitForFunction(() => window.__spawns?.some(s => s.id === "shop"));
     await page.locator('[data-tab="chat"][aria-selected=true]').waitFor();
+    await check();
+
+    await open("request&tabs&quiet", narrow);
+    await tab.click();
+    const version = panel.getByRole("combobox", { name: "Versão para revisar" });
+    await version.focus();
+    await page.keyboard.press("ArrowDown");
+    await panel.getByText("const total = 36;").waitFor();
+    assert(await version.evaluate(el => document.activeElement === el));
+    assert(!/total = 42/.test(await panel.innerText()));
+    await panel.getByText("const total = 30;").waitFor();
+    await panel.getByText(/carrinho.ts — conflito/).waitFor();
+    assert.equal(await calls("consultation_confirm"), 0);
+    await panel.locator(".opinion-files").scrollIntoViewIfNeeded();
+    await shot("22-indice-900");
+
+    // Nothing in the version is long enough to prove that an isolated agent read it.
+    await open("request&tabs&quiet", narrow);
+    await tab.click();
+    await page.evaluate(() => window.opinion.tiny());
+    await version.selectOption("local");
+    await panel.getByText(/curtos demais/).waitFor();
+    assert(await panel.getByRole("radio", { name: /segundo plano/ }).isDisabled());
+    assert(await button("Autorizar uma consulta").isDisabled());
+    await panel.getByText(/curtos demais/).scrollIntoViewIfNeeded();
+    await shot("24-curtos-900");
+    await checkout.check();
+    assert(await allow.isEnabled());
+    assert.equal(await calls("consultation_confirm"), 0);
+    await check();
+
+    await open("request&tabs&quiet", narrow);
+    await tab.click();
+    await version.selectOption("staged");
+    await panel.getByText("const total = 36;").waitFor();
+    await inbox.click();
+    const selector = page.locator(".inbox-focus select");
+    await selector.waitFor();
+    assert.equal(await selector.inputValue(), "staged");
+    for (const kind of ["local", "staged"]) {
+      await selector.selectOption(kind);
+      await page.locator(".inbox-focus .opinion-files").waitFor();
+      assert.equal(await selector.inputValue(), kind);
+      const text = await page.locator(".inbox-focus .opinion-files").innerText();
+      assert.equal(text.includes("total = 42"), kind === "local");
+      assert.equal(text.includes("total = 30"), kind === "staged");
+    }
+    await checkout.check();
+    await arm();
+    await allow.click();
+    await button("Parar consulta").waitFor();
+    assert.equal(await calls("consultation_confirm"), 1);
+    await set("partial");
+    await page.getByText("Ver parecer", { exact: true }).waitFor();
+    await arm();
+    await page.getByText("Ver parecer", { exact: true }).click();
+    await panel.getByText(/versão anterior/).waitFor();
+    await panel.getByText(/Não devolvido/).waitFor();
+    assert.equal(await calls("consultation_confirm"), 1);
+    await shot("23-anterior-900");
+
+    // A later save is external to Maestro. The panel stays open and receives no event.
+    await open("request&quiet", narrow);
+    await tab.click();
+    await version.selectOption("local");
+    await panel.getByText("const total = 42;").waitFor();
+    await arm();
+    await allow.click();
+    await button("Parar consulta").waitFor();
+    await set("returned");
+    await panel.getByText(/Devolvido na chamada/).waitFor();
+    assert.equal(await panel.getByText(/versão anterior/).count(), 0);
+    // Git may fail for a moment. The answer goes away and comes back by itself, without being an earlier version.
+    await page.evaluate(() => window.opinion.unread(true));
+    await panel.getByText(/não está disponível com o acesso atual/).waitFor({ timeout: 8000 });
+    await page.evaluate(() => window.opinion.unread(false));
+    await panel.getByText(/Devolvido na chamada/).waitFor({ timeout: 8000 });
+    assert.equal(await panel.getByText(/versão anterior/).count(), 0);
+    await page.evaluate(() => window.opinion.edit());
+    await panel.getByText(/versão anterior/).waitFor({ timeout: 8000 });
+    assert.equal(await calls("consultation_confirm"), 1);
     await check();
 
     await open("request&two");
@@ -181,8 +264,10 @@ try {
     await shot("01-pedido");
     const accessibility = await panel.ariaSnapshot();
     assert(accessibility.includes("Autorizar uma consulta") && accessibility.includes("sem pedir outra confirmação"));
-    // Who answers comes before the authorization.
+    // Version, target and authorization, in this order.
     await panel.focus();
+    await page.keyboard.press("Tab");
+    assert(await version.evaluate(el => el.matches(":focus-visible") && el.value === ""));
     await page.keyboard.press("Tab");
     assert(await isolated.evaluate(el => el.matches(":focus-visible") && el.checked));
     await page.keyboard.press("Tab");
@@ -420,9 +505,11 @@ try {
         assert(await checkout.isChecked());
         await recheck();
         assert(await checkout.isChecked(), "choice lost when the focus returned");
-        // Nothing takes the focus by itself, and the next Tab goes back to the choice.
+        // Nothing takes the focus by itself. Tab returns to the two choices in order.
         assert(!await isFocused(allow));
         if (keyboard) {
+          await page.keyboard.press("Tab");
+          assert(await isFocused(page.locator(".opinion-version select:visible")));
           await page.keyboard.press("Tab");
           assert(await isFocused(checkout), "focus lost after the check");
         }

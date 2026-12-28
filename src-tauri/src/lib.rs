@@ -181,6 +181,7 @@ pub fn run() {
             mcp::mcp_respond,
             agent_consult::consultation_tabs,
             agent_consult::consultation_view,
+            agent_consult::consultation_review,
             agent_consult::consultation_confirm,
             agent_consult::consultation_retry,
             agent_consult::consultation_cancel,

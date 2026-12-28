@@ -12,6 +12,14 @@ export type Cause = "unsupported" | "missing" | "login" | "policy" | "target" | 
   | "large" | "start" | "input" | "output" | "exit" | "quota" | "unproven" | "stopped";
 type Agent = "Claude" | "Codex";
 type Delivery = "returned" | "uncertain" | { kept: Refused };
+export type ReviewKind = "staged" | "local";
+export type ExactReview = {
+  key: string; kind: ReviewKind; base: string; files: Record<string, string>; omitted: string[];
+  /** Whether an open tab can get it whole. */
+  fits: boolean;
+  /** Whether an isolated agent can prove that it read any side. */
+  quotable: boolean;
+};
 export type Consultation = {
   id: string;
   stage: Stage;
@@ -36,6 +44,7 @@ export type Consultation = {
   reason: Refused | null;
   content: {
     question: string; goal: string; roles: [string, string]; files: string[];
+    review?: ExactReview | null;
     folder: string; branch: string; model: string; effort: string; seconds: number; rounds: number;
     returns: boolean; current: boolean; answer: string | null; gaps: string[]; cause: Cause | null;
   } | null;
@@ -61,6 +70,7 @@ export type OpinionEntry = {
   stopId?: string;
   stopNow?: boolean;
   signal?: OpinionSignal;
+  selection?: { id: string; kind: ReviewKind | ""; failed?: boolean };
   sending?: string;
   cancelling?: string;
   /** The last request whose cancellation was confirmed. There is nothing left to stop in it, even if it can not be read. */
@@ -106,9 +116,10 @@ export type Pick = { id: string; opening: number | null; lost: boolean };
 /** Who answers, as the card shows it. A tab that closed or got busy is never swapped for another target. */
 export function pickedTarget(item: Consultation, pick?: Pick) {
   if (!item.tab && pick?.lost) return { agent: item.agent, tab: null, open: false };
-  if (item.tab || pick?.opening == null) return { agent: item.agent, tab: item.tab, open: true };
+  if (item.tab || pick?.opening == null)
+    return { agent: item.agent, tab: item.tab, open: !!item.tab || item.content?.review?.quotable !== false };
   const choice = item.tabs?.find(t => t.opening === pick.opening);
-  return { agent: choice?.agent ?? item.agent, tab: choice?.tab ?? null, open: !!choice && !choice.busy };
+  return { agent: choice?.agent ?? item.agent, tab: choice?.tab ?? null, open: !!choice && !choice.busy && item.content?.review?.fits !== false };
 }
 
 const folderKey = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -155,6 +166,7 @@ export function stops(clicks: number, asking: boolean, mountedAt: number, now: n
 export function canStart(entry: OpinionEntry, item: Consultation, now: number) {
   const page = entry.page;
   return !!page && !entry.checking && !entry.hidden && !entry.sending && !entry.cancelling && !page.record && page.used != null && page.used < page.limit
+    && entry.selection?.id !== item.id && (!item.content?.review || Object.keys(item.content.review.files).length > 0)
     && !!item.content?.current && !item.reason && !item.running && secondsLeft(item, entry.readAt, now) > 0
     && (item.stage === "proposed" || (item.stage === "approved" && item.waiting));
 }
@@ -300,6 +312,25 @@ export class ConsultationBook {
     if (opinionOf(this.pages.get(tab)).result?.id === id) this.update(tab, { seen: id });
   }
 
+  async selectReview(tab: string, id: string, kind: ReviewKind | "") {
+    const entry = this.pages.get(tab);
+    const item = entry?.page?.requests.find(r => r.id === id);
+    if (!entry || entry.hidden || entry.checking || entry.sending || entry.cancelling || !item?.content || item.stage !== "proposed") return;
+    if (entry.selection?.id === id && !entry.selection.failed) return;
+    const selection = { id, kind };
+    this.update(tab, { selection });
+    let failed = false;
+    try {
+      await this.send("consultation_review", { id, ...(kind && { kind }) });
+    } catch {
+      failed = true;
+    }
+    if (this.pages.get(tab)?.selection !== selection) return;
+    await this.refresh(tab);
+    if (this.pages.get(tab)?.selection === selection)
+      this.update(tab, { selection: failed ? { ...selection, failed } : undefined });
+  }
+
   async act(tab: string, id: string, action: OpinionAction) {
     const entry = this.pages.get(tab);
     const item = entry?.page?.requests.find(r => r.id === id);
@@ -320,12 +351,13 @@ export class ConsultationBook {
     const target = item && pickedTarget(item, pick);
     // Decided with the click, and Rust keeps it: a request that Maestro calls never takes the phrase instead.
     const opening = action === "confirm" ? pick?.opening : undefined;
+    const review = action === "confirm" ? item?.content?.review?.key : undefined;
     const calls = !!this.callTab && !cancel && (opening != null ? target?.agent === "Claude" : !!item?.calls);
     let reply: OpinionEntry["reply"];
     let uncalled: OpinionEntry["uncalled"];
     let pressed = false;
     try {
-      const value = await this.send("consultation_" + action, { id, ...(opening != null ? { opening } : {}), ...(opening != null && calls ? { call: true } : {}) }) as Reply | undefined;
+      const value = await this.send("consultation_" + action, { id, ...(review && { review }), ...(opening != null ? { opening } : {}), ...(opening != null && calls ? { call: true } : {}) }) as Reply | undefined;
       if (value) reply = { id, value };
       if (cancel && this.pages.has(tab)) this.update(tab, { ended: id });
     } catch {

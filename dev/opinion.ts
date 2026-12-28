@@ -1,6 +1,6 @@
 // Only loaded by dev/preview.html. No agent, file or network access.
 import { emit } from "@tauri-apps/api/event";
-import type { Consultation, ConsultationPage } from "../src/lib/consultations";
+import type { Consultation, ConsultationPage, ExactReview } from "../src/lib/consultations";
 
 const folder = "C:/wt/LOJA-142/loja-web";
 const branch = "feature/LOJA-142-desconto";
@@ -35,6 +35,10 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
   let id = "sample-1";
   let since = Date.now();
   let denied = false;
+  let review: ExactReview | undefined;
+  let edited = false;
+  let unread = false;
+  let tiny = false;
   let hold = false;
   // Open tabs (?tabs): "sent" waits for the person, "read" for the answer, "answered" is over. In between, the call that
   // Maestro makes there: "typed", "called", "heard" and "missed".
@@ -51,7 +55,7 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
   };
   const notices: unknown[] = [];
   Object.assign(window, { opinion: { set, changed, notices, stored: () => JSON.stringify(store),
-    deny: () => { denied = true; },
+    deny: () => { denied = true; }, edit: () => { edited = true; }, unread: (value: boolean) => { unread = value; }, tiny: () => { tiny = true; },
     hold: () => { hold = true; }, release: () => release?.(),
     offer: (tabs: typeof offered) => { offered = tabs; return changed(); }, offered: () => offered,
     open: (common = false) => emit(common ? "notification://open" : "notification://opinion", tab) } });
@@ -72,16 +76,17 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
       tabs: mode === "request" && params.has("tabs") ? offered : null, running: running || mode === "held", waiting: mode === "busy",
       stage: running ? "running" : report ? { closed: "done" } : mode === "stopped" ? { closed: "cancelled" } : mode === "busy" || mode === "checking" ? "approved"
         : ["login", "cancelled"].includes(mode) || expired ? "discarded" : "proposed",
-      delivery: mode === "partial" ? { kept: "partial" } : mode === "kept" ? { kept: "paused" } : mode === "uncertain" ? "uncertain"
+      delivery: mode === "partial" && review ? { kept: "changed" } : mode === "partial" ? { kept: "partial" } : mode === "kept" ? { kept: "paused" } : mode === "uncertain" ? "uncertain"
         : report && mode !== "pending" ? "returned" : null,
       left: report || expired ? null : (running ? 560 : mode === "expires" ? 1 : 272) - elapsed,
       reason: mode === "cancelled" || mode === "stopped" ? "cancelled" : expired ? "expired" : null,
-      content: mode === "hidden" ? null : {
+      content: mode === "hidden" || unread ? null : {
         question: mode === "long" ? "A".repeat(20_000) : question, goal: "Conferir o cálculo do total", roles: ["Avaliar a revisão", "Revisar"],
         files: mode === "long" ? Array.from({ length: 50 }, (_, i) => "src/item-" + i + ".ts") : ["src/desconto.ts", "src/carrinho.ts"],
-        folder, branch, model: "", effort: "", seconds: 600, rounds: 1, returns: true, current: mode !== "partial",
-        answer: report ? mode === "long-report" ? answer.repeat(60) : answer : null,
-        gaps: mode === "partial" ? ["Faltou conferir o arredondamento em src/carrinho.ts."] : [], cause: mode === "login" ? "login" : null,
+        review, folder, branch, model: "", effort: "", seconds: 600, rounds: 1, returns: true, current: !edited && mode !== "partial",
+        answer: report && review ? "A versão analisada contém " + review.files["after/src/desconto.ts"]
+          : report ? mode === "long-report" ? answer.repeat(60) : answer : null,
+        gaps: !review && mode === "partial" ? ["Faltou conferir o arredondamento em src/carrinho.ts."] : [], cause: mode === "login" ? "login" : null,
       },
     };
     const history: ConsultationPage["history"] = report || mode === "history"
@@ -115,6 +120,19 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
     }
     if (cmd === "consultation_recover") { await set("request"); return "example.json"; }
     if (a.id !== id) throw "unknown";
+    if (cmd === "consultation_review") {
+      const kind = a.kind as ExactReview["kind"] | undefined;
+      review = kind && {
+        kind, key: "sample-" + kind, base: "abcdef1234567890abcdef1234567890abcdef12",
+        files: tiny ? { "after/src/versao.ts": "v = 2;\n" } : {
+          "before/src/desconto.ts": "const total = " + (kind === "local" ? 36 : 30) + ";\n",
+          "after/src/desconto.ts": "const total = " + (kind === "local" ? 42 : 36) + ";\n",
+          "after/src/cupom.ts": "const added = true;\n",
+        },
+        omitted: ["src/carrinho.ts — conflito"], fits: true, quotable: !tiny,
+      };
+      return changed();
+    }
     if (cmd === "consultation_cancel") { await set(live.includes(mode) ? "stopped" : "cancelled"); return; }
     if (cmd === "consultation_by_hand" && picked && mode === "sent" && calls) { calls = false; await changed(); return; }
     if (cmd === "consultation_call" && picked && mode === "sent" && calls) {
@@ -128,6 +146,7 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
       return set("called");
     }
     if (cmd !== "consultation_confirm" && cmd !== "consultation_retry") throw "unknown";
+    if (cmd === "consultation_confirm" && a.review !== review?.key) throw "changed";
     if (a.opening != null) {
       picked = offered.find(t => t.opening === a.opening);
       if (!picked) throw "unknown";

@@ -854,3 +854,75 @@ it("remembers a confirmed cancellation only while the tab is there", async () =>
     expect(opinionSignals(book.snapshot()).get("a")).toBeUndefined();
   }
 });
+
+it("waits for the exact preview on both surfaces and authorizes only its key", async () => {
+  const gate = deferred<void>();
+  const review = { kind: "staged" as const, key: "only-this", base: "abc", files: { "after/x": "36" }, omitted: [], fits: true, quotable: true };
+  let state = page(request);
+  const send = vi.fn(async (cmd: string, _args?: unknown) => {
+    if (cmd === "consultation_review") await gate.result;
+    if (cmd === "consultation_view") return state;
+  });
+  const book = new ConsultationBook(send);
+  book.sync(new Map([["a", "project"]]));
+  await book.refresh("a");
+  const pending = book.selectReview("a", "new", "staged");
+  await book.act("a", "new", "confirm");
+  expect(send.mock.calls.map(([cmd]) => cmd)).toEqual(["consultation_view", "consultation_review"]);
+  state = page({ ...request, content: { ...request.content!, review } });
+  gate.resolve();
+  await pending;
+  await book.act("a", "new", "confirm");
+  expect(send.mock.calls.filter(([cmd]) => cmd === "consultation_confirm")).toEqual([
+    ["consultation_confirm", { id: "new", review: "only-this" }],
+  ]);
+  const empty = { ...request, content: { ...request.content!, review: { ...review, files: {} } } };
+  expect(canStart(entry(empty), empty, 1100)).toBe(false);
+});
+
+it("does not fall back to the whole project when a review cannot be read", async () => {
+  const send = vi.fn(async (cmd: string) => {
+    if (cmd === "consultation_review") throw "unconfirmed";
+    return page(request);
+  });
+  const book = new ConsultationBook(send);
+  book.sync(new Map([["a", "project"]]));
+  await book.refresh("a");
+  await book.selectReview("a", "new", "local");
+  await book.act("a", "new", "confirm");
+  expect(send.mock.calls.some(([cmd]) => cmd === "consultation_confirm")).toBe(false);
+});
+
+it("sends a version that no quote can prove only to an open tab that the person picks", async () => {
+  const offer = { opening: 7, tab: "b", agent: "Claude" as const, busy: false };
+  const review = { kind: "local" as const, key: "tiny", base: "abc", files: { "after/x": "x = 1;" }, omitted: [], fits: true, quotable: false };
+  const send = vi.fn(async (cmd: string) => cmd === "consultation_view"
+    ? page({ ...request, tabs: [offer], content: { ...request.content!, review } }) : undefined);
+  const book = new ConsultationBook(send);
+  book.sync(new Map([["a", "project"]]));
+  await book.refresh("a");
+  await book.act("a", "new", "confirm");
+  expect(send.mock.calls.some(([cmd]) => cmd === "consultation_confirm")).toBe(false);
+  book.pick("a", "new", 7);
+  await book.act("a", "new", "confirm");
+  expect(send.mock.calls.filter(([cmd]) => cmd === "consultation_confirm")).toHaveLength(1);
+});
+
+it("never swaps the target of a version that does not fit in the chosen tab", async () => {
+  const offer = { opening: 7, tab: "b", agent: "Claude" as const, busy: false };
+  const review = { kind: "staged" as const, key: "large", base: "abc", files: { "after/x": "36" }, omitted: [], fits: false, quotable: true };
+  let state = page({ ...request, tabs: [offer] });
+  const send = vi.fn(async (cmd: string) => cmd === "consultation_view" ? state : undefined);
+  const book = new ConsultationBook(send);
+  book.sync(new Map([["a", "project"]]));
+  await book.refresh("a");
+  book.pick("a", "new", 7);
+  state = page({ ...request, tabs: [offer], content: { ...request.content!, review } });
+  await book.selectReview("a", "new", "staged");
+  await book.act("a", "new", "confirm");
+  expect(send.mock.calls.some(([cmd]) => cmd === "consultation_confirm")).toBe(false);
+  // Only another click of the person sends it to the isolated agent.
+  book.pick("a", "new", null);
+  await book.act("a", "new", "confirm");
+  expect(send.mock.calls.filter(([cmd]) => cmd === "consultation_confirm")).toHaveLength(1);
+});

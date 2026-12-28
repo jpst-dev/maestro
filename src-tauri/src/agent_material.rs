@@ -1,5 +1,8 @@
 //! What a consulted agent may read: a temporary copy of the project, never the real folder. Git only
-//! lists the files. The bytes come from the disk, and nothing is written to the repository.
+//! lists the files for open questions. Exact reviews use the two sides of the authorized version.
+#[path = "agent_review.rs"]
+pub(crate) mod review;
+use std::sync::Arc;
 use crate::agent_requests::Cause;
 use crate::prepare::is_link;
 use std::{
@@ -149,6 +152,19 @@ impl Source {
     fn same(&self) -> bool {
         !is_link(&self.root) && identity(&self.root) == Some(self.id)
     }
+    /// Git lists names relative to the session folder. Check its own components as far as the repository
+    /// boundary, so a checkout under a private tool's worktrees still works.
+    fn shareable(&self) -> Result<(), Cause> {
+        for dir in self.root.ancestors() {
+            if dir.file_name().and_then(|s| s.to_str()).is_some_and(secret) {
+                return Err(Cause::Material);
+            }
+            if dir.join(".git").try_exists().map_err(|_| Cause::Material)? {
+                break;
+            }
+        }
+        Ok(())
+    }
     /// Keep the directory itself from being renamed or deleted until the pass ends.
     #[cfg(windows)]
     fn pin(&self) -> Result<fs::File, Cause> {
@@ -220,6 +236,7 @@ impl Source {
 
 /// What would be copied. Nothing was copied yet, so refusing here costs nothing.
 pub struct Survey {
+    review: Option<Arc<review::Review>>,
     source: Source,
     files: Vec<String>,
     gaps: Gaps,
@@ -231,6 +248,18 @@ impl Survey {
         let source = Source::open(Path::new(&terms.root)).map_err(|_| Cause::Folder)?;
         if source.task(&terms.project) != terms.task {
             return Err(Cause::Moved);
+        }
+        if let Some(review) = &terms.review {
+            if review.files.is_empty() || review.matches(terms) != Some(true) {
+                return Err(Cause::Material);
+            }
+            return Ok(Self {
+                review: Some(review.clone()),
+                source,
+                files: vec![],
+                gaps: Gaps::new(),
+                limits: LIMITS,
+            });
         }
         Self::scan(source, LIMITS, alive)
     }
@@ -280,16 +309,7 @@ impl Survey {
     fn scan(source: Source, limits: Limits, alive: &dyn Fn() -> bool) -> Result<Self, Cause> {
         #[cfg(windows)]
         let _root = source.pin()?;
-        // Git lists names relative to the session folder. Check its own components as far as
-        // the repository boundary, so a checkout under a private tool's worktrees still works.
-        for dir in source.path().ancestors() {
-            if dir.file_name().and_then(|s| s.to_str()).is_some_and(secret) {
-                return Err(Cause::Material);
-            }
-            if dir.join(".git").try_exists().map_err(|_| Cause::Material)? {
-                break;
-            }
-        }
+        source.shareable()?;
         let (listed, mut gaps) = Self::listed(&source, alive)?;
         let mut known = HashMap::new();
         let mut files = vec![];
@@ -329,6 +349,7 @@ impl Survey {
             return Err(Cause::Material);
         }
         Ok(Self {
+            review: None,
             source,
             files,
             gaps,
@@ -346,6 +367,26 @@ impl Survey {
         let home = Home::new(base, name)?;
         let target = home.long.join("project");
         fs::create_dir(&target).map_err(|_| Cause::Material)?;
+        // For a review there is no second source of bytes, even when a file disappears.
+        if let Some(review) = self.review {
+            for (path, text) in &review.files {
+                if !alive() {
+                    return Err(Cause::Stopped);
+                }
+                let to = inside(&target, path);
+                fs::create_dir_all(to.parent().unwrap())
+                    .and_then(|()| fs::write(to, text))
+                    .map_err(|_| Cause::Material)?;
+            }
+            return Ok(Material {
+                source: self.source,
+                limits: self.limits,
+                files: review.files.keys().cloned().collect(),
+                review: Some(review),
+                gaps: self.gaps,
+                home,
+            });
+        }
         let mut files = BTreeSet::new();
         let mut bytes = 0;
         for path in &self.files {
@@ -394,6 +435,7 @@ impl Survey {
             return Err(Cause::Material);
         }
         Ok(Material {
+            review: None,
             source: self.source,
             limits: self.limits,
             files,
@@ -507,6 +549,7 @@ fn list(root: &Path, what: &[&str], alive: &dyn Fn() -> bool) -> Result<Vec<Stri
 }
 /// The copy that one consultation reads. Dropped only after the end of its processes is proven.
 pub struct Material {
+    review: Option<Arc<review::Review>>,
     source: Source,
     limits: Limits,
     files: BTreeSet<String>,
@@ -532,6 +575,10 @@ impl Material {
     }
     /// Whether the project no longer has what was read.
     pub fn changed(&self, path: &str) -> bool {
+        if let Some(review) = &self.review {
+            // The control checks the original version. These paths only exist in the copy.
+            return self.read(path).as_deref() != review.files.get(path).map(String::as_bytes);
+        }
         let now = match self.source.link(path) {
             None => self.source.read(path, self.limits.each, &|| ()),
             Some(_) => return true,

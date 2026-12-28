@@ -291,3 +291,45 @@ it("offers no stop for a request whose cancellation was confirmed", () => {
     expect(/<button(?![^>]*disabled)[^>]*>Parar consulta/.test(html), ["page" in entry, ended].join(" ")).toBe(ended !== "one");
   }
 });
+
+it("shows only the selected sides, base, exclusions and version on the card and earlier result", () => {
+  const review = { kind: "staged" as const, key: "key", base: "abc123def", files: {
+    "before/src/desconto.ts": "const total = 30;", "after/src/desconto.ts": "const total = 36;",
+  }, omitted: ["out.ts — conflito"], fits: true, quotable: true };
+  const html = render([{ ...request, content: { ...content, review } }]);
+  for (const text of ["Preparado para commit", "Alteração local", "abc123def", "feature/shop", "C:/shop",
+    "total = 36", "total = 30", "out.ts", "conflito", "binários", "renomeações", "remoções", "trechos"])
+    expect(html).toContain(text);
+  expect(html).not.toMatch(/Cópia do projeto|Pode ler outros arquivos/);
+  const old = render([{ ...done, content: { ...done.content!, review, current: false } }]);
+  expect(old).toMatch(/versão anterior/);
+  expect(old).toContain("Preparado para commit");
+  expect(old).not.toContain("<select");
+});
+
+it("offers two versions, tells new files apart and what the opinion left out", () => {
+  const review = { kind: "staged" as const, key: "key", base: "abc123def", files: {
+    "before/a.ts": "const total = 30;", "after/a.ts": "const total = 36;", "after/b.ts": "const added = 36;",
+  }, omitted: ["out.ts — conflito"], fits: true, quotable: true };
+  const html = render([{ ...request, content: { ...content, review } }]);
+  expect(html.match(/<option/g)).toHaveLength(3);
+  expect(html).toMatch(/b\.ts<\/bdi> · arquivo novo/);
+  expect(html).not.toMatch(/a\.ts<\/bdi> · arquivo novo/);
+  expect(render([{ ...done, content: { ...done.content!, review } }])).toContain("1 arquivo citado ficou fora desta revisão");
+});
+
+it("explains why an open tab cannot take a large version", () => {
+  const review = { kind: "local" as const, key: "key", base: "abc", files: { "after/a.ts": "x" }, omitted: [], fits: false, quotable: true };
+  const tabs = [{ opening: 7, tab: "b", agent: "Claude" as const, busy: false }];
+  const html = render([{ ...request, tabs, content: { ...content, review } }]);
+  expect(html).toMatch(/grande demais para uma aba aberta/);
+  expect(html).toMatch(/<input[^>]*type="radio"[^>]*disabled/);
+});
+
+it("explains before the click why the isolated agent cannot review only tiny files", () => {
+  const review = { kind: "local" as const, key: "key", base: "abc", files: { "after/a.ts": "x = 1;" }, omitted: [], fits: true, quotable: false };
+  const html = render([{ ...request, tabs: [], content: { ...content, review } }]);
+  expect(html).toMatch(/curtos demais/);
+  expect(html).toMatch(/<input[^>]*type="radio"[^>]*disabled/);
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Autorizar uma consulta/);
+});

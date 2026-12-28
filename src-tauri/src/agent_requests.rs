@@ -1,5 +1,6 @@
 //! Shared control of consultations between agents. It decides, reserves and counts. It never runs
 //! a model, opens a process or writes to a terminal: that belongs to the executor (P3b).
+use crate::agent_material::review::{Kind, Review};
 use crate::mcp_identity::{Agent, Origin};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -112,6 +113,7 @@ pub struct Terms {
     pub effort: String,
     pub material: String,
     pub version: String,
+    pub review: Option<Arc<Review>>,
     pub access: Vec<String>,
     pub deliver: Deliver,
     pub seconds: u64,
@@ -570,6 +572,7 @@ impl Terms {
             effort: _,
             material: _,
             version: _,
+            review: _,
             deliver: _,
             seconds: _,
             rounds: _,
@@ -1015,8 +1018,11 @@ impl Job {
             });
         }
     }
+    fn review_open(&self) -> bool {
+        self.terms.review.is_none() || self.asker.as_ref().is_some_and(|asker| asker.active())
+    }
     fn linked(&self) -> bool {
-        self.origin.active() && self.target.active()
+        self.origin.active() && self.target.active() && self.review_open()
     }
     /// The first round of an isolated agent comes from a click. The next one, and everything that an
     /// open tab does, acts without it and respects the pause.
@@ -1029,8 +1035,16 @@ impl Job {
     }
     /// The same request, as the agent that asked knows it.
     fn asks(&self, target: &Target, terms: &Terms) -> bool {
-        let first = |(old, asked): &(Target, Terms)| old.same(target) && asked == terms && self.linked();
-        (self.target.same(target) && self.terms == *terms) || self.first.as_ref().is_some_and(first)
+        // The person chose the version here, so the agent does not know about it.
+        let same = |asked: &Terms| {
+            *terms
+                == Terms {
+                    review: None,
+                    ..asked.clone()
+                }
+        };
+        let first = |(old, asked): &(Target, Terms)| old.same(target) && same(asked) && self.linked();
+        (self.target.same(target) && same(&self.terms)) || self.first.as_ref().is_some_and(first)
     }
     /// An isolated run can survive an origin reload. A tab pair requires both openings.
     fn stop(&mut self, inner: &Inner) -> Result<(), Refused> {
@@ -1039,7 +1053,7 @@ impl Job {
             self.stopped =
                 if inner.clock.elapsed().saturating_sub(self.since) >= Duration::from_secs(self.terms.seconds) {
                     Some(Refused::Expired)
-                } else if !self.target.active() {
+                } else if !self.target.active() || !self.review_open() {
                     Some(Refused::Revoked)
                 } else if self.turn_over() {
                     Some(Refused::Turn)
@@ -1488,7 +1502,8 @@ impl Control {
             };
             // Never throw away a loss we saw, even if the next reading restores access.
             let job = state.job(id)?;
-            if linked {
+            // A reading of an earlier selection does not judge the new preview.
+            if linked && job.terms.review == terms.review {
                 job.observe(&terms, current.as_ref());
             }
             // The person may have chosen another target meanwhile. Its terms were not read here.
@@ -1754,13 +1769,13 @@ impl Control {
         state.turns += 1;
         state.turns
     }
-    /// The requests between two tabs that lost one of them since the last time this was asked.
+    /// A tab pair or an exact review lost one of its conversations since the last check.
     pub fn lost(&self) -> Vec<String> {
         let mut state = self.state();
         let lost = state
             .jobs
             .iter_mut()
-            .filter(|(_, job)| !job.told && !job.target.active());
+            .filter(|(_, job)| !job.told && (!job.target.active() || !job.review_open()));
         lost.map(|(id, job)| {
             job.told = true;
             id.clone()
@@ -1793,6 +1808,18 @@ impl Control {
     /// Who was authorized to answer.
     pub fn target(&self, id: &str) -> Option<Target> {
         self.state().jobs.get(id).map(|job| job.target.clone())
+    }
+    /// The version that the person chose, and its branch.
+    pub fn reviewed(&self, id: &str) -> Option<(Arc<Review>, String)> {
+        let state = self.state();
+        let terms = &state.jobs.get(id)?.terms;
+        Some((terms.review.clone()?, terms.version.clone()))
+    }
+    /// The terms of an exact review.
+    pub fn versioned(&self, id: &str) -> Option<Terms> {
+        let state = self.state();
+        let terms = &state.jobs.get(id)?.terms;
+        terms.review.is_some().then(|| terms.clone())
     }
     /// Who calls for an answer. A request that went to a tab belongs to the conversation that asked.
     pub fn caller<'a>(&self, id: &str, origin: &'a Origin, asker: Option<&'a Arc<Conversation>>) -> Caller<'a> {
@@ -1843,7 +1870,11 @@ impl Control {
         let waiting = state
             .open(origin, asker, &target, self.0.clock.elapsed())
             .filter(|(_, j)| !j.held);
-        if let Some(id) = waiting.map(|(id, _)| id.clone()) {
+        let mut known: Vec<_> = waiting.into_iter().map(|(id, _)| id.clone()).collect();
+        // Nothing tells that the reviewed version changed after the answer.
+        let reviewed = |job: &Job| job.origin.scope.tab == *tab && job.answer.is_some() && job.terms.review.is_some();
+        known.extend(state.jobs.iter().filter(|(_, job)| reviewed(job)).map(|(id, _)| id.clone()));
+        for id in known {
             // An outdated request can no longer be used, so it must not hold the tab.
             drop(state);
             state = self.enter(&id).map_or_else(|_| self.state(), |(state, _)| state);
@@ -1922,19 +1953,65 @@ impl Control {
         }
         Ok(id)
     }
+    /// Changing the preview grants nothing. Reading Git holds neither the requests nor the ledger.
+    pub fn select(&self, id: &str, window: &str, kind: Option<Kind>) -> Result<(), Refused> {
+        let proposed = || {
+            let (mut state, current) = self.enter(id)?;
+            let job = state.job(id)?;
+            job.lapse(&self.0);
+            if job.origin.scope.window != window {
+                return Err(Refused::Window);
+            }
+            if job.stage != Stage::Proposed {
+                return Err(job.ended().unwrap_or(Refused::Used));
+            }
+            if !job.asker.as_ref().is_some_and(|asker| asker.active()) {
+                return Err(Refused::Revoked);
+            }
+            current.ok_or(Refused::Unconfirmed)?;
+            Ok(state)
+        };
+        let terms = proposed()?.job(id)?.terms.clone();
+        let review = kind
+            .map(|k| Review::read(&terms, k))
+            .transpose()
+            .map_err(|_| Refused::Unconfirmed)?;
+        let mut state = proposed()?;
+        let job = state.job(id)?;
+        if job.terms != terms {
+            return Err(Refused::Changed);
+        }
+        job.terms.review = review.map(Arc::new);
+        Ok(())
+    }
+
+    pub fn confirm_review(
+        &self,
+        id: &str,
+        window: &str,
+        opening: Option<u64>,
+        calls: bool,
+        key: &str,
+    ) -> Result<Permit, Refused> {
+        match opening {
+            Some(opening) => self.confirm_tab(id, window, opening, calls, Some(key)),
+            None => self.approve(id, window, self.0.host.pauses(), None, false, Some(key)),
+        }
+    }
+
     pub fn confirm(&self, id: &str, window: &str) -> Result<Permit, Refused> {
-        self.approve(id, window, self.0.host.pauses(), None, false)
+        self.approve(id, window, self.0.host.pauses(), None, false, None)
     }
     /// The same click, sent to a conversation that is open in another tab. A choice that is refused
     /// leaves the request waiting for another one.
     pub fn confirm_to(&self, id: &str, window: &str, opening: u64) -> Result<Permit, Refused> {
-        self.confirm_tab(id, window, opening, false)
+        self.confirm_tab(id, window, opening, false, None)
     }
     /// The same, and Maestro asks that tab for the person. Only Claude has a box that Maestro can read.
     pub fn confirm_calling(&self, id: &str, window: &str, opening: u64) -> Result<Permit, Refused> {
-        self.confirm_tab(id, window, opening, true)
+        self.confirm_tab(id, window, opening, true, None)
     }
-    fn confirm_tab(&self, id: &str, window: &str, opening: u64, calls: bool) -> Result<Permit, Refused> {
+    fn confirm_tab(&self, id: &str, window: &str, opening: u64, calls: bool, key: Option<&str>) -> Result<Permit, Refused> {
         // Before reading the terms, which may take longer than a pause.
         let pauses = self.0.host.pauses();
         // This click never counts, even if the pause ends meanwhile. Another one may.
@@ -1970,7 +2047,7 @@ impl Control {
         if !asked.leads_to(&terms) {
             return Err(Refused::Changed);
         }
-        self.approve(id, window, pauses, Some((target, terms, opening)), calls)
+        self.approve(id, window, pauses, Some((target, terms, opening)), calls, key)
     }
     /// The tab where Maestro may write for the person, if both tabs still have the access of the click. It reads
     /// the terms, so no lock may be held here. A loss is remembered for good, even if the access comes back. The
@@ -2114,6 +2191,7 @@ impl Control {
         pauses: u64,
         choice: Option<(Target, Terms, u64)>,
         calls: bool,
+        key: Option<&str>,
     ) -> Result<Permit, Refused> {
         let (mut state, current) = self.enter(id)?;
         let now = self.0.clock.elapsed();
@@ -2131,7 +2209,20 @@ impl Control {
         if current.is_none() {
             return Err(Refused::Unconfirmed);
         }
-        if let Some((target, _, opening)) = &choice {
+        let review = job.terms.review.as_deref();
+        if review.map(|v| v.key.as_str()) != key || review.is_some_and(|v| v.files.is_empty()) {
+            return Err(Refused::Changed);
+        }
+        if choice.is_none() && review.is_some_and(|v| !v.quotable) {
+            return Err(Refused::Invalid);
+        }
+        if let Some((target, terms, opening)) = &choice {
+            if terms.review != job.terms.review {
+                return Err(Refused::Changed);
+            }
+            if review.is_some_and(|v| !v.fits) {
+                return Err(Refused::Invalid);
+            }
             // It may have closed or been taken while the terms were read.
             let Target::Tab(pair) = target else {
                 return Err(Refused::Invalid);
@@ -2273,8 +2364,16 @@ impl Control {
     pub fn can_return(&self, id: &str, origin: &Origin, revision: u64) -> Result<(), Refused> {
         self.can_return_to(id, Caller::Instance(origin), revision)
     }
-    /// The HTTP thread may have waited after collection. Do not read the disk again here.
+    /// Run on the worker covered by the HTTP deadline, after collecting and formatting the answer.
     pub fn can_return_to(&self, id: &str, caller: Caller<'_>, revision: u64) -> Result<(), Refused> {
+        if self.state().job(id)?.terms.review.is_some() {
+            let (_state, current) = self.enter(id)?;
+            current.ok_or(Refused::Unconfirmed)?;
+        }
+        self.ready_to_return(id, caller, revision)
+    }
+    /// The HTTP thread may have waited after collection. Only memory under the calls lock.
+    pub fn ready_to_return(&self, id: &str, caller: Caller<'_>, revision: u64) -> Result<(), Refused> {
         let mut state = self.state();
         let job = state.job(id)?;
         job.owned_by(caller)?;
@@ -2334,7 +2433,7 @@ impl Control {
         job.lapse(&self.0);
         let content = current
             .as_ref()
-            .filter(|now| job.target.active() && job.terms.visible(now))
+            .filter(|now| job.target.active() && job.review_open() && job.terms.visible(now))
             .map(|now| Content {
                 terms: job.terms.clone(),
                 current: !job.changed && *now == job.terms,

@@ -233,6 +233,7 @@ pub(crate) fn terms(task: &str) -> Terms {
         effort: "medium".into(),
         material: "src/discount.ts".into(),
         version: "v1".into(),
+        review: None,
         access: vec!["read:sample".into()],
         deliver: Deliver::Origin,
         seconds: 600,

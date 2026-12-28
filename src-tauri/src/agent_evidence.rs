@@ -78,11 +78,24 @@ pub fn schema() -> Value {
 
 /// One path per line, relative to the project. A folder counts through any of its files.
 fn indicated(order: &Order) -> BTreeSet<String> {
+    if let Some(review) = &order.terms.review {
+        let quotable = review.files.iter().filter(|(_, text)| !short(text));
+        return quotable.map(|(path, _)| path.clone()).collect();
+    }
     let lines = order.terms.material.lines().map(|line| line.trim().replace('\\', "/"));
     lines
         .map(|path| path.trim_start_matches("./").to_owned())
         .filter(|path| !path.is_empty())
         .collect()
+}
+/// No quote can prove that it was read.
+pub(crate) fn short(text: &str) -> bool {
+    squash(text.trim_start_matches('\u{feff}')).chars().count() < QUOTE
+}
+/// The sides of a review that are too short to prove anything.
+fn small(order: &Order) -> BTreeSet<&str> {
+    let sides = order.terms.review.iter().flat_map(|review| &review.files);
+    sides.filter(|(_, text)| short(text)).map(|(path, _)| path.as_str()).collect()
 }
 fn covers(indicated: &str, file: &str) -> bool {
     file.strip_prefix(indicated.trim_end_matches('/'))
@@ -99,7 +112,22 @@ pub fn request(order: &Order, material: &Material) -> String {
          Who asks: {}\nYour role: {}\nGoal: {}\n\nQuestion:\n{}\n",
         terms.roles[0], terms.roles[1], terms.goal, terms.question
     );
-    if !terms.material.trim().is_empty() {
+    if let Some(review) = &terms.review {
+        text += "\nReview only the exact files below. Compare the two sides and cite each file with its prefix, even when it has no findings.\n";
+        text += &review.description(&terms.version);
+        for path in review.files.keys() {
+            text += &format!("\n{path}");
+        }
+        text += &format!("\n{}\n", review.left_out());
+        let small: Vec<_> = small(order).into_iter().collect();
+        if !small.is_empty() {
+            text += &format!(
+                "Too short for an excerpt to prove anything: {}. Read them, but do not cite them. A problem in \
+                 one of them goes in `doubts`, with its name.\n",
+                small.join(", ")
+            );
+        }
+    } else if !terms.material.trim().is_empty() {
         text += &format!("\nRead at least these files or folders:\n{}\n", terms.material.trim());
     }
     if !material.gaps.is_empty() {
@@ -236,9 +264,7 @@ impl Checker<'_> {
     /// The file and the line where the quote really is.
     fn find(&mut self, file: &str, quote: &str) -> Option<Place> {
         self.total += 1;
-        let path = file.replace('\\', "/");
-        let path = path.strip_prefix(&self.dir).unwrap_or(&path);
-        let path = path.strip_prefix("./").unwrap_or(path);
+        let path = &*self.path(file);
         let line = self.line(path, quote);
         match line {
             Some((line, times)) => {
@@ -254,6 +280,11 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+    fn path(&self, file: &str) -> String {
+        let path = file.replace('\\', "/");
+        let path = path.strip_prefix(&self.dir).unwrap_or(&path);
+        path.strip_prefix("./").unwrap_or(path).into()
     }
     /// The first line with the quote, and how many times it is there.
     fn line(&mut self, path: &str, quote: &str) -> Option<(usize, usize)> {
@@ -330,14 +361,22 @@ pub fn judge(answer: Value, order: &Order, material: &Material) -> Verdict {
         .iter()
         .filter_map(|finding| Some((checker.find(&finding.file, &finding.quote)?, finding)))
         .collect();
-    let examined: BTreeSet<_> = answer
-        .examined
-        .iter()
+    let small = small(order);
+    // The literal text of a short side proves nothing, and is no mistake either.
+    let harmless = |quote: &&Quote| {
+        let path = checker.path(&quote.file);
+        let there = |bytes: Vec<u8>| decode(&bytes).contains(quote.quote.replace("\r\n", "\n").trim());
+        small.contains(&*path) && material.read(&path).is_some_and(there)
+    };
+    let examined: Vec<_> = answer.examined.iter().filter(|quote| !harmless(quote)).collect();
+    let examined: BTreeSet<_> = examined
+        .into_iter()
         .filter_map(|quote| checker.find(&quote.file, &quote.quote))
         .collect();
     let indicated = indicated(order);
     if checker.cited.is_empty() {
-        if answer.conceptual && checker.total == 0 && indicated.is_empty() {
+        // A review always depends on its files.
+        if answer.conceptual && order.terms.review.is_none() && checker.total == 0 && indicated.is_empty() {
             let mut text = "Resposta conceitual, sem leitura do projeto.\n\n".to_owned();
             text += &said(&answer.summary);
             text += &doubts(&answer.doubts);
@@ -392,6 +431,10 @@ pub fn judge(answer: Value, order: &Order, material: &Material) -> Verdict {
                 .iter()
                 .map(|place| format!("- {}{}\n", place.place, place.note())),
         );
+    }
+    let small: Vec<_> = small.into_iter().map(named).collect();
+    if !small.is_empty() {
+        text += &format!("\n## Curtos demais para conferir por trecho\n{}\n", small.join(", "));
     }
     text += &doubts(&answer.doubts);
     if !material.gaps.is_empty() {

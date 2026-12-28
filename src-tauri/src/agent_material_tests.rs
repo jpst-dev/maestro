@@ -921,3 +921,404 @@ fn a_file_ignored_since_the_survey_is_not_released_to_the_agent() {
     assert_eq!(result.err(), Some(Cause::Material));
     assert_eq!(p.left(), 0);
 }
+
+#[test]
+fn versioned_staged_copy_never_uses_the_saved_file() {
+    let p = Project::new("staged-version");
+    p.git(&["config", "core.autocrlf", "false"]);
+    let path = "src/fatura ação.ts";
+    p.write(path, "export const total = 30;\r\n");
+    p.git(&["add", "."]);
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    p.write(path, "export const total = 36;\r\n");
+    p.git(&["add", "."]);
+    p.write(path, "export const total = 42;\r\n");
+    p.write("other.ts", "outside the review");
+    let state = || {
+        (
+            fs::read(p.root.join(".git/index")).unwrap(),
+            p.git(&["show-ref"]),
+            fs::read(p.root.join(path)).unwrap(),
+        )
+    };
+    let before = state();
+    let terms = review_terms(&p, path, Kind::Staged);
+    let version = terms.review.as_ref().unwrap();
+    let preview = serde_json::to_string(&**version).unwrap();
+    assert!(preview.contains("total = 36") && !preview.contains("total = 42"));
+    let copy = Survey::authorized(&terms, &|| true)
+        .unwrap()
+        .copy(&p.base, "run-1", &|| true)
+        .unwrap();
+    assert_eq!(
+        copy.read(&format!("after/{path}")),
+        Some(b"export const total = 36;\r\n".to_vec())
+    );
+    assert_eq!(
+        copy.read(&format!("before/{path}")),
+        Some(b"export const total = 30;\r\n".to_vec())
+    );
+    assert_eq!(files(&copy).len(), 2);
+    assert_eq!(state(), before);
+}
+
+use super::review::{Kind, Review};
+use crate::agent_requests::Terms;
+
+pub(crate) fn review_terms(p: &Project, paths: &str, kind: Kind) -> Terms {
+    let mut terms = crate::agent_requests::tests::terms("review");
+    terms.root = p.root.to_string_lossy().into_owned();
+    terms.task = Source::open(&p.root).unwrap().task(&terms.project);
+    terms.material = paths.into();
+    terms.review = Some(Review::read(&terms, kind).unwrap().into());
+    terms
+}
+
+#[test]
+fn versioned_local_and_new_files_keep_their_own_bytes() {
+    let p = Project::new("versions");
+    p.git(&["config", "core.autocrlf", "false"]);
+    p.write("x.ts", "index text\n");
+    p.git(&["add", "x.ts"]);
+    p.write("x.ts", "saved text\r\n");
+    p.write("y.ts", "new text\n");
+    let index = review_terms(&p, "x.ts", Kind::Staged);
+    let local = review_terms(&p, "x.ts", Kind::Local);
+    let new = review_terms(&p, "y.ts", Kind::Local);
+    let contents = |terms: &Terms| terms.review.as_ref().unwrap().files.clone();
+    assert_eq!(contents(&index).len(), 1);
+    assert_eq!(contents(&index)["after/x.ts"], "index text\n");
+    assert_eq!(contents(&local)["before/x.ts"], "index text\n");
+    assert_eq!(contents(&local)["after/x.ts"], "saved text\r\n");
+    assert_eq!(contents(&new)["after/y.ts"], "new text\n");
+    p.write("x.ts", "saved text\n");
+    assert_eq!(index.review.as_ref().unwrap().matches(&index), Some(true));
+    assert_eq!(local.review.as_ref().unwrap().matches(&local), Some(false));
+    p.git(&["add", "x.ts"]);
+    assert_eq!(index.review.as_ref().unwrap().matches(&index), Some(false));
+    assert_eq!(new.review.as_ref().unwrap().matches(&new), Some(true));
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "next"]);
+    assert_eq!(new.review.as_ref().unwrap().matches(&new), Some(false));
+}
+
+#[test]
+fn versioned_omits_renames_removals_conflicts_secrets_and_binary_files() {
+    let p = Project::new("omissions");
+    p.write("old", "rename this file\n");
+    p.write("gone", "delete this file\n");
+    p.write("conflict", "base\n");
+    p.git(&["add", "."]);
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    p.git(&["mv", "old", "renamed"]);
+    p.git(&["rm", "gone"]);
+    p.write("binary", b"a\0b");
+    p.write("key.pem", "private");
+    p.git(&["add", "."]);
+    let oid = String::from_utf8(p.git(&["rev-parse", ":conflict"])).unwrap();
+    p.git(&["update-index", "--force-remove", "conflict"]);
+    use std::io::Write;
+    let mut git = crate::hidden_command("git")
+        .args(["update-index", "--index-info"])
+        .current_dir(&p.root)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(git.stdin.take().unwrap(), "100644 {} 2\tconflict", oid.trim()).unwrap();
+    assert!(git.wait().unwrap().success());
+    let terms = review_terms(&p, "old\nrenamed\ngone\nbinary\nkey.pem\nconflict", Kind::Staged);
+    let review = terms.review.unwrap();
+    assert!(review.files.is_empty());
+    assert_eq!(review.omitted.len(), 6);
+    for reason in ["renomeado", "removido", "binário", "sensível", "conflito"] {
+        assert!(
+            review.omitted.iter().any(|s| s.contains(reason)),
+            "{reason}: {:?}",
+            review.omitted
+        );
+    }
+}
+
+#[test]
+fn versioned_disk_excludes_an_unstaged_rename_and_ignored_files() {
+    let p = Project::new("disk-rename");
+    p.write("old.ts", "const original = 30;\n");
+    p.git(&["add", "old.ts"]);
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    fs::rename(p.root.join("old.ts"), p.root.join("renamed.ts")).unwrap();
+    p.write(".gitignore", "ignored.ts\n");
+    p.write("ignored.ts", "not for review");
+    p.write("new.ts", "const added = 42;\n");
+    let terms = review_terms(&p, "renamed.ts\nignored.ts\nnew.ts", Kind::Local);
+    let review = terms.review.unwrap();
+    assert_eq!(review.files.keys().collect::<Vec<_>>(), ["after/new.ts"]);
+    assert!(review.omitted.join("").contains("renomeado"));
+}
+
+#[test]
+fn versioned_uses_the_index_of_each_worktree_without_filters_or_remote_objects() {
+    let p = Project::new("worktree-review");
+    let path = "x.ts";
+    p.write(path, "export const value = 30;\n");
+    p.git(&["add", "."]);
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    let other = p.root.parent().unwrap().join("other");
+    p.git(&["worktree", "add", "--detach", other.to_str().unwrap(), "HEAD"]);
+    p.write(path, "export const value = 36;\n");
+    p.git(&["add", "."]);
+    fs::copy(p.root.join(path), other.join(path)).unwrap();
+    p.git(&["-C", other.to_str().unwrap(), "add", path]);
+    p.write(".gitattributes", "*.ts filter=demo diff=demo\n");
+    for key in [
+        "filter.demo.clean",
+        "diff.demo.textconv",
+        "diff.external",
+        "core.fsmonitor",
+    ] {
+        p.git(&["config", key, "echo ran > unexpected"]);
+    }
+    let terms = review_terms(&p, path, Kind::Staged);
+    let mut moved = terms.clone();
+    moved.root = other.to_string_lossy().into_owned();
+    moved.task = Source::open(&other).unwrap().task(&moved.project);
+    assert_eq!(terms.review.as_ref().unwrap().matches(&moved), Some(false));
+    assert_eq!(terms.review.as_ref().unwrap().matches(&terms), Some(true));
+    assert!(!p.root.join("unexpected").exists());
+    let git = crate::review_investigation::git_command(&p.root, &["cat-file", "-t", "HEAD"]);
+    for (name, value) in [
+        ("GIT_ALLOW_PROTOCOL", ""),
+        ("GIT_NO_LAZY_FETCH", "1"),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+    ] {
+        assert!(git.get_envs().any(|(k, v)| k == name && v == Some(value.as_ref())));
+    }
+}
+
+#[test]
+fn versioned_takes_the_changed_and_the_new_files_together() {
+    let p = Project::new("whole-commit");
+    p.write("changed.ts", "const total = 30;\n");
+    p.git(&["add", "."]);
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    p.write("changed.ts", "const total = 36;\n");
+    p.write("staged.ts", "const added = 36;\n");
+    p.git(&["add", "."]);
+    p.write("changed.ts", "const total = 42;\n");
+    p.write("untracked.ts", "const other = 42;\n");
+    let cited = "changed.ts\nstaged.ts\nuntracked.ts";
+    let names = |kind| {
+        let review = review_terms(&p, cited, kind).review.unwrap();
+        review.files.keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(Kind::Staged),
+        ["after/changed.ts", "after/staged.ts", "before/changed.ts"]
+    );
+    assert_eq!(
+        names(Kind::Local),
+        ["after/changed.ts", "after/untracked.ts", "before/changed.ts"]
+    );
+}
+
+#[test]
+fn versioned_checkout_with_other_line_endings_is_no_local_change() {
+    let p = Project::new("line-endings");
+    p.git(&["config", "core.autocrlf", "false"]);
+    p.write("same.ts", "const a = 1;\nconst b = 2;\n");
+    p.write("real.ts", "const a = 1;\nconst b = 2;\n");
+    p.git(&["add", "."]);
+    p.git(&["config", "core.autocrlf", "true"]);
+    p.write("same.ts", "const a = 1;\r\nconst b = 2;\r\n");
+    p.write("real.ts", "const a = 1;\r\nconst b = 3;\r\n");
+    let review = review_terms(&p, "same.ts\nreal.ts", Kind::Local).review.unwrap();
+    assert_eq!(review.files.keys().collect::<Vec<_>>(), ["after/real.ts", "before/real.ts"]);
+    assert_eq!(review.files["after/real.ts"], "const a = 1;\r\nconst b = 3;\r\n");
+    assert!(review.omitted.join("").contains("fim de linha"), "{:?}", review.omitted);
+}
+
+#[test]
+fn versioned_never_opens_a_private_folder_as_the_project() {
+    let p = Project::new("private-root");
+    p.write(".aws/config", "MARCA\n");
+    p.git(&["add", "-f", "."]);
+    let mut terms = crate::agent_requests::tests::terms("review");
+    let root = p.root.join(".aws");
+    terms.root = root.to_string_lossy().into_owned();
+    terms.task = Source::open(&root).unwrap().task(&terms.project);
+    terms.material = "config".into();
+    // The open question already refuses it.
+    assert!(Survey::authorized(&terms, &|| true).is_err());
+    for kind in [Kind::Staged, Kind::Local] {
+        assert!(Review::read(&terms, kind).is_err());
+    }
+}
+
+#[test]
+fn versioned_copy_of_a_file_that_is_still_there_is_new() {
+    let p = Project::new("copy");
+    p.write("original.ts", "export const total = 42;\n");
+    p.git(&["add", "original.ts"]);
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    p.write("added.ts", "export const total = 42;\n");
+    let omitted = || {
+        let review = review_terms(&p, "added.ts", Kind::Local).review.unwrap();
+        assert_eq!(review.files.contains_key("after/added.ts"), review.omitted.is_empty());
+        review.omitted.join("")
+    };
+    assert_eq!(omitted(), "");
+    // Out of the index, and still saved.
+    p.git(&["rm", "-q", "--cached", "original.ts"]);
+    assert_eq!(omitted(), "");
+    fs::remove_file(p.root.join("original.ts")).unwrap();
+    assert!(omitted().contains("renomeado"));
+}
+
+#[test]
+fn versioned_known_change_counts_even_when_the_rest_cannot_be_read() {
+    let p = Project::new("known-change");
+    for path in ["a.ts", "b.ts"] {
+        p.write(path, "export const total = 30;\n");
+    }
+    p.git(&["add", "."]);
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    for path in ["a.ts", "b.ts"] {
+        p.write(path, "export const total = 36;\n");
+    }
+    p.git(&["add", "."]);
+    let staged = review_terms(&p, "a.ts\nb.ts", Kind::Staged);
+    let still = |terms: &Terms| terms.review.as_ref().unwrap().matches(terms);
+    let index = p.root.join(".git/index");
+    let bytes = fs::read(&index).unwrap();
+    // The object is not there, but the index no longer names the same one.
+    let missing = format!("100644,{},a.ts", "1".repeat(40));
+    p.git(&["update-index", "--cacheinfo", &missing]);
+    assert_eq!(still(&staged), Some(false));
+    fs::write(&index, "not an index").unwrap();
+    assert_eq!(still(&staged), None);
+    fs::write(&index, &bytes).unwrap();
+    assert_eq!(still(&staged), Some(true));
+    p.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "next"]);
+    fs::write(&index, "not an index").unwrap();
+    assert_eq!(still(&staged), Some(false));
+    fs::write(&index, &bytes).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        p.write("a.ts", "export const total = 42;\n");
+        p.write("b.ts", "export const total = 42;\n");
+        let local = review_terms(&p, "a.ts\nb.ts", Kind::Local);
+        let hold = |path| fs::OpenOptions::new().read(true).share_mode(0).open(p.root.join(path));
+        let held = hold("b.ts").unwrap();
+        assert_eq!(still(&local), None);
+        // The index of the very file that is held.
+        p.git(&["update-index", "--cacheinfo", &missing.replace("a.ts", "b.ts")]);
+        assert_eq!(still(&local), Some(false));
+        fs::write(&index, &bytes).unwrap();
+        p.write("a.ts", "export const total = 56;\n");
+        assert_eq!(still(&local), Some(false));
+        p.write("a.ts", "export const total = 42;\n");
+        drop(held);
+        assert_eq!(still(&local), Some(true));
+    }
+}
+
+#[test]
+fn versioned_mark_tells_a_new_base_even_with_the_same_index() {
+    let p = Project::new("mark");
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    p.write("x.ts", "export const total = 30;\n");
+    p.git(&["add", "."]);
+    p.git(&[&who[..], &["commit", "-qm", "base"]].concat());
+    let linked = p.root.parent().unwrap().join("linked");
+    p.git(&["worktree", "add", "-q", "-b", "side", linked.to_str().unwrap()]);
+    fs::write(linked.join("x.ts"), "export const total = 36;\n").unwrap();
+    p.git(&["-C", linked.to_str().unwrap(), "add", "."]);
+    let mut terms = crate::agent_requests::tests::terms("review");
+    terms.root = linked.to_string_lossy().into_owned();
+    terms.task = Source::open(&linked).unwrap().task(&terms.project);
+    terms.material = "x.ts".into();
+    let review = Review::read(&terms, Kind::Staged).unwrap();
+    let mark = || review.mark(&terms).unwrap();
+    let before = mark();
+    assert!(before == mark());
+    let next = p.git(&[&who[..], &["commit-tree", "-p", "side", "-m", "next", "side^{tree}"]].concat());
+    let next = String::from_utf8(next).unwrap();
+    p.git(&["update-ref", "refs/heads/side", next.trim()]);
+    assert!(before != mark());
+    assert_eq!(review.matches(&terms), Some(false));
+}
+
+#[test]
+fn versioned_mark_never_reads_through_a_link() {
+    const OUT: &str = "export const total = 99; // MARCA-FORA\n";
+    // What becomes a link to a folder beside the project.
+    for swapped in ["project/src", "project", "project/.git"] {
+        let p = Project::new("mark-link");
+        p.write("src/price.ts", "export const total = 42;\n");
+        let terms = review_terms(&p, "src/price.ts", Kind::Local);
+        let review = terms.review.clone().unwrap();
+        let before = review.mark(&terms).unwrap();
+        let outside = p.root.with_file_name("outside");
+        let base = p.root.parent().unwrap();
+        for file in ["price.ts", "src/price.ts", "HEAD"] {
+            let file = outside.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, OUT).unwrap();
+        }
+        let link = match swapped {
+            "project" => p.root.clone(),
+            other => p.root.join(other.trim_start_matches("project/")),
+        };
+        fs::rename(&link, base.join("saved")).unwrap();
+        junction(&link, &outside);
+        let after = review.mark(&terms);
+        assert!(after != Some(before), "{swapped}");
+        assert!(!after.is_some_and(|mark| mark.holds("MARCA-FORA")), "{swapped}");
+        assert_ne!(review.matches(&terms), Some(true), "{swapped}");
+    }
+    // Git accepts only names under `refs`, and so does this.
+    let p = Project::new("mark-head");
+    p.write("x.ts", "export const total = 42;\n");
+    let terms = review_terms(&p, "x.ts", Kind::Local);
+    fs::write(p.root.with_file_name("outside.txt"), OUT).unwrap();
+    p.write(".git/HEAD", "ref: ../../outside.txt\n");
+    let mark = terms.review.as_ref().unwrap().mark(&terms);
+    assert!(!mark.is_some_and(|mark| mark.holds("MARCA-FORA")));
+}
+
+/// The folder and a link to another one keep taking the place of each other during the look.
+#[test]
+fn versioned_mark_holds_the_folders_that_it_reads() {
+    let p = Project::new("mark-race");
+    p.write("src/price.ts", "export const total = 42;\n");
+    let terms = review_terms(&p, "src/price.ts", Kind::Local);
+    let review = terms.review.clone().unwrap();
+    let beside = |name: &str| p.root.with_file_name(name);
+    fs::create_dir(beside("outside")).unwrap();
+    fs::write(beside("outside").join("price.ts"), "MARCA-FORA\n").unwrap();
+    junction(&beside("link"), &beside("outside"));
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let (src, saved, link) = (p.root.join("src"), beside("saved"), beside("link"));
+    std::thread::scope(|scope| {
+        let swaps = scope.spawn(|| {
+            let mut swaps = 0;
+            let go = |from: &Path, to: &Path| {
+                while fs::rename(from, to).is_err() {
+                    std::thread::yield_now();
+                }
+            };
+            while !over.load(std::sync::atomic::Ordering::SeqCst) {
+                go(&src, &saved);
+                go(&link, &src);
+                go(&src, &link);
+                go(&saved, &src);
+                swaps += 1;
+            }
+            swaps
+        });
+        let looks: Vec<_> = (0..300).map(|_| review.mark(&terms)).collect();
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(swaps.join().unwrap() > 0);
+        assert!(!looks.iter().flatten().any(|mark| mark.holds("MARCA-FORA")));
+    });
+    assert!(review.mark(&terms).is_some());
+}

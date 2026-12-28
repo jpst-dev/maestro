@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { knownStop, opinionOf, type Cause, type Consultation, type ConsultationPage, type Refused } from "../lib/consultations";
 import { renderOpinion } from "../lib/markdown";
-import { OpinionBox, OpinionCard, PrivateRead, RecordNotice, Terms, tabName, useOpinionAccess, type OpinionProps, type OpinionTabs } from "./OpinionCard";
+import { OpinionBox, OpinionCard, PrivateRead, RecordNotice, Terms, reviewNames, tabName, useOpinionAccess, type OpinionProps, type OpinionTabs } from "./OpinionCard";
 
 const failure: Record<Cause, string> = {
   unsupported: "O isolamento está indisponível neste sistema. Confira a versão do app e do Windows.",
@@ -57,8 +57,9 @@ function Report({ item, tabs, hidden }: { item: Consultation; tabs?: OpinionTabs
       {!!c.gaps.length && <OpinionBox title="Parcial, só para você" tone="attention">
         <p>Faltou confirmar parte da análise.</p>
         <ul>{c.gaps.map((gap, i) => <li key={i}>{gap}</li>)}</ul>
-        <p>Repetir a pergunta mantém este parecer. Para outra consulta, combine uma pergunta diferente com o agente e autorize o novo pedido.</p>
+        <p>Repetir a pergunta mantém este parecer{c.review && " enquanto esta versão não mudar"}. Para outra consulta, combine uma pergunta diferente com o agente e autorize o novo pedido.</p>
       </OpinionBox>}
+      {c.review && <p>{reviewNames[c.review.kind]} · {c.branch} · {c.review.base || "Sem commit"}{!!c.review.omitted.length && ". " + (c.review.omitted.length === 1 ? "1 arquivo citado ficou" : c.review.omitted.length + " arquivos citados ficaram") + " fora desta revisão."}</p>}
       {!c.current && <p className="warning">Feito sobre uma versão anterior. Confira o que mudou antes de usar o parecer.</p>}
       <p className="muted">{item.tab ? "O Maestro não conferiu esta resposta. Ela veio da conversa da outra aba." : "Apenas a existência dos trechos citados na cópia pode ser conferida. A opinião e a gravidade indicadas pelo agente não foram conferidas."}</p>
       <div className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
@@ -138,6 +139,18 @@ export function OpinionPanel(props: OpinionProps & { onTerminal: () => void; det
     window.addEventListener("focus", seen);
     return () => { observer.disconnect(); window.removeEventListener("focus", seen); };
   }, [book, tab, resultId, ready, entry.hidden, props.reveal]);
+  // An external edit after the answer produces no consultation event. Schedule the next check
+  // only after the previous page arrived, while this panel still shows a current review. One that
+  // could not be read this time is checked again too.
+  const reviewed = useRef<string>(undefined);
+  useEffect(() => {
+    if (!ready || entry.hidden || !page) return;
+    const current = page.requests.find(r => r.content?.review && r.content.answer && r.content.current);
+    if (current) reviewed.current = current.id;
+    else if (!page.requests.some(r => r.id === reviewed.current && !r.content)) return;
+    const timer = window.setTimeout(() => void book.refresh(tab), 5000);
+    return () => window.clearTimeout(timer);
+  }, [book, tab, page, ready, entry.hidden]);
   const main = running ?? page?.requests[0];
   const items = main && page ? [main, ...page.requests.filter(r => r !== main)] : [];
   return (

@@ -4682,3 +4682,500 @@ fn a_code_from_before_maestro_opened_is_found_anywhere() {
         assert!(hidden(&shown) && shown.contains("[código]"), "{shown}");
     }
 }
+
+impl Bench {
+    fn git(&self, args: &[&str]) {
+        let out = crate::hidden_command("git")
+            .current_dir(&self.folder)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    fn total(&self, value: u8, stage: bool) {
+        let path = "src/discount.ts";
+        fs::write(self.folder.join(path), format!("export const total = {value};\n")).unwrap();
+        if stage {
+            self.git(&["add", path]);
+        }
+    }
+    fn invoice(&self) {
+        self.git(&["init", "-q"]);
+        fs::create_dir(self.folder.join("src")).unwrap();
+        self.total(30, true);
+        self.git(&["commit", "-qm", "base"]);
+        self.total(36, true);
+        self.total(42, false);
+    }
+    fn staged(&self, id: &str) -> String {
+        self.consultations()
+            .select(id, "main", Some(agent_material::review::Kind::Staged))
+            .unwrap();
+        let page = self.seen("tab-a");
+        let review = &page["content"]["review"];
+        assert_eq!(review["files"]["after/src/discount.ts"], "export const total = 36;\n");
+        assert!(!review.to_string().contains("total = 42"));
+        review["key"].as_str().unwrap().into()
+    }
+}
+
+#[test]
+fn versioned_changed_before_authorization_starts_nothing() {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.tab("tab-a");
+    let call = b.ask(&a);
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    // Another panel still has the open question. Its click cannot authorize this selection.
+    assert_eq!(b.confirm(&id).err(), Some(Refused::Changed));
+    b.total(48, true);
+    assert_eq!(
+        b.consultations().authorize(&id, "main", None, false, Some(&key)).err(),
+        Some(Refused::Changed)
+    );
+    assert!(!call.answer().0);
+    assert_eq!((b.starts(), b.record()), (0, None));
+}
+
+#[test]
+fn versioned_open_tab_gets_only_the_preview_and_a_later_change_keeps_the_answer_private() {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.talk("tab-a", Agent::Claude, "a");
+    let dest = b.talk("tab-b", Agent::Claude, "b");
+    let neighbor = b.talk("tab-c", Agent::Claude, "c");
+    let call = b.ask(&a.lease);
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    let opening = b.seen("tab-a")["tabs"][0]["opening"].as_u64().unwrap();
+    b.total(55, false);
+    assert!(
+        b.consultations()
+            .authorize(&id, "main", Some(opening), false, Some(&key))
+            .unwrap()
+            .started
+    );
+    neighbor.hook("UserPromptSubmit", "wrong");
+    assert!(!neighbor.call(GET, json!({})).0);
+    dest.hook("UserPromptSubmit", "right");
+    let (ok, text) = dest.call(GET, json!({}));
+    assert!(
+        ok && text.contains("total = 30") && text.contains("total = 36") && !text.contains("total = 55"),
+        "{text}"
+    );
+    let reference = text.split_once("reference: ").unwrap().1.trim();
+    b.total(60, true);
+    assert!(dest.reply(reference, "private opinion").0);
+    let (ok, text) = call.answer();
+    assert!(!ok && !text.contains("private opinion"));
+    let page = b.seen("tab-a");
+    assert_eq!(page["content"]["current"], false);
+    assert_eq!(page["content"]["answer"], "private opinion");
+    assert!(b.shown("tab-c").is_null());
+    let record = b.record().unwrap();
+    assert!(!record.contains("total") && !record.contains("src/discount"));
+}
+
+#[test]
+fn versioned_isolated_result_is_checked_again_after_collection() {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.tab("tab-a");
+    let call = b.ask(&a);
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    assert!(
+        b.consultations()
+            .authorize(&id, "main", None, false, Some(&key))
+            .unwrap()
+            .started
+    );
+    until("the question", || b.sim.heard.load(SeqCst));
+    b.sim.says([Line("checked opinion"), Exit(true)]);
+    assert!(call.answer().0);
+    b.over();
+    let desk = b.consultations().desk().unwrap();
+    let revision = desk.app.revision();
+    assert!(
+        desk.control
+            .collect(&id, &a.origin)
+            .unwrap()
+            .contains("checked opinion")
+    );
+    b.git(&["commit", "--allow-empty", "-qm", "new HEAD"]);
+    assert_eq!(desk.control.can_return(&id, &a.origin, revision), Err(Refused::Changed));
+    assert_eq!(b.seen("tab-a")["content"]["current"], false);
+    let again = b.ask(&a);
+    let next = b.proposed("tab-a");
+    assert_ne!(id, next);
+    b.consultations().cancel(&next, "main").unwrap();
+    assert!(!again.answer().0);
+}
+
+#[test]
+fn versioned_change_after_the_click_cannot_reach_the_isolated_input() {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.tab("tab-a");
+    let call = b.ask(&a);
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    let hold = b.sim.hold("policy");
+    assert!(
+        b.consultations()
+            .authorize(&id, "main", None, false, Some(&key))
+            .unwrap()
+            .started
+    );
+    let hold = hold.wait();
+    b.total(39, true);
+    drop(hold);
+    assert!(!call.answer().0);
+    b.over();
+    assert!(b.sim.written().is_empty());
+}
+
+#[test]
+fn versioned_result_disappears_when_another_conversation_opens_in_the_same_tab() {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.talk("tab-a", Agent::Claude, "old");
+    let call = b.ask(&a.lease);
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    assert!(
+        b.consultations()
+            .authorize(&id, "main", None, false, Some(&key))
+            .unwrap()
+            .started
+    );
+    b.sim.says([Line("private opinion"), Exit(true)]);
+    assert!(call.answer().0);
+    b.over();
+    assert_eq!(b.shown("tab-a"), "private opinion");
+    b.events.lock().unwrap().clear();
+    a.event(json!({ "hook_event_name": "SessionStart", "session_id": "new", "source": "startup" }));
+    assert!(b.shown("tab-a").is_null());
+    until("the screen must drop the previous review", || {
+        !b.events.lock().unwrap().is_empty()
+    });
+}
+
+fn invoice_of(files: &[&str]) -> Value {
+    json!({ "question": QUESTION, "goal": "Revisar o cálculo", "files": files })
+}
+
+#[test]
+fn versioned_same_question_joins_the_request_and_gets_the_kept_answer_until_the_version_changes() {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.tab("tab-a");
+    let call = b.ask(&a);
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    let reply = b.consultations().authorize(&id, "main", None, false, Some(&key));
+    assert!(reply.unwrap().started);
+    until("the question", || b.sim.heard.load(SeqCst));
+    // The agent gave its call up and repeated it, as the description of the tool allows.
+    let second = b.ask_with(&a, 8, invoice_of(&["src/discount.ts"]));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(second.open());
+    b.sim.says([Line("checked opinion"), Exit(true)]);
+    for call in [call, second] {
+        let (ok, text) = call.answer();
+        assert!(ok && text.contains("checked opinion"), "{text}");
+    }
+    b.over();
+    let (ok, text) = b.ask(&a).answer();
+    assert!(ok && text.contains("checked opinion"), "{text}");
+    assert_eq!((b.starts(), b.seen("tab-a")["id"].clone()), (1, json!(id)));
+    // Nobody looked at the screen since this change. The kept opinion is not about it.
+    b.total(39, true);
+    let again = b.ask(&a);
+    let next = b.proposed("tab-a");
+    assert_ne!(id, next);
+    b.consultations().cancel(&next, "main").unwrap();
+    assert!(!again.answer().0);
+}
+
+#[test]
+fn versioned_failed_reading_holds_the_answer_without_calling_it_an_earlier_version() {
+    use crate::agent_material::review::Kind;
+    let b = Bench::new();
+    b.invoice();
+    let a = b.tab("tab-a");
+    let call = b.ask(&a);
+    let id = b.proposed("tab-a");
+    b.consultations().select(&id, "main", Some(Kind::Local)).unwrap();
+    let key = b.seen("tab-a")["content"]["review"]["key"].as_str().unwrap().to_string();
+    let reply = b.consultations().authorize(&id, "main", None, false, Some(&key));
+    assert!(reply.unwrap().started);
+    until("the question", || b.sim.heard.load(SeqCst));
+    b.sim.says([Line("checked opinion"), Exit(true)]);
+    assert!(call.answer().0);
+    b.over();
+    let desk = b.consultations().desk().unwrap();
+    let back = || desk.control.can_return(&id, &a.origin, desk.app.revision());
+    let index = b.folder.join(".git/index");
+    let bytes = fs::read(&index).unwrap();
+    fs::write(&index, "not an index").unwrap();
+    assert_eq!(back(), Err(Refused::Unconfirmed));
+    fs::write(&index, bytes).unwrap();
+    assert_eq!(back(), Ok(()));
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // An editor or an antivirus may hold the file for a moment.
+        let file = b.folder.join("src/discount.ts");
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap();
+        assert_eq!(back(), Err(Refused::Unconfirmed));
+        drop(held);
+        assert_eq!(back(), Ok(()));
+    }
+    assert_eq!(b.seen("tab-a")["content"]["current"], true);
+}
+
+#[test]
+fn versioned_exclusions_reach_who_answers_and_who_asked() {
+    for open in [false, true] {
+        let b = Bench::new();
+        b.invoice();
+        let a = b.talk("tab-a", Agent::Claude, "a");
+        let dest = b.talk("tab-b", Agent::Claude, "b");
+        let call = b.ask_with(&a.lease, 7, invoice_of(&["src/discount.ts", "src/missing.ts"]));
+        let id = b.proposed("tab-a");
+        let key = b.staged(&id);
+        let opening = open.then(|| b.seen("tab-a")["tabs"][0]["opening"].as_u64().unwrap());
+        let reply = b.consultations().authorize(&id, "main", opening, false, Some(&key));
+        assert!(reply.unwrap().started);
+        if open {
+            dest.hook("UserPromptSubmit", "right");
+            let (ok, asked) = dest.call(GET, json!({}));
+            assert!(ok && asked.contains("src/missing.ts"), "{asked}");
+            let reference = asked.split_once("reference: ").unwrap().1.trim();
+            assert!(dest.reply(reference, "checked opinion").0);
+        } else {
+            until("the question", || b.sim.heard.load(SeqCst));
+            b.sim.says([Line("checked opinion"), Exit(true)]);
+        }
+        let (ok, text) = call.answer();
+        assert!(ok, "{text}");
+        let (about, _) = text.split_once("[parecer ").unwrap();
+        for part in ["Preparado para commit", "índice", "src/discount.ts", "src/missing.ts"] {
+            assert!(about.contains(part), "{part}: {about}");
+        }
+    }
+}
+
+#[test]
+fn versioned_open_tab_never_gets_more_than_its_tool_can_show() {
+    let b = Bench::new();
+    b.invoice();
+    fs::write(b.folder.join("src/discount.ts"), "const total = 36;\n".repeat(30_000)).unwrap();
+    b.git(&["add", "."]);
+    let a = b.talk("tab-a", Agent::Claude, "a");
+    let _dest = b.talk("tab-b", Agent::Claude, "b");
+    let call = b.ask(&a.lease);
+    let id = b.proposed("tab-a");
+    let kind = Some(agent_material::review::Kind::Staged);
+    b.consultations().select(&id, "main", kind).unwrap();
+    let seen = b.seen("tab-a");
+    let key = seen["content"]["review"]["key"].as_str().unwrap();
+    let opening = seen["tabs"][0]["opening"].as_u64();
+    let reply = b.consultations().authorize(&id, "main", opening, false, Some(key));
+    assert_eq!(reply.err(), Some(Refused::Invalid));
+    assert_eq!(seen["content"]["review"]["fits"], false);
+    // The isolated agent reads the files, so it still may.
+    let reply = b.consultations().authorize(&id, "main", None, false, Some(key));
+    assert!(reply.unwrap().started);
+    b.consultations().cancel(&id, "main").unwrap();
+    assert!(!call.answer().0);
+    let get = get_tool();
+    assert_eq!(get["_meta"]["anthropic/maxResultSizeChars"], 500_000);
+}
+
+/// One file was edited while the other could not be read, and both went back after that was seen.
+#[cfg(windows)]
+#[test]
+fn versioned_edit_seen_beside_an_unreadable_file_is_never_forgotten() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for sent in [false, true] {
+        let b = Bench::new();
+        b.invoice();
+        let a = b.tab("tab-a");
+        let other = b.folder.join("src/other.ts");
+        fs::write(&other, "export const amount = 20;\n").unwrap();
+        b.git(&["add", "src/other.ts"]);
+        fs::write(&other, "export const amount = 24;\n").unwrap();
+        let call = b.ask_with(&a, 7, invoice_of(&["src/discount.ts", "src/other.ts"]));
+        let id = b.proposed("tab-a");
+        let kind = Some(agent_material::review::Kind::Local);
+        b.consultations().select(&id, "main", kind).unwrap();
+        let review = b.seen("tab-a")["content"]["review"].clone();
+        assert_eq!(review["files"].as_object().unwrap().len(), 4);
+        let hold = (!sent).then(|| b.sim.hold("policy"));
+        let key = review["key"].as_str();
+        assert!(b.consultations().authorize(&id, "main", None, false, key).unwrap().started);
+        let hold = hold.map(|hold| hold.wait());
+        if sent {
+            until("the question", || b.sim.heard.load(SeqCst));
+        }
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&other).unwrap();
+        b.total(56, false);
+        assert_eq!(b.seen("tab-a")["content"]["current"], false);
+        b.total(42, false);
+        drop(held);
+        drop(hold);
+        b.sim.says([Line("private opinion"), Exit(true)]);
+        let (ok, text) = call.answer();
+        assert!(!ok && !text.contains("private opinion"), "{text}");
+        assert_eq!(b.sim.written().is_empty(), !sent);
+    }
+}
+
+#[test]
+fn versioned_isolated_agent_never_starts_without_a_side_that_can_be_quoted() {
+    let b = Bench::new();
+    b.invoice();
+    fs::write(b.folder.join("src/discount.ts"), "x = 1;\n").unwrap();
+    b.git(&["add", "."]);
+    b.git(&["commit", "-qm", "tiny"]);
+    fs::write(b.folder.join("src/discount.ts"), "x = 2;\n").unwrap();
+    b.git(&["add", "."]);
+    let a = b.talk("tab-a", Agent::Claude, "a");
+    let _dest = b.talk("tab-b", Agent::Claude, "b");
+    let call = b.ask(&a.lease);
+    let id = b.proposed("tab-a");
+    let kind = Some(agent_material::review::Kind::Staged);
+    b.consultations().select(&id, "main", kind).unwrap();
+    let seen = b.seen("tab-a");
+    let key = seen["content"]["review"]["key"].as_str();
+    assert_eq!(seen["content"]["review"]["quotable"], false);
+    let reply = b.consultations().authorize(&id, "main", None, false, key);
+    assert_eq!(reply.err(), Some(Refused::Invalid));
+    // An open tab answers in its own words, so it still may.
+    let opening = seen["tabs"][0]["opening"].as_u64();
+    let reply = b.consultations().authorize(&id, "main", opening, false, key);
+    assert!(reply.unwrap().started);
+    b.consultations().cancel(&id, "main").unwrap();
+    assert!(!call.answer().0);
+}
+
+/// Everything that can change the version while Maestro waits for the terminal, and what it may still do.
+#[test]
+fn versioned_change_while_the_terminal_gets_ready_stops_what_was_not_written() {
+    use crate::agent_material::review::Kind;
+    type Edit = fn(&Path, &dyn Fn(&[&str]));
+    let edits: [(&str, Kind, bool, Edit); 6] = [
+        ("saved", Kind::Local, true, |dir, _| {
+            // The same size and the same time, as some tools leave it.
+            let file = dir.join("src/discount.ts");
+            let time = file.metadata().unwrap().modified().unwrap();
+            fs::write(&file, "export const total = 56;\n").unwrap();
+            let file = fs::OpenOptions::new().write(true).open(file).unwrap();
+            file.set_modified(time).unwrap();
+        }),
+        ("removed", Kind::Local, true, |dir, _| {
+            fs::remove_file(dir.join("src/discount.ts")).unwrap()
+        }),
+        ("staged", Kind::Staged, true, |_, git| git(&["add", "src/discount.ts"])),
+        ("base", Kind::Staged, true, |_, git| git(&["commit", "-qm", "next"])),
+        ("saved, but not reviewed", Kind::Staged, false, |dir, _| {
+            fs::write(dir.join("src/discount.ts"), "export const total = 56;\n").unwrap();
+        }),
+        ("only refreshed", Kind::Local, false, |dir, _| {
+            let index = dir.join(".git/index");
+            let bytes = fs::read(&index).unwrap();
+            fs::remove_file(&index).unwrap();
+            fs::write(index, bytes).unwrap();
+        }),
+    ];
+    for (what, kind, stops, edit) in edits {
+        for typed in [false, true] {
+            let b = Bench::new();
+            b.invoice();
+            let a = b.talk("tab-a", Agent::Claude, "a");
+            let _dest = b.talk("tab-b", Agent::Claude, "b");
+            let _call = b.ask(&a.lease);
+            let id = b.proposed("tab-a");
+            b.consultations().select(&id, "main", Some(kind)).unwrap();
+            let page = b.seen("tab-a");
+            let key = page["content"]["review"]["key"].as_str();
+            let (opening, _) = b.opening("tab-a", "tab-b");
+            let reply = b.consultations().authorize(&id, "main", Some(opening), true, key);
+            assert!(reply.unwrap().started);
+            if typed {
+                b.write(&id).unwrap();
+            }
+            let dir = b.folder.clone();
+            b.terminal.lock().unwrap().before = Some(Box::new(move || {
+                edit(&dir, &|args| {
+                    let mut git = crate::hidden_command("git");
+                    git.args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args);
+                    assert!(git.current_dir(&dir).status().unwrap().success());
+                })
+            }));
+            let done = if typed { b.enter(&id) } else { b.write(&id).map(drop) };
+            assert_eq!(done, if stops { Err(Refused::Changed) } else { Ok(()) }, "{what}, {typed}");
+            assert_eq!(b.typed(), usize::from(typed) + usize::from(!stops), "{what}, {typed}");
+        }
+    }
+}
+
+/// The person acts while the version is looked at for the last time, with the terminal already held.
+#[test]
+fn versioned_pause_or_stop_during_the_last_look_leaves_nothing_else_written() {
+    use crate::agent_material::review::{Kind, LOOKED};
+    type Act = fn(&Consultations, &AtomicBool, &str);
+    let acts: [(&str, Refused, Act); 4] = [
+        ("paused", Refused::Paused, |all, paused, _| {
+            paused.store(true, SeqCst);
+            all.pause_changed(true);
+        }),
+        ("paused and resumed", Refused::Paused, |all, _, _| {
+            all.pause_changed(true);
+            all.pause_changed(false);
+        }),
+        // Another window of Maestro only leaves the file.
+        ("paused on the disk", Refused::Paused, |_, paused, _| paused.store(true, SeqCst)),
+        ("stopped", Refused::Cancelled, |all, _, id| all.cancel(id, "main").unwrap()),
+    ];
+    for (what, reason, act) in acts {
+        for typed in [false, true] {
+            let b = Bench::new();
+            b.invoice();
+            let a = b.talk("tab-a", Agent::Claude, "a");
+            let _dest = b.talk("tab-b", Agent::Claude, "b");
+            let _call = b.ask(&a.lease);
+            let id = b.proposed("tab-a");
+            b.consultations().select(&id, "main", Some(Kind::Local)).unwrap();
+            let page = b.seen("tab-a");
+            let key = page["content"]["review"]["key"].as_str();
+            let (opening, _) = b.opening("tab-a", "tab-b");
+            let reply = b.consultations().authorize(&id, "main", Some(opening), true, key);
+            assert!(reply.unwrap().started);
+            if typed {
+                b.write(&id).unwrap();
+            }
+            let (all, paused, same) = (b.consultations().clone(), b.paused.clone(), id.clone());
+            b.terminal.lock().unwrap().before = Some(Box::new(move || {
+                LOOKED.set(Some(Box::new(move || {
+                    let (done, wait) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        act(&all, &paused, &same);
+                        let _ = done.send(());
+                    });
+                    assert!(wait.recv_timeout(Duration::from_secs(5)).is_ok(), "{what} had to wait");
+                })));
+            }));
+            let done = if typed { b.enter(&id) } else { b.write(&id).map(drop) };
+            assert_eq!(done, Err(reason), "{what}, {typed}");
+            assert_eq!(b.typed(), usize::from(typed), "{what}, {typed}");
+            b.pause(false);
+            let again = if typed { b.enter(&id) } else { b.write(&id).map(drop) };
+            assert!(again.is_err(), "{what}, {typed}");
+        }
+    }
+}
