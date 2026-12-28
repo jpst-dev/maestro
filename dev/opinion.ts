@@ -5,6 +5,7 @@ import type { Consultation, ConsultationPage } from "../src/lib/consultations";
 const folder = "C:/wt/LOJA-142/loja-web";
 const branch = "feature/LOJA-142-desconto";
 const question = "O cupom é aplicado depois do desconto do cliente. Em pedidos com os dois, o total pode ficar menor que zero? Confira também o arredondamento.";
+const message = "Atenda a consulta do Maestro. Código 7K3Q9FXDMB4T2W.";
 const answer = [
   "Texto do agente, não conferido: o total pode ficar negativo se o cupom for maior que o saldo.",
   "## Achados", "- **src/desconto.ts:42** (gravidade alta)\n  Texto do agente, não conferido: o desconto é subtraído sem conferir o saldo.\n  > return subtotal - desconto - cupom;",
@@ -20,6 +21,14 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
     { id: tab, projectId: "p1", title: "Desconto do cliente no total", branch, cwd: folder, worktreePath: folder,
       claudeSession: "sample", view: reverse ? "terminal" : "chat", agent: reverse ? "codex" : "claude", permissionMode: params.has("broad") ? "bypassPermissions" : null },
     { id: "other", projectId: "p1", title: "Checkout em uma página", branch: "feature/LOJA-138", cwd: "C:/wt/LOJA-138/loja-web", view: "chat" },
+    ...(params.has("tabs") ? [{ id: "third", projectId: "p1", title: "Regras de frete", branch: "feature/LOJA-150", cwd: "C:/wt/LOJA-150/loja-web", view: "terminal", agent: "codex" }] : []),
+    // Same agent and same name as "other": one in another worktree, one in the very same folder.
+    ...(params.has("twins") ? [
+      { id: "twin", projectId: "p1", title: "Checkout em uma página", branch: "feature/LOJA-139", cwd: "C:/wt/LOJA-139/loja-web", view: "chat" },
+      { id: "same", projectId: "p1", title: "Checkout em uma página", branch: "feature/LOJA-138", cwd: "C:/wt/LOJA-138/loja-web", view: "chat", summary: "Conferir o endereço de entrega" },
+    ] : []),
+    // Two pairs: this one repeats "twin".
+    ...(params.has("pairs") ? [{ id: "again", projectId: "p1", title: "Checkout em uma página", branch: "feature/LOJA-139", cwd: "C:/wt/LOJA-139/loja-web", view: "chat" }] : []),
   ];
   store.settings = { onboarded: true, theme: params.get("theme") || "grafite", notify: !params.has("quiet"), resumeMode: params.has("retain") ? "off" : "lazy" };
   let mode = params.get("opinion")!;
@@ -27,6 +36,11 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
   let since = Date.now();
   let denied = false;
   let hold = false;
+  // Open tabs (?tabs): "sent" waits for the person, "read" for the answer, "answered" is over. In between, the call that
+  // Maestro makes there: "typed", "called", "heard" and "missed".
+  let picked: Consultation["tabs"] extends (infer T)[] | null ? T | undefined : never;
+  // The click asked Maestro to call the tab. Another click gives it back to the person.
+  let calls = false;
   let release: (() => void) | undefined;
   const changed = () => emit("consultation://changed", { tab });
   const set = (state: string, next?: string) => {
@@ -39,15 +53,23 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
   Object.assign(window, { opinion: { set, changed, notices, stored: () => JSON.stringify(store),
     deny: () => { denied = true; },
     hold: () => { hold = true; }, release: () => release?.(),
+    offer: (tabs: typeof offered) => { offered = tabs; return changed(); }, offered: () => offered,
     open: (common = false) => emit(common ? "notification://open" : "notification://opinion", tab) } });
+  let offered: NonNullable<Consultation["tabs"]> = params.get("tabs") === "none" ? [] : [
+    { opening: 7, tab: "other", agent: "Claude", busy: false }, { opening: 9, tab: "third", agent: "Codex", busy: true }];
+  if (params.has("twins")) offered.push({ opening: 11, tab: "twin", agent: "Claude", busy: false }, { opening: 13, tab: "same", agent: "Claude", busy: false });
+  if (params.has("pairs")) offered.push({ opening: 15, tab: "again", agent: "Claude", busy: false });
+  const live = ["running", "sent", "typed", "called", "heard", "missed", "reading", "read"];
   function read(): ConsultationPage {
-    const running = mode === "running";
-    const report = ["returned", "partial", "held", "kept", "uncertain", "pending", "long-report", "previous"].includes(mode);
+    const running = live.includes(mode);
+    const report = ["returned", "partial", "held", "kept", "uncertain", "pending", "long-report", "previous", "answered"].includes(mode);
     const record = mode === "storage" || mode === "newer" ? mode : null;
     const elapsed = Math.floor((Date.now() - since) / 1000);
     const expired = mode === "expires" && elapsed >= 1;
     const request: Consultation = {
-      id, agent: reverse ? "Claude" : "Codex", running: running || mode === "held", waiting: mode === "busy",
+      id, from: reverse ? "Codex" : "Claude", agent: picked?.agent ?? (reverse ? "Claude" : "Codex"), tab: picked?.tab ?? null, reading: mode === "reading",
+      calls, call: mode === "called" ? "sent" : mode === "typed" || mode === "heard" || mode === "missed" ? mode : null, read: mode === "read" || mode === "answered",
+      tabs: mode === "request" && params.has("tabs") ? offered : null, running: running || mode === "held", waiting: mode === "busy",
       stage: running ? "running" : report ? { closed: "done" } : mode === "stopped" ? { closed: "cancelled" } : mode === "busy" || mode === "checking" ? "approved"
         : ["login", "cancelled"].includes(mode) || expired ? "discarded" : "proposed",
       delivery: mode === "partial" ? { kept: "partial" } : mode === "kept" ? { kept: "paused" } : mode === "uncertain" ? "uncertain"
@@ -93,8 +115,27 @@ export function opinionMock(params: URLSearchParams, store: Record<string, unkno
     }
     if (cmd === "consultation_recover") { await set("request"); return "example.json"; }
     if (a.id !== id) throw "unknown";
-    if (cmd === "consultation_cancel") { await set(mode === "running" ? "stopped" : "cancelled"); return; }
+    if (cmd === "consultation_cancel") { await set(live.includes(mode) ? "stopped" : "cancelled"); return; }
+    if (cmd === "consultation_by_hand" && picked && mode === "sent" && calls) { calls = false; await changed(); return; }
+    if (cmd === "consultation_call" && picked && mode === "sent" && calls) {
+      await window.preview.output(picked.tab, message);
+      return set("typed");
+    }
+    if (cmd === "consultation_enter" && picked && mode === "typed") {
+      if (a.shown !== window.preview.outputs(picked.tab)) throw "redrawn";
+      if (a.seen !== message) throw "notReady";
+      await window.preview.output(picked.tab, "\r\x1b[K❯ ");
+      return set("called");
+    }
     if (cmd !== "consultation_confirm" && cmd !== "consultation_retry") throw "unknown";
+    if (a.opening != null) {
+      picked = offered.find(t => t.opening === a.opening);
+      if (!picked) throw "unknown";
+      if (a.call && picked.agent !== "Claude") throw "unsupported";
+      calls = !!a.call;
+      await set("sent");
+      return { started: true, retry: false, reason: null, cause: null };
+    }
     const retry = params.has("busy") && cmd === "consultation_confirm";
     await set(retry ? "busy" : params.has("checking") ? "checking" : "running");
     return { started: !retry, retry, reason: retry ? "taskBusy" : null, cause: null };

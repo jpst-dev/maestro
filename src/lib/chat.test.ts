@@ -3,6 +3,7 @@ import {
   isTrustPrompt,
   promptSuggestion,
   composerDraft,
+  composerText,
   buildChat,
   describeChatTool,
   describeTool,
@@ -520,6 +521,44 @@ describe("composerDraft", () => {
     expect(composerDraft([row("❯ pedido antigo", true), footer])).toBeNull();
     expect(composerDraft([rule, row("❯ abc", true)])).toBeNull();
     expect(composerDraft([rule, row("❯ T", false, true), rule])).toBeNull();
+  });
+});
+
+describe("composerText", () => {
+  const row = (full: string, wrapped = false) => ({ text: full.trimEnd(), typed: !!full.slice(2).trim(), cursor: false, full, wrapped });
+  const rule = row("─".repeat(80));
+  const footer = row("  ⏵⏵ auto mode on");
+
+  it("lê o texto exato da caixa, também quando a linha quebra", () => {
+    expect(composerText([rule, row("❯ um texto."), rule, footer], 1)).toBe("um texto.");
+    expect(composerText([rule, row("❯ um texto.   "), rule, footer], 1)).toBe("um texto.");
+    expect(composerText([rule, row("❯ um texto"), row("  comprido."), rule, footer], 2)).toBe("um texto comprido.");
+    expect(composerText([rule, row("❯ "), rule, footer], 1)).toBe("");
+    // O próprio terminal quebrou a linha, que continua na primeira coluna.
+    expect(composerText([rule, row("❯ um texto "), row("comprido.", true), rule, footer], 2)).toBe("um texto comprido.");
+    expect(composerText([rule, row("❯ um texto com"), row("prido.", true), rule, footer], 2)).toBe("um texto comprido.");
+  });
+  it("mantém tudo o que veio junto", () => {
+    expect(composerText([rule, row("❯  um texto."), rule, footer], 1)).toBe(" um texto.");
+    expect(composerText([rule, row("❯ rascunho um texto."), rule, footer], 1)).toBe("rascunho um texto.");
+    expect(composerText([rule, row("❯ um texto."), row("  "), rule, footer], 1)).toBe("um texto. ");
+    // Nas duas primeiras colunas, em qualquer linha e de qualquer jeito que ela tenha quebrado.
+    expect(composerText([rule, row("❯xum texto."), rule, footer], 1)).toBe("xum texto.");
+    for (const wrapped of [false, true]) for (const lead of ["XY", " X", "X "])
+      expect(composerText([rule, row("❯ um texto "), row(lead + "comprido.", wrapped), rule, footer], 2)).toContain("X");
+    expect(composerText([rule, row("❯ um texto."), row("      ", true), rule, footer], 2)).toBe("um texto. ");
+  });
+  it("não lê sem a caixa inteira ou com o cursor fora dela", () => {
+    expect(composerText([], 0)).toBeNull();
+    expect(composerText([rule, row("❯ um texto.")], 1)).toBeNull();
+    expect(composerText([rule, row("❯ um texto."), rule, row("PS>")], 3)).toBeNull();
+  });
+  it("não lê quando uma régua pode ser parte do texto", () => {
+    expect(composerText([rule, row("❯ um texto."), row("───RASCUNHO"), rule, footer], 1)).toBeNull();
+    expect(composerText([rule, row("❯ um texto."), row("─".repeat(80), true), rule, footer], 1)).toBeNull();
+    expect(composerText([rule, row("❯ outro texto"), rule, row("❯ um texto."), rule, footer], 3)).toBeNull();
+    // Uma caixa antiga, mais acima, não é parte desta.
+    expect(composerText([rule, row("❯ outro texto"), rule, footer, rule, row("❯ um texto."), rule, footer], 5)).toBe("um texto.");
   });
 });
 

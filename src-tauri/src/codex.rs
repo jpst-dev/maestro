@@ -103,9 +103,10 @@ pub fn hook_args(ep: &Endpoint) -> Vec<String> {
 
 /// `-c mcp_servers.claude-workspace={...}`: o MCP do app para o Codex da aba.
 pub fn mcp_args(port: u16, session_id: &str, consult: bool) -> Vec<String> {
-    // Só esta ferramenta: a consulta já pede a confirmação da pessoa no Maestro.
+    // Só estas ferramentas: a consulta já pede a confirmação da pessoa no Maestro.
     let approved = if consult {
-        format!(",tools={{{}={{approval_mode=\"approve\"}}}}", crate::agent_consult::TOOL)
+        let tools = crate::agent_consult::TOOLS.map(|tool| format!("{tool}={{approval_mode=\"approve\"}}"));
+        format!(",tools={{{}}}", tools.join(","))
     } else {
         String::new()
     };
@@ -272,7 +273,8 @@ mod tests {
     #[test]
     fn only_the_consultation_is_approved_beforehand() {
         let a = mcp_args(4321, "s-1", true);
-        assert!(a[1].ends_with("},tools={ask_agent={approval_mode=\"approve\"}}}"), "{}", a[1]);
+        let approved = ["ask_agent", "get_agent_request", "reply_agent"].map(|tool| format!("{tool}={{approval_mode=\"approve\"}}"));
+        assert!(a[1].ends_with(&format!("}},tools={{{}}}}}", approved.join(","))), "{}", a[1]);
         assert!(!mcp_args(4321, "s-1", false)[1].contains("approv"));
         let endpoint = Endpoint { consult: true, ..ep() };
         for args in <[_; 2]>::from(codex_argv(&Launch::default(), Some(&endpoint), None, None)) {

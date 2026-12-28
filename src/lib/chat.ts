@@ -554,13 +554,46 @@ export type ComposerRow = { text: string; typed: boolean; cursor: boolean };
  * ficam em cinza e não contam. `null` = não deu para saber pela tela.
  */
 export function composerDraft(rows: ComposerRow[], cursorRow?: number): boolean | null {
-  const rule = (r: ComposerRow | undefined) => !!r?.text.startsWith("───");
+  const at = composerBox(rows, cursorRow);
+  const box = at && rows.slice(...at);
+  return box && (box.some((r) => r.typed) ? true : box.some((r) => r.cursor) ? null : false);
+}
+
+/** `full` é a linha inteira, inclusive o que está em cinza. `wrapped` = o terminal quebrou a linha anterior e continuou nesta. */
+export type ComposerLine = ComposerRow & { full: string; wrapped: boolean };
+
+/**
+ * Tudo o que a caixa mostra. O Claude quebra as linhas com um recuo de duas
+ * colunas, e elas são unidas por um espaço. O que estiver nessas colunas faz parte
+ * do texto. `null` = não deu para ler, ou uma régua pode ser parte do texto.
+ */
+export function composerText(rows: ComposerLine[], cursorRow: number): string | null {
+  const at = composerBox(rows, cursorRow);
+  if (!at) return null;
+  const [start, end] = at;
+  if (rows[end].wrapped || !/^─+$/.test(rows[end].text)) return null;
+  // Outra caixa logo acima, com a mesma régua, pode ser o começo desta.
+  let above = start - 2;
+  while (above > 0 && !isRule(rows[above])) above--;
+  if (above >= 0 && above < start - 2 && isRule(rows[above]) && rows[above + 1].text.startsWith("❯")) return null;
+  const lines: string[] = [];
+  for (const [i, { full, wrapped }] of rows.slice(start, end).entries()) {
+    const line = i ? full : full.replace("❯", " ");
+    if (i && wrapped && line.trim()) lines[lines.length - 1] += line;
+    else lines.push(line.slice(0, 2).trim() ? line.trimStart() : line.slice(2));
+  }
+  return lines.map((line) => line.trimEnd()).join(" ");
+}
+
+const isRule = (r: ComposerRow | undefined) => !!r?.text.startsWith("───");
+
+/** Da linha do "❯" até a régua de baixo, sem ela. */
+function composerBox(rows: ComposerRow[], cursorRow?: number): [number, number] | null {
   for (let y = rows.length - 1; y > 0; y--) {
-    if (!rows[y].text.startsWith("❯") || !rule(rows[y - 1])) continue;
-    const size = rows.slice(y).findIndex(rule);
+    if (!rows[y].text.startsWith("❯") || !isRule(rows[y - 1])) continue;
+    const size = rows.slice(y).findIndex(isRule);
     if (size < 0 || (cursorRow !== undefined && (cursorRow < y || cursorRow >= y + size))) return null;
-    const box = rows.slice(y, y + size);
-    return box.some((r) => r.typed) ? true : box.some((r) => r.cursor) ? null : false;
+    return [y, y + size];
   }
   return null;
 }

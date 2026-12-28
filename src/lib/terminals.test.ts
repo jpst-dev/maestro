@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { disposeTerminal, getTerminal, startTerminal, terminalExited, terminalLaunch, writeToTerminal } from "./terminals";
+import { disposeTerminal, getTerminal, startTerminal, terminalExited, terminalLaunch, terminalShown, writeToTerminal } from "./terminals";
 
 vi.mock("./theme", () => ({ onThemeChange: vi.fn() }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
@@ -62,6 +62,31 @@ it("renders trailing output only in its own terminal, without restoring a closed
     next.spawned = true;
     writeToTerminal("tab", "late", old.launch);
     expect(next.term.write).not.toHaveBeenCalled();
+  } finally {
+    disposeTerminal("tab");
+    vi.unstubAllGlobals();
+  }
+});
+
+it("only counts an output once the terminal has it on the screen", () => {
+  vi.stubGlobal("document", { documentElement: {} });
+  vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "" }));
+  try {
+    expect(terminalShown("tab")).toBe(0);
+    const entry = getTerminal("tab");
+    entry.spawned = true;
+    writeToTerminal("tab", "one", entry.launch, 1);
+    writeToTerminal("tab", "two", entry.launch, 2);
+    expect(terminalShown("tab")).toBe(0);
+    const done = vi.mocked(entry.term.write).mock.calls.map(call => call[1]!);
+    done[0]();
+    expect(terminalShown("tab")).toBe(1);
+    // What Maestro itself shows there is not an output of the agent.
+    writeToTerminal("tab", "note", entry.launch);
+    done[1]();
+    expect(terminalShown("tab")).toBe(2);
+    disposeTerminal("tab");
+    expect(terminalShown("tab")).toBe(0);
   } finally {
     disposeTerminal("tab");
     vi.unstubAllGlobals();

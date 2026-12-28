@@ -465,8 +465,14 @@ const byKey = Object.fromEntries([...OWN_CARDS, ...hierarchy].map((c) => [c.key,
 
 mockWindows("main");
 const launches = new Map<string, string>();
+/** Quantas saídas cada terminal já teve, como o Rust conta. */
+const outputs = new Map<string, number>();
 function emit(event: string, payload: Record<string, unknown>) {
   const id = String(payload.sessionId ?? payload.session ?? payload.id);
+  if (event === "pty://output") {
+    outputs.set(id, (outputs.get(id) ?? 0) + 1);
+    payload = { ...payload, n: outputs.get(id) };
+  }
   if (event.startsWith("pty://") || event === "chat://permission" || event === "mcp://call") {
     return emitEvent(event, { launch: launches.get(id), instance: "fixture-" + id, ...payload });
   }
@@ -1486,6 +1492,8 @@ declare global {
       /** Conversa de exemplo na sessão; `ask` deixa um pedido de aprovação na tela. */
       chat: (id: string, ask?: boolean) => Promise<void>;
       output: (id: string, data: string) => Promise<void>;
+      /** Quantas saídas o terminal já teve. */
+      outputs: (id: string) => number;
       /** Simula a edição do arquivo do modelo fora do app (null apaga o arquivo). */
       templateExternal: (origin: string, text: string | null) => void;
       /** Entradas da conversa (formato do pty://transcript), para testar o que é lido dela. */
@@ -1563,6 +1571,7 @@ window.preview = {
     emit("pty://activity", { id, status, summary: summary ?? null, tool: null, subagents: 0, error: error ?? null }),
   usage: (id, usage) => emit("pty://usage", { id, ...usage }),
   output: (id: string, data: string) => emit("pty://output", { id, data }),
+  outputs: id => outputs.get(id) ?? 0,
   templateExternal: (origin, text) => {
     setTemplate(origin, text);
     // A tela relê os arquivos quando a janela volta a ter foco.

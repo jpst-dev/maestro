@@ -184,6 +184,9 @@ pub fn run() {
             agent_consult::consultation_confirm,
             agent_consult::consultation_retry,
             agent_consult::consultation_cancel,
+            agent_consult::consultation_call,
+            agent_consult::consultation_enter,
+            agent_consult::consultation_by_hand,
             agent_consult::consultation_recover,
             permission::permission_respond,
             permission::permission_release,
@@ -286,6 +289,7 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 use tauri::Manager;
+                app.state::<mcp::McpState>().consultations.close();
                 stop_everything(&app.state(), &app.state());
             }
         });

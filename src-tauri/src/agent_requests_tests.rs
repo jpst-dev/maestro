@@ -14,9 +14,12 @@ pub(crate) struct World {
     /// Zero simulates a system without a local date.
     day: AtomicU64,
     paused: AtomicBool,
+    pauses: AtomicU64,
     revision: AtomicU64,
     /// The change the app would find when reading the terms again.
     edit: Mutex<Option<fn(&mut Terms)>>,
+    /// The same, only when a tab is the one that answers.
+    tab: Mutex<Option<fn(&mut Terms)>>,
     pub lost: AtomicBool,
     /// Holds one reading of the terms: once when it is done and once before it returns.
     pub reading: Mutex<Option<Arc<Barrier>>>,
@@ -43,8 +46,14 @@ impl Host for Fake {
     fn paused(&self) -> bool {
         self.0.paused.load(SeqCst)
     }
-    fn current(&self, _: &Origin, terms: &Terms) -> Option<Terms> {
+    fn pauses(&self) -> u64 {
+        self.0.pauses.load(SeqCst)
+    }
+    fn current(&self, _: &Origin, target: &Target, terms: &Terms) -> Option<Terms> {
         let mut terms = terms.clone();
+        if let (Target::Tab(_), Some(edit)) = (target, *self.0.tab.lock().unwrap()) {
+            edit(&mut terms);
+        }
         if let Some(edit) = *self.0.edit.lock().unwrap() {
             edit(&mut terms);
         }
@@ -90,6 +99,10 @@ impl Drop for Stuck {
     fn drop(&mut self) {
         stuck().retain(|(at, _)| *at != self.0);
     }
+}
+pub(crate) fn stick(dir: &Path) -> Stuck {
+    stuck().push((dir.into(), 0));
+    Stuck(dir.into())
 }
 /// Runs it on another thread and tells whether it came back while the disk was stuck.
 pub(crate) fn returns(disk: Stuck, within: Duration, work: impl FnOnce() + Send) -> bool {
@@ -153,8 +166,7 @@ impl Fixture {
         id
     }
     pub fn stick(&self) -> Stuck {
-        stuck().push((self.dir.clone(), 0));
-        Stuck(self.dir.clone())
+        stick(&self.dir)
     }
     pub fn revoke(&self, origin: &Origin) {
         self.registry.lock().unwrap().revoke(&origin.instance);
@@ -176,8 +188,15 @@ impl Fixture {
     }
     /// Fake executor: the external effect is the recorded call, checked against what was on disk.
     fn call(&self, run: &Running) -> Result<(), Refused> {
-        run.send(|terms, target| {
-            assert!(target.agent() == Agent::Codex, "sent to a target nobody authorized");
+        self.call_as(run, None)
+    }
+    fn call_as(&self, run: &Running, peer: Option<&Arc<Conversation>>) -> Result<(), Refused> {
+        run.send_to(peer.map(proof).as_ref(), |terms, target| {
+            match (peer, target) {
+                (None, Target::Isolated(Agent::Codex)) => (),
+                (Some(peer), Target::Tab(pair)) if Arc::ptr_eq(peer, &pair.to) => (),
+                _ => panic!("sent to a target nobody authorized"),
+            }
             let rows = self.rows();
             assert_eq!(
                 rows.last().map(|r| r.1.as_str()),
@@ -522,28 +541,494 @@ fn an_executor_that_leaves_without_reporting_is_uncertain_only_after_sending() {
     assert_eq!(t.rows(), [row(1, "uncertain", true), row(1, "interrupted", true)]);
 }
 
+// Proof of a conversation without its hooks. A switch ends the old opening for good.
+impl Fixture {
+    fn conversation(&self, origin: &Origin, id: &str) -> Arc<Conversation> {
+        let mut state = self.control.state();
+        state.turns += 1;
+        let number = state.turns;
+        let proof = Arc::new(Conversation::new(number, origin, id));
+        *proof.turn.lock().unwrap() = Some(Turn {
+            number,
+            id: None,
+            asked: u64::MAX,
+        });
+        let tab = &origin.scope.tab;
+        state.revoke_opening(tab);
+        state.openings.insert(tab.clone(), proof.clone());
+        proof
+    }
+    pub(crate) fn tab(&self, from: &Origin, to: &Origin) -> Target {
+        between(
+            &self.conversation(from, "source"),
+            &self.conversation(to, "destination"),
+        )
+    }
+}
+
+fn between(from: &Arc<Conversation>, to: &Arc<Conversation>) -> Target {
+    Target::Tab(TabPair {
+        from: from.clone(),
+        to: to.clone(),
+    })
+}
+
+/// What a call made now in that conversation proves.
+fn proof(conversation: &Arc<Conversation>) -> Proof {
+    Proof {
+        conversation: conversation.clone(),
+        turn: conversation.turn().unwrap_or_default(),
+        asked: conversation.turn.lock().unwrap().as_ref().map_or(0, |turn| turn.asked),
+        made: u64::MAX,
+        gone: Gone::default(),
+    }
+}
+impl Proof {
+    fn give_up(&self) {
+        self.gone.set();
+    }
+}
+fn recipient(target: &Target) -> Option<&Arc<Conversation>> {
+    target.conversation()
+}
+
+fn sessions(t: &Fixture) -> [Arc<Conversation>; 2] {
+    [
+        t.conversation(&t.origin("tab-a"), "thread-a"),
+        t.conversation(&t.codex("tab-b"), "thread-b"),
+    ]
+}
+
+#[test]
+fn switching_either_conversation_invalidates_every_step_up_to_return() {
+    for side in 0..2 {
+        for step in ["propose", "confirm", "reserve", "send", "finish", "collect", "return"] {
+            let t = Fixture::new();
+            let pair = sessions(&t);
+            let (from, to) = (&pair[0], &pair[1]);
+            let switch = |at| {
+                if step == at {
+                    pair[side].live.store(false, SeqCst);
+                    true
+                } else {
+                    false
+                }
+            };
+            let propose = || t.control.propose(&from.origin, between(from, to), two_rounds());
+            if switch("propose") {
+                assert_eq!(propose(), Err(Refused::Revoked));
+                continue;
+            }
+            let id = propose().unwrap();
+            if switch("confirm") {
+                assert_eq!(t.control.confirm(&id, "main").err(), Some(Refused::Revoked));
+                continue;
+            }
+            let permit = t.control.confirm(&id, "main").unwrap();
+            if switch("reserve") {
+                assert_eq!(permit.order().err(), Some(Refused::Revoked));
+                assert_eq!(permit.check(), Err(Refused::Revoked));
+                assert_eq!(permit.reserve().err(), Some(Refused::Revoked));
+                assert!(t.rows().is_empty());
+                continue;
+            }
+            let run = permit.reserve().unwrap();
+            if switch("send") {
+                assert_eq!(t.call_as(&run, Some(to)), Err(Refused::Revoked));
+                assert_eq!(t.calls(), 0);
+                run.ended();
+                continue;
+            }
+            t.call_as(&run, Some(to)).unwrap();
+            let lost = switch("finish");
+            let answer = run.finish_from(Some(&proof(to)), Outcome::Done("private".into()));
+            run.ended();
+            if lost {
+                assert_eq!(answer, Err(Refused::Revoked));
+                assert_eq!(t.rows(), [row(1, "interrupted", true)]);
+            } else {
+                answer.unwrap();
+                if !switch("collect") {
+                    assert_eq!(t.control.collect_for(&id, Caller::Tab(from)), Ok("private".into()));
+                    assert!(switch("return"));
+                }
+            }
+            assert_eq!(
+                t.control.can_return_to(&id, Caller::Tab(from), 0),
+                Err(Refused::Revoked)
+            );
+            assert_eq!(t.control.collect_for(&id, Caller::Tab(from)), Err(Refused::Revoked));
+            assert_eq!(t.control.next_for(&id, Caller::Tab(from)).err(), Some(Refused::Revoked));
+            assert!(t.seen("tab-a").content.is_none());
+            assert_eq!(propose(), Err(Refused::Revoked));
+        }
+    }
+}
+
+#[test]
+fn a_tab_proof_only_works_in_the_control_that_can_revoke_it() {
+    let t = Fixture::new();
+    let other = Fixture::new();
+    let [a, b] = sessions(&t);
+    let [c, d] = sessions(&other);
+    for (from, to) in [(&a, &d), (&c, &b)] {
+        assert_eq!(
+            t.control.propose(&from.origin, between(from, to), terms("task")),
+            Err(Refused::Revoked)
+        );
+    }
+    assert!(t.control.propose(&a.origin, between(&a, &b), terms("task")).is_ok());
+}
+
+#[test]
+fn closing_either_tab_during_the_first_read_revokes_the_proposal() {
+    for tab in ["tab-a", "tab-b"] {
+        let t = Fixture::new();
+        let [a, b] = sessions(&t);
+        let gate = Arc::new(Barrier::new(2));
+        *t.world.reading.lock().unwrap() = Some(gate.clone());
+        let ask = || t.control.propose(&a.origin, between(&a, &b), terms("task"));
+        std::thread::scope(|s| {
+            let proposal = s.spawn(ask);
+            gate.wait();
+            t.control.forget(tab);
+            gate.wait();
+            assert_eq!(proposal.join().unwrap(), Err(Refused::Revoked));
+        });
+        assert_eq!(ask(), Err(Refused::Revoked));
+        assert!(t.rows().is_empty());
+    }
+}
+
+#[test]
+fn switching_or_closing_either_tab_while_the_disk_is_busy_spends_nothing() {
+    for side in 0..2 {
+        for close in [false, true] {
+            let t = Fixture::new();
+            let pair = sessions(&t);
+            let id = t
+                .control
+                .propose(&pair[0].origin, between(&pair[0], &pair[1]), terms("task"))
+                .unwrap();
+            let permit = t.control.confirm(&id, "main").unwrap();
+            let disk = t.stick();
+            std::thread::scope(|s| {
+                let writing = s.spawn(|| permit.reserve());
+                waits(&disk);
+                if close {
+                    t.control.forget(&pair[side].origin.scope.tab);
+                } else {
+                    pair[side].live.store(false, SeqCst);
+                }
+                drop(disk);
+                assert_eq!(writing.join().unwrap().err(), Some(Refused::Revoked));
+            });
+            assert!(t.rows().is_empty());
+            assert!(t.control.phase(&id).is_none_or(|phase| !phase.held));
+        }
+    }
+}
+
+#[test]
+fn a_busy_conversation_cannot_be_consulted_again_or_start_a_chain() {
+    let t = Fixture::new();
+    let [a, b] = sessions(&t);
+    let c = t.conversation(&t.origin("tab-c"), "thread-c");
+    let d = t.conversation(&t.codex("tab-d"), "thread-d");
+    let alias_a = t.conversation(&t.origin("tab-e"), "thread-a");
+    let alias_b = t.conversation(&t.codex("tab-f"), "thread-b");
+    let ask = |from: &Arc<Conversation>, to: &Arc<Conversation>| {
+        t.control.propose(&from.origin, between(from, to), terms("task"))
+    };
+    let id = ask(&a, &b).unwrap();
+    assert_eq!(ask(&a, &b), Ok(id.clone()));
+    for (from, to) in [(&b, &a), (&c, &b), (&b, &c), (&c, &a), (&alias_a, &d), (&c, &alias_b)] {
+        assert_eq!(ask(from, to), Err(Refused::TabBusy));
+    }
+    assert_eq!(
+        t.control
+            .propose(&b.origin, Target::Isolated(Agent::Claude), terms("other")),
+        Err(Refused::TabBusy)
+    );
+    let other = ask(&c, &d).unwrap();
+    t.control.cancel(&other);
+    let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
+    t.control.cancel(&id);
+    assert_eq!(ask(&c, &b), Err(Refused::TabBusy));
+    run.ended();
+    assert!(ask(&c, &b).is_ok());
+}
+
+#[test]
+fn simultaneous_proposals_share_one_destination_across_windows() {
+    let t = Fixture::new();
+    let [a, b] = sessions(&t);
+    let mut scope = fake_scope("tab-c");
+    scope.window = "second".into();
+    let c = t.conversation(&t.registry.lock().unwrap().issue(scope).unwrap().origin, "thread-c");
+    let gate = Barrier::new(2);
+    let ask = |from: &Arc<Conversation>| {
+        gate.wait();
+        t.control.propose(&from.origin, between(from, &b), terms(&from.id))
+    };
+    std::thread::scope(|s| {
+        let first = s.spawn(|| ask(&a));
+        let second = ask(&c);
+        let results = [first.join().unwrap(), second];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(results.contains(&Err(Refused::TabBusy)));
+    });
+}
+
+#[test]
+fn all_four_cli_pairs_require_the_selected_conversations_even_on_the_same_model() {
+    for source in [Fixture::origin, Fixture::codex] {
+        for destination in [Fixture::origin, Fixture::codex] {
+            let t = Fixture::new();
+            let session = |origin: &Origin, id: &str| ("Reviewer", "fake-model", t.conversation(origin, id));
+            let (source_name, source_model, from) = session(&source(&t, "tab-a"), "thread-a");
+            // Conversation identifiers are scoped to the CLI. Labels and models are identical.
+            let other = destination(&t, "tab-b");
+            let same_cli = from.origin.scope.agent == other.scope.agent;
+            let (name, model, to) = session(&other, if same_cli { "thread-b" } else { "thread-a" });
+            let (alias, other_model, neighbor) = session(&destination(&t, "tab-c"), "thread-c");
+            assert_eq!((source_name, source_model), (name, model));
+            assert_eq!((alias, other_model), (name, model));
+            let mut request = terms("task");
+            request.roles = [source_name.into(), name.into()];
+            request.model = model.into();
+            let ask = || t.control.propose(&from.origin, between(&from, &to), request.clone());
+            let id = ask().unwrap();
+            assert_eq!(ask(), Ok(id.clone()));
+            let permit = t.control.confirm(&id, "main").unwrap();
+            let order = permit.order().unwrap();
+            assert_eq!(order.terms, request);
+            assert!(order.target.agent() == other.scope.agent);
+            let run = permit.reserve().unwrap();
+            assert_eq!(ask(), Ok(id.clone()));
+            let impostors = [None, Some(&from), Some(&neighbor)];
+            for peer in impostors {
+                assert_eq!(t.call_as(&run, peer), Err(Refused::Revoked));
+            }
+            assert_eq!(t.calls(), 0);
+            t.call_as(&run, Some(&to)).unwrap();
+            assert_eq!(t.call_as(&run, Some(&to)), Err(Refused::Used));
+            for peer in impostors {
+                assert_eq!(
+                    run.finish_from(peer.map(proof).as_ref(), Outcome::Done("other".into())),
+                    Err(Refused::Revoked)
+                );
+            }
+            assert_eq!(t.control.collect_for(&id, Caller::Tab(&from)), Err(Refused::NotReady));
+            run.finish_from(Some(&proof(&to)), Outcome::Done("selected".into()))
+                .unwrap();
+            assert_eq!(
+                run.finish_from(Some(&proof(&to)), Outcome::Done("late".into())),
+                Err(Refused::Used)
+            );
+            run.ended();
+            for other in [Caller::Tab(&neighbor), Caller::Tab(&to), Caller::Instance(&from.origin)] {
+                assert_eq!(t.control.collect_for(&id, other), Err(Refused::Revoked));
+                assert_eq!(t.control.can_return_to(&id, other, 0), Err(Refused::Revoked));
+            }
+            assert_eq!(t.control.collect_for(&id, Caller::Tab(&from)), Ok("selected".into()));
+            assert_eq!(t.control.can_return_to(&id, Caller::Tab(&from), 0), Ok(()));
+            assert_eq!(ask(), Ok(id));
+            assert_eq!((t.calls(), t.rows()), (1, vec![row(1, "done", true)]));
+        }
+    }
+}
+
+#[test]
+fn closing_the_destination_cancels_a_tab_request() {
+    let t = Fixture::new();
+    let [from, to] = sessions(&t);
+    let id = t
+        .control
+        .propose(&from.origin, between(&from, &to), terms("task"))
+        .unwrap();
+    let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
+    t.control.forget("tab-b");
+    assert_eq!(run.check(), Err(Refused::Cancelled));
+    assert!(t.control.phase(&id).unwrap().held);
+    run.ended();
+    assert!(t.control.phase(&id).is_none());
+    assert_eq!(
+        t.control.propose(&from.origin, between(&from, &to), terms("task")),
+        Err(Refused::Revoked)
+    );
+}
+
+#[test]
+fn a_previous_conversation_cannot_claim_the_new_request_on_the_same_instance() {
+    let t = Fixture::new();
+    let [old, to] = sessions(&t);
+    let new = t.conversation(&old.origin, "replacement");
+    let id = t
+        .control
+        .propose(&new.origin, between(&new, &to), two_rounds())
+        .unwrap();
+    let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
+    t.call_as(&run, Some(&to)).unwrap();
+    run.finish_from(Some(&proof(&to)), Outcome::Done("new answer".into()))
+        .unwrap();
+    run.ended();
+    assert_eq!(t.control.collect_for(&id, Caller::Tab(&old)), Err(Refused::Revoked));
+    assert_eq!(
+        t.control.can_return_to(&id, Caller::Tab(&old), 0),
+        Err(Refused::Revoked)
+    );
+    assert_eq!(t.control.next_for(&id, Caller::Tab(&old)).err(), Some(Refused::Revoked));
+    assert_eq!(t.control.collect_for(&id, Caller::Tab(&new)), Ok("new answer".into()));
+    assert_eq!(t.control.collect(&id, &old.origin), Err(Refused::Revoked));
+    assert_eq!(t.control.can_return(&id, &old.origin, 0), Err(Refused::Revoked));
+    assert_eq!(t.control.next(&id, &old.origin).err(), Some(Refused::Revoked));
+}
+
+#[test]
+fn a_kept_answer_cannot_start_a_cycle_while_the_reverse_request_is_open() {
+    let t = Fixture::new();
+    let [a, b] = sessions(&t);
+    let ask = || t.control.propose(&a.origin, between(&a, &b), terms("task"));
+    let id = ask().unwrap();
+    let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
+    t.call_as(&run, Some(&b)).unwrap();
+    run.finish_from(Some(&proof(&b)), Outcome::Done("answer".into()))
+        .unwrap();
+    run.ended();
+    let reverse = t.control.propose(&b.origin, between(&b, &a), terms("task")).unwrap();
+    assert_eq!(ask(), Err(Refused::TabBusy));
+    t.control.cancel(&reverse);
+    assert_eq!(ask(), Ok(id));
+}
+
+#[test]
+fn another_round_cannot_take_an_already_busy_destination() {
+    let t = Fixture::new();
+    let [a, b] = sessions(&t);
+    let c = t.conversation(&t.origin("tab-c"), "thread-c");
+    let id = t.control.propose(&a.origin, between(&a, &b), two_rounds()).unwrap();
+    let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
+    t.call_as(&run, Some(&b)).unwrap();
+    run.finish_from(Some(&proof(&b)), Outcome::Done("first".into()))
+        .unwrap();
+    run.ended();
+    let other = t.control.propose(&c.origin, between(&c, &b), terms("other")).unwrap();
+    assert_eq!(t.control.next_for(&id, Caller::Tab(&a)).err(), Some(Refused::TabBusy));
+    t.control.cancel(&other);
+    assert!(t.control.next_for(&id, Caller::Tab(&a)).is_ok());
+}
+
+#[test]
+fn a_kept_answer_never_follows_a_switch_or_a_resume_on_either_side() {
+    for side in 0..2 {
+        for change in ["switch", "resume", "reopen"] {
+            let t = Fixture::new();
+            let mut pair = sessions(&t);
+            let ask =
+                |[from, to]: &[Arc<Conversation>; 2]| t.control.propose(&from.origin, between(from, to), terms("task"));
+            let id = ask(&pair).unwrap();
+            let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
+            t.call_as(&run, Some(&pair[1])).unwrap();
+            run.finish_from(Some(&proof(&pair[1])), Outcome::Done("first".into()))
+                .unwrap();
+            run.ended();
+            assert_eq!(ask(&pair), Ok(id.clone()));
+            let old = &pair[side];
+            pair[side] = if change == "reopen" {
+                t.revoke(&old.origin);
+                let new = t.registry.lock().unwrap().issue(old.origin.scope.clone()).unwrap();
+                t.conversation(&new.origin, &old.id)
+            } else {
+                t.conversation(&old.origin, if change == "switch" { "other" } else { &old.id })
+            };
+            let new = ask(&pair).unwrap();
+            assert_ne!(new, id);
+            assert_eq!(t.control.collect_for(&id, Caller::Tab(&pair[0])), Err(Refused::Revoked));
+            assert_eq!(
+                t.control.collect_for(&new, Caller::Tab(&pair[0])),
+                Err(Refused::NotReady)
+            );
+            assert!(t.control.confirm(&new, "main").is_ok());
+            assert_eq!(t.rows(), [row(1, "done", true)]);
+        }
+    }
+}
+
+#[test]
+fn a_tab_request_rejects_self_consultation_and_missing_or_duplicated_conversations() {
+    for issue in [Fixture::origin, Fixture::codex] {
+        let t = Fixture::new();
+        let (a, b) = (issue(&t, "tab-a"), issue(&t, "tab-b"));
+        let from = t.conversation(&a, "same");
+        for pair in [
+            between(&from, &from),
+            between(&from, &t.conversation(&b, "same")),
+            between(&t.conversation(&a, ""), &t.conversation(&b, "other")),
+            between(&from, &t.conversation(&b, " ")),
+            between(&from, &t.conversation(&b, " same ")),
+        ] {
+            assert_eq!(t.control.propose(&a, pair, terms("task")), Err(Refused::Invalid));
+        }
+        assert!(t.rows().is_empty());
+    }
+}
+
+#[test]
+fn a_tab_request_belongs_to_the_authorized_origin() {
+    let t = Fixture::new();
+    let (origin, target) = (t.origin("tab-a"), t.codex("tab-b"));
+    let pair = t.tab(&origin, &target);
+    let neighbor = t.origin("tab-c");
+    assert_eq!(t.control.propose(&neighbor, pair, terms("task")), Err(Refused::Invalid));
+}
+
+#[test]
+fn a_tab_request_needs_two_complete_distinct_instances() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let invalid: [fn(&mut Origin); 4] = [
+        |o| o.instance.clear(),
+        |o| o.scope.tab.clear(),
+        |o| o.scope.window.clear(),
+        |o| o.scope.launch.clear(),
+    ];
+    let propose = |from: &Origin, to: &Origin| t.control.propose(from, t.tab(from, to), terms("task"));
+    let mut duplicate = t.codex("tab-b");
+    duplicate.instance = origin.instance.clone();
+    assert_eq!(propose(&origin, &duplicate), Err(Refused::Invalid));
+    for edit in invalid {
+        let mut from = origin.clone();
+        let mut to = t.codex("tab-b");
+        edit(&mut from);
+        assert_eq!(propose(&from, &to), Err(Refused::Invalid));
+        edit(&mut to);
+        assert_eq!(propose(&origin, &to), Err(Refused::Invalid));
+    }
+}
+
 #[test]
 fn a_target_tab_must_stay_the_same_instance() {
     let t = Fixture::new();
     let (origin, target) = (t.origin("tab-a"), t.codex("tab-b"));
     let itself = t.codex("tab-a");
-    let to = |target: &Origin| {
-        t.control
-            .propose(&origin, Target::Tab(Box::new(target.clone())), terms("task"))
-    };
+    let to = |target: &Origin| t.control.propose(&origin, t.tab(&origin, target), terms("task"));
     assert_eq!(to(&itself), Err(Refused::Invalid));
 
-    let run = t
-        .control
-        .confirm(&to(&target).unwrap(), "main")
-        .unwrap()
-        .reserve()
-        .unwrap();
-    t.call(&run).unwrap();
+    let pair = t.tab(&origin, &target);
+    let id = t.control.propose(&origin, pair.clone(), terms("task")).unwrap();
+    let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
+    t.call_as(&run, recipient(&pair)).unwrap();
     t.revoke(&target);
     t.codex("tab-b");
     assert_eq!(run.check(), Err(Refused::Revoked));
-    assert_eq!(run.finish(Outcome::Done("de outra aba".into())), Err(Refused::Revoked));
+    assert_eq!(
+        run.finish_from(
+            recipient(&pair).map(proof).as_ref(),
+            Outcome::Done("de outra aba".into())
+        ),
+        Err(Refused::Revoked)
+    );
     run.ended();
     assert_eq!(to(&target), Err(Refused::Revoked));
 
@@ -559,19 +1044,19 @@ fn a_target_tab_must_stay_the_same_instance() {
     assert_eq!(permit.reserve().err(), Some(Refused::Revoked));
 
     let target = t.codex("tab-c");
-    let run = t
-        .control
-        .confirm(&to(&target).unwrap(), "main")
-        .unwrap()
-        .reserve()
-        .unwrap();
+    let pair = t.tab(&origin, &target);
+    let id = t.control.propose(&origin, pair.clone(), terms("task")).unwrap();
+    let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
     t.revoke(&target);
-    assert_eq!((t.call(&run), t.calls()), (Err(Refused::Revoked), 1));
+    assert_eq!(
+        (t.call_as(&run, recipient(&pair)), t.calls()),
+        (Err(Refused::Revoked), 1)
+    );
 }
 
 /// The same battery for both targets.
-fn targets(t: &Fixture) -> [Target; 2] {
-    [CODEX, Target::Tab(Box::new(t.codex("tab-target")))]
+fn targets(t: &Fixture, origin: &Origin) -> [Target; 2] {
+    [CODEX, t.tab(origin, &t.codex("tab-target"))]
 }
 
 #[test]
@@ -579,13 +1064,18 @@ fn a_second_round_needs_permission_and_a_third_never_starts() {
     for i in 0..2 {
         let t = Fixture::new();
         let origin = t.origin("tab-a");
-        let target = targets(&t)[i].clone();
+        let target = targets(&t, &origin)[i].clone();
+        let caller = match &target {
+            Target::Isolated(_) => Caller::Instance(&origin),
+            Target::Tab(pair) => Caller::Tab(&pair.from),
+        };
         let run_once = |permit: Permit| {
             let run = permit.reserve().unwrap();
-            t.call(&run).unwrap();
-            run.finish(Outcome::Done("parecer".into())).unwrap();
+            t.call_as(&run, recipient(&target)).unwrap();
+            run.finish_from(recipient(&target).map(proof).as_ref(), Outcome::Done("parecer".into()))
+                .unwrap();
             assert_eq!(
-                t.control.next(&run.id, &origin).err(),
+                t.control.next_for(&run.id, caller).err(),
                 Some(Refused::NotReady),
                 "without a proven end"
             );
@@ -596,26 +1086,26 @@ fn a_second_round_needs_permission_and_a_third_never_starts() {
         let mut two = terms("task");
         two.rounds = 2;
         let id = t.control.propose(&origin, target.clone(), two).unwrap();
-        assert_eq!(t.control.next(&id, &origin).err(), Some(Refused::NotReady));
+        assert_eq!(t.control.next_for(&id, caller).err(), Some(Refused::NotReady));
         let first = t.control.confirm(&id, "main").unwrap();
         run_once(Permit {
             control: t.control.clone(),
             id: id.clone(),
             round: 1,
         });
-        let second = t.control.next(&id, &origin).unwrap();
+        let second = t.control.next_for(&id, caller).unwrap();
         assert_eq!(
             first.reserve().err(),
             Some(Refused::Used),
             "the permit of the first round does not fit"
         );
         run_once(second);
-        assert_eq!(t.control.next(&id, &origin).err(), Some(Refused::Rounds));
+        assert_eq!(t.control.next_for(&id, caller).err(), Some(Refused::Rounds));
         assert_eq!(t.rows(), [row(1, "done", true), row(2, "done", true)]);
 
-        let id = t.control.propose(&origin, target, terms("task")).unwrap();
+        let id = t.control.propose(&origin, target.clone(), terms("task")).unwrap();
         let id = run_once(t.control.confirm(&id, "main").unwrap());
-        assert_eq!(t.control.next(&id, &origin).err(), Some(Refused::Rounds));
+        assert_eq!(t.control.next_for(&id, caller).err(), Some(Refused::Rounds));
     }
 }
 
@@ -1696,13 +2186,14 @@ fn a_second_round_stays_valid_after_the_first_one_expires() {
 fn the_effect_receives_the_authorized_target() {
     let t = Fixture::new();
     let target = t.codex("tab-b");
-    let to = Target::Tab(Box::new(target.clone()));
-    let id = t
-        .control
-        .propose(&t.origin("tab-a"), to.clone(), terms("task"))
-        .unwrap();
+    let origin = t.origin("tab-a");
+    let to = t.tab(&origin, &target);
+    let id = t.control.propose(&origin, to.clone(), terms("task")).unwrap();
     let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
-    assert_eq!(run.send(|_, sent| sent.same(&to)), Ok(true));
+    assert_eq!(
+        run.send_to(recipient(&to).map(proof).as_ref(), |_, sent| sent.same(&to)),
+        Ok(true)
+    );
 }
 
 #[test]
@@ -1821,7 +2312,7 @@ fn a_repeated_request_is_only_returned_to_who_can_use_it() {
     let again = |origin: &Origin, target| t.control.propose(origin, target, terms("task"));
     let run = t.permit(&origin, terms("task")).reserve().unwrap();
     assert_eq!(again(&origin, CODEX), Ok(run.id.clone()));
-    let tab = Target::Tab(Box::new(t.codex("tab-b")));
+    let tab = t.tab(&origin, &t.codex("tab-b"));
     assert_eq!(again(&origin, tab), Err(Refused::TabBusy), "another target");
     t.revoke(&origin);
     assert_eq!(again(&origin, CODEX), Err(Refused::Revoked), "a closed origin");
@@ -1844,11 +2335,9 @@ fn a_tab_of_the_other_edition_is_not_a_target() {
     scope.agent = Agent::Codex;
     scope.edition = "com.maestro.me".into();
     let other = t.registry.lock().unwrap().issue(scope).unwrap().origin;
-    let target = Target::Tab(Box::new(other));
-    assert_eq!(
-        t.control.propose(&t.origin("tab-a"), target, terms("task")),
-        Err(Refused::Invalid)
-    );
+    let origin = t.origin("tab-a");
+    let target = t.tab(&origin, &other);
+    assert_eq!(t.control.propose(&origin, target, terms("task")), Err(Refused::Invalid));
 }
 
 #[test]
@@ -1880,18 +2369,23 @@ fn the_second_round_has_its_own_time_and_needs_the_target() {
         let t = Fixture::new();
         let origin = t.origin("tab-a");
         let target = t.codex("tab-b");
-        let to = Target::Tab(Box::new(target.clone()));
-        let id = t.control.propose(&origin, to, two_rounds()).unwrap();
+        let from = t.conversation(&origin, "first");
+        let to = between(&from, &t.conversation(&target, "second"));
+        let id = t.control.propose(&origin, to.clone(), two_rounds()).unwrap();
         let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
-        t.call(&run).unwrap();
-        run.finish(Outcome::Done("parecer".into())).unwrap();
+        t.call_as(&run, recipient(&to)).unwrap();
+        run.finish_from(recipient(&to).map(proof).as_ref(), Outcome::Done("parecer".into()))
+            .unwrap();
         run.ended();
         t.wait(1_000);
         if closed {
             t.revoke(&target);
-            assert_eq!(t.control.next(&id, &origin).err(), Some(Refused::Revoked));
+            assert_eq!(
+                t.control.next_for(&id, Caller::Tab(&from)).err(),
+                Some(Refused::Revoked)
+            );
         } else {
-            assert!(t.control.next(&id, &origin).unwrap().reserve().is_ok());
+            assert!(t.control.next_for(&id, Caller::Tab(&from)).unwrap().reserve().is_ok());
         }
     }
 }
@@ -2354,4 +2848,1314 @@ fn a_damaged_record_is_kept_aside_only_when_the_person_asks() {
     assert_eq!(t.control.used(), Err(Refused::Storage));
     assert_eq!(t.control.recover(), Ok(None));
     assert_eq!(t.control.used(), Ok(0));
+}
+
+// ---- What the hooks prove about a conversation ----
+
+fn hook(name: &str, session: &str, turn: &str) -> serde_json::Value {
+    serde_json::json!({ "hook_event_name": name, "session_id": session, "prompt_id": turn })
+}
+
+#[test]
+fn a_prompt_proves_the_conversation_and_its_turn() {
+    for (issue, turn) in [
+        (Fixture::origin as fn(&_, &_) -> _, "prompt_id"),
+        (Fixture::codex, "turn_id"),
+    ] {
+        let t = Fixture::new();
+        let origin = issue(&t, "tab-a");
+        assert!(t.control.conversation(&origin).is_none(), "nothing was heard yet");
+        let mut prompt = serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": "thread-a" });
+        prompt[turn] = "turn-1".into();
+        t.control.hear(&origin, &prompt);
+        let proof = t.control.conversation(&origin).expect("no proof");
+        assert!(proof.active() && proof.complete() && proof.belongs_to(&origin));
+        let first = proof.turn().expect("no turn");
+
+        // The same turn again, as when the person adds something to it.
+        t.control.hear(&origin, &prompt);
+        assert_eq!(proof.turn(), Some(first));
+        prompt[turn] = "turn-2".into();
+        t.control.hear(&origin, &prompt);
+        assert!(proof.turn().is_some_and(|now| now != first));
+        assert!(Arc::ptr_eq(&proof, &t.control.conversation(&origin).unwrap()));
+    }
+}
+
+#[test]
+fn an_unnamed_turn_is_still_another_turn() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let prompt = serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": "thread-a" });
+    t.control.hear(&origin, &prompt);
+    let proof = t.control.conversation(&origin).expect("no proof");
+    let first = proof.turn().unwrap();
+    t.control.hear(&origin, &prompt);
+    assert!(proof.turn().is_some_and(|now| now != first));
+}
+
+#[test]
+fn the_end_of_a_turn_keeps_the_conversation() {
+    for end in ["Stop", "StopFailure", "Interrupt"] {
+        let t = Fixture::new();
+        let origin = t.origin("tab-a");
+        t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "turn-2"));
+        let proof = t.control.conversation(&origin).expect("no proof");
+        // Late, from what ran before.
+        t.control.hear(&origin, &hook(end, "thread-a", "turn-1"));
+        t.control.hear(&origin, &hook(end, "thread-b", "turn-2"));
+        assert!(proof.turn().is_some(), "{end} of something else");
+        t.control.hear(&origin, &hook(end, "thread-a", "turn-2"));
+        assert!(proof.turn().is_none(), "{end}");
+        assert!(proof.active() && t.control.conversation(&origin).is_some());
+        // Something that still works after the end does not reopen the turn.
+        t.control.hear(&origin, &hook("PreToolUse", "thread-a", "turn-2"));
+        assert!(proof.turn().is_none());
+    }
+}
+
+#[test]
+fn another_conversation_in_the_same_terminal_ends_the_previous_proof() {
+    for change in [
+        hook("UserPromptSubmit", "thread-b", "turn-2"),
+        hook("SessionStart", "thread-b", ""),
+        // The same id opened again is another opening.
+        hook("SessionStart", "thread-a", ""),
+        // Something else is running here, and nobody told when it started.
+        hook("PreToolUse", "thread-b", "turn-2"),
+        hook("SessionEnd", "thread-a", ""),
+        serde_json::json!({ "hook_event_name": "SessionEnd" }),
+        serde_json::json!({ "hook_event_name": "UserPromptSubmit" }),
+        hook("UserPromptSubmit", "not an id", "turn-2"),
+    ] {
+        let t = Fixture::new();
+        let origin = t.codex("tab-a");
+        t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "turn-1"));
+        let old = t.control.conversation(&origin).expect("no proof");
+        t.control.hear(&origin, &change);
+        assert!(!old.active(), "{change}");
+        let new = t.control.conversation(&origin);
+        let opened = matches!(
+            change["hook_event_name"].as_str(),
+            Some("UserPromptSubmit" | "SessionStart")
+        );
+        let named = change["session_id"].as_str().is_some_and(|id| id.starts_with("thread"));
+        assert_eq!(new.is_some(), opened && named, "{change}");
+        assert!(new.is_none_or(|new| !Arc::ptr_eq(&new, &old)));
+    }
+}
+
+#[test]
+fn what_says_nothing_about_the_open_conversation_changes_nothing() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "turn-1"));
+    let proof = t.control.conversation(&origin).expect("no proof");
+    let turn = proof.turn();
+    let mut compact = hook("SessionStart", "thread-a", "");
+    compact["source"] = "compact".into();
+    let mut subagent = hook("Stop", "thread-a", "turn-1");
+    subagent["agent_id"] = "helper".into();
+    for event in [
+        compact,
+        subagent,
+        // It is sent in the background, so it may come from before a change.
+        hook("PostToolUse", "thread-b", "turn-0"),
+        hook("SessionEnd", "thread-b", ""),
+        hook("Notification", "thread-b", ""),
+        hook("PreToolUse", "thread-a", "turn-1"),
+        serde_json::json!({}),
+    ] {
+        t.control.hear(&origin, &event);
+        let same = t
+            .control
+            .conversation(&origin)
+            .is_some_and(|now| Arc::ptr_eq(&now, &proof));
+        assert!(same && proof.active() && proof.turn() == turn, "{event}");
+    }
+}
+
+#[test]
+fn only_the_open_instance_of_a_tab_proves_its_conversation() {
+    let t = Fixture::new();
+    let old = t.origin("tab-a");
+    let prompt = hook("UserPromptSubmit", "thread-a", "turn-1");
+    t.control.hear(&old, &prompt);
+    let before = t.control.conversation(&old).expect("no proof");
+    t.revoke(&old);
+    assert!(t.control.conversation(&old).is_none());
+    let new = t.origin("tab-a");
+    assert!(t.control.conversation(&new).is_none(), "a proof was inherited");
+    t.control.hear(&new, &prompt);
+    let after = t.control.conversation(&new).unwrap();
+    assert!(!Arc::ptr_eq(&before, &after) && !before.active());
+    // A late hook of the closed instance.
+    t.control.hear(&old, &hook("SessionEnd", "thread-a", ""));
+    t.control.hear(&old, &hook("UserPromptSubmit", "thread-c", "turn-9"));
+    assert!(after.active() && t.control.conversation(&new).is_some());
+    t.control.forget("tab-a");
+    assert!(!after.active() && t.control.conversation(&new).is_none());
+}
+
+// ---- A request that the person sends to an open tab ----
+
+/// Two tabs with an open turn, as their hooks tell, and a request that waits for the click.
+fn heard(t: &Fixture) -> [Origin; 2] {
+    let tabs = [t.origin("tab-a"), t.codex("tab-b")];
+    t.control
+        .hear(&tabs[0], &hook("UserPromptSubmit", "thread-a", "turn-a"));
+    t.control.hear(&tabs[1], &prompt("thread-b", "turn-b"));
+    tabs
+}
+/// A prompt in a tab of Codex.
+fn prompt(session: &str, turn: &str) -> serde_json::Value {
+    serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": session, "turn_id": turn, "prompt": CALL })
+}
+/// Any other message there.
+fn work(session: &str, turn: &str) -> serde_json::Value {
+    serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": session, "turn_id": turn, "prompt": "Continue" })
+}
+fn stop(session: &str, turn: &str) -> serde_json::Value {
+    serde_json::json!({ "hook_event_name": "Stop", "session_id": session, "turn_id": turn })
+}
+fn opening(t: &Fixture, origin: &Origin) -> u64 {
+    t.control.conversation(origin).expect("no proof").offer()
+}
+
+#[test]
+fn the_person_sends_the_request_to_the_conversation_chosen_in_the_click() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let choice = Choice {
+        opening: opening(&t, &b),
+        tab: "tab-b".into(),
+        agent: Agent::Codex,
+        busy: false,
+    };
+    assert!(t.control.choices(&id) == Some(vec![choice]));
+    let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+    t.control.hear(&b, &prompt("thread-b", "turn-c"));
+    let (from, to) = (t.control.conversation(&a).unwrap(), t.control.conversation(&b).unwrap());
+    let target = permit.order().unwrap().target;
+    assert!(target.same(&between(&from, &to)));
+    assert_eq!(t.control.confirm(&id, "main").err(), Some(Refused::Used));
+    assert!(t.control.choices(&id).is_none());
+
+    let run = permit.reserve().unwrap();
+    t.call_as(&run, Some(&to)).unwrap();
+    run.finish_from(Some(&proof(&to)), Outcome::Done("parecer".into()))
+        .unwrap();
+    run.ended();
+    assert_eq!(t.control.collect_for(&id, Caller::Tab(&from)), Ok("parecer".into()));
+    // The agent only knows its question, so the same one finds the same request.
+    assert_eq!(t.control.propose(&a, CODEX, terms("task")), Ok(id));
+    assert_eq!(t.rows(), [row(1, "done", true)]);
+}
+
+#[test]
+fn the_same_question_finds_the_request_that_went_to_a_tab_only_in_the_same_conversation() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let run = t
+        .control
+        .confirm_to(&id, "main", opening(&t, &b))
+        .unwrap()
+        .reserve()
+        .unwrap();
+    assert_eq!(t.control.propose(&a, CODEX, terms("task")), Ok(id.clone()));
+    let mut other = terms("task");
+    other.question = "E o frete?".into();
+    assert_eq!(t.control.propose(&a, CODEX, other), Err(Refused::TabBusy));
+    t.control.hear(&a, &hook("UserPromptSubmit", "thread-z", "turn-z"));
+    assert_eq!(t.control.propose(&a, CODEX, terms("task")), Err(Refused::TabBusy));
+    run.ended();
+    assert_ne!(t.control.propose(&a, CODEX, terms("task")).unwrap(), id);
+}
+
+#[test]
+fn a_choice_that_is_not_valid_leaves_the_request_waiting_for_another_click() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let old = opening(&t, &b);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let to = |opening| t.control.confirm_to(&id, "main", opening).err();
+    assert_eq!(to(opening(&t, &a)), Some(Refused::Invalid), "itself");
+    assert_eq!(to(9_999), Some(Refused::Revoked));
+    assert_eq!(t.control.confirm_to(&id, "second", old).err(), Some(Refused::Window));
+    // Another conversation took the place of the one on the screen.
+    t.control.hear(&b, &prompt("thread-c", "turn-c"));
+    assert_eq!(to(old), Some(Refused::Revoked));
+    // A tab of another window is not offered here.
+    let mut scope = fake_scope("tab-c");
+    scope.window = "second".into();
+    let c = t.registry.lock().unwrap().issue(scope).unwrap().origin;
+    t.control.hear(&c, &hook("UserPromptSubmit", "thread-d", "turn-d"));
+    assert_eq!(to(opening(&t, &c)), Some(Refused::Window));
+    let tabs = |choices: Option<Vec<Choice>>| choices.unwrap().into_iter().map(|c| c.tab).collect::<Vec<_>>();
+    assert_eq!(tabs(t.control.choices(&id)), ["tab-b"]);
+    assert_eq!(t.control.phase(&id).unwrap().stage, Stage::Proposed);
+    // The isolated agent is still what a plain click means.
+    let permit = t.control.confirm(&id, "main").unwrap();
+    assert!(permit.order().unwrap().target.same(&CODEX));
+}
+
+#[test]
+fn a_conversation_that_already_takes_part_in_a_request_is_busy() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let c = t.origin("tab-c");
+    t.control.hear(&c, &hook("UserPromptSubmit", "thread-c", "turn-c"));
+    let first = t.control.propose(&a, CODEX, terms("a")).unwrap();
+    let second = t.control.propose(&c, CODEX, terms("c")).unwrap();
+    let run = t
+        .control
+        .confirm_to(&first, "main", opening(&t, &b))
+        .unwrap()
+        .reserve()
+        .unwrap();
+    assert!(t.control.choices(&second).unwrap().iter().all(|choice| choice.busy));
+    assert_eq!(
+        t.control.confirm_to(&second, "main", opening(&t, &b)).err(),
+        Some(Refused::TabBusy)
+    );
+    run.ended();
+    assert!(t.control.confirm_to(&second, "main", opening(&t, &b)).is_ok());
+}
+
+#[test]
+fn a_tab_needs_the_proof_of_the_conversation_that_asked() {
+    let t = Fixture::new();
+    let (a, b) = (t.origin("tab-a"), t.codex("tab-b"));
+    t.control.hear(&b, &prompt("thread-b", "turn-b"));
+    // Without hooks when it asked, a later proof is about something else.
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    t.control.hear(&a, &hook("UserPromptSubmit", "thread-a", "turn-a"));
+    assert!(t.control.choices(&id).is_none());
+    assert_eq!(
+        t.control.confirm_to(&id, "main", opening(&t, &b)).err(),
+        Some(Refused::Revoked)
+    );
+    t.control.cancel(&id);
+
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    assert!(t.control.choices(&id).is_some());
+    t.control.hear(&a, &hook("SessionEnd", "thread-a", ""));
+    assert!(t.control.choices(&id).is_none());
+    assert_eq!(
+        t.control.confirm_to(&id, "main", opening(&t, &b)).err(),
+        Some(Refused::Revoked)
+    );
+}
+
+#[test]
+fn what_the_person_read_must_be_what_goes_to_the_tab() {
+    for (edit, refused) in [
+        (
+            (|t: &mut Terms| t.version = "v2".into()) as fn(&mut Terms),
+            Some(Refused::Changed),
+        ),
+        (|t| t.question = "Outra".into(), Some(Refused::Changed)),
+        (|t| t.root = "elsewhere".into(), Some(Refused::Changed)),
+        (|t| t.access.clear(), Some(Refused::Changed)),
+        (|t| t.seconds = 60, Some(Refused::Changed)),
+        // The tab keeps its own model, and its own access is added to the one of the origin.
+        (|t| (t.model, t.effort) = (String::new(), String::new()), None),
+        (|t| t.access.push("read:destination".into()), None),
+    ] {
+        let t = Fixture::new();
+        let [a, b] = heard(&t);
+        let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+        *t.world.tab.lock().unwrap() = Some(edit);
+        assert_eq!(t.control.confirm_to(&id, "main", opening(&t, &b)).err(), refused);
+    }
+}
+
+#[test]
+fn only_the_turn_that_read_the_question_answers_it() {
+    for over in [
+        vec![stop("thread-b", "turn-one")],
+        vec![prompt("thread-b", "turn-c")],
+        vec![stop("thread-b", "turn-one"), prompt("thread-b", "turn-one")],
+    ] {
+        let t = Fixture::new();
+        let [a, b] = heard(&t);
+        let to = t.control.conversation(&b).unwrap();
+        t.control.hear(&b, &stop("thread-b", "turn-b"));
+        let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+        let run = t
+            .control
+            .confirm_to(&id, "main", opening(&t, &b))
+            .unwrap()
+            .reserve()
+            .unwrap();
+        // Nobody asked that tab yet. It costs nothing, and the request still waits.
+        assert_eq!(t.call_as(&run, Some(&to)), Err(Refused::Turn));
+        assert_eq!((run.check(), t.calls()), (Ok(()), 0));
+        t.control.hear(&b, &prompt("thread-b", "turn-one"));
+        t.call_as(&run, Some(&to)).unwrap();
+        // The turn of the origin may end while its call waits.
+        t.control.hear(&a, &hook("Stop", "thread-a", "turn-a"));
+        t.control.hear(&a, &hook("UserPromptSubmit", "thread-a", "turn-z"));
+        assert_eq!(run.check(), Ok(()));
+        for event in &over {
+            t.control.hear(&b, event);
+        }
+        assert_eq!(run.check(), Err(Refused::Turn));
+        assert_eq!(
+            run.finish_from(Some(&proof(&to)), Outcome::Done("tarde".into())),
+            Err(Refused::Turn)
+        );
+        run.ended();
+        assert_eq!(t.control.phase(&id).unwrap().reason, Some(Refused::Turn));
+        assert_eq!(t.rows(), [row(1, "interrupted", true)]);
+    }
+}
+
+#[test]
+fn a_pause_ends_a_tab_request_for_good_even_after_it_is_over() {
+    let steps = ["reserve", "read", "answer", "return"];
+    // One that is still there, and one that began and ended before anybody looked.
+    for (step, past) in steps.into_iter().flat_map(|step| [(step, false), (step, true)]) {
+        let t = Fixture::new();
+        let [a, b] = heard(&t);
+        let (from, to) = (t.control.conversation(&a).unwrap(), t.control.conversation(&b).unwrap());
+        let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+        let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+        t.control.hear(&b, &prompt("thread-b", "turn-c"));
+        let pause = |at| {
+            if step == at {
+                t.world.pauses.fetch_add(1, SeqCst);
+                t.world.paused.store(!past, SeqCst);
+            }
+            step == at
+        };
+        if pause("reserve") {
+            assert_eq!(permit.reserve().err(), Some(Refused::Paused));
+            t.world.paused.store(false, SeqCst);
+            assert_eq!(permit.reserve().err(), Some(Refused::Used));
+            assert!(t.rows().is_empty());
+            continue;
+        }
+        let run = permit.reserve().unwrap();
+        if pause("read") {
+            assert_eq!(t.call_as(&run, Some(&to)), Err(Refused::Paused));
+            t.world.paused.store(false, SeqCst);
+            assert_eq!(t.call_as(&run, Some(&to)), Err(Refused::Paused));
+            assert_eq!(t.calls(), 0);
+            continue;
+        }
+        t.call_as(&run, Some(&to)).unwrap();
+        if pause("answer") {
+            assert_eq!(run.check(), Err(Refused::Paused));
+            t.world.paused.store(false, SeqCst);
+            assert_eq!(
+                run.finish_from(Some(&proof(&to)), Outcome::Done("tarde".into())),
+                Err(Refused::Paused)
+            );
+            continue;
+        }
+        run.finish_from(Some(&proof(&to)), Outcome::Done("parecer".into()))
+            .unwrap();
+        run.ended();
+        assert!(pause("return"));
+        assert_eq!(t.control.collect_for(&id, Caller::Tab(&from)), Err(Refused::Paused));
+        assert_eq!(
+            t.control.can_return_to(&id, Caller::Tab(&from), 0),
+            Err(Refused::Paused)
+        );
+    }
+}
+
+// ---- Found by the independent review ----
+
+/// Runs `change` while `work` holds one reading of the terms.
+fn meanwhile<T: Send>(t: &Fixture, work: impl FnOnce() -> T + Send, change: impl FnOnce()) -> T {
+    let gate = Arc::new(Barrier::new(2));
+    *t.world.reading.lock().unwrap() = Some(gate.clone());
+    std::thread::scope(|s| {
+        let work = s.spawn(work);
+        gate.wait();
+        change();
+        gate.wait();
+        work.join().unwrap()
+    })
+}
+
+#[test]
+fn a_question_is_never_asked_in_the_name_of_the_conversation_that_came_after() {
+    for change in [
+        vec![hook("SessionEnd", "thread-a", "")],
+        vec![
+            hook("SessionEnd", "thread-a", ""),
+            hook("UserPromptSubmit", "thread-z", "turn-z"),
+        ],
+        vec![hook("UserPromptSubmit", "thread-z", "turn-z")],
+        vec![
+            hook("SessionStart", "thread-a", ""),
+            hook("UserPromptSubmit", "thread-a", "turn-z"),
+        ],
+    ] {
+        let t = Fixture::new();
+        let [a, _] = heard(&t);
+        let asked = meanwhile(
+            &t,
+            || t.control.propose(&a, CODEX, terms("task")),
+            || {
+                for event in &change {
+                    t.control.hear(&a, event);
+                }
+            },
+        );
+        assert_eq!(asked, Err(Refused::Revoked), "{change:?}");
+    }
+    // Ending the turn is not leaving the conversation.
+    let t = Fixture::new();
+    let [a, _] = heard(&t);
+    let asked = meanwhile(
+        &t,
+        || t.control.propose(&a, CODEX, terms("task")),
+        || {
+            t.control.hear(&a, &hook("Stop", "thread-a", "turn-a"));
+        },
+    );
+    assert!(t.control.choices(&asked.unwrap()).is_some());
+}
+
+#[test]
+fn a_reading_of_the_previous_target_does_not_undo_the_choice() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    // The tab adds its own access and keeps its own model.
+    *t.world.tab.lock().unwrap() = Some(|t| {
+        t.access = vec!["read:sample".into(), "tab:b".into()];
+        t.model.clear();
+    });
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let mut permit = None;
+    meanwhile(
+        &t,
+        || drop(t.control.look(id.clone())),
+        || permit = Some(t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap()),
+    );
+    let permit = permit.unwrap();
+    assert_eq!(permit.check(), Ok(()));
+    assert!(permit.reserve().is_ok());
+}
+
+#[test]
+fn a_pause_that_ended_before_anybody_looked_reaches_the_two_long_waits_of_a_click() {
+    let pause = |t: &Fixture| {
+        t.world.pauses.fetch_add(1, SeqCst);
+    };
+    // While the terms of the chosen tab are read, after the click and before the authorization.
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let to = opening(&t, &b);
+    let permit = meanwhile(&t, || t.control.confirm_to(&id, "main", to), || pause(&t)).unwrap();
+    assert_eq!(permit.reserve().err(), Some(Refused::Paused));
+    // While the reservation waits for the disk.
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+    let disk = t.stick();
+    std::thread::scope(|s| {
+        let writing = s.spawn(|| permit.reserve());
+        waits(&disk);
+        pause(&t);
+        drop(disk);
+        assert_eq!(writing.join().unwrap().err(), Some(Refused::Paused));
+    });
+    assert!(t.rows().is_empty());
+}
+
+#[test]
+fn a_real_change_seen_by_the_reading_of_the_previous_target_still_counts() {
+    for edit in [(|t: &mut Terms| t.access.clear()) as fn(&mut Terms), |t| {
+        t.version = "v2".into()
+    }] {
+        let t = Fixture::new();
+        let [a, b] = heard(&t);
+        let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+        *t.world.edit.lock().unwrap() = Some(edit);
+        let mut permit = None;
+        meanwhile(
+            &t,
+            || t.control.look(id.clone()).is_some(),
+            || {
+                // It is back when the chosen tab is read, so only the first reading saw it.
+                *t.world.edit.lock().unwrap() = None;
+                permit = Some(t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap());
+            },
+        );
+        assert_eq!(permit.unwrap().check(), Err(Refused::Changed));
+    }
+}
+
+#[test]
+fn a_reading_that_waits_does_not_give_the_question_to_the_next_turn() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+    t.control.hear(&b, &prompt("thread-b", "turn-c"));
+    let run = permit.reserve().unwrap();
+    let to = t.control.conversation(&b).unwrap();
+    let read = || t.call_as(&run, Some(&to));
+    let next = || {
+        t.control.hear(&b, &stop("thread-b", "turn-c"));
+        t.control.hear(&b, &prompt("thread-b", "turn-d"));
+    };
+    assert_eq!(meanwhile(&t, read, next), Err(Refused::Turn));
+    assert_eq!((t.calls(), run.check()), (0, Ok(())), "it still waits");
+    assert_eq!(read(), Ok(()));
+}
+
+/// What the hook of a new call tells, for each CLI. Each call has a name of its own.
+fn asked(tool: &str, session: &str, turn: &str, input: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "PreToolUse", "session_id": session, "prompt_id": turn, "turn_id": turn,
+        "tool_name": tool, "tool_input": input, "tool_use_id": crate::mcp_identity::random_id().unwrap(),
+    })
+}
+
+#[test]
+fn a_ticket_counts_once_for_one_tool_of_one_turn() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let none = serde_json::Value::Null;
+    let start = |turn: &str| t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", turn));
+    let issue = |event: serde_json::Value| t.control.ticket(&origin, &event, "read");
+    let spend = |tool: &str, ticket: &str| t.control.prove(&origin, tool, Some(ticket), &none).is_some();
+    let plain = || asked("read", "thread-a", "one", serde_json::json!({}));
+    let next = || asked("read", "thread-a", "three", serde_json::json!({}));
+    let carrying = |ticket: &str| asked("read", "thread-a", "one", serde_json::json!({ TICKET: ticket }));
+
+    assert!(issue(plain()).is_none(), "nothing was heard yet");
+    start("one");
+    assert!(!spend("read", "made-up") && t.control.prove(&origin, "read", None, &none).is_none());
+    // Two calls at the same time keep their own.
+    let (first, second) = (issue(plain()).unwrap(), issue(plain()).unwrap());
+    assert!(spend("read", &second) && spend("read", &first));
+    assert!(!spend("read", &first), "used twice");
+    // Another tool burns it.
+    let ticket = issue(plain()).unwrap();
+    assert!(!spend("answer", &ticket) && !spend("read", &ticket));
+    // Claude repeats the changed input as it is, so the same ticket has to count.
+    let ticket = issue(plain()).unwrap();
+    assert!(issue(carrying(&ticket)).is_none());
+    assert!(spend("read", &ticket));
+    // What the agent made up gives place to a real one.
+    let ticket = issue(carrying("made-up")).unwrap();
+    assert!(ticket != "made-up" && spend("read", &ticket));
+    // A helper gets none, and burns the one it brings.
+    let ticket = issue(plain()).unwrap();
+    let mut helper = carrying(&ticket);
+    helper["agent_id"] = "helper-1".into();
+    assert!(issue(helper).is_none());
+    assert!(!spend("read", &ticket));
+    // Neither do another turn, another conversation or a hook that does not tell the turn.
+    for (key, value) in [("prompt_id", "two"), ("session_id", "thread-z"), ("prompt_id", "")] {
+        let mut event = plain();
+        event[key] = value.into();
+        assert!(issue(event).is_none(), "{key}");
+    }
+    // The end of the turn ends its tickets, and the same name does not bring it back.
+    let ticket = issue(plain()).unwrap();
+    t.control.hear(&origin, &hook("Stop", "thread-a", "one"));
+    assert!(!spend("read", &ticket));
+    start("one");
+    assert!(!spend("read", &ticket) && issue(plain()).is_none());
+    // Compacting does not.
+    start("three");
+    let ticket = issue(next()).unwrap();
+    let mut compact = hook("SessionStart", "thread-a", "one");
+    compact["source"] = "compact".into();
+    t.control.hear(&origin, &compact);
+    assert!(spend("read", &ticket));
+    let ticket = issue(next()).unwrap();
+    compact["source"] = "resume".into();
+    t.control.hear(&origin, &compact);
+    assert!(!spend("read", &ticket));
+}
+
+#[test]
+fn a_call_of_codex_counts_only_when_everything_it_tells_agrees() {
+    let t = Fixture::new();
+    let origin = t.codex("tab-b");
+    t.control.hear(&origin, &prompt("thread-b", "one"));
+    let good = |call: &str| {
+        serde_json::json!({
+            "callId": call, "threadId": "thread-b", "sessionId": "thread-b",
+            "x-codex-turn-metadata": { "session_id": "thread-b", "thread_id": "thread-b", "turn_id": "one" },
+        })
+    };
+    // Its hook comes first, and names the same call.
+    let told = |call: &str, session: &str, turn: &str| {
+        let mut event = asked("read", session, turn, serde_json::json!({}));
+        event["tool_use_id"] = call.into();
+        assert!(
+            t.control.ticket(&origin, &event, "read").is_none(),
+            "Codex carries none"
+        );
+    };
+    let sent = |meta: &serde_json::Value| t.control.prove(&origin, "read", None, meta).is_some();
+    // Another call each time, so that only what is wrong in it can refuse it.
+    let proves = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let call = crate::mcp_identity::random_id().unwrap();
+        told(&call, "thread-b", "one");
+        let mut meta = good(&call);
+        edit(&mut meta);
+        sent(&meta)
+    };
+    assert!(!sent(&good("call-1")), "no hook told about it");
+    told("call-1", "thread-b", "one");
+    assert!(sent(&good("call-1")));
+    assert!(!sent(&good("call-1")), "used twice");
+    told("call-1", "thread-b", "one");
+    assert!(!sent(&good("call-1")), "told again");
+    for (call, session, turn) in [("call-2", "thread-z", "one"), ("call-3", "thread-b", "two")] {
+        told(call, session, turn);
+        assert!(!sent(&good(call)), "{session} {turn}");
+        // What did not count the first time does not count later.
+        told(call, "thread-b", "one");
+        assert!(!sent(&good(call)), "{session} {turn}, told again");
+    }
+    let inner = "/x-codex-turn-metadata";
+    for path in [
+        "/callId",
+        "/threadId",
+        "/sessionId",
+        inner,
+        "/x-codex-turn-metadata/session_id",
+        "/x-codex-turn-metadata/thread_id",
+        "/x-codex-turn-metadata/turn_id",
+    ] {
+        for value in [serde_json::Value::Null, "other".into()] {
+            let wrong = |meta: &mut serde_json::Value| *meta.pointer_mut(path).unwrap() = value.clone();
+            assert!(!proves(&wrong), "{path}");
+        }
+    }
+    for key in ["parent_thread_id", "subagent_kind"] {
+        let helper = |meta: &mut serde_json::Value| meta.pointer_mut(inner).unwrap()[key] = "thread-b".into();
+        assert!(!proves(&helper), "{key}");
+    }
+    assert!(!proves(&|meta| *meta = serde_json::Value::Null));
+    assert!(proves(&|_| ()), "nothing is wrong in this one");
+    // A ticket means nothing here, and neither does a call of a turn that is over.
+    assert!(
+        t.control
+            .prove(&origin, "read", Some("x"), &serde_json::json!({}))
+            .is_none()
+    );
+    t.control.hear(&origin, &stop("thread-b", "one"));
+    assert!(!proves(&|_| ()));
+    t.control.hear(&origin, &prompt("thread-b", "two"));
+    assert!(!proves(&|_| ()));
+}
+
+#[test]
+fn whoever_asks_proves_its_conversation_even_after_the_turn() {
+    for (issue, codex) in [(Fixture::origin as fn(&_, &_) -> _, false), (Fixture::codex, true)] {
+        let t = Fixture::new();
+        let origin = issue(&t, "tab-a");
+        let tell = |name: &str, session: &str, turn: &str| {
+            let mut event = hook(name, session, turn);
+            event["turn_id"] = turn.into();
+            t.control.hear(&origin, &event);
+        };
+        // The hook of a new call, and then what the call itself tells.
+        let hooked = |tool: &str, turn: &str| {
+            let event = asked(tool, "thread-a", turn, serde_json::json!({}));
+            let ticket = t.control.ticket(&origin, &event, tool);
+            (event["tool_use_id"].clone(), ticket, turn.to_string())
+        };
+        let proves = |tool: &str, (call, ticket, turn): (serde_json::Value, Option<String>, String), thread: &str| {
+            let named = serde_json::json!({ "session_id": thread, "thread_id": thread, "turn_id": turn });
+            let meta = serde_json::json!({
+                "callId": call, "threadId": thread, "sessionId": thread, "x-codex-turn-metadata": named,
+            });
+            let meta = if codex { meta } else { serde_json::Value::Null };
+            t.control.prove(&origin, tool, ticket.as_deref(), &meta).is_some()
+        };
+        for (tool, turn, after) in [(ASK, "one", true), ("read", "two", false)] {
+            tell("UserPromptSubmit", "thread-a", turn);
+            assert!(proves(tool, hooked(tool, turn), "thread-a"), "{tool}");
+            let call = hooked(tool, turn);
+            tell("Stop", "thread-a", "");
+            assert_eq!(proves(tool, call, "thread-a"), after, "{tool}");
+            // The hook may also come after the end.
+            assert_eq!(proves(tool, hooked(tool, turn), "thread-a"), after, "{tool}");
+        }
+        // It never counts for another tool, for another thread, for a turn that nobody told about or after
+        // the conversation.
+        tell("UserPromptSubmit", "thread-a", "three");
+        assert!(!proves("read", hooked(ASK, "three"), "thread-a"));
+        assert!(!codex || !proves(ASK, hooked(ASK, "three"), "thread-z"));
+        for turn in ["other", ""] {
+            assert!(!proves(ASK, hooked(ASK, turn), "thread-a"), "{turn}");
+        }
+        let call = hooked(ASK, "three");
+        tell("UserPromptSubmit", "thread-z", "four");
+        assert!(!proves(ASK, call, "thread-a"));
+        // The same conversation again, in another opening.
+        tell("UserPromptSubmit", "thread-a", "five");
+        assert!(!proves(ASK, hooked(ASK, "three"), "thread-a"));
+        assert!(proves(ASK, hooked(ASK, "five"), "thread-a"));
+    }
+}
+#[test]
+fn an_answer_does_not_pass_to_the_next_conversation_of_the_tab() {
+    let t = Fixture::new();
+    let [a, _] = heard(&t);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let run = t.control.confirm(&id, "main").unwrap().reserve().unwrap();
+    t.call(&run).unwrap();
+    t.control.hear(&a, &hook("UserPromptSubmit", "thread-z", "turn-z"));
+    // The isolated run goes on, for the person.
+    assert_eq!(run.check(), Ok(()));
+    run.finish(Outcome::Done("parecer".into())).unwrap();
+    run.ended();
+    assert_eq!(t.control.collect(&id, &a), Err(Refused::Revoked));
+    assert!(t.control.look(id.clone()).unwrap().content.unwrap().answer.is_some());
+    // The same question in the new conversation is another request.
+    let other = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    assert_ne!(other, id);
+}
+
+#[test]
+fn a_lost_link_hides_the_answer_without_waiting_for_the_disk() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+    t.control.hear(&b, &prompt("thread-b", "turn-c"));
+    let run = permit.reserve().unwrap();
+    let to = t.control.conversation(&b).unwrap();
+    t.call_as(&run, Some(&to)).unwrap();
+    run.finish_from(Some(&proof(&to)), Outcome::Done("parecer".into()))
+        .unwrap();
+    let shown = || t.control.look(id.clone()).unwrap().content;
+    assert!(shown().is_some());
+    t.control.hear(&b, &hook("UserPromptSubmit", "thread-z", "turn-z"));
+    // Nobody lets a new reading of the terms begin.
+    *t.world.edit.lock().unwrap() = Some(|_| panic!("the terms were read"));
+    assert!(shown().is_none());
+}
+
+#[test]
+fn a_message_of_the_person_in_the_turn_that_was_already_open_counts_from_there() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    t.control.hear(&b, &work("thread-b", "turn-c"));
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+    let run = permit.reserve().unwrap();
+    let to = t.control.conversation(&b).unwrap();
+    assert_eq!(t.call_as(&run, Some(&to)), Err(Refused::Turn));
+    // Codex takes a message in the middle of the turn, with the same name.
+    t.control.hear(&b, &prompt("thread-b", "turn-c"));
+    assert_eq!(t.call_as(&run, Some(&to)), Ok(()));
+}
+
+#[test]
+fn readings_answers_and_a_closing_at_the_same_time_deliver_at_most_once() {
+    for round in 0..40 {
+        let t = Fixture::new();
+        let [a, b] = heard(&t);
+        let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+        let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+        t.control.hear(&b, &prompt("thread-b", "turn-c"));
+        let run = permit.reserve().unwrap();
+        let to = t.control.conversation(&b).unwrap();
+        let ok = |all: Vec<bool>| all.into_iter().filter(|ok| *ok).count();
+        let close = || {
+            t.control.hear(&b, &hook("UserPromptSubmit", "thread-z", "turn-z"));
+        };
+        let gate = Barrier::new(4);
+        let race = |work: &(dyn Fn() -> bool + Sync), closing: bool| {
+            std::thread::scope(|s| {
+                let all: Vec<_> = (0..3)
+                    .map(|_| {
+                        s.spawn(|| {
+                            gate.wait();
+                            work()
+                        })
+                    })
+                    .collect();
+                gate.wait();
+                if closing {
+                    close();
+                }
+                ok(all.into_iter().map(|one| one.join().unwrap()).collect())
+            })
+        };
+        let read = race(&|| t.call_as(&run, Some(&to)).is_ok(), round % 2 == 0);
+        assert!(read <= 1 && t.calls() == read);
+        assert!(round % 2 == 0 || read == 1);
+        let answer = || {
+            run.finish_from(Some(&proof(&to)), Outcome::Done("parecer".into()))
+                .is_ok()
+        };
+        let answered = race(&answer, true);
+        assert!(answered <= read);
+        assert!(round % 2 != 0 || answered == 0, "the conversation was over");
+        // Whoever won, nothing reaches the conversation that came after, and the screen shows nothing.
+        assert!(t.control.look(id).unwrap().content.is_none());
+    }
+}
+
+// ---- Found by the second independent review ----
+
+#[test]
+fn a_reading_that_began_before_the_phrase_does_not_get_the_question() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    t.control.hear(&b, &work("thread-b", "turn-c"));
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+    let run = permit.reserve().unwrap();
+    let to = t.control.conversation(&b).unwrap();
+    let read = || t.call_as(&run, Some(&to));
+    let phrase = || {
+        t.control.hear(&b, &prompt("thread-b", "turn-c"));
+    };
+    assert_eq!(meanwhile(&t, read, phrase), Err(Refused::Turn));
+    assert_eq!((t.calls(), run.check()), (0, Ok(())), "it still waits");
+    assert_eq!(read(), Ok(()));
+}
+
+#[test]
+fn a_message_that_is_told_again_never_reopens_its_turn() {
+    for (issue, key) in [
+        (Fixture::origin as fn(&_, &_) -> _, "prompt_id"),
+        (Fixture::codex, "turn_id"),
+    ] {
+        let event = |name: &str, session: &str, turn: &str| {
+            let mut event = serde_json::json!({ "hook_event_name": name, "session_id": session, "prompt": CALL });
+            event[key] = turn.into();
+            event
+        };
+        let first = || event("UserPromptSubmit", "thread-a", "one");
+        for end in [
+            vec![event("Stop", "thread-a", "one")],
+            // The message comes after the end of its own turn.
+            vec![event("Stop", "thread-a", "one"), first()],
+            // Another turn, and then nothing.
+            vec![
+                event("UserPromptSubmit", "thread-a", "two"),
+                event("Stop", "thread-a", "two"),
+            ],
+            // The same conversation, opened again.
+            vec![event("SessionStart", "thread-a", "")],
+            vec![
+                event("SessionEnd", "thread-a", ""),
+                event("SessionStart", "thread-a", ""),
+            ],
+        ] {
+            let t = Fixture::new();
+            let origin = issue(&t, "tab-a");
+            t.control.hear(&origin, &first());
+            for event in &end {
+                t.control.hear(&origin, event);
+            }
+            let open = t.control.conversation(&origin).expect("no proof");
+            assert!(open.turn().is_none(), "{end:?}");
+            t.control.hear(&origin, &first());
+            assert!(open.active() && open.turn().is_none(), "{end:?}");
+            t.control.hear(&origin, &event("UserPromptSubmit", "thread-a", "three"));
+            assert!(open.turn().is_some(), "{end:?}");
+        }
+        // It does not take the place of the turn that runs now, or of the conversation that came after.
+        let t = Fixture::new();
+        let origin = issue(&t, "tab-a");
+        t.control.hear(&origin, &first());
+        for (session, turn) in [("thread-a", "two"), ("thread-z", "three")] {
+            t.control.hear(&origin, &event("UserPromptSubmit", session, turn));
+            let open = t.control.conversation(&origin).expect("no proof");
+            let now = open.turn();
+            t.control.hear(&origin, &first());
+            assert!(open.active() && now.is_some() && open.turn() == now, "{turn}");
+        }
+    }
+}
+
+#[test]
+fn an_end_without_its_conversation_ends_the_turn_that_runs_here() {
+    for end in ["Stop", "StopFailure", "Interrupt"] {
+        for session in [serde_json::Value::Null, "".into(), "not an id".into()] {
+            let t = Fixture::new();
+            let origin = t.origin("tab-a");
+            t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "two"));
+            let open = t.control.conversation(&origin).expect("no proof");
+            let mut event = serde_json::json!({ "hook_event_name": end, "session_id": session });
+            // Late, and it tells which turn it is about.
+            event["prompt_id"] = "one".into();
+            t.control.hear(&origin, &event);
+            assert!(open.turn().is_some(), "{event}");
+            event["prompt_id"] = serde_json::Value::Null;
+            t.control.hear(&origin, &event);
+            assert!(open.turn().is_none() && open.active(), "{event}");
+        }
+    }
+}
+
+#[test]
+fn a_conversation_open_in_two_tabs_takes_part_in_one_request_at_a_time() {
+    const CLAUDE: Target = Target::Isolated(Agent::Claude);
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let twin = t.codex("tab-c");
+    t.control.hear(&twin, &prompt("thread-b", "turn-c"));
+    let other = t.codex("tab-d");
+    t.control.hear(&other, &prompt("thread-d", "turn-d"));
+    let twin_a = t.origin("tab-e");
+    t.control.hear(&twin_a, &hook("UserPromptSubmit", "thread-a", "turn-e"));
+    let id = t.control.propose(&a, CODEX, terms("a")).unwrap();
+
+    // It asks first, so it is not free to answer.
+    let first = t.control.propose(&twin, CLAUDE, terms("c")).unwrap();
+    let choice = |to: &Origin| {
+        let choices = t.control.choices(&id).unwrap();
+        choices.into_iter().find(|c| c.tab == to.scope.tab).unwrap()
+    };
+    assert!(choice(&b).busy && !choice(&other).busy);
+    let busy = t.control.confirm_to(&id, "main", choice(&b).opening);
+    assert_eq!(busy.err(), Some(Refused::TabBusy));
+    t.control.cancel(&first);
+
+    // It answers, so it can not reserve anything from the other tab.
+    let to = choice(&b).opening;
+    let run = t.control.confirm_to(&id, "main", to).unwrap().reserve().unwrap();
+    assert_eq!(t.control.propose(&twin, CLAUDE, terms("c")), Err(Refused::TabBusy));
+    assert_eq!(t.control.propose(&twin_a, CODEX, terms("e")), Err(Refused::TabBusy));
+    assert!(t.control.propose(&other, CLAUDE, terms("d")).is_ok());
+    run.ended();
+    assert!(t.control.propose(&twin, CLAUDE, terms("c")).is_ok());
+}
+
+#[test]
+fn a_click_during_a_pause_never_sends_to_a_tab() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+    let to = opening(&t, &b);
+    t.world.pauses.fetch_add(1, SeqCst);
+    t.world.paused.store(true, SeqCst);
+    // The automations come back while the terms of the chosen tab are read.
+    let gate = Arc::new(Barrier::new(2));
+    *t.world.reading.lock().unwrap() = Some(gate.clone());
+    let clicked = std::thread::scope(|s| {
+        let click = s.spawn(|| {
+            t.control
+                .confirm_to(&id, "main", to)
+                .and_then(|permit| permit.reserve())
+        });
+        let limit = Instant::now() + Duration::from_millis(500);
+        while !click.is_finished() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        t.world.paused.store(false, SeqCst);
+        if !click.is_finished() {
+            gate.wait();
+            gate.wait();
+        }
+        click.join().unwrap().err()
+    });
+    *t.world.reading.lock().unwrap() = None;
+    assert_eq!(clicked, Some(Refused::Paused));
+    assert!(t.rows().is_empty());
+    // It waits for another click, which counts.
+    assert_eq!(t.control.phase(&id).unwrap().stage, Stage::Proposed);
+    let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+    assert!(permit.reserve().is_ok());
+}
+
+#[test]
+fn a_tab_that_got_busy_while_the_click_was_checked_needs_another_click() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let c = t.origin("tab-c");
+    t.control.hear(&c, &hook("UserPromptSubmit", "thread-c", "turn-c"));
+    let id = t.control.propose(&a, CODEX, terms("a")).unwrap();
+    let other = t.control.propose(&c, CODEX, terms("c")).unwrap();
+    let to = opening(&t, &b);
+    let click = || t.control.confirm_to(&id, "main", to).err();
+    // It answers somebody else and is free again before the end of the reading.
+    let taken = || drop(t.control.confirm_to(&other, "main", to).unwrap());
+    assert_eq!(meanwhile(&t, click, taken), Some(Refused::TabBusy));
+    assert_eq!(t.control.phase(&id).unwrap().stage, Stage::Proposed);
+    let now = t
+        .control
+        .choices(&id)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.tab == "tab-b")
+        .unwrap();
+    assert!(!now.busy && now.opening != to);
+    assert!(t.control.confirm_to(&id, "main", now.opening).is_ok());
+}
+
+// ---- Found by the third independent review ----
+
+#[test]
+fn a_call_has_one_ticket_however_many_times_it_is_told() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let none = serde_json::Value::Null;
+    let issue = |event: &serde_json::Value| t.control.ticket(&origin, event, "read");
+    let spend = |ticket: &str| t.control.prove(&origin, "read", Some(ticket), &none).is_some();
+    let call = || asked("read", "thread-a", "one", serde_json::json!({}));
+
+    let early = call();
+    assert!(issue(&early).is_none());
+    t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "one"));
+    assert!(issue(&early).is_none(), "it came before the turn was known");
+    // Two hooks for the same call agree, and then it is over.
+    let event = call();
+    let ticket = issue(&event).unwrap();
+    assert_eq!(issue(&event).as_ref(), Some(&ticket));
+    assert!(spend(&ticket) && issue(&event).is_none());
+    // A contradiction takes away what it had.
+    let event = call();
+    let ticket = issue(&event).unwrap();
+    let mut other = event.clone();
+    other["prompt_id"] = "two".into();
+    assert!(issue(&other).is_none());
+    assert!(!spend(&ticket) && issue(&event).is_none());
+    // Without the name of the call, nobody can tell whether it is another one.
+    for name in [none.clone(), "".into(), 7.into()] {
+        let mut event = call();
+        event["tool_use_id"] = name;
+        assert!(issue(&event).is_none(), "{event}");
+    }
+}
+
+#[test]
+fn an_event_that_does_not_tell_well_who_it_is_about_only_ends_things() {
+    for helper in [
+        serde_json::json!(17),
+        serde_json::json!(""),
+        serde_json::json!(false),
+        serde_json::json!({}),
+    ] {
+        let t = Fixture::new();
+        let origin = t.origin("tab-a");
+        let tell = |name: &str, session: &str, turn: &str| {
+            let mut event = hook(name, session, turn);
+            event["agent_id"] = helper.clone();
+            t.control.hear(&origin, &event);
+        };
+        tell("SessionStart", "thread-a", "");
+        tell("UserPromptSubmit", "thread-a", "one");
+        assert!(t.control.conversation(&origin).is_none(), "{helper}");
+        t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "one"));
+        let open = t.control.conversation(&origin).expect("no proof");
+        let turn = open.turn();
+        tell("UserPromptSubmit", "thread-a", "one");
+        assert!(turn.is_some() && open.turn() == turn, "{helper}");
+        tell("Stop", "thread-a", "one");
+        assert!(open.active() && open.turn().is_none(), "{helper}");
+        tell("UserPromptSubmit", "thread-z", "three");
+        assert!(!open.active() && t.control.conversation(&origin).is_none(), "{helper}");
+    }
+}
+
+#[test]
+fn closing_ends_every_request_and_opens_no_other_conversation() {
+    let t = Fixture::new();
+    let [a, b] = heard(&t);
+    let c = t.origin("tab-c");
+    t.control.hear(&c, &hook("UserPromptSubmit", "thread-c", "turn-c"));
+    let running = t.control.propose(&a, CODEX, terms("a")).unwrap();
+    let permit = t.control.confirm_to(&running, "main", opening(&t, &b)).unwrap();
+    let run = permit.reserve().unwrap();
+    let approved = t.control.propose(&c, CODEX, terms("c")).unwrap();
+    let permit = t.control.confirm(&approved, "main").unwrap();
+    let open = t.control.conversation(&b).unwrap();
+    t.control.close();
+    assert!(!open.active() && t.control.conversation(&a).is_none());
+    assert_eq!(run.check(), Err(Refused::Cancelled));
+    assert!(permit.reserve().is_err());
+    t.control.hear(&b, &prompt("thread-b", "turn-z"));
+    assert!(t.control.conversation(&b).is_none());
+    // Not even without a conversation, as the isolated agent once allowed.
+    let d = t.origin("tab-d");
+    assert_eq!(t.control.propose(&d, CODEX, terms("d")), Err(Refused::Revoked));
+    drop(run);
+    assert_eq!(t.rows().len(), 1);
+}
+
+#[test]
+fn a_ticket_that_is_over_is_never_renewed() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let none = serde_json::Value::Null;
+    let start = |turn: &str| t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", turn));
+    let issue = |event: serde_json::Value| t.control.ticket(&origin, &event, "read");
+    let spend = |ticket: &str| t.control.prove(&origin, "read", Some(ticket), &none).is_some();
+    let plain = |turn: &str| asked("read", "thread-a", turn, serde_json::json!({}));
+    let carrying = |turn: &str, ticket: &str| asked("read", "thread-a", turn, serde_json::json!({ TICKET: ticket }));
+
+    start("one");
+    let used = issue(plain("one")).unwrap();
+    assert!(spend(&used));
+    assert!(issue(carrying("one", &used)).is_none(), "used");
+    let left = issue(plain("one")).unwrap();
+    start("two");
+    assert!(issue(carrying("two", &left)).is_none(), "of another turn");
+    assert!(!spend(&left));
+    // Without it, the next call has its own.
+    let ticket = issue(plain("two")).unwrap();
+    assert!(spend(&ticket));
+}
+
+#[test]
+fn a_ticket_only_passes_to_a_call_that_is_told_for_the_first_time() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let none = serde_json::Value::Null;
+    let named = |call: serde_json::Value, input: serde_json::Value| {
+        let mut event = asked("read", "thread-a", "one", input);
+        event["tool_use_id"] = call;
+        t.control.ticket(&origin, &event, "read")
+    };
+    let spend = |ticket: &str| t.control.prove(&origin, "read", Some(ticket), &none).is_some();
+    let empty = || serde_json::json!({});
+    // Told before the turn was known, so it has nothing.
+    assert!(named("early".into(), empty()).is_none());
+    t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "one"));
+    for (at, call) in [serde_json::json!("early"), none.clone(), "".into(), " ".into()]
+        .into_iter()
+        .enumerate()
+    {
+        let ticket = named(format!("late-{at}").into(), empty()).unwrap();
+        assert!(named(call.clone(), serde_json::json!({ TICKET: ticket })).is_none());
+        assert!(!spend(&ticket), "{call} took it");
+    }
+    // The second attempt of auto mode takes it over, and may be told twice. The first one has nothing left.
+    let ticket = named("first".into(), empty()).unwrap();
+    for _ in 0..2 {
+        assert!(named("second".into(), serde_json::json!({ TICKET: ticket })).is_none());
+    }
+    assert!(named("first".into(), empty()).is_none());
+    assert!(spend(&ticket));
+}
+
+#[test]
+fn a_start_that_does_not_tell_well_who_it_is_about_ends_the_opening() {
+    for helper in [
+        serde_json::json!(17),
+        serde_json::json!(""),
+        serde_json::json!(" "),
+        serde_json::json!(false),
+        serde_json::json!({}),
+        serde_json::json!([]),
+    ] {
+        for (source, stays) in [
+            ("resume", false),
+            ("startup", false),
+            ("clear", false),
+            ("compact", true),
+        ] {
+            let t = Fixture::new();
+            let origin = t.origin("tab-a");
+            t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "one"));
+            let open = t.control.conversation(&origin).unwrap();
+            let mut event = hook("SessionStart", "thread-a", "");
+            event["source"] = source.into();
+            event["agent_id"] = helper.clone();
+            t.control.hear(&origin, &event);
+            assert_eq!(open.active(), stays, "{helper} {source}");
+        }
+        // Another message is running there. It ends the turn before it, and opens none.
+        let t = Fixture::new();
+        let origin = t.origin("tab-a");
+        t.control.hear(&origin, &hook("UserPromptSubmit", "thread-a", "one"));
+        let open = t.control.conversation(&origin).unwrap();
+        let mut event = hook("UserPromptSubmit", "thread-a", "two");
+        event["agent_id"] = helper.clone();
+        t.control.hear(&origin, &event);
+        assert!(open.active() && open.turn().is_none(), "{helper}");
+    }
+}
+
+#[test]
+fn a_click_that_ended_by_itself_says_why() {
+    let t = Fixture::new();
+    let origin = t.origin("tab-a");
+    let id = t.control.propose(&origin, CODEX, terms("task")).unwrap();
+    let permit = t.control.confirm(&id, "main").unwrap();
+    t.wait(24 * 60 * 60);
+    // Somebody looks at the request first, and that already closes it.
+    assert_eq!(t.control.phase(&id).unwrap().reason, Some(Refused::Expired));
+    assert_eq!(permit.check().err(), Some(Refused::Expired));
+    assert_eq!(permit.order().err(), Some(Refused::Expired));
+    assert_eq!(permit.reserve().err(), Some(Refused::Expired));
+}
+
+#[test]
+fn a_reading_that_was_left_behind_does_not_keep_the_slot() {
+    for given_up in [true, false] {
+        let t = Fixture::new();
+        let [a, b] = heard(&t);
+        let id = t.control.propose(&a, CODEX, terms("task")).unwrap();
+        let permit = t.control.confirm_to(&id, "main", opening(&t, &b)).unwrap();
+        t.control.hear(&b, &prompt("thread-b", "turn-2"));
+        let run = Arc::new(permit.reserve().unwrap());
+        let to = t.control.conversation(&b).unwrap();
+        let (first, second) = (proof(&to), proof(&to));
+        let gate = Arc::new(Barrier::new(2));
+        *t.world.reading.lock().unwrap() = Some(gate.clone());
+        std::thread::scope(|s| {
+            let (left, call) = (run.clone(), first.clone());
+            // It holds the run until the disk answers, which only happens at the end of this test.
+            let reading = s.spawn(move || left.send_to(Some(&call), |_, _| ()));
+            gate.wait();
+            if given_up {
+                first.give_up();
+            } else {
+                assert_eq!(t.call_as(&run, Some(&to)), Ok(()));
+            }
+            let end = Instant::now() + Duration::from_secs(5);
+            while !reading.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let ended = reading.is_finished();
+            if given_up {
+                assert_eq!(t.call_as(&run, Some(&to)), Ok(()));
+            }
+            run.confirm().unwrap();
+            run.settle_from(Some(&second), Outcome::Done("answer".into())).unwrap();
+            drop(run);
+            let held = t.control.phase(&id).unwrap().held;
+            let rows = t.rows();
+            gate.wait();
+            assert!(ended && !held, "{given_up} {ended} {held}");
+            let reason = if given_up { Refused::Cancelled } else { Refused::Used };
+            assert_eq!(reading.join().unwrap(), Err(reason));
+            assert_eq!(rows, [(1, "done".into(), true)]);
+            assert_eq!(t.calls(), 1);
+        });
+    }
+}
+
+/// Whether an open tab already took the question.
+pub(crate) fn taken(control: &Control, id: &str) -> bool {
+    control.state().job(id).is_ok_and(|job| job.sent)
+}
+/// Holds back every call that tries to prove itself in that conversation.
+pub(crate) fn hold_proofs(open: &Conversation) -> impl Drop + '_ {
+    open.tickets.lock().unwrap()
+}
+pub(crate) fn proving(open: &Conversation) -> bool {
+    open.turn.try_lock().is_err()
+}
+
+/// Holds back everything that decides about a request.
+pub(crate) fn hold_state(control: &Control) -> impl Drop + '_ {
+    control.state()
 }

@@ -27,7 +27,7 @@ const bash = { id: 1, session: "Frete", toolName: "Bash", toolInput: { command: 
 afterEach(() => { closeRequest(1); closeRequest(2); });
 
 it("shows the shared decision only in the focused pane and leaves kept text out of results", () => {
-  const item: Consultation = { id: "opaque", stage: "proposed", left: 200, running: false, waiting: false, reason: null, delivery: null, agent: "Claude",
+  const item: Consultation = { id: "opaque", stage: "proposed", left: 200, running: false, waiting: false, reason: null, delivery: null, from: "Codex", agent: "Claude", tab: null, read: false, tabs: null,
     content: { goal: "Objetivo", question: "Pergunta privada", files: [], folder: "x", branch: "b", roles: ["a", "b"],
       seconds: 600, rounds: 1, model: "", effort: "", current: true, returns: true, answer: null, cause: null, gaps: [] } };
   const entries = new Map<string, OpinionEntry>([["A", { readAt: performance.now(), page: { requests: [item], history: [], used: 1, limit: 10, record: null } }]]);

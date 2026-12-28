@@ -1,20 +1,32 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { canStart, secondsLeft, type Consultation, type ConsultationBook, type OpinionAction, type OpinionEntry } from "../lib/consultations";
+import { canStart, knownStop, pickedTarget, secondsLeft, stops, type Consultation, type ConsultationBook, type OpinionAction, type OpinionEntry, type Pick as Choice } from "../lib/consultations";
 import { isArmed } from "../lib/permissions";
 import { useNow } from "../lib/useNow";
 import { ChatIcon } from "./Icons";
 
+/** The other open tabs, by the name that the person sees and by where they work. */
+export type OpinionTabs = {
+  title: (tab: string) => string | undefined;
+  place?: (tab: string) => { where: string; mark: string; last: string } | undefined;
+  open: (tab: string) => void;
+};
 export type OpinionProps = {
   tab: string;
   book: ConsultationBook;
   entry: OpinionEntry;
   paused: boolean;
   broad?: boolean;
+  tabs?: OpinionTabs;
 };
 
 type Item = OpinionProps & { item: Consultation; inbox?: boolean };
-const nameOf = (item: Consultation) => item.agent === "Codex" ? "Claude" : "Codex";
+const REQUEST = "Atenda a consulta do Maestro.";
+export const tabName = (tabs: OpinionTabs | undefined, tab: string, agent: string) => {
+  const title = tabs?.title(tab);
+  const mark = tabs?.place?.(tab)?.mark;
+  return title ? "“" + title + "”" + (mark ? " (" + mark + ")" : "") : "Aba do " + agent;
+};
 const duration = (seconds: number) => Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 
 export function blockRepeat(event: KeyboardEvent) {
@@ -42,14 +54,32 @@ export function useOpinionAccess(ref: RefObject<HTMLElement | null>, { tab, book
   return !covered && !entry.checking && (entry.problem || entry.readAt >= since);
 }
 
-export function InboxOpinion(props: Item) {
+/** Before the access is confirmed, only what is known to be running can be stopped. */
+export function PrivateRead({ entry, tab, book }: OpinionProps) {
+  const mountedAt = useRef(performance.now());
+  const id = knownStop(entry);
+  const asking = !!id && book.asksTab(tab, id);
+  const failed = entry.problem && !entry.checking;
+  return <div className={failed ? "warning opinion-record" : "opinion-record"} onKeyDown={blockRepeat}>
+    {failed ? <>
+      <p role="alert">Não foi possível conferir esta tarefa. O conteúdo foi ocultado.</p>
+      <button type="button" className="btn btn-small btn-primary" onClick={() => void book.refresh(tab)}>Ler de novo</button>
+    </> : <p role="status">Conferindo acesso à consulta…</p>}
+    {id && <button type="button" className="btn btn-small btn-primary" disabled={!!entry.cancelling} onClick={event => {
+      if (stops(event.detail, asking, mountedAt.current, performance.now())) void book.act(tab, id, "cancel");
+    }}>Parar consulta</button>}
+  </div>;
+}
+
+/** Without the request, only the stop is left. */
+export function InboxOpinion({ item, ...props }: Omit<Item, "item"> & { item?: Consultation }) {
   const ref = useRef<HTMLDivElement>(null);
   const ready = useOpinionAccess(ref, props);
   return <div className="opinion-inbox" ref={ref}>
-    {ready ? <>
+    {ready && item ? <>
       <RecordNotice {...props} />
-      <OpinionCard {...props} inbox />
-    </> : <p role="status">Conferindo acesso à consulta…</p>}
+      <OpinionCard {...props} item={item} inbox />
+    </> : <PrivateRead key={knownStop(props.entry)} {...props} />}
   </div>;
 }
 
@@ -90,32 +120,72 @@ export function RecordNotice({ entry, tab, book }: OpinionProps) {
 function Question({ item }: { item: Consultation }) {
   return item.content && (
     <div className="opinion-question">
-      <span>Pergunta do {nameOf(item)} · Texto do agente, não conferido</span>
+      <span>Pergunta do {item.from} · Texto do agente, não conferido</span>
       <p>{item.content.question}</p>
     </div>
   );
 }
 
-export function Terms({ item }: { item: Consultation }) {
+const Checking = () => <p role="status">Conferindo acesso à consulta…</p>;
+
+export function Terms({ item, tabs, target = item, hidden, children }: { item: Consultation; tabs?: OpinionTabs; target?: Pick<Consultation, "agent" | "tab"> | null; hidden?: boolean; children?: ReactNode }) {
   const c = item.content;
   if (!c) return null;
+  // Only the choice is left, in the same place, so the keyboard stays on it.
+  if (hidden) return <><Checking />{children}{item.tab && <p className="muted">Quem responde: {item.agent}, na aba {tabName(tabs, item.tab, item.agent)}.</p>}</>;
+  if (!target) return <><Question item={item} />{children}</>;
+  const { agent, tab } = target;
   return (
     <>
       <Question item={item} />
+      {children}
       <dl className="opinion-terms">
         <dt>Objetivo</dt><dd>{c.goal}</dd>
-        <dt>Quem responde</dt><dd>{item.agent}, em segundo plano <span>· {!c.model && !c.effort
-          ? "modelo e esforço padrão do agente" : (c.model || "modelo padrão") + " · " + (c.effort || "esforço padrão")}</span></dd>
-        <dt>Funções</dt><dd>{nameOf(item)} · {c.roles[0]}<span> / </span>{item.agent} · {c.roles[1]}</dd>
+        <dt>Quem responde</dt>{tab ? <dd>{agent}, na aba {tabName(tabs, tab, agent)}, com o contexto da conversa dela <span>· modelo e esforço que ela já usa</span></dd>
+          : <dd>{agent}, em segundo plano <span>· {!c.model && !c.effort
+          ? "modelo e esforço padrão do agente" : (c.model || "modelo padrão") + " · " + (c.effort || "esforço padrão")}</span></dd>}
+        <dt>Funções</dt><dd>{item.from} · {c.roles[0]}<span> / </span>{agent} · {c.roles[1]}</dd>
         <dt>Pasta</dt><dd className="mono">{c.folder}{c.branch && <span> · {c.branch}</span>}</dd>
+        {tab ? <>
+          <dt>Material</dt><dd>A pergunta, o objetivo, a pasta{c.files.length ? <> e os nomes {c.files.map((file, i) => <span key={file}>{i > 0 && ", "}<bdi>{file}</bdi></span>)}</> : " e nenhum arquivo citado"}. A conversa desta aba fica de fora.</dd>
+          <dt>Pedido</dt><dd>{agent === "Claude" ? "Ao autorizar, o Maestro envia nessa aba: " + REQUEST.slice(0, -1) + ", com um código de uso único." : "Depois de autorizar, você envia nessa aba: " + REQUEST}
+            <span> A pergunta não vai para o terminal. Aquela conversa trabalha para responder e usa a cota da conta dela.</span></dd>
+          <dt>Acessos</dt><dd>Os da outra aba. Conforme as permissões dela, o {agent} pode editar arquivos e rodar comandos para responder.</dd>
+        </> : <>
         <dt>Material</dt><dd>Cópia do projeto, inclusive arquivos novos e alterações salvas sem commit. A conversa fica de fora.
           {!!c.files.length && <span> Ler ao menos {c.files.map((file, i) => <span key={file}>{i > 0 && ", "}<bdi>{file}</bdi></span>)}.</span>}
         </dd>
         <dt>Acessos</dt><dd>Pode ler outros arquivos da cópia. Não edita nem roda o projeto. <span>Ficam fora .env, chaves reconhecidas, pastas dos agentes e ignorados pelo Git. O código ainda pode conter segredos.</span></dd>
-        <dt>Vai para</dt><dd>{item.agent === "Codex" ? "OpenAI, pela conta do ChatGPT" : "Anthropic, pela conta do Claude"}. <span>A pergunta e os arquivos lidos podem consumir tokens.</span></dd>
+        </>}
+        <dt>Vai para</dt><dd>{agent === "Codex" ? "OpenAI, pela conta do ChatGPT" : "Anthropic, pela conta do Claude"}. <span>A pergunta e os arquivos lidos podem consumir tokens.</span></dd>
       </dl>
     </>
   );
+}
+
+/** Why Maestro wrote nothing in the other tab. */
+const uncalled: Record<string, string> = {
+  away: "O terminal da aba não está aberto nesta janela.",
+  dialog: "A aba espera uma resposta sua.",
+  draft: "Há um texto não enviado na aba, que você precisa enviar ou apagar antes.",
+  unreadable: "Não foi possível confirmar que a caixa de mensagem da aba está vazia.",
+  tabBusy: "A aba está trabalhando em outro pedido.",
+  unconfirmed: "Não foi possível confirmar agora o acesso ao projeto das duas abas.",
+  notReady: "O agente da aba não está pronto.",
+};
+
+/** What the person sees until the other tab takes the question. `alone` needs nothing from the person. `ask` waits for a
+ * click that lets the person ask there. */
+function calling(item: Consultation, other: string, sending: boolean, why = ""): { title: string; text: string; alone?: boolean; ask?: boolean } {
+  const goOn = " Você pode continuar aqui. A resposta volta sozinha.";
+  if (sending) return { title: "Chamando a outra aba", text: "Chamando a aba " + other + "…", alone: true };
+  if (item.call === "sent") return { title: "Pedido enviado à outra aba", text: "O Maestro enviou o pedido na aba " + other + "." + goOn, alone: true };
+  if (item.call === "heard") return { title: "A outra aba começou a atender", text: "A aba " + other + " recebeu o pedido." + goOn, alone: true };
+  if (item.call === "typed") return { title: "Falta enviar na outra aba", text: "A mensagem ficou na aba " + other + ", sem o Enter, porque o Maestro não confirmou que ela estava sozinha na caixa. Deixe só a mensagem lá e pressione Enter." };
+  if (item.call === "missed") return { title: "A outra aba não leu a pergunta", text: "O pedido foi enviado na aba " + other + ", e o Maestro não envia de novo. Veja o que aconteceu lá, ou pare a consulta e peça outra." };
+  if (item.calls) return { title: "A outra aba não foi chamada", ask: true,
+    text: (why ? uncalled[why] ?? "A aba mudou no momento do envio." : "O Maestro não chamou a aba.") + " Nada foi escrito lá. Se quiser pedir você mesmo, clique em Pedir na aba e, na aba " + other + ", envie: " + REQUEST };
+  return { title: "Peça a resposta na outra aba", text: (item.agent === "Codex" ? "O Maestro ainda não envia mensagens ao Codex. " : "") + "Vá até a aba " + other + " e envie: " + REQUEST };
 }
 
 const occupied: Record<string, string> = {
@@ -124,17 +194,52 @@ const occupied: Record<string, string> = {
   inUse: "Outra instância do app está usando o registro.",
 };
 
+/** The person chooses who answers. The agent that asks never does. */
+function Targets({ item, tabs, pick, onPick }: { item: Consultation; tabs?: OpinionTabs; pick?: Choice; onPick: (opening: number | null) => void }) {
+  const name = useId();
+  const others = item.tabs ?? [];
+  // A lost choice leaves none marked, so the next one is explicit.
+  const opening = pick?.lost ? undefined : pick?.opening ?? null;
+  return (
+    <fieldset className="choices">
+      <legend>Quem responde</legend>
+      <label className="choice">
+        <input type="radio" name={name} checked={opening === null} onChange={() => onPick(null)} />
+        <span>Novo {item.agent} em segundo plano<span className="muted small block">Só lê uma cópia do projeto. Não conhece nenhuma conversa.</span></span>
+      </label>
+      {others.map(choice => {
+        const place = tabs?.place?.(choice.tab);
+        return <label key={choice.tab} className="choice">
+          <input type="radio" name={name} checked={opening === choice.opening} disabled={choice.busy} onChange={() => onPick(choice.opening)} />
+          <span>{tabName(tabs, choice.tab, choice.agent)}<span className="muted small block">{choice.agent}, aba aberta. {choice.busy
+            ? "Ocupada com outra consulta." : choice.agent === "Claude" ? "Responde com o contexto da conversa dela. O Maestro faz o pedido lá." : "Responde com o contexto da conversa dela, quando você pedir lá."}</span>
+            {place && <span className="muted small block opinion-place">{place.where}{place.last && <span className="block">Último pedido: {place.last}</span>}</span>}</span>
+        </label>;
+      })}
+      {!others.length && <p className="muted small">{item.tabs
+        ? "Nenhuma outra aba deste projeto está pronta para responder. Uma aba aparece aqui depois que você envia uma mensagem nela."
+        : "O Maestro ainda não reconheceu a conversa desta aba, então não oferece as outras. Envie uma mensagem aqui e peça a consulta de novo."}</p>}
+    </fieldset>
+  );
+}
+
 /** Keyed by request and kind of action. The inbox and the tab call the same guarded handler. */
-export function OpinionCard({ tab, book, item, entry, paused, broad, inbox }: Item) {
+export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs }: Item) {
   const mountedAt = useRef(performance.now());
   const notice = useId();
   const running = item.running && item.stage === "running";
   const checking = item.stage === "approved" && !item.waiting;
   const waiting = item.stage === "approved" && item.waiting;
-  const cancelling = entry.cancelling === item.id || item.reason === "cancelled";
+  const cancelling = entry.cancelling === item.id || entry.ended === item.id || item.reason === "cancelled";
   const sending = entry.sending === item.id;
+  const hidden = entry.hidden;
   const reply = entry.reply?.id === item.id ? entry.reply.value : undefined;
-  const { content: c, agent } = item;
+  const { content: c } = item;
+  const pick = book.picked(tab, item.id);
+  const target = pickedTarget(item, pick);
+  const { agent } = target;
+  // A pause ends what goes to an open tab, so the click would be lost.
+  const held = paused && !!target.tab;
   const page = entry.page!;
   useNow(1000);
   const now = performance.now();
@@ -144,10 +249,16 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox }: It
     reset();
     window.addEventListener("focus", reset);
     return () => window.removeEventListener("focus", reset);
-  }, [item.id, item.stage, item.waiting, sending, cancelling, broad, paused, c?.current, page.record, page.used]);
+  }, [item.id, item.stage, item.waiting, sending, cancelling, hidden, broad, paused, c?.current, page.record, page.used, pick?.opening, pick?.lost, target.open]);
 
+  // The other tab is about to get the message, or already has it.
+  const asking = !!target.tab && (sending || item.stage !== "proposed");
   const act = (action: OpinionAction) => (event: MouseEvent<HTMLButtonElement>) => {
-    if (!isArmed(mountedAt.current, performance.now()) || event.detail > 1) return;
+    if (action === "cancel" && asking) {
+      if (stops(event.detail, true, mountedAt.current, performance.now())) void book.act(tab, item.id, action);
+      return;
+    }
+    if (!isArmed(mountedAt.current, performance.now()) || event.detail > 1 || (hidden && action !== "cancel")) return;
     // A numeric shortcut on a long request must first reveal the warning and actions.
     const button = event.currentTarget;
     const pane = button.closest(".inbox-focus")?.getBoundingClientRect();
@@ -159,42 +270,58 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox }: It
     }
     void book.act(tab, item.id, action);
   };
-  const title = running ? "O " + agent + " está analisando" : checking ? "Conferindo a consulta"
-    : "O " + nameOf(item) + " pede uma segunda opinião do " + agent;
+  const askThere = async (event: MouseEvent<HTMLButtonElement>) => {
+    if (!isArmed(mountedAt.current, performance.now()) || event.detail > 1) return;
+    if (await book.byHand(tab, item.id)) tabs!.open(item.tab!);
+  };
+  const other = item.tab && tabName(tabs, item.tab, agent);
+  const call = running && other && !item.read && !item.reading ? calling(item, other, sending, entry.uncalled?.id === item.id ? entry.uncalled.why : undefined) : undefined;
+  const alone = !other || item.read || !!call?.alone;
+  const title = call ? call.title : running && other ? (item.read ? "O " + agent + " está respondendo" : "Conferindo antes de entregar")
+    : running ? "O " + agent + " está analisando" : checking ? "Conferindo a consulta"
+    : "O " + item.from + " pede uma segunda opinião do " + agent;
   const time = left ? (running ? "Restam " : "Vale por ") + duration(left) : "Conferindo o prazo…";
-  const stop = running ? "Parar consulta" : waiting || checking || sending ? "Desistir" : "Recusar";
+  const stop = running || asking ? "Parar consulta" : waiting || checking || sending ? "Desistir" : "Recusar";
   const choosing = !running && !checking && !sending;
+  const targets = item.stage === "proposed" && <Targets item={item} tabs={tabs} pick={pick} onPick={opening => book.pick(tab, item.id, opening)} />;
   return (
     <div data-opinion={item.id}>
-      <OpinionBox title={title} timer={time} tone={running || checking ? undefined : "attention"}>
+      <OpinionBox title={title} timer={time} tone={checking || (running && alone) ? undefined : "attention"}>
         {(running || checking) && <div className="opinion-progress" role="status">
-          <span className="meter" aria-hidden="true"><i /><i /><i /></span>
-          {cancelling ? "Aguardando o fim da consulta…" : running ? "Analisando a cópia do projeto. Você pode continuar em outra tarefa." : "Verificando os acessos e a pasta…"}
+          {alone && <span className="meter" aria-hidden="true"><i /><i /><i /></span>}
+          {cancelling ? "Aguardando o fim da consulta…" : call ? call.text : running && other ? (item.read
+            ? "A aba " + other + " leu a pergunta. A resposta volta sozinha se vier neste mesmo turno."
+            : "A aba " + other + " pediu a pergunta. O Maestro confere os acessos antes de entregar.") : running ? "Analisando a cópia do projeto. Você pode continuar em outra tarefa." : other ? "Verificando os acessos e a pasta. Quem responde é a aba " + other + "." : "Verificando os acessos e a pasta…"}
         </div>}
-        {!c ? <p role="alert">Não foi possível confirmar o acesso a esta consulta.</p> : running || checking ? <Question item={item} /> : <>
-          <Terms item={item} />
-          <dl className="opinion-terms">
+        {!c ? <p role="alert">Não foi possível confirmar o acesso a esta consulta.</p> : running || checking ? (hidden ? <Checking /> : <Question item={item} />) : <>
+          <Terms item={item} tabs={tabs} target={target.open || target.tab ? target : null} hidden={hidden}>{targets}</Terms>
+          {!hidden && <dl className="opinion-terms">
             <dt>Limites</dt><dd>Até {c.seconds / 60} minutos, {c.rounds} {c.rounds === 1 ? "rodada" : "rodadas"}
               <span> · {page.used == null ? "Uso indisponível" : page.used + " de " + page.limit + " consultas usadas hoje"}</span></dd>
             <dt>O parecer</dt><dd id={notice} className={broad ? "warning-text" : undefined}>
-              {c.returns ? <>Pode voltar ao {nameOf(item)} nesta mesma chamada. {broad ? "Esta aba tem acesso amplo e pode agir" : "Conforme as permissões da aba, ele pode agir"} sem pedir outra confirmação.</> : "Fica só com você."}
-              {paused && c.returns && " Você ainda pode autorizar. Enquanto as automações estiverem pausadas, o parecer fica só com você."}
+              {c.returns ? <>Pode voltar ao {item.from} nesta mesma chamada. {broad ? "Esta aba tem acesso amplo e pode agir" : "Conforme as permissões da aba, ele pode agir"} sem pedir outra confirmação.</> : "Fica só com você."}
+              {paused && !target.tab && c.returns && " Você ainda pode autorizar. Enquanto as automações estiverem pausadas, o parecer fica só com você."}
             </dd>
-          </dl>
+          </dl>}
         </>}
         {waiting && <p className="warning" role="status">{occupied[reply?.reason ?? ""] ?? "A consulta está ocupada."} Nada foi enviado. Sua autorização vale pelo tempo restante.</p>}
+        {choosing && !target.open && <p role="alert">A aba escolhida fechou, mudou de conversa ou entrou em outra consulta. Escolha de novo quem responde.</p>}
+        {choosing && held && <p role="alert">As automações estão pausadas, e uma aba aberta só responde com elas ligadas.</p>}
         {choosing && c && !c.current && <p role="alert">Os dados da tarefa mudaram. Confira de novo antes de decidir.</p>}
         {reply?.reason === "unknown" && <p role="alert">Não foi possível confirmar a ação. Confira o estado antes de tentar novamente.</p>}
         {choosing && page.used != null && page.used >= page.limit && <p role="alert">O limite de consultas de hoje acabou.</p>}
         <div className={inbox ? "inbox-actions" : "opinion-actions"}>
           {choosing && c && <button type="button" className="btn btn-small btn-attention" data-act={inbox || undefined}
-            aria-describedby={notice} disabled={!canStart(entry, item, now)} onClick={act(waiting ? "retry" : "confirm")}>
-            {waiting ? "Tentar de novo" : "Autorizar uma consulta"}
+            // While the access is checked it does nothing, but a native `disabled` would drop the keyboard focus.
+            aria-describedby={notice} aria-disabled={hidden || undefined} disabled={held || !target.open || (!hidden && !canStart(entry, item, now))} onClick={act(waiting ? "retry" : "confirm")}>
+            {waiting ? "Tentar de novo" : target.tab && agent === "Claude" ? "Autorizar e chamar a aba" : "Autorizar uma consulta"}
           </button>}
+          {call && !sending && !cancelling && tabs && <button type="button" className={"btn btn-small " + (call.alone ? "btn-ghost" : "btn-attention")} data-act={inbox || undefined}
+            onClick={call.ask ? askThere : () => tabs.open(item.tab!)}>{call.ask ? "Pedir na aba" : "Ir para a aba"}</button>}
           <button type="button" className="btn btn-small btn-primary" data-act={inbox && choosing && !!c || undefined}
             disabled={cancelling} onClick={act("cancel")}>{stop}</button>
           {(!c || (choosing && !c.current)) && <button type="button" className="btn btn-small btn-ghost" onClick={() => void book.refresh(tab)}>Ler de novo</button>}
-          <span>{running ? "Parar não devolve a consulta já reservada." : sending ? "Conferindo a consulta…" : "Um clique vale por uma execução."}</span>
+          <span>{running ? "Parar não devolve a consulta já reservada." : sending ? "Conferindo a consulta…" : target.tab ? "Um clique vale por uma resposta." : "Um clique vale por uma execução."}</span>
         </div>
       </OpinionBox>
     </div>

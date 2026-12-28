@@ -362,7 +362,7 @@ fn what_fails_before_the_reservation_spends_nothing() {
     assert_eq!(d.consult(&case, fake), Err(NotStarted::Failed(Cause::Login)));
     assert_eq!(d.cause(&case), Some(Cause::Login), "the reason was lost");
     // A tab as the target belongs to P5.
-    let to = Target::Tab(Box::new(d.t.codex("tab-b")));
+    let to = d.t.tab(&case.origin, &d.t.codex("tab-b"));
     let id = d.t.control.propose(&case.origin, to, case.terms.clone()).unwrap();
     let permit = d.t.control.confirm(&id, "main").unwrap();
     assert_eq!(

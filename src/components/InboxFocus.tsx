@@ -127,7 +127,7 @@ export function InboxTask({ row, title, look, page: p, onNextDecision }: { row: 
   const entry = p.opinions?.entries.get(id);
   const { decision, result } = opinionOf(entry);
   const opinion = entry && p.opinions && {
-    tab: id, entry, book: p.opinions.book, paused: !!p.held,
+    tab: id, entry, book: p.opinions.book, paused: !!p.held, tabs: p.opinionTabs,
     broad: session.permissionMode === "bypassPermissions" || session.permissionMode === "auto",
   };
   const open = () => reason.target === "opinion" ? p.onOpen(id, reason.key) : p.onTask(id);
@@ -159,7 +159,7 @@ export function InboxTask({ row, title, look, page: p, onNextDecision }: { row: 
           <div><strong>{agentName(session)} trabalhando</strong>{session.summary && <p title={session.summary}>{session.summary}</p>}</div>
         </div>
       ) : words && reason.kind !== "result" && reason.target !== "opinion" && <div className="inbox-said"><Markdown text={words} /></div>}
-      {reason.kind === "opinion" && opinion && decision ? <InboxOpinion key={reason.key} {...opinion} item={decision} />
+      {reason.kind === "opinion" && opinion ? <InboxOpinion key={reason.key} {...opinion} item={decision} />
         : reason.kind === "opinionResult" && opinion && result ?
         <Box look={look} title="O parecer ficou com você" actions={<>
           <button type="button" className="btn btn-small btn-accent" data-act onClick={open}>Ver parecer</button>

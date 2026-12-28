@@ -26,6 +26,8 @@ export type DeliveryDeps = {
   finish?: (result: DeliveryResult) => Promise<void>;
   /** O que a tela mostra na caixa do Claude (`terminalDraft`). `null` = não deu para ler. */
   screenDraft?: () => boolean | null;
+  /** Confere a caixa depois da escrita, no lugar de só ver se há texto nela. `valid` diz se ainda vale esperar. */
+  written?: (valid: () => boolean) => Promise<boolean>;
 };
 
 // Clique, automático e PDD disputam o mesmo terminal, mesmo com chaves diferentes.
@@ -115,7 +117,8 @@ async function attempt(deps: DeliveryDeps, valid: () => boolean, automatic: bool
     }
     await new Promise<void>((resolve) => setTimeout(resolve, 150));
     if (deps.authorize) await deps.authorize();
-    if (!valid() || (automatic && deps.screenDraft && deps.screenDraft() !== true)) return "uncertain";
+    if (!valid()) return "uncertain";
+    if (deps.written ? !await deps.written(valid) : automatic && deps.screenDraft && deps.screenDraft() !== true) return "uncertain";
     await deps.enter();
     return "sent";
   } catch {

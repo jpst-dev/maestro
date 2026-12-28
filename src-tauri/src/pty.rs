@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -11,6 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::activity::{self, Activity, Usage};
+use crate::agent_requests::Refused;
 use crate::mcp_identity::Purpose;
 
 /// The PTY owns the lease and its files, including during partial startup.
@@ -167,6 +169,22 @@ impl Drop for Lifetime {
     }
 }
 
+impl PtyManager {
+    /// Writes for the person in the terminal of a tab, only while its agent is there and waits for nothing.
+    /// `last` decides with the terminal already held, and asks for its state again right before the text goes out.
+    pub fn type_for(&self, to: &crate::mcp_identity::Origin, last: crate::agent_consult::Last) -> Result<(), Refused> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let session = sessions.get_mut(&format!("{}:{}", to.scope.window, to.scope.tab))
+            .filter(|s| s.launch == to.scope.launch && s.lifetime.instance == to.instance).ok_or(Refused::Revoked)?;
+        if !session.automatic_ready() { return Err(Refused::NotReady); }
+        let text = last(session.touched, &|| {
+            if session.automatic_ready() { Ok(session.output.load(Ordering::SeqCst)) } else { Err(Refused::NotReady) }
+        })?;
+        session.touched = false;
+        session.writer.write_all(text.as_bytes()).and_then(|()| session.writer.flush()).map_err(|_| Refused::NotSent)
+    }
+}
+
 fn check_agent(edition: &str, codex: bool) -> Result<(), String> {
     if codex && edition != "com.claudeworkspace.app" {
         return Err("O Codex só está disponível na edição pessoal.".into());
@@ -201,6 +219,10 @@ struct Session {
     #[cfg_attr(not(windows), allow(dead_code))]
     usage: Option<crate::worktree_close::Usage>,
     ready: bool,
+    /// Algo foi escrito aqui depois do último texto que o Maestro escreveu pela pessoa.
+    touched: bool,
+    /// Quantas vezes o terminal mostrou algo. A tela recebe o mesmo número com cada saída.
+    output: Arc<AtomicU64>,
     coordinator: Option<String>,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
@@ -287,6 +309,8 @@ impl Drop for Opening<'_> {
 struct OutputEvent {
     id: String,
     data: String,
+    /// A contagem de `Session::output`. Os avisos do próprio Maestro não têm.
+    n: Option<u64>,
 }
 
 /// Linhas novas do histórico da conversa (`reset`: começou outra conversa).
@@ -815,7 +839,7 @@ pub fn pty_spawn(
     };
     let app = Target { window, launch: launch.clone() };
     let warn = |message: &str| {
-        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\x1b[2m{message}\x1b[0m\r\n") });
+        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\x1b[2m{message}\x1b[0m\r\n"), n: None });
     };
     let lease = port.and_then(|_| mcp.registry.lock().ok()?.issue(scope).ok());
     let instance = match &lease {
@@ -871,7 +895,7 @@ pub fn pty_spawn(
             if resume.is_some() && resumed.is_none() {
                 let _ = app.emit(
                     "pty://output",
-                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into() },
+                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into(), n: None },
                 );
             }
             let prompt = match &resume { Some(r) => r.followup.clone(), None => prompt };
@@ -933,7 +957,7 @@ pub fn pty_spawn(
             if resume.is_some() && resumed.is_none() {
                 let _ = app.emit(
                     "pty://output",
-                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into() },
+                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into(), n: None },
                 );
             }
             let prompt = match &resume { Some(r) => r.followup.clone(), None => prompt };
@@ -973,6 +997,7 @@ pub fn pty_spawn(
     }
     cmd.env("CLAUDE_WORKSPACE_EVENTS", hook_path(&events_file, cfg!(windows)));
     cmd.env("CLAUDE_WORKSPACE_STATUSLINE", hook_path(&status_line_file, cfg!(windows)));
+    let output = Arc::new(AtomicU64::new(0));
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     // Do not run a profile or CLI before attaching its PowerShell to the job.
@@ -1016,7 +1041,7 @@ pub fn pty_spawn(
         }
         lifetime.started();
         state.sessions.lock().unwrap().insert(key.clone(), Session {
-            usage: Some(usage), ready: false,
+            usage: Some(usage), ready: false, touched: false, output: output.clone(),
             coordinator: grant.as_ref().and_then(|g| g.coordinator.clone()).filter(|owner| owner != &id),
             #[cfg(windows)]
             job,
@@ -1072,7 +1097,7 @@ pub fn pty_spawn(
                         s.lifetime.state.revoke(&instance);
                         match manager.complete_stop(&key, s, Ok(()), false) {
                             Ok(()) => { let _ = app.emit("pty://exit", ExitEvent { id: id.clone() }); }
-                            Err(e) => { let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\r\n{e}\r\n") }); }
+                            Err(e) => { let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\r\n{e}\r\n"), n: None }); }
                         }
                     }
                     break;
@@ -1147,7 +1172,9 @@ pub fn pty_spawn(
                 Ok(n) => {
                     let data = decode_chunk(&mut pending, &buf[..n]);
                     if !data.is_empty() {
-                        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data });
+                        // Antes do aviso: um Enter do Maestro não pode sair com a tela atrasada.
+                        let n = Some(output.fetch_add(1, Ordering::SeqCst) + 1);
+                        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data, n });
                     }
                 }
             }
@@ -1164,7 +1191,7 @@ pub fn pty_spawn(
             let result = s.child.wait().map(|_| ()).map_err(|e| e.to_string());
             match manager.complete_stop(&key, s, result, false) {
                 Ok(()) => { let _ = app.emit("pty://exit", ExitEvent { id }); }
-                Err(e) => { let _ = app.emit("pty://output", OutputEvent { id, data: format!("\r\n{e}\r\n") }); }
+                Err(e) => { let _ = app.emit("pty://output", OutputEvent { id, data: format!("\r\n{e}\r\n"), n: None }); }
             }
         }
     });
@@ -1187,6 +1214,8 @@ pub fn pty_write(window: tauri::WebviewWindow, launch: String, app: AppHandle, s
         if !s.automatic_ready() { return Err("Agente indisponível. Confira o terminal.".into()); }
         crate::automation_pause::check(&app)?;
     }
+    // O foco da aba não muda a caixa.
+    if data != "\x1b[I" && data != "\x1b[O" { s.touched = true; }
     s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
     s.writer.flush().map_err(|e| e.to_string())
 }
@@ -1420,7 +1449,7 @@ mod tests {
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         let writer = pair.master.take_writer().unwrap();
         manager.sessions.lock().unwrap().insert("main:tab".into(), Session {
-            usage: None, ready: false, coordinator: None,
+            usage: None, ready: false, touched: false, output: Default::default(), coordinator: None,
             #[cfg(windows)]
             job: None,
             #[cfg(windows)]
@@ -1453,6 +1482,25 @@ mod tests {
         assert!(!session.automatic_ready());
         session.ready = false;
         assert!(!session.automatic_ready());
+    }
+
+    #[test]
+    fn writing_for_the_person_needs_the_same_opening_and_its_live_agent() {
+        let manager = PtyManager::default();
+        let _observed = observe_kill(&manager);
+        let instance = manager.sessions.lock().unwrap()["main:tab"].lifetime.instance.clone();
+        let mut to = crate::mcp_identity::Registry::default().issue(crate::mcp_identity::fake_scope("tab")).unwrap().origin;
+        let mut never = |_: bool, _: crate::agent_consult::Now| -> Result<String, Refused> { panic!("decided without a terminal") };
+        // The same tab, opened again.
+        to.scope.launch = "one".into();
+        assert_eq!(manager.type_for(&to, &mut never), Err(Refused::Revoked));
+        to.instance = instance;
+        to.scope.launch = "old".into();
+        assert_eq!(manager.type_for(&to, &mut never), Err(Refused::Revoked));
+        // The shell is there, but no CLI lives in it.
+        to.scope.launch = "one".into();
+        manager.sessions.lock().unwrap().get_mut("main:tab").unwrap().ready = true;
+        assert_eq!(manager.type_for(&to, &mut never), Err(Refused::NotReady));
     }
 
     #[cfg(windows)]

@@ -32,9 +32,7 @@ fn set(dir: &Path, value: bool) -> Result<(), String> {
     let file = dir.join(FILE);
     if value {
         fs::create_dir_all(dir).map_err(|_| STORAGE)?;
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |t| t.as_secs());
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs());
         return write(&file, &Mark { since }).map_err(|_| STORAGE.into());
     }
     match fs::remove_file(&file) {
@@ -72,7 +70,7 @@ pub async fn automation_state(app: tauri::AppHandle) -> Result<State, String> {
 pub async fn automation_pause(app: tauri::AppHandle, value: bool) -> Result<State, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let changed = set(&dir(&app)?, value);
-        app.state::<crate::mcp::McpState>().consultations.pause_changed();
+        app.state::<crate::mcp::McpState>().consultations.pause_changed(value);
         changed?;
         if value {
             crate::review_runner::stop_all_automatic();

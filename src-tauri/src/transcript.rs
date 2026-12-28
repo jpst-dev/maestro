@@ -7,7 +7,7 @@
 //!
 //! O terminal continua sendo o Claude de verdade; o chat só lê e digita nele.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -79,11 +79,16 @@ fn compact_input(input: &Value) -> Value {
 pub struct Transcript {
     pub offset: u64,
     public: HashMap<String, bool>,
+    /// One-time codes of the messages that Maestro wrote there, which the agent may repeat.
+    codes: HashSet<String>,
 }
 impl Transcript {
     pub fn read(&mut self, path: &Path) -> Vec<Value> {
-        let lines = crate::activity::read_lines(path, &mut self.offset, || self.public.clear());
-        lines.iter().filter_map(|line| compact(line, &mut self.public)).collect()
+        let lines = crate::activity::read_lines(path, &mut self.offset, || {
+            self.public.clear();
+            self.codes.clear();
+        });
+        lines.iter().filter_map(|line| compact(line, &mut self.public, &mut self.codes)).collect()
     }
 }
 
@@ -103,7 +108,7 @@ fn compact_block(block: &Value, public: &mut HashMap<String, bool>) -> Option<Va
             let id = identifier("id")?;
             let name = identifier("name")?;
             let visible = public.entry(id.to_owned()).or_insert(true);
-            *visible &= name != crate::agent_consult::full_name() && block["input"].is_object();
+            *visible &= !crate::agent_consult::own(name, block) && block["input"].is_object();
             if !*visible {
                 return None;
             }
@@ -128,8 +133,10 @@ fn compact_block(block: &Value, public: &mut HashMap<String, bool>) -> Option<Va
 
 /// Uma linha do JSONL do Claude Code, só com o que o chat usa.
 /// `None` para o que o chat não mostra (subagentes, uso, instantâneos...).
-fn compact(line: &str, public: &mut HashMap<String, bool>) -> Option<Value> {
-    let v: Value = serde_json::from_str(line).ok()?;
+fn compact(line: &str, public: &mut HashMap<String, bool>, codes: &mut HashSet<String>) -> Option<Value> {
+    let mut v: Value = serde_json::from_str(line).ok()?;
+    // Before any cut, which could leave a part of one.
+    crate::agent_requests::conceal(&mut v, codes);
     let kind = v.get("type").and_then(Value::as_str)?;
     if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
         return None;
@@ -257,7 +264,7 @@ mod tests {
     use super::*;
 
     fn compact_line(line: &str) -> Option<Value> {
-        compact(line, &mut HashMap::new())
+        compact(line, &mut HashMap::new(), &mut HashSet::new())
     }
 
     #[test]
@@ -278,6 +285,42 @@ mod tests {
         let out = json!(reader.read(&path)).to_string();
         std::fs::remove_file(&path).unwrap();
         assert!(!out.contains("visible") && !out.contains("private") && !out.contains("unknown"));
+    }
+
+    #[test]
+    fn every_consultation_tool_is_private_in_the_conversation() {
+        for tool in crate::agent_consult::TOOLS {
+            let mut public = HashMap::new();
+            let block = json!({ "type": "tool_use", "id": "t-1", "name": crate::agent_consult::full_name(tool), "input": { "answer": "private" } });
+            let call = json!({ "type": "assistant", "uuid": "a", "message": { "role": "assistant", "content": [block] } });
+            let block = json!({ "type": "tool_result", "tool_use_id": "t-1", "content": "private" });
+            let result = json!({ "type": "user", "uuid": "b", "message": { "role": "user", "content": [block] } });
+            for line in [call, result] {
+                assert!(!json!(compact(&line.to_string(), &mut public, &mut HashSet::new())).to_string().contains("private"), "{tool}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_may_be_a_consultation_stays_private_in_the_conversation() {
+        let ours = crate::mcp::SERVER_NAME;
+        let read = |name: &str, server: Value| {
+            let mut public = HashMap::new();
+            let block = json!({ "type": "tool_use", "id": "t-1", "name": name, "server_name": server, "input": { "ticket": "private" } });
+            let call = json!({ "type": "assistant", "uuid": "a", "message": { "role": "assistant", "content": [block] } });
+            let block = json!({ "type": "tool_result", "tool_use_id": "t-1", "content": "private" });
+            let result = json!({ "type": "user", "uuid": "b", "message": { "role": "user", "content": [block] } });
+            json!([call, result].map(|line| compact(&line.to_string(), &mut public, &mut HashSet::new()))).to_string()
+        };
+        for tool in crate::agent_consult::TOOLS {
+            for server in [json!(ours), json!(format!("{ours} ")), json!(""), json!(7), Value::Null] {
+                assert!(!read(tool, server.clone()).contains("private"), "{tool} {server}");
+            }
+            assert!(!read(&format!("{} ", crate::agent_consult::full_name(tool)), Value::Null).contains("private"));
+            // The same name, from another server, is not a consultation.
+            assert_eq!(read(tool, json!("other")).matches("private").count(), 2);
+            assert_eq!(read(&format!("mcp__other__{tool}"), Value::Null).matches("private").count(), 2);
+        }
     }
 
     #[test]
@@ -316,7 +359,7 @@ mod tests {
         ] } })
         .to_string();
         let mut public = HashMap::from([("t1".into(), true), ("t2".into(), true)]);
-        let v = compact(&line, &mut public).unwrap();
+        let v = compact(&line, &mut public, &mut HashSet::new()).unwrap();
         let blocks = v["message"]["content"].as_array().unwrap();
         assert!(blocks[0]["content"].as_str().unwrap().contains("10 caracteres a mais"));
         assert_eq!(blocks[1]["content"], json!("ok\n[imagem]"));
