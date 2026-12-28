@@ -518,13 +518,30 @@ pub fn ps51_native(s: &str) -> String {
     out
 }
 
-/// PowerShell 7 (`pwsh`) se estiver instalado; senão o Windows PowerShell.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 fn find_powershell() -> String {
-    let found = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file()))
-        .unwrap_or(false);
-    if found { "pwsh.exe".into() } else { "powershell.exe".into() }
+    powershell_from_path(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+#[cfg(windows)]
+fn powershell_from_path(paths: &std::ffi::OsStr) -> String {
+    use std::path::Path;
+    // Store activation can put the agent outside the tab's Job. Check both the
+    // execution alias and the resolved file, then pin the path for ConPTY.
+    let store = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"));
+    for dir in std::env::split_paths(paths) {
+        let exe = dir.join("pwsh.exe");
+        if exe.is_absolute() && !store(&exe) && exe.is_file()
+            && let Ok(target) = exe.canonicalize()
+            && !store(&target)
+            && let Some(path) = exe.to_str()
+        {
+            return path.to_owned();
+        }
+    }
+    std::env::var("SystemRoot")
+        .map(|root| format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .unwrap_or_else(|_| "powershell.exe".into())
 }
 
 /// Argumentos do `claude`: os extras das configurações, o arquivo de hooks
@@ -1347,6 +1364,10 @@ fn stop(s: &mut Session) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(all(test, windows))]
+#[path = "pty_windows_tests.rs"]
+mod windows_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1437,7 +1458,7 @@ mod tests {
         fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> { None }
     }
 
-    fn observe_kill(manager: &PtyManager) -> std::sync::mpsc::Receiver<(bool, bool)> {
+    pub(super) fn observe_kill(manager: &PtyManager) -> std::sync::mpsc::Receiver<(bool, bool)> {
         let state = crate::mcp::McpState::default();
         let lease = state.registry.lock().unwrap().issue(crate::mcp_identity::fake_scope("tab")).unwrap();
         let lifetime = Lifetime::new(state, &lease.origin.instance).unwrap();
