@@ -571,6 +571,115 @@ fn a_reload_keeps_a_click_waiting_for_the_reservation() {
 }
 
 #[test]
+fn autosave_of_sessions_between_collection_and_release_keeps_the_answer_available() {
+    let b = Bench::new();
+    let a = b.tab("tab-a");
+    let (call, id) = b.running(&a);
+    b.sim.says([Line(ANSWER), Exit(true)]);
+    assert!(call.answer().0);
+    b.over();
+
+    let desk = b.desk();
+    let saved = b.saved.lock().unwrap()["sessions"].clone();
+    let mut renamed = saved.clone();
+    renamed[0]["title"] = json!("Invoice");
+    renamed[0]["workedMs"] = json!(1500);
+    let results = [saved, renamed].map(|sessions| {
+        let answer = desk.collect(&id, &a.origin, None, true, 1).unwrap();
+        b.save_one("sessions", sessions.clone());
+        assert_eq!(lock(&desk.app.workspace).sessions.as_ref(), Some(&sessions));
+        desk.release(&a.origin, answer).map(|(_, text)| text.contains(ANSWER))
+    });
+    assert_eq!(results, [Ok(true), Ok(true)]);
+}
+
+#[test]
+fn autosave_of_project_and_settings_metadata_still_updates_the_workspace() {
+    let b = Bench::new();
+    let _a = b.tab("tab-a");
+    let desk = b.desk();
+    let revision = desk.app.revision();
+    b.save(|saved| {
+        saved["projects"][0]["name"] = json!("New label");
+        saved["settings"]["notify"] = json!(false);
+    });
+    let workspace = lock(&desk.app.workspace);
+    assert_eq!(workspace.projects.as_ref().unwrap()[0]["name"], "New label");
+    assert_eq!(workspace.settings.as_ref().unwrap()["notify"], false);
+    assert_eq!(desk.app.revision(), revision);
+}
+
+#[test]
+fn workspace_revision_counts_each_change_and_its_reversal() {
+    let b = Bench::new();
+    let (_a, _b) = (b.tab("tab-a"), b.tab("tab-b"));
+    b.save(|saved| {
+        saved["projects"].as_array_mut().unwrap().push(json!({"id": "p-2", "path": "shop"}));
+    });
+    let desk = b.desk();
+    let saved = b.saved.lock().unwrap().clone();
+    let change = |key: &str, value: Value| {
+        for next in [value, saved[key].clone()] {
+            let before = desk.app.revision();
+            b.save_one(key, next.clone());
+            assert!(desk.app.revision() > before, "{key} {next}");
+        }
+    };
+    for (key, field) in [
+        ("sessions", "id"),
+        ("sessions", "cwd"),
+        ("sessions", "projectId"),
+        ("projects", "id"),
+        ("projects", "path"),
+    ] {
+        let mut rows = saved[key].clone();
+        rows[0][field] = json!("other");
+        change(key, rows);
+    }
+    for key in ["sessions", "projects"] {
+        let mut reordered = saved[key].clone();
+        reordered.as_array_mut().unwrap().reverse();
+        change(key, reordered);
+    }
+    change("sessions", json!([saved["sessions"][0]]));
+    change("sessions", Value::Null);
+    change("sessions", json!([{}]));
+    change("projects", json!([]));
+    change("settings", Value::Null);
+    for field in ["model", "effort", "codexModel", "codexEffort"] {
+        let mut settings = saved["settings"].clone();
+        settings[field] = json!("other");
+        change("settings", settings);
+    }
+}
+
+#[test]
+fn workspace_revision_never_assumes_unknown_or_malformed_values_are_stable() {
+    let b = Bench::new();
+    let desk = b.desk();
+    let saved = b.saved.lock().unwrap().clone();
+    for key in KEYS {
+        let before = desk.app.revision();
+        b.tell(key, &saved[key]);
+        assert!(desk.app.revision() > before, "first {key}");
+    }
+    for (key, malformed) in [
+        ("sessions", Value::Null),
+        ("sessions", json!([{"projectId":"p-1","cwd":"shop"}])),
+        ("sessions", json!([{"id":"a","projectId":"p-1","cwd":" "}])),
+        ("projects", json!([{"id":"p-1","path":null}])),
+        ("settings", Value::Null),
+        ("settings", json!({"model": 1, "effort": "", "codexModel": "", "codexEffort": ""})),
+    ] {
+        for value in [malformed.clone(), malformed] {
+            let before = desk.app.revision();
+            b.save_one(key, value);
+            assert!(desk.app.revision() > before, "{key}");
+        }
+    }
+}
+
+#[test]
 fn a_pause_or_loss_between_collection_and_the_http_reply_keeps_the_answer_private() {
     for pause in [true, false] {
         let b = Bench::new();
@@ -4738,6 +4847,63 @@ fn versioned_changed_before_authorization_starts_nothing() {
     );
     assert!(!call.answer().0);
     assert_eq!((b.starts(), b.record()), (0, None));
+}
+
+#[test]
+fn autosave_during_the_staged_claude_reply_returns_the_report() {
+    staged_claude_reply(false);
+}
+
+#[test]
+fn recovering_access_during_the_staged_claude_reply_keeps_the_report_private() {
+    staged_claude_reply(true);
+}
+
+fn staged_claude_reply(lost: bool) {
+    let b = Bench::new();
+    b.invoice();
+    let a = b.talk("tab-a", Agent::Claude, "a");
+    let dest = b.talk("tab-b", Agent::Claude, "b");
+    let call = b.ask(&a.lease);
+    let id = b.proposed("tab-a");
+    let key = b.staged(&id);
+    let (opening, _) = b.opening("tab-a", "tab-b");
+    let click = b.consultations().authorize(&id, "main", Some(opening), true, Some(&key));
+    assert!(click.unwrap().started);
+    let message = b.write(&id).unwrap();
+    b.enter(&id).unwrap();
+    dest.prompt("review", &message);
+    let reference = dest.read();
+
+    // The worker has checked the version and collected the answer. Hold only the HTTP reply.
+    let (collected, ready) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    *b.desk().before_release.lock().unwrap() = Some(Box::new(move || {
+        collected.send(()).unwrap();
+        wait.recv().unwrap();
+    }));
+    assert!(dest.reply(&reference, ANSWER).0);
+    ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut sessions = b.saved.lock().unwrap()["sessions"].clone();
+    if lost {
+        let mut moved = sessions.clone();
+        moved[0]["projectId"] = json!("removed");
+        b.save_one("sessions", moved);
+    }
+    sessions[0]["title"] = json!("Invoice");
+    sessions[1]["workedMs"] = json!(1500);
+    b.save_one("sessions", sessions);
+    resume.send(()).unwrap();
+
+    let (ok, text) = call.answer();
+    assert_eq!(b.page("tab-a")["used"], 1);
+    if lost {
+        assert!(!ok && !text.contains(ANSWER), "{text}");
+    } else {
+        until("the delivery", || !b.seen("tab-a")["delivery"].is_null());
+        assert_eq!(b.seen("tab-a")["delivery"], "returned", "{text}");
+        assert!(ok && text.contains(ANSWER), "{text}");
+    }
 }
 
 #[test]

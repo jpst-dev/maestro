@@ -313,6 +313,30 @@ impl Workspace {
             _ => None,
         }
     }
+    /// Only the inputs of compose, locate, may_be and ids can keep a revision valid.
+    /// Compare in order: row takes the first match. Unknown or malformed data proves nothing.
+    fn same_inputs(&self, key: &str, next: &Value) -> bool {
+        let same_rows = |saved: &Option<Value>, fields: &[&str]| {
+            let (Some(old), Some(new)) = (saved.as_ref().and_then(Value::as_array), next.as_array()) else {
+                return false;
+            };
+            old.len() == new.len()
+                && old.iter().zip(new).all(|(a, b)| {
+                    fields.iter().all(|&field| told(&a[field]).is_some() && a[field] == b[field])
+                })
+        };
+        match key {
+            "projects" => same_rows(&self.projects, &["id", "path"]),
+            "sessions" => same_rows(&self.sessions, &["id", "projectId", "cwd"]),
+            // Empty strings select the default model or effort.
+            "settings" => self.settings.as_ref().is_some_and(|old| {
+                ["model", "effort", "codexModel", "codexEffort"]
+                    .into_iter()
+                    .all(|field| old[field].is_string() && old[field] == next[field])
+            }),
+            _ => false,
+        }
+    }
     /// Takes a new value and tells which tabs are gone from it.
     fn set(&mut self, key: &str, value: Value) -> Vec<String> {
         let Some(slot) = self.slot(key) else { return vec![] };
@@ -624,6 +648,8 @@ struct Desk {
     /// The calls of the open tabs that are reading a question now.
     readers: Mutex<Vec<Reader>>,
     last: AtomicU64,
+    #[cfg(test)]
+    before_release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 /// A call of an agent that is waiting.
 struct Open {
@@ -935,6 +961,8 @@ impl Consultations {
             calls: Mutex::default(),
             readers: Mutex::default(),
             last: AtomicU64::new(0),
+            #[cfg(test)]
+            before_release: Mutex::default(),
         });
         let watched = Arc::downgrade(&desk);
         if self.0.set(desk).is_ok() {
@@ -1111,9 +1139,12 @@ impl Consultations {
                 .keys()
                 .map(|tab| (tab.clone(), told(&workspace, tab)))
                 .collect();
+            let value = &change["value"];
             // Counted first: who sees the old number did not lose anything yet.
-            desk.app.revision.fetch_add(1, SeqCst);
-            let gone = workspace.set(key, change["value"].clone());
+            if !workspace.same_inputs(key, value) {
+                desk.app.revision.fetch_add(1, SeqCst);
+            }
+            let gone = workspace.set(key, value.clone());
             // Not knowing any more where the tabs are, or knowing it again, changes what each one may show.
             let moved = before
                 .into_iter()
@@ -1645,6 +1676,10 @@ impl Desk {
                 return Err(if ours { notice } else { CANCELLED });
             }
         };
+        #[cfg(test)]
+        if let Some(before) = lock(&self.before_release).take() {
+            before();
+        }
         // The last check and the end of the call are one step: what gives the call up comes before both, and
         // then nothing goes back, or after both.
         let mut calls = lock(&self.calls);
