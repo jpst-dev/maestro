@@ -20,6 +20,17 @@ const browser = await loadChromium().launch({ executablePath: process.env.CHROMI
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(5000);
+  const checkFrame = async () => {
+    const frame = page.locator(".tasks > .workspace-frame");
+    assert.equal(await frame.count(), 1);
+    const head = await page.locator(".tasks > .page-header").boundingBox();
+    const bounds = await frame.boundingBox();
+    const tools = await frame.locator(".list-tools").boundingBox();
+    const bar = await page.locator(".statusbar").boundingBox();
+    assert(head.y + head.height <= bounds.y);
+    assert(tools.y >= bounds.y && tools.y + tools.height <= bounds.y + bounds.height);
+    assert(bounds.y + bounds.height <= bar.y);
+  };
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
@@ -46,6 +57,7 @@ try {
   await nav.click();
   await page.locator(".page-header h1").waitFor();
   assert.equal(await page.locator(".page-header h1").innerText(), "Tarefas");
+  await checkFrame();
   assert.equal(await page.locator(".topbar").count(), 0);
   assert.equal(await page.locator(".page-header .window-controls").count(), 1);
   assert.equal(await page.locator(".terminal-host").count(), hosts, "o terminal continua montado");
@@ -178,6 +190,7 @@ try {
   await cards.first().waitFor();
 
   await page.setViewportSize({ width: 900, height: 600 });
+  await checkFrame();
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector(".tasks").scrollWidth <= document.querySelector(".tasks").clientWidth);
   assert(await fits());
   const scroll = page.locator(".tasks .list-scroll");

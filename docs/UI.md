@@ -125,17 +125,21 @@ A lista de elementos que recebem o hover padrão fica no começo de
 
 ## Layout ajustável
 
-- **Esqueleto:** barra lateral e faixa de cima sobre `--bg-deep`; o resto é
-  um painel central só (`.center-panel`, `--panel`, borda de 1 px, raio
-  `--radius-lg`, 8 px de folga até a borda da janela). A página Tarefas e as sessões
-  trocam dentro desse painel; a barra lateral nunca some. Na página da tarefa e em
-  Precisa de você o painel encosta na borda da janela e a faixa de cima some.
+- **Janela** — `.app-window` reserva a última linha para a barra de status.
+  A lateral e os cabeçalhos das sessões e de Tarefas ficam sobre `--bg-deep`.
+  O título, a área de arraste e os controles da janela ficam fora da moldura.
+- **Moldura compacta** — Em sessões e Tarefas, `.center-panel[data-framed]`
+  deixa o contorno para `.workspace-frame`, a partir das abas ou dos filtros.
+  Use `--panel`, borda de 1 px, raio `--radius-lg` e folga de 8 px à direita
+  e embaixo. O conteúdo rola dentro dos painéis. Preserve o contêiner dos
+  terminais ao trocar de página ou sessão. As demais páginas mantêm o painel
+  atual, com `data-flush` quando ocupam toda a área disponível.
 - **Barra lateral:** arraste a divisória (220 a 480 px); soltar abaixo de
   160 px recolhe para um trilho de 56 px com a sigla, o número do card (ou as
   iniciais do título) e o estado de cada
   sessão. Ctrl+Shift+L (⌘L) ou o botão no topo da barra alterna. Duplo clique na
   divisória volta a 280 px; setas mexem 16 px (Shift: 64). O trilho segue a
-  ordem da árvore e mantém Atualizar e Configurações no pé.
+  ordem da árvore. A barra inferior permanece inteira nos dois modos.
 - **Lista de arquivos** e **Detalhes:** mesmas divisórias.
 - **Divisórias:** classe `.splitter`: linha de 1 px, área de pegar de 9 px e
   destaque `--accent` de 3 px no hover. Use `startDrag` de `src/lib/layout.ts`
@@ -172,7 +176,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Barra lateral:** de cima para baixo: marca e botão de recolher, Nova tarefa
   ao lado de Buscar (abre o Ctrl+K), linhas Precisa de você (com a contagem) / Tarefas /
   MRs (contagem cinza: `.nav-count[data-calm]`, não pede nada) / Cards / Automações,
-  a árvore e o pé. Fundo `--selected` na linha escolhida, sem faixa.
+  a árvore e os projetos. Fundo `--selected` na linha escolhida, sem faixa.
 - **Árvore da lateral:** cada nível traz o número do card. PDD e Bug (`.work-toggle`): título em
   cima, tipo e número embaixo; clicar só recolhe. História (`.story-toggle`): uma linha,
   com o número na frente. Tarefa (`.session-row`, 42 px): `TaskGlyph`, título
@@ -194,12 +198,14 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `ChipPop` para um painel), com o valor atual no próprio botão. Aviso sobre uma escolha
   fica no pé do menu dela (`.pick-warning`) e o botão ganha a cor de atenção. A janela
   fica presa no topo e só cresce para baixo; o rodapé nunca rola.
-- **Pé da lateral (`SidebarFoot`):** uso do plano (5 h e semana: barra de 30 px e %; neutra
-  até 70%, `--attention` até 90%, `--danger` acima; reinício e hora da leitura na
-  dica), Configurações e, quando há versão nova, uma linha "Atualizar para X" em cima.
-- **Página da tarefa:** cabeçalho, abas, conteúdo e Detalhes, sem margem em
-  volta. O cabeçalho faz o papel da faixa de cima (`TaskHeader`, 64 px): arrasta
-  a janela e guarda os botões dela. Mostra sigla, título, branch e projeto.
+- **Barra inferior (`StatusBar`)** — Ocupa toda a largura da janela e mede
+  `--control-sm` (28 px). À esquerda ficam Configurações, os limites disponíveis
+  (5 h e Semana, barra de 48 px e porcentagem) e o aviso de atualização quando
+  houver. O uso fica âmbar a partir de 70% e vermelho a partir de 90%. A dica
+  informa reinício e hora da leitura. À direita, conte apenas as sessões com
+  `status === "working"`, inclusive quando o total for zero.
+- **Página da tarefa** — O cabeçalho de 56 px (`TaskHeader` ou `PddHeader`)
+  permite arrastar a janela e guarda os botões dela. Mostra sigla, título, branch e projeto.
   Card, PDD e história ficam em Dados da tarefa. À direita fica a linha do tempo. Nenhuma ação importante fica ao
   lado dos botões da janela: elas vão na linha de baixo.
 - **Linha do tempo (`DeliveryTrack`):** Código, MR, CI, Revisão, Merge e, com

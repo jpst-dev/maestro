@@ -17,7 +17,6 @@ import { AutomationIcon, BoardIcon, BugIcon, CardNavIcon, ChevronIcon, EditIcon,
 import { ProjectMenu } from "./ProjectMenu";
 import { Monogram } from "./Monogram";
 import { Ponto } from "./Ponto";
-import { SidebarFoot } from "./SidebarFoot";
 import { TaskGlyph } from "./TaskGlyph";
 import { LOGO } from "../lib/logo";
 
@@ -68,7 +67,6 @@ type Props = {
   onOpenMaestro: (key: string, story?: string) => void;
   /** Como a tarefa está; quem precisa de você vem da mesma fila da página Precisa de você. */
   stateOf: (s: Session) => TaskState;
-  onSettings: () => void;
 };
 
 /** O maestro parado diz quantas tarefas coordena; fora disso, o que está fazendo. */
@@ -408,12 +406,11 @@ export function Sidebar(p: Props) {
           </section>
         )}
       </div>
-      <SidebarFoot sessions={p.sessions} onSettings={p.onSettings} />
     </nav>
   );
 }
 
-/** Barra lateral recolhida: as páginas, uma sigla por tarefa na ordem da árvore e Configurações. */
+/** Barra lateral recolhida: as páginas e uma sigla por tarefa na ordem da árvore. */
 function SidebarRail(p: Props & { parkedOpen: boolean; now: number }) {
   const tree = sidebarTree(p, p.now);
   const groups = [
@@ -485,7 +482,6 @@ function SidebarRail(p: Props & { parkedOpen: boolean; now: number }) {
           </div>
         ))}
       </div>
-      <SidebarFoot sessions={p.sessions} rail onSettings={p.onSettings} />
     </nav>
   );
 }

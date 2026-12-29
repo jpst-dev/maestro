@@ -1,4 +1,4 @@
-// Lateral na prévia: árvore com o número do card, recolher, renomear, paradas, projetos, pé e trilho.
+// Lateral na prévia: árvore com o número do card, recolher, renomear, paradas, projetos, barra inferior e trilho.
 //   npx vite --mode me --port 1420 e node scripts/sidebar-preview.mjs
 //   npx vite --port 1420 e node scripts/sidebar-preview.mjs --personal
 import assert from "node:assert/strict";
@@ -25,7 +25,22 @@ try {
   const row = (text) => page.locator(".session-row").filter({ hasText: text });
   const button = (name) => page.getByRole("button", { name, exact: true });
   const title = () => page.locator(".task-header h1").textContent();
-  const fits = async () => assert.deepEqual(await page.evaluate(() => [".sidebar", ".project-list", ".sidebar-foot"].filter((q) => { const e = document.querySelector(q); return e.scrollWidth > e.clientWidth + 1; })), []);
+  const bar = page.getByRole("contentinfo", { name: "Status do Maestro" });
+  const fits = async () => {
+    assert.equal(await bar.count(), 1);
+    const { x, y, width, height } = await bar.boundingBox();
+    assert.equal(x, 0);
+    assert.equal(width, page.viewportSize().width);
+    assert.equal(y + height, page.viewportSize().height);
+    // A caixa de rolagem do trilho se estende para as dicas. Só os botões precisam caber.
+    assert(await page.locator(".sidebar[data-collapsed] button").evaluateAll((buttons) => buttons.every((button) => {
+      const bounds = button.getBoundingClientRect();
+      const rail = button.closest(".sidebar").getBoundingClientRect();
+      return bounds.left >= rail.left && bounds.right <= rail.right;
+    })));
+    assert.deepEqual(await page.locator(".sidebar:not([data-collapsed]), .project-list, .statusbar").evaluateAll((els) =>
+      els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className)), []);
+  };
   const open = async (search) => {
     url.search = search;
     await page.goto(url.href);
@@ -101,28 +116,56 @@ try {
   await fits();
   console.log("Projects OK");
 
-  // Pé: Configurações e, quando há versão nova, Atualizar. No trilho os dois continuam lá.
+  // Recolher a lateral mantém a versão e o uso do plano na mesma barra.
+  await page.clock.install();
   await open(me ? "?demo&atualizar" : "?vitrine&atualizar");
-  if (me) await page.locator(".sidebar-usage").nth(1).waitFor();
-  if (me) assert.match(await page.locator(".sidebar-foot").innerText(), /5 h\s+\d+%\s+Sem\.\s+\d+%/);
-  await page.locator(".sidebar-update").waitFor({ timeout: 9000 });
-  assert.match(await page.locator(".sidebar-update").innerText(), /0\.2\.0/);
-  assert.equal(await page.locator(".statusbar").count(), 0);
-  await fits();
-  await page.keyboard.press("Control+Shift+L");
-  await page.locator(".sidebar[data-collapsed] .sidebar-update").waitFor();
-  assert(await page.locator(".rail-session").count() > 3);
-  await button("Configurações").click();
-  await page.locator(".settings-nav").waitFor();
-  console.log("Foot and rail OK");
+  const update = bar.getByRole("button", { name: "Atualizar para 0.2.0" });
+  await update.waitFor({ timeout: 9000 });
+  for (const collapsed of [false, true]) {
+    if (collapsed) {
+      await page.keyboard.press("Control+Shift+L");
+      await page.locator(".sidebar[data-collapsed]").waitFor();
+      assert(await page.locator(".rail-session").count() > 3);
+    }
+    await fits();
+    assert(await update.isVisible());
 
+    // Do topo da lateral, a barra deve ser alcançável sem passar pelo terminal ou sair da janela.
+    const top = page.locator(".sidebar button").first();
+    await top.focus();
+    const controls = bar.locator("button, [tabindex='0']");
+    for (const control of (await controls.all()).reverse()) {
+      await page.keyboard.press("Shift+Tab");
+      assert(await control.evaluate((el) => el === document.activeElement));
+    }
+    if (me) assert.match(await bar.innerText(), /5 h\s+\d+%\s+Semana\s+\d+%/);
+  }
+
+  // Sem outra leitura, o limite vencido deve zerar também com a lateral recolhida.
+  await page.evaluate((id) => window.preview.usage(id, {
+    model: "Test", fiveHour: { usedPercentage: 94, resetsAt: Math.floor(Date.now() / 1000) + 15 }, sevenDay: null,
+  }), me ? "r1" : "v1");
+  const usage = bar.locator(".statusbar-usage");
+  await bar.getByRole("img", { name: /Limite de 5 horas: 94% usado/ }).waitFor();
+  assert.equal(await usage.getAttribute("data-level"), "high");
+  await page.clock.fastForward(31_000);
+  await bar.getByRole("img", { name: /Limite de 5 horas: 0% usado.*Reiniciou/ }).waitFor();
+  assert.equal(await usage.getAttribute("data-level"), "ok");
+
+  await page.locator('.task-tab[data-tab="terminal"]').click();
+  const settings = button("Configurações");
+  await settings.press("Enter");
+  await page.locator(".settings-nav").waitFor();
   await page.keyboard.press("Escape");
+  await page.locator(".settings-nav").waitFor({ state: "hidden" });
+  await page.locator(".session-area .xterm-helper-textarea:focus").waitFor({ state: "attached" });
+  console.log("Status bar and rail OK");
+
   await page.setViewportSize({ width: 900, height: 600 });
   await open(me ? "?demo&paradas" : "?vitrine&paradas");
   if (await page.locator(".sidebar[data-collapsed]").count()) await page.keyboard.press("Control+Shift+L");
   await fits();
-  const foot = await page.locator(".sidebar-foot").boundingBox();
-  assert(foot.y + foot.height <= 600);
+  if (!me) assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter((key) => key.startsWith("mepro_"))), []);
   assert.deepEqual(errors, []);
   console.log("Minimum window OK");
 } finally {

@@ -328,7 +328,10 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
    Layout do app
    ========================================================================== */
 
-.app { height: 100vh; display: flex; background: var(--bg-deep); }
+.app-window { height: 100vh; display: grid; grid-template-rows: minmax(0, 1fr) var(--control-sm); background: var(--bg-deep); }
+.app-window > .app { grid-row: 1; }
+.app-window > .statusbar { grid-row: 2; }
+.app { min-width: 0; min-height: 0; display: flex; }
 .main-column { flex-grow: 1; min-width: 0; display: flex; flex-direction: column; }
 body[data-resizing] { cursor: col-resize; user-select: none; }
 body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: none; }
@@ -353,13 +356,33 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .window-controls .window-close:hover { background: #c42b1c; color: #fff; } /* vermelho padrão do Windows */
 
 /* Painel central: uma superfície só, com cantos arredondados, sobre o fundo do app. */
-.center-panel { container: session-panel / inline-size; flex-grow: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; margin: 0 var(--space-2) var(--space-2) 0; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
-.session-area { flex-grow: 1; min-height: 0; display: flex; flex-direction: column; }
+.center-panel { container: session-panel / inline-size; }
+.center-panel, .session-area, .session-body, .workspace-frame { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.center-panel, .workspace-frame { margin: 0 var(--space-2) var(--space-2) 0; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+.center-panel[data-framed] { margin: 0; border: none; border-radius: 0; background: transparent; }
+.session-area > .task-header { height: 56px; }
+.tasks .workspace-frame > .list-tools { padding-top: var(--space-2); }
 
 /* Estado vazio */
 .empty { flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); text-align: center; padding: var(--space-8); }
 .empty h1 { margin: 0; font-size: var(--text-xl); }
 .empty p { margin: 0 0 var(--space-2); max-width: 420px; line-height: 1.5; }
+
+/* Barra inferior da janela, independente da largura da lateral. */
+.statusbar { display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: 0 var(--space-3) 0 var(--space-2); border-top: 1px solid var(--border); color: var(--muted); font-size: var(--text-xs); }
+.statusbar .icon-btn { height: var(--control-xs); }
+.statusbar .icon-btn + .statusbar-usage { border-left: 1px solid var(--border); padding-left: var(--space-3); }
+.statusbar button:focus-visible { outline-offset: -2px; }
+.statusbar-working { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; font-variant-numeric: tabular-nums; }
+.statusbar-usage { display: inline-flex; align-items: center; gap: var(--space-2); border-radius: var(--radius-xs); white-space: nowrap; cursor: default; }
+.statusbar-usage .usage-bar { width: 48px; }
+.statusbar-usage[data-level="warn"] .usage-limit-value { color: var(--attention-text); }
+.statusbar-usage[data-level="high"] .usage-limit-value { color: var(--danger-text); font-weight: 600; }
+.statusbar-update { display: flex; align-items: center; gap: var(--space-2); height: var(--control-xs); padding: 0 var(--space-2); border: 0; border-radius: var(--radius); background-color: var(--accent-soft); color: var(--text); font: inherit; cursor: pointer; }
+.statusbar-update svg { color: var(--accent); }
+.statusbar-update:hover:not(:disabled) { background-image: linear-gradient(var(--hover), var(--hover)); }
+.statusbar-update:disabled { color: var(--muted); cursor: default; }
+.statusbar-update[data-state="error"], .statusbar-update[data-state="error"] svg { color: var(--danger-text); }
 
 /* Barra de uso: neutra até 70%, âmbar de 70% a 90%, vermelha acima de 90%. */
 .usage-limit-value { color: var(--text-secondary); font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -375,7 +398,7 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
    Abas e cabeçalho da sessão
    ========================================================================== */
 
-/* Página da tarefa: o cabeçalho é a barra da janela, então o painel encosta no topo e na direita. */
+/* Páginas que ocupam todo o painel, incluindo os controles da janela. */
 .center-panel[data-flush] { margin: 0; border-width: 0 0 0 1px; border-radius: 0; }
 .task-header { display: flex; align-items: center; gap: var(--space-4); height: 64px; flex-shrink: 0; padding-left: var(--space-4); user-select: none; -webkit-user-select: none; }
 .task-header[data-mac] { padding-left: 40px; } /* com o trilho, os botões do macOS passam 24 px para cá */
