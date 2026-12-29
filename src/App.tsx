@@ -35,6 +35,7 @@ import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence"
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
 import { disposeTerminal, killTerminal, terminalDraft, terminalExited, terminalLaunch, terminalScreen, writeToTerminal } from "./lib/terminals";
+import { StatusBar } from "./components/StatusBar";
 import { Sidebar } from "./components/Sidebar";
 import { PublicationReceipt } from "./components/ReviewPublishDialog";
 import type { Outcome as PublicationOutcome } from "./lib/reviewPublication";
@@ -2169,12 +2170,11 @@ export default function App() {
     );
   };
 
-  return (
+  const app = (
     <div className="app">
       <Sidebar
         readNotice={view === "sessions" || view === "inbox" ? readNotice : null}
         stateOf={(s) => states.get(s.id)!}
-        onSettings={() => setSettingsOpen(true)}
         railOnly={sidebarCollapsed}
         width={sidebarWidth}
         projects={projects}
@@ -2265,7 +2265,11 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
-        <main className="center-panel" data-flush={taskPage || inboxPage || mrsPage || cardsPage || tasksPage || automationsPage || reviewPage || pageOpen || undefined}>
+        <main
+          className="center-panel"
+          data-framed={tasksPage || (taskPage && !!currentProject) || undefined}
+          data-flush={inboxPage || mrsPage || cardsPage || automationsPage || reviewPage || pageOpen || undefined}
+        >
           {settingsOpen && (
             <SettingsDialog
               key={settingsStart.n}
@@ -2572,11 +2576,9 @@ export default function App() {
           )}
 
           <div className="session-area" style={view !== "sessions" || pageOpen ? { display: "none" } : undefined}>
-          {current && currentProject ? (
-            <>
-            {maestro ? (
-              <PddHeader pdd={maestro.key} title={meproCards[maestro.key]?.titulo ?? "Maestro do PDD"} status={meproCards[maestro.key]?.status ?? null} railOnly={sidebarCollapsed} />
-            ) : (
+          {current && currentProject && (maestro ? (
+            <PddHeader pdd={maestro.key} title={meproCards[maestro.key]?.titulo ?? "Maestro do PDD"} status={meproCards[maestro.key]?.status ?? null} railOnly={sidebarCollapsed} />
+          ) : (
             <TaskHeader
               session={current}
               project={currentProject}
@@ -2585,7 +2587,10 @@ export default function App() {
               onStep={(step) => onStep(current, step)}
               railOnly={sidebarCollapsed}
             />
-            )}
+          ))}
+          {/* Sem chave por sessão: os terminais continuam montados ao trocar de página. */}
+          <div className={current && currentProject ? "workspace-frame" : "session-body"}>
+          {current && currentProject ? (
             <TaskTabs
               tabs={centerTabs(current, opinion.visible)}
               opinionPending={!!opinion.decision}
@@ -2616,7 +2621,6 @@ export default function App() {
                 </button>
               )}
             </TaskTabs>
-            </>
           ) : (
             <div className="empty">
               {projects.length === 0 ? (
@@ -2855,6 +2859,7 @@ export default function App() {
           )}
           </div>
           </div>
+          </div>
         </main>
       </div>
 
@@ -2989,6 +2994,13 @@ export default function App() {
         />
       )}
 
+    </div>
+  );
+
+  return (
+    <div className="app-window">
+      <StatusBar sessions={sessions} onSettings={() => setSettingsOpen(true)} />
+      {app}
     </div>
   );
 }

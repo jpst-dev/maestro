@@ -24,7 +24,7 @@ const html = (sessions: Session[], { states = {}, ...more }: Extra = {}) => rend
     projects={projects} sessions={sessions} selectedId={null} inboxOpen={false} pending={0} onInbox={noop}
     mrsTitle="MRs no GitLab" mrsMark="gitlab" mrsCount={0} mrsOpen={false} onMrs={noop} onSelect={noop} onRename={noop} menuFor={() => []}
     onNewTask={noop} onNewTaskIn={noop} onAddProject={noop} onEditProject={noop} onRevealProject={noop} onRemoveProject={noop}
-    automationsOpen={false} onAutomations={noop} boardOpen={false} onBoard={noop} onToggle={noop} onSearch={noop} onSettings={noop}
+    automationsOpen={false} onAutomations={noop} boardOpen={false} onBoard={noop} onToggle={noop} onSearch={noop}
     cards={cards} trees={trees} onOpenMaestro={noop} stateOf={(x) => states[x.id] ?? taskState({ session: x, steps: [] })} {...more}
   />,
 );
@@ -93,18 +93,14 @@ describe("Sidebar", () => {
     expect(html([], { projects: [] })).toContain("Adicionar projeto");
   });
 
-  it("mostra o uso do plano e as Configurações no pé", () => {
-    const limit = (usedPercentage: number) => ({ usedPercentage, resetsAt: null });
-    const usage = { receivedAt: 1, fiveHour: limit(46), sevenDay: limit(92) } as Session["usage"];
-    const h = html([s("a", { usage })]);
-    expect(text(h)).toMatch(/5 h 46% Sem\. 92%/);
-    expect(h).toContain('data-level="high"');
-    expect(h).toContain('aria-label="Configurações"');
+  it("deixa as Configurações na barra da janela, inclusive no trilho", () => {
+    for (const railOnly of [false, true]) {
+      expect(html([tela], { railOnly })).not.toContain('aria-label="Configurações"');
+    }
   });
 
-  it("recolhida, mantém o estado da tarefa e as Configurações", () => {
+  it("recolhida, mantém o estado da tarefa", () => {
     const h = html([tela], { railOnly: true, states: { [tela.id]: you } });
     expect(h).toContain("Tela de níveis: 2 comentários a resolver");
-    expect(h).toContain('aria-label="Configurações"');
   });
 });

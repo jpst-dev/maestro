@@ -260,52 +260,54 @@ export function Tasks(p: TasksProps) {
           </PickMenu>
         )}
       </PageHeader>
-      {p.readNotice}
-      <div className="list-tools">
-        <div role="group" aria-label="Situação">
-          {tabs.map(([id, name], i) => <button key={id} ref={i ? undefined : first} type="button" className="btn btn-quiet btn-small" aria-pressed={situation === id} onClick={() => setSituation(id)}>{name} <span>{count(id)}</span></button>)}
+      <div className="workspace-frame">
+        {p.readNotice}
+        <div className="list-tools">
+          <div role="group" aria-label="Situação">
+            {tabs.map(([id, name], i) => <button key={id} ref={i ? undefined : first} type="button" className="btn btn-quiet btn-small" aria-pressed={situation === id} onClick={() => setSituation(id)}>{name} <span>{count(id)}</span></button>)}
+          </div>
+          <span className="spacer" />
+          {EDITION.mepro && <button type="button" className="icon-btn task-reports" aria-label="Relatórios do ME.PRO" data-tip="Relatórios do ME.PRO" onClick={p.onReports}><ReportIcon /></button>}
+          {p.connected && (
+            <button type="button" className="icon-btn" aria-label={p.refreshing ? "Atualizando" : "Atualizar"} disabled={p.refreshing} data-spin={p.refreshing || undefined} onClick={p.onRefresh}
+              data-tip={p.refreshing ? "Atualizando…" : p.checkedAt ? `Atualizar. Última consulta às ${clock(p.checkedAt)}` : "Atualizar"}><RefreshIcon /></button>
+          )}
+          <label className="board-search" data-filled={!!query || undefined}>
+            <SearchIcon />
+            <input ref={search} type="search" value={query} placeholder="Filtrar" aria-label="Filtrar tarefas por título, card, branch ou projeto"
+              onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => {
+                // Esc limpa; com o campo vazio, só sai dele. Seta para baixo ou Enter vai para a primeira tarefa.
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  if (query) setQuery("");
+                  else e.currentTarget.blur();
+                } else if (e.key === "ArrowDown" || e.key === "Enter") {
+                  const to = page.current?.querySelector<HTMLElement>(":is(.task-card, .rail-item) .task-open");
+                  if (!to) return;
+                  e.preventDefault();
+                  to.focus();
+                }
+              }} />
+            <kbd aria-hidden="true">/</kbd>
+          </label>
         </div>
-        <span className="spacer" />
-        {EDITION.mepro && <button type="button" className="icon-btn task-reports" aria-label="Relatórios do ME.PRO" data-tip="Relatórios do ME.PRO" onClick={p.onReports}><ReportIcon /></button>}
-        {p.connected && (
-          <button type="button" className="icon-btn" aria-label={p.refreshing ? "Atualizando" : "Atualizar"} disabled={p.refreshing} data-spin={p.refreshing || undefined} onClick={p.onRefresh}
-            data-tip={p.refreshing ? "Atualizando…" : p.checkedAt ? `Atualizar. Última consulta às ${clock(p.checkedAt)}` : "Atualizar"}><RefreshIcon /></button>
-        )}
-        <label className="board-search" data-filled={!!query || undefined}>
-          <SearchIcon />
-          <input ref={search} type="search" value={query} placeholder="Filtrar" aria-label="Filtrar tarefas por título, card, branch ou projeto"
-            onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => {
-              // Esc limpa; com o campo vazio, só sai dele. Seta para baixo ou Enter vai para a primeira tarefa.
-              if (e.key === "Escape") {
-                e.preventDefault();
-                if (query) setQuery("");
-                else e.currentTarget.blur();
-              } else if (e.key === "ArrowDown" || e.key === "Enter") {
-                const to = page.current?.querySelector<HTMLElement>(":is(.task-card, .rail-item) .task-open");
-                if (!to) return;
-                e.preventDefault();
-                to.focus();
-              }
-            }} />
-          <kbd aria-hidden="true">/</kbd>
-        </label>
-      </div>
-      {!p.connected && tasks.length > 0 && <p className="list-note">Sem o GitHub ou o GitLab, a página não sabe em que etapa cada tarefa está. <button type="button" className="link-btn" onClick={p.onConnect}>Conectar</button></p>}
-      {failed > 0 && <p className="list-note" role="status">Não consegui ler o {p.ask.request} de {plural(failed, "tarefa", "tarefas")}. <button type="button" className="link-btn" disabled={p.refreshing} onClick={p.onRefresh}>Tentar de novo</button></p>}
-      {!p.hidden && !p.reviewOpen && <LocalInvestigations backRef={first} />}
-      <div className="list-scroll" data-by={by}>
-        {empty ? (
-          <div className="empty"><h1>{showArchived && !query && !pick ? "Nenhuma tarefa arquivada" : "Nenhuma tarefa com esses filtros"}</h1><button type="button" className="btn btn-ghost btn-small" onClick={clear}>Limpar filtros</button></div>
-        ) : showArchived ? <ArchivedList list={archived} projects={p.projects} onForget={p.onForget} onHistory={p.onHistory} /> : (
-          <>
-            {!narrowed && news && <SinceLast news={news} request={p.ask.request} mark={mrsMark} onMrs={p.onMrs} onCards={onCards} />}
-            {!narrowed && <TasksNow inbox={p.inbox} sessions={p.sessions} projects={p.projects} cards={p.cards} stepsOf={p.stepsOf} now={now} all={allWorking} onAll={setAllWorking} onInbox={() => p.onInbox()} onOpen={p.onOpen} />}
-            <div className="task-body">
-              <div className="task-board">{board}</div>
-              <aside className="task-rail" aria-label="Fora do quadro">{rail}</aside>
-            </div>
-          </>
-        )}
+        {!p.connected && tasks.length > 0 && <p className="list-note">Sem o GitHub ou o GitLab, a página não sabe em que etapa cada tarefa está. <button type="button" className="link-btn" onClick={p.onConnect}>Conectar</button></p>}
+        {failed > 0 && <p className="list-note" role="status">Não consegui ler o {p.ask.request} de {plural(failed, "tarefa", "tarefas")}. <button type="button" className="link-btn" disabled={p.refreshing} onClick={p.onRefresh}>Tentar de novo</button></p>}
+        {!p.hidden && !p.reviewOpen && <LocalInvestigations backRef={first} />}
+        <div className="list-scroll" data-by={by}>
+          {empty ? (
+            <div className="empty"><h1>{showArchived && !query && !pick ? "Nenhuma tarefa arquivada" : "Nenhuma tarefa com esses filtros"}</h1><button type="button" className="btn btn-ghost btn-small" onClick={clear}>Limpar filtros</button></div>
+          ) : showArchived ? <ArchivedList list={archived} projects={p.projects} onForget={p.onForget} onHistory={p.onHistory} /> : (
+            <>
+              {!narrowed && news && <SinceLast news={news} request={p.ask.request} mark={mrsMark} onMrs={p.onMrs} onCards={onCards} />}
+              {!narrowed && <TasksNow inbox={p.inbox} sessions={p.sessions} projects={p.projects} cards={p.cards} stepsOf={p.stepsOf} now={now} all={allWorking} onAll={setAllWorking} onInbox={() => p.onInbox()} onOpen={p.onOpen} />}
+              <div className="task-body">
+                <div className="task-board">{board}</div>
+                <aside className="task-rail" aria-label="Fora do quadro">{rail}</aside>
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

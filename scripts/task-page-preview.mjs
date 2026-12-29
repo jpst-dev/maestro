@@ -19,11 +19,28 @@ const me = !process.argv.includes("--personal");
 const browser = await loadChromium().launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const checkFrame = async () => {
+    const frame = page.locator(".session-area > .workspace-frame");
+    assert.equal(await frame.count(), 1);
+    const head = await page.locator(".session-area > .task-header").boundingBox();
+    const bounds = await frame.boundingBox();
+    const tools = await frame.locator(".task-tabs").boundingBox();
+    const bar = await page.locator(".statusbar").boundingBox();
+    assert(head.y + head.height <= bounds.y);
+    assert(tools.y >= bounds.y && tools.y + tools.height <= bounds.y + bounds.height);
+    assert(bounds.y + bounds.height <= bar.y);
+  };
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.setDefaultTimeout(5000);
   const tab = (name) => page.locator(`.task-tab[data-tab="${name}"]`);
   const button = (name) => page.getByRole("button", { name, exact: true });
+  const visitTasks = async () => {
+    await page.keyboard.press("Control+Shift+B");
+    await page.locator(".tasks .list-tools").waitFor();
+    await page.keyboard.press("Control+Shift+B");
+    await page.locator(".session-area .task-tabs").waitFor();
+  };
   const shipped = (cmd) => page.evaluate((c) => (window.__ship ?? []).filter((x) => x.cmd === c), cmd);
   const open = async (search) => {
     url.search = search;
@@ -33,6 +50,7 @@ try {
 
   // Cabeçalho e abas: a barra de cima da janela some, e as setas trocam de aba.
   await open(me ? "?demo" : "?vitrine");
+  await checkFrame();
   assert.equal(await page.locator(".topbar").count(), 0);
   assert.equal(await page.locator(".task-header .window-controls").count(), 1);
   assert.deepEqual(await page.locator(".track li").evaluateAll((li) => li.map((x) => x.textContent.replace(/ [!#]\d+/, ""))),
@@ -74,6 +92,7 @@ try {
   await page.locator(".code-editor .cm-content").click();
   await page.keyboard.type("texto novo ");
   await tab("changes").locator(".tab-dirty").waitFor();
+  await visitTasks();
   await tab("terminal").click();
   assert(await tab("changes").locator(".tab-dirty").isVisible());
   await tab("changes").click();
@@ -171,6 +190,7 @@ try {
   await page.locator(".terminal-bar > .icon-btn").click();
   await page.locator(".terminal-item[data-selected]").waitFor();
   for (const name of ["browser", "changes", "chat", "terminal"]) await tab(name).click();
+  await visitTasks();
   assert.equal(await page.locator(".terminal-host[data-kept]").count(), hosts);
   await page.locator(".terminal-item[data-selected]").waitFor();
   await page.locator(".terminal-item .icon-btn").click();
@@ -182,6 +202,7 @@ try {
   await page.setViewportSize({ width: 900, height: 600 });
   await open(me ? "?demo" : "?vitrine");
   await tab("chat").click();
+  await checkFrame();
   await page.locator(".sidebar[data-collapsed]").waitFor();
   await page.locator(".details .task-summary").waitFor();
   const chat = await page.locator(".chat").boundingBox();
@@ -252,8 +273,10 @@ try {
   if (me) await page.locator(".session-row", { hasText: "PI-6034" }).click();
   await tab("chat").click();
   await field.waitFor();
-  await page.evaluate(() => { window.__writeFails = true; });
   await field.fill("Ajuste o teste do frete");
+  await visitTasks();
+  assert.equal(await field.inputValue(), "Ajuste o teste do frete");
+  await page.evaluate(() => { window.__writeFails = true; });
   await field.press("Enter");
   await page.waitForFunction(() => [...document.querySelectorAll("textarea")].some((t) => t.value === "Ajuste o teste do frete"));
   await page.evaluate(() => { window.__writeFails = false; });

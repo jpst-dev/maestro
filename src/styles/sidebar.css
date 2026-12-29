@@ -1,4 +1,4 @@
-/* Barra lateral: as páginas em cima, a árvore PDD ou Bug, história e tarefa no meio e o pé com o uso do plano. */
+/* Barra lateral: as páginas em cima, a árvore de sessões e os projetos. */
 
 .sidebar { position: relative; width: var(--sidebar-w); flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-1); padding: 0 var(--space-2) var(--space-2); background: var(--bg-deep); overflow: hidden; user-select: none; -webkit-user-select: none; }
 .sidebar-top { height: 52px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; }
@@ -87,23 +87,6 @@ button.tree-heading:hover { color: var(--text); }
 :is(.task-glyph, .session-brief)[data-tone="talk"] { --tone: var(--merged); }
 :is(.task-glyph, .session-brief)[data-tone="success"] { --tone: var(--success-text); }
 :is(.task-glyph, .session-brief)[data-tone="run"] { --tone: var(--working); }
-
-/* Pé: atualização, uso do plano e Configurações. */
-.sidebar-foot { flex-shrink: 0; margin: 0 calc(-1 * var(--space-2)); border-top: 1px solid var(--border); color: var(--muted); font-size: var(--text-sm); }
-.sidebar-foot-row { display: flex; align-items: center; gap: var(--space-3); height: 40px; padding: 0 var(--space-2) 0 var(--space-4); }
-.sidebar-usage { display: inline-flex; align-items: center; gap: 6px; min-width: 0; border-radius: var(--radius-xs); white-space: nowrap; cursor: default; }
-.sidebar-usage .usage-bar { width: 30px; }
-.sidebar-usage[data-level="warn"] .usage-limit-value { color: var(--attention-text); }
-.sidebar-usage[data-level="high"] .usage-limit-value { color: var(--danger-text); font-weight: 600; }
-.sidebar-settings { margin-left: auto; }
-.sidebar-update { display: flex; align-items: center; gap: var(--space-2); width: calc(100% - 2 * var(--space-2)); height: var(--control-md); margin: var(--space-2) var(--space-2) 0; padding: 0 var(--space-2); border: 0; border-radius: var(--radius); background-color: var(--accent-soft); color: var(--text); font: inherit; cursor: pointer; }
-.sidebar-update svg { color: var(--accent); }
-.sidebar-update:hover:not(:disabled) { background-image: linear-gradient(var(--hover), var(--hover)); }
-.sidebar-update:disabled { color: var(--muted); cursor: default; }
-.sidebar-update[data-state="error"], .sidebar-update[data-state="error"] svg { color: var(--danger-text); }
-.sidebar[data-collapsed] .sidebar-foot { display: flex; flex-direction: column; align-items: center; align-self: stretch; }
-.sidebar[data-collapsed] .sidebar-foot-row { padding: 0; }
-.sidebar[data-collapsed] .sidebar-update { width: var(--control-md); justify-content: center; margin: var(--space-1) 0 0; padding: 0; }
 
 /* Barra lateral recolhida: trilho só com ícones, siglas e estado */
 .sidebar[data-collapsed] { width: var(--sidebar-rail-w); padding: 0 var(--space-2) var(--space-2); align-items: center; gap: var(--space-1); overflow: visible; z-index: 10; } /* visível: as dicas saem para a direita */
