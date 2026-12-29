@@ -623,6 +623,57 @@ fn a_link_restored_to_the_real_folder_during_read_cannot_supply_bytes() {
     assert!(src.is_symlink());
 }
 
+/// The path is already the real folder again when it is checked after the reading.
+#[cfg(windows)]
+#[test]
+fn a_junction_restored_to_the_real_folder_during_read_cannot_supply_bytes() {
+    let p = Project::new("restored-folder");
+    p.write("src/a.js", "inside\n");
+    let source = Source::open(&p.root).unwrap();
+    let src = p.root.join("src");
+    let saved = p.root.with_file_name("saved");
+    let outside = p.root.with_file_name("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("a.js"), "outside\n").unwrap();
+    fs::rename(&src, &saved).unwrap();
+    junction(&src, &outside);
+
+    let read = source.read("src/a.js", 100, &|| {
+        fs::remove_dir(&src).unwrap();
+        fs::rename(&saved, &src).unwrap();
+    });
+    assert!(matches!(read, Found::Out(Gap::Link)));
+    // With the junction rejected before the file is opened, the hook after the read must never run.
+    assert!(crate::prepare::is_link(&src));
+}
+
+#[cfg(windows)]
+#[test]
+fn reading_holds_every_folder_on_the_way_and_then_lets_go() {
+    let p = Project::new("held-folders");
+    p.write("src/deep/a.js", "text");
+    let source = Source::open(&p.root).unwrap();
+    let src = p.root.join("src");
+    // Without a separator that mklink would take for an option.
+    let deep = src.join("deep");
+    let read = source.read("src/deep/a.js", 100, &|| {
+        for dir in [&src, &deep] {
+            // A sharing violation. An open file alone would only deny the access.
+            let refused = fs::rename(dir, dir.with_file_name("moved")).unwrap_err();
+            assert_eq!(refused.raw_os_error(), Some(32), "{}", dir.display());
+        }
+    });
+    assert!(matches!(read, Found::Bytes(bytes) if bytes == b"text"));
+    let moved = src.with_file_name("moved");
+    fs::rename(&src, &moved).unwrap();
+    assert!(matches!(source.read("src/deep/a.js", 100, &|| ()), Found::Gone));
+    fs::rename(&moved, &src).unwrap();
+    fs::rename(&deep, src.join("moved")).unwrap();
+    assert!(matches!(source.read("src/deep/a.js", 100, &|| ()), Found::Gone));
+    junction(&deep, &src.join("moved"));
+    assert!(matches!(source.read("src/deep/a.js", 100, &|| ()), Found::Out(Gap::Link)));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_source_rejects_a_different_root_at_the_same_path() {

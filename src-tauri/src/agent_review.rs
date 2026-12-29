@@ -121,7 +121,7 @@ impl Place {
 }
 /// Keeps a folder from being renamed or deleted. A link is refused.
 #[cfg(windows)]
-fn hold(dir: &Path) -> Result<std::fs::File, ErrorKind> {
+pub(super) fn hold(dir: &Path) -> Result<std::fs::File, ErrorKind> {
     use std::os::windows::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
