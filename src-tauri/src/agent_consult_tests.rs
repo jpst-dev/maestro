@@ -2678,7 +2678,8 @@ fn nothing_goes_on_after_maestro_leaves() {
                 let (ok, text) = call.answer();
                 assert!(!ok && !text.contains(ANSWER), "{case}: {text}");
             }
-            assert!(b.record().unwrap().contains("\"ended\":true"), "{case}");
+            // Leaving waits only a little for the record, and a slow disk may write it after that.
+            until(&case, || b.record().is_some_and(|text| text.contains("\"ended\":true")));
         }
     }
 }
