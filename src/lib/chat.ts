@@ -25,6 +25,31 @@ export type TranscriptEntry = {
   message?: { id?: string; content: string | Block[] };
 };
 
+/** Mensagem que entrou ou saiu da fila do Claude Code enquanto ele trabalhava. */
+export type QueueEntry = { type: "queue"; operation: string; text?: string; timestamp?: string };
+export type QueuedMessage = { text: string; timestamp?: string };
+
+/**
+ * A fila depois de cada linha do histórico: `enqueue` põe no fim, `dequeue`
+ * tira a primeira (vira o próximo pedido) e `remove`/`popAll` tiram a que
+ * citam (lida no meio da rodada, ou puxada de volta com a seta para cima).
+ */
+export function applyQueue(queue: QueuedMessage[], e: QueueEntry): QueuedMessage[] {
+  if (e.operation === "enqueue") return [...queue, { text: e.text ?? "", timestamp: e.timestamp }];
+  if (e.operation === "popAll" && e.text === undefined) return [];
+  if (!["dequeue", "remove", "popAll"].includes(e.operation)) return queue;
+  const at = e.text === undefined ? 0 : queue.findIndex((q) => q.text === e.text);
+  return at < 0 ? queue : queue.filter((_, i) => i !== at);
+}
+
+/** O que a pessoa mandou e ainda espera: avisos de tarefas em segundo plano também passam pela fila. */
+export function waitingMessages(queue: QueuedMessage[]): QueuedMessage[] {
+  return queue
+    .filter((q) => !q.text.includes("<task-notification>"))
+    .map((q) => ({ ...q, text: ownText(q.text) }))
+    .filter((q) => q.text);
+}
+
 export type ToolCall = {
   id: string;
   name: string;
@@ -48,9 +73,12 @@ function tag(text: string, name: string): string | null {
   return m ? m[1] : null;
 }
 
-/** Tira lembretes do sistema que o Claude Code anexa ao texto do usuário. */
-function stripReminders(text: string): string {
-  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+/** Tira o que o Claude Code acrescenta ao texto da pessoa: lembretes do sistema e as marcas em volta de uma colagem longa. */
+function ownText(text: string): string {
+  return text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
+    .replace(/^<\/?pasted_content(?: id="[^"\n]*")?>\n?/gm, "")
+    .trim();
 }
 
 /** Texto de usuário que não é pergunta: comando, saída de comando, interrupção. */
@@ -76,7 +104,7 @@ function userTextItems(text: string, key: string): ChatItem[] {
     const summary = tag(text, "summary") ?? tag(text, "status") ?? "Tarefa em segundo plano terminou";
     return [{ kind: "notice", key, text: summary.trim() }];
   }
-  const clean = stripReminders(text);
+  const clean = ownText(text);
   return clean ? [{ kind: "user", key, text: clean, images: 0 }] : [];
 }
 
@@ -394,11 +422,16 @@ const LABELS: [RegExp, string][] = [
   [/^No, and tell Claude what to do differently$/i, "Não, e dizer ao Claude o que fazer"],
   [/^No, keep planning$/i, "Não, continuar planejando"],
   [/^No, exit$/i, "Não, sair"],
+  [/^Yes, switch to (.+)$/i, "Trocar para $1"],
+  [/^No, go back$/i, "Manter o modelo atual"],
 ];
 
 export function translateOption(label: string): string {
   const clean = label.replace(/\s*\((?:esc|shift\+tab|tab)\)\s*$/i, "").trim();
-  for (const [re, pt] of LABELS) if (re.test(clean)) return pt;
+  for (const [re, pt] of LABELS) {
+    const m = re.exec(clean);
+    if (m) return pt.replace("$1", m[1] ?? "");
+  }
   return clean;
 }
 
@@ -462,6 +495,8 @@ export function parseTerminalPrompt(screen: string[]): TerminalPrompt | null {
   })) return null;
   if (options.some(o => /trust this folder|No, exit/i.test(o.original)) &&
       (options.length !== 2 || !/^Yes, I trust this folder$/i.test(options[0].original) || !/^No, exit$/i.test(options[1].original))) return null;
+  // "Yes, switch to…" também aparece em outras telas (plugins): aqui, só a troca de modelo.
+  if (isModelSwitch({ options }) && !lines.slice(Math.max(0, found[0].idx - 10), found[0].idx).some(l => /^Switch model\?$/i.test(l))) return null;
   let question: string | null = null;
   for (let i = found[0].idx - 1; i >= 0 && found[0].idx - i < 8; i--) {
     const t = lines[i].trim();
@@ -597,6 +632,9 @@ function composerBox(rows: ComposerRow[], cursorRow?: number): [number, number] 
   }
   return null;
 }
+
+/** O `/model` pede confirmação quando a conversa já está em cache no modelo atual. Nenhum hook avisa. */
+export const isModelSwitch = (p: Pick<TerminalPrompt, "options"> | null) => !!p?.options.some((o) => /^(?:Yes, switch to |No, go back$)/i.test(o.original));
 
 /** Pergunta do Claude Code ao abrir numa pasta nova: confiar nos arquivos dela? */
 export const isTrustPrompt = (p: TerminalPrompt | null) => !!p?.options.some((o) => /^Yes, I trust this folder/i.test(o.original));

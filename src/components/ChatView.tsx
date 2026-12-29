@@ -21,6 +21,7 @@ import {
   withAttachments,
   parseTerminalPrompt,
   hasTrustCue,
+  isModelSwitch,
   promptReply,
   pendingTool,
   sentMessage,
@@ -35,7 +36,7 @@ import {
   type ToolCall,
   type ToolGroup,
 } from "../lib/chat";
-import { useChatItems } from "../lib/chatStore";
+import { useChatItems, useQueued } from "../lib/chatStore";
 import { newsLines } from "../lib/maestroNews";
 import { approvalToolId, closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
@@ -109,6 +110,7 @@ const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onChanges, onCommand, onMode, maestro, draft }: Props) {
   const items = useChatItems(session.id);
+  const queued = useQueued(session.id);
   const [slash, setSlash] = useState<SlashItem[]>([]);
   useEffect(() => {
     let live = true;
@@ -134,9 +136,11 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   // Pasta nova: o Claude Code pergunta se confia nela antes de qualquer hook,
   // com a aba ainda parada. A tela também é lida nesse estado.
   const idle = session.status === "idle";
+  // A troca de modelo pergunta com a rodada já encerrada, também sem hook.
+  const resting = idle || session.status === "finished" || session.status === "error";
   const reqId = req?.id ?? null;
   useEffect(() => {
-    if ((!waiting && !idle && reqId == null) || !active) {
+    if ((!waiting && !resting && reqId == null) || !active) {
       setPrompt(null);
       setTrustHint(false);
       setSuggestion(null);
@@ -159,7 +163,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     read();
     const t = window.setInterval(read, 400);
     return () => window.clearInterval(t);
-  }, [waiting, idle, active, session.id, reqId]);
+  }, [waiting, idle, resting, active, session.id, reqId]);
 
   // Modo de permissão lido no rodapé do terminal: o chip mostra o que o
   // terminal confirma (inclusive um Shift+Tab dado na visão terminal).
@@ -177,7 +181,8 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   }, [active, session.id]);
 
   const trust = idle && trustHint;
-  const asking = waiting || trust;
+  const switching = resting && isModelSwitch(prompt);
+  const asking = waiting || trust || switching;
   const pending = useMemo(() => pendingTool(items), [items]);
   const approvalId = useMemo(() => approvalToolId(items, requests), [items, requests]);
   const runningId = session.status === "working" && !requests.length && !hookPrompt ? pending?.id : undefined;
@@ -240,7 +245,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   useLayoutEffect(() => {
     if (stick.current) toEnd();
     findCurrent();
-  }, [items, prompt, session.status, active, req?.id]);
+  }, [items, queued, prompt, session.status, active, req?.id]);
 
   // Links das mensagens abrem no navegador.
   const onClick = useCallback((e: React.MouseEvent) => {
@@ -287,8 +292,14 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
           {items.map((it, i) => (
             <Item key={it.key} item={it} face={starts.has(it.key)} onChanges={maestro ? undefined : onChanges} finding={finding} opening={!!maestro && i === 0} root={session.cwd} activity={activity} receipts={receiptsById} onOpenFile={onOpenFile} />
           ))}
-          {asking && !req && <PromptCard sessionId={session.id} prompt={hookPrompt ? null : prompt} tool={trust ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
+          {asking && !req && <PromptCard sessionId={session.id} prompt={hookPrompt && !switching ? null : prompt} tool={trust || switching ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
           <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
+          {session.status !== "exited" && queued.map((q, i) => (
+            <div className="chat-user" data-queued key={i}>
+              <div className="chat-byline">Na fila</div>
+              <div className="chat-user-text">{q.text}</div>
+            </div>
+          ))}
         </div>
       </div>
       {marks.length >= 2 && <ChatHistory marks={marks} current={currentQ} onGo={goTo} />}
@@ -541,7 +552,8 @@ function PromptCard({ sessionId, prompt, tool, trust, root, onKeys, onShowTermin
   const detail = tool ? toolDetail(tool) : "";
   const question = tool?.name === "AskUserQuestion" || tool?.name === "ExitPlanMode";
   const sent = useRef<TerminalPrompt | null>(null);
-  const title = trust ? "Confiar nesta pasta?" : promptTitle(tool, v);
+  const switching = isModelSwitch(prompt);
+  const title = trust ? "Confiar nesta pasta?" : switching ? "Trocar de modelo?" : promptTitle(tool, v);
   const [full, setFull] = useState(false);
   const lines = detail.split("\n");
   const long = lines.length > 14;
@@ -572,6 +584,8 @@ function PromptCard({ sessionId, prompt, tool, trust, root, onKeys, onShowTermin
           É a primeira vez que o Claude Code abre nesta pasta. Ele só começa, e só lê o seu primeiro pedido, depois que você confirmar que confia nos arquivos dela.
           <div className="chat-card-target mono">{root}</div>
         </div>
+      ) : switching ? (
+        <div className="chat-card-question">O novo modelo precisa reler a conversa inteira. A próxima resposta vai demorar mais e gastar mais tokens.</div>
       ) : (
         prompt?.question && (tool?.name === "AskUserQuestion" || !tool) && <div className="chat-card-question">{prompt.question}</div>
       )}

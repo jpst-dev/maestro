@@ -124,6 +124,20 @@ Executáveis nativos, lançadores personalizados e outras versões do arquivo do
 
 Para repetir no Windows com Node instalado, rode `cargo test --manifest-path src-tauri/Cargo.toml windows_codex`. O teste usa um CLI fictício e confere o que chegou ao processo na abertura e em `codex resume`, inclusive os dez hooks, a configuração MCP com e sem a consulta entre agentes e o pedido com aspas e acentos. Cobre também o modo `Legacy` do PowerShell 7 e um lançador com perfil próprio. Conferido no PowerShell 7.6.9 e no Windows PowerShell 5.1. A retomada autenticada, os eventos de uma tarefa real, a reutilização pelo daemon e a espera de cinco minutos no CLI continuam pendentes.
 
+## Fila de mensagens
+
+Conferido no Claude Code 2.1.358 em um terminal Linux, com chave fictícia, um servidor local no lugar do modelo e sem conversa real. Uma mensagem mandada com o Claude trabalhando grava `queue-operation` com `enqueue` e o texto. Ela sai da fila de três formas:
+
+- Lida no meio da rodada: `remove` com o texto e, depois, um `attachment` do tipo `queued_command`. Não há linha `user`, então a Conversa mostra esse anexo como a mensagem da pessoa.
+- Lida no fim da rodada ou depois de Esc: `dequeue` sem texto, um por mensagem e na ordem de entrada, seguido da linha `user`.
+- Puxada de volta com a seta para cima: `popAll` com o texto, um por mensagem.
+
+Avisos de tarefas em segundo plano usam a mesma fila e não aparecem como mensagem da pessoa. Uma colagem longa vem entre marcas `pasted_content`, que a Conversa retira. O teste usa as amostras `queued` do [arquivo compartilhado](../dev/fixtures/claude-code.json) no Rust e no TypeScript. O formato não foi conferido no Windows.
+
+## Troca de modelo
+
+Conferido no Claude Code 2.1.358 em um terminal Linux, no mesmo ensaio da fila. Com a conversa em cache, `/model sonnet` abre o menu "Switch model?" com "Yes, switch to…" e "No, go back". As teclas 1 e 2 respondem na hora e Esc mantém o modelo. Nenhum hook avisa e a sessão continua parada, então a Conversa lê esse menu da tela do terminal. Uma mensagem digitada por cima do menu confirmaria a troca com o Enter, e por isso o envio fica bloqueado até a resposta. `/effort` não pediu confirmação em nenhum nível. O menu não foi conferido no Windows.
+
 ## Consulta a uma aba aberta · 27/12/2026
 
 Recurso da edição pessoal no Windows, desligado na compilação padrão. Para oferecer uma aba como destino, o Maestro depende dos eventos autenticados do CLI. `UserPromptSubmit` prova a conversa pelo `session_id` e abre o turno, com `prompt_id` no Claude e `turn_id` no Codex. `Stop`, `StopFailure` e `Interrupt` encerram o turno, também quando chegam sem `session_id`, salvo se nomearem outro turno. Um turno encerrado nunca reabre: outro `UserPromptSubmit` com o mesmo nome é ignorado. `SessionEnd`, um `SessionStart` que não seja compactação e uma ferramenta de outra conversa revogam a prova. Eventos com `agent_id` são ignorados. Se `agent_id` vier vazio, só com espaços ou não for texto, o evento ainda encerra o que um evento correto encerraria, inclusive a abertura anterior em uma retomada, mas não abre nada nem prova uma chamada. Nomes de turno e de chamada só com espaços contam como ausentes. No Claude, a aba só aparece depois da primeira mensagem, porque o `SessionStart` dele não passa pelo servidor local.

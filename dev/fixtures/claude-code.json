@@ -145,6 +145,21 @@
     "  2. No",
     "Esc to cancel"
   ],
+  "modelSwitch": [
+    "❯ mais uma",
+    "● parte 0",
+    "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+    "  Switch model?",
+    "  Your next response will be slower and use more tokens",
+    "",
+    "  This conversation is cached for the current model. Switching to Sonnet 5.6 means the full",
+    "  history gets re-read.",
+    "",
+    "  ❯ 1. Yes, switch to Sonnet 5.6",
+    "    2. No, go back",
+    "",
+    "  enter to confirm · esc to cancel"
+  ],
   "ambiguous": [
     "Passos futuros",
     "1. Abrir um arquivo",
@@ -155,5 +170,25 @@
     "  No, exit",
     "❯ Yes, I trust this folder",
     "enter to confirm · esc to cancel"
-  ]
+  ],
+  "queued": {
+    "lines": [
+      {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-28T15:46:15.000Z", "content": "Confere o frete também"},
+      {"type": "queue-operation", "operation": "remove", "timestamp": "2026-12-28T15:46:18.000Z", "content": "Confere o frete também", "reason": "absorbed_mid_turn"},
+      {"type": "attachment", "uuid": "q1", "timestamp": "2026-12-28T15:46:15.000Z", "isSidechain": false, "attachment": {"type": "queued_command", "prompt": "Confere o frete também", "commandMode": "prompt", "origin": {"kind": "human"}, "humanTurn": true}},
+      {"type": "attachment", "uuid": "q2", "timestamp": "2026-12-28T15:46:16.000Z", "attachment": {"type": "queued_command", "prompt": "<task-notification><summary>Build pronto</summary></task-notification>", "commandMode": "task-notification"}},
+      {"type": "attachment", "uuid": "q3", "timestamp": "2026-12-28T15:46:16.000Z", "attachment": {"type": "prompt_snapshot", "systemPrompt": ["x"]}},
+      {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-28T15:46:22.000Z", "content": "Agora roda os testes"},
+      {"type": "queue-operation", "operation": "dequeue", "timestamp": "2026-12-28T15:46:24.000Z"},
+      {"type": "user", "uuid": "q4", "timestamp": "2026-12-28T15:46:24.000Z", "message": {"role": "user", "content": "Agora roda os testes"}, "promptSource": "queued"}
+    ],
+    "entries": [
+      {"type": "queue", "operation": "enqueue", "timestamp": "2026-12-28T15:46:15.000Z", "text": "Confere o frete também"},
+      {"type": "queue", "operation": "remove", "timestamp": "2026-12-28T15:46:18.000Z", "text": "Confere o frete também"},
+      {"type": "user", "uuid": "q1", "timestamp": "2026-12-28T15:46:15.000Z", "message": {"content": "Confere o frete também"}},
+      {"type": "queue", "operation": "enqueue", "timestamp": "2026-12-28T15:46:22.000Z", "text": "Agora roda os testes"},
+      {"type": "queue", "operation": "dequeue", "timestamp": "2026-12-28T15:46:24.000Z"},
+      {"type": "user", "uuid": "q4", "timestamp": "2026-12-28T15:46:24.000Z", "message": {"content": "Agora roda os testes"}}
+    ]
+  }
 }
