@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Project, Session } from "../types";
 import type { MeproCard } from "../lib/mepro";
 import { taskState, type TaskState } from "../lib/taskState";
+import { EDITION } from "../lib/edition";
 import { Sidebar } from "./Sidebar";
 
 const DAY = 86_400_000;
@@ -24,7 +25,7 @@ const html = (sessions: Session[], { states = {}, ...more }: Extra = {}) => rend
     projects={projects} sessions={sessions} selectedId={null} inboxOpen={false} pending={0} onInbox={noop}
     mrsTitle="MRs no GitLab" mrsMark="gitlab" mrsCount={0} mrsOpen={false} onMrs={noop} onSelect={noop} onRename={noop} menuFor={() => []}
     onNewTask={noop} onNewTaskIn={noop} onAddProject={noop} onEditProject={noop} onRevealProject={noop} onRemoveProject={noop}
-    automationsOpen={false} onAutomations={noop} boardOpen={false} onBoard={noop} onToggle={noop} onSearch={noop}
+    automationsOpen={false} onAutomations={noop} boardOpen={false} onBoard={noop} onToggle={noop} onRenameExpand={noop} onSearch={noop}
     cards={cards} trees={trees} onOpenMaestro={noop} stateOf={(x) => states[x.id] ?? taskState({ session: x, steps: [] })} {...more}
   />,
 );
@@ -34,24 +35,38 @@ const stored = (value: string[]) => vi.stubGlobal("localStorage", { getItem: () 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Sidebar", () => {
-  it("mostra PDD, história e tarefa, cada um com o número do card", () => {
+  it.runIf(EDITION.mepro)("mostra PDD, história e tarefa, cada um com o número do card", () => {
     const t = text(html([maestro, tela], { states: { [tela.id]: you } }));
-    expect(t).toMatch(/Aprovação por nível PDD PI-10 .*Maestro .*PI-11 Configurar os níveis .*Tela de níveis PI-21 2 comentários .*AP/);
+    expect(t).toMatch(/Aprovação por nível PDD PI-10 .*Maestro Coordenação .*Configurar os níveis PI-11 .*Tela de níveis PI-21 2 comentários .*AP/);
     expect(t).toContain("1 tarefa para abrir");
     // História concluída e sem aba não ocupa a lateral.
     expect(t).not.toContain("PI-12");
   });
 
-  it("história que ainda não tem tarefa pede para dividir, em vez de contar a própria história", () => {
+  it.runIf(EDITION.mepro)("história que ainda não tem tarefa pede para dividir, em vez de contar a própria história", () => {
     const t = text(html([maestro, tela], { trees: { "PI-10": [...trees["PI-10"], card("PI-13", "PI-10", "Filiais", "todo")] } }));
-    expect(t).toMatch(/PI-13 Filiais .*Dividir em tarefas/);
+    expect(t).toMatch(/Filiais PI-13 .*Dividir em tarefas/);
   });
 
-  it("grupo recolhido conta quantas precisam de você", () => {
+  it.runIf(EDITION.mepro)("grupo recolhido conta quantas precisam de você", () => {
     stored(["w:PI-10"]);
     const h = html([maestro, tela], { states: { [tela.id]: you } });
     expect(h).not.toContain("Tela de níveis");
-    expect(h).toContain('aria-label="1 precisa de você"');
+    expect(text(h)).toContain("PDD PI-10 · 2 sessões 1");
+    expect(h).toContain("1 precisa de você");
+  });
+
+  it("mantém erros e pedidos no nome acessível com um só indicador", () => {
+    stored(["loose", "p:p1"]);
+    const error: TaskState = { ...you, tone: "danger", brief: "Falhou" };
+    const h = html([s("a"), s("b")], { selectedId: "a", states: { a: you, b: error } });
+    expect(h).toContain("2 sessões · Contém a sessão atual · 1 precisa de você · 1 erro");
+    expect(h.match(/class="tree-count"/g)).toHaveLength(1);
+    expect(text(h)).toContain("2 sessões 2");
+    expect(h).toContain("data-error");
+    const request: TaskState = { ...you, tone: "attention", icon: "question" };
+    expect(html([s("a"), s("b")], { states: { a: request, b: error } })).not.toContain("data-error");
+    expect(html([s("b")], { states: { b: error } })).toContain("data-error");
   });
 
   it("o título vem antes das etiquetas do card, e a dica guarda o nome inteiro", () => {
@@ -78,6 +93,32 @@ describe("Sidebar", () => {
     expect(text(open)).toContain("1 parada há dias");
     stored(["open:parked"]);
     expect(html([s("nova"), ...old])).toContain("velha");
+  });
+
+  it("oferece a visão da edição e localização sem marcar outra linha como atual", () => {
+    const h = html([s("uma"), s("duas")], { selectedId: "uma" });
+    expect(h).toContain("Localizar sessão atual");
+    expect(h).toContain("Recolher grupos");
+    expect(h.includes("PDD e bug")).toBe(EDITION.mepro);
+    if (!EDITION.mepro) expect(h).toContain("api-pedidos");
+    expect(h.match(/aria-current="page"/g)).toHaveLength(1);
+  });
+
+  it("reserva o violeta do trilho ao Maestro e mantém a cor de cada projeto", () => {
+    const rail = html([maestro, tela], { railOnly: true });
+    expect(rail).toContain('--project-color:#c4b5fd">MA<');
+    expect(rail).toContain('--project-color:#7a7">AP<');
+    expect(html([maestro, tela])).not.toContain("#c4b5fd");
+  });
+
+  it("mostra a referência e a branch disponíveis na dica do trilho", () => {
+    const rail = (link: string | null) => html([s("Ajuste", { branch: "feature/PI-6037" })], { railOnly: true, reviewLabel: () => link });
+    for (const link of ["MR !418", "PR #23"]) {
+      expect(rail(link)).toContain("data-tip-content");
+      expect(rail(link)).toContain(link);
+      expect(rail(link)).toContain("feature/PI-6037");
+    }
+    expect(rail(null)).not.toContain("MR !");
   });
 
   it("Buscar abre a busca do app e mostra o atalho, também no trilho", () => {

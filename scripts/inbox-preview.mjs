@@ -147,7 +147,7 @@ try {
     await comments.click();
     const width = () => page.locator(".sidebar").evaluate(el => el.offsetWidth);
     const wideWidth = await width();
-    await page.setViewportSize({ width: 900, height: 600 });
+    await page.setViewportSize({ width: 1001, height: 600 });
     await page.locator(".sidebar[data-collapsed]").waitFor();
     await page.keyboard.press("Control+Shift+L");
     await page.locator(".splitter-sidebar").press("ArrowRight");
@@ -173,11 +173,19 @@ try {
   assert(await page.locator(".inbox").isVisible());
   console.log("Mark as seen OK");
 
-  // Janela estreita: a pendência cobre a fila, e "Fila" volta. Depois Enter abre a tarefa e Esc fecha a página.
+  // A 1001 px abrir a barra ainda estreita o centro até "Fila". A 900 px a lateral se sobrepõe.
   await page.getByRole("button", { name: /^Tudo/ }).click();
   await items.first().click();
   await page.setViewportSize({ width: 900, height: 600 });
   await page.locator(".sidebar[data-collapsed]").waitFor();
+  await page.keyboard.press("Control+Shift+L");
+  await page.locator(".main-column[inert]").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".sidebar[data-collapsed]").waitFor();
+  await page.setViewportSize({ width: 1001, height: 600 });
+  // O tamanho do DOM muda antes de a janela receber o evento resize.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert((await page.locator(".main-column").boundingBox()).width > 900);
   assert(await current.isVisible() && await page.locator(".inbox-focus").isVisible());
   await page.keyboard.press("Control+Shift+L");
   await page.getByRole("button", { name: "Fila" }).click();

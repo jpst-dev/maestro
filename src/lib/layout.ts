@@ -4,6 +4,8 @@
  * localStorage e volta igual na próxima abertura.
  */
 
+export const sidebarOverlay = (width: number) => width <= 1000;
+
 export const SIDEBAR = { min: 220, max: 480, initial: 280, /** Abaixo disto, soltar recolhe. */ collapseBelow: 160 };
 /** Abaixo de `narrow` os Detalhes começam fechados, salvo na conversa com trilho. */
 export const DETAILS = { min: 264, max: 480, initial: 304, task: 360, narrow: 1200 };

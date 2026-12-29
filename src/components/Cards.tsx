@@ -233,6 +233,7 @@ export function Cards(p: CardsProps) {
   useEffect(() => {
     if (p.hidden) return;
     const onKey = (e: KeyboardEvent) => {
+      if (page.current?.closest("[inert]")) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || document.querySelector(".popover, dialog[open]")) return;
       const field = (e.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable]");
       if (e.key === "/" && !field) {

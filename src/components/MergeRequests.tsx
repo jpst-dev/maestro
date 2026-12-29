@@ -148,6 +148,7 @@ export function MergeRequests(p: MergeRequestsProps) {
   useEffect(() => {
     if (p.hidden) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
+      if (root.current?.closest("[inert]")) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || document.querySelector(".popover, dialog[open]")) return;
       const field = (e.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable]");
       if (e.key === "/" && !field) {
