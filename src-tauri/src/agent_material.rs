@@ -243,6 +243,18 @@ impl Source {
         }
         Ok(parent)
     }
+    /// The folders on the way, from the first one, so that none is replaced until the reading ends.
+    #[cfg(windows)]
+    fn hold(&self, path: &str) -> Result<Vec<fs::File>, ReadFailure> {
+        path.match_indices('/')
+            .map(|(at, _)| review::hold(&inside(&self.root, &path[..at])))
+            .collect::<Result<_, _>>()
+            .map_err(|kind| match kind {
+                ErrorKind::NotFound => ReadFailure::Gone,
+                ErrorKind::Other => ReadFailure::Out(Gap::Link),
+                _ => ReadFailure::Out(Gap::Unreadable),
+            })
+    }
     /// `middle` runs between reading and checking again. Only the tests use it.
     fn read(&self, path: &str, each: u64, middle: &dyn Fn()) -> Found {
         match self.inspect(path, Some(each), middle) {
@@ -258,6 +270,8 @@ impl Source {
         each: Option<u64>,
         middle: &dyn Fn(),
     ) -> Result<(Vec<u8>, fs::Metadata), ReadFailure> {
+        #[cfg(windows)]
+        let _held = self.hold(path)?;
         for _ in 0..3 {
             #[cfg(windows)]
             let mut file = {
