@@ -658,11 +658,17 @@ fn reading_holds_every_folder_on_the_way_and_then_lets_go() {
     let deep = src.join("deep");
     let read = source.read("src/deep/a.js", 100, &|| {
         for dir in [&src, &deep] {
-            assert!(fs::rename(dir, dir.with_file_name("moved")).is_err());
+            // A sharing violation. An open file alone would only deny the access.
+            let refused = fs::rename(dir, dir.with_file_name("moved")).unwrap_err();
+            assert_eq!(refused.raw_os_error(), Some(32), "{}", dir.display());
         }
     });
     assert!(matches!(read, Found::Bytes(bytes) if bytes == b"text"));
-    fs::rename(&deep, deep.with_file_name("moved")).unwrap();
+    let moved = src.with_file_name("moved");
+    fs::rename(&src, &moved).unwrap();
+    assert!(matches!(source.read("src/deep/a.js", 100, &|| ()), Found::Gone));
+    fs::rename(&moved, &src).unwrap();
+    fs::rename(&deep, src.join("moved")).unwrap();
     assert!(matches!(source.read("src/deep/a.js", 100, &|| ()), Found::Gone));
     junction(&deep, &src.join("moved"));
     assert!(matches!(source.read("src/deep/a.js", 100, &|| ()), Found::Out(Gap::Link)));
