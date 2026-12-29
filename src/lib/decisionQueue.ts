@@ -29,7 +29,7 @@ export type DecisionInput = {
   builds?: Record<string, BuildState>;
   checkedAt?: Record<string, number>;
   requests?: ReadonlyMap<string, "card" | "terminal">;
-  opinions?: ReadonlyMap<string, { request?: string; waiting?: boolean; result?: string }>;
+  opinions?: ReadonlyMap<string, { request?: string; waiting?: boolean; sent?: boolean; result?: string }>;
   comparison?: { at: number; pairs: Overlap[] };
   previous?: DecisionRow[];
   now?: number;
@@ -63,8 +63,8 @@ export function decisionQueue({ sessions, mrs, builds, checkedAt, requests, opin
     }
     const opinion = opinions?.get(id);
     if (opinion?.request)
-      add("opinion", opinion.waiting ? "Consulta ocupada" : "Pede opinião", "Ver pedido de opinião", "opinion",
-        (opinion.waiting ? "retry:" : "opinion:") + opinion.request);
+      add("opinion", opinion.waiting ? "Consulta ocupada" : opinion.sent ? "Consulta espera outra aba" : "Pede opinião", "Ver pedido de opinião", "opinion",
+        (opinion.waiting ? "retry:" : opinion.sent ? "sent:" : "opinion:") + opinion.request);
     const inactive = status === "paused" || status === "exited";
     if (session.deliveryIssue === "uncertain")
       add("uncertain", "Envio incerto", inactive ? "Ver sessão" : "Conferir terminal", inactive ? "session" : "terminal", "uncertain");

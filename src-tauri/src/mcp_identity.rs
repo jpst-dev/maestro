@@ -60,10 +60,49 @@ pub struct Lease {
 #[derive(Debug)]
 pub struct Denied;
 
+/// Whether `random_code` made it, in any case. The number of an order, for example, does not pass.
+pub fn is_code(text: &str) -> bool {
+    if text.len() != CODE_LEN || !text.bytes().all(|c| LETTERS.contains(&c.to_ascii_uppercase())) {
+        return false;
+    }
+    let text = text.to_ascii_uppercase();
+    has_letter(&text[..CODE]) && text[CODE..] == check(&text[..CODE])
+}
+
 pub fn random_id() -> Result<String, Denied> {
     let mut bytes = [0u8; 32];
     SystemRandom::new().fill(&mut bytes).map_err(|_| Denied)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Without letters that look like digits.
+const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CODE: usize = 8;
+/// The last letters come from the others, so that a code is recognized without being kept anywhere. They are
+/// enough to look for one in any part of a text: another text has one in a billion chances of passing.
+const CHECK: usize = 6;
+pub const CODE_LEN: usize = CODE + CHECK;
+fn letters(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| char::from(LETTERS[usize::from(b % 32)])).collect()
+}
+fn check(code: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, format!("maestro\0{code}").as_bytes());
+    letters(&digest.as_ref()[..CHECK])
+}
+/// Without it, a code would look like a number, and a number like a code.
+fn has_letter(code: &str) -> bool {
+    code.bytes().any(|c| c.is_ascii_alphabetic() && c != b'E')
+}
+/// Short enough to be read on a screen. It never looks like a number.
+pub fn random_code() -> Result<String, Denied> {
+    loop {
+        let mut bytes = [0u8; CODE];
+        SystemRandom::new().fill(&mut bytes).map_err(|_| Denied)?;
+        let code = letters(&bytes);
+        if has_letter(&code) {
+            return Ok(format!("{code}{}", check(&code)));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -184,6 +223,30 @@ mod tests {
             }
         }
         assert!(reg.resolve(&b.tools, Purpose::Tools).is_ok());
+    }
+
+    #[test]
+    fn a_code_proves_that_maestro_made_it() {
+        let codes: std::collections::HashSet<_> = (0..500).map(|_| random_code().unwrap()).collect();
+        assert_eq!(codes.len(), 500);
+        for code in &codes {
+            assert!(code.len() == 14 && is_code(code) && is_code(&code.to_lowercase()), "{code}");
+            // It never reads as a number.
+            assert!(code.parse::<f64>().is_err(), "{code}");
+            for other in [&code[1..], &code[..13], &format!("{code}0"), &code.replace(|c: char| c.is_ascii_alphabetic(), "7")] {
+                assert!(!is_code(other), "{other}");
+            }
+        }
+        // The number of a company or a date has as many digits, and is never one, whatever the last ones are.
+        for number in ["12345678", "20261228", "123456E9"] {
+            assert!(!is_code(&format!("{number}{}", check(number))), "{number}");
+        }
+        // One letter that changed is enough.
+        let code = codes.iter().next().unwrap();
+        for at in 0..code.len() {
+            let other = if &code[at..=at] == "Z" { "Y" } else { "Z" };
+            assert!(!is_code(&format!("{}{other}{}", &code[..at], &code[at + 1..])), "{code} {at}");
+        }
     }
 
     #[test]

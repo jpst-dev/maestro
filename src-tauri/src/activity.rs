@@ -181,9 +181,9 @@ pub fn hooks_settings(user_status_line: Option<&Value>, http: Option<&HookEndpoi
     if let Some(a) = auto_mode.and_then(auto_mode_setting) {
         settings["autoMode"] = a;
     }
-    // Só esta ferramenta: a consulta já pede a confirmação da pessoa no Maestro.
+    // Só estas ferramentas: a consulta já pede a confirmação da pessoa no Maestro.
     if consult {
-        settings["permissions"] = json!({ "allow": [crate::agent_consult::full_name()] });
+        settings["permissions"] = json!({ "allow": crate::agent_consult::TOOLS.map(crate::agent_consult::full_name) });
     }
     settings.to_string()
 }
@@ -279,7 +279,7 @@ pub fn apply_event(a: &mut Activity, ev: &Value) -> bool {
             a.status = Status::Working;
             a.tool = None;
             a.error = None;
-            a.summary = s("prompt").and_then(summarize);
+            a.summary = s("prompt").and_then(|prompt| summarize(&crate::agent_requests::uncoded(prompt)));
         }
         "PreToolUse" => {
             a.status = Status::Working;
@@ -762,7 +762,7 @@ mod tests {
     #[test]
     fn only_the_consultation_is_allowed_beforehand() {
         let settings = |consult| serde_json::from_str::<Value>(&hooks_settings(None, None, None, consult)).unwrap();
-        assert_eq!(settings(true)["permissions"], json!({ "allow": ["mcp__claude-workspace__ask_agent"] }));
+        assert_eq!(settings(true)["permissions"], json!({ "allow": ["mcp__claude-workspace__ask_agent", "mcp__claude-workspace__get_agent_request", "mcp__claude-workspace__reply_agent"] }));
         assert!(settings(false).get("permissions").is_none());
     }
 

@@ -270,8 +270,17 @@ pub(crate) fn mark_ready(app: &tauri::AppHandle, dir: &Path, batches: &mut [Batc
         });
     }
 }
+// Closing the file alone can leave the lock held by a copy of the descriptor.
+struct WriterLock(fs::File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(crate) struct RunStore {
-    lock: Option<fs::File>,
+    lock: Option<WriterLock>,
     dir: std::path::PathBuf,
     data: Runs,
     pub recovered: bool,
@@ -327,7 +336,11 @@ impl RunStore {
     }
     pub fn open(dir: &Path) -> Result<Self, String> {
         let lock = private_file(&dir.join("review-runs.lock"), false).map_err(|_| "storage")?;
-        lock.try_lock().map_err(|_| "busy")?;
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => "busy",
+            fs::TryLockError::Error(_) => "storage",
+        })?;
+        let lock = WriterLock(lock);
         let mut data = Runs {
             version: 2,
             rows: vec![],
@@ -508,6 +521,28 @@ impl RunStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn releasing_the_writer_unlocks_even_with_a_copied_descriptor() {
+        let dir = std::env::temp_dir().join(format!(
+            "maestro-writer-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let mut store = RunStore::open(&dir).unwrap();
+        let copy = store.lock.as_ref().unwrap().0.try_clone().unwrap();
+        assert_eq!(RunStore::open(&dir).err().as_deref(), Some("busy"));
+        store.release_writer();
+        let next = RunStore::open(&dir).unwrap();
+        let other_copy = next.lock.as_ref().unwrap().0.try_clone().unwrap();
+        assert_eq!(RunStore::open(&dir).err().as_deref(), Some("busy"));
+        drop(next);
+        let last = RunStore::open(&dir).unwrap();
+        drop((last, other_copy, store, copy));
+        fs::remove_file(dir.join("review-runs.lock")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn revoking_all_with_a_damaged_key_allows_manual_recovery() {
         let dir = std::env::temp_dir().join(format!(

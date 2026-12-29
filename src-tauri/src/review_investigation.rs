@@ -23,7 +23,7 @@ const LIMIT: usize = 512 * 1024;
 type Result<T> = std::result::Result<T, String>;
 
 // Never pass paths from the reviewed tree to the OS or to Git. Only fixed verbs and full object IDs.
-fn git_command(dir: &Path, args: &[&str]) -> std::process::Command {
+pub(crate) fn git_command(dir: &Path, args: &[&str]) -> std::process::Command {
     let mut cmd = crate::hidden_command("git");
     cmd.env_clear();
     for key in ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR"] {

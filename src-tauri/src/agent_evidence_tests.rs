@@ -459,3 +459,114 @@ fn an_address_is_not_a_link() {
         assert_eq!(plain(text), shown);
     }
 }
+
+#[test]
+fn versioned_evidence_needs_the_two_authorized_sides() {
+    use crate::agent_material::{Survey, review::Kind, tests::review_terms};
+    let p = Project::new("review-evidence");
+    let path = "src/discount.ts";
+    let (left, right) = ("export const total = 36;", "export const total = 42;");
+    p.write(path, left);
+    p.git(&["add", "."]);
+    p.write(path, right);
+    let terms = review_terms(&p, path, Kind::Local);
+    let copy = Survey::authorized(&terms, &|| true)
+        .unwrap()
+        .copy(&p.base, "run-1", &|| true)
+        .unwrap();
+    let order = Order {
+        id: "id".into(),
+        round: 1,
+        terms,
+        target: Target::Isolated(Agent::Codex),
+    };
+    let question = request(&order, &copy);
+    assert!(question.contains("before/src/discount.ts") && question.contains("after/src/discount.ts"));
+    let right = quote("after/src/discount.ts", right);
+    let (_, gaps) = partial(judge(answer(&[], std::slice::from_ref(&right)), &order, &copy).outcome);
+    assert!(gaps.join("").contains("before/src/discount.ts"));
+    let verdict = judge(
+        answer(&[], &[quote("before/src/discount.ts", left), right]),
+        &order,
+        &copy,
+    );
+    assert!(!verdict.outdated);
+    done(verdict.outcome);
+}
+
+#[test]
+fn versioned_side_too_short_to_quote_does_not_hold_the_opinion() {
+    use crate::agent_material::{Survey, review::Kind, tests::review_terms};
+    let p = Project::new("review-short");
+    let code = "export const total = 36;";
+    for path in ["a.ts", "emptied.ts"] {
+        p.write(path, code);
+    }
+    p.git(&["add", "."]);
+    p.write("a.ts", "export const total = 42;");
+    p.write("emptied.ts", "");
+    let terms = review_terms(&p, "a.ts\nemptied.ts", Kind::Local);
+    let copy = Survey::authorized(&terms, &|| true).unwrap();
+    let copy = copy.copy(&p.base, "run-1", &|| true).unwrap();
+    let order = Order {
+        id: "id".into(),
+        round: 1,
+        terms,
+        target: Target::Isolated(Agent::Codex),
+    };
+    let all = [
+        quote("before/a.ts", code),
+        quote("after/a.ts", "export const total = 42;"),
+        quote("before/emptied.ts", code),
+    ];
+    let text = done(judge(answer(&[], &all), &order, &copy).outcome);
+    assert!(text.contains("after/emptied.ts"), "the person has to know: {text}");
+}
+
+fn short_review(tag: &str, cited: &str) -> (Project, Order, Material) {
+    use crate::agent_material::{Survey, review::Kind, tests::review_terms};
+    let p = Project::new(tag);
+    p.write("normal.ts", "export const total = 42;\n");
+    p.write("tiny.ts", "x = 1;\n");
+    let terms = review_terms(&p, cited, Kind::Local);
+    let copy = Survey::authorized(&terms, &|| true).unwrap();
+    let copy = copy.copy(&p.base, "run-1", &|| true).unwrap();
+    let order = Order {
+        id: "id".into(),
+        round: 1,
+        terms,
+        target: Target::Isolated(Agent::Codex),
+    };
+    (p, order, copy)
+}
+
+#[test]
+fn versioned_literal_quote_of_a_short_side_neither_proves_nor_spoils() {
+    let (_p, order, copy) = short_review("short-mixed", "normal.ts\ntiny.ts");
+    let asked = request(&order, &copy);
+    let (_, small) = asked.split_once("Too short").expect("who answers has to know");
+    assert!(small.lines().next().unwrap().contains("after/tiny.ts"), "{small}");
+    assert!(!small.lines().next().unwrap().contains("after/normal.ts"), "{small}");
+    let normal = || quote("after/normal.ts", "export const total = 42;");
+    let tiny = |text| quote("after/tiny.ts", text);
+    let text = done(judge(answer(&[], &[normal(), tiny("x = 1;")]), &order, &copy).outcome);
+    assert!(text.contains("Curtos demais") && text.contains("after/tiny.ts"), "{text}");
+    // What is not there is still wrong, and a finding still needs its proof.
+    let wrong = judge(answer(&[], &[normal(), tiny("x = 9;")]), &order, &copy);
+    assert!(matches!(wrong.outcome, Outcome::Partial(..)));
+    let bare = finding("after/tiny.ts", "x = 1;", "Valor errado.");
+    let bare = judge(answer(&[bare], &[normal()]), &order, &copy);
+    assert!(matches!(bare.outcome, Outcome::Partial(..)));
+}
+
+#[test]
+fn versioned_review_is_never_done_without_proof() {
+    let (_p, order, copy) = short_review("short-only", "tiny.ts");
+    assert!(!order.terms.review.as_ref().unwrap().quotable);
+    let mut conceptual = answer(&[], &[]);
+    conceptual["conceptual"] = json!(true);
+    for reply in [conceptual, answer(&[], &[quote("after/tiny.ts", "x = 1;")])] {
+        let verdict = judge(reply, &order, &copy);
+        assert!(matches!(verdict.outcome, Outcome::Failed(_)), "{:?}", verdict.outcome);
+    }
+}

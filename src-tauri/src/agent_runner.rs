@@ -199,8 +199,13 @@ fn run(permit: Permit, mut consultant: impl Consultant, order: &Order, started: 
     } else {
         Err(Cause::Target)
     };
+    // The preflight only knows that the click is over. Keep the reason for the person.
+    let ready = ready.map_err(|cause| match permit.check() {
+        Err(reason @ (Refused::Expired | Refused::OriginTurn)) if cause == Cause::Stopped => NotStarted::Refused(reason),
+        _ => NotStarted::Failed(cause),
+    });
     let control = permit.control();
-    let running = match ready.map_err(NotStarted::Failed).and_then(|()| Ok(permit.reserve()?)) {
+    let running = match ready.and_then(|()| Ok(permit.reserve()?)) {
         Ok(running) => running,
         Err(reason) => {
             let reason = match reason {

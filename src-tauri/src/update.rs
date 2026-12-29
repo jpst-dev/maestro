@@ -80,6 +80,7 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, pending: State<'_, Pend
                 crate::worktree_close::release(label, None);
                 app.state::<crate::mcp::McpState>().close_window(label);
             }
+            app.state::<crate::mcp::McpState>().consultations.close();
             crate::stop_everything(&app.state(), &app.state());
             app.cleanup_before_exit();
         })

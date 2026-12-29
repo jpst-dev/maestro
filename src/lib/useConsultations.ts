@@ -3,12 +3,35 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Project, Session } from "../types";
 import { invoke } from "./diagnostics";
 import { EDITION } from "./edition";
+import { hasTrustCue, parseTerminalPrompt } from "./chat";
+import { callTab, type TabTerminal } from "./consultationCall";
 import { ConsultationBook, opinionOf } from "./consultations";
+import { isPermissionPending, openRequests } from "./permissions";
+import { terminalDraft, terminalDraftText, terminalLaunch, terminalScreen, terminalShown } from "./terminals";
 import type { Settings } from "./storage";
 
-/** Subscribe first, then reconcile restored tabs. Events only invalidate a page, never authorize a call. */
-export function useConsultations(loaded: boolean, sessions: Session[], projects: Project[], settings: Settings) {
-  const [book] = useState(() => new ConsultationBook(invoke));
+function tabTerminal(tab: string, held: () => boolean): TabTerminal {
+  const launch = terminalLaunch(tab);
+  return {
+    same: () => !!launch && terminalLaunch(tab) === launch && !held(),
+    asks: () => {
+      const screen = terminalScreen(tab);
+      return isPermissionPending(tab) || !!openRequests(tab).length || hasTrustCue(screen) || !!parseTerminalPrompt(screen);
+    },
+    draft: () => terminalDraft(tab, true),
+    text: () => terminalDraftText(tab),
+    shown: () => terminalShown(tab),
+  };
+}
+
+/**
+ * Subscribe first, then reconcile restored tabs. Events only invalidate a page, never authorize a call.
+ * `held` tells whether nothing may be written in the terminal of a tab now.
+ */
+export function useConsultations(loaded: boolean, sessions: Session[], projects: Project[], settings: Settings, held: (tab: string) => boolean) {
+  const heldNow = useRef(held);
+  heldNow.current = held;
+  const [book] = useState(() => new ConsultationBook(invoke, (tab, id, stopped) => callTab(tab, id, tabTerminal(tab, () => heldNow.current(tab)), invoke, stopped)));
   const entries = useSyncExternalStore(book.subscribe, book.snapshot);
   const ready = useRef(false);
   const enabled = loaded && EDITION.id === "personal";
@@ -68,7 +91,9 @@ export function useConsultations(loaded: boolean, sessions: Session[], projects:
     const timers: number[] = [];
     for (const tab of notified.current.keys()) if (!entries.has(tab)) notified.current.delete(tab);
     for (const [tab, entry] of entries) {
-      const { decision } = opinionOf(entry);
+      const { decision, running } = opinionOf(entry);
+      // Rust gives the other tab 20 seconds to start.
+      if (running?.call === "sent") timers.push(window.setTimeout(() => void book.refresh(tab), Math.max(1000, entry.readAt + 21_000 - performance.now())));
       if (!decision) continue;
       if (decision.left != null) {
         const delay = entry.readAt + (decision.left + 1) * 1000 - performance.now();

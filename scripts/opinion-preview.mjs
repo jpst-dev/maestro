@@ -26,7 +26,9 @@ try {
   const panel = page.locator(".opinion-panel");
   const inbox = page.locator(".nav-attention:visible").first();
   const button = name => page.getByRole("button", { name, exact: true });
-  const allow = button("Autorizar uma consulta");
+  const allow = page.getByRole("button", { name: /^Autorizar (uma consulta|e chamar a aba)$/ });
+  const isolated = page.getByRole("radio", { name: /em segundo plano/ });
+  const checkout = page.getByRole("radio", { name: /Checkout em uma página/ });
   const calls = name => page.evaluate(k => window.__calls[k] ?? 0, name);
   const arm = () => page.waitForTimeout(450);
   const set = (state, id) => page.evaluate(([s, i]) => window.opinion.set(s, i), [state, id]);
@@ -55,6 +57,9 @@ try {
   await arm();
   assert.equal(await calls("consultation_view"), personal ? 1 : 0);
   assert.equal(await tab.count(), 0);
+  assert.equal(await page.getByText("Dupla", { exact: true }).count(), 0);
+  assert.equal(await calls("consultation_review"), 0);
+  assert.equal(await page.locator(".opinion-version").count(), 0);
   assert.equal(await calls("consultation_confirm"), 0);
   await check();
   if (personal) {
@@ -64,6 +69,87 @@ try {
     await page.getByRole("button", { name: /Retomar.*Desconto/ }).first().click();
     await page.waitForFunction(() => window.__spawns?.some(s => s.id === "shop"));
     await page.locator('[data-tab="chat"][aria-selected=true]').waitFor();
+    await check();
+
+    await open("request&tabs&quiet", narrow);
+    await tab.click();
+    const version = panel.getByRole("combobox", { name: "Versão para revisar" });
+    await version.focus();
+    await page.keyboard.press("ArrowDown");
+    await panel.getByText("const total = 36;").waitFor();
+    assert(await version.evaluate(el => document.activeElement === el));
+    assert(!/total = 42/.test(await panel.innerText()));
+    await panel.getByText("const total = 30;").waitFor();
+    await panel.getByText(/carrinho.ts — conflito/).waitFor();
+    assert.equal(await calls("consultation_confirm"), 0);
+    await panel.locator(".opinion-files").scrollIntoViewIfNeeded();
+    await shot("22-indice-900");
+
+    // Nothing in the version is long enough to prove that an isolated agent read it.
+    await open("request&tabs&quiet", narrow);
+    await tab.click();
+    await page.evaluate(() => window.opinion.tiny());
+    await version.selectOption("local");
+    await panel.getByText(/curtos demais/).waitFor();
+    assert(await panel.getByRole("radio", { name: /segundo plano/ }).isDisabled());
+    assert(await button("Autorizar uma consulta").isDisabled());
+    await panel.getByText(/curtos demais/).scrollIntoViewIfNeeded();
+    await shot("24-curtos-900");
+    await checkout.check();
+    assert(await allow.isEnabled());
+    assert.equal(await calls("consultation_confirm"), 0);
+    await check();
+
+    await open("request&tabs&quiet", narrow);
+    await tab.click();
+    await version.selectOption("staged");
+    await panel.getByText("const total = 36;").waitFor();
+    await inbox.click();
+    const selector = page.locator(".inbox-focus select");
+    await selector.waitFor();
+    assert.equal(await selector.inputValue(), "staged");
+    for (const kind of ["local", "staged"]) {
+      await selector.selectOption(kind);
+      await page.locator(".inbox-focus .opinion-files").waitFor();
+      assert.equal(await selector.inputValue(), kind);
+      const text = await page.locator(".inbox-focus .opinion-files").innerText();
+      assert.equal(text.includes("total = 42"), kind === "local");
+      assert.equal(text.includes("total = 30"), kind === "staged");
+    }
+    await checkout.check();
+    await arm();
+    await allow.click();
+    await button("Parar consulta").waitFor();
+    assert.equal(await calls("consultation_confirm"), 1);
+    await set("partial");
+    await page.getByText("Ver parecer", { exact: true }).waitFor();
+    await arm();
+    await page.getByText("Ver parecer", { exact: true }).click();
+    await panel.getByText(/versão anterior/).waitFor();
+    await panel.getByText(/Não devolvido/).waitFor();
+    assert.equal(await calls("consultation_confirm"), 1);
+    await shot("23-anterior-900");
+
+    // A later save is external to Maestro. The panel stays open and receives no event.
+    await open("request&quiet", narrow);
+    await tab.click();
+    await version.selectOption("local");
+    await panel.getByText("const total = 42;").waitFor();
+    await arm();
+    await allow.click();
+    await button("Parar consulta").waitFor();
+    await set("returned");
+    await panel.getByText(/Devolvido na chamada/).waitFor();
+    assert.equal(await panel.getByText(/versão anterior/).count(), 0);
+    // Git may fail for a moment. The answer goes away and comes back by itself, without being an earlier version.
+    await page.evaluate(() => window.opinion.unread(true));
+    await panel.getByText(/não está disponível com o acesso atual/).waitFor({ timeout: 8000 });
+    await page.evaluate(() => window.opinion.unread(false));
+    await panel.getByText(/Devolvido na chamada/).waitFor({ timeout: 8000 });
+    assert.equal(await panel.getByText(/versão anterior/).count(), 0);
+    await page.evaluate(() => window.opinion.edit());
+    await panel.getByText(/versão anterior/).waitFor({ timeout: 8000 });
+    assert.equal(await calls("consultation_confirm"), 1);
     await check();
 
     await open("request&two");
@@ -179,7 +265,12 @@ try {
     await shot("01-pedido");
     const accessibility = await panel.ariaSnapshot();
     assert(accessibility.includes("Autorizar uma consulta") && accessibility.includes("sem pedir outra confirmação"));
+    // Version, target and authorization, in this order.
     await panel.focus();
+    await page.keyboard.press("Tab");
+    assert(await version.evaluate(el => el.matches(":focus-visible") && el.value === ""));
+    await page.keyboard.press("Tab");
+    assert(await isolated.evaluate(el => el.matches(":focus-visible") && el.checked));
     await page.keyboard.press("Tab");
     assert(await allow.evaluate(b => b.matches(":focus-visible") && !!b.getAttribute("aria-describedby")));
     assert.deepEqual(await page.evaluate(() => window.opinion.notices.filter(n => n.opinion)), [
@@ -384,6 +475,439 @@ try {
     assert.equal(await button("Parar consulta").count(), 0);
     assert.equal(await calls("consultation_cancel"), 1);
     await check();
+
+    // The choice survives a new check of the access, in both surfaces, by keyboard and by mouse.
+    const recheck = async () => {
+      await page.evaluate(() => { window.opinion.hold(); window.dispatchEvent(new Event("focus")); });
+      await page.getByText("Conferindo acesso à consulta…").waitFor();
+      assert.equal(await allow.count(), 0);
+      await page.evaluate(() => window.opinion.release());
+      await allow.waitFor();
+    };
+    const isFocused = locator => locator.evaluate(el => el === document.activeElement && el.matches(":focus-visible"));
+    const fromInbox = page.getByRole("button", { name: /^Abrir tarefa/ });
+    for (const start of ["panel", "inbox"]) {
+      for (const keyboard of [false, true]) {
+        await open("request&tabs&quiet", narrow);
+        await tab.waitFor();
+        await (start === "panel" ? tab : inbox).click();
+        await allow.waitFor();
+        assert(await isolated.isChecked());
+        assert(await page.getByRole("radio", { name: /Regras de frete/ }).isDisabled());
+        if (keyboard) {
+          await isolated.focus();
+          await page.keyboard.press("ArrowDown");
+          assert(await checkout.isChecked() && await isFocused(checkout));
+          // The busy one is skipped.
+          await page.keyboard.press("ArrowDown");
+          assert(await isolated.isChecked());
+          await page.keyboard.press("ArrowUp");
+        } else await checkout.check();
+        assert(await checkout.isChecked());
+        await recheck();
+        assert(await checkout.isChecked(), "choice lost when the focus returned");
+        // Nothing takes the focus by itself. Tab returns to the two choices in order.
+        assert(!await isFocused(allow));
+        if (keyboard) {
+          await page.keyboard.press("Tab");
+          assert(await isFocused(page.locator(".opinion-version select:visible")));
+          await page.keyboard.press("Tab");
+          assert(await isFocused(checkout), "focus lost after the check");
+        }
+        // The same request in the other surface.
+        for (const next of start === "panel" ? [inbox, fromInbox] : [fromInbox, inbox]) {
+          await next.click();
+          await allow.waitFor();
+          assert(await checkout.isChecked(), "choice lost in the other surface");
+        }
+        if (start === "panel" && !keyboard) await shot("14-escolha-900");
+        await arm();
+        if (keyboard) {
+          await checkout.focus();
+          await page.keyboard.press("Tab");
+          assert(await isFocused(allow));
+          await page.keyboard.press("Enter");
+          if (!await calls("consultation_confirm")) { await arm(); await page.keyboard.press("Enter"); }
+        } else {
+          await allow.click();
+        }
+        // Its terminal is not open here, so nothing is written and nothing changes by itself.
+        await page.getByText(/Nada foi escrito lá\..*na aba “Checkout em uma página”/).waitFor();
+        assert.equal(await calls("consultation_by_hand"), 0);
+        assert.equal(await calls("consultation_confirm"), 1);
+        await check();
+      }
+    }
+
+    // One click calls the other tab, and the person stays where they are.
+    const row = name => page.locator(".session-row").filter({ hasText: name }).first();
+    const boxOf = async text => {
+      await button("Tarefas").click();
+      await page.getByRole("button", { name: /Retomar.*Checkout/ }).first().click();
+      await page.waitForFunction(() => window.__spawns?.some(s => s.id === "other"));
+      await arm();
+      await page.evaluate(t => window.preview.output("other", "\x1b[2J\x1b[H──────\r\n❯ " + t + "\r\n──────\x1b[1A\r\x1b[" + (t.length + 2) + "C"), text);
+      await row("Desconto do cliente").click();
+    };
+    for (const start of ["panel", "inbox"]) {
+      await open("request&tabs&quiet");
+      await boxOf("");
+      await (start === "panel" ? tab : inbox).click();
+      await allow.waitFor();
+      await checkout.focus();
+      await page.keyboard.press("Space");
+      assert.equal(await allow.innerText().then(text => text.split("\n")[0].trim()), "Autorizar e chamar a aba");
+      await page.getByText(/com um código de uso único/).waitFor();
+      if (start === "panel") await shot("24-chamar-a-aba");
+      const written = await calls("pty_write");
+      await arm();
+      await page.keyboard.press("Tab");
+      assert(await isFocused(allow));
+      await page.keyboard.press("Enter");
+      if (!await calls("consultation_confirm")) { await arm(); await page.keyboard.press("Enter"); }
+      if (start === "inbox") {
+        // Nothing else is asked from the person.
+        await page.getByText("Tudo em dia").waitFor();
+        await row("Desconto do cliente").click();
+        await tab.click();
+      }
+      await panel.getByText(/enviou o pedido na aba “Checkout em uma página”/).waitFor();
+      assert.deepEqual([await calls("consultation_confirm"), await calls("consultation_call"), await calls("consultation_enter"), await calls("pty_write")], [1, 1, 1, written]);
+      if (start === "panel") await shot("25-aba-chamada");
+      await set("heard");
+      await panel.getByText(/recebeu o pedido/).waitFor();
+      await set("read");
+      await panel.getByText(/leu a pergunta/).waitFor();
+      await set("answered");
+      await panel.getByText("Parecer disponível").waitFor();
+      await check();
+    }
+    // One shared choice. The second question stays on MCP in the same turn.
+    await open("request&tabs&quiet&duo", narrow);
+    await button("Mostrar a barra lateral").click();
+    await boxOf("");
+    await button("Recolher a barra lateral").click();
+    await tab.click();
+    const twice = page.getByRole("checkbox", { name: /Permitir até duas rodadas/ });
+    const swap = page.getByRole("checkbox", { name: /Inverter funções/ });
+    assert(await twice.isDisabled() && !await twice.isChecked());
+    await version.selectOption("staged");
+    await panel.getByText("const total = 36;").waitFor();
+    await checkout.check();
+    await swap.focus();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Tab");
+    assert(await isFocused(twice));
+    await page.keyboard.press("Space");
+    await shot("30-dupla-900");
+    await inbox.click();
+    assert(await twice.isChecked() && await swap.isChecked());
+    const pair = button("Autorizar até duas rodadas e chamar a aba");
+    await pair.focus();
+    await arm();
+    await page.keyboard.press("Enter");
+    await page.getByText("Tudo em dia").waitFor();
+    await button("Mostrar a barra lateral").click();
+    await row("Desconto do cliente").click();
+    if (await button("Recolher a barra lateral").isVisible()) await button("Recolher a barra lateral").click();
+    await tab.click();
+    await panel.getByText(/enviou o pedido na aba/).waitFor();
+    await set("reviewing");
+    await panel.getByText(/Avaliação pendente/).waitFor();
+    await button("Parar consulta").waitFor();
+    await set("clarifying");
+    await panel.getByText("Rodada 2 · Esclarecimento").waitFor();
+    await panel.getByText(/A regra dá 36/).waitFor();
+    assert.equal(await button("Ir para a aba").count(), 0);
+    await set("resolved");
+    await panel.getByText(/O total não muda/).waitFor();
+    assert.equal(await panel.locator(".opinion-round").count(), 2);
+    assert.deepEqual([await calls("consultation_confirm"), await calls("consultation_call"), await calls("consultation_enter")], [1, 1, 1]);
+    await shot("31-dupla-900");
+    const secondReport = panel.locator(".opinion-round").last().locator(".opinion-report");
+    await page.keyboard.press("Tab");
+    await secondReport.focus();
+    assert(await isFocused(secondReport));
+    await page.evaluate(() => { window.opinion.hold(); return window.opinion.changed(); });
+    await secondReport.getByText("Conferindo acesso à consulta…").waitFor();
+    assert(await isFocused(secondReport));
+    assert(!/O total não muda|A regra dá 36/.test(await page.locator("body").innerText()));
+    await page.evaluate(() => window.opinion.release());
+    await panel.getByText(/O total não muda/).waitFor();
+    assert(await isFocused(secondReport));
+    await page.evaluate(() => { window.opinion.deny(); return window.opinion.changed(); });
+    await panel.getByText(/conteúdo não está disponível/).waitFor();
+    assert(!/O total não muda|A regra dá 36/.test(await page.locator("body").innerText()));
+
+    // A draft that the screen shows late never goes with the message, and a stop counts before the Enter.
+    for (const start of ["panel", "inbox"]) for (const what of ["late draft", "first columns", "late change", "slow screen", "stop", "stop after a failed read"]) {
+      await open("request&tabs&quiet");
+      await boxOf("");
+      await (start === "panel" ? tab : inbox).click();
+      await checkout.check();
+      await page.evaluate(async kind => {
+        const { getTerminal } = await import("/src/lib/terminals.ts");
+        const out = window.preview.output.bind(window.preview);
+        if (kind === "late draft") getTerminal("other").term.input("rascunho ", true);
+        window.preview.output = async (id, data) => {
+          if (id !== "other" || !data.includes("Código")) return out(id, data);
+          if (kind === "late draft") return out(id, "rascunho " + data);
+          if (kind === "first columns") return out(id, "\x1b[2J\x1b[H──────\r\n❯ " + data.replace(" Código", "\r\nXYCódigo") + "\r\n──────\x1b[1A\r\x1b[3C");
+          if (kind === "slow screen") { setTimeout(() => void out(id, data), 900); return; }
+          if (kind === "late change") {
+            // Maestro takes long to check the access, and the box changes meanwhile.
+            const tauri = window.__TAURI_INTERNALS__, invoke = tauri.invoke;
+            tauri.invoke = async (cmd, ...rest) => {
+              if (cmd === "consultation_enter") {
+                await out(id, " rascunho");
+                await new Promise(resolve => setTimeout(resolve, 200));
+              }
+              return invoke(cmd, ...rest);
+            };
+            return out(id, data);
+          }
+          if (kind !== "stop") {
+            const tauri = window.__TAURI_INTERNALS__, invoke = tauri.invoke;
+            tauri.invoke = (cmd, ...rest) => {
+              if (cmd !== "consultation_view") return invoke(cmd, ...rest);
+              tauri.invoke = invoke;
+              return Promise.reject("unconfirmed");
+            };
+          }
+          // The screen takes long, so that only the stop can keep the Enter from going.
+          const stop = () => {
+            window.__failed = document.body.innerText.includes("Não foi possível conferir esta tarefa");
+            [...document.querySelectorAll("button")].find(b => b.textContent === "Parar consulta")?.click();
+          };
+          setTimeout(stop, 60);
+          setTimeout(() => void out(id, data), 500);
+        };
+      }, what);
+      await page.waitForTimeout(1100);
+      await allow.click();
+      if (what.startsWith("stop")) {
+        await page.waitForFunction(() => window.__calls.consultation_cancel === 1);
+        assert.equal(await page.evaluate(() => window.__failed), what !== "stop", start + " " + what);
+        await page.waitForTimeout(700);
+      }
+      else if (what === "slow screen") await page.waitForFunction(() => window.__calls.consultation_enter === 1);
+      else await page.getByText(/sem o Enter/).waitFor();
+      await page.waitForTimeout(300);
+      assert.deepEqual([await calls("consultation_call"), await calls("consultation_enter"), await calls("consultation_cancel")],
+        [1, what === "slow screen" || what === "late change" ? 1 : 0, what.startsWith("stop") ? 1 : 0], start + " " + what);
+      if (what === "late draft" && start === "panel") await shot("29-rascunho-atrasado");
+      await check();
+    }
+    // A text that waits there is never touched. The card tells why, and only another click lets the person ask there.
+    await open("request&tabs&quiet");
+    await boxOf("rascunho");
+    await tab.click();
+    await checkout.check();
+    await arm();
+    await allow.click();
+    await panel.getByText(/Há um texto não enviado na aba[^.]*\. Nada foi escrito lá/).waitFor();
+    assert.equal(await calls("consultation_call"), 0);
+    await shot("26-aba-com-rascunho");
+    await arm();
+    await button("Pedir na aba").click();
+    await page.locator(".session-row.active, .session-row[aria-current]").filter({ hasText: "Checkout" }).first().waitFor();
+    assert.deepEqual([await calls("consultation_by_hand"), await calls("consultation_call"), await calls("consultation_enter")], [1, 0, 0]);
+    await row("Desconto do cliente").click();
+    await tab.click();
+    await panel.getByText(/Vá até a aba “Checkout em uma página” e envie: Atenda a consulta do Maestro\./).waitFor();
+    assert.equal(await button("Pedir na aba").count(), 0);
+    await shot("28-pedir-na-aba");
+    await set("typed");
+    await panel.getByText(/sem o Enter/).waitFor();
+    await shot("27-falta-o-enter");
+    await inbox.click();
+    await button("Ir para a aba").waitFor();
+    await set("missed");
+    await page.getByText(/o Maestro não envia de novo/).waitFor();
+    await arm();
+    await button("Parar consulta").click();
+    await page.getByText("Tudo em dia").waitFor();
+    assert.equal(await calls("consultation_cancel"), 1);
+    await check();
+
+    // A lost target never becomes another one by itself, and a new request starts from the beginning.
+    await open("request&tabs&quiet", narrow);
+    await tab.click();
+    for (const loss of ["closed", "another conversation", "busy"]) {
+      await checkout.check();
+      const before = await page.evaluate(what => {
+        const all = window.opinion.offered();
+        window.opinion.offer(what === "closed" ? all.slice(1)
+          : all.map(t => t.opening !== 7 ? t : what === "busy" ? { ...t, busy: true } : { ...t, opening: 8 }));
+        return all;
+      }, loss);
+      await panel.getByText(/A aba escolhida fechou/).waitFor();
+      assert.equal(await panel.locator("input[type=radio]:checked").count(), 0, loss);
+      assert(await allow.isDisabled());
+      if (loss === "closed") await shot("15-escolha-perdida-900");
+      // The tab is still there, so the keyboard stays on it.
+      if (loss === "another conversation") assert(await checkout.evaluate(el => el === document.activeElement));
+      await page.evaluate(all => window.opinion.offer(all), before);
+      await page.waitForFunction(() => [...document.querySelectorAll(".opinion-panel input[type=radio]")].some(el => el.parentElement.textContent.includes("Checkout") && !el.disabled));
+      assert.equal(await panel.locator("input[type=radio]:checked").count(), 0, "came back by itself");
+      assert(await allow.isDisabled());
+    }
+    await checkout.check();
+    await set("request", "next");
+    await page.locator("[data-opinion=next]").waitFor();
+    assert(await isolated.isChecked());
+    assert.equal(await calls("consultation_confirm"), 0);
+    await check();
+
+    // Tabs with the same name are told apart before the click and after it.
+    await open("request&tabs&twins&quiet", narrow);
+    await tab.click();
+    await allow.waitFor();
+    const names = await panel.locator(".choice").evaluateAll(all => all.map(el => el.textContent).filter(text => text.includes("Checkout")));
+    assert.equal(names.length, 3);
+    assert.equal(new Set(names).size, 3);
+    const twin = page.getByRole("radio", { name: /\(feature\/LOJA-139\)/ });
+    await twin.check();
+    await panel.getByRole("group", { name: "Quem responde", exact: true }).scrollIntoViewIfNeeded();
+    await shot("16-homonimas-900");
+    await arm();
+    await allow.click();
+    await panel.getByText(/na aba “Checkout em uma página” \(feature\/LOJA-139\), envie/).waitFor();
+    await set("answered");
+    await panel.getByText(/na aba “Checkout em uma página” \(feature\/LOJA-139\)/).first().waitFor();
+    await check();
+
+    // Four of them, in two pairs, before the click and after it.
+    await open("request&tabs&twins&pairs&quiet", narrow);
+    await tab.click();
+    await allow.waitFor();
+    const paired = await panel.locator(".choice").evaluateAll(all => all.map(el => el.textContent.match(/“Checkout em uma página” \([^)]*\)/)?.[0]).filter(Boolean));
+    assert.equal(paired.length, 4);
+    assert.equal(new Set(paired).size, 4);
+    const last = page.getByRole("radio", { name: /\(feature\/LOJA-139, 2ª de 2 iguais/ });
+    assert.equal(await last.count(), 1);
+    await last.check();
+    await panel.getByRole("group", { name: "Quem responde", exact: true }).scrollIntoViewIfNeeded();
+    await shot("18-dois-pares-900");
+    await arm();
+    await allow.click();
+    await panel.getByText(/na aba “Checkout em uma página” \(feature\/LOJA-139, 2ª de 2 iguais[^)]*\), envie/).waitFor();
+    await shot("19-dois-pares-enviada-900");
+    // Taken is not delivered yet.
+    await set("reading");
+    await panel.getByText(/2ª de 2 iguais[^)]*\) pediu a pergunta/).waitFor();
+    assert.equal(await panel.getByText(/leu a pergunta/).count(), 0);
+    await shot("23-conferindo-a-entrega-900");
+    await set("read");
+    await panel.getByText(/2ª de 2 iguais[^)]*\) leu a pergunta/).waitFor();
+    await set("answered");
+    await panel.getByText(/na aba “Checkout em uma página” \(feature\/LOJA-139, 2ª de 2 iguais/).first().waitFor();
+    await check();
+
+    // So does a question that still waits for the click. The choice and the way out stay, and nothing can be authorized.
+    await open("request&tabs&twins&quiet", narrow);
+    await tab.click();
+    const question = panel.getByText(/O cupom é aplicado/).first();
+    await question.waitFor();
+    await twin.check();
+    await page.evaluate(() => { window.opinion.hold(); return window.opinion.changed(); });
+    await panel.getByText("Conferindo acesso à consulta…").waitFor();
+    assert(!/cupom é aplicado/.test(await page.locator("body").innerText()));
+    assert(await allow.isDisabled());
+    assert(await button("Recusar").isEnabled());
+    assert(await twin.evaluate(el => el === document.activeElement && el.checked));
+    await shot("20-pergunta-em-conferencia-900");
+    await page.evaluate(() => window.opinion.release());
+    await question.waitFor();
+    assert(await twin.isChecked());
+    await arm();
+    assert(await allow.isEnabled());
+    assert.equal(await calls("consultation_confirm"), 0);
+    await check();
+
+    // The keyboard stays on the authorization while the access is checked, and nothing counts until a moment after it.
+    for (const start of ["panel", "inbox"]) {
+      for (const state of ["request&tabs&quiet", "busy&quiet"]) {
+        const go = state.startsWith("busy") ? button("Tentar de novo") : allow;
+        const sent = async () => await calls("consultation_confirm") + await calls("consultation_retry");
+        await open(state, narrow);
+        await tab.waitFor();
+        await (start === "panel" ? tab : inbox).click();
+        await go.waitFor();
+        if (state.startsWith("request")) await checkout.check();
+        await go.scrollIntoViewIfNeeded();
+        await go.focus();
+        await arm();
+        await page.evaluate(() => { window.opinion.hold(); return window.opinion.changed(); });
+        await page.getByText("Conferindo acesso à consulta…").waitFor();
+        await arm();
+        assert(await go.evaluate(el => el === document.activeElement), "focus lost while the access is checked");
+        for (const key of ["Enter", "Space", "1"]) await page.keyboard.press(key);
+        await go.click({ force: true });
+        assert.equal(await sent(), 0, "authorized while the access is checked");
+        if (start === "inbox" && state.startsWith("request")) await shot("21-foco-em-conferencia-900");
+        await page.evaluate(() => window.opinion.release());
+        await page.waitForFunction(() => !document.querySelector(".opinion-box [aria-disabled=true]"));
+        await page.keyboard.press("Enter");
+        assert.equal(await sent(), 0, "authorized by a key from before the content came back");
+        assert(await go.evaluate(el => el === document.activeElement), "focus lost after the check");
+        await arm();
+        await page.keyboard.press("Enter");
+        if (!await sent()) { await arm(); await page.keyboard.press("Enter"); }
+        // An isolated agent that started asks nothing else from the person, so it leaves the inbox.
+        await (start === "inbox" && state.startsWith("busy") ? page.getByText("Tudo em dia") : button("Parar consulta")).waitFor();
+        assert.equal(await sent(), 1);
+        await check();
+      }
+    }
+
+    // The inbox keeps the way to stop, as the tab does, when the window comes back and the reading takes long.
+    await open("request&tabs&quiet", narrow);
+    await inbox.click();
+    await allow.waitFor();
+    await checkout.check();
+    await arm();
+    await allow.click();
+    await button("Parar consulta").waitFor();
+    await page.evaluate(() => { window.opinion.hold(); window.dispatchEvent(new Event("focus")); });
+    await page.locator(".opinion-inbox").getByText("Conferindo acesso à consulta…").waitFor();
+    assert(!/cupom é aplicado/.test(await page.locator("body").innerText()));
+    await shot("22-parar-na-caixa-900");
+    await arm();
+    await page.locator(".inbox-focus").focus();
+    await page.keyboard.press("1");
+    assert.equal(await calls("consultation_cancel"), 0);
+    await button("Parar consulta").click();
+    await page.waitForFunction(() => window.__calls.consultation_cancel === 1);
+    await page.evaluate(() => window.opinion.release());
+    await page.getByText("Tudo em dia").waitFor();
+    await check();
+
+    // An answer that is already on the screen goes away when a link is lost, without focus, click or reload.
+    await open("request&tabs&twins&quiet", narrow);
+    await tab.click();
+    await twin.check();
+    await arm();
+    await allow.click();
+    await panel.getByText(/Nada foi escrito lá/).waitFor();
+    await set("answered");
+    const report = panel.locator(".opinion-report");
+    await report.getByText(/o total pode ficar negativo/).waitFor();
+    // It goes away before the answer of the check, and the keyboard keeps its place.
+    await report.focus();
+    await page.evaluate(() => { window.opinion.hold(); return window.opinion.changed(); });
+    await report.getByText("Conferindo acesso à consulta…").waitFor();
+    assert(!/total pode ficar|cupom é aplicado/.test(await page.locator("body").innerText()));
+    assert(await report.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => window.opinion.release());
+    await report.getByText(/o total pode ficar negativo/).waitFor();
+    assert(await report.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => { window.opinion.deny(); return window.opinion.changed(); });
+    await report.waitFor({ state: "detached" });
+    await panel.getByText(/conteúdo não está disponível/).waitFor();
+    assert(!/total pode ficar|cupom é aplicado/.test(await page.locator("body").innerText()));
+    assert.equal(await calls("notify_session"), 0);
+    await shot("17-vinculo-perdido-900");
   }
   console.log(personal ? "Maestro pessoal OK" : "ME.Maestro OK");
 } finally {

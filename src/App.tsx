@@ -63,8 +63,9 @@ import { commitPrefix, markCommitted, roundedMinutes, trackWork, workedMs } from
 import { prTitle, sendBlock } from "./lib/ship";
 import { EDITION } from "./lib/edition";
 import { useConsultations } from "./lib/useConsultations";
-import { opinionOf, opinionSignals } from "./lib/consultations";
+import { opinionOf, opinionSignals, tabPlace } from "./lib/consultations";
 import { OpinionPanel } from "./components/OpinionPanel";
+import type { OpinionTabs } from "./components/OpinionCard";
 import type { LeaveGuard } from "./components/PromptTemplates";
 import { PddHeader, PddPodium, PddProgress, PddSide } from "./components/PddPage";
 import { endsInterrupted, todoProgress } from "./lib/glance";
@@ -306,7 +307,7 @@ export default function App() {
   const [browserFor, setBrowserFor] = useState<string | null>(null);
   // Centro de cada tarefa: a aba na tela e os terminais do "+".
   const [centers, setCenters] = useState<Record<string, Center>>({});
-  const opinions = useConsultations(loaded, sessions, projects, settings);
+  const opinions = useConsultations(loaded, sessions, projects, settings, (id) => automationHeld.current || relaunching.current.has(id));
   const [revealOpinion, setRevealOpinion] = useState<string>();
   const [fileTabs, setFileTabs] = useState<Record<string, FileTab[]>>({});
   const fileTabsRef = useRef(fileTabs);
@@ -467,8 +468,8 @@ export default function App() {
       setSessions((prev) => prev.map((s) => (s.id === id ? trackWork(s, fn(s), Date.now()) : s)));
     const lastStatus = new Map<string, Session["status"]>();
     const unlisteners = [
-      getCurrentWindow().listen<{ id: string; data: string } & { launch: string }>("pty://output", ({ payload }) => {
-        writeToTerminal(payload.id, payload.data, payload.launch);
+      getCurrentWindow().listen<{ id: string; data: string; n?: number } & { launch: string }>("pty://output", ({ payload }) => {
+        writeToTerminal(payload.id, payload.data, payload.launch, payload.n);
         if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
         // Servidor local no terminal (do Claude ou do "+") vira atalho no Navegador.
         if (/localhost|127\.0\.0\.1|0\.0\.0\.0/.test(payload.data)) {
@@ -1959,6 +1960,15 @@ export default function App() {
     setView("sessions");
     show?.(id);
   };
+  const tabTitle = (s: Session) => taskTitle(s, meproCards, projects.find(x => x.id === s.projectId)?.name);
+  const opinionTabs: OpinionTabs = {
+    title: (id) => {
+      const s = sessions.find(x => x.id === id);
+      return s && tabTitle(s);
+    },
+    place: (id) => tabPlace(sessions, id, tabTitle),
+    open: (id) => openTask(id, showAgent),
+  };
   const openChanges = (id: string) => {
     openTask(id, (x) => openTab(x, "changes"));
     setChangesRequest((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
@@ -2358,6 +2368,7 @@ export default function App() {
           {inboxPage && (
             <Inbox
               opinions={opinions}
+              opinionTabs={opinionTabs}
               items={inbox}
               selected={inboxItem}
               onSelect={setInboxItem}
@@ -2731,7 +2742,7 @@ export default function App() {
             )}
           </div>
           {taskPage && current && currentTab === "opinion" && currentOpinion && (
-            <OpinionPanel key={current.id} tab={current.id} entry={currentOpinion} book={opinions.book} details={detailsOpen}
+            <OpinionPanel key={current.id} tab={current.id} entry={currentOpinion} book={opinions.book} tabs={opinionTabs} details={detailsOpen}
               reveal={revealOpinion} onReveal={() => setRevealOpinion(undefined)}
               paused={pause.held} broad={current.permissionMode === "bypassPermissions" || current.permissionMode === "auto"}
               onTerminal={() => newTerminal(current.id)} />

@@ -10,7 +10,7 @@ it("never logs consultation errors, even if transport includes private text", as
     if (cmd.startsWith("consultation_")) throw "private text";
     return undefined;
   });
-  for (const name of ["view", "confirm", "cancel", "retry", "recover", "tabs"])
+  for (const name of ["view", "review", "confirm", "cancel", "retry", "recover", "tabs"])
     await expect(invoke("consultation_" + name)).rejects.toBe("private text");
   expect(send.mock.calls.some(([cmd]) => cmd === "log_write")).toBe(false);
 });

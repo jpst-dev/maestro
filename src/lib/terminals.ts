@@ -5,14 +5,16 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "./diagnostics";
 import { isWebLink } from "./shortcuts";
 import { forgetDraft, noteTerminalData } from "./feedbackDelivery";
-import { composerDraft, promptSuggestion } from "./chat";
+import { composerDraft, composerText, promptSuggestion } from "./chat";
 import { onThemeChange } from "./theme";
 
 /**
  * Um terminal por sessão, guardado fora do React para manter o histórico
  * quando a aba é trocada ou o componente remonta.
  */
-type Entry = { launch: string; exited?: boolean; term: Terminal; fit: FitAddon; spawned: boolean; gpu: boolean; waiting?: boolean };
+type Entry = { launch: string; exited?: boolean; term: Terminal; fit: FitAddon; spawned: boolean; gpu: boolean; waiting?: boolean;
+  /** Até qual saída do Rust esta tela já mostra (a contagem de pty://output). */
+  shown?: number };
 
 const registry = new Map<string, Entry>();
 
@@ -91,6 +93,17 @@ export function terminalSuggestion(id: string): string | null {
 
 /** Texto digitado e não enviado na caixa do Claude (ver `composerDraft`). */
 export function terminalDraft(id: string, automatic = false): boolean | null {
+  const screen = composerRows(id);
+  return screen && composerDraft(screen.rows, automatic ? screen.cursorRow : undefined);
+}
+
+/** Tudo o que está na caixa do Claude (ver `composerText`). `null` = não deu para ler. */
+export function terminalDraftText(id: string): string | null {
+  const screen = composerRows(id);
+  return screen && composerText(screen.rows, screen.cursorRow);
+}
+
+function composerRows(id: string) {
   const term = registry.get(id)?.term;
   if (!term) return null;
   const buf = term.buffer.active;
@@ -99,15 +112,18 @@ export function terminalDraft(id: string, automatic = false): boolean | null {
     const line = buf.getLine(y);
     let typed = false;
     let cursor = false;
-    for (let x = 2; line && x < line.length; x++) {
+    let full = "";
+    for (let x = 0; line && x < line.length; x++) {
       const cell = line.getCell(x);
-      if (!cell?.getChars().trim() || cell.isDim()) continue;
+      // A segunda metade de um caractere largo não tem texto próprio.
+      if (cell?.getWidth()) full += cell.getChars().replace("\u00a0", " ") || " ";
+      if (x < 2 || !cell?.getChars().trim() || cell.isDim()) continue;
       if (cell.isInverse()) cursor = true;
       else typed = true;
     }
-    rows.push({ text: line?.translateToString(true) ?? "", typed, cursor });
+    rows.push({ text: line?.translateToString(true) ?? "", typed, cursor, full, wrapped: !!line?.isWrapped });
   }
-  return composerDraft(rows, automatic ? buf.cursorY : undefined);
+  return { rows, cursorRow: buf.cursorY };
 }
 
 export function getTerminal(id: string): Entry {
@@ -144,9 +160,17 @@ export function getTerminal(id: string): Entry {
 }
 
 /** O leitor pode entregar as últimas linhas depois do aviso de saída do processo. */
-export function writeToTerminal(id: string, data: string, launch: string) {
+export function writeToTerminal(id: string, data: string, launch: string, n?: number) {
   const entry = registry.get(id);
-  if (entry?.spawned && entry.launch === launch) entry.term.write(data);
+  if (!entry?.spawned || entry.launch !== launch) return;
+  // O xterm mostra depois: só conta quando o texto já está na tela.
+  if (n) entry.term.write(data, () => { entry.shown = n; });
+  else entry.term.write(data);
+}
+
+/** Até qual saída do terminal a tela já mostra. O Rust recusa o Enter se houver outra depois dela. */
+export function terminalShown(id: string): number {
+  return registry.get(id)?.shown ?? 0;
 }
 
 export function disposeTerminal(id: string) {

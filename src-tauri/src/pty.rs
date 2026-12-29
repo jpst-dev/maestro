@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -11,6 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::activity::{self, Activity, Usage};
+use crate::agent_requests::Refused;
 use crate::mcp_identity::Purpose;
 
 /// The PTY owns the lease and its files, including during partial startup.
@@ -167,6 +169,22 @@ impl Drop for Lifetime {
     }
 }
 
+impl PtyManager {
+    /// Writes for the person in the terminal of a tab, only while its agent is there and waits for nothing.
+    /// `last` decides with the terminal already held, and asks for its state again right before the text goes out.
+    pub fn type_for(&self, to: &crate::mcp_identity::Origin, last: crate::agent_consult::Last) -> Result<(), Refused> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let session = sessions.get_mut(&format!("{}:{}", to.scope.window, to.scope.tab))
+            .filter(|s| s.launch == to.scope.launch && s.lifetime.instance == to.instance).ok_or(Refused::Revoked)?;
+        if !session.automatic_ready() { return Err(Refused::NotReady); }
+        let text = last(session.touched, &|| {
+            if session.automatic_ready() { Ok(session.output.load(Ordering::SeqCst)) } else { Err(Refused::NotReady) }
+        })?;
+        session.touched = false;
+        session.writer.write_all(text.as_bytes()).and_then(|()| session.writer.flush()).map_err(|_| Refused::NotSent)
+    }
+}
+
 fn check_agent(edition: &str, codex: bool) -> Result<(), String> {
     if codex && edition != "com.claudeworkspace.app" {
         return Err("O Codex só está disponível na edição pessoal.".into());
@@ -201,6 +219,10 @@ struct Session {
     #[cfg_attr(not(windows), allow(dead_code))]
     usage: Option<crate::worktree_close::Usage>,
     ready: bool,
+    /// Algo foi escrito aqui depois do último texto que o Maestro escreveu pela pessoa.
+    touched: bool,
+    /// Quantas vezes o terminal mostrou algo. A tela recebe o mesmo número com cada saída.
+    output: Arc<AtomicU64>,
     coordinator: Option<String>,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
@@ -287,6 +309,8 @@ impl Drop for Opening<'_> {
 struct OutputEvent {
     id: String,
     data: String,
+    /// A contagem de `Session::output`. Os avisos do próprio Maestro não têm.
+    n: Option<u64>,
 }
 
 /// Linhas novas do histórico da conversa (`reset`: começou outra conversa).
@@ -494,13 +518,30 @@ pub fn ps51_native(s: &str) -> String {
     out
 }
 
-/// PowerShell 7 (`pwsh`) se estiver instalado; senão o Windows PowerShell.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 fn find_powershell() -> String {
-    let found = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file()))
-        .unwrap_or(false);
-    if found { "pwsh.exe".into() } else { "powershell.exe".into() }
+    powershell_from_path(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+#[cfg(windows)]
+fn powershell_from_path(paths: &std::ffi::OsStr) -> String {
+    use std::path::Path;
+    // Store activation can put the agent outside the tab's Job. Check both the
+    // execution alias and the resolved file, then pin the path for ConPTY.
+    let store = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"));
+    for dir in std::env::split_paths(paths) {
+        let exe = dir.join("pwsh.exe");
+        if exe.is_absolute() && !store(&exe) && exe.is_file()
+            && let Ok(target) = exe.canonicalize()
+            && !store(&target)
+            && let Some(path) = exe.to_str()
+        {
+            return path.to_owned();
+        }
+    }
+    std::env::var("SystemRoot")
+        .map(|root| format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .unwrap_or_else(|_| "powershell.exe".into())
 }
 
 /// Argumentos do `claude`: os extras das configurações, o arquivo de hooks
@@ -749,6 +790,17 @@ const PROFILE_LOADER: &str = r#"foreach ($__profilePath in @($PROFILE.AllUsersAl
     finally { $__profileRunner.Dispose() }
 }; "#;
 
+fn tab_env(cmd: &mut CommandBuilder, env: Option<HashMap<String, String>>, consult: bool, claude_mcp: Option<&str>) {
+    // Variáveis da receita do projeto (ex.: ME_HOME por worktree).
+    for (k, v) in env.unwrap_or_default() {
+        cmd.env(k, v);
+    }
+    // Backgrounding ends the turn needed for authorization and assessment.
+    if consult && claude_mcp.is_some() {
+        cmd.env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0");
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn pty_spawn(
@@ -815,7 +867,7 @@ pub fn pty_spawn(
     };
     let app = Target { window, launch: launch.clone() };
     let warn = |message: &str| {
-        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\x1b[2m{message}\x1b[0m\r\n") });
+        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\x1b[2m{message}\x1b[0m\r\n"), n: None });
     };
     let lease = port.and_then(|_| mcp.registry.lock().ok()?.issue(scope).ok());
     let instance = match &lease {
@@ -836,6 +888,7 @@ pub fn pty_spawn(
         external.retain(|e| e.github_base.is_none());
         warn("GitHub indisponível nesta aba. Confira a conexão e reabra a aba.");
     }
+    let mut claude_mcp = None;
     let mut cmd = match program {
         Some(p) => build_command(&cwd, &p.split_whitespace().map(String::from).collect::<Vec<_>>()),
         // Aba "+": só o terminal na pasta da sessão, sem o Claude.
@@ -871,7 +924,7 @@ pub fn pty_spawn(
             if resume.is_some() && resumed.is_none() {
                 let _ = app.emit(
                     "pty://output",
-                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into() },
+                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into(), n: None },
                 );
             }
             let prompt = match &resume { Some(r) => r.followup.clone(), None => prompt };
@@ -910,7 +963,7 @@ pub fn pty_spawn(
             let auto_mode = grant.as_ref().map(|g| &g.auto_mode);
             std::fs::write(&settings, activity::hooks_settings(user_sl.as_ref(), hook.as_ref(), auto_mode, consult)).map_err(|e| e.to_string())?;
             // MCP do app: o Claude da sessão pode abrir tarefas, ver sessões e ajustar receitas.
-            let mcp_file = endpoint.and_then(|(port, lease)| {
+            claude_mcp = endpoint.and_then(|(port, lease)| {
                 let config = crate::mcp::mcp_config(port, &lease.tools, &id, &external, github_header.as_deref());
                 let path = lifetime.save_mcp(config);
                 if path.is_none() { warn("MCP local indisponível. O terminal continua disponível."); }
@@ -933,14 +986,14 @@ pub fn pty_spawn(
             if resume.is_some() && resumed.is_none() {
                 let _ = app.emit(
                     "pty://output",
-                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into() },
+                    OutputEvent { id: id.clone(), data: "\x1b[2mA conversa anterior desta aba não foi encontrada. Abrindo uma nova.\x1b[0m\r\n".into(), n: None },
                 );
             }
             let prompt = match &resume { Some(r) => r.followup.clone(), None => prompt };
             let mut claude = claude_argv(
                 extra_args.as_deref().unwrap_or(""),
                 &settings.to_string_lossy(),
-                mcp_file.as_deref(),
+                claude_mcp.as_deref(),
                 None,
             );
             if let Some(r) = resumed {
@@ -963,16 +1016,14 @@ pub fn pty_spawn(
         }
     };
     let program = "o terminal da sessão";
-    // Variáveis da receita do projeto (ex.: ME_HOME por worktree).
-    for (k, v) in env.unwrap_or_default() {
-        cmd.env(k, v);
-    }
+    tab_env(&mut cmd, env, consult, claude_mcp.as_deref());
     cmd.env_remove(crate::codex::TOKEN_ENV);
     if codex.is_some() && let Some(l) = lease.as_ref() {
         cmd.env(crate::codex::TOKEN_ENV, &l.tools);
     }
     cmd.env("CLAUDE_WORKSPACE_EVENTS", hook_path(&events_file, cfg!(windows)));
     cmd.env("CLAUDE_WORKSPACE_STATUSLINE", hook_path(&status_line_file, cfg!(windows)));
+    let output = Arc::new(AtomicU64::new(0));
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     // Do not run a profile or CLI before attaching its PowerShell to the job.
@@ -1016,7 +1067,7 @@ pub fn pty_spawn(
         }
         lifetime.started();
         state.sessions.lock().unwrap().insert(key.clone(), Session {
-            usage: Some(usage), ready: false,
+            usage: Some(usage), ready: false, touched: false, output: output.clone(),
             coordinator: grant.as_ref().and_then(|g| g.coordinator.clone()).filter(|owner| owner != &id),
             #[cfg(windows)]
             job,
@@ -1072,7 +1123,7 @@ pub fn pty_spawn(
                         s.lifetime.state.revoke(&instance);
                         match manager.complete_stop(&key, s, Ok(()), false) {
                             Ok(()) => { let _ = app.emit("pty://exit", ExitEvent { id: id.clone() }); }
-                            Err(e) => { let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\r\n{e}\r\n") }); }
+                            Err(e) => { let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data: format!("\r\n{e}\r\n"), n: None }); }
                         }
                     }
                     break;
@@ -1147,7 +1198,9 @@ pub fn pty_spawn(
                 Ok(n) => {
                     let data = decode_chunk(&mut pending, &buf[..n]);
                     if !data.is_empty() {
-                        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data });
+                        // Antes do aviso: um Enter do Maestro não pode sair com a tela atrasada.
+                        let n = Some(output.fetch_add(1, Ordering::SeqCst) + 1);
+                        let _ = app.emit("pty://output", OutputEvent { id: id.clone(), data, n });
                     }
                 }
             }
@@ -1164,7 +1217,7 @@ pub fn pty_spawn(
             let result = s.child.wait().map(|_| ()).map_err(|e| e.to_string());
             match manager.complete_stop(&key, s, result, false) {
                 Ok(()) => { let _ = app.emit("pty://exit", ExitEvent { id }); }
-                Err(e) => { let _ = app.emit("pty://output", OutputEvent { id, data: format!("\r\n{e}\r\n") }); }
+                Err(e) => { let _ = app.emit("pty://output", OutputEvent { id, data: format!("\r\n{e}\r\n"), n: None }); }
             }
         }
     });
@@ -1187,6 +1240,8 @@ pub fn pty_write(window: tauri::WebviewWindow, launch: String, app: AppHandle, s
         if !s.automatic_ready() { return Err("Agente indisponível. Confira o terminal.".into()); }
         crate::automation_pause::check(&app)?;
     }
+    // O foco da aba não muda a caixa.
+    if data != "\x1b[I" && data != "\x1b[O" { s.touched = true; }
     s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
     s.writer.flush().map_err(|e| e.to_string())
 }
@@ -1318,9 +1373,33 @@ fn stop(s: &mut Session) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(all(test, windows))]
+#[path = "pty_windows_tests.rs"]
+mod windows_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_claude_tabs_offering_consultations_keep_mcp_in_the_foreground() {
+        let key = "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS";
+        let parent = std::env::var_os(key);
+        let claude = Some("mcp.json");
+        // Codex can also consult, but only a Claude tab gets a local MCP config file.
+        for (consult, config, expected) in [(false, claude, "30000"), (true, None, "30000"), (true, claude, "0")] {
+            let mut cmd = CommandBuilder::new("fixture");
+            tab_env(&mut cmd, Some(HashMap::from([(key.into(), "30000".into())])), consult, config);
+            assert_eq!(cmd.get_env(key), Some(std::ffi::OsStr::new(expected)));
+        }
+        let mut cmd = CommandBuilder::new("fixture");
+        cmd.env_remove(key);
+        tab_env(&mut cmd, None, false, None);
+        assert!(cmd.get_env(key).is_none());
+        tab_env(&mut cmd, None, true, claude);
+        assert_eq!(cmd.get_env(key), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(std::env::var_os(key), parent);
+    }
 
     #[test]
     fn spawn_rejects_codex_outside_personal() {
@@ -1357,7 +1436,13 @@ mod tests {
         guard.header(Purpose::GithubHeaders, helper).unwrap();
         let collision = guard.dir.join("mcp.json");
         std::fs::create_dir(&collision).unwrap();
-        assert!(guard.save_mcp("fake".into()).is_none());
+        let path = guard.save_mcp("fake".into());
+        assert!(path.is_none());
+        let key = "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS";
+        let mut cmd = CommandBuilder::new("fixture");
+        cmd.env_remove(key);
+        tab_env(&mut cmd, None, true, path.as_deref());
+        assert!(cmd.get_env(key).is_none(), "no consultation tools without the local MCP config");
         std::fs::remove_dir(collision).unwrap();
         assert!(!guard.dir.join("github.header").exists());
         let reg = state.registry.lock().unwrap();
@@ -1408,7 +1493,7 @@ mod tests {
         fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> { None }
     }
 
-    fn observe_kill(manager: &PtyManager) -> std::sync::mpsc::Receiver<(bool, bool)> {
+    pub(super) fn observe_kill(manager: &PtyManager) -> std::sync::mpsc::Receiver<(bool, bool)> {
         let state = crate::mcp::McpState::default();
         let lease = state.registry.lock().unwrap().issue(crate::mcp_identity::fake_scope("tab")).unwrap();
         let lifetime = Lifetime::new(state, &lease.origin.instance).unwrap();
@@ -1420,7 +1505,7 @@ mod tests {
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         let writer = pair.master.take_writer().unwrap();
         manager.sessions.lock().unwrap().insert("main:tab".into(), Session {
-            usage: None, ready: false, coordinator: None,
+            usage: None, ready: false, touched: false, output: Default::default(), coordinator: None,
             #[cfg(windows)]
             job: None,
             #[cfg(windows)]
@@ -1453,6 +1538,25 @@ mod tests {
         assert!(!session.automatic_ready());
         session.ready = false;
         assert!(!session.automatic_ready());
+    }
+
+    #[test]
+    fn writing_for_the_person_needs_the_same_opening_and_its_live_agent() {
+        let manager = PtyManager::default();
+        let _observed = observe_kill(&manager);
+        let instance = manager.sessions.lock().unwrap()["main:tab"].lifetime.instance.clone();
+        let mut to = crate::mcp_identity::Registry::default().issue(crate::mcp_identity::fake_scope("tab")).unwrap().origin;
+        let mut never = |_: bool, _: crate::agent_consult::Now| -> Result<String, Refused> { panic!("decided without a terminal") };
+        // The same tab, opened again.
+        to.scope.launch = "one".into();
+        assert_eq!(manager.type_for(&to, &mut never), Err(Refused::Revoked));
+        to.instance = instance;
+        to.scope.launch = "old".into();
+        assert_eq!(manager.type_for(&to, &mut never), Err(Refused::Revoked));
+        // The shell is there, but no CLI lives in it.
+        to.scope.launch = "one".into();
+        manager.sessions.lock().unwrap().get_mut("main:tab").unwrap().ready = true;
+        assert_eq!(manager.type_for(&to, &mut never), Err(Refused::NotReady));
     }
 
     #[cfg(windows)]

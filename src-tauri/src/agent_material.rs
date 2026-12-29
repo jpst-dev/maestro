@@ -1,5 +1,8 @@
 //! What a consulted agent may read: a temporary copy of the project, never the real folder. Git only
-//! lists the files. The bytes come from the disk, and nothing is written to the repository.
+//! lists the files for open questions. Exact reviews use the two sides of the authorized version.
+#[path = "agent_review.rs"]
+pub(crate) mod review;
+use std::sync::Arc;
 use crate::agent_requests::Cause;
 use crate::prepare::is_link;
 use std::{
@@ -134,6 +137,24 @@ enum Found {
     Gone,
     Out(Gap),
 }
+#[derive(Debug)]
+enum ReadFailure {
+    Gone,
+    Out(Gap),
+}
+impl From<std::io::Error> for ReadFailure {
+    fn from(error: std::io::Error) -> Self {
+        if error.kind() == ErrorKind::NotFound {
+            return Self::Gone;
+        }
+        // O_DIRECTORY can report a refused link as ENOTDIR instead of ELOOP.
+        #[cfg(unix)]
+        if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+            return Self::Out(Gap::Link);
+        }
+        Self::Out(Gap::Unreadable)
+    }
+}
 impl Source {
     pub fn open(root: &Path) -> std::io::Result<Self> {
         let root = root.canonicalize()?;
@@ -148,6 +169,19 @@ impl Source {
     }
     fn same(&self) -> bool {
         !is_link(&self.root) && identity(&self.root) == Some(self.id)
+    }
+    /// Git lists names relative to the session folder. Check its own components as far as the repository
+    /// boundary, so a checkout under a private tool's worktrees still works.
+    fn shareable(&self) -> Result<(), Cause> {
+        for dir in self.root.ancestors() {
+            if dir.file_name().and_then(|s| s.to_str()).is_some_and(secret) {
+                return Err(Cause::Material);
+            }
+            if dir.join(".git").try_exists().map_err(|_| Cause::Material)? {
+                break;
+            }
+        }
+        Ok(())
     }
     /// Keep the directory itself from being renamed or deleted until the pass ends.
     #[cfg(windows)]
@@ -171,55 +205,101 @@ impl Source {
             .map(|(at, _)| &path[..at])
             .find(|dir| *known.entry(dir).or_insert_with(|| is_link(&inside(&self.root, dir))))
     }
+    // Each open uses the parent we actually checked. A rename cannot redirect the next step.
+    #[cfg(unix)]
+    fn open_relative(&self, path: &str) -> std::io::Result<fs::File> {
+        use std::{
+            ffi::CString,
+            os::{
+                fd::{AsRawFd, FromRawFd},
+                unix::fs::{MetadataExt, OpenOptionsExt},
+            },
+        };
+
+        if !ordinary(path) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        const FLAGS: libc::c_int = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mut parent = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FLAGS | libc::O_DIRECTORY)
+            .open(&self.root)?;
+        let root = parent.metadata()?;
+        if (root.dev(), root.ino()) != self.id {
+            return Err(std::io::Error::other("folder changed"));
+        }
+        let mut parts = path.split('/').peekable();
+        while let Some(name) = parts.next() {
+            let name = CString::new(name)?;
+            let flags = FLAGS | if parts.peek().is_some() { libc::O_DIRECTORY } else { libc::O_NONBLOCK };
+            // SAFETY: parent and the single NUL-terminated component live through the call.
+            // No creation flags are used, so openat needs no mode argument.
+            let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: openat returned a new descriptor owned exclusively by this File.
+            parent = unsafe { fs::File::from_raw_fd(fd) };
+        }
+        Ok(parent)
+    }
     /// `middle` runs between reading and checking again. Only the tests use it.
     fn read(&self, path: &str, each: u64, middle: &dyn Fn()) -> Found {
+        match self.inspect(path, Some(each), middle) {
+            Ok((bytes, _)) => Found::Bytes(bytes),
+            Err(ReadFailure::Gone) => Found::Gone,
+            Err(ReadFailure::Out(gap)) => Found::Out(gap),
+        }
+    }
+    /// With no byte limit requested, inspect only the file's metadata, even for large Git indexes.
+    fn inspect(
+        &self,
+        path: &str,
+        each: Option<u64>,
+        middle: &dyn Fn(),
+    ) -> Result<(Vec<u8>, fs::Metadata), ReadFailure> {
         for _ in 0..3 {
-            match self.read_once(path, each, middle) {
-                Ok(Some(read)) => return read,
-                Ok(None) => (),
-                Err(e) if e.kind() == ErrorKind::NotFound => return Found::Gone,
-                Err(_) => return Found::Out(Gap::Unreadable),
+            #[cfg(windows)]
+            let mut file = {
+                use std::os::windows::fs::OpenOptionsExt;
+                let full = inside(&self.root, path);
+                if is_link(&full) {
+                    return Err(ReadFailure::Out(Gap::Link));
+                }
+                // Opens a link itself, if one takes the place of the file right now.
+                fs::OpenOptions::new().read(true).custom_flags(0x0020_0000).open(full)?
+            };
+            #[cfg(unix)]
+            let mut file = self.open_relative(path)?;
+            let before = file.metadata()?;
+            if !before.is_file() {
+                return Err(ReadFailure::Out(Gap::Link));
+            }
+            let Some(each) = each else {
+                return Ok((Vec::new(), before));
+            };
+            if before.len() > each {
+                return Err(ReadFailure::Out(Gap::Size));
+            }
+            let mut bytes = vec![];
+            file.by_ref().take(each + 1).read_to_end(&mut bytes)?;
+            middle();
+            let after = file.metadata()?;
+            if self.link(path).is_some() {
+                return Err(ReadFailure::Out(Gap::Link));
+            }
+            let still = before.len() == after.len() && before.modified()? == after.modified()?;
+            if still && bytes.len() as u64 == after.len() {
+                return Ok((bytes, after));
             }
         }
-        Found::Out(Gap::Changing)
-    }
-    /// `None` when it changed in the middle.
-    fn read_once(&self, path: &str, each: u64, middle: &dyn Fn()) -> std::io::Result<Option<Found>> {
-        let full = inside(&self.root, path);
-        if is_link(&full) {
-            return Ok(Some(Found::Out(Gap::Link)));
-        }
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            // Opens a link itself, if one takes the place of the file right now.
-            options.custom_flags(0x0020_0000);
-        }
-        let mut file = options.open(full)?;
-        let before = file.metadata()?;
-        if !before.is_file() {
-            return Ok(Some(Found::Out(Gap::Link)));
-        }
-        if before.len() > each {
-            return Ok(Some(Found::Out(Gap::Size)));
-        }
-        let mut bytes = vec![];
-        file.by_ref().take(each + 1).read_to_end(&mut bytes)?;
-        middle();
-        let after = file.metadata()?;
-        // A folder of the way may have become a link after the caller checked it.
-        if self.link(path).is_some() {
-            return Ok(Some(Found::Out(Gap::Link)));
-        }
-        let still = before.len() == after.len() && before.modified()? == after.modified()?;
-        Ok((still && bytes.len() as u64 == after.len()).then_some(Found::Bytes(bytes)))
+        Err(ReadFailure::Out(Gap::Changing))
     }
 }
 
 /// What would be copied. Nothing was copied yet, so refusing here costs nothing.
 pub struct Survey {
+    review: Option<Arc<review::Review>>,
     source: Source,
     files: Vec<String>,
     gaps: Gaps,
@@ -231,6 +311,18 @@ impl Survey {
         let source = Source::open(Path::new(&terms.root)).map_err(|_| Cause::Folder)?;
         if source.task(&terms.project) != terms.task {
             return Err(Cause::Moved);
+        }
+        if let Some(review) = &terms.review {
+            if review.files.is_empty() || review.matches(terms) != Some(true) {
+                return Err(Cause::Material);
+            }
+            return Ok(Self {
+                review: Some(review.clone()),
+                source,
+                files: vec![],
+                gaps: Gaps::new(),
+                limits: LIMITS,
+            });
         }
         Self::scan(source, LIMITS, alive)
     }
@@ -280,16 +372,7 @@ impl Survey {
     fn scan(source: Source, limits: Limits, alive: &dyn Fn() -> bool) -> Result<Self, Cause> {
         #[cfg(windows)]
         let _root = source.pin()?;
-        // Git lists names relative to the session folder. Check its own components as far as
-        // the repository boundary, so a checkout under a private tool's worktrees still works.
-        for dir in source.path().ancestors() {
-            if dir.file_name().and_then(|s| s.to_str()).is_some_and(secret) {
-                return Err(Cause::Material);
-            }
-            if dir.join(".git").try_exists().map_err(|_| Cause::Material)? {
-                break;
-            }
-        }
+        source.shareable()?;
         let (listed, mut gaps) = Self::listed(&source, alive)?;
         let mut known = HashMap::new();
         let mut files = vec![];
@@ -329,6 +412,7 @@ impl Survey {
             return Err(Cause::Material);
         }
         Ok(Self {
+            review: None,
             source,
             files,
             gaps,
@@ -346,6 +430,26 @@ impl Survey {
         let home = Home::new(base, name)?;
         let target = home.long.join("project");
         fs::create_dir(&target).map_err(|_| Cause::Material)?;
+        // For a review there is no second source of bytes, even when a file disappears.
+        if let Some(review) = self.review {
+            for (path, text) in &review.files {
+                if !alive() {
+                    return Err(Cause::Stopped);
+                }
+                let to = inside(&target, path);
+                fs::create_dir_all(to.parent().unwrap())
+                    .and_then(|()| fs::write(to, text))
+                    .map_err(|_| Cause::Material)?;
+            }
+            return Ok(Material {
+                source: self.source,
+                limits: self.limits,
+                files: review.files.keys().cloned().collect(),
+                review: Some(review),
+                gaps: self.gaps,
+                home,
+            });
+        }
         let mut files = BTreeSet::new();
         let mut bytes = 0;
         for path in &self.files {
@@ -394,6 +498,7 @@ impl Survey {
             return Err(Cause::Material);
         }
         Ok(Material {
+            review: None,
             source: self.source,
             limits: self.limits,
             files,
@@ -507,6 +612,7 @@ fn list(root: &Path, what: &[&str], alive: &dyn Fn() -> bool) -> Result<Vec<Stri
 }
 /// The copy that one consultation reads. Dropped only after the end of its processes is proven.
 pub struct Material {
+    review: Option<Arc<review::Review>>,
     source: Source,
     limits: Limits,
     files: BTreeSet<String>,
@@ -532,6 +638,10 @@ impl Material {
     }
     /// Whether the project no longer has what was read.
     pub fn changed(&self, path: &str) -> bool {
+        if let Some(review) = &self.review {
+            // The control checks the original version. These paths only exist in the copy.
+            return self.read(path).as_deref() != review.files.get(path).map(String::as_bytes);
+        }
         let now = match self.source.link(path) {
             None => self.source.read(path, self.limits.each, &|| ()),
             Some(_) => return true,

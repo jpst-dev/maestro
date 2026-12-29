@@ -179,7 +179,7 @@ impl ExternalMcp {
 
 /// Ferramentas oferecidas ao Claude. Os nomes ficam em inglês (padrão do
 /// MCP); as descrições, em português. `consult`: a consulta entre agentes está disponível.
-pub fn tools(consult: bool) -> Value {
+pub fn tools(consult: Option<Agent>) -> Value {
     let project = json!({ "type": "string", "description": "Nome ou caminho do projeto. Padrão: o projeto desta sessão." });
     let mut tools = json!([
         {
@@ -291,8 +291,8 @@ pub fn tools(consult: bool) -> Value {
             "inputSchema": { "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }
         }
     ]);
-    if consult {
-        tools.as_array_mut().unwrap().push(crate::agent_consult::tool());
+    if let Some(agent) = consult {
+        tools.as_array_mut().unwrap().extend(crate::agent_consult::tools(agent));
     }
     tools
 }
@@ -321,18 +321,22 @@ pub fn quebrar_pi(card: &str) -> String {
 
 /// Responde uma mensagem JSON-RPC. `call` executa uma ferramenta e devolve
 /// (sucesso, texto). Notificações não têm resposta (`None`).
-pub fn handle_rpc(msg: &Value, consult: bool, call: impl FnOnce(&str, &Value) -> (bool, String)) -> Option<Value> {
+pub fn handle_rpc(msg: &Value, consult: Option<Agent>, call: impl FnOnce(&str, &Value) -> (bool, String)) -> Option<Value> {
     let id = msg.get("id").cloned()?;
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let ok = |result: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     match method {
         "initialize" => {
             let version = msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
+            let mut instructions = String::from("Ferramentas do Maestro, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees.");
+            if consult.is_some() {
+                instructions.push_str(" Quando a mensagem for “Atenda a consulta do Maestro”, com ou sem código, chame get_agent_request e responda no mesmo turno com reply_agent. O código só identifica o pedido.");
+            }
             ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {}, "prompts": {} },
                 "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Ferramentas do Maestro, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees."
+                "instructions": instructions
             }))
         }
         "ping" => ok(json!({})),
@@ -419,16 +423,20 @@ pub(crate) fn serve(server: Arc<tiny_http::Server>, state: McpState, call: ToolC
             let Ok(mut msg) = serde_json::from_str::<Value>(&body) else { return respond(req, 400, None) };
             if !origin.active() { return respond(req, 401, None); }
             if purpose == Purpose::Hooks {
+                let answer = state.consultations.hear(&origin, &msg);
                 // A consulta a outro agente fica fora do arquivo de eventos e da tela. Um pedido de
                 // permissão dela é respondido no terminal.
                 let consultation = crate::agent_consult::scrub(&mut msg, origin.scope.agent)
                     && state.consultations.offers(&origin);
-                if crate::activity::append_event(&origin.instance, &msg.to_string()).is_err() { return respond(req, 400, None); }
+                // O código de uso único que o Maestro escreve na outra aba também não é guardado.
+                let mut stored = msg.clone();
+                state.consultations.conceal(&mut stored);
+                if crate::activity::append_event(&origin.instance, &stored.to_string()).is_err() { return respond(req, 400, None); }
                 if (consultation || origin.scope.agent == Agent::Codex) && msg["hook_event_name"] == "PermissionRequest" {
                     return respond(req, 200, None);
                 }
                 let decision = hook(&origin, &msg).filter(|_| origin.active());
-                return respond(req, 200, decision.and_then(|s| serde_json::from_str(&s).ok()));
+                return respond(req, 200, decision.and_then(|s| serde_json::from_str(&s).ok()).or(answer));
             }
             let consultations = &state.consultations;
             if msg["method"] == "notifications/cancelled" {
@@ -438,13 +446,19 @@ pub(crate) fn serve(server: Arc<tiny_http::Server>, state: McpState, call: ToolC
             let run = |tool: &str, args: &Value| match tool {
                 // Nunca passa pela tela, que só recebe o aviso de que algo mudou.
                 crate::agent_consult::TOOL => {
-                    let (answer, id) = consultations.ask(&origin, &msg["id"], args);
+                    let (answer, id) = consultations.ask(&origin, &msg["id"], args, &msg["params"]["_meta"]);
                     returning = id;
+                    answer
+                }
+                crate::agent_consult::GET => consultations.read(&origin, &msg["id"], args, &msg["params"]["_meta"]),
+                crate::agent_consult::REPLY => {
+                    let (answer, receipt) = consultations.reply(&origin, &msg["id"], args, &msg["params"]["_meta"]);
+                    returning = receipt;
                     answer
                 }
                 _ => call(&origin, tool, args),
             };
-            match handle_rpc(&msg, consultations.offers(&origin), run) {
+            match handle_rpc(&msg, consultations.offers(&origin).then_some(origin.scope.agent), run) {
                 Some(r) if let Some(id) = returning => {
                     // Request::respond treats a disconnected client as success. Keep write and
                     // flush errors for this answer, without recording its contents.
@@ -565,15 +579,43 @@ mod tests {
     use crate::mcp_identity::Lease;
 
     #[test]
+    fn consultation_instructions_only_in_enabled_sessions() {
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize"});
+        let instructions = |agent| handle_rpc(&init, agent, |_, _| unreachable!()).unwrap()["result"]["instructions"].clone();
+        let base = "Ferramentas do Maestro, o app onde esta sessão roda. Use para abrir tarefas/worktrees novas, ver as outras sessões e ajustar a receita de preparo das worktrees.";
+        assert_eq!(instructions(None), base);
+        let enabled = format!("{base} Quando a mensagem for “Atenda a consulta do Maestro”, com ou sem código, chame get_agent_request e responda no mesmo turno com reply_agent. O código só identifica o pedido.");
+        for agent in [Agent::Claude, Agent::Codex] {
+            assert_eq!(instructions(Some(agent)), enabled);
+        }
+    }
+
+    #[test]
+    fn consultation_metadata_only_loads_the_two_response_tools_up_front() {
+        let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        for agent in [Agent::Claude, Agent::Codex] {
+            let response = handle_rpc(&list, Some(agent), |_, _| unreachable!()).unwrap();
+            let tools = response["result"]["tools"].as_array().unwrap();
+            let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+            assert!(tool("ask_agent").get("_meta").is_none());
+            for name in ["get_agent_request", "reply_agent"] {
+                assert_eq!(tool(name)["_meta"], json!({
+                    "anthropic/maxResultSizeChars": 500_000, "anthropic/alwaysLoad": true
+                }), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn protocolo_basico() {
         let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}});
-        let r = handle_rpc(&init, false, |_, _| unreachable!()).unwrap();
+        let r = handle_rpc(&init, None, |_, _| unreachable!()).unwrap();
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(r["result"]["serverInfo"]["name"], SERVER_NAME);
 
-        assert!(handle_rpc(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}), false, |_, _| unreachable!()).is_none());
+        assert!(handle_rpc(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}), None, |_, _| unreachable!()).is_none());
 
-        let list = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), false, |_, _| unreachable!()).unwrap();
+        let list = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), None, |_, _| unreachable!()).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["list_projects", "list_sessions", "read_session", "send_to_session", "commit_info", "mepro_comment", "mr_reply", "close_task", "create_task", "add_project", "get_recipe", "save_recipe", "rename_session"]);
         let tools = list["result"]["tools"].as_array().unwrap();
@@ -582,29 +624,31 @@ mod tests {
             assert_eq!(schema["type"], "object");
             assert!(schema.get("oneOf").is_none());
         }
-        let on = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), true, |_, _| unreachable!()).unwrap();
+        let on = handle_rpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), Some(Agent::Claude), |_, _| unreachable!()).unwrap();
         let on = on["result"]["tools"].as_array().unwrap();
-        assert_eq!((on.len(), &on[..tools.len()]), (tools.len() + 1, &tools[..]));
+        assert_eq!((on.len(), &on[..tools.len()]), (tools.len() + 3, &tools[..]));
+        let names: Vec<_> = on[tools.len()..].iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, crate::agent_consult::TOOLS);
         assert_eq!((&on[tools.len()]["name"], &on[tools.len()]["inputSchema"]["type"]), (&json!("ask_agent"), &json!("object")));
         let create = &tools.iter().find(|t| t["name"] == "create_task").unwrap()["inputSchema"]["properties"];
         assert!(create["base"]["description"].as_str().unwrap().contains("branch padrão do remoto"));
         assert!(create["bug"]["description"].as_str().unwrap().contains("tarefa do projeto sob o Bug"));
 
-        let prompts = handle_rpc(&json!({"jsonrpc":"2.0","id":5,"method":"prompts/list"}), false, |_, _| unreachable!()).unwrap();
+        let prompts = handle_rpc(&json!({"jsonrpc":"2.0","id":5,"method":"prompts/list"}), None, |_, _| unreachable!()).unwrap();
         assert_eq!(prompts["result"]["prompts"][0]["name"], "quebrar-pi");
-        let got = handle_rpc(&json!({"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"quebrar-pi","arguments":{"card":" pi-6024 "}}}), false, |_, _| unreachable!()).unwrap();
+        let got = handle_rpc(&json!({"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"quebrar-pi","arguments":{"card":" pi-6024 "}}}), None, |_, _| unreachable!()).unwrap();
         let text = got["result"]["messages"][0]["content"]["text"].as_str().unwrap();
         assert!(text.starts_with("Vamos quebrar PI-6024 em tarefas"), "{text}");
         assert!(text.contains("[repo] [camada] descrição") && text.contains("create_task"));
-        let bad = handle_rpc(&json!({"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"x"}}), false, |_, _| unreachable!()).unwrap();
+        let bad = handle_rpc(&json!({"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"x"}}), None, |_, _| unreachable!()).unwrap();
         assert!(bad["error"].is_object());
 
         let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rename_session","arguments":{"title":"x"}}});
-        let r = handle_rpc(&call, false, |name, args| (name == "rename_session" && args["title"] == "x", "ok".into())).unwrap();
+        let r = handle_rpc(&call, None, |name, args| (name == "rename_session" && args["title"] == "x", "ok".into())).unwrap();
         assert_eq!(r["result"]["isError"], false);
         assert_eq!(r["result"]["content"][0]["text"], "ok");
 
-        let r = handle_rpc(&json!({"jsonrpc":"2.0","id":4,"method":"outro"}), false, |_, _| unreachable!()).unwrap();
+        let r = handle_rpc(&json!({"jsonrpc":"2.0","id":4,"method":"outro"}), None, |_, _| unreachable!()).unwrap();
         assert_eq!(r["error"]["code"], -32601);
     }
 
@@ -620,7 +664,7 @@ mod tests {
         let origin = test_lease(&McpState::default()).origin;
         let mut late = None;
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_project"}});
-        let reply = handle_rpc(&call, false, |_, _| {
+        let reply = handle_rpc(&call, None, |_, _| {
             dispatch(&pending, &origin, 1, Duration::ZERO, || {
                 late = pending.lock().unwrap().get(&1).map(|p| p.tx.clone());
                 true

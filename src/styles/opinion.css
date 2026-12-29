@@ -22,10 +22,15 @@
 .opinion-terms dt, .opinion-terms dd span { color: var(--text-secondary); }
 .opinion-terms dd { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
 .opinion-terms dd.mono { font-size: var(--text-sm); }
+.opinion-box .choices { margin: 0; min-width: 0; }
+.opinion-box .choice { padding-block: var(--space-2); }
+.opinion-box .choice:has(input:disabled) { opacity: .6; cursor: default; }
+.opinion-place { overflow-wrap: anywhere; }
 .opinion-actions, .opinion-record { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .opinion-record > p { flex: 1 1 100%; }
 .opinion-actions .btn { min-height: var(--control-md); }
 .opinion-box > .btn { align-self: flex-start; }
+.opinion-box .btn.btn-attention[aria-disabled="true"] { opacity: 0.5; cursor: default; filter: none; }
 .opinion-history, .opinion-report > details { border-top: 1px solid var(--border); padding-top: var(--space-4); }
 .opinion-history h4 { font-size: var(--text-md); color: var(--text); }
 .opinion-history time { font-variant-numeric: tabular-nums; }
@@ -53,3 +58,11 @@
   .task-tabs:has([data-tab="opinion"]) .task-tab { padding-inline: var(--space-1); }
   .task-tabs:has([data-tab="opinion"]) .task-tab > svg { display: none; }
 }
+.opinion-version { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.opinion-version select { min-width: 0; max-width: 100%; height: var(--control-md); background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius); padding-inline: var(--space-2); }
+.opinion-files summary { cursor: pointer; }
+.opinion-files pre { max-height: 14rem; overflow: auto; background: var(--bg); white-space: pre-wrap; padding: var(--space-2); margin: var(--space-1) 0; border-radius: var(--radius); font-size: var(--text-sm); }
+.opinion-files details + details, .opinion-files details > div { margin-top: var(--space-2); }
+.opinion-round { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.opinion-round + .opinion-round { border-top: 1px solid var(--border); padding-top: var(--space-4); }
+.opinion-round h4 { color: var(--text-secondary); font-size: var(--text-sm); }
