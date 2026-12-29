@@ -186,6 +186,12 @@ try {
     await page.locator(".incoming .mr-open").first().press("Enter");
     await page.locator(".review-stack").waitFor();
     assert.deepEqual(await overflow(), []);
+    // Com o trilho a 900 px, a lista cabe. Acima do limite da sobreposição,
+    // a lateral aberta deixa menos de 760 px e a revisão usa o seletor.
+    await page.locator(".review-files button").nth(1).click();
+    assert(await focused(page.locator(".review-file").nth(1)));
+    await page.setViewportSize({ width: 1001, height: 600 });
+    await page.locator(".sidebar:not([data-collapsed])").waitFor();
     await page.getByLabel("Ir para o arquivo").selectOption("1");
     assert(await focused(page.locator(".review-file").nth(1)));
     // Os Detalhes abrem por cima: o Esc fecha primeiro eles.

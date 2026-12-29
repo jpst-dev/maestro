@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { clamp, loadFlag, loadNumber, saveFlag } from "./layout";
+import { sidebarOverlay, clamp, loadFlag, loadNumber, saveFlag } from "./layout";
 
 const store = new Map<string, string>();
 beforeEach(() => {
@@ -11,6 +11,10 @@ beforeEach(() => {
 });
 
 describe("layout", () => {
+  it("sobrepõe a lateral só na janela pequena", () => {
+    expect([900, 1000, 1001, 1140, 1141, 1440].map(sidebarOverlay)).toEqual([true, true, false, false, false, false]);
+  });
+
   it("limita a largura", () => {
     expect(clamp(100, 220, 480)).toBe(220);
     expect(clamp(600, 220, 480)).toBe(480);

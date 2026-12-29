@@ -145,6 +145,8 @@ export function Inbox(p: InboxProps) {
   };
   const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
   onKey.current = (e) => {
+    // O listener da janela ainda recebe as teclas quando a lateral cobre a fila.
+    if (root.current?.closest("[inert]")) return;
     const t = e.target as HTMLElement | null;
     if (e.defaultPrevented || e.repeat && !/^(j|k|Arrow)/i.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
     // Com o foco na lateral, o número não responde uma pendência que a pessoa pode não estar olhando.

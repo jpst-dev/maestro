@@ -31,11 +31,15 @@ try {
     url.search = query;
     await page.goto(url.href);
     await page.locator(".task-header h1").waitFor();
+    const compact = page.viewportSize().width === 900;
+    if (compact) await page.getByRole("button", { name: "Mostrar a barra lateral" }).click();
+    if (compact) await group.locator(".story-toggle").first().waitFor();
     await maestro.click();
+    if (compact) await page.locator(".sidebar[data-collapsed]").waitFor();
     await page.locator(".pdd-header").waitFor();
     await page.locator(".chat-said").first().waitFor();
     // A conversa de exemplo e o estado chegam juntos; a árvore do PDD vem do ME.PRO.
-    await group.locator(".story-toggle").first().waitFor();
+    if (!compact) await group.locator(".story-toggle").first().waitFor();
   };
 
   await open("?demo");

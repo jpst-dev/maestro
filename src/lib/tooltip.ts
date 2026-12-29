@@ -82,12 +82,18 @@ export function installTooltips(doc: Document = document): void {
     if (!target) return;
     const text = target.getAttribute("data-tip");
     if (!text) { hide(); return; }
-    if (tip.textContent !== text) tip.textContent = text;
+    // O trilho fornece a prévia já renderizada. Nunca interpretar títulos ou branches como HTML.
+    const preview = target.querySelector(":scope > [data-tip-content] > .rail-preview");
+    if (preview) tip.replaceChildren(preview.cloneNode(true));
+    else if (tip.childElementCount || tip.textContent !== text) tip.textContent = text;
     tip.hidden = false;
     const r = target.getBoundingClientRect();
     const { width: w, height: h } = tip.getBoundingClientRect();
     const view = doc.documentElement;
-    const p = tipPosition(sideOf(target.getAttribute("data-tip-side")), r, w, h, view.clientWidth, view.clientHeight);
+    // Alinhar a prévia a 6 px da borda externa do trilho, inclusive com a árvore rolada.
+    const rail = preview && target.closest(".sidebar")?.getBoundingClientRect();
+    const anchor = rail ? { left: rail.left, top: r.top, width: rail.width + 6 - SIDE_GAP, height: r.height } : r;
+    const p = tipPosition(sideOf(target.getAttribute("data-tip-side")), anchor, w, h, view.clientWidth, view.clientHeight);
     tip.style.left = `${Math.round(p.left)}px`;
     tip.style.top = `${Math.round(p.top)}px`;
   }
@@ -133,7 +139,16 @@ export function installTooltips(doc: Document = document): void {
   doc.addEventListener("focusout", () => hide());
   doc.addEventListener("pointerdown", (e) => { muted = tipped(e.target); hide(); }, true);
   doc.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
-  doc.addEventListener("scroll", () => hide(), true);
+  doc.addEventListener("scroll", (e) => {
+    // Ao focar uma sessão fora da tela, o navegador rola o trilho depois do focusin.
+    // Deixar a dica pendente medir o botão na posição final. A já visível fecha normalmente.
+    if (tip.hidden && target?.matches(".rail-session:focus-visible") && e.target instanceof Element && e.target.contains(target)) {
+      const row = target.getBoundingClientRect();
+      const view = e.target.getBoundingClientRect();
+      if (row.top >= view.top && row.bottom <= view.bottom) return;
+    }
+    hide();
+  }, true);
   window.addEventListener("blur", () => hide());
   window.addEventListener("resize", () => hide());
 }

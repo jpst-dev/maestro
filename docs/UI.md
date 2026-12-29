@@ -139,7 +139,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
   iniciais do título) e o estado de cada
   sessão. Ctrl+Shift+L (⌘L) ou o botão no topo da barra alterna. Duplo clique na
   divisória volta a 280 px; setas mexem 16 px (Shift: 64). O trilho segue a
-  ordem da árvore. A barra inferior permanece inteira nos dois modos.
+  ordem do agrupamento escolhido. Foco e mouse mostram título, projeto, situação,
+  MR ou PR e branch disponíveis. A barra inferior permanece inteira nos dois modos.
+  Até 1000 px, a lateral abre sobre a área do trilho e do conteúdo, preservando as
+  dimensões da conversa e de Detalhes. Escolher uma sessão recolhe a lateral.
+  Esc ou clique fora fecha a sobreposição sem trocar de tarefa.
 - **Lista de arquivos** e **Detalhes:** mesmas divisórias.
 - **Divisórias:** classe `.splitter`: linha de 1 px, área de pegar de 9 px e
   destaque `--accent` de 3 px no hover. Use `startDrag` de `src/lib/layout.ts`
@@ -176,13 +180,30 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Barra lateral:** de cima para baixo: marca e botão de recolher, Nova tarefa
   ao lado de Buscar (abre o Ctrl+K), linhas Precisa de você (com a contagem) / Tarefas /
   MRs (contagem cinza: `.nav-count[data-calm]`, não pede nada) / Cards / Automações,
-  a árvore e os projetos. Fundo `--selected` na linha escolhida, sem faixa.
+  a árvore e os projetos. Usar um traço interno de 2 px com recuo vertical de
+  8 px e fundo `--sidebar-current` na sessão atual ou no grupo fechado que a
+  contém. A borda de foco continua independente.
+- **Agrupamento de sessões.** O ME.Maestro abre em PDD e bug e também permite
+  agrupar por Projeto. A edição pessoal usa Projeto. A troca mantém a sessão,
+  inclusive ao separar subtarefas de projetos diferentes. Localizar abre só o
+  caminho até a sessão e foca a linha. Recolher ou expandir em lote preserva a
+  escolha das histórias e das paradas. Setas percorrem a árvore, Home e End
+  chegam aos extremos e F2 renomeia uma sessão comum, inclusive pelo trilho.
+  O rascunho acompanha a sessão quando a árvore desmonta. A prévia do trilho
+  reúne estado, título, frente, chave, projeto, MR ou PR e branch disponíveis.
+  Na sobreposição, o foco segue para a página ou seu botão no trilho. A fila
+  e as confirmações preservam o próprio foco.
 - **Árvore da lateral:** cada nível traz o número do card. PDD e Bug (`.work-toggle`): título em
-  cima, tipo e número embaixo; clicar só recolhe. História (`.story-toggle`): uma linha,
-  com o número na frente. Tarefa (`.session-row`, 42 px): `TaskGlyph`, título
+  cima, tipo e número embaixo. O Maestro mostra Coordenação na mesma linha.
+  História (`.story-toggle`) com título à esquerda e chave à direita.
+  Tarefa (`.session-row`, mínimo de 42 px) com ícone de estado, título
   (`taskTitle`, com as etiquetas `[Backend]` do card depois do nome, em cinza: `splitTags`), número (ou "Sem card") com o estado em uma ou duas palavras, e a
-  sigla do projeto à direita, que dá lugar ao "…" no hover. Grupo recolhido mostra quantas
-  precisam de você. Tarefa sem mexer há 3 dias, sem MR nem pedido (`isParked`), vai para
+  sigla do projeto à direita, que dá lugar ao "…" no hover. Evite repetir a sigla
+  em linhas do mesmo projeto. Na raiz fechada, mostre o total na segunda linha
+  e um único indicador à direita. Conte cada sessão uma vez, priorize os pedidos
+  em âmbar e depois as falhas em vermelho. Separe os números de pendências e
+  erros no nome acessível e na dica.
+  Tarefa sem mexer há 3 dias, sem MR nem pedido (`isParked`), vai para
   "N paradas há dias", no fim; a que está aberta fica na árvore. A seção Projetos
   começa fechada e guarda adicionar, editar, abrir a pasta, remover e Nova tarefa.
 - **Estado da tarefa:** vem de `taskState` (`lib/taskState`), que lê a mesma fila de

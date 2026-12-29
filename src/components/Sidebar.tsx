@@ -1,11 +1,12 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { isCodex } from "../lib/codex";
 import type { Project, Session } from "../types";
 import { statusLabel } from "../lib/attention";
 import { glanceOf, railLabel } from "../lib/glance";
 import { useNow } from "../lib/useNow";
-import { groupByWork, looseByProject, type WorkGroup } from "../lib/work";
-import { isParked, type TaskState } from "../lib/taskState";
+import { revealPath, sidebarSummary, sidebarTree, type SidebarGroup, type SidebarMode, type SidebarTree } from "../lib/sidebar";
+import type { WorkGroup } from "../lib/work";
+import type { TaskState } from "../lib/taskState";
 import { MAESTRO_PROJECT } from "../lib/maestro";
 import { splitTags, taskTitle } from "../lib/projects";
 import { taskKey, type MeproCard } from "../lib/mepro";
@@ -13,10 +14,14 @@ import { isMac, shortcutLabel } from "../lib/shortcuts";
 import { EDITION } from "../lib/edition";
 import { ActionMenu, ContextMenu, type MenuItem } from "./ActionMenu";
 import { Brand, MeMark } from "./Brand";
-import { AutomationIcon, BoardIcon, BugIcon, CardNavIcon, ChevronIcon, EditIcon, FolderIcon, InboxNavIcon, PauseIcon, PddIcon, PlusIcon, SearchIcon, SidebarIcon, StoryIcon } from "./Icons";
+import { PickMenu } from "./PickMenu";
+import {
+  AutomationIcon, BoardIcon, BranchIcon, BugIcon, CardNavIcon, ChatIcon, ChevronIcon, DropdownIcon,
+  EditIcon, FailIcon, FolderIcon, FolderOpenIcon, FoldGroupsIcon, InboxNavIcon, LocateIcon, PauseIcon,
+  PddIcon, PlusIcon, SearchIcon, SidebarIcon, SidebarPermissionIcon, SidebarQuestionIcon, SidebarReadyIcon,
+  UnfoldGroupsIcon,
+} from "./Icons";
 import { ProjectMenu } from "./ProjectMenu";
-import { Monogram } from "./Monogram";
-import { Ponto } from "./Ponto";
 import { TaskGlyph } from "./TaskGlyph";
 import { LOGO } from "../lib/logo";
 
@@ -39,6 +44,7 @@ type Props = {
   /** Página de Cards; ausente sem ME.PRO, sem Jira e sem issue em tarefa. */
   cardsPage?: { title: string; tracker: "ME.PRO" | "Jira"; count: number; open: boolean; onToggle: () => void };
   onSelect: (id: string) => void;
+  reviewLabel?: (id: string) => string | null;
   onRename: (id: string, title: string) => void;
   /** Opções da sessão (as mesmas do "…" do cabeçalho). */
   menuFor: (s: Session) => MenuItem[];
@@ -55,6 +61,8 @@ type Props = {
   boardOpen: boolean;
   onBoard: () => void;
   onToggle: () => void;
+  onRenameExpand: (expanded: boolean) => void;
+  renameExpanded?: boolean;
   /** Abre a busca do app (Ctrl+K). */
   onSearch: () => void;
   /** Recolhida: só um trilho com a sigla e o estado de cada sessão. */
@@ -76,28 +84,45 @@ function maestroBrief(g: WorkGroup, state: TaskState): string {
   return n === 0 ? "Nenhuma tarefa aberta" : n === 1 ? "Coordena 1 tarefa" : `Coordena ${n} tarefas`;
 }
 
-const sessionsOf = (g: WorkGroup) => [...(g.maestro ? [g.maestro] : []), ...g.direct, ...g.stories.flatMap((h) => h.sessions)];
+const sidebarIcons: Partial<Record<TaskState["icon"], typeof ChatIcon>> = {
+  comments: ChatIcon, failed: FailIcon, permission: SidebarPermissionIcon,
+  question: SidebarQuestionIcon, ready: SidebarReadyIcon,
+};
 
-/**
- * A árvore da lateral: trabalhos e tarefas soltas de um lado, paradas há dias do
- * outro. A aba aberta nunca some da árvore, nem o maestro de um PDD com tarefa viva.
- */
-function sidebarTree(p: Props, now: number) {
-  const { sessions } = p;
-  const still = new Set(sessions.filter((s) => s.id !== p.selectedId && isParked(s, p.stateOf(s), now)).map((s) => s.id));
-  const alive = new Set(sessions.filter((s) => !still.has(s.id)).map((s) => s.work?.key));
-  for (const s of sessions) if (s.kind === "maestro" && alive.has(s.work?.key)) still.delete(s.id);
-  const live = (l: Session[]) => l.filter((s) => !still.has(s.id));
-  const groups = groupByWork(sessions, p.cards, p.trees, false);
-  const works = [...groups.pdds, ...groups.bugs]
-    .filter((g) => live(sessionsOf(g)).length > 0)
-    .map((g) => ({ ...g, direct: live(g.direct), stories: g.stories.map((h) => ({ ...h, sessions: live(h.sessions) })).filter((h) => h.sessions.length > 0 || h.toOpen > 0) }));
-  const loose = looseByProject(live(groups.loose));
-  return {
-    works,
-    loose: [...p.projects.flatMap((x) => loose.get(x.id) ?? [])],
-    parked: sessions.filter((s) => still.has(s.id)).sort((a, b) => (b.statusAt ?? 0) - (a.statusAt ?? 0)),
-  };
+function SidebarGlyph({ state }: { state: TaskState }) {
+  const Icon = sidebarIcons[state.icon];
+  return Icon
+    ? <span className="task-glyph" data-tone={state.tone} data-icon={state.icon} aria-hidden="true"><Icon /></span>
+    : <TaskGlyph state={state} />;
+}
+
+function ProjectMark({ project, rail = false }: { project: Project; rail?: boolean }) {
+  const color = project === MAESTRO_PROJECT ? (rail ? "#c4b5fd" : "var(--accent)") : project.color;
+  return <span aria-hidden="true" className="sidebar-mark" style={{ "--project-color": color } as React.CSSProperties}>{project.mono}</span>;
+}
+
+function focusRow(id: string, group = false) {
+  const key = group ? "data-group" : "data-session";
+  const el = document.querySelector<HTMLElement>(`.sidebar [${key}="${CSS.escape(id)}"]`);
+  el?.scrollIntoView({ block: "nearest" });
+  el?.focus({ preventScroll: true });
+}
+
+function navigate(e: React.KeyboardEvent<HTMLElement>) {
+  const el = e.target as HTMLElement;
+  const selector = ".tree-node, button.session-row, .tree-more, .rail-session, .project-list button.tree-heading";
+  if (!el.matches(selector) || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (el.hasAttribute("aria-expanded") && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
+    e.preventDefault();
+    if ((e.key === "ArrowRight") !== (el.getAttribute("aria-expanded") === "true")) el.click();
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const rows = [...e.currentTarget.querySelectorAll<HTMLElement>(selector)];
+  const i = rows.indexOf(el);
+  const next = e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : i + (e.key === "ArrowDown" ? 1 : -1);
+  rows[next]?.focus();
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -138,30 +163,104 @@ function SidebarTop({ open, onToggle }: { open: boolean; onToggle: () => void })
 
 export function Sidebar(p: Props) {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
-  const toggle = (id: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      localStorage.setItem("collapsedProjects", JSON.stringify([...next]));
-      return next;
-    });
+  const [mode, setMode] = useState<SidebarMode>(EDITION.mepro ? "work" : "project");
   const now = useNow();
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const cancelRename = useRef(false);
-  const startRename = (id: string) => {
-    cancelRename.current = false;
-    setRenaming(id);
+  const tree = sidebarTree(p, now, mode);
+  const { groups, parked } = tree;
+  const save = (next: Set<string>) => {
+    setCollapsed(next);
+    localStorage.setItem("collapsedProjects", JSON.stringify([...next]));
   };
-  const finishRename = (id: string, title: string) => {
-    if (!cancelRename.current && title.trim()) p.onRename(id, title.trim());
+  const toggle = (id: string) => {
+    const next = new Set(collapsed);
+    if (!next.delete(id)) next.add(id);
+    save(next);
+  };
+  const locate = (id: string) => {
+    save(revealPath(tree, id, collapsed));
+    requestAnimationFrame(() => focusRow(id));
+  };
+  const shut = groups.every(g => collapsed.has(g.key));
+  const foldAll = () => {
+    const next = new Set(collapsed);
+    for (const g of groups) {
+      if (shut) next.delete(g.key);
+      else next.add(g.key);
+    }
+    save(next);
+  };
+  const foldLabel = shut ? "Expandir grupos" : "Recolher grupos";
+  const showProject = (id: string) => {
+    const key = "p:" + id;
+    const next = new Set(collapsed);
+    next.delete(key);
+    next.delete("open:projects");
+    save(next);
+    setMode("project");
+    requestAnimationFrame(() => focusRow(key, true));
+  };
+  // A árvore desmonta ao passar para o trilho. O rascunho continua vinculado à sessão.
+  const [renaming, setRenaming] = useState<{ id: string; title: string; restored?: boolean; paused?: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (!p.railOnly || !renaming || renaming.paused) return;
+    if (!renaming.restored) setRenaming({ ...renaming, restored: true });
+    // Se a pessoa voltou à conversa, só retomar a edição com outro F2.
+    const pause = (e: FocusEvent) => {
+      if (e.target instanceof Element && !e.target.closest(".sidebar")) {
+        setRenaming(prev => prev && { ...prev, paused: true });
+      }
+    };
+    document.addEventListener("focusin", pause);
+    return () => document.removeEventListener("focusin", pause);
+  }, [p.railOnly, renaming]);
+  const restoreRow = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (renaming || !restoreRow.current) return;
+    focusRow(restoreRow.current);
+    restoreRow.current = null;
+  }, [renaming]);
+  const startRename = (id: string) => {
+    const session = p.sessions.find(s => s.id === id);
+    if (!session || session.kind === "maestro") return;
+    if (p.railOnly) {
+      save(revealPath(tree, id, collapsed));
+      p.onRenameExpand(true);
+    }
+    setRenaming(prev => prev?.id === id ? { ...prev, paused: false } : { id, title: session.title });
+  };
+  // O blur vem antes do clique. Manter o alvo no lugar até soltar o ponteiro,
+  // mesmo que a pessoa segure o botão por vários quadros.
+  const renamePress = useRef<"down" | "closing" | null>(null);
+  useLayoutEffect(() => {
+    if (!p.renameExpanded) return;
+    let frame = 0;
+    const down = () => { renamePress.current = "down"; };
+    const release = () => {
+      if (renamePress.current === "closing") frame = requestAnimationFrame(() => p.onRenameExpand(false));
+      renamePress.current = null;
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      renamePress.current = null;
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+    };
+  }, [p.renameExpanded, p.onRenameExpand]);
+  const finishRename = (id: string, title: string, key?: "Enter" | "Escape" | "Tab") => {
+    if (key) restoreRow.current = id;
+    if ((key === "Enter" || (key !== "Escape" && !renaming?.restored)) && title.trim()) p.onRename(id, title.trim());
     setRenaming(null);
+    if (!key && renamePress.current === "down") renamePress.current = "closing";
+    else p.onRenameExpand(false);
   };
   const [menuAt, setMenuAt] = useState<{ id: string; x: number; y: number } | null>(null);
 
-  if (p.railOnly) return <SidebarRail {...p} parkedOpen={collapsed.has("open:parked")} now={now} />;
-
   const projectOf = (s: Session) => (s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId));
-  const { works, loose, parked } = sidebarTree(p, now);
+
   const folded = (key: string) => collapsed.has(key);
   const parkedOpen = collapsed.has("open:parked");
   const projectsOpen = collapsed.has("open:projects");
@@ -172,28 +271,49 @@ export function Sidebar(p: Props) {
     ...p.menuFor(s),
   ];
 
+  const menu = (s: Session) => menuAt?.id === s.id && (
+    <ContextMenu label="Opções da sessão" items={sessionItems(s)} at={menuAt} onClose={() => setMenuAt(null)} />
+  );
+  const events = (s: Session) => ({
+    "data-session": s.id,
+    onClick: () => p.onSelect(s.id),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === "F2") {
+        e.preventDefault();
+        startRename(s.id);
+      }
+    },
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      setMenuAt({ id: s.id, x: e.clientX, y: e.clientY });
+    },
+  });
+
+  if (p.railOnly) return <SidebarRail {...p} parkedOpen={parkedOpen} tree={tree} events={events} menu={menu} />;
+
   /** Tarefa em duas linhas: o título e, embaixo, o número do card e como ela está. */
-  const row = (s: Session, work?: WorkGroup) => {
+  const row = (s: Session, work?: WorkGroup, showProjectMark = true) => {
     const proj = projectOf(s);
     const state = p.stateOf(s);
     const maestro = s.kind === "maestro";
     const title = !maestro ? taskTitle(s, p.cards, proj?.name) : work ? "Maestro" : `Maestro do ${s.work?.key ?? "PDD"}`;
-    const glyph = maestro ? <Ponto calm={state.icon === "paused" || state.icon === "exited"} size={18} /> : <TaskGlyph state={state} />;
-    if (s.id === renaming) return (
-      <div key={s.id} className="session-row" aria-current="page">
+    const glyph = <SidebarGlyph state={state} />;
+    if (s.id === renaming?.id && !renaming.paused) return (
+      <div key={s.id} className="session-row" aria-current={s.id === p.selectedId ? "page" : undefined}>
         {glyph}
         <input
           className="session-title"
           autoFocus
-          defaultValue={s.title}
+          value={renaming.title}
+          onChange={e => setRenaming({ ...renaming, title: e.currentTarget.value })}
           aria-label="Nome da sessão"
           onFocus={(e) => e.currentTarget.select()}
           onBlur={(e) => finishRename(s.id, e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") {
-              cancelRename.current = true;
-              e.currentTarget.blur();
+            if (e.key === "Enter" || e.key === "Escape" || (p.renameExpanded && e.key === "Tab")) {
+              e.preventDefault();
+              e.stopPropagation();
+              finishRename(s.id, e.currentTarget.value, e.key);
             }
           }}
         />
@@ -202,64 +322,92 @@ export function Sidebar(p: Props) {
     const { age } = glanceOf(s, now);
     const { name, tags } = splitTags(title);
     const key = taskKey(s);
-    const how = state.situation === "idle" ? statusLabel(s) : state.label;
+    const how = work && maestro && state.situation === "idle" ? maestroBrief(work, state) : state.situation === "idle" ? statusLabel(s) : state.label;
     return (
       <div key={s.id} className="session-row-wrap">
         <button
           type="button"
           className="session-row"
           data-kind={maestro ? "maestro" : undefined}
+          data-lead={maestro && !!work || undefined}
           aria-current={s.id === p.selectedId ? "page" : undefined}
+          aria-label={[name, tags, key, proj?.name, how].filter(Boolean).join(" · ")}
           title={[s.title, age ? `${how} · ${age}` : how, s.summary, s.branch, proj?.name].filter(Boolean).join("\n")}
-          onClick={() => p.onSelect(s.id)}
+          {...events(s)}
           onDoubleClick={() => startRename(s.id)}
-          onKeyDown={(e) => e.key === "F2" && startRename(s.id)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setMenuAt({ id: s.id, x: e.clientX, y: e.clientY });
-          }}
         >
           {glyph}
           <span className="session-main">
             <span className="session-name"><span className="session-title">{name}</span>{tags && <span className="session-tags">{tags}</span>}</span>
-            <span className="session-sub">
-              {!maestro && <span className={key ? "session-key mono" : "session-key"}>{key ?? "Sem card"}</span>}
+            {maestro && work ? <span className="session-coord">Coordenação</span> : <span className="session-sub">
+              {!maestro && <span className="session-key">{key ?? "Sem card"}</span>}
               {isCodex(s) && <span className="session-agent">Codex</span>}
-              <span className="session-brief" data-tone={state.tone}>{work && maestro ? maestroBrief(work, state) : state.brief}</span>
-            </span>
+              <span className="session-brief" data-tone={state.tone}>{state.brief}</span>
+            </span>}
           </span>
-          {!maestro && proj && <Monogram project={proj} size={18} />}
+          {!maestro && proj && showProjectMark && <ProjectMark project={proj} />}
         </button>
         <span className="session-actions">
           <ActionMenu label="Opções da sessão" tip="Opções da sessão" items={sessionItems(s)} />
         </span>
-        {menuAt?.id === s.id && <ContextMenu label="Opções da sessão" items={sessionItems(s)} at={menuAt} onClose={() => setMenuAt(null)} />}
+        {menu(s)}
       </div>
     );
   };
 
-  /** No grupo recolhido: quantas ali dentro precisam de você, e se a aba aberta é uma delas. */
-  const inside = (sessions: Session[]) => {
-    const n = sessions.filter((s) => p.stateOf(s).situation === "you").length;
-    return n > 0 && <span className="tree-count" role="img" aria-label={`${n} ${n === 1 ? "precisa" : "precisam"} de você`}>{n}</span>;
+  const summary = (items: Session[], closed: boolean, label: string) => {
+    const { total, holds, pending, errors, attention } = sidebarSummary(items, p.selectedId, p.stateOf);
+    const count = plural(total, "sessão", "sessões");
+    const requests = plural(pending, "precisa de você", "precisam de você");
+    const failures = plural(errors, "erro", "erros");
+    const name = [label, count, closed && holds && "Contém a sessão atual", closed && pending && requests, closed && errors && failures].filter(Boolean).join(" · ");
+    return {
+      attrs: { "aria-expanded": !closed, "aria-label": name, "data-holds": (closed && holds) || undefined, title: name },
+      count,
+      badge: closed && pending + errors > 0 && (
+        <span className="tree-count" aria-hidden="true" data-error={errors > 0 && !attention || undefined}>{pending + errors}</span>
+      ),
+    };
   };
-  const holds = (sessions: Session[]) => sessions.some((s) => s.id === p.selectedId) || undefined;
 
-  const workGroup = (g: WorkGroup) => {
+  const needsMonograms = (items: Session[]) => items.length === 1 || new Set(items.map(s => s.projectId)).size > 1;
+  const group = ({ key: groupKey, label: title, sessions, work: g, project, nested }: SidebarGroup) => {
+    const fold = folded(groupKey);
+    if (!g) {
+      const info = summary(sessions, fold, title);
+      return (
+        <section key={groupKey} className="work-group" aria-label={title}>
+          <button type="button" className="tree-node project-toggle" data-group={groupKey} {...info.attrs} onClick={() => toggle(groupKey)}>
+            <ChevronIcon open={!fold} />
+            {project ? <ProjectMark project={project} /> : <FolderIcon />}
+            <span className="work-name">
+              <span className="work-title">{title}</span>
+              {fold && <span className="work-kind">{info.count}</span>}
+            </span>
+            {info.badge}
+            {!fold && project && <span className="tree-total">{sessions.length}</span>}
+          </button>
+          {!fold && <div className="work-kids">{sessions.map(s => nested?.has(s.id)
+            ? <div key={s.id} className="subtask">{row(s)}</div>
+            : row(s, undefined, !project))}</div>}
+        </section>
+      );
+    }
     const { key, kind } = g.work;
     const type = kind === "pdd" ? "PDD" : "Bug";
-    const fold = folded(`w:${key}`);
-    const all = sessionsOf(g);
     const label = [type, key, g.title && `· ${g.title}`].filter(Boolean).join(" ");
+    const info = summary(sessions, fold, label);
+    const directMarks = needsMonograms(g.direct);
     return (
       <section key={key} className="work-group" data-work={kind} aria-label={label}>
-        <button type="button" className="tree-node work-toggle" aria-expanded={!fold} data-holds={fold ? holds(all) : undefined} title={label} onClick={() => toggle(`w:${key}`)}>
+        <button type="button" className="tree-node work-toggle" {...info.attrs} onClick={() => toggle(`w:${key}`)}>
           <ChevronIcon open={!fold} />
+          {kind === "pdd" ? <PddIcon /> : <BugIcon />}
           <span className="work-name">
             <span className="work-title">{g.title ?? key}</span>
-            <span className="work-kind">{kind === "pdd" ? <PddIcon /> : <BugIcon />} {type} <span className="mono">{key}</span></span>
+            <span className="work-kind">{type} {key}{fold && ` · ${info.count}`}</span>
           </span>
-          {fold && inside(all)}
+          {info.badge}
         </button>
         {!fold && (
           <div className="work-kids">
@@ -273,18 +421,20 @@ export function Sidebar(p: Props) {
             {g.stories.map((h) => {
               const hFold = folded(`h:${h.key}`);
               const hLabel = [`História ${h.key}`, h.title].filter(Boolean).join(" · ");
+              const story = summary(h.sessions, hFold, hLabel);
+              const marks = needsMonograms(h.sessions);
               return (
                 <div key={h.key} className="tree-story" role="group" aria-label={hLabel}>
-                  <button type="button" className="tree-node story-toggle" aria-expanded={!hFold} data-holds={hFold ? holds(h.sessions) : undefined} title={hLabel} onClick={() => toggle(`h:${h.key}`)}>
+                  <button type="button" className="tree-node story-toggle" {...story.attrs} onClick={() => toggle(`h:${h.key}`)}>
                     <ChevronIcon open={!hFold} />
-                    <StoryIcon />
-                    <span className="story-key mono">{h.key}</span>
-                    <span className="story-title">{h.title ?? ""}</span>
-                    {hFold && inside(h.sessions)}
+                    <span className="story-title">{h.title ?? h.key}</span>
+                    {h.title && <span className="story-key">{h.key}</span>}
+                    {hFold && <span className="tree-total">{h.sessions.length}</span>}
+                    {story.badge}
                   </button>
                   {!hFold && (
                     <div className="story-kids">
-                      {h.sessions.map((s) => row(s))}
+                      {h.sessions.map((s) => row(s, undefined, marks))}
                       {h.toOpen > 0 && (
                         <button type="button" className="tree-more" onClick={() => p.onOpenMaestro(key, h.key)} title={`Leva o pedido à conversa do maestro de ${key}`}>
                           <PlusIcon /> {h.split ? "Dividir em tarefas" : plural(h.toOpen, "tarefa para abrir", "tarefas para abrir")}
@@ -295,7 +445,7 @@ export function Sidebar(p: Props) {
                 </div>
               );
             })}
-            {g.direct.map((s) => row(s))}
+            {g.direct.map((s) => row(s, undefined, directMarks))}
           </div>
         )}
       </section>
@@ -303,7 +453,7 @@ export function Sidebar(p: Props) {
   };
 
   return (
-    <nav className="sidebar" aria-label="Projetos e sessões" style={p.width ? { width: p.width } : undefined}>
+    <nav onKeyDown={navigate} className="sidebar" aria-label="Projetos e sessões" style={p.width ? { width: p.width } : undefined}>
       <SidebarTop open onToggle={p.onToggle} />
 
       <div className="sidebar-quick">
@@ -353,16 +503,24 @@ export function Sidebar(p: Props) {
         </button>
       </div>
 
+      <div className="session-tools">
+        <strong>Sessões</strong>
+        {EDITION.mepro && (
+          <PickMenu label="Agrupar sessões" tip="Agrupar sessões" value={mode}
+            onPick={(id) => setMode(id === "project" ? "project" : "work")}
+            options={[{ id: "work", label: "PDD e bug", icon: <PddIcon /> }, { id: "project", label: "Projeto", icon: <FolderIcon /> }]}>
+            <span className="sr-only">Agrupar sessões por </span>{mode === "work" ? "PDD e bug" : "Projeto"}
+          </PickMenu>
+        )}
+        <button type="button" className="icon-btn" aria-label="Localizar sessão atual" data-tip="Localizar sessão atual"
+          disabled={!p.selectedId} onClick={() => p.selectedId && locate(p.selectedId)}><LocateIcon /></button>
+        <button type="button" className="icon-btn" aria-label={foldLabel} data-tip={foldLabel}
+          disabled={!groups.length} onClick={foldAll}>{shut ? <UnfoldGroupsIcon /> : <FoldGroupsIcon />}</button>
+      </div>
       <div className="project-list">
         {p.readNotice}
         {p.sessions.length === 0 && p.projects.length > 0 && <p className="muted small empty-filter">Nenhuma tarefa aberta.</p>}
-        {works.map(workGroup)}
-        {loose.length > 0 && (
-          <section className="tree-section" aria-label={EDITION.mepro ? "Tarefas sem PDD ou Bug" : "Em andamento"}>
-            <p className="tree-heading">{EDITION.mepro ? "Tarefas sem PDD ou Bug" : "Em andamento"}</p>
-            {loose.map(({ session, depth }) => depth ? <div key={session.id} className="subtask">{row(session)}</div> : row(session))}
-          </section>
-        )}
+        {groups.map(group)}
         {parked.length > 0 && (
           <section className="tree-section">
             <button type="button" className="tree-heading" aria-expanded={parkedOpen} onClick={() => toggle("open:parked")}>
@@ -371,6 +529,8 @@ export function Sidebar(p: Props) {
             {parkedOpen && parked.map((s) => row(s))}
           </section>
         )}
+      </div>
+      <div className="sidebar-projects">
         {p.projects.length === 0 ? (
           <button type="button" className="nav-row" onClick={p.onAddProject}>
             <FolderIcon /> Adicionar projeto
@@ -379,16 +539,15 @@ export function Sidebar(p: Props) {
           <section className="tree-section" aria-label="Projetos">
             <div className="projects-head">
               <button type="button" className="tree-heading" aria-expanded={projectsOpen} onClick={() => toggle("open:projects")}>
-                <ChevronIcon open={projectsOpen} /> Projetos <span className="tree-total">{p.projects.length}</span>
-              </button>
-              <button type="button" className="icon-btn" aria-label="Adicionar projeto" data-tip="Adicionar projeto" onClick={p.onAddProject}>
-                <PlusIcon />
+                <FolderOpenIcon /> Projetos <span className="tree-total">{p.projects.length}</span> <DropdownIcon />
               </button>
             </div>
             {projectsOpen && p.projects.map((proj) => (
               <div key={proj.id} className="project-row" title={proj.path}>
-                <Monogram project={proj} size={18} />
-                <span className="project-name">{proj.name}</span>
+                <ProjectMark project={proj} />
+                {p.sessions.some(s => s.projectId === proj.id && !parked.includes(s))
+                  ? <button type="button" className="project-name" aria-label={`Ver sessões de ${proj.name}`} onClick={() => showProject(proj.id)}>{proj.name}</button>
+                  : <span className="project-name">{proj.name}</span>}
                 <span className="project-actions">
                   <button type="button" className="icon-btn" aria-label={`Nova tarefa em ${proj.name}`} data-tip={`Nova tarefa em ${proj.name}`} onClick={() => p.onNewTaskIn(proj.id)}>
                     <PlusIcon />
@@ -403,6 +562,7 @@ export function Sidebar(p: Props) {
                 </span>
               </div>
             ))}
+            {projectsOpen && <button type="button" className="tree-heading" onClick={p.onAddProject}><PlusIcon /> Adicionar projeto</button>}
           </section>
         )}
       </div>
@@ -411,15 +571,19 @@ export function Sidebar(p: Props) {
 }
 
 /** Barra lateral recolhida: as páginas e uma sigla por tarefa na ordem da árvore. */
-function SidebarRail(p: Props & { parkedOpen: boolean; now: number }) {
-  const tree = sidebarTree(p, p.now);
-  const groups = [
-    ...tree.works.map((g) => ({ label: g.work.key, sessions: sessionsOf(g) })),
-    { label: "Outras tarefas", sessions: tree.loose.map((r) => r.session) },
-    { label: "Paradas há dias", sessions: p.parkedOpen ? tree.parked : [] },
-  ].filter((g) => g.sessions.length > 0);
+function SidebarRail(p: Props & {
+  parkedOpen: boolean;
+  tree: SidebarTree;
+  events: (s: Session) => React.ButtonHTMLAttributes<HTMLButtonElement>;
+  menu: (s: Session) => React.ReactNode;
+}) {
+  const groups = [...p.tree.groups];
+  if (p.parkedOpen && p.tree.parked.length) groups.push({ key: "parked", label: "Paradas há dias", sessions: p.tree.parked });
+  useLayoutEffect(() => {
+    document.querySelector('.rail-session[aria-current]')?.scrollIntoView({ block: "nearest" });
+  }, [p.selectedId]);
   return (
-    <nav className="sidebar" data-collapsed aria-label="Projetos e sessões">
+    <nav onKeyDown={navigate} className="sidebar" data-collapsed aria-label="Projetos e sessões">
       <SidebarTop open={false} onToggle={p.onToggle} />
       <button
         type="button"
@@ -456,27 +620,41 @@ function SidebarRail(p: Props & { parkedOpen: boolean; now: number }) {
         {p.automationsPaused ? <PauseIcon /> : <AutomationIcon />}
       </button>
       <div className="rail-scroll">
-        {groups.map(({ label, sessions }) => (
-          <div key={label} className="rail-group" role="group" aria-label={label}>
+        {groups.map(({ key, label, sessions }) => (
+          <div key={key} className="rail-group" role="group" aria-label={label}>
             {sessions.map((s) => {
               const state = p.stateOf(s);
               const proj = s.kind === "maestro" ? MAESTRO_PROJECT : p.projects.find((x) => x.id === s.projectId);
-              if (!proj) return null;
+              const title = taskTitle(s, p.cards, proj?.name);
+              const { name, tags } = splitTags(title);
+              const detail = [taskKey(s), proj?.name, p.reviewLabel?.(s.id)].filter(Boolean).join(" · ");
+              const tip = [title, detail, state.label, s.branch].filter(Boolean).join("\n");
               return (
-                <button
-                  key={s.id}
-                  type="button"
-                  className="rail-session"
-                  aria-current={s.id === p.selectedId ? "page" : undefined}
-                  aria-label={`${proj.name} · ${s.title}: ${state.label}`}
-                  data-tip={[`${proj.name} · ${s.title}`, state.label].join("\n")}
-                  data-tip-side="right"
-                  onClick={() => p.onSelect(s.id)}
-                >
-                  <Monogram project={proj} size={24} />
-                  <span className="rail-label mono" aria-hidden="true">{railLabel(s)}</span>
-                  {state.icon !== "ready" && <TaskGlyph state={state} />}
-                </button>
+                <div key={s.id}>
+                  <button
+                    {...p.events(s)}
+                    type="button"
+                    className="rail-session"
+                    aria-current={s.id === p.selectedId ? "page" : undefined}
+                    aria-label={`${proj?.name ?? "Projeto indisponível"} · ${s.title}: ${state.label}`}
+                    aria-description={tip}
+                    data-tip={tip}
+                    data-tip-side="right"
+                  >
+                    {proj ? <ProjectMark project={proj} rail /> : <FolderIcon />}
+                    <span className="rail-label mono" aria-hidden="true">{railLabel(s)}</span>
+                    <SidebarGlyph state={state} />
+                    <span hidden data-tip-content>
+                      <span className="rail-preview">
+                        <span><SidebarGlyph state={state} /><strong>{name}</strong>{tags && <b>{tags}</b>}</span>
+                        {detail && <small>{detail}</small>}
+                        <span className="rail-status">{state.label}</span>
+                        {s.branch && <small><BranchIcon />{s.branch}</small>}
+                      </span>
+                    </span>
+                  </button>
+                  {p.menu(s)}
+                </div>
               );
             })}
           </div>

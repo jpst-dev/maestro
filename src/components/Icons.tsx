@@ -25,6 +25,9 @@ import {
   Bot,
   Check,
   CircleHelp,
+  Circle,
+  MessageCircleQuestionMark,
+  ShieldQuestionMark,
   FilePen,
   FilePenLine,
   Hand,
@@ -53,6 +56,7 @@ import {
   Square,
   SquareTerminal,
   Wrench,
+  LocateFixed, ChevronsDownUp, ChevronsUpDown,
   ChevronDown,
   Code,
   Copy,
@@ -60,6 +64,7 @@ import {
   ExternalLink,
   Files,
   Folder,
+  FolderOpen,
   GitCompare,
   Maximize2,
   MessageSquare,
@@ -93,6 +98,10 @@ export const PlusIcon = make(Plus);
 export const AgentIcon = make(Bot);
 export const CloseIcon = make(X, 12);
 export const FolderIcon = make(Folder);
+export const SidebarQuestionIcon = make(MessageCircleQuestionMark, 14);
+export const SidebarPermissionIcon = make(ShieldQuestionMark, 14);
+export const SidebarReadyIcon = make(Circle, 14);
+export const FolderOpenIcon = make(FolderOpen, 14);
 export const TaskIcon = make(ClipboardList, 14);
 export const EditIcon = make(Pencil, 14);
 export const GearIcon = make(Settings);
@@ -132,6 +141,9 @@ export const StageDoneIcon = make(Check);
 export const ConversationIcon = make(MessageSquare);
 export const DiffIcon = make(FileDiff);
 export const FindingsIcon = make(ListChecks);
+export const LocateIcon = make(LocateFixed);
+export const FoldGroupsIcon = make(ChevronsDownUp);
+export const UnfoldGroupsIcon = make(ChevronsUpDown);
 export const DropdownIcon = make(ChevronDown, 14);
 export const TerminalIcon = make(SquareTerminal);
 export const ChatIcon = make(MessagesSquare);

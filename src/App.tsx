@@ -122,7 +122,7 @@ import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
 import { crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, AutomationIcon, BoardIcon, CardNavIcon, CloseIcon, CommentIcon, CopyIcon, FolderIcon, GearIcon, InboxNavIcon, LinkIcon, PauseIcon, PddIcon, PlayIcon, PlusIcon, ReportIcon, ThemeIcon } from "./components/Icons";
-import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, startDrag, storedFlag } from "./lib/layout";
+import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, sidebarOverlay, startDrag, storedFlag } from "./lib/layout";
 import type { MenuItem } from "./components/ActionMenu";
 
 // O editor só é baixado quando o painel de código abre pela primeira vez.
@@ -135,6 +135,10 @@ function restartSession(s: Session): Session {
     ...s, status: "paused", interrupted: false, prompt: null, context: null, tool: null, subagents: 0,
     error: null, grantRetry: undefined, grantOpening: undefined, restarts: (s.restarts ?? 0) + 1,
   };
+}
+
+function canRestoreFocus() {
+  return document.activeElement === document.body && !document.querySelector("dialog[open], [role=dialog], [role=alertdialog], .popover");
 }
 
 type ReadIssue = ReturnType<typeof meproReadError>;
@@ -207,12 +211,21 @@ export default function App() {
   const pause = useAutomationPause();
   const view = openedReview ? "review" : automationsOpen ? "automations" : baseView;
   const closeAutomations = () => {
+    setOverlayRail(true);
     setAutomationsOpen(false);
-    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".sidebar .nav-automations")?.focus());
+    // A volta da sobreposição para uma sessão tem tratamento comum após os efeitos do centro.
+    if (overlayOpen && baseView === "sessions" && current) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body && !document.querySelector("dialog[open], [role=alertdialog]")) {
+        document.querySelector<HTMLButtonElement>(".sidebar .nav-automations")?.focus();
+      }
+    });
   };
   // A seleção pode mudar ao fechar uma sessão em segundo plano.
   // Só uma navegação explícita deve sair da revisão e cancelar sua análise.
   const setView: typeof setBaseView = next => {
+    // Remover inert na mesma renderização que reativa a sessão, antes dos efeitos de foco.
+    if (next === "sessions") setOverlayRail(true);
     setAutomationsOpen(false);
     setReviewRoute(null);
     setBaseView(next);
@@ -1621,7 +1634,21 @@ export default function App() {
   useEffect(() => setLastReview(null), [visibleClaude]);
   /** Sai das Configurações, que perguntam antes se houver texto não salvo, e só então segue. */
   const leaveSettings = (then: () => void) => {
-    const go = () => { setSettingsOpen(false); setOnboardingOpen(false); then(); };
+    // Liberar o foco antes de mostrar o destino ou o aviso de alterações não salvas.
+    setOverlayRail(true);
+    const fromNav = (overlayOpen || renameExpanded) && document.activeElement?.closest(".sidebar-nav");
+    setRenameExpanded(false);
+    const go = () => {
+      setSettingsOpen(false);
+      setOnboardingOpen(false);
+      then();
+      // A fila e os diálogos escolhem o próprio foco. Nas outras páginas, seguir no trilho.
+      if (fromNav) requestAnimationFrame(() => {
+        if (canRestoreFocus()) {
+          document.querySelector<HTMLElement>(".sidebar[data-collapsed] > button[aria-pressed=true]")?.focus();
+        }
+      });
+    };
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
     else go();
   };
@@ -1714,6 +1741,14 @@ export default function App() {
   const [savedRail, setSavedRail] = useState(() => loadFlag("sidebarCollapsed"));
   // Na fila, em Tarefas e na tarefa, ganhar espaço sem mudar a escolha para as demais telas.
   const [narrowLists, setNarrowLists] = useState(() => window.innerWidth <= 1140);
+  const [overlayMode, setOverlayMode] = useState(() => sidebarOverlay(window.innerWidth));
+  const [overlayRail, setOverlayRail] = useState(true);
+  useEffect(() => {
+    const resize = () => setOverlayMode(sidebarOverlay(window.innerWidth));
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  useEffect(() => setOverlayRail(true), [overlayMode, view, pageOpen, selectedId, paletteOpen, dialogOpen]);
   const [listRail, setListRail] = useState(true);
   const [taskRail, setTaskRail] = useState(true);
   const [compactWidth, setCompactWidth] = useState<number | null>(null);
@@ -1733,7 +1768,7 @@ export default function App() {
   const compactRail = regularTask ? taskRail : listRail;
   const setCompactRail = regularTask ? setTaskRail : setListRail;
   const compactList = narrowLists && !pageOpen && (view === "inbox" || view === "board" || regularTask);
-  const detailsOpen = detailsChoice ?? (regularTask && currentTab === "chat" && compactList && compactRail && window.innerWidth >= 900 && storedFlag("detailsOpen") !== false);
+  const detailsOpen = detailsChoice ?? (regularTask && currentTab === "chat" && compactList && (overlayMode || compactRail) && window.innerWidth >= 900 && storedFlag("detailsOpen") !== false);
   const showDetails = (open: boolean) => {
     setDetailsOpen(open);
     if (window.innerWidth >= DETAILS.narrow) saveFlag("detailsOpen", open);
@@ -1819,19 +1854,55 @@ export default function App() {
     if (opened > was) patchCenter(id, (c) => selectTab(c, "changes"));
   };
 
-  const sidebarWidth = compactList ? compactWidth ?? savedWidth : savedWidth;
-  const setSidebarWidth = compactList ? setCompactWidth : setSavedWidth;
-  const sidebarCollapsed = compactList ? compactRail : savedRail;
-  const setSidebarCollapsed = compactList ? setCompactRail : setSavedRail;
+  const temporary = compactList || overlayMode;
+  const sidebarWidth = temporary ? compactWidth ?? savedWidth : savedWidth;
+  const setSidebarWidth = temporary ? setCompactWidth : setSavedWidth;
+  // F2 revela a árvore sem gravar uma escolha nova para a janela ou para a página.
+  const [renameExpanded, setRenameExpanded] = useState(false);
+  useEffect(() => setRenameExpanded(false), [overlayMode, compactList, view, pageOpen, selectedId, paletteOpen, dialogOpen]);
+  const sidebarCollapsed = !renameExpanded && (overlayMode ? overlayRail : compactList ? compactRail : savedRail);
+  const setSidebarCollapsed = overlayMode ? setOverlayRail : compactList ? setCompactRail : setSavedRail;
+  const overlayOpen = overlayMode && !sidebarCollapsed;
+  const centerRail = overlayMode || sidebarCollapsed;
   const setCollapsedSaved = (value: boolean) => {
+    setRenameExpanded(false);
     setSidebarCollapsed(value);
-    if (!compactList) saveFlag("sidebarCollapsed", value);
+    if (!temporary) saveFlag("sidebarCollapsed", value);
   };
-  const toggleSidebar = () => setCollapsedSaved(!sidebarCollapsed);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const toggleSidebar = () => {
+    const active = document.activeElement;
+    const inside = active instanceof HTMLElement && active.closest(".sidebar");
+    if (overlayMode && sidebarCollapsed) returnFocus.current = active instanceof HTMLElement && !inside ? active : null;
+    // Recolher durante F2 é uma interrupção. Devolver o foco ao Chat ou ao
+    // xterm aqui faria a edição parecer abandonada antes de qualquer escolha.
+    if (overlayOpen && active?.matches(".sidebar input")) returnFocus.current = null;
+    const collapse = !sidebarCollapsed;
+    setCollapsedSaved(collapse);
+    if (inside || overlayMode) requestAnimationFrame(() => {
+      // Uma linha escolhida depois do atalho tem prioridade sobre o topo.
+      if (document.activeElement !== document.body && document.activeElement !== active) return;
+      if (document.querySelector(".sidebar input, dialog[open], [role=dialog], [role=alertdialog], .popover")) return;
+      if (Boolean(document.querySelector(".sidebar[data-collapsed]")) !== collapse) return;
+      const target = overlayOpen && returnFocus.current?.isConnected ? returnFocus.current : document.querySelector<HTMLElement>(".sidebar-top button");
+      target?.focus();
+    });
+  };
+  useEffect(() => {
+    if (!overlayOpen) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".popover, dialog[open], .sidebar input")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSidebar();
+    };
+    window.addEventListener("keydown", close, true);
+    return () => window.removeEventListener("keydown", close, true);
+  }, [overlayOpen]);
   const resizeSidebar = (width: number) => {
     const next = clamp(width, SIDEBAR.min, SIDEBAR.max);
     setSidebarWidth(next);
-    if (!compactList) localStorage.setItem("sidebarWidth", String(next));
+    if (!temporary) localStorage.setItem("sidebarWidth", String(next));
   };
   const startSidebarDrag = (e: React.MouseEvent) => {
     const start = sidebarCollapsed ? 0 : sidebarWidth;
@@ -1856,7 +1927,7 @@ export default function App() {
     );
   };
 
-  const anyDialog = dialogOpen || paletteOpen || closing !== null || editingId !== null || pageOpen || importRoot !== null;
+  const anyDialog = dialogOpen || paletteOpen || closing !== null || editingId !== null || onboardingOpen || importRoot !== null;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
   useEffect(() => {
@@ -1869,6 +1940,7 @@ export default function App() {
         return;
       }
       if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
+      if (settingsOpen && !(overlayOpen && action.type === "toggle-sidebar" && !document.querySelector("dialog[open], [role=alertdialog], .popover"))) return;
       e.preventDefault();
       if (view === "review" || view === "automations") {
         if (action.type === "close-session") {
@@ -1991,6 +2063,19 @@ export default function App() {
     onSeen: (id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s))),
   };
   const taskPage = view === "sessions" && !pageOpen && !!current;
+  const wasOverlayOpen = useRef(false);
+  useEffect(() => {
+    const closed = wasOverlayOpen.current && !overlayOpen;
+    wasOverlayOpen.current = overlayOpen;
+    if (!closed || !overlayMode || !taskPage || anyDialog) return;
+    // O xterm agenda o foco no próximo quadro. Um pedido que interrompeu a digitação
+    // pode recusá-lo. Nesse caso, voltar à sessão no trilho sem focar nenhuma decisão.
+    const frame = requestAnimationFrame(() => {
+      if (!canRestoreFocus()) return;
+      document.querySelector<HTMLButtonElement>(".rail-session[aria-current]")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [overlayOpen, overlayMode, taskPage, anyDialog, selectedId]);
   // Página do PDD: a aba do maestro com as histórias e as tarefas dele.
   const maestro = current?.kind === "maestro" && current.work ? { session: current, key: current.work.key } : null;
   const pdd = maestro && pddPage(
@@ -2098,7 +2183,37 @@ export default function App() {
   };
   const sessionMenu: MenuItem[] = current ? menuFor(current) : [];
 
-  const newTask = (projectId: string | null, source: string | null = null) => leaveSettings(() => {
+  // A sobreposição e a troca de largura podem desmontar o botão. O diálogo só devolve
+  // o foco sozinho quando o botão original continua no documento.
+  type SidebarTrigger = "Buscar" | "Nova tarefa";
+  const sidebarDialog = useRef<{ dialog: "search" | "new"; trigger: SidebarTrigger } | null>(null);
+  useEffect(() => {
+    if (!paletteOpen && !dialogOpen) sidebarDialog.current = null;
+  }, [paletteOpen, dialogOpen]);
+  const restoreDialogFocus = (dialog: "search" | "new", sessionId?: string) => {
+    if (sidebarDialog.current?.dialog !== dialog) return;
+    const { trigger } = sidebarDialog.current;
+    sidebarDialog.current = null;
+    requestAnimationFrame(() => {
+      if (!canRestoreFocus()) return;
+      if (!sessionId) {
+        document.querySelector<HTMLButtonElement>(`.sidebar button[aria-label="${trigger}"]`)?.focus();
+        return;
+      }
+      // Escolher a mesma sessão não remonta o Chat nem reativa o xterm.
+      const row = document.querySelector<HTMLButtonElement>(".sidebar button[data-session][aria-current]");
+      if (row?.dataset.session !== sessionId) return;
+      const area = document.querySelector(".session-area");
+      if (area?.querySelector('.task-tab[data-tab="chat"][aria-selected=true]')) {
+        area.querySelector<HTMLTextAreaElement>(".chat-composer:not([data-locked]) textarea")?.focus();
+      } else if (area?.querySelector('.task-tab[data-tab="terminal"][aria-selected=true]')) {
+        Array.from(area.querySelectorAll<HTMLTextAreaElement>(".xterm-helper-textarea")).find(el => el.getClientRects().length)?.focus();
+      }
+      if (document.activeElement === document.body) row.focus();
+    });
+  };
+  const newTask = (projectId: string | null, source: string | null = null, trigger?: SidebarTrigger) => leaveSettings(() => {
+    sidebarDialog.current = trigger ? { dialog: "new", trigger } : null;
     setDialogProjectId(projectId);
     setDialogSource(source);
     setDialogOpen(true);
@@ -2107,8 +2222,8 @@ export default function App() {
   /** Ctrl+K: o que dá para achar e executar agora, com os dados que as páginas já têm. */
   const palette = () => {
     const mark = cardTracker === "ME.PRO" ? <MeMark size={14} /> : <CardNavIcon />;
-    const actions: (PaletteAction & { icon: ReactNode; run: () => void })[] = [
-      ...(projects.length ? [{ id: "new", label: "Nova tarefa", icon: <PlusIcon />, run: () => newTask(null) }] : []),
+    const actions: (PaletteAction & { icon: ReactNode; run: (trigger?: SidebarTrigger) => void })[] = [
+      ...(projects.length ? [{ id: "new", label: "Nova tarefa", icon: <PlusIcon />, run: (trigger?: SidebarTrigger) => newTask(null, null, trigger) }] : []),
       { id: "inbox", label: "Precisa de você", icon: <InboxNavIcon />, run: () => showInbox() },
       { id: "tasks", label: "Tarefas", icon: <BoardIcon />, run: () => showPage("board") },
       { id: "mrs", label: mrsTitle, icon: <Brand of={mrsMark} />, run: () => showPage("mrs") },
@@ -2146,12 +2261,17 @@ export default function App() {
       }
     };
     const pick = ({ kind, id }: PaletteItem) => {
+      // Um segundo diálogo herda o botão Buscar até o cancelamento dele.
+      const trigger = sidebarDialog.current?.trigger;
+      if ((kind === "task" || kind === "pdd") && taskPage && selectedId === id) restoreDialogFocus("search", id);
+      else if (kind === "mr" || kind === "card" || (kind === "action" && id.startsWith("theme-"))) restoreDialogFocus("search");
+      else sidebarDialog.current = null;
       switch (kind) {
         case "task": case "pdd": return leaveSettings(() => openTask(id));
         case "review": return openReview(id);
         case "mr": case "card": return void openUrl(urls.get(id)!);
-        case "new": return newTask(null, id);
-        case "action": return actions.find((a) => a.id === id)!.run();
+        case "new": return newTask(null, id, trigger);
+        case "action": return actions.find((a) => a.id === id)!.run(trigger);
       }
     };
     return (
@@ -2165,17 +2285,25 @@ export default function App() {
         placeholder={`Buscar tarefa, ${requestName} ou ação. Ou cole ${cardTracker === "ME.PRO" ? "um card" : "uma issue"}`}
         icon={icon}
         onPick={pick}
-        onClose={() => setPaletteOpen(false)}
+        onClose={() => {
+          setPaletteOpen(false);
+          restoreDialogFocus("search");
+        }}
       />
     );
   };
 
   const app = (
-    <div className="app">
+    <div className="app" data-sidebar-overlay={overlayOpen || undefined}>
+      {overlayOpen && <button type="button" className="sidebar-dismiss" aria-label="Fechar barra lateral" tabIndex={-1} onClick={toggleSidebar} />}
       <Sidebar
         readNotice={view === "sessions" || view === "inbox" ? readNotice : null}
         stateOf={(s) => states.get(s.id)!}
         railOnly={sidebarCollapsed}
+        reviewLabel={(id) => {
+          const cr = observedCr(mrs[id]);
+          return cr ? `${crKind(cr.provider)} ${crRef(cr)}` : null;
+        }}
         width={sidebarWidth}
         projects={projects}
         sessions={sessions}
@@ -2189,8 +2317,8 @@ export default function App() {
         onSelect={(id) => leaveSettings(() => openTask(id))}
         menuFor={menuFor}
         onRename={(id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)))}
-        onNewTask={() => newTask(null)}
-        onNewTaskIn={(projectId) => newTask(projectId)}
+        onNewTask={() => newTask(null, null, "Nova tarefa")}
+        onNewTaskIn={(projectId) => newTask(projectId, null, "Nova tarefa")}
         onAddProject={addProject}
         onEditProject={setEditingId}
         onRevealProject={(id) => {
@@ -2212,10 +2340,16 @@ export default function App() {
         boardOpen={view === "board" && !pageOpen}
         onBoard={toggleTasks}
         onToggle={toggleSidebar}
-        onSearch={() => setPaletteOpen(true)}
+        onRenameExpand={setRenameExpanded}
+        renameExpanded={renameExpanded}
+        onSearch={() => {
+          sidebarDialog.current = { dialog: "search", trigger: "Buscar" };
+          setPaletteOpen(true);
+        }}
       />
       <div
         className="splitter splitter-sidebar"
+        style={overlayOpen ? { left: sidebarWidth } : undefined}
         role="separator"
         aria-orientation="vertical"
         aria-label="Largura da barra lateral"
@@ -2238,7 +2372,7 @@ export default function App() {
         }}
       />
 
-      <div className="main-column">
+      <div className="main-column" inert={overlayOpen}>
         {/* Sem moldura do sistema: a faixa de cima arrasta a janela (duplo clique maximiza). Na tarefa e nas páginas novas, quem faz isso é o cabeçalho delas. */}
         {!taskPage && !inboxPage && !mrsPage && !cardsPage && !tasksPage && !automationsPage && !reviewPage && !pageOpen && <div className="topbar" data-tauri-drag-region>
           <span className="spacer" data-tauri-drag-region />
@@ -2274,7 +2408,7 @@ export default function App() {
             <SettingsDialog
               key={settingsStart.n}
               start={settingsStart.section}
-              railOnly={sidebarCollapsed}
+              railOnly={centerRail}
               projects={projects}
               onEditProject={setEditingId}
               onAddProject={addProject}
@@ -2313,7 +2447,7 @@ export default function App() {
 
           {onboardingOpen && !settingsOpen && (
             <Onboarding
-              railOnly={sidebarCollapsed}
+              railOnly={centerRail}
               settings={settings}
               onSettings={(next) => {
                 setSettings(next);
@@ -2338,7 +2472,7 @@ export default function App() {
           )}
 
           {/* Continua montada por baixo da revisão: ao voltar, a aba, o relatório e a linha estão onde ficaram. */}
-          {automationsOpen && !pageOpen && <Automations hidden={!automationsPage} railOnly={sidebarCollapsed} tab={automationsTab} onTab={setAutomationsTab}
+          {automationsOpen && !pageOpen && <Automations hidden={!automationsPage} railOnly={centerRail} tab={automationsTab} onTab={setAutomationsTab}
             pause={pause} agenda={agenda} create={createRule} onCreate={() => setCreateRule(false)}
             custom={{ projects, settings, schedule:incoming.schedule, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
             rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github), request: automationRequest })}
@@ -2365,7 +2499,7 @@ export default function App() {
           {incoming.current && reviewPage && <ReviewSession
             key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale,incoming.historyEpoch])}
             destination={typeof reviewRoute === "string" ? null : reviewRoute}
-            detailsOpen={detailsOpen} onDetails={showDetails} railOnly={sidebarCollapsed}
+            detailsOpen={detailsOpen} onDetails={showDetails} railOnly={centerRail}
             gitlab={incoming.reviewAccount} onInterrupted={setPublicationReceipt}
             inbox={incoming} mr={incoming.current} from={automationsOpen ? undefined : baseView === "board" ? "Tarefas" : baseView === "inbox" ? "Precisa de você" : baseView === "mrs" ? mrsTitle : baseView === "cards" ? cardsTitle : undefined}
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
@@ -2382,7 +2516,7 @@ export default function App() {
               trees={trees}
               stepsOf={stepsOf}
               working={sessions.filter((s) => s.status === "working").length}
-              railOnly={sidebarCollapsed}
+              railOnly={centerRail}
               lastFact={lastHistoryFact}
               notice={(tokenWarning || receipt) && (
                 <div className="inbox-notices">
@@ -2422,7 +2556,7 @@ export default function App() {
               refreshing={refreshing || loose.reading}
               onRefresh={() => { void refreshMrs(); void loose.read(); }}
               onConnect={() => openSettings("connections")}
-              railOnly={sidebarCollapsed}
+              railOnly={centerRail}
               readNotice={readNotice}
               onOpen={(id) => openTask(id)}
               onCard={hasCards ? (key) => { setAskedCard(key); openCards(); } : undefined}
@@ -2477,7 +2611,7 @@ export default function App() {
                 retryMepro();
               }}
               onConnect={() => openSettings("connections")}
-              railOnly={sidebarCollapsed}
+              railOnly={centerRail}
               readNotice={readNotice}
               read={readCard}
               publish={(key, body) => writeCard("mepro_comment", { key, body })}
@@ -2571,13 +2705,13 @@ export default function App() {
               archivedSignal={archivedSignal}
               onForget={forgetArchived}
               onHistory={(id) => (history.sessions[id] ? () => setHistoryOf({ id }) : undefined)}
-              railOnly={sidebarCollapsed}
+              railOnly={centerRail}
             />
           )}
 
           <div className="session-area" style={view !== "sessions" || pageOpen ? { display: "none" } : undefined}>
           {current && currentProject && (maestro ? (
-            <PddHeader pdd={maestro.key} title={meproCards[maestro.key]?.titulo ?? "Maestro do PDD"} status={meproCards[maestro.key]?.status ?? null} railOnly={sidebarCollapsed} />
+            <PddHeader pdd={maestro.key} title={meproCards[maestro.key]?.titulo ?? "Maestro do PDD"} status={meproCards[maestro.key]?.status ?? null} railOnly={centerRail} />
           ) : (
             <TaskHeader
               session={current}
@@ -2585,7 +2719,7 @@ export default function App() {
               title={taskTitle(current, meproCards, currentProject.name)}
               steps={steps}
               onStep={(step) => onStep(current, step)}
-              railOnly={sidebarCollapsed}
+              railOnly={centerRail}
             />
           ))}
           {/* Sem chave por sessão: os terminais continuam montados ao trocar de página. */}
@@ -2893,7 +3027,10 @@ export default function App() {
           maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}
           cardKeys={sessions.flatMap((s) => (s.kind !== "maestro" && s.card ? [s.card.key] : []))}
           investigations={sessions.flatMap((s) => (s.kind === "investigation" && s.work ? [s.work.key] : []))}
-          onCancel={() => setDialogOpen(false)}
+          onCancel={() => {
+            setDialogOpen(false);
+            restoreDialogFocus("new");
+          }}
         />
       )}
 
