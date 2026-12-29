@@ -1,10 +1,11 @@
 //! Exact reviews. Only the person can select a version. The preview itself is the material.
 use super::{Cause, Found, Gap, Identity, LIMITS, PATIENCE, Source, identity, inside, is_link, ordinary, output, secret};
 use crate::agent_requests::Terms;
+#[cfg(windows)]
+use std::io::ErrorKind;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::ErrorKind,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -46,18 +47,45 @@ struct Sign {
     /// It is behind a link, or could not be read. Nothing there was read.
     out: bool,
 }
-/// A folder that is known to be the right one. It and the folders on the way to each file stay where they are
-/// until the look ends, so no link takes their place in the middle.
+/// Windows pins the folders until the look ends. Unix opens each file relative to verified descriptors.
 struct Place {
     source: Source,
+    #[cfg(windows)]
     held: BTreeMap<String, Result<std::fs::File, ErrorKind>>,
 }
 impl Place {
+    #[cfg(unix)]
+    fn new(source: Source) -> Option<Self> {
+        source.same().then_some(Self { source })
+    }
+    #[cfg(windows)]
     fn new(source: Source) -> Option<Self> {
         let root = hold(&source.root).ok()?;
         let held = BTreeMap::from([(String::new(), Ok(root))]);
         source.same().then_some(Self { source, held })
     }
+    #[cfg(unix)]
+    fn sign(&mut self, path: &str, whole: bool) -> Sign {
+        use std::os::unix::fs::MetadataExt;
+
+        let out = Sign {
+            out: true,
+            ..Sign::default()
+        };
+        let (bytes, meta) = match self.source.inspect(path, whole.then_some(LIMITS.each), &|| ()) {
+            Ok(file) => file,
+            Err(super::ReadFailure::Gone) => return Sign::default(),
+            Err(super::ReadFailure::Out(_)) => return out,
+        };
+        let Ok(modified) = meta.modified() else { return out };
+        Sign {
+            text: whole.then_some(bytes),
+            saved: Some((meta.len(), modified)),
+            file: Some((meta.dev(), meta.ino())),
+            out: false,
+        }
+    }
+    #[cfg(windows)]
     fn sign(&mut self, path: &str, whole: bool) -> Sign {
         let out = Sign {
             out: true,
@@ -92,15 +120,13 @@ impl Place {
     }
 }
 /// Keeps a folder from being renamed or deleted. A link is refused.
+#[cfg(windows)]
 fn hold(dir: &Path) -> Result<std::fs::File, ErrorKind> {
+    use std::os::windows::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_SHARE_READ | FILE_SHARE_WRITE, then FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
-        options.share_mode(3).custom_flags(0x0220_0000);
-    }
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, then FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+    options.share_mode(3).custom_flags(0x0220_0000);
     let held = options.open(dir).map_err(|e| e.kind())?;
     if is_link(dir) { Err(ErrorKind::Other) } else { Ok(held) }
 }

@@ -600,6 +600,56 @@ fn a_folder_that_becomes_a_link_in_the_middle_of_the_copy_is_not_followed() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_restored_to_the_real_folder_during_read_cannot_supply_bytes() {
+    let p = Project::new("restored-folder");
+    p.write("src/a.js", "inside\n");
+    let source = Source::open(&p.root).unwrap();
+    let src = p.root.join("src");
+    let saved = p.root.with_file_name("saved");
+    let outside = p.root.with_file_name("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("a.js"), "outside\n").unwrap();
+    fs::rename(&src, &saved).unwrap();
+    junction(&src, &outside);
+
+    let read = source.read("src/a.js", 100, &|| {
+        fs::remove_file(&src).unwrap();
+        fs::rename(&saved, &src).unwrap();
+    });
+    assert!(matches!(read, Found::Out(Gap::Link)));
+    // With the link rejected at open time, the hook after the read must never run.
+    assert!(src.is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_rejects_a_different_root_at_the_same_path() {
+    let p = Project::new("new-root");
+    p.write("src/a.js", "inside\n");
+    let source = Source::open(&p.root).unwrap();
+    fs::rename(&p.root, p.root.with_file_name("original")).unwrap();
+    p.write("src/a.js", "replacement\n");
+    assert!(matches!(source.read("src/a.js", 100, &|| ()), Found::Out(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn reading_relative_to_the_source_distinguishes_missing_links_size_and_regular_files() {
+    let p = Project::new("relative-files");
+    p.write("src/a.js", "text");
+    let source = Source::open(&p.root).unwrap();
+    junction(&p.root.join("src/link"), &p.root.join("src/a.js"));
+    let read = |path, limit| source.read(path, limit, &|| ());
+    assert!(matches!(read("missing/a.js", 4), Found::Gone));
+    assert!(matches!(read("src/missing", 4), Found::Gone));
+    assert!(matches!(read("src/link", 4), Found::Out(Gap::Link)));
+    assert!(matches!(read("src", 4), Found::Out(Gap::Link)));
+    assert!(matches!(read("src/a.js", 3), Found::Out(Gap::Size)));
+    assert!(matches!(read("src/a.js", 4), Found::Bytes(bytes) if bytes == b"text"));
+}
+
 /// Windows does not rename a folder with an open file.
 #[cfg(unix)]
 #[test]
@@ -1219,6 +1269,46 @@ fn versioned_known_change_counts_even_when_the_rest_cannot_be_read() {
         drop(held);
         assert_eq!(still(&local), Some(true));
     }
+}
+
+#[test]
+fn versioned_mark_tracks_large_index_and_packed_refs_without_reading_their_contents() {
+    use std::io::Write;
+
+    let p = Project::new("mark-metadata");
+    p.write("x.ts", "export const total = 42;\n");
+    let terms = review_terms(&p, "x.ts", Kind::Local);
+    let mark = || terms.review.as_ref().unwrap().mark(&terms).unwrap();
+    for name in ["index", "packed-refs"] {
+        let mut file = fs::File::create(p.root.join(".git").join(name)).unwrap();
+        file.write_all(b"metadata only\n").unwrap();
+        let before = mark();
+        assert!(!before.holds("metadata only"));
+        file.set_len(LIMITS.each + 1).unwrap();
+        assert!(before != mark(), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_metadata_belongs_to_the_file_that_supplied_the_bytes() {
+    use std::os::unix::fs::MetadataExt;
+
+    let p = Project::new("read-metadata");
+    p.write("src/a.js", "original");
+    let source = Source::open(&p.root).unwrap();
+    let path = p.root.join("src/a.js");
+    let original = fs::metadata(&path).unwrap();
+    let (bytes, meta) = source
+        .inspect("src/a.js", Some(100), &|| {
+            fs::rename(&path, p.root.join("src/old.js")).unwrap();
+            p.write("src/a.js", "new");
+        })
+        .unwrap();
+    assert_eq!(bytes, b"original");
+    assert_eq!((meta.dev(), meta.ino()), (original.dev(), original.ino()));
+    assert_eq!(meta.len(), original.len());
+    assert_eq!(meta.modified().unwrap(), original.modified().unwrap());
 }
 
 #[test]
