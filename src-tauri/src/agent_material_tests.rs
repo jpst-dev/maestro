@@ -653,7 +653,9 @@ fn reading_holds_every_folder_on_the_way_and_then_lets_go() {
     let p = Project::new("held-folders");
     p.write("src/deep/a.js", "text");
     let source = Source::open(&p.root).unwrap();
-    let (src, deep) = (p.root.join("src"), p.root.join("src/deep"));
+    let src = p.root.join("src");
+    // Without a separator that mklink would take for an option.
+    let deep = src.join("deep");
     let read = source.read("src/deep/a.js", 100, &|| {
         for dir in [&src, &deep] {
             assert!(fs::rename(dir, dir.with_file_name("moved")).is_err());
