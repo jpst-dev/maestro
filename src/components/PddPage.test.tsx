@@ -18,9 +18,9 @@ const story = (over: Partial<PddStory> = {}): PddStory => ({ key: "LOJA-90", tit
 const page = (stories: PddStory[], over: Partial<PddPage> = {}): PddPage => ({ stories, tasks: 0, open: 0, you: 0, work: 0, qa: 0, ...over });
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
-it("o cabeçalho diz qual é o PDD e o status do card", () => {
+it("o cabeçalho mostra o título antes da chave do PDD e do status do card", () => {
   const html = renderToStaticMarkup(<PddHeader pdd="LOJA-9" title="Aprovação por nível" status="Em desenvolvimento" railOnly={false} />);
-  expect(text(html)).toContain("PDD LOJA-9 Aprovação por nível Em desenvolvimento");
+  expect(text(html)).toContain("Aprovação por nível PDD LOJA-9 Em desenvolvimento");
 });
 
 it("o topo da conversa conta as tarefas, sem mostrar o que é zero", () => {

@@ -359,9 +359,11 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 .center-panel { container: session-panel / inline-size; }
 .center-panel, .session-area, .session-body, .workspace-frame { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .center-panel, .workspace-frame { margin: 0 var(--space-2) var(--space-2) 0; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+.workspace-frame { border-color: color-mix(in srgb, var(--text) 12%, transparent); }
 .center-panel[data-framed] { margin: 0; border: none; border-radius: 0; background: transparent; }
 .session-area > .task-header { height: 56px; }
-.tasks .workspace-frame > .list-tools { padding-top: var(--space-2); }
+.tasks > .page-header:not([data-mac]) { padding-left: var(--space-4); }
+.tasks .workspace-frame > .list-tools { min-height: 48px; padding: var(--space-2) var(--space-4); }
 
 /* Estado vazio */
 .empty { flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); text-align: center; padding: var(--space-8); }
@@ -370,10 +372,14 @@ body[data-resizing] iframe, body[data-resizing] .terminals { pointer-events: non
 
 /* Barra inferior da janela, independente da largura da lateral. */
 .statusbar { display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: 0 var(--space-3) 0 var(--space-2); border-top: 1px solid var(--border); color: var(--muted); font-size: var(--text-xs); }
-.statusbar .icon-btn { height: var(--control-xs); }
-.statusbar .icon-btn + .statusbar-usage { border-left: 1px solid var(--border); padding-left: var(--space-3); }
+.statusbar .icon-btn { width: var(--control-xs); height: var(--control-xs); }
+.statusbar .icon-btn + .statusbar-usage::before { content: ""; width: 1px; height: 1.25em; margin-right: var(--space-1); background: var(--border-strong); }
+.statusbar-usage + .statusbar-usage { margin-left: var(--space-1); }
 .statusbar button:focus-visible { outline-offset: -2px; }
 .statusbar-working { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; font-variant-numeric: tabular-nums; }
+.statusbar-working .meter i:first-child { height: 45%; }
+.statusbar-working .meter i:nth-child(2) { height: 85%; }
+.statusbar-working .meter i:last-child { height: 60%; }
 .statusbar-usage { display: inline-flex; align-items: center; gap: var(--space-2); border-radius: var(--radius-xs); white-space: nowrap; cursor: default; }
 .statusbar-usage .usage-bar { width: 48px; }
 .statusbar-usage[data-level="warn"] .usage-limit-value { color: var(--attention-text); }

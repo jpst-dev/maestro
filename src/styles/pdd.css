@@ -1,11 +1,11 @@
 /* Página do PDD: a conversa do maestro no centro, as histórias ao lado e o Andamento das tarefas. */
 
-.pdd-header { gap: var(--space-3); }
-.pdd-header h1 { min-width: 0; }
-.pdd-crumb { display: inline-flex; align-items: center; gap: var(--space-2); flex-shrink: 0; color: var(--muted); font-size: var(--text-md); white-space: nowrap; }
-.pdd-crumb svg { width: 16px; height: 16px; }
-.pdd-crumb .mono { color: var(--text-secondary); font-size: var(--text-md); }
-.pdd-status { flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-md); text-overflow: ellipsis; white-space: nowrap; }
+.pdd-header .window-controls { margin-left: var(--space-2); }
+.pdd-header p { gap: calc(var(--space-2) + var(--space-0)); }
+.pdd-mark { display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent); }
+.pdd-mark svg { width: 19px; height: 19px; pointer-events: none; }
+.pdd-crumb { flex-shrink: 0; color: var(--accent); font-weight: 500; }
+.pdd-status { overflow: hidden; text-overflow: ellipsis; }
 .pdd-link svg { color: var(--muted); }
 
 /* ----- Conversa ----- */
@@ -114,5 +114,4 @@
   .pdd-track { padding-block: var(--space-2); }
   .pdd-line { height: 28px; }
 }
-@container session-panel (max-width: 820px) { .pdd-status { display: none; } }
 @container session-panel (max-width: 720px) { .pdd-link > span:not(.brand-mark), .pdd-link > svg, .grant-btn > span:not(.tab-dirty) { display: none; } }
