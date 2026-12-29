@@ -15,10 +15,14 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export function PddHeader({ pdd, title, status, railOnly }: { pdd: string; title: string; status: string | null; /** Barra lateral recolhida: no macOS, os botões da janela ficam por cima deste canto. */ railOnly: boolean }) {
   return (
     <header className="task-header pdd-header" data-tauri-drag-region data-mac={(isMac && railOnly) || undefined}>
-      <span className="pdd-crumb" data-tauri-drag-region><PddIcon /> PDD <span className="mono">{pdd}</span></span>
-      <h1 title={title} data-tauri-drag-region>{title}</h1>
-      {status && <span className="pdd-status" data-tauri-drag-region>{status}</span>}
-      <span className="spacer" data-tauri-drag-region />
+      <span className="pdd-mark" aria-hidden="true" data-tauri-drag-region><PddIcon /></span>
+      <div className="task-header-text" data-tauri-drag-region>
+        <h1 title={title} data-tauri-drag-region>{title}</h1>
+        <p data-tauri-drag-region>
+          <span className="pdd-crumb" data-tauri-drag-region>PDD {pdd}</span>
+          {status && <span className="pdd-status" data-tauri-drag-region>{status}</span>}
+        </p>
+      </div>
       {!isMac && <WindowControls />}
     </header>
   );
