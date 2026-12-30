@@ -14,7 +14,7 @@ import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { ModelMenu } from "./ModelMenu";
 import { ThreadList } from "./ThreadList";
 import { feedbacksFor, modeOf, type Feedback, type FeedbackModes } from "../lib/feedback";
-import { CloseIcon, FilesIcon, HistoryIcon, TodoIcon, PddIcon, DiffIcon, CheckIcon, CopyIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
+import { FilesIcon, HistoryIcon, TodoIcon, PddIcon, DiffIcon, CheckIcon, CopyIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, PullRequestIcon, RunningIcon } from "./Icons";
 import { footerShells, latestTodos } from "../lib/chat";
 import { terminalScreen } from "../lib/terminals";
 import { useChatItems, useTranscript } from "../lib/chatStore";
@@ -25,7 +25,6 @@ import { unread, type SessionLog } from "../lib/sessionHistory";
 import { SessionTimeline } from "./SessionHistory";
 
 type Props = {
-  onClose: () => void;
   onCode: (path: string, line: number) => void;
   /** O que o Maestro viu mudar nesta sessão. */
   history: SessionLog | undefined;
@@ -240,7 +239,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
 /**
  * Revisão e CI antes do plano. Dados do projeto recolhidos, modelo e contexto sempre à mão.
  */
-export function SessionSummary({ onClose, onCode, baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
+export function SessionSummary({ onCode, baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -605,10 +604,6 @@ export function SessionSummary({ onClose, onCode, baseDetails, showSummary, retr
 
   return (
     <div className="task-summary">
-      <div className="task-summary-head">
-        <h2>Detalhes</h2>
-        <button type="button" className="icon-btn" aria-label="Fechar detalhes" onClick={onClose}><CloseIcon /></button>
-      </div>
       {sections}
       <div className="task-summary-footer">
         {model}

@@ -72,9 +72,9 @@ export function PrivateRead({ entry, tab, book }: OpinionProps) {
 }
 
 /** Without the request, only the stop is left. */
-export function InboxOpinion({ item, ...props }: Omit<Item, "item"> & { item?: Consultation }) {
+export function InboxOpinion({ item, covered, ...props }: Omit<Item, "item"> & { item?: Consultation; covered?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  const ready = useOpinionAccess(ref, props);
+  const ready = useOpinionAccess(ref, props, covered);
   return <div className="opinion-inbox" ref={ref}>
     {ready && item ? <>
       <RecordNotice {...props} />

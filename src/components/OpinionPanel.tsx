@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { knownStop, opinionOf, type Cause, type Consultation, type ConsultationPage, type OpinionRound, type Refused } from "../lib/consultations";
 import { renderOpinion } from "../lib/markdown";
 import { OpinionBox, OpinionCard, PrivateRead, blockRepeat, RecordNotice, Terms, reviewNames, tabName, useOpinionAccess, type OpinionProps, type OpinionTabs } from "./OpinionCard";
@@ -146,25 +146,14 @@ function History({ page }: { page: ConsultationPage }) {
   );
 }
 
-export function OpinionPanel(props: OpinionProps & { onTerminal: () => void; details?: boolean; reveal?: string; onReveal?: () => void }) {
+export function OpinionPanel(props: OpinionProps & { onTerminal: () => void; covered?: boolean; reveal?: string; onReveal?: () => void }) {
   const { book, tab, entry, onTerminal } = props;
   const { page } = entry;
   const { running, result } = opinionOf(entry);
   const resultId = result?.id;
   const pane = useRef<HTMLElement>(null);
-  const [covered, setCovered] = useState(false);
+  const covered = !!props.covered;
   const ready = useOpinionAccess(pane, props, covered);
-  useLayoutEffect(() => {
-    const workspace = pane.current!.parentElement!;
-    const measure = () => {
-      const side = workspace.querySelector(".details");
-      setCovered(!!side && getComputedStyle(side).position === "absolute");
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(workspace);
-    return () => observer.disconnect();
-  }, [props.details]);
   useEffect(() => {
     if (!resultId || !ready || entry.hidden) return;
     const report = pane.current!.querySelector<HTMLElement>(".opinion-report");

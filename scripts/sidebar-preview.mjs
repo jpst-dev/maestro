@@ -143,7 +143,7 @@ try {
   // A sessão aberta e o texto pertencem à conversa, mesmo quando a árvore muda.
   await open(me ? "?demo" : "?vitrine");
   if (me) await row("PI-6034").click();
-  await page.locator('.task-tab[data-tab="chat"]').click();
+  await page.locator('.session-area [data-tab="chat"]').click();
   const draft = page.getByRole("textbox", { name: "Mensagem para o Claude" });
   await draft.fill("Rascunho da sessão atual");
   const active = page.locator('.session-row[aria-current]');
@@ -304,7 +304,7 @@ try {
   // F2 no trilho: o alvo precisa sobreviver até o mouse soltar, mesmo com um quadro entre os eventos.
   const otherSession = me ? "r7" : "v2";
   const nav = page.locator(".nav-attention");
-  const tabs = page.locator('.task-tab[data-tab="terminal"]');
+  const tabs = page.locator('.session-area [data-tab="terminal"]');
   const board = button("Tarefas");
   const searchButton = button("Buscar");
   const renamed = async (name) => {
@@ -315,7 +315,7 @@ try {
     await open(query);
     if (await currentRow.count()) await page.keyboard.press("Control+Shift+L");
     await railSession.click();
-    await page.locator('.task-tab[data-tab="chat"]').click();
+    await page.locator('.session-area [data-tab="chat"]').click();
     await draft.fill("Texto sem envio");
   };
   for (const width of [1440, 900]) {
@@ -442,7 +442,7 @@ try {
   console.log("Project dialog, theme and intercepted external link OK");
 
   await railSession.click();
-  await page.locator('.task-tab[data-tab="chat"]').click();
+  await page.locator('.session-area [data-tab="chat"]').click();
   await draft.fill("Busca sem envio");
   // Abrir a sobreposição a partir do Chat não significa abandonar a edição ao recolher.
   await draft.press("Control+Shift+L");
@@ -489,7 +489,7 @@ try {
   console.log("Dialog origins, search results, rapid focus and width boundaries OK");
   await open(query);
   await railSession.click();
-  const chat = page.locator('.task-tab[data-tab="chat"]');
+  const chat = page.locator('.session-area [data-tab="chat"]');
   await chat.click();
   const message = "Rascunho sem envio ao voltar à sessão";
   await draft.fill(message);
@@ -509,7 +509,7 @@ try {
     [".nav-attention", "E"], [".nav-automations", "W"],
   ];
   for (const mode of ["chat", "terminal"]) {
-    await page.locator(`.task-tab[data-tab="${mode}"]`).click();
+    await page.locator(`.session-area [data-tab="${mode}"]`).click();
     for (const [link, shortcut] of links) {
       const target = link.startsWith("[") ? button("Tarefas") : page.locator(link);
       for (const key of ["Enter", `Control+Shift+${shortcut}`]) {
@@ -659,7 +659,7 @@ try {
   await bar.getByRole("img", { name: /Limite de 5 horas: 0% usado.*Reiniciou/ }).waitFor();
   assert.equal(await usage.getAttribute("data-level"), "ok");
 
-  await page.locator('.task-tab[data-tab="terminal"]').click();
+  await page.locator('.session-area [data-tab="terminal"]').click();
   const settings = button("Configurações");
   await settings.press("Enter");
   await page.locator(".settings-nav").waitFor();
@@ -720,6 +720,8 @@ try {
     }, session);
     const card = page.locator(".session-area .chat-perm");
     await card.waitFor();
+    if (recent) assert(!await card.evaluate(el => el.contains(document.activeElement)));
+    else await card.and(page.locator(":focus")).waitFor();
     const actions = () => page.evaluate(() => [window.__calls.permission_respond ?? 0, window.__calls.pty_write ?? 0]);
     const before = await actions();
     await showSidebar();
@@ -733,8 +735,8 @@ try {
       await showSidebar();
       await target.press("Enter");
       await card.waitFor();
-      const expected = recent ? railSession : card;
-      await expected.and(page.locator(":focus")).waitFor();
+      // O pedido já estava na tela. A volta mantém o foco no trilho, mesmo sem digitação recente.
+      await railSession.and(page.locator(":focus")).waitFor();
       assert.equal(await railSession.getAttribute("aria-current"), "page");
       assert.deepEqual(await actions(), before);
     }

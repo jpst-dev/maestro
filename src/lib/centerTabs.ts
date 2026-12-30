@@ -1,52 +1,48 @@
-import type { Session } from "../types";
-import { isCodex } from "./codex";
+/** Centro e ferramenta direita de uma única sessão. session.view guarda o modo do agente. */
+export type Place = "agent" | "score" | "opinion" | `sh:${number}` | `file:${string}`;
+export type Tool = "summary" | "changes" | "browser";
+export type Center = { shells: number[]; nextShell: number; active: Place; tool: Tool; wide: boolean; selection: number; inspecting: boolean };
 
-/** Abas da tarefa, na ordem da barra. */
-export type CenterTab = "chat" | "score" | "changes" | "terminal" | "browser" | "opinion";
+export const NEW_CENTER: Center = { shells: [], nextShell: 1, active: "agent", tool: "summary", wide: false, selection: 0, inspecting: false };
 
-/**
- * O que está no centro. "agent" é o Claude (ou Codex): a aba dele é Conversa
- * ou Terminal conforme `session.view`, que fica salvo com a sessão.
- */
-export type Place = "agent" | "score" | "changes" | "browser" | "opinion" | `sh:${number}`;
-
-/** `shell`: terminal extra que a aba Terminal mostra ao voltar (null = o do agente). */
-export type Center = { shells: number[]; nextShell: number; active: Place; shell: number | null };
-
-export const NEW_CENTER: Center = { shells: [], nextShell: 1, active: "agent", shell: null };
-
-type Agent = Pick<Session, "agent" | "view" | "kind">;
-
-/** O Codex só roda no terminal: sem a Conversa. O PDD tem o Andamento e nenhum site para mostrar. */
-export function centerTabs(s: Agent, opinion = false): CenterTab[] {
-  const tabs: CenterTab[] = s.kind === "maestro" ? ["chat", "score", "changes", "terminal"]
-    : isCodex(s) ? ["changes", "terminal", "browser"] : ["chat", "changes", "terminal", "browser"];
+export function centerTabs(c: Center, pdd: boolean, paths: string[], opinion: boolean): Place[] {
+  const tabs: Place[] = ["agent"];
+  if (pdd) tabs.push("score");
+  for (const n of c.shells) tabs.push(`sh:${n}`);
+  for (const path of paths) tabs.push(`file:${path}`);
   if (opinion) tabs.push("opinion");
   return tabs;
 }
 
-export function tabOf(center: Center, s: Agent): CenterTab {
-  if (center.active === "changes" || center.active === "browser" || center.active === "score" || center.active === "opinion") return center.active;
-  return center.active === "agent" && s.view === "chat" && !isCodex(s) ? "chat" : "terminal";
-}
+export const toolsFor = (pdd: boolean): Tool[] => pdd ? ["summary", "changes"] : ["summary", "changes", "browser"];
 
-/** A aba escolhida. Em "chat" e "terminal" do agente, quem chama acerta `session.view`. */
-export function selectTab(center: Center, tab: CenterTab): Center {
-  const active: Place = tab === "chat" ? "agent" : tab === "terminal" ? (center.shell == null ? "agent" : `sh:${center.shell}`) : tab;
-  return { ...center, active };
-}
+/** Revelar a aba ao fechar um arquivo ou um shell não pede retomada. */
+export const selectTab = (c: Center, active: Place, resume = false): Center => ({
+  ...c, active, wide: false, selection: c.selection + 1, inspecting: c.inspecting && !(active === "agent" && resume),
+});
 
-export const addShell = (c: Center): Center => ({ shells: [...c.shells, c.nextShell], nextShell: c.nextShell + 1, active: `sh:${c.nextShell}`, shell: c.nextShell });
+/** A aba que sobra após fechar um arquivo não é uma nova escolha de destino. */
+export const revealEditor = (c: Center, path: string | null): Center => ({
+  ...c, active: path ? `file:${path}` : "agent", wide: false,
+});
+
+export const selectTool = (c: Center, tool: Tool, paused = false): Center => ({
+  ...c, tool, inspecting: c.inspecting || paused,
+  wide: c.wide || (paused && c.active === "agent" && !c.inspecting),
+});
+
+export const addShell = (c: Center): Center => ({
+  ...selectTab(c, `sh:${c.nextShell}`), shells: [...c.shells, c.nextShell], nextShell: c.nextShell + 1,
+});
 
 export function dropShell(c: Center, n: number): Center {
   const i = c.shells.indexOf(n);
   const shells = c.shells.filter((x) => x !== n);
-  const near = shells[Math.max(0, i - 1)] ?? null;
-  return { ...c, shells, shell: c.shell === n ? near : c.shell, active: c.active === `sh:${n}` ? (near == null ? "agent" : `sh:${near}`) : c.active };
+  const near = shells[Math.max(0, i - 1)];
+  return { ...c, shells, active: c.active !== `sh:${n}` ? c.active : near == null ? "agent" : `sh:${near}` };
 }
 
-/** Próxima (ou anterior) aba na ordem da barra. */
-export function cycleTab(tabs: CenterTab[], active: CenterTab, step: 1 | -1): CenterTab {
+export function cycleTab<T extends string>(tabs: T[], active: T, step: 1 | -1): T {
   const i = Math.max(0, tabs.indexOf(active));
   return tabs[(i + step + tabs.length) % tabs.length];
 }

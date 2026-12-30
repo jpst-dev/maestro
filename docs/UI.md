@@ -236,14 +236,21 @@ A lista de elementos que recebem o hover padrão fica no começo de
   barras indicam trabalho e o visto marca uma etapa concluída. A interrogação
   indica decisão, o X indica falha e os balões indicam comentários. O motivo fica na dica. Cada etapa leva ao que existe nela.
   Sem espaço, só a etapa atual mostra o nome.
-- **Abas da tarefa (`TaskTabs`, 42 px):** Conversa, Alterações, Terminal e
-  Navegador; o Codex não tem Conversa. Sublinhado de 2 px na escolhida; o número é de arquivos alterados
-  e o ponto âmbar, de texto não salvo. As setas andam entre as abas e Enter
-  abre. Ctrl+Tab / Ctrl+Shift+Tab trocam de aba; Ctrl+Shift+M alterna Conversa e
-  Terminal; Ctrl+Shift+W (⌘W) fecha o terminal extra ou o arquivo na tela e, sem
-  eles, a tarefa. À direita, um só próximo passo (`src/lib/nextAction.ts`,
-  na ordem da fila: com dois motivos, o botão fala do mesmo que o estado),
-  Detalhes e o menu "…". Trocar de aba nunca desmonta os terminais.
+- **Navegação da sessão (`TaskTabs`, `TerminalBar`, 40 px)** mantém uma seleção
+  no centro e outra à direita. No centro ficam o agente, Andamento no PDD,
+  terminais extras, arquivos e Opinião quando disponível. Com mais de uma aba,
+  marque a escolhida com um traço de 2 px. Apenas a lista de abas rola. O
+  alternador Chat/Terminal volta ao agente e preserva o modo por sessão.
+  O Codex usa só o terminal. Mantenha o próximo passo urgente visível e as
+  outras ações em “…” (`src/lib/nextAction.ts`).
+  - Em cada lista, setas, Home e End movem o foco. Enter e espaço ativam a
+    escolha. Ctrl+Tab e Ctrl+Shift+Tab percorrem o centro. Ctrl+Shift+M alterna
+    o modo. Ctrl+Shift+W (⌘W) recolhe o painel que cobre o centro, fecha o
+    arquivo ou terminal extra em uso ou, nos demais casos, fecha a tarefa.
+  - Resumo, Alterações e Navegador ficam à direita. Mostre a contagem de
+    alterações e indique texto não salvo no arquivo e em Alterações. Abrir
+    Alterações preserva a tela central. Ampliar e restaurar preservam as
+    seleções e o foco na ferramenta. Recolher deixa um trilho de 43 px.
 - **Opinião (`OpinionPanel`, `OpinionCard`, `styles/opinion.css`)** aparece por último
   quando há pedido, parecer ou histórico na tarefa. Só na pessoal para Windows com
   a trava de compilação ligada. Um pedido novo preserva a aba e o foco, mostra um ponto
@@ -259,7 +266,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
     retido, visível e ainda não visto entra em **Resultados**. Citações são texto.
     O Maestro confere a existência dos trechos, sem validar as opiniões do agente.
 - **Página do PDD (`PddPage`, `styles/pdd.css`):** a aba do maestro. Abas
-  Maestro (a conversa), Andamento, Arquivos e Terminal; as contas e os estados
+  Maestro e Andamento no centro, Resumo e Arquivos à direita. As contas e os estados
   saem de `src/lib/pddPage.ts`, que só projeta `groupByWork` e `taskItems`. A
   conversa é o mesmo `ChatView` com a prop `maestro`: topo com as contas, rosto
   só na primeira mensagem de cada fala, novidades das tarefas como aviso com
@@ -270,14 +277,15 @@ A lista de elementos que recebem o hover padrão fica no começo de
   nota fica na etapa do motivo escrito ao lado, e o texto vai para a esquerda
   depois da metade. Ponto âmbar na aba Maestro = ele espera resposta. "Abrir N
   tarefas" e "Dividir em tarefas" escrevem o pedido na conversa e não enviam.
-- **Terminal:** uma barra de 36 px com o terminal do agente e os abertos pelo
-  "+" (Ctrl+Shift+\`). Ela existe também por baixo da Conversa, para o terminal
-  não mudar de tamanho na troca.
-- **Alterações:** à esquerda, Alterados (o que muda desde o último commit, com
-  caixa para escolher o que entra) ou Todos (busca e árvore); à direita, uma
-  diferença por arquivo (`DiffCard`) ou o editor com os arquivos abertos em
-  abas; embaixo, a entrega (`ShipFooter`): mensagem, "Só commit" e "Abrir MR" ou
-  "Commit e push". Nada é commitado sem a conferência do conteúdo
+- **Terminal** abre um shell na pasta pelo “+” (Ctrl+Shift+\`). No PDD,
+  a ação fica no menu da sessão. Preserve os terminais montados ao navegar.
+  O Tab da interface passa pelo xterm sem cair na entrada. Com foco explícito
+  no terminal, Tab, Shift+Tab e Ctrl+K continuam no shell.
+- **Alterações** mantém Alterados (arquivos com caixas de seleção) e Todos
+  (busca e árvore) no painel direito. Empilhe a lista e as diferenças
+  (`DiffCard`) até 650 px de painel. O editor abre no centro. A entrega
+  continua embaixo (`ShipFooter`) com mensagem, “Só commit” e “Abrir MR” ou
+  “Commit e push”. Nada é commitado sem a conferência do conteúdo
   (`useCommitCheck`): enquanto ela lê, falha ou fica velha, o botão não age. A
   recusa do commit e o envio que falhou ficam no estado do painel (`PanelState`):
   trocar de aba ou de tarefa não confirma nem esquece nada pela pessoa.
@@ -291,15 +299,16 @@ A lista de elementos que recebem o hover padrão fica no começo de
   é a ação principal. "Mais opções" contém a regra para a sessão, se houver,
   e o terminal. "Recusar…" abre o motivo opcional. Ir ao código preserva o
   rascunho em memória só para aquele pedido. A fila mantém os atalhos numéricos.
-- **Detalhes** ficam à direita em qualquer aba (Ctrl+Shift+O, 264 a 480 px).
+- **Resumo** reúne os detalhes da sessão no painel direito (Ctrl+Shift+O, 264 a 480 px).
   Mostre revisão e CI antes do plano, com os builds atuais que falharam primeiro.
   O comentário abre o fio original. "Ver no código" abre a linha na cópia local.
   Preserve os avisos da base e a correção automática fora de Dados da tarefa,
   que começa recolhido. O rodapé mantém modelo, esforço e contexto à vista.
   A partir de 65% aparece "Compactar" para o Claude. Sem o painel, a caixa de
   mensagem volta a mostrar o seletor de modelo.
-  Abaixo de 1200 px, comece sem o painel, exceto na conversa com o trilho
-  entre 900 e 1140 px. Sem espaço ao lado, o painel abre por cima.
+  Na janela de 900 px, use 310 px por padrão mesmo com a lateral sobreposta.
+  Reserve 320 px para o centro. Se faltar largura para os dois, sobreponha o
+  painel, desative o centro e permita recolher pelo próprio painel ou Esc.
 - **Precisa de você (`Inbox`):** página no lugar do conteúdo central, com o
   cabeçalho fazendo o papel da faixa de cima. A fila à esquerda e a pendência
   escolhida à direita (`InboxFocus`). Há uma fila só: a página lê

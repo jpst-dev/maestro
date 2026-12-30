@@ -61,12 +61,13 @@ it("no andamento, a nota de cada tarefa fica na coluna da etapa, e a história o
 });
 
 it("as abas do PDD mostram o Andamento e avisam quando o maestro espera resposta em outra aba", () => {
-  const tabs = (active: "chat" | "score", asking: boolean) => renderToStaticMarkup(
-    <TaskTabs tabs={["chat", "score", "changes", "terminal"]} active={active} pdd={{ tasks: 5, asking }} changes={0} unsaved={0} onSelect={noop} action={null} onAction={noop} detailsOpen onDetails={noop} menu={[]} />);
-  expect(text(tabs("chat", true))).toMatch(/^Maestro Andamento 5 Arquivos Terminal/);
-  expect(tabs("chat", true)).not.toContain("O maestro espera sua resposta");
+  const tabs = (active: "agent" | "score", asking: boolean) => renderToStaticMarkup(
+    <TaskTabs session={item("pdd", { kind: "maestro" }).session} tabs={["agent", "score"]} active={active} files={[]} pdd={{ tasks: 5, asking }}
+      onClose={noop} onPin={noop} onNew={noop} onMode={noop} onSelect={noop} action={null} onAction={noop} detailsOpen onDetails={noop} menu={[]} />);
+  expect(text(tabs("agent", true))).toMatch(/^Maestro Andamento 5/);
+  expect(tabs("agent", true)).not.toContain("O maestro espera sua resposta");
   expect(tabs("score", true)).toContain("O maestro espera sua resposta");
   // No Andamento as histórias já estão na tela.
-  expect(text(tabs("chat", false))).toContain("Histórias");
-  expect(text(tabs("score", false))).not.toContain("Histórias");
+  expect(tabs("agent", false)).toContain("Histórias");
+  expect(tabs("score", false)).not.toContain("Histórias");
 });

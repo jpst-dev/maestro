@@ -4,7 +4,7 @@
 import {
   ClipboardList,
   Cpu, LifeBuoy, Paperclip, UserRound,
-  ChartNoAxesColumn, LockKeyhole, Workflow,
+  ChartNoAxesColumn, ChartNoAxesGantt, FileCode2, LockKeyhole, Workflow,
   BookOpen,
   Bell,
   Eye,
@@ -141,6 +141,8 @@ export const StageDoneIcon = make(Check);
 export const ConversationIcon = make(MessageSquare);
 export const DiffIcon = make(FileDiff);
 export const FindingsIcon = make(ListChecks);
+export const ProgressIcon = make(ChartNoAxesGantt);
+export const SourceFileIcon = make(FileCode2);
 export const LocateIcon = make(LocateFixed);
 export const FoldGroupsIcon = make(ChevronsDownUp);
 export const UnfoldGroupsIcon = make(ChevronsUpDown);

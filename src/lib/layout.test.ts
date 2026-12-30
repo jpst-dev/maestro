@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { sidebarOverlay, clamp, loadFlag, loadNumber, saveFlag } from "./layout";
+import { sessionLayout, sidebarOverlay, clamp, loadFlag, loadNumber, saveFlag } from "./layout";
 
 const store = new Map<string, string>();
 beforeEach(() => {
@@ -13,6 +13,17 @@ beforeEach(() => {
 describe("layout", () => {
   it("sobrepõe a lateral só na janela pequena", () => {
     expect([900, 1000, 1001, 1140, 1141, 1440].map(sidebarOverlay)).toEqual([true, true, false, false, false, false]);
+  });
+
+  it("fits tools to the usable frame without overwriting preferred widths", () => {
+    expect(sessionLayout(835, 0, false)).toEqual({ width: 310, overlay: false });
+    expect(sessionLayout(835, 0, true)).toEqual({ width: 310, overlay: false });
+    expect(sessionLayout(1149, 0, false).width).toBeCloseTo(390.66);
+    expect(sessionLayout(1373, 0, false).width).toBe(420);
+    expect(sessionLayout(835, 480, false).width).toBe(480);
+    expect(sessionLayout(650, 480, false).width).toBe(330);
+    expect(sessionLayout(584, 0, false)).toEqual({ width: 264, overlay: false });
+    expect(sessionLayout(510, 0, false)).toEqual({ width: 310, overlay: true });
   });
 
   it("limita a largura", () => {

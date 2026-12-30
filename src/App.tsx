@@ -1,5 +1,5 @@
 import { states as routineStates, useRoutineSchedule } from "./lib/useRoutineSchedule";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "./lib/diagnostics";
 import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
@@ -50,11 +50,10 @@ import { GrantMenu } from "./components/GrantPanel";
 import { canRelaunch, needsTerminalStop, grantDiffers, grantFor, grantStamp, grantStarted, type Grant } from "./lib/grant";
 import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
 import { findLocalUrls } from "./lib/browser";
-import type { FileTab } from "./components/code/CodePanel";
+import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { TaskHeader } from "./components/TaskHeader";
-import { TaskTabs } from "./components/TaskTabs";
-import { TerminalBar } from "./components/TerminalBar";
-import { addShell, centerTabs, cycleTab, dropShell as withoutShell, NEW_CENTER, parseShellId, selectTab, shellId, tabOf, type Center, type CenterTab } from "./lib/centerTabs";
+import { TaskTabs, ToolTabs } from "./components/TaskTabs";
+import { addShell, centerTabs, cycleTab, dropShell as withoutShell, NEW_CENTER, parseShellId, revealEditor, selectTab, selectTool, shellId, type Center, type Place, type Tool } from "./lib/centerTabs";
 import { deliverySteps, type Step } from "./lib/deliverySteps";
 import { taskState } from "./lib/taskState";
 import { nextAction, type NextAction } from "./lib/nextAction";
@@ -122,7 +121,7 @@ import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
 import { crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, AutomationIcon, BoardIcon, CardNavIcon, CloseIcon, CommentIcon, CopyIcon, FolderIcon, GearIcon, InboxNavIcon, LinkIcon, PauseIcon, PddIcon, PlayIcon, PlusIcon, ReportIcon, ThemeIcon } from "./components/Icons";
-import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, SIDEBAR, sidebarOverlay, startDrag, storedFlag } from "./lib/layout";
+import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, sessionLayout, SIDEBAR, sidebarOverlay, startDrag, storedFlag } from "./lib/layout";
 import type { MenuItem } from "./components/ActionMenu";
 
 // O editor só é baixado quando o painel de código abre pela primeira vez.
@@ -313,10 +312,6 @@ export default function App() {
     narrow.addEventListener("change", follow);
     return () => narrow.removeEventListener("change", follow);
   }, []);
-  // Quem pede uma seção (fila, Tarefas) abre os Detalhes sem mudar a escolha salva.
-  useEffect(() => {
-    if (summaryRequest) setDetailsOpen(true);
-  }, [summaryRequest]);
   /** Navegador aberto uma vez continua montado enquanto a tarefa está na tela: a página não recarrega. */
   const [browserFor, setBrowserFor] = useState<string | null>(null);
   // Centro de cada tarefa: a aba na tela e os terminais do "+".
@@ -341,10 +336,18 @@ export default function App() {
   };
   /** Arquivos alterados e ainda não commitados, por tarefa. */
   const [changeCounts, setChangeCounts] = useState<Record<string, number>>({});
-  const [closeFile, setCloseFile] = useState<{ sessionId: string; n: number } | null>(null);
-  /** Arquivo na tela no editor de cada tarefa (null = diferenças ou nenhum). */
-  const [editing, setEditing] = useState<Record<string, string | null>>({});
-  const openedRef = useRef<Record<string, number>>({});
+  const [fileRequest, setFileRequest] = useState<(FileRequest & { sessionId: string }) | null>(null);
+  const [editorHost, setEditorHost] = useState<HTMLDivElement | null>(null);
+  const workspace = useRef<HTMLDivElement>(null);
+  const [frameWidth, setFrameWidth] = useState(window.innerWidth);
+  useLayoutEffect(() => {
+    const frame = workspace.current!;
+    const measure = () => { if (frame.clientWidth) setFrameWidth(frame.clientWidth); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, []);
   const [localUrls, setLocalUrls] = useState<Record<string, string[]>>({});
   const [findSignal, setFindSignal] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -449,7 +452,22 @@ export default function App() {
 
   // Sessão na tela: os eventos chegam fora do ciclo do React.
   const pageOpen = settingsOpen || onboardingOpen;
-  const visibleClaude = selectedId && view === "sessions" && !pageOpen && (centers[selectedId] ?? NEW_CENTER).active === "agent"
+  const current = sessions.find((s) => s.id === selectedId) ?? null;
+  const center = (selectedId && centers[selectedId]) || NEW_CENTER;
+  const currentTab = center.active;
+  const layout = sessionLayout(frameWidth, savedDetailsWidth, current?.kind === "maestro");
+  // Os ouvintes de notificações são registrados uma vez, antes dos redimensionamentos.
+  const toolOverlay = useRef(layout.overlay);
+  toolOverlay.current = layout.overlay;
+  const hasTools = !!current && !current.opening && currentTab !== "score";
+  const detailsOpen = detailsChoice ?? (view === "sessions" && hasTools && !layout.overlay && storedFlag("detailsOpen") !== false);
+  const panelOpen = hasTools && (detailsOpen || center.wide);
+  const wide = panelOpen && center.wide;
+  const covered = wide || (panelOpen && layout.overlay);
+  const inspecting = center.inspecting && current?.status === "paused" && currentTab === "agent";
+  const onClaude = currentTab === "agent" && !covered && !inspecting;
+  const chatMode = !!current && !inspecting && !current.opening && current.view === "chat" && !isCodex(current);
+  const visibleClaude = selectedId && view === "sessions" && !pageOpen && onClaude
     ? selectedId : null;
   const visibleClaudeRef = useRef(visibleClaude);
   visibleClaudeRef.current = visibleClaude;
@@ -879,7 +897,7 @@ export default function App() {
     };
     if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
     else {
-      openTab(session.id, "chat");
+      openMode(session.id, "chat");
       // Veio de uma história: o pedido fica escrito na conversa, e a pessoa confere e envia.
       const story = !extra && focus && pddPage(groupByWork(sessionsRef.current, {}, { [key]: tree }, false).pdds.find((g) => g.work.key === key) ?? null, []).stories.find((h) => h.key === focus);
       if (story && (story.split || story.todo.length)) setMaestroDraft({ id: session.id, text: storyRequest(story), n: Date.now() });
@@ -1705,7 +1723,10 @@ export default function App() {
   };
   const toggleChat = () => {
     const cur = sessionsRef.current.find((s) => s.id === selectedId);
-    if (cur && !isCodex(cur)) openTab(cur.id, tabOf(centerOf(cur.id), cur) === "chat" ? "terminal" : "chat");
+    if (cur && !isCodex(cur)) {
+      openMode(cur.id, cur.view === "chat" ? "terminal" : "chat");
+      focusCenter(cur.id);
+    }
   };
   /** Mensagem do chat; comandos que abrem tela interativa mostram o terminal. */
   const sendFromChat = (id: string, text: string) => {
@@ -1722,20 +1743,25 @@ export default function App() {
     if (codeRequest && codeRequest.sessionId !== selectedId) setCodeRequest(null);
   }, [selectedId, changesRequest, codeRequest]);
   const openFromChat = (sessionId: string, path: string, diff: boolean, line?: number) => {
-    openTab(sessionId, "changes");
+    openTool(sessionId, "changes");
     setCodeRequest((r) => ({ sessionId, path, diff, line, n: (r?.n ?? 0) + 1 }));
   };
 
   const centerOf = (id: string): Center => centers[id] ?? NEW_CENTER;
-  const current = sessions.find((s) => s.id === selectedId) ?? null;
-  const onClaude = !!current && centerOf(current.id).active === "agent";
-  const currentTab = current ? tabOf(centerOf(current.id), current) : "chat";
   const currentOpinion = current && opinions.entries.get(current.id);
   const opinion = opinionOf(currentOpinion ?? undefined);
+  const files = current ? fileTabs[current.id] ?? [] : [];
+  const tabs = centerTabs(center, current?.kind === "maestro", files.map(f => f.path), opinion.visible);
   useEffect(() => {
-    if (current && currentTab === "opinion" && !opinion.visible)
-      patchCenter(current.id, c => ({ ...c, active: current.status === "paused" ? "changes" : "agent" }));
+    if (!current || currentTab !== "opinion" || opinion.visible) return;
+    // Uma consulta encerrada não retoma o agente pausado em segundo plano.
+    if (current.status === "paused") {
+      patchCenter(current.id, c => ({ ...c, active: "agent", tool: "changes", wide: true, inspecting: true }));
+    } else showAgent(current.id);
   }, [current, currentTab, opinion.visible]);
+  useLayoutEffect(() => {
+    if (summaryRequest && summaryRequest.id === selectedId) openTool(summaryRequest.id, "summary");
+  }, [summaryRequest, selectedId]);
   /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
   const [savedWidth, setSavedWidth] = useState(() => clamp(loadNumber("sidebarWidth", SIDEBAR.initial), SIDEBAR.min, SIDEBAR.max));
   const [savedRail, setSavedRail] = useState(() => loadFlag("sidebarCollapsed"));
@@ -1764,11 +1790,9 @@ export default function App() {
     return () => narrow.removeEventListener("change", follow);
   }, []);
   const regularTask = view === "sessions" && !!current && current.kind !== "maestro";
-  const detailsWidth = clamp(savedDetailsWidth || (regularTask ? DETAILS.task : DETAILS.initial), DETAILS.min, DETAILS.max);
   const compactRail = regularTask ? taskRail : listRail;
   const setCompactRail = regularTask ? setTaskRail : setListRail;
   const compactList = narrowLists && !pageOpen && (view === "inbox" || view === "board" || regularTask);
-  const detailsOpen = detailsChoice ?? (regularTask && currentTab === "chat" && compactList && (overlayMode || compactRail) && window.innerWidth >= 900 && storedFlag("detailsOpen") !== false);
   const showDetails = (open: boolean) => {
     setDetailsOpen(open);
     if (window.innerWidth >= DETAILS.narrow) saveFlag("detailsOpen", open);
@@ -1777,10 +1801,19 @@ export default function App() {
   const toggleDetails = () => {
     if (view === "review") return showDetails(!detailsOpen);
     setView("sessions");
-    showDetails(view !== "sessions" || !detailsOpen);
+    if (current && wide) patchCenter(current.id, c => ({ ...c, wide: false }));
+    const before = document.activeElement;
+    showDetails(view !== "sessions" || !panelOpen);
+    requestAnimationFrame(() => {
+      if (document.activeElement !== before && document.activeElement !== document.body) return;
+      const bar = workspace.current;
+      if (!bar || bar.closest("[inert]") || document.querySelector("dialog[open], .popover")) return;
+      const target = bar.querySelector<HTMLElement>(".session-tool-tabs [aria-selected=true]") ?? bar.querySelector<HTMLElement>(".task-details-btn");
+      target?.focus();
+    });
   };
   const startDetailsDrag = (e: React.MouseEvent) => {
-    const start = e.currentTarget.parentElement?.offsetWidth ?? detailsWidth;
+    const start = e.currentTarget.parentElement?.offsetWidth ?? layout.width;
     let width = start;
     startDrag(
       e,
@@ -1792,18 +1825,48 @@ export default function App() {
   /** O que está no centro de uma tarefa. */
   const patchCenter = (id: string, fn: (c: Center) => Center) =>
     setCenters((prev) => ({ ...prev, [id]: fn(prev[id] ?? NEW_CENTER) }));
-  /** Mostra o agente, na visão (Conversa ou Terminal) em que ele estava. */
-  const showAgent = (id: string) => patchCenter(id, (c) => ({ ...c, active: "agent" }));
-  const openTab = (id: string, tab: CenterTab) => {
-    // A aba Terminal volta no terminal em que estava; só o do agente muda a visão da sessão.
-    if (tab === "chat" || (tab === "terminal" && centerOf(id).shell == null)) setSessionView(id, tab);
-    if (tab === "browser") setBrowserFor(id);
-    patchCenter(id, (c) => selectTab(c, tab));
+  const requestFile = (sessionId: string, path: string, action: FileRequest["action"]) =>
+    setFileRequest(r => ({ sessionId, path, action, n: (r?.n ?? 0) + 1 }));
+
+  const focusCenter = (id: string) => {
+    const before = document.activeElement;
+    requestAnimationFrame(() => {
+      const area = workspace.current;
+      if (!area || area.dataset.sessionId !== id || area.closest("[inert]") || document.querySelector("dialog[open], .popover")) return;
+      if (document.activeElement !== before && document.activeElement !== document.body) return;
+      const section = area.querySelector<HTMLElement>(".session-center:not([inert])");
+      const field = section?.querySelector<HTMLElement>(".chat-composer:not([data-locked]) textarea, .session-editor:not([hidden]) .code-editor .cm-content");
+      const input = section?.querySelector<HTMLElement>(".terminal-stack:not([inert]) .terminal-host:not([style*='none']) .xterm-helper-textarea");
+      const target = section?.querySelector<HTMLElement>("[data-inspection]") ??
+        (field?.getClientRects().length ? field : input?.getClientRects().length ? input : section?.querySelector<HTMLElement>(".session-tab [aria-selected=true]"));
+      target?.focus({ preventScroll: true });
+    });
   };
-  /** Terminal escolhido na barra da aba Terminal (null = o do agente). */
-  const openShell = (id: string, shell: number | null) => {
-    if (shell == null) setSessionView(id, "terminal");
-    patchCenter(id, (c) => ({ ...c, shell, active: shell == null ? "agent" : `sh:${shell}` }));
+
+  const openTab = (id: string, tab: Place, resume = false) => {
+    if (toolOverlay.current) setDetailsOpen(false);
+    if (tab.startsWith("file:")) requestFile(id, tab.slice(5), "select");
+    patchCenter(id, c => selectTab(c, tab, resume));
+  };
+  const showAgent = (id: string) => openTab(id, "agent", true);
+  const openMode = (id: string, mode: SessionView) => {
+    showAgent(id);
+    setSessionView(id, mode);
+  };
+  const openTool = (id: string, tool: Tool) => {
+    const session = sessionsRef.current.find(s => s.id === id);
+    if (!session || session.opening || (tool === "browser" && session.kind === "maestro")) return;
+    if (tool === "browser") setBrowserFor(id);
+    setDetailsOpen(true);
+    const paused = session.status === "paused" && visibleClaudeRef.current !== id;
+    patchCenter(id, c => {
+      const next = selectTool(c, tool, paused);
+      return c.active === "score" ? selectTab(next, "agent") : next;
+    });
+  };
+  const findFile = (id: string) => {
+    openTool(id, "changes");
+    setFindSignal(n => n + 1);
   };
   const onFeedbackAction: FeedbackHandler = (id, action) => {
     if (action === "open") {
@@ -1823,12 +1886,11 @@ export default function App() {
   /** "+" da aba Terminal: terminal comum na pasta da tarefa. */
   const newTerminal = (id: string) => {
     setView("sessions");
+    if (layout.overlay) setDetailsOpen(false);
     patchCenter(id, addShell);
+    focusCenter(id);
   };
   const dropShell = (id: string, n: number) => {
-    // Sem outro terminal extra, a aba Terminal continua na tela, no terminal do agente.
-    if (centersRef.current[id]?.active === `sh:${n}` && centersRef.current[id].shells.length === 1)
-      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, view: "terminal" } : s)));
     patchCenter(id, (c) => withoutShell(c, n));
     disposeTerminal(shellId(id, n));
   };
@@ -1837,21 +1899,24 @@ export default function App() {
     killTerminal(shellId(id, n)).catch(() => {});
     dropShell(id, n);
   };
-  /** Atalho de fechar: o terminal extra ou o arquivo na tela; senão, a tarefa. */
+  const closeTab = (id: string, tab: Place) => {
+    if (tab.startsWith("sh:")) return closeShell(id, Number(tab.slice(3)));
+    if (tab.startsWith("file:")) requestFile(id, tab.slice(5), "close");
+  };
   const closeCurrent = (id: string) => {
-    const { active } = centerOf(id);
-    if (active.startsWith("sh:")) return closeShell(id, Number(active.slice(3)));
-    // Arquivo com alterações: o editor mostra o aviso de salvar antes de fechar.
-    if (active === "changes" && editing[id]) return setCloseFile((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
+    if (covered) return toggleDetails();
+    if (currentTab.startsWith("file:") || currentTab.startsWith("sh:")) return closeTab(id, currentTab);
     closeSession(id);
   };
-  /** O editor avisou dos arquivos abertos: abrir um leva à aba Alterações. */
-  const onFiles = (id: string, tabs: FileTab[], active: string | null, opened: number) => {
-    const was = openedRef.current[id] ?? 0;
-    openedRef.current[id] = opened;
-    setFileTabs((prev) => ({ ...prev, [id]: tabs }));
-    setEditing((prev) => ({ ...prev, [id]: active }));
-    if (opened > was) patchCenter(id, (c) => selectTab(c, "changes"));
+
+  const onFiles = (id: string, items: FileTab[], active: string | null, reveal: boolean) => {
+    setFileTabs(prev => ({ ...prev, [id]: items }));
+    const previous = centersRef.current[id]?.active;
+    const closed = previous?.startsWith("file:") && !items.some(f => f.path === previous.slice(5));
+    if (!reveal && !closed) return;
+    if (layout.overlay) setDetailsOpen(false);
+    patchCenter(id, c => revealEditor(c, active));
+    focusCenter(id);
   };
 
   const temporary = compactList || overlayMode;
@@ -1873,7 +1938,9 @@ export default function App() {
   const toggleSidebar = () => {
     const active = document.activeElement;
     const inside = active instanceof HTMLElement && active.closest(".sidebar");
-    if (overlayMode && sidebarCollapsed) returnFocus.current = active instanceof HTMLElement && !inside ? active : null;
+    if (overlayMode && sidebarCollapsed) {
+      returnFocus.current = active instanceof HTMLElement && !inside && !active.closest(".chat-perm") ? active : null;
+    }
     // Recolher durante F2 é uma interrupção. Devolver o foco ao Chat ou ao
     // xterm aqui faria a edição parecer abandonada antes de qualquer escolha.
     if (overlayOpen && active?.matches(".sidebar input")) returnFocus.current = null;
@@ -1888,6 +1955,27 @@ export default function App() {
       target?.focus();
     });
   };
+  // O foco pode passar ao xterm antes de soltar Enter ou Esc na interface.
+  useEffect(() => {
+    const startedOutsideTerminal = { Enter: false, Escape: false };
+    const guard = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" && e.key !== "Enter") return;
+      const terminal = e.target instanceof Element && !!e.target.closest(".xterm");
+      // A janela pode perder o keyup. Uma nova pressão sempre inicia outra sequência.
+      if (e.type === "keyup") startedOutsideTerminal[e.key] = false;
+      else if (!e.repeat) startedOutsideTerminal[e.key] = !terminal;
+      else if (startedOutsideTerminal[e.key] && terminal) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", guard, true);
+    window.addEventListener("keyup", guard, true);
+    return () => {
+      window.removeEventListener("keydown", guard, true);
+      window.removeEventListener("keyup", guard, true);
+    };
+  }, []);
   useEffect(() => {
     if (!overlayOpen) return;
     const close = (e: KeyboardEvent) => {
@@ -1960,8 +2048,8 @@ export default function App() {
       }
       if (action.type === "new-terminal" && selectedId) newTerminal(selectedId);
       if (action.type === "cycle-tab" && selectedId && view === "sessions") {
-        const s = sessions.find((x) => x.id === selectedId);
-        if (s) openTab(s.id, cycleTab(centerTabs(s, opinion.visible), tabOf(centerOf(s.id), s), action.step));
+        openTab(selectedId, cycleTab(tabs, currentTab, action.step));
+        focusCenter(selectedId);
       }
       if (action.type === "toggle-attention") toggleInbox();
       if (action.type === "next-attention") goToNext();
@@ -1971,8 +2059,7 @@ export default function App() {
       if (action.type === "toggle-sidebar") toggleSidebar();
       if (action.type === "find-file" && selectedId) {
         setView("sessions");
-        openTab(selectedId, "changes");
-        setFindSignal((n) => n + 1);
+        findFile(selectedId);
       }
       if (action.type === "select-tab") {
         const target = sessions[action.index];
@@ -2004,7 +2091,7 @@ export default function App() {
   const action = current && !current.opening
     ? nextAction({
         opinion: decisions.find(d => d.sessionId === current.id)?.reasons[0].kind === "opinion",
-        status: current.status, tab: currentTab, extraShell: centerOf(current.id).active.startsWith("sh:"), steps,
+        status: current.status, onAgent: onClaude, onOpinion: currentTab === "opinion" && !covered, changesVisible: panelOpen && center.tool === "changes", steps,
         provider: currentMr?.state === "open" ? currentMr.provider : null, changes: changeCounts[current.id] ?? 0,
         canShip: !!current.branch && current.kind !== "maestro", canArchive: canArchive(current, currentMr), request: requestName,
       })
@@ -2014,7 +2101,7 @@ export default function App() {
   const onAction = async (s: Session, { id }: NextAction) => {
     if (id === "opinion") openTab(s.id, "opinion");
     if (id === "agent") showAgent(s.id);
-    if (id === "changes") openTab(s.id, "changes");
+    if (id === "changes") openTool(s.id, "changes");
     if (id === "review") revealReview(s.id);
     if (id === "return") revealReturn(s.id);
     if (id === "merge" && currentMr) void openUrl(currentMr.webUrl);
@@ -2043,7 +2130,7 @@ export default function App() {
     open: (id) => openTask(id, showAgent),
   };
   const openChanges = (id: string) => {
-    openTask(id, (x) => openTab(x, "changes"));
+    openTask(id, (x) => openTool(x, "changes"));
     setChangesRequest((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
   };
   /** Cada etapa leva ao que existe nela. */
@@ -2076,6 +2163,19 @@ export default function App() {
     });
     return () => cancelAnimationFrame(frame);
   }, [overlayOpen, overlayMode, taskPage, anyDialog, selectedId]);
+  // Ao voltar sem controle focado, deixar o teclado em um destino neutro.
+  useEffect(() => {
+    if (!taskPage || !selectedId || covered || currentTab !== "agent" || overlayOpen || anyDialog) return;
+    if (!inspecting && !(chatMode && openRequests(selectedId).length)) return;
+    // Um diálogo nativo pode ter restaurado o foco no próprio pedido.
+    const restored = document.activeElement?.closest(".session-area .chat-perm") ? document.activeElement : null;
+    const frame = requestAnimationFrame(() => {
+      if (!canRestoreFocus() && (!restored || restored !== document.activeElement)) return;
+      const target = inspecting ? "[data-inspection]" : '.session-tab [aria-selected="true"]';
+      workspace.current?.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [taskPage, selectedId, currentTab, covered, inspecting, chatMode, overlayOpen, anyDialog]);
   // Página do PDD: a aba do maestro com as histórias e as tarefas dele.
   const maestro = current?.kind === "maestro" && current.work ? { session: current, key: current.work.key } : null;
   const pdd = maestro && pddPage(
@@ -2138,21 +2238,21 @@ export default function App() {
 
   // Esc sai de Tarefas e das outras páginas, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
   useEffect(() => {
-    const opinionDetails = taskPage && currentTab === "opinion" && detailsOpen;
+    const opinionDetails = taskPage && panelOpen && (currentTab === "opinion" || covered);
     if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs" && view !== "cards" && !opinionDetails) || pageOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
       if (opinionDetails) {
-        showDetails(false);
-        document.querySelector<HTMLButtonElement>(".task-details-btn")?.focus();
+        if (wide && selectedId) patchCenter(selectedId, c => ({ ...c, wide: false }));
+        else toggleDetails();
       } else if (view === "automations") closeAutomations();
       else setView("sessions");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, pageOpen, taskPage, currentTab, detailsOpen]);
+  }, [view, pageOpen, taskPage, currentTab, panelOpen, covered, wide, selectedId]);
 
   // Menu da sessão: o "…" do cabeçalho e o clique direito na aba do Claude.
   /** Menu de opções de uma sessão: o mesmo no "…" do cabeçalho, na aba e na barra lateral. */
@@ -2182,6 +2282,10 @@ export default function App() {
     ];
   };
   const sessionMenu: MenuItem[] = current ? menuFor(current) : [];
+  if (next) sessionMenu.unshift({
+    icon: <AttentionIcon />, label: "Próxima que precisa de você", note: nextLabel,
+    hint: shortcutLabel("U"), onClick: goToNext,
+  }, "separator");
 
   // A sobreposição e a troca de largura podem desmontar o botão. O diálogo só devolve
   // o foco sozinho quando o botão original continua no documento.
@@ -2203,11 +2307,12 @@ export default function App() {
       // Escolher a mesma sessão não remonta o Chat nem reativa o xterm.
       const row = document.querySelector<HTMLButtonElement>(".sidebar button[data-session][aria-current]");
       if (row?.dataset.session !== sessionId) return;
-      const area = document.querySelector(".session-area");
-      if (area?.querySelector('.task-tab[data-tab="chat"][aria-selected=true]')) {
+      const area = workspace.current;
+      if (area?.querySelector('[data-tab="chat"][aria-pressed=true]')) {
         area.querySelector<HTMLTextAreaElement>(".chat-composer:not([data-locked]) textarea")?.focus();
-      } else if (area?.querySelector('.task-tab[data-tab="terminal"][aria-selected=true]')) {
-        Array.from(area.querySelectorAll<HTMLTextAreaElement>(".xterm-helper-textarea")).find(el => el.getClientRects().length)?.focus();
+      } else {
+        Array.from(area?.querySelectorAll<HTMLElement>(".session-editor:not([hidden]) .cm-content, .terminal-stack:not([inert]) .xterm-helper-textarea") ?? [])
+          .find(el => el.getClientRects().length)?.focus();
       }
       if (document.activeElement === document.body) row.focus();
     });
@@ -2505,6 +2610,7 @@ export default function App() {
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {inboxPage && (
             <Inbox
+              covered={overlayOpen}
               opinions={opinions}
               opinionTabs={opinionTabs}
               items={inbox}
@@ -2723,35 +2829,32 @@ export default function App() {
             />
           ))}
           {/* Sem chave por sessão: os terminais continuam montados ao trocar de página. */}
-          <div className={current && currentProject ? "workspace-frame" : "session-body"}>
+          <div ref={workspace} data-session-id={current?.id} className={current && currentProject ? "workspace-frame" : "session-body"}>
+          <div className="workspace">
+          <div className="session-center" hidden={wide} inert={covered}>
           {current && currentProject ? (
             <TaskTabs
-              tabs={centerTabs(current, opinion.visible)}
+              session={current}
+              files={files}
+              tabs={tabs}
               opinionPending={!!opinion.decision}
               active={currentTab}
               pdd={pdd ? { tasks: pdd.tasks, asking: current.status === "input" } : undefined}
-              changes={current.kind === "maestro" ? 0 : (changeCounts[current.id] ?? 0)}
-              unsaved={(fileTabs[current.id] ?? []).filter((f) => f.dirty).length}
-              onSelect={(tab) => openTab(current.id, tab)}
+              onSelect={(tab) => { openTab(current.id, tab, true); focusCenter(current.id); }}
+              onMode={(mode) => { openMode(current.id, mode); focusCenter(current.id); }}
+              onClose={(tab) => closeTab(current.id, tab)}
+              onPin={(path) => requestFile(current.id, path, "pin")}
+              onNew={() => newTerminal(current.id)}
               action={action}
               onAction={(a) => void onAction(current, a)}
-              detailsOpen={detailsOpen}
+              detailsOpen={panelOpen}
               onDetails={toggleDetails}
               menu={sessionMenu}
             >
-              {maestro && current.card && (
-                <button type="button" className="btn btn-quiet btn-small pdd-link" aria-label="Abrir o PDD no ME.PRO" onClick={() => openUrl(current.card!.url)}><MeMark /><span>Abrir no ME.PRO</span><LinkIcon /></button>
-              )}
               <PrepInfo prep={current.prep} />
               {tokenWarning && (
                 <button type="button" className="token-warning" onClick={() => openSettings("connections")}>
                   {tokenWarning}
-                </button>
-              )}
-              {next && (
-                <button type="button" className="attention-pill" onClick={goToNext} aria-label={`Ir para a próxima que precisa de você: ${nextLabel}`} data-tip={`Próxima que precisa de você: ${nextLabel} (${shortcutLabel("U")})`}>
-                  <AttentionIcon />
-                  <b>{pending}</b>
                 </button>
               )}
             </TaskTabs>
@@ -2786,19 +2889,18 @@ export default function App() {
               )}
             </div>
           )}
-          <div className="workspace" style={{ display: current ? "flex" : "none" }}>
-          <div className="terminals" style={{ display: currentTab === "chat" || currentTab === "terminal" ? "flex" : "none" }}>
-            {current && !current.opening && (
-              <TerminalBar
-                session={current}
-                shells={centerOf(current.id).shells}
-                active={centerOf(current.id).active.startsWith("sh:") ? centerOf(current.id).shell : null}
-                onSelect={(n) => openShell(current.id, n)}
-                onClose={(n) => closeShell(current.id, n)}
-                onNew={() => newTerminal(current.id)}
-              />
+          <div className="terminals" style={{ display: current && (currentTab === "agent" || currentTab.startsWith("sh:")) ? "flex" : "none" }}>
+            <div className="terminal-stack" inert={currentTab === "agent" && chatMode}>
+            {current && inspecting && (
+              <div className="opening">
+                <div className="opening-card">
+                  <h2 data-inspection tabIndex={-1}>Sessão pausada</h2>
+                  <button type="button" className="btn btn-primary" onClick={() => { showAgent(current.id); focusCenter(current.id); }}>
+                    Retomar sessão
+                  </button>
+                </div>
+              </div>
             )}
-            <div className="terminal-stack">
             {current?.opening && centerOf(current.id).active === "agent" && (
               <OpeningView
                 session={current}
@@ -2829,7 +2931,7 @@ export default function App() {
                 generation={s.restarts ?? 0}
                 onStarting={onStarting}
                 visible={s.id === visibleClaude}
-                focus={s.view !== "chat"}
+                focus={isCodex(s) || s.view !== "chat"}
                 onStarted={onStarted}
                 onSpawnError={onSpawnError}
               />
@@ -2843,18 +2945,18 @@ export default function App() {
                   claudeArgs=""
                   env={s.env}
                   shell
-                  visible={s.id === selectedId && view === "sessions" && !pageOpen && centerOf(s.id).active === `sh:${n}`}
+                  visible={s.id === selectedId && taskPage && !covered && currentTab === `sh:${n}`}
                   onStarted={() => {}}
                   onSpawnError={() => {}}
                 />
               )),
             )}
             </div>
-            {current?.view === "chat" && !current.opening && centerOf(current.id).active === "agent" && (
+            {current && chatMode && currentTab === "agent" && (
               <ChatView
                 key={current.id}
                 session={current}
-                active={view === "sessions"}
+                active={taskPage && !covered}
                 onSend={(text) => sendFromChat(current.id, text)}
                 onKeys={(data) => {
                   noteUserInput(current.id);
@@ -2863,7 +2965,7 @@ export default function App() {
                 onShowTerminal={() => setSessionView(current.id, "terminal")}
                 onChanges={() => openChanges(current.id)}
                 onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
-                onCommand={pdd || !detailsOpen ? (command) => sendLine(current.id, command) : undefined}
+                onCommand={pdd || !panelOpen || center.tool !== "summary" ? (command) => sendLine(current.id, command) : undefined}
                 onMode={(mode) => setSessions((prev) => prev.map((s) => (s.id === current.id ? { ...s, permissionMode: mode } : s)))}
                 draft={maestroDraft?.id === current.id ? maestroDraft : null}
                 maestro={pdd ? {
@@ -2880,7 +2982,7 @@ export default function App() {
             )}
           </div>
           {taskPage && current && currentTab === "opinion" && currentOpinion && (
-            <OpinionPanel key={current.id} tab={current.id} entry={currentOpinion} book={opinions.book} tabs={opinionTabs} details={detailsOpen}
+            <OpinionPanel key={current.id} tab={current.id} entry={currentOpinion} book={opinions.book} tabs={opinionTabs} covered={covered || overlayOpen}
               reveal={revealOpinion} onReveal={() => setRevealOpinion(undefined)}
               paused={pause.held} broad={current.permissionMode === "bypassPermissions" || current.permissionMode === "auto"}
               onTerminal={() => newTerminal(current.id)} />
@@ -2888,23 +2990,49 @@ export default function App() {
           {maestro && pdd && currentTab === "score" && (
             <PddProgress page={pdd} loading={pddLoading} qa={mepro} request={requestName} onOpen={(id) => openTask(id)} onStory={(story) => {
               setMaestroDraft({ id: maestro.session.id, text: storyRequest(story), n: Date.now() });
-              openTab(maestro.session.id, "chat");
+              openMode(maestro.session.id, "chat");
             }} />
           )}
-          {/* Aba ainda abrindo: a pasta dela não existe ainda (o painel nasce com a pasta certa). */}
-          {current && !current.opening && (
-            <div className="workspace-code" style={currentTab === "changes" ? undefined : { display: "none" }}>
+          <div ref={setEditorHost} className="session-editor" hidden={!currentTab.startsWith("file:")} />
+          </div>
+          {current && currentProject && !current.opening && (
+            <aside className="details session-side" aria-label={pdd ? "Ferramentas do PDD" : "Ferramentas da tarefa"}
+              hidden={!hasTools || (!!pdd && !panelOpen)}
+              data-shut={!panelOpen || undefined} data-wide={wide || undefined} data-overlay={covered && !wide || undefined}
+              style={{ width: wide ? "100%" : panelOpen ? layout.width : 43 }}>
+              {panelOpen && !wide && (
+                <div className="splitter details-splitter" role="separator" aria-orientation="vertical" aria-label="Largura dos detalhes"
+                  aria-valuemin={DETAILS.min} aria-valuemax={DETAILS.max} aria-valuenow={Math.round(layout.width)} tabIndex={0}
+                  onMouseDown={startDetailsDrag} onKeyDown={e => {
+                    const step = keyStep(e);
+                    if (!step) return;
+                    e.preventDefault();
+                    const size = clamp(layout.width - step, DETAILS.min, DETAILS.max);
+                    setDetailsWidth(size);
+                    localStorage.setItem("detailsWidth", String(size));
+                  }} />
+              )}
+              <ToolTabs pdd={!!pdd} tool={center.tool} open={panelOpen} wide={wide}
+                changes={pdd ? 0 : changeCounts[current.id] ?? 0} unsaved={files.filter(f => f.dirty).length}
+                onTool={tool => openTool(current.id, tool)}
+                onCollapse={layout.overlay && panelOpen && !wide ? toggleDetails : undefined}
+                onExpand={() => patchCenter(current.id, c => ({ ...c, wide: !wide }))} />
+              <div className="workspace-code" hidden={!panelOpen || center.tool !== "changes"}>
+              {editorHost && (
               <Suspense fallback={null}>
                 <CodePanel
                   key={current.id}
                   sessionId={current.id}
                   root={current.cwd}
-                  visible={currentTab === "changes" && taskPage}
+                  editorHost={editorHost}
+                  centerSelection={taskPage && !covered ? `${center.selection}:${current.view ?? "terminal"}` : null}
+                  visible={taskPage && panelOpen && center.tool === "changes"}
+                  onFind={() => findFile(current.id)}
                   searchSignal={findSignal}
                   openRequest={codeRequest?.sessionId === current.id ? codeRequest : null}
                   changesRequest={changesRequest?.sessionId === current.id ? changesRequest.n : 0}
-                  closeRequest={closeFile?.sessionId === current.id ? closeFile.n : 0}
-                  onFiles={(tabs, active, opened) => onFiles(current.id, tabs, active, opened)}
+                  fileRequest={fileRequest?.sessionId === current.id ? fileRequest : null}
+                  onFiles={(files, active, reveal) => onFiles(current.id, files, active, reveal)}
                   onChanges={(count) => setChangeCounts((prev) => (prev[current.id] === count ? prev : { ...prev, [current.id]: count }))}
                   ship={
                     current.kind === "maestro"
@@ -2936,22 +3064,16 @@ export default function App() {
                   }
                 />
               </Suspense>
-            </div>
-          )}
-          {current && (browserFor === current.id || currentTab === "browser") && (
-            <div className="workspace-code" style={currentTab === "browser" ? undefined : { display: "none" }}>
-              <BrowserPane key={current.id} sessionId={current.id} found={localUrls[current.id] ?? []} />
-            </div>
-          )}
-          {current && currentProject && !current.opening && detailsOpen && currentTab !== "score" && (
-            <aside className="details" aria-label={pdd ? "Histórias do PDD" : "Detalhes da tarefa"} style={{ width: detailsWidth }}>
-              <div className="splitter details-splitter" role="separator" aria-orientation="vertical" aria-label="Largura dos detalhes" onMouseDown={startDetailsDrag} />
+              )}
+              </div>
+              {current.kind !== "maestro" && (browserFor === current.id || center.tool === "browser") && (
+                <div className="workspace-code" hidden={!panelOpen || center.tool !== "browser"}>
+                  <BrowserPane key={current.id} sessionId={current.id} found={localUrls[current.id] ?? []} />
+                </div>
+              )}
+              {panelOpen && center.tool === "summary" && (
               <PddSide page={pdd} context={current.usage?.contextPercent} loading={pddLoading} onOpen={(id) => openTask(id)} reveal={summaryRequest?.id === current.id}>
               <SessionSummary
-                onClose={() => {
-                  showDetails(false);
-                  document.querySelector<HTMLButtonElement>(".task-details-btn")?.focus();
-                }}
                 onCode={(path, line) => openFromChat(current.id, path, true, line)}
                 baseDetails={bases.details.get(current.id)}
                 showSummary={bases.showSummary}
@@ -2989,6 +3111,7 @@ export default function App() {
                 onCommand={(command) => sendLine(current.id, command)}
               />
               </PddSide>
+              )}
             </aside>
           )}
           </div>

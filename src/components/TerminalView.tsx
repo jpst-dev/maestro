@@ -101,6 +101,8 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       entry.term.open(host);
       enableGpu(entry);
     }
+    // Tab pela interface não entra no shell. A aba e o clique ainda focam a entrada.
+    if (entry.term.textarea) entry.term.textarea.tabIndex = -1;
     const fitSafely = () => {
       if (host.offsetWidth > 0 && host.offsetHeight > 0) entry.fit.fit();
     };
@@ -161,11 +163,17 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       // no tamanho certo (o Claude desenha a conversa antiga na largura dada).
       if (!entry.spawned && ref.current && ref.current.offsetWidth > 0) entry.fit.fit();
       spawnRef.current();
-      requestAnimationFrame(() => {
-        if (ref.current && ref.current.offsetWidth > 0) entry.fit.fit();
-        if (focus) entry.term.focus();
-        else entry.term.blur();
+      const previous = document.activeElement;
+      const frame = requestAnimationFrame(() => {
+        const host = ref.current;
+        if (!host || !host.offsetWidth) return;
+        entry.fit.fit();
+        if (!focus) return entry.term.blur();
+        if (host.closest("[inert]") || document.querySelector("dialog[open], .popover")) return;
+        if (document.activeElement?.closest(".session-side, .task-details-btn")) return;
+        if (document.activeElement === previous || document.activeElement === document.body) entry.term.focus();
       });
+      return () => cancelAnimationFrame(frame);
     }
   }, [visible, focus, sessionId]);
 

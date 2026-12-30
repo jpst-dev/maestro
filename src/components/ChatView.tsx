@@ -38,7 +38,7 @@ import {
 } from "../lib/chat";
 import { useChatItems, useQueued } from "../lib/chatStore";
 import { newsLines } from "../lib/maestroNews";
-import { approvalToolId, closeRequest, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
+import { approvalToolId, closeRequest, mayTakeFocus, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
 import { ChatFind } from "./ChatFind";
@@ -194,6 +194,20 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   const receiptsById = useMemo(() => receiptMap(receipts, items), [receipts, items]);
   // Última tecla no campo de mensagem: quem está digitando não perde o foco para um cartão.
   const lastKeyAt = useRef(0);
+  const dock = useRef<HTMLDivElement>(null);
+  const previous = useRef({ active, req });
+  useEffect(() => {
+    // Só a chegada de um pedido com o Chat já à vista pode transferir o foco.
+    // Voltar do editor recria o cartão, mas o pedido já existia.
+    const arrived = previous.current.active && active && req && previous.current.req !== req;
+    previous.current = { active, req };
+    if (!arrived || dock.current?.closest("[inert]") || document.querySelector("dialog[open], [role=dialog], [role=alertdialog], .popover")) return;
+    const el = document.activeElement as HTMLElement | null;
+    if (el?.closest(".session-side, .task-details-btn")) return;
+    const editableElsewhere = !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+    if (mayTakeFocus({ active, lastKeyAt: lastKeyAt.current, now: Date.now(), editableElsewhere }))
+      dock.current?.querySelector<HTMLElement>(".chat-perm")?.focus();
+  }, [active, req]);
   const answer = (d: Decision) => {
     if (req) respond(req, d);
   };
@@ -266,7 +280,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
       return;
     }
     const onKey = (e: KeyboardEvent) => {
-      if (isFindKey(e)) {
+      if (isFindKey(e) && !(e.target as Element | null)?.closest?.(".session-side, .session-editor")) {
         e.preventDefault();
         setFinding(true);
         document.querySelector<HTMLInputElement>(".chat-find input")?.focus();
@@ -310,10 +324,10 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
           Ir para o fim
         </button>
       )}
-      <div className="chat-dock" onKeyDownCapture={() => (lastKeyAt.current = Date.now())}>
+      <div ref={dock} className="chat-dock" onKeyDownCapture={() => (lastKeyAt.current = Date.now())}>
         {todos && todos.length > 0 && <TodoDock todos={todos} />}
         {req ? (
-          <PermissionCard task={maestro ? undefined : { branch: session.branch, onChanges }} req={req} more={requests.length - 1} root={session.cwd} active={active} lastKeyAt={lastKeyAt.current} onAnswer={answer} onShowTerminal={onShowTerminal} />
+          <PermissionCard task={maestro ? undefined : { branch: session.branch, onChanges }} req={req} more={requests.length - 1} root={session.cwd} active={active} onAnswer={answer} onShowTerminal={onShowTerminal} />
         ) : (
           <Composer
             session={session}
@@ -789,7 +803,7 @@ function Composer({
   }, [notice]);
 
   useEffect(() => {
-    if (active && !locked) ref.current?.focus();
+    if (active && !locked && !document.activeElement?.closest(".session-side, .task-details-btn")) ref.current?.focus();
   }, [active, locked]);
 
   // Altura acompanha o texto, até um limite.

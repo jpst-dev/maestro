@@ -54,6 +54,8 @@ try {
   const first = await title();
   await page.keyboard.press("j");
   await page.waitForFunction((t) => document.querySelector(".inbox-focus h2")?.textContent !== t, first);
+  // A seleção muda antes de o próximo quadro levar o foco até a linha.
+  await current.and(page.locator(":focus")).waitFor();
   assert(await current.evaluate((el) => el === document.activeElement));
   await page.keyboard.press("k");
   await page.waitForFunction((t) => document.querySelector(".inbox-focus h2")?.textContent === t, first);
@@ -117,7 +119,8 @@ try {
   await page.evaluate((s) => window.preview.permission(s, "bash"), id);
   await page.locator('.inbox-item', { hasText: "Quer rodar um comando" }).first().click();
   await page.getByRole("button", { name: "Responder no terminal" }).click();
-  await page.getByRole("tab", { name: "Terminal", selected: true }).waitFor();
+  await page.getByRole("button", { name: "Terminal", exact: true, pressed: true }).waitFor();
+  await page.locator(".session-area .terminal-host .xterm-helper-textarea:visible").waitFor();
   await page.keyboard.press("Control+Shift+E");
   await armed();
   await page.locator(".inbox-focus .chat-perm").waitFor();

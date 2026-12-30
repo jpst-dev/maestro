@@ -14,6 +14,16 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** Usa a moldura da sessão depois da lateral. O limite temporário não vira preferência. */
+export function sessionLayout(frame: number, saved: number, pdd: boolean) {
+  const compact = frame <= (pdd ? 950 : 1000);
+  const preferred = saved || (compact ? 310 : clamp(frame * 0.34, 360, 420));
+  const available = frame - 320;
+  const overlay = available < DETAILS.min;
+  const limit = overlay ? frame * 0.9 : available;
+  return { width: Math.min(clamp(preferred, DETAILS.min, DETAILS.max), limit), overlay };
+}
+
 /** Número salvo, ou o padrão quando não há valor válido. */
 export function loadNumber(key: string, fallback: number): number {
   const value = Number(localStorage.getItem(key));

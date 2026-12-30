@@ -43,7 +43,7 @@ try {
   assert.equal(await palette.locator('[data-kind="action"]').first().innerText(), "Nova tarefa");
   await page.keyboard.press("Escape");
   await palette.waitFor({ state: "detached" });
-  await page.locator('.task-tab[data-tab="terminal"]').click();
+  await page.locator('.session-area [data-tab="terminal"]').click();
   await page.locator(".terminal-host:visible").first().click();
   await page.waitForFunction(() => document.activeElement?.closest(".xterm"));
   await page.keyboard.press("Control+k");
