@@ -37,21 +37,41 @@ try {
   await page.evaluate((s) => window.preview.activity(s, "input", "Quer rodar um comando", "Bash"), id);
   const hosts = await page.locator(".terminal-host").count();
   await page.keyboard.press("Control+Shift+E");
-  await page.locator(".inbox-header h1").waitFor();
+  await page.locator(".inbox .page-header h1").waitFor();
   await page.locator(".inbox-focus .chat-perm").waitFor();
   assert.equal(await page.locator(".topbar").count(), 0);
-  assert.equal(await page.locator(".inbox-header .window-controls").count(), 1);
+  assert.equal(await page.locator(".inbox .page-header .window-controls").count(), 1);
   // A prévia ME emite os eventos das sete tarefas depois da montagem inicial.
   if (me) await items.nth(6).waitFor();
   const total = await items.count();
   assert.equal(await page.locator(".nav-attention .nav-count").innerText(), String(total));
-  assert.equal(await page.locator(".inbox-header h1").innerText(), "Precisa de você");
+  assert.equal(await page.locator(".inbox .page-header h1").innerText(), "Precisa de você");
   assert.equal(await page.locator(".inbox-filters button[aria-pressed=true] span").innerText(), String(total));
   assert.equal(await page.locator(".terminal-host").count(), hosts);
+  if (me) {
+    await page.setViewportSize({ width: 900, height: 600 });
+    await page.locator(".sidebar[data-collapsed]").waitFor();
+    for (const name of [/Autorizar comando.*1 comentário/, /2 comentários.*Build falhou/]) {
+      const row = page.getByRole("button", { name }).and(items).first();
+      await row.waitFor();
+      assert.match(await row.getAttribute("title"), name);
+      assert(await row.locator(".inbox-item-why,.decision-extra").evaluateAll(nodes =>
+        nodes.length === 2 && nodes.every(el => el.scrollWidth <= el.clientWidth)));
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
   console.log("Queue, count and window header OK");
 
   // J e K andam na fila; o filtro mostra só o grupo e volta quando a fila pede.
   const first = await title();
+  await page.getByRole("button", { name: /^Resultados/ }).click();
+  await page.keyboard.press("Control+Shift+B");
+  await page.locator(".tasks .board-search").waitFor();
+  await page.keyboard.press("Control+Shift+E");
+  assert.match(await page.locator(".inbox-filters [aria-pressed=true]").innerText(), /^Resultados/);
+  await page.getByRole("button", { name: /^Tudo/ }).click();
+  await items.first().click();
+  assert.equal(await title(), first);
   await page.keyboard.press("j");
   await page.waitForFunction((t) => document.querySelector(".inbox-focus h2")?.textContent !== t, first);
   // A seleção muda antes de o próximo quadro levar o foco até a linha.
@@ -99,7 +119,7 @@ try {
   await page.evaluate((s) => window.preview.activity(s, "input", "Quer rodar um comando", "Bash"), id);
   await page.evaluate((s) => window.preview.permission(s, "bash"), id);
   await page.evaluate((s) => window.preview.permission(s, "bash"), id);
-  await page.locator('.inbox-item', { hasText: "Quer rodar um comando" }).first().click();
+  await page.locator('.inbox-item', { hasText: "Autorizar comando" }).first().click();
   await armed();
   const before = answers.length;
   await page.keyboard.press("1");
@@ -114,11 +134,11 @@ try {
   await page.evaluate((s) => window.preview.activity(s, "working", "Rodando o comando"), id);
   console.log("Second request needs its own answer OK");
 
-  // "Responder no terminal" mostra o terminal do agente, não a conversa.
+  // "Ver no terminal" mostra o terminal do agente, não a conversa.
   await page.evaluate((s) => window.preview.activity(s, "input", "Quer rodar um comando", "Bash"), id);
   await page.evaluate((s) => window.preview.permission(s, "bash"), id);
-  await page.locator('.inbox-item', { hasText: "Quer rodar um comando" }).first().click();
-  await page.getByRole("button", { name: "Responder no terminal" }).click();
+  await page.locator('.inbox-item', { hasText: "Autorizar comando" }).first().click();
+  await page.getByRole("button", { name: "Ver no terminal" }).click();
   await page.getByRole("button", { name: "Terminal", exact: true, pressed: true }).waitFor();
   await page.locator(".session-area .terminal-host .xterm-helper-textarea:visible").waitFor();
   await page.keyboard.press("Control+Shift+E");
@@ -131,12 +151,21 @@ try {
 
   // Comentários e build quebrado no mesmo MR: cada um com o próprio pedido, e a tecla não repete o envio.
   if (me) {
-    const box = page.locator(".inbox-focus .inbox-box");
+    const box = page.locator(".inbox-focus");
     const comments = page.locator(".inbox-item", { hasText: "2 comentários" }).first();
     await comments.click();
     assert.match(await comments.innerText(), /Build falhou/);
     await page.getByText("Corrigindo os 2 testes do FrsService", { exact: true }).waitFor();
-    await page.locator(".inbox-others").getByText(/FrsServiceTests/).waitFor();
+    const build = page.locator(".inbox-others button").filter({ hasText: /FrsServiceTests/ });
+    assert.match(await build.innerText(), /TeamCity #981/);
+    assert.match(await build.getAttribute("data-tip"), /FrsServiceTests/);
+    await build.locator(":scope > svg:first-child").waitFor();
+    await page.setViewportSize({ width: 900, height: 600 });
+    await page.locator(".sidebar[data-collapsed]").waitFor();
+    assert((await box.locator(".inbox-activity").boundingBox()).height <= 19);
+    assert.equal(await box.locator(".board-thread-body").first().evaluate(el => getComputedStyle(el).color),
+      await box.locator(".inbox-activity").evaluate(el => getComputedStyle(el).color));
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator(".inbox-filters").getByRole("button", { name: /^Revisar/ }).click();
     const next = box.getByRole("button", { name: "Próxima decisão" });
     await next.waitFor();
@@ -161,10 +190,28 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForFunction(w => document.querySelector(".sidebar").offsetWidth === w, wideWidth);
     await comments.click();
+    // The same comment remains open while the agent finishes working.
+    await page.setViewportSize({ width: 900, height: 430 });
+    await page.locator(".sidebar[data-collapsed]").waitFor();
+    const reading = box.locator(".inbox-focus-in");
+    await reading.evaluate(el => { el.scrollTop = 90; });
+    await armed();
+    assert.equal(await reading.evaluate(el => el.scrollTop), 90);
     await page.evaluate(() => window.preview.activity("r6", "finished", "Ok"));
     await box.locator("[data-act]", { hasText: "Pedir ajustes e push" }).waitFor();
-    assert.equal(await box.getByRole("button", { name: /build/ }).count(), 0);
-    console.log("Each reason keeps its own request OK");
+    assert.equal(await box.locator(".inbox-footer").getByRole("button", { name: /build/ }).count(), 0);
+    assert.equal(await current.getAttribute("data-row"), "task:r6");
+    assert(await reading.evaluate(el => el.scrollHeight - el.clientHeight >= 90));
+    assert.equal(await reading.evaluate(el => el.scrollTop), 90);
+    await page.keyboard.press("Control+Shift+B");
+    await page.locator(".tasks").waitFor();
+    await page.keyboard.press("Control+Shift+E");
+    await reading.waitFor();
+    await armed();
+    assert.equal(await current.getAttribute("data-row"), "task:r6");
+    assert.equal(await reading.evaluate(el => el.scrollTop), 90);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    console.log("Each reason keeps its own request and reading position OK");
   }
 
   // Resultado visto sai da fila sem abrir a tarefa.

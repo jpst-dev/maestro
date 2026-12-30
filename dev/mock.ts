@@ -1499,7 +1499,7 @@ declare global {
       /** Entradas da conversa (formato do pty://transcript), para testar o que é lido dela. */
       transcript: (id: string, entries: unknown[], reset?: boolean) => Promise<void>;
       /** Pedido segurado pelo hook (cartão novo): aprovação de comando ou pergunta. */
-      permission: (id: string, kind: "bash" | "ask") => Promise<void>;
+      permission: (id: string, kind: "bash" | "ask" | "single") => Promise<number>;
     };
   }
 }
@@ -1602,8 +1602,13 @@ window.preview = {
               },
             ],
           };
+    if (kind === "single") toolInput.questions = [{
+      question: "Qual regra usar na filial sem configuração?",
+      options: [{ label: "Herdar os níveis da matriz" }, { label: "Exigir configuração própria da filial" }, { label: "Manter o comportamento atual" }],
+    }];
     const suggestions = kind === "bash" ? [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "git commit:*" }], behavior: "allow", destination: "localSettings" }] : null;
-    return emit("chat://permission", { id: ++permissionId, session: id, toolName: kind === "bash" ? "Bash" : "AskUserQuestion", toolInput, suggestions });
+    const requestId = ++permissionId;
+    return emit("chat://permission", { id: requestId, session: id, toolName: kind === "bash" ? "Bash" : "AskUserQuestion", toolInput, suggestions }).then(() => requestId);
   },
   chat: async (id, ask = true) => {
     const root = (store.sessions as any[] | undefined)?.find((s) => s.id === id)?.cwd ?? lastWorktree;

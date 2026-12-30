@@ -16,7 +16,7 @@ const chromium = (() => {
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
   const wide = { width: 1380, height: 860 }, narrow = { width: 900, height: 600 };
-  const context = await browser.newContext({ viewport: wide, reducedMotion: "reduce" });
+  const context = await browser.newContext({ viewport: wide, hasTouch: true, reducedMotion: "reduce" });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.setDefaultNavigationTimeout(30_000);
@@ -63,6 +63,123 @@ try {
   assert.equal(await calls("consultation_confirm"), 0);
   await check();
   if (personal) {
+    // Focus can reveal the warning between pointerdown and click, including on touch.
+    const visibleNotice = control => control.evaluate(el => {
+      const pane = document.querySelector(".inbox-focus-in, .opinion-content").getBoundingClientRect();
+      const rect = document.getElementById(el.getAttribute("aria-describedby")).getBoundingClientRect();
+      return rect.top >= pane.top - 1 && rect.bottom <= pane.bottom + 1;
+    });
+    const readNotice = async () => {
+      await allow.evaluate(el => document.getElementById(el.getAttribute("aria-describedby")).scrollIntoView({ block: "nearest" }));
+      assert(await visibleNotice(allow));
+    };
+    const setAccess = mode => page.evaluate(async permissionMode => {
+      const { emit } = await import("/node_modules/.vite/deps/@tauri-apps_api_event.js");
+      const { launch } = window.__spawns.find(s => s.id === "shop");
+      await emit("pty://activity", { id: "shop", launch, instance: "fixture-shop", status: "working",
+        summary: "Analisando", tool: null, subagents: 0, error: null, permissionMode });
+    }, mode);
+    // Waiting past the guard interval cannot validate an old physical gesture.
+    for (const size of [narrow, { width: 1440, height: 900 }]) {
+      for (const input of ["mouse", "Space"]) {
+        for (const change of ["broad-tab", "broad", "recheck", "replace", "broad-shortcut"]) {
+          const inTab = change === "broad-tab";
+          await open("request&quiet", size);
+          await (inTab ? tab : inbox).click();
+          await allow.waitFor();
+          await setAccess("default");
+          await arm();
+          await allow.focus();
+          await readNotice();
+          await arm();
+          const notice = page.locator(inTab ? ".opinion-panel dd[id]" : ".inbox-focus dd[id]");
+          const initial = await notice.textContent();
+          assert(!initial.includes("acesso amplo"));
+          if (input === "mouse") {
+            await allow.hover();
+            await page.mouse.down();
+          } else await page.keyboard.down(input);
+          if (change.startsWith("broad")) {
+            await setAccess("bypassPermissions");
+            await notice.filter({ hasText: "acesso amplo" }).waitFor();
+          } else if (change === "recheck") {
+            await page.evaluate(() => { window.opinion.hold(); return window.opinion.changed(); });
+            await page.getByText("Conferindo acesso à consulta…").waitFor();
+            await page.evaluate(() => window.opinion.release());
+            await notice.waitFor();
+            assert.equal(await notice.textContent(), initial);
+          } else {
+            await set("request", "new-request");
+            await page.locator('.inbox-focus [data-opinion="new-request"]').waitFor();
+          }
+          await readNotice();
+          await arm();
+          if (change === "broad-shortcut") {
+            await page.keyboard.press("1");
+            await arm();
+            assert.equal(await calls("consultation_confirm"), 0, "shortcut during interrupted press");
+          }
+          if (input === "mouse") await page.mouse.up();
+          else {
+            await page.keyboard.down(input); // auto-repeat must not start a new gesture
+            await page.keyboard.up(input);
+          }
+          await arm();
+          assert.equal(await calls("consultation_confirm"), 0, input + " released after " + change);
+          await readNotice();
+          if (input === "mouse") await allow.click();
+          else await allow.press(input);
+          await arm();
+          assert.equal(await calls("consultation_confirm"), 1);
+          await check();
+          console.log(input, change, size.width, "interrupted then deliberate OK");
+        }
+      }
+    }
+
+    for (const [gesture, mode] of [["click", "request"], ["tap", "request"], ["click", "busy"], ["tap", "busy"]]) {
+      await open(mode + "&quiet", narrow);
+      await inbox.click();
+      const go = mode === "request" ? allow : button("Tentar de novo");
+      const ipc = mode === "request" ? "consultation_confirm" : "consultation_retry";
+      await go.waitFor();
+      await arm();
+      const frame = page.locator(".inbox-focus");
+      const bounds = await frame.boundingBox();
+      assert.equal(await visibleNotice(go), false);
+      await go[gesture]();
+      await arm();
+      assert.equal(await calls(ipc), 0, gesture + " must only reveal " + mode);
+      assert(await visibleNotice(go));
+      assert.deepEqual(await frame.boundingBox(), bounds, "revealing the warning must not scroll the window");
+      await go[gesture]();
+      await arm();
+      assert.equal(await calls(ipc), 1);
+      await check();
+    }
+
+    await open("request&quiet", narrow);
+    await inbox.click();
+    await allow.waitFor();
+    await arm();
+    await page.keyboard.down("1");
+    await arm();
+    assert(await visibleNotice(allow));
+    await page.keyboard.down("1");
+    await page.keyboard.up("1");
+    assert.equal(await calls("consultation_confirm"), 0, "held shortcut");
+    await allow.hover();
+    await page.mouse.down();
+    await set("request", "replacement");
+    await page.locator('.inbox-focus [data-opinion="replacement"]').waitFor();
+    await arm();
+    await page.mouse.up();
+    assert.equal(await calls("consultation_confirm"), 0, "request changed during pointer activation");
+    await button("Recusar").click();
+    await page.waitForFunction(() => window.__calls.consultation_cancel === 1);
+    assert.equal(await calls("consultation_confirm"), 0);
+    await check();
+
     await page.evaluate(() => localStorage.setItem("selectedSession", "other"));
     await open("history");
     await button("Tarefas").click();
@@ -117,6 +234,7 @@ try {
       assert.equal(text.includes("total = 30"), kind === "staged");
     }
     await checkout.check();
+    await readNotice();
     await arm();
     await allow.click();
     await button("Parar consulta").waitFor();
@@ -509,7 +627,7 @@ try {
       await allow.waitFor();
     };
     const isFocused = locator => locator.evaluate(el => el === document.activeElement && el.matches(":focus-visible"));
-    const fromInbox = page.getByRole("button", { name: /^Abrir tarefa/ });
+    const fromInbox = page.getByRole("button", { name: /^Abrir sessão/ });
     for (const start of ["panel", "inbox"]) {
       for (const keyboard of [false, true]) {
         await open("request&tabs&quiet", narrow);
@@ -553,6 +671,7 @@ try {
           await page.keyboard.press("Enter");
           if (!await calls("consultation_confirm")) { await arm(); await page.keyboard.press("Enter"); }
         } else {
+          if (start === "inbox") await readNotice();
           await allow.click();
         }
         // Its terminal is not open here, so nothing is written and nothing changes by itself.
@@ -708,6 +827,7 @@ try {
         };
       }, what);
       await page.waitForTimeout(1100);
+      if (start === "inbox") await readNotice();
       await allow.click();
       if (what.startsWith("stop")) {
         await page.waitForFunction(() => window.__calls.consultation_cancel === 1);
@@ -890,6 +1010,7 @@ try {
     await inbox.click();
     await allow.waitFor();
     await checkout.check();
+    await readNotice();
     await arm();
     await allow.click();
     await button("Parar consulta").waitFor();

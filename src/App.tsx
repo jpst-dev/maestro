@@ -87,7 +87,7 @@ import { shouldOnboard } from "./lib/onboarding";
 import { launchArgs } from "./lib/model";
 import { agentName, codexLaunch, isCodex } from "./lib/codex";
 import { PrepInfo } from "./components/PrepInfo";
-import { Inbox } from "./components/Inbox";
+import { Inbox, type InboxPosition } from "./components/Inbox";
 import type { AskPage } from "./components/InboxFocus";
 import { MergeRequests } from "./components/MergeRequests";
 import { Cards } from "./components/Cards";
@@ -1709,7 +1709,9 @@ export default function App() {
   const spending = JSON.stringify([agenda.jobs.map((j) => [j.id, j.state]), incoming.schedule]);
   useEffect(() => { if (automationsOpen) void pause.read(); }, [automationsOpen, spending, pause.read]);
   /** Precisa de você, numa pendência se vier uma. */
+  const inboxPosition = useMemo<InboxPosition>(() => ({}), [meproAccount, gitlab?.userId, github?.username]);
   const showInbox = (key?: string) => {
+    inboxPosition.target = key;
     showPage("inbox");
     if (key) setInboxItem(key);
   };
@@ -2544,8 +2546,8 @@ export default function App() {
           onSubmit={submitRequest} onClose={cancelRequest} />}
         <main
           className="center-panel"
-          data-framed={tasksPage || (taskPage && !!currentProject) || undefined}
-          data-flush={inboxPage || mrsPage || cardsPage || automationsPage || reviewPage || pageOpen || undefined}
+          data-framed={inboxPage || tasksPage || (taskPage && !!currentProject) || undefined}
+          data-flush={mrsPage || cardsPage || automationsPage || reviewPage || pageOpen || undefined}
         >
           {settingsOpen && (
             <SettingsDialog
@@ -2648,10 +2650,12 @@ export default function App() {
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {inboxPage && (
             <Inbox
-              covered={overlayOpen}
+              covered={overlayOpen || anyDialog || !!request}
               opinions={opinions}
               opinionTabs={opinionTabs}
               items={inbox}
+              position={inboxPosition}
+              verifiedCards={mepro ? verifiedCards : NO_CARDS}
               selected={inboxItem}
               onSelect={setInboxItem}
               projects={projects}
@@ -2675,7 +2679,8 @@ export default function App() {
                 </div>
               )}
               onTask={(id) => openTask(id)}
-              onStep={onStep}
+              githubLogin={github?.username ?? undefined}
+              onDelivery={onDelivery}
               onReview={openReview}
               onBoard={() => setView("board")}
             />

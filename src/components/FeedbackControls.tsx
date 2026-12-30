@@ -72,7 +72,7 @@ export function FeedbackControls({ session, feedback, modes, onSend, onAction, c
       {blocked && (onNextDecision && session.status === "working" ? (
         <>
           <button type="button" className="btn btn-accent btn-small" onClick={onNextDecision}>Próxima decisão <ForwardIcon /></button>
-          <span>Aguarde o {agentName(session)} terminar para {feedback.action[0].toLowerCase() + feedback.action.slice(1)}.</span>
+          <span className="sr-only">Aguarde o {agentName(session)} terminar para {feedback.action[0].toLowerCase() + feedback.action.slice(1)}.</span>
         </>
       ) : <><button className="btn btn-accent btn-small" type="button" disabled>{feedback.action}</button><span>{whyNot(session)}</span></>)}
       {canSend && (!compact || rule) && (

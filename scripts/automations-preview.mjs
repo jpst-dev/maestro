@@ -420,7 +420,8 @@ try {
       // O botão do cartão abre Precisa de você naquela tarefa, com o pedido dela.
       for (const key of ["PF-1234", "PI-6034"]) {
         await page.locator(".task-card").filter({ hasText: key }).getByRole("button", { name: /^Resolver/ }).click();
-        await page.locator(".inbox-focus").filter({ hasText: key }).getByText("Retomar e pedir ajustes").waitFor();
+        await page.locator('.inbox-item[aria-current="true"]').filter({ hasText: key }).waitFor();
+        await page.locator(".inbox-focus").getByText("Retomar e pedir ajustes").waitFor();
         await button("Tarefas").click();
       }
     } else {
@@ -532,6 +533,7 @@ try {
     await proposal.getByText(/Limite de leituras/).waitFor();
     const retry=proposal.getByRole("button",{name:"Tentar de novo"});
     await retry.and(page.locator(":focus")).waitFor();
+    await page.waitForTimeout(500);
     await retry.press("Enter");
     await proposal.waitFor({state:"detached"});
     const resultLink=button("Ver resultado");

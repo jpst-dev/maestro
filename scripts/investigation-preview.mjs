@@ -29,9 +29,14 @@ try {
   let baseline;
   const protectedCalls=()=>page.evaluate(()=>Object.fromEntries(Object.entries(window.__calls)
     .filter(([key])=>/^(pty_spawn|pty_write|git_commit_all|git_push|gitlab_reply|mr_reply|worktree_create|worktree_remove|mepro_transition|mepro_bug_task|ask_review|analyze_review|prepare_discussions|publish_discussions|run_recipe|send_feedback)$/.test(key))));
-  async function open(mode=""){
+  async function open(mode="", urgent=false){
     url.search="?retomar&comentarios&investigate="+mode;
     await page.goto(url.href);
+    if (urgent) {
+      await page.locator('.sidebar [data-session="r1"]').click();
+      await page.waitForFunction(() => window.__spawns?.some(s => s.id === "r1"));
+      await page.locator('.sidebar [data-session="r0"]').click();
+    }
     await page.locator(".nav-mrs").click();
     await enter("Consultar pedidos");
     const picker=page.getByRole("dialog",{name:"Projetos para revisar"});
@@ -322,7 +327,9 @@ try {
   assert.equal(await calls("prepare_investigation"),2);
   for(const width of [900,1380]){
     await page.setViewportSize({width,height:width===900?600:830});
-    await open();
+    // Start each width on the author session, even after the previous urgent switch.
+    await page.evaluate(() => localStorage.setItem("selectedSession", "r0"));
+    await open("", true);
     await button("Abrir em leitura").waitFor();
     assert.match(await dialog.innerText(),/group\/meweb/);
     assert.equal(await calls("start_investigation"),0);
@@ -372,8 +379,8 @@ try {
     if(!me)assert.deepEqual(await page.evaluate(()=>Object.keys(window.__calls).filter(k=>k.startsWith("mepro_"))),[]);
     await page.evaluate(()=>window.preview.permission("r1","bash"));
     await page.keyboard.press("Control+Shift+e");
-    await page.locator(".inbox-item").filter({hasText:"Quer rodar um comando"}).click();
-    await page.locator(".inbox-focus").getByRole("button",{name:"Abrir tarefa"}).click();
+    await page.locator(".inbox-item").filter({hasText:"Autorizar comando"}).click();
+    await page.locator(".inbox-focus").getByRole("button",{name:"Abrir sessão"}).click();
     await page.locator(".session-area").waitFor();
     assert.equal(await calls("permission_respond"),0);
     console.log(width,"reader, keyboard, same IID, cleanup and urgent session OK");

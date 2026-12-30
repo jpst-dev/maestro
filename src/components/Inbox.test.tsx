@@ -19,7 +19,7 @@ function render(sessions: Session[], over: Partial<Parameters<typeof Inbox>[0]> 
   return renderToStaticMarkup(
     <Inbox items={items} selected={null} onSelect={() => {}} projects={[project]} states={states} builds={{}} cards={{}} trees={{}}
       feedbackModes={sameModes("button")} overrides={new Map()} stepsOf={(session) => deliverySteps({ session, state: states[session.id], qa: false })}
-      working={2} request="PR" hour={9} railOnly={false} onOpen={() => {}} onTerminal={() => {}} onTask={() => {}} onChanges={() => {}} onStep={() => {}} onRetry={() => {}} onSeen={() => {}}
+      working={2} request="PR" hour={9} railOnly={false} onOpen={() => {}} onTerminal={() => {}} onTask={() => {}} onChanges={() => {}} onDelivery={() => {}} onRetry={() => {}} onSeen={() => {}}
       onReview={() => {}} onFeedback={() => {}} onFeedbackAction={() => {}} onBoard={() => {}} {...over} />,
   );
 }
@@ -62,17 +62,46 @@ it("lista cada pendência uma vez, com filtros e contagem, e abre a primeira", (
 it("responde o pedido ali mesmo, com as três escolhas em ordem", () => {
   addRequest(bash);
   const html = render([tab("Frete", { status: "input" })]);
-  expect(html).toContain("Claude quer rodar um comando");
+  expect(html).toContain("Permitir que o Claude rode este comando?");
   expect(html).toContain("npm test");
-  expect([...html.matchAll(/data-act[^>]*>([^<]+)</g)].map((m) => m[1].trim())).toEqual(["Permitir", "Permitir sempre nesta tarefa", "Recusar…"]);
+  expect([...html.matchAll(/data-act[^>]*>([^<]+)</g)].map((m) => m[1].trim())).toEqual(["Permitir uma vez", "Permitir sempre nesta tarefa", "Recusar…"]);
 });
 
-it("numa pergunta simples, cada opção já é a resposta", () => {
+it("single choice requires confirmation after selection", () => {
   addRequest({ id: 2, session: "Frete", toolName: "AskUserQuestion", toolInput: { questions: [{ question: "Qual banco?", options: [{ label: "Postgres" }, { label: "SQLite" }] }] }, suggestions: null });
   const html = render([tab("Frete", { status: "input" })]);
   expect(html).toContain("Qual banco?");
   expect(html.match(/data-act/g)).toHaveLength(2);
-  expect(html).not.toContain('role="radio"');
+  expect(html.match(/role="radio"/g)).toHaveLength(2);
+  expect(html).toMatch(/data-enter[^>]*disabled[^>]*>Responder/);
+});
+
+it("shows all command lines and the effective session scope before deciding", () => {
+  addRequest({ ...bash, toolInput: { command: "one\ntwo\nthree\nfour" } });
+  const html = render([tab("Frete", { status: "input", branch: "fix/freight" })]);
+  expect(html).toContain("one\ntwo\nthree\nfour");
+  expect(html).toContain("Nesta sessão: Bash(npm test)");
+  expect(html).toMatch(/>fix\/freight</);
+});
+
+it("shows only a verified return and never attributes it to the card owner", () => {
+  const session = tab("PF-7", { card: { key: "PF-7", url: "https://x/pf" }, mepro: { key: "PF-7", status: "Return QA", returns: 1, back: "qa", category: "in_progress" } });
+  const cards = { "PF-7": { key: "PF-7", status: "Return QA", responsavelNome: "Owner", descricao: "Not the reason" } } as unknown as Parameters<typeof Inbox>[0]["cards"];
+  const detail = (verifiedCards = {}) => render([session], { cards, verifiedCards }).split('class="inbox-focus"')[1];
+  expect(detail()).not.toMatch(/Return QA|Analisar retorno|Abrir card/);
+  const withOtherReason = render([{ ...session, status: "input" }], { cards, verifiedCards: {} });
+  expect(withOtherReason).toContain("Retorno não confirmado");
+  expect(withOtherReason).not.toContain("Voltou do QA");
+  expect(detail(cards)).toContain("Motivo não disponível na fila");
+  expect(detail(cards)).toContain("Abrir card");
+  expect(detail(cards)).not.toMatch(/Owner|Not the reason/);
+});
+
+it("navigates within the visible group with a single selected item", () => {
+  const html = render([tab("Frete", { status: "input" })]);
+  expect(html).toContain("1 de 2");
+  expect(html).toMatch(/aria-label="Pendência anterior"[^>]*disabled/);
+  expect(html).toContain('aria-label="Próxima pendência"');
 });
 
 it("pedido que o app não reconhece volta para o terminal, sem botão de decisão", () => {
@@ -142,7 +171,7 @@ it("com três motivos, mantém o pedido na frente e o acesso ao terceiro nos det
 
 it("com o CI quebrado, os comentários continuam com o pedido deles", () => {
   const html = render([tab("Frete", { status: "finished" })], {}, failing);
-  expect(html).toContain("1 comentário a resolver");
+  expect(html).toContain("1 comentário em aberto");
   expect(html).toContain("Pedir ajustes e push");
   expect(html).not.toContain("Pedir correção do CI");
 });
@@ -163,9 +192,9 @@ it("quando o Claude não pode receber, o pedido fica apagado e diz por quê", ()
 
 it("cada linha diz o card e o projeto por extenso", () => {
   const html = render([tab("Frete", { status: "input", card: { key: "PF-7", url: "u" } }), tab("Cotação", { status: "input" })]);
-  const lines = [...html.matchAll(/class="inbox-origin">(.*?)<\/span><\/span>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
-  expect(lines.filter((x) => /PF-7 · loja-web$/.test(x))).toHaveLength(1);
-  expect(lines.filter((x) => x.endsWith("loja-web") && !x.includes(" · "))).toHaveLength(1);
+  expect(html).toContain("<code>PF-7</code>");
+  expect(html).toContain("PF-7 · loja-web");
+  expect(html).toContain('class="sr-only">loja-web<');
   expect(html).toContain("!42 · loja-web");
 });
 

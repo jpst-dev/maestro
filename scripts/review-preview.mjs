@@ -137,9 +137,9 @@ try {
   await analyze();
   await page.evaluate(() => window.preview.permission("r1", "bash"));
   await page.keyboard.press("Control+Shift+e");
-  assert.match(await page.locator('.inbox-item[aria-current="true"]').innerText(), /Quer rodar um comando/);
+  assert.match(await page.locator('.inbox-item[aria-current="true"]').innerText(), /Autorizar comando/);
   await page.locator('.inbox-item[aria-current="true"]').click();
-  await page.locator(".inbox-focus").getByRole("button", { name: "Abrir tarefa" }).click();
+  await page.locator(".inbox-focus").getByRole("button", { name: "Abrir sessão" }).click();
   await page.locator(".session-area").waitFor();
   assert.equal(await cancellations(), 1);
   assert.equal(await page.evaluate(() => window.__calls.permission_respond ?? 0), 0);
