@@ -326,7 +326,8 @@ async function pausedReview() {
   await page.locator(".inbox-item", { hasText: "PF-1234" }).first().click();
   const spawned = () => page.evaluate(() => window.__spawns?.some(s => s.id === "r1") ?? false);
   assert.equal(await spawned(), false);
-  await page.locator('.inbox-focus [aria-label^="Revisão"]').click();
+  await page.locator(".inbox-focus").getByRole("button", { name: "Mais ações" }).click();
+  await page.getByRole("menuitem", { name: /^Revisão · Ver no Resumo/ }).click();
   await page.locator('[data-session-id="r1"] .stage-comments').waitFor();
   await page.locator('[data-fold="pr"] > button:focus').waitFor();
   assert.equal(await spawned(), false, "opening the paused review spawned an agent");

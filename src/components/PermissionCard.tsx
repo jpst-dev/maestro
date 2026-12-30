@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { InboxActions } from "./InboxActions";
 import { describeTool, toolDetail } from "../lib/chat";
 import {
   allowDecision,
@@ -28,6 +29,7 @@ type Props = {
   active: boolean;
   /** Em Precisa de você: os botões respondem pelo número (`data-act`) e o cartão não disputa o foco. */
   inbox?: boolean;
+  branch?: string | null;
   task?: { branch?: string | null; onChanges: () => void };
   onAnswer: (d: Decision) => void;
   onShowTerminal: () => void;
@@ -68,15 +70,15 @@ function CardHead({ title, more, icon }: { title: string; more: number; icon?: "
   );
 }
 
-function CardFoot({ onShowTerminal, children }: { onShowTerminal: () => void; children: React.ReactNode }) {
+function CardFoot({ inbox, onShowTerminal, children }: { inbox?: boolean; onShowTerminal: () => void; children: React.ReactNode }) {
   return (
-    <div className="chat-card-actions">
+    <InboxActions><div className="chat-card-actions">
       {children}
       <span className="spacer" />
       <button type="button" className="chat-link" onClick={onShowTerminal}>
-        Responder no terminal
+        {inbox ? "Ver no terminal" : "Responder no terminal"}
       </button>
-    </div>
+    </div></InboxActions>
   );
 }
 
@@ -113,7 +115,7 @@ const refusalDrafts = new WeakMap<OpenRequest, string>();
 // Só descreve a forma literal conhecida. Nunca avalia nem altera o comando.
 const simpleCommit = /^git commit -(?:am|a -m) "[\p{L}\p{N} .,():_/#-]+"$/u;
 
-function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNow, onShowTerminal }: Props) {
+function ApprovalCard({ req, more, root, active, inbox, branch, task, onAnswer: answerNow, onShowTerminal }: Props) {
   const armed = useCardArmed(active);
   const onAnswer = (d: Decision) => armed() && answerNow(d);
   const [note, setNote] = useState(() => task ? refusalDrafts.get(req) ?? "" : "");
@@ -130,13 +132,13 @@ function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNo
   const v = describeTool(tool, root);
   const [options, setOptions] = useState(false);
   const refuseButton = useRef<HTMLButtonElement>(null);
-  const commit = task && req.toolName === "Bash" && typeof req.toolInput.command === "string" && simpleCommit.test(req.toolInput.command);
+  const commit = (task || inbox) && req.toolName === "Bash" && typeof req.toolInput.command === "string" && simpleCommit.test(req.toolInput.command);
   const what = requestLabel(req);
-  const title = commit ? "Permitir este commit?" : task && req.toolName === "Bash" ? "Permitir este comando?" : inbox && what.startsWith("Quer") ? `Claude ${what.charAt(0).toLowerCase()}${what.slice(1)}` : approvalTitle(req, root);
+  const title = task && commit ? "Permitir este commit?" : task && req.toolName === "Bash" ? "Permitir este comando?" : inbox && req.toolName === "Bash" ? "Permitir que o Claude rode este comando?" : inbox && what.startsWith("Quer") ? `Claude ${what.charAt(0).toLowerCase()}${what.slice(1)}` : approvalTitle(req, root);
   const why = (task || inbox) && typeof req.toolInput.description === "string" ? req.toolInput.description : null;
   const detail = toolDetail(tool);
   const lines = detail.split("\n");
-  const long = lines.length > SHOWN_LINES && !(task && req.toolName === "Bash");
+  const long = lines.length > SHOWN_LINES && !inbox && !(task && req.toolName === "Bash");
   const rules = req.suggestions?.length ? req.suggestions : null;
   const fileTarget = v.icon !== "run" && v.mono && v.target;
 
@@ -182,6 +184,7 @@ function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNo
           {task.branch && <span className="task-branch mono" title={task.branch}><BranchIcon /><span>{task.branch}</span></span>}
         </div>
       ) : <CardHead title={title} more={more} icon={inbox && "permission"} />}
+      {inbox && (why || branch) && <p className="chat-perm-why">{why}{why && branch && " · "}{branch && <code>{branch}</code>}</p>}
       {fileTarget && <div className="chat-card-target mono">{v.target}</div>}
       {detail && (
         <div className="chat-perm-detail">
@@ -193,8 +196,9 @@ function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNo
           )}
         </div>
       )}
-      {why && <p className="chat-perm-why">{why}</p>}
+      {!inbox && why && <p className="chat-perm-why">{why}</p>}
       {commit && <p className="task-command-hint">Inclui alterações já preparadas e de arquivos rastreados. Sem push explícito.</p>}
+      {inbox && rules && <p className="task-command-hint">Nesta sessão: {ruleText(rules)}</p>}
       {task || inbox ? refusing && <NoteField autoFocus={refusing === true} value={note} onChange={editNote} onSubmit={deny} placeholder="Diga o que fazer em vez disso (opcional)" />
         : <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ao recusar, diga ao Claude o que fazer (opcional)" />}
       {task ? <>
@@ -218,7 +222,7 @@ function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNo
           {always}
           {rules && <span className="task-command-hint">{ruleText(rules)}</span>}
         </div>}
-      </> : <CardFoot onShowTerminal={onShowTerminal}>
+      </> : <CardFoot inbox={inbox} onShowTerminal={onShowTerminal}>
         {inbox ? refusing ? (
           <>
             <button type="button" className="btn btn-small btn-accent" onClick={deny}>{note.trim() ? "Recusar e enviar" : "Recusar"}</button>
@@ -226,7 +230,7 @@ function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNo
           </>
         ) : (
           <>
-            <button type="button" className="btn btn-small btn-accent" data-act onClick={allow}>Permitir</button>
+            <button type="button" className="btn btn-small btn-accent" data-act onClick={allow}>Permitir uma vez</button>
             {always}
             <button type="button" className="btn btn-small btn-primary" data-act onClick={() => setRefusing(true)}>Recusar…</button>
           </>
@@ -260,12 +264,10 @@ function QuestionCard({ req, more, active, inbox, onAnswer: answerNow, onShowTer
   const last = index === questions.length - 1;
   const answered = pick.labels.length > 0 || pick.other.trim() !== "";
 
-  // Uma pergunta de escolha única, em Precisa de você: a opção já é a resposta.
-  const instant = !!inbox && questions.length === 1 && !q.multiSelect;
+  const simple = inbox && questions.length === 1 && !q.multiSelect;
 
   const update = (p: QuestionPick) => setPicks((all) => all.map((x, i) => (i === index ? p : x)));
   const choose = (label: string) => {
-    if (instant) return onAnswer(answerDecision(req.toolInput, answersFor(questions, [{ labels: [label], other: "" }])));
     update(
       q.multiSelect
         ? { ...pick, labels: pick.labels.includes(label) ? pick.labels.filter((l) => l !== label) : [...pick.labels, label] }
@@ -312,7 +314,7 @@ function QuestionCard({ req, more, active, inbox, onAnswer: answerNow, onShowTer
         )}
       </div>
       <div className="chat-card-question">{q.question}</div>
-      <div className="chat-perm-options" role={q.multiSelect || instant ? "group" : "radiogroup"} aria-label={q.question}>
+      <div className="chat-perm-options" role={q.multiSelect ? "group" : "radiogroup"} aria-label={q.question}>
         {q.options.map((o, i) => {
           const on = pick.labels.includes(o.label);
           return (
@@ -321,8 +323,14 @@ function QuestionCard({ req, more, active, inbox, onAnswer: answerNow, onShowTer
               type="button"
               className="chat-perm-option"
               data-act={inbox || undefined}
-              role={instant ? undefined : q.multiSelect ? "checkbox" : "radio"}
-              aria-checked={instant ? undefined : on}
+              role={q.multiSelect ? "checkbox" : "radio"}
+              aria-checked={on}
+              onKeyDown={inbox && !q.multiSelect ? e => {
+                if (e.key === "Enter" && on && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  next();
+                }
+              } : undefined}
               onClick={() => choose(o.label)}
             >
               <span className="chat-perm-num">{q.multiSelect ? (on ? "✓" : i + 1) : i + 1}</span>
@@ -354,12 +362,10 @@ function QuestionCard({ req, more, active, inbox, onAnswer: answerNow, onShowTer
           }
         }}
       />
-      <CardFoot onShowTerminal={onShowTerminal}>
-        {(!instant || answered) && (
-          <button type="button" className="btn btn-small btn-accent" data-enter={inbox || undefined} onClick={next} disabled={!answered}>
-            {last ? "Enviar" : "Próxima"} <kbd>Enter</kbd>
-          </button>
-        )}
+      <CardFoot inbox={inbox} key={inbox ? index : undefined} onShowTerminal={onShowTerminal}>
+        <button type="button" className="btn btn-small btn-accent" data-enter={inbox || undefined} onClick={next} disabled={!answered}>
+          {simple ? "Responder" : last ? "Enviar" : "Próxima"} <kbd>Enter</kbd>
+        </button>
         {index > 0 && (
           <button type="button" className="btn btn-small btn-primary" onClick={() => setIndex(index - 1)}>
             Voltar

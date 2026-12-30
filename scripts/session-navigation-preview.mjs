@@ -383,7 +383,8 @@ try {
       await open("?retomar&comentarios&cards");
       await page.locator(".nav-attention").click();
       await page.locator(".inbox-item", { hasText: me ? "PF-94533" : "PF-1234" }).click();
-      await page.locator(".inbox-focus .track li:first-child button").click();
+      await page.locator(".inbox-focus").getByRole("button", { name: "Mais ações" }).click();
+      await page.getByRole("menuitem", { name: /^Código · Ver alterações/ }).click();
       await page.locator(".session-side[data-wide] .diff-card").first().waitFor();
       assert.equal(await page.locator(".workspace-frame[data-session-id]").getAttribute("data-session-id"), id);
       assert.equal(await spawns(id), 0);

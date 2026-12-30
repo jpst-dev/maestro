@@ -229,10 +229,11 @@ A lista de elementos que recebem o hover padrão fica no começo de
   permite arrastar a janela e guarda os botões dela. Mostra sigla, título, branch e projeto.
   Card, PDD e história ficam em Dados da tarefa. Na tarefa comum, a entrega fica em
   Tarefas. A área livre do cabeçalho continua disponível para arrastar a janela.
-- **Linha do tempo (`DeliveryTrack`)** permanece em Precisa de você e na revisão
-  privada. A fila usa a versão larga com o detalhe de cada etapa. O nome, o estado
-  e a dica continuam disponíveis por teclado e leitor de tela. As etapas de uma
-  tarefa vêm de `src/lib/deliverySteps.ts`.
+- **Linha do tempo (`DeliveryTrack`)** permanece na revisão privada. Tarefas e
+  Precisa de você usam as etapas de `src/lib/deliverySteps.ts`. Na fila, o contexto e
+  **Mais ações** levam ao agente, à Opinião, a Alterações, ao pedido, ao Resumo
+  de CI ou de revisão e ao card quando disponível. Preserve o estado e a dica de
+  cada etapa e confira o destino com `onDelivery`. Merge abre o pedido.
 - **Navegação da sessão (`TaskTabs`, `TerminalBar`, 40 px)** mantém uma seleção
   no centro e outra à direita. No centro ficam o agente, Andamento no PDD,
   terminais extras, arquivos e Opinião quando disponível. Com mais de uma aba,
@@ -257,7 +258,9 @@ A lista de elementos que recebem o hover padrão fica no começo de
     o parecer ficam na janela. Não os copie para a fila, notificações ou histórico.
   - Na fila, **1** autoriza e **2** recusa. Se estiver ocupada, **1** tenta de novo e
     **2** desiste. Respeite os 400 ms de proteção após exibir ou trocar o pedido.
-    Mantenha o foco fora da autorização e o contador fora dos anúncios de estado.
+    Com as ações fixas, revele o aviso de repasse ao receber foco. Quando o aviso
+    estiver fora de vista, o primeiro número apenas o revela. Mantenha o foco
+    fora da autorização e o contador fora dos anúncios de estado.
     Na aba, Esc fecha Detalhes. O cartão fica inativo sob o painel sobreposto.
   - O Rust informa separadamente a reserva, o resultado e o repasse. Só o parecer
     retido, visível e ainda não visto entra em **Resultados**. Citações são texto.
@@ -326,24 +329,36 @@ A lista de elementos que recebem o hover padrão fica no começo de
   Na janela de 900 px, use 310 px por padrão mesmo com a lateral sobreposta.
   Reserve 320 px para o centro. Se faltar largura para os dois, sobreponha o
   painel, desative o centro e permita recolher pelo próprio painel ou Esc.
-- **Precisa de você (`Inbox`):** página no lugar do conteúdo central, com o
-  cabeçalho fazendo o papel da faixa de cima. A fila à esquerda e a pendência
-  escolhida à direita (`InboxFocus`). Há uma fila só: a página lê
-  `decisionQueue` + `composeInbox`, como a contagem da lateral, e usa os mesmos
-  executores das outras telas; não calcule fila nem resposta em outro lugar.
-  Cada linha diz os dois primeiros motivos, o card e o projeto. O excedente aparece
-  na dica e em **Também nesta tarefa**. Em Tudo, os títulos separam os três grupos.
-  Se o agente trabalha durante a revisão, mostre a atividade atual e, quando
-  disponível, o build que falhou na versão atual. **Próxima decisão** volta a Tudo
-  e seleciona o primeiro item de Decidir, sem enviar o pedido bloqueado.
-  Tom, ícone e frase de cada motivo saem de `inboxLook`: âmbar decide, vermelho
-  quebrou, roxo é gente falando, verde terminou. Botão de resposta leva
-  `data-act`; o número ao lado sai da ordem na tela e a tecla aciona o mesmo
-  botão. Depois da resposta sobe a próxima pendência e o foco vai para a linha
-  dela, nunca para um botão. Com menos de 760 px, a pendência cobre a fila e
-  "Fila" volta; escondida, nenhuma tecla responde por ela. Uma pendência que
-  acabou de aparecer não aceita tecla nem clique de resposta até dar tempo de ler
-  (`isArmed`), então o segundo toque não responde a próxima.
+- **Precisa de você (`Inbox`)** usa `PageHeader` e a moldura de Tarefas.
+  A lateral e as duas páginas partem de `decisionQueue` e `composeInbox`.
+  Preserve a ordem, as chaves e os executores. Os filtros têm totais, traço no
+  ativo e posição no recorte. Só Tudo mostra os títulos dos grupos.
+  - A lista ocupa 31% (278 a 366 px) ou 268 px até 1000 px de painel. Mostre ícone,
+    motivo, espera da causa quando conhecida, atividade, referência e título.
+    A hora de consulta de um MR de colega não indica há quanto tempo ele espera.
+    Use `inboxLook` para o tom, `DecisionLabel` para as causas e mantenha os
+    outros motivos acessíveis no detalhe. Separe traço de seleção e foco.
+  - O corpo e a lista rolam de forma independente. Projeto, card, pedido e PDD
+    precedem o motivo. Nos comentários, mostre a parte disponível do fio, a
+    contagem de respostas e o link original. Use apenas o build da versão atual.
+    Em QA, confira o retorno com `currentReturn`. Se faltar o motivo, informe a
+    lacuna e ofereça o card autorizado. Não deduza relato, autor ou data.
+  - **Próxima decisão** volta a Tudo e à primeira decisão durante o trabalho do
+    agente. J/K navegam no recorte. Enter abre a sessão ou confirma uma escolha
+    pronta. M/T abrem vínculos disponíveis. E marca o resultado ou dispensa o
+    lembrete. Ao voltar, recupere filtro, seleção e posição da leitura em memória
+    para a mesma causa. Um destino explícito válido tem prioridade.
+  - Em 900 × 600 mantenha as duas colunas. A lateral aberta se sobrepõe ao centro
+    inerte. Até 760 px de painel, **Fila** volta à lista. Se o detalhe estiver
+    oculto, o primeiro atalho de resposta só revela o pedido.
+  - `InboxActions` põe os controles no rodapé fixo, dentro da proteção de
+    `Inbox`. A ordem de `data-act` define número e tecla. Na pergunta simples,
+    clique ou número seleciona. **Responder** ou outro Enter confirma. Mantenha
+    a interação do Chat. Antes de permitir, mostre o comando completo e o alcance
+    da regra nesta sessão. A recusa abre o bilhete opcional e exige confirmação.
+  - Respeite os 400 ms de `isArmed` e interrompa o gesto ao trocar pedido, versão
+    ou alvo. Uma tecla mantida ou o segundo clique não decide o item seguinte.
+    Após responder, leve o foco à linha ou ao painel neutro.
 - **Um pedido por motivo:** o botão que pede algo ao Claude sai do motivo que a
   caixa mostra (`feedbacksFor`, mesma chave da fila), nunca do primeiro problema
   do MR. Se o pedido está bloqueado, explique por quê. Enquanto o agente trabalha,

@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { canStart, knownStop, pickedTarget, secondsLeft, stops, type Consultation, type ConsultationBook, type ExactReview, type ReviewKind, type OpinionAction, type OpinionEntry, type Pick as Choice } from "../lib/consultations";
+import { InboxActions } from "./InboxActions";
 import { isArmed } from "../lib/permissions";
 import { useNow } from "../lib/useNow";
 import { ChatIcon } from "./Icons";
@@ -268,6 +269,17 @@ function Targets({ item, tabs, pick, onPick }: { item: Consultation; tabs?: Opin
 export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs }: Item) {
   const mountedAt = useRef(performance.now());
   const notice = useId();
+  const warning = useRef<HTMLElement>(null);
+  // Pointer focus scrolls the notice before click. Keep the start of that gesture.
+  const approval = useRef<{ input: "pointer" | "key"; revealOnly: boolean; stale: boolean } | null>(null);
+  const noticeVisible = () => {
+    const rect = warning.current?.getBoundingClientRect();
+    const pane = warning.current?.closest(".inbox-focus-in")?.getBoundingClientRect();
+    return !!(rect && rect.height && pane && rect.top >= pane.top - 1 && rect.bottom <= pane.bottom + 1);
+  };
+  const beginApproval = (input: "pointer" | "key") => {
+    approval.current = { input, revealOnly: !!inbox && !noticeVisible(), stale: false };
+  };
   const running = item.running && item.stage === "running";
   const checking = item.stage === "approved" && !item.waiting;
   const waiting = item.stage === "approved" && item.waiting;
@@ -293,7 +305,11 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
   const now = performance.now();
   const left = secondsLeft(item, entry.readAt, now);
   useLayoutEffect(() => {
-    const reset = () => { mountedAt.current = performance.now(); };
+    const reset = () => {
+      mountedAt.current = performance.now();
+      // Re-arming the button must never re-arm a press from before this check.
+      if (approval.current) approval.current.stale = true;
+    };
     reset();
     window.addEventListener("focus", reset);
     return () => window.removeEventListener("focus", reset);
@@ -306,15 +322,18 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
       if (stops(event.detail, true, mountedAt.current, performance.now())) void book.act(tab, item.id, action);
       return;
     }
-    if (!isArmed(mountedAt.current, performance.now()) || event.detail > 1 || (hidden && action !== "cancel")) return;
-    // A numeric shortcut on a long request must first reveal the warning and actions.
-    const button = event.currentTarget;
-    const pane = button.closest(".inbox-focus")?.getBoundingClientRect();
-    const rect = button.getBoundingClientRect();
-    if (pane && !event.detail && (rect.bottom > pane.bottom || rect.top < pane.top)) {
-      button.scrollIntoView({ block: "center" });
-      mountedAt.current = performance.now();
-      return;
+    const press = action === "cancel" ? null : approval.current;
+    approval.current = null;
+    // A shortcut can consume a pending press. Its later release is not a new click.
+    if (action !== "cancel" && event.detail > 0 && press?.input !== "pointer") return;
+    if (press?.stale || !isArmed(mountedAt.current, performance.now()) || event.detail > 1 || (hidden && action !== "cancel")) return;
+    if (inbox && (action !== "cancel" || !event.detail)) {
+      if (warning.current && (press?.revealOnly || !noticeVisible())) {
+        warning.current.scrollIntoView({ block: "nearest" });
+        mountedAt.current = performance.now();
+        return;
+      }
+      if (!warning.current && action !== "cancel") return;
     }
     void book.act(tab, item.id, action);
   };
@@ -375,7 +394,7 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
             <dt>Limites</dt><dd>{two ? "Até 2 rodadas" : "1 rodada"} · até {c.seconds / 60} minutos por rodada
               <span> · {page.used == null ? "Uso indisponível" : page.used + " de " + page.limit + " consultas usadas hoje"}</span></dd>
             <dt>Consumo</dt><dd>Cada rodada usa uma consulta do dia. A resposta e a avaliação podem consumir tokens e cota nas duas contas.{two && <span> A origem tem até 5 minutos para avaliar o parecer. Sem confirmação, a dupla para.</span>}</dd>
-            <dt>O parecer</dt><dd id={notice} className={broad ? "warning-text" : undefined}>
+            <dt>O parecer</dt><dd id={notice} ref={inbox ? warning : undefined} className={broad ? "warning-text" : undefined}>
               {c.returns ? <>Pode voltar ao {item.from} nesta mesma chamada. {broad ? "Esta aba tem acesso amplo e pode agir" : "Conforme as permissões da aba, ele pode agir"} sem pedir outra confirmação.</> : "Fica só com você."}
               {paused && !target.tab && !two && c.returns && " Você ainda pode autorizar. Enquanto as automações estiverem pausadas, o parecer fica só com você."}
             </dd>
@@ -387,9 +406,18 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
         {choosing && c && !c.current && <p role="alert">Os dados da tarefa mudaram. Confira de novo antes de decidir.</p>}
         {reply?.reason === "unknown" && <p role="alert">Não foi possível confirmar a ação. Confira o estado antes de tentar novamente.</p>}
         {choosing && page.used != null && page.used >= page.limit && <p role="alert">O limite de consultas de hoje acabou.</p>}
-        <div className={inbox ? "inbox-actions" : "opinion-actions"}>
+        <InboxActions><div className={inbox ? "inbox-actions" : "opinion-actions"}
+          onFocus={() => warning.current?.scrollIntoView({ block: "nearest" })}>
           {choosing && c && <button type="button" className="btn btn-small btn-attention" data-act={inbox || undefined}
             // While the access is checked it does nothing, but a native `disabled` would drop the keyboard focus.
+            onPointerDown={() => beginApproval("pointer")}
+            onPointerCancel={() => { approval.current = null; }}
+            onKeyDown={e => {
+              if (!e.repeat && (e.key === "Enter" || e.key === " ")) beginApproval("key");
+            }}
+            onKeyUp={e => {
+              if (e.key === " " && approval.current?.input !== "key") e.preventDefault();
+            }}
             aria-describedby={notice} aria-disabled={hidden || undefined} disabled={held || !target.open || (!hidden && !canStart(entry, item, now))} onClick={act(waiting ? "retry" : "confirm")}>
             {waiting ? "Tentar de novo" : two ? target.tab && agent === "Claude" ? "Autorizar até duas rodadas e chamar a aba" : "Autorizar até duas rodadas" : target.tab && agent === "Claude" ? "Autorizar e chamar a aba" : "Autorizar uma consulta"}
           </button>}
@@ -399,7 +427,7 @@ export function OpinionCard({ tab, book, item, entry, paused, broad, inbox, tabs
             disabled={cancelling} onClick={act("cancel")}>{stop}</button>
           {(!c || (choosing && !c.current)) && <button type="button" className="btn btn-small btn-ghost" onClick={() => void book.refresh(tab)}>Ler de novo</button>}
           <span>{running ? "Parar não devolve a consulta já reservada." : sending ? "Conferindo a consulta…" : two ? "Um clique autoriza até duas respostas." : target.tab ? "Um clique vale por uma resposta." : "Um clique vale por uma execução."}</span>
-        </div>
+        </div></InboxActions>
       </OpinionBox>
     </div>
   );
