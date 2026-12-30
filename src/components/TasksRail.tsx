@@ -9,9 +9,9 @@ import type { Project } from "../types";
 import { ForwardIcon } from "./Icons";
 
 /** Uma linha ao lado do quadro: título e tempo; embaixo, o número, o que falta e um botão. */
-export function RailItem({ id, title, when, more, code, said, tone, action, children }: { id: string; title: ReactNode; when?: string | null; more?: ReactNode; code?: string; said?: string; tone?: string; action?: ReactNode; children?: ReactNode }) {
+export function RailItem({ id, anchor = `rail:${id}`, title, when, more, code, said, tone, action, children }: { id: string; anchor?: string; title: ReactNode; when?: string | null; more?: ReactNode; code?: string; said?: string; tone?: string; action?: ReactNode; children?: ReactNode }) {
   return (
-    <li className="rail-item" data-task={id}>
+    <li className="rail-item" data-task={id} data-anchor={anchor}>
       <span className="rail-title">{title}</span>
       <span className="rail-when">{when && <span className="task-when">{when}</span>}{more}</span>
       <span className="rail-said">{code && <span className="mono">{code}</span>}{said && <span data-tone={tone} title={said}>{said}</span>}</span>

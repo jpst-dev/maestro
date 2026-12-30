@@ -1,26 +1,27 @@
 import type { ReactNode } from "react";
 import { taskPolicy, mergedSuggestion } from "../lib/ruleRuntime";
 import type { RuleBook } from "../lib/automationApi";
-import { buildsOf, crOf, observedCr } from "../lib/board";
+import { buildsOf, crOf, FIXING, observedCr } from "../lib/board";
 import { isCodex } from "../lib/codex";
-import { currentStep } from "../lib/deliverySteps";
 import { feedbacksFor, modeOf } from "../lib/feedback";
 import { ago } from "../lib/glance";
 import { mrEvent, nextStatus, WAITING_BUILD, type MeproCard, type MeproEvent } from "../lib/mepro";
-import { crTrack } from "../lib/mrList";
-import { useRequests } from "../lib/permissions";
+import { line } from "../lib/mrList";
+import { useRequests, type OpenRequest } from "../lib/permissions";
+import { splitTags } from "../lib/projects";
 import { inboxLook } from "../lib/reviewInbox";
-import { afterSaid, taskSaid, type GroupBy, type TaskAction, type TaskItem } from "../lib/taskList";
+import { afterSaid, boardStage, taskSaid, type GroupBy, type TaskAction, type TaskItem } from "../lib/taskList";
 import type { Session } from "../types";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
 import { CrChip } from "./CardParts";
 import { CrTrack } from "./CrTrack";
 import { FeedbackControls } from "./FeedbackControls";
-import { BugIcon, CardNavIcon, PddIcon } from "./Icons";
+import { BugIcon, CardNavIcon, ChevronIcon, PddIcon, SidebarPermissionIcon, SidebarQuestionIcon, TaskActivityIcon, TaskPausedIcon } from "./Icons";
 import { DecisionLabel } from "./DecisionLabel";
 import type { AskPage } from "./InboxFocus";
 import { Monogram } from "./Monogram";
 import { RailItem } from "./TasksRail";
+import { taskDelivery, type DeliveryIntent } from "./taskDelivery";
 import { TaskGlyph } from "./TaskGlyph";
 
 export type TaskCardActions = {
@@ -38,6 +39,8 @@ export type TaskCardActions = {
   onMerge: (id: string) => void;
   /** Página de MRs com o MR da tarefa aberto. */
   onMr?: (id: string) => void;
+  githubLogin?: string;
+  onDelivery?: (intent: DeliveryIntent) => void;
   onArchive: (id: string) => void;
   /** Move o card no ME.PRO para o status que o MR pede (revisão ou merge). */
   onMoveCard?: (sessionId: string, event: MeproEvent) => void;
@@ -46,11 +49,12 @@ type Props = TaskCardActions & { task: TaskItem; now: number };
 
 const TIP: Partial<Record<TaskAction["kind"], string>> = { merge: "Abre o MR para você fazer o merge lá", changes: "Abre as alterações para conferir. O pedido sai de lá" };
 
-function ActionButton({ quiet, ...p }: Props & { quiet?: boolean }) {
+function ActionButton({ quiet, queueLabel, ...p }: Props & { quiet?: boolean; queueLabel?: string }) {
   const { id, title, action, row } = p.task;
   if (!action) return null;
+  const label = action.kind === "queue" && queueLabel ? queueLabel : action.label;
   const run = { queue: p.onResolve, details: () => p.ask.onOpen(id, row!.reasons[0].key), changes: p.ask.onChanges, merge: p.onMerge, archive: p.onArchive, open: p.onOpen }[action.kind];
-  return <button type="button" className={`btn btn-small ${quiet || action.kind === "open" ? "btn-quiet" : "btn-primary"}`} aria-label={action.kind === "details" ? `${action.label} · ${row!.reasons[0].label}` : `${action.label}: ${title}`} data-tip={TIP[action.kind]} onClick={() => run(id)}>{action.label}</button>;
+  return <button type="button" className={`btn btn-small ${quiet || action.kind === "open" ? "btn-quiet" : "btn-primary"}`} aria-label={action.kind === "details" ? `${action.label} · ${row!.reasons[0].label}` : `${label}: ${title}`} data-tip={TIP[action.kind]} onClick={() => run(id)}>{label}{!quiet && <ChevronIcon open={false} />}</button>;
 }
 
 /** O que mais a tarefa tem a dizer: leitura que falhou, base atrasada, aviso em andamento e regra atendida. */
@@ -88,27 +92,67 @@ function extras(p: Props): { notes: ReactNode; menu: MenuItem[] } {
   };
 }
 
-/** A linha do tempo do MR e a coluna já dizem isto: escrever de novo seria repetir. */
-function isSaid({ row, state, steps }: TaskItem, tracked: boolean): boolean {
-  if (row) return tracked && ["ci", "review"].includes(row.reasons[0].kind);
-  if (state.situation === "work" || state.situation === "merge") return true;
-  const step = currentStep(steps);
-  return state.situation === "wait" && tracked && (step?.id === "ci" || step?.hint === "Esperando revisão");
+type DisplayState = TaskItem["state"] & { queueLabel?: string; detail?: string };
+
+/** O texto pode ser mais curto que o da fila. O destino e os motivos continuam os mesmos. */
+export function taskDisplayState(task: TaskItem, cards: Props["cards"], requests: OpenRequest[] = []): DisplayState {
+  const { row, state, session } = task;
+  if (!boardStage(task) && !row) return { ...state, label: afterSaid(task, cards[task.key ?? ""]) };
+  if (row && task.action?.kind === "queue") {
+    const single = row.reasons.length === 1;
+    const first = row.reasons[0].kind;
+    const [request] = requests;
+    if (first === "input" && request) {
+      const look = inboxLook({ kind: "task", row }, request);
+      if (row.target !== "chat") return { ...state, ...look };
+      const question = look.icon === "question";
+      return {
+        ...state, ...look, label: question ? "Aguarda resposta" : "Pede autorização", detail: look.label,
+        queueLabel: single && requests.length === 1 ? (question ? "Responder" : "Ver pedido") : undefined,
+      };
+    }
+    if (single && first === "error") return { ...state, queueLabel: "Ver erro" };
+    // O agente trata o CI desta versão. A revisão continua pendente na fila.
+    if (single && first === "review" && session.status === "working") {
+      const ci = task.steps.find(s => s.id === "ci" && s.state === "run");
+      if (ci?.hint === FIXING.ci || ci?.hint === FIXING.build) {
+        return { ...state, tone: "run", icon: "work", label: line(session.summary ?? "") || ci.hint, detail: state.label, queueLabel: "Ver revisão" };
+      }
+    }
+  }
+  // Entre as etapas da entrega, "Pronta" se leria como tarefa acabada.
+  return state.icon === "ready" ? { ...state, label: "Parada" } : state;
+}
+
+const taskIcons: Partial<Record<DisplayState["icon"], typeof TaskActivityIcon>> = {
+  work: TaskActivityIcon, ready: TaskPausedIcon, question: SidebarQuestionIcon, permission: SidebarPermissionIcon,
+};
+
+function TaskStatusIcon({ state }: { state: DisplayState }) {
+  const Icon = taskIcons[state.icon];
+  return Icon ? <Icon /> : <TaskGlyph state={state} />;
 }
 
 /** Título, estado, avisos e menu: os mesmos no quadro e ao lado dele. */
-function useTask(p: Props) {
+function useTask(p: Props, compact = false) {
   const { task } = p;
   const requests = useRequests(task.id);
-  const state = task.row && requests[0] ? { ...task.state, ...inboxLook({ kind: "task", row: task.row }, requests[0]) }
-    // Entre as etapas da entrega, "Pronta" se leria como tarefa acabada.
-    : task.state.icon === "ready" ? { ...task.state, label: "Parada" } : task.state;
+  const { name, tags } = splitTags(task.title);
+  const after = !boardStage(task);
+  const state = taskDisplayState(task, p.cards, requests);
   const base = task.row?.reasons[0].kind === "base" ? task.row.reasons[0].key : null;
   const { notes, menu } = extras(p);
+  const delivery = taskDelivery({ task, compact, state: p.ask.states[task.id], builds: p.ask.builds[task.id], githubLogin: p.githubLogin, onDelivery: p.onDelivery, onMr: p.onMr });
+  const actionKey = JSON.stringify([delivery.requestKey, task.action?.kind, task.action?.kind === "details" && task.row?.reasons[0].key]);
+  const items: MenuItem[] = [...delivery.menu, ...menu, ...p.menuFor(task.session)];
+  // Menu items are positional. Close this task's menu if an entry changes places or destination.
+  const menuKey = JSON.stringify([delivery.requestKey, delivery.buildKey, task.session.card?.url,
+    items.map(item => item === "separator" ? null : item.label)]);
   return {
-    state, notes, when: task.since != null ? ago(task.since, p.now) : null,
-    open: <button type="button" className="task-open" title={task.title} aria-label={[task.key, task.title, state.label].filter(Boolean).join(", ")} onClick={() => (base ? p.ask.onOpen(task.id, base) : p.onOpen(task.id))}>{task.title}</button>,
-    more: <ActionMenu label={`Mais ações de ${task.title}`} tip="Mais ações" items={[...menu, ...p.menuFor(task.session)]} />,
+    requestKey: delivery.requestKey, points: delivery.points, state, notes, after, when: task.since != null ? ago(task.since, p.now) : null,
+    open: <button type="button" className="task-open" title={task.title} aria-label={[task.key, task.title, state.label, state.detail].filter(Boolean).join(", ")} onClick={() => (base ? p.ask.onOpen(task.id, base) : p.onOpen(task.id))}>{name}{tags && <small>{tags}</small>}</button>,
+    action: <ActionButton key={actionKey} {...p} quiet={compact} queueLabel={state.queueLabel} />,
+    more: <ActionMenu buttonId={`task-menu-${task.id}`} menuKey={menuKey} label={`Mais ações de ${task.title}`} tip="Mais ações" items={items} />,
   };
 }
 
@@ -122,7 +166,6 @@ export function TaskCard({ by, live, ...p }: Props & { by: GroupBy; live?: boole
   const t = useTask(p);
   const seen = observedCr(p.ask.states[task.id]);
   const cr = seen?.state === "closed" ? null : seen;
-  const points = cr ? crTrack(cr, p.ask.builds[task.id], task.steps.find((x) => x.id === "merge")) : [];
   const working = session.status === "working" || task.state.situation === "work";
   const said = taskSaid(task, p.ask.states[task.id], p.ask.builds[task.id]);
   // Um segundo motivo que o cartão já mostra em outro lugar não entra na frase.
@@ -130,36 +173,39 @@ export function TaskCard({ by, live, ...p }: Props & { by: GroupBy; live?: boole
   // O título do grupo já diz o projeto, o PDD ou o Bug: o cartão não repete.
   const origin = by === "work" || !task.origin ? null : <Origin origin={task.origin} />;
   return (
-    <article className="task-card" data-task={task.id} data-calm={t.state.situation === "idle" || undefined} data-tone={t.state.tone}>
+    <article className="task-card" data-task={task.id} data-anchor={`item:${task.id}`} data-after={t.after || undefined} data-calm={(!t.after && t.state.situation === "idle") || undefined} data-tone={t.state.tone}>
       <span className="task-top">
-        {by === "project" ? origin : <>{task.project && <Monogram project={task.project} size={20} />}<span className="task-project" title={task.project?.name}>{task.project?.name}</span></>}
+        {task.project && by !== "project" && <><Monogram project={task.project} size={18} /><span className="task-project" title={task.project.name}>{task.project.name}</span></>}
         {isCodex(session) && <span className="task-agent">Codex</span>}
-        <span className="spacer" />
-        {working ? <span className="task-when" data-tone="run">{task.state.situation === "work" ? task.state.label : "Trabalhando"}</span> : t.when && <span className="task-when">{t.when}</span>}
-        {t.more}
-      </span>
-      {t.open}
-      {by !== "project" && origin}
-      {!isSaid(task, points.length > 0) && <span className="task-state" data-tone={t.state.tone} title={said || undefined}><TaskGlyph state={t.state} /><span><DecisionLabel label={t.state.label} row={reasons} /></span></span>}
-      {working && !live && said && <span className="task-why" title={said}>{said}</span>}
-      {t.notes}
-      <CrTrack points={points} />
-      <span className="task-foot">
         {!key ? <span className="task-key">Sem card</span>
           : p.onCards ? <button type="button" className="cr-chip mono" aria-label={`Abrir o card ${key}`} data-tip="Abrir em Cards" onClick={() => p.onCards!(key)}>{key}</button> : <span className="task-key mono">{key}</span>}
-        {cr && <CrChip cr={cr} said={cr.state === "merged" || "ref"} onOpen={p.onMr && (() => p.onMr!(task.id))} />}
-        <ActionButton {...p} />
+        {!t.after && <span className="spacer" />}
+        {cr && <CrChip key={t.requestKey} cr={cr} said={(cr.state === "merged" && !t.after) || "ref"} onOpen={p.onMr && (() => p.onMr!(task.id))} />}
+        {!t.after && t.more}
       </span>
+      <div className="task-name">
+        {t.open}
+        {t.after && <span className="rail-when">{t.when && <span className="task-when">{t.when}</span>}{t.more}</span>}
+        {origin}
+      </div>
+      <CrTrack key={t.requestKey} points={t.points} request={cr?.provider === "github" ? "PR" : "MR"} onMr={p.onMr && (() => p.onMr!(task.id))} />
+      <div className="task-status" title={[t.state.detail, said, t.when].filter(Boolean).join(" · ") || undefined}>
+        <TaskStatusIcon state={t.state} />
+        <span><DecisionLabel label={t.state.label} row={reasons} /></span>
+        {working && !live && !!session.todos?.total && <small><progress aria-label="Passos do agente" max={session.todos.total} value={session.todos.done} />{session.todos.done} de {session.todos.total}</small>}
+      </div>
+      {t.action}
+      {t.notes}
     </article>
   );
 }
 
-/** A tarefa que já entrou, ao lado do quadro: o que falta para acabar. */
+/** Resumo compacto da faixa sem filtros. As buscas usam TaskCard. */
 export function MergedTask(p: Props) {
-  const t = useTask(p);
+  const t = useTask(p, true);
   const { task } = p;
   return (
-    <RailItem id={task.id} title={t.open} when={t.when} more={t.more} code={task.key ?? undefined} tone={task.row && t.state.tone}
-      said={task.row ? t.state.label : afterSaid(task, p.cards[task.key ?? ""])} action={<ActionButton {...p} quiet />}>{t.notes}</RailItem>
+    <RailItem id={task.id} anchor={`item:${task.id}`} title={t.open} when={t.when} more={t.more} code={task.key ?? undefined} tone={task.row && t.state.tone}
+      said={t.state.label} action={t.action}>{t.notes}</RailItem>
   );
 }

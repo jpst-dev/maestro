@@ -117,26 +117,45 @@ async function stages(page, shot) {
     };
   });
   const saved = () => page.evaluate(() => [localStorage.getItem("summary.folds"), window.foldWrites]);
-  for (const name of ["CI", "Revisão"]) {
-    const button = page.locator(".task-header").getByText(name, { exact: true }).locator("xpath=ancestor-or-self::button[1]");
+  for (const name of ["CI", "Comentários"]) {
     for (const count of [2, 3, 4]) {
       if (await toggle.getAttribute("aria-expanded") === "true") await toggle.click();
       const before = await saved();
+      await page.keyboard.press("Control+Shift+B");
+      await page.locator(".tasks .board-search input").fill(me ? "!418" : "#212");
+      const task = page.locator(me ? '[data-task="r6"].task-card' : '[data-task="v3"].task-card');
+      const button = task.getByRole("button", { name: new RegExp("^" + name + ":") });
+      const target = page.locator('[data-fold="pr"] [data-part="' + (name === "CI" ? "ci" : "comments") + '"]');
       await button.focus();
       try {
         await page.keyboard.down("Enter");
-        await page.locator('.stage-review-toggle:focus[aria-expanded="true"]').waitFor();
+        await target.waitFor();
+        await page.waitForFunction(() => document.activeElement.matches('[data-fold="pr"] [data-part]'));
         for (let i = 1; i < count; i++) await page.keyboard.down("Enter");
       } finally {
         await page.keyboard.up("Enter");
       }
       assert.equal(await toggle.getAttribute("aria-expanded"), "true", name + " × " + count);
-      assert(await toggle.evaluate(el => document.activeElement === el));
+      assert(await target.evaluate(el => document.activeElement === el));
       assert.deepEqual(await saved(), before);
       if (count === 4) await shot(name === "CI" ? "ci" : "review");
-      await page.keyboard.press("Enter");
+      if (me && name === "Comentários") {
+        assert.equal(await target.getAttribute("aria-expanded"), "true");
+        await page.keyboard.press("Enter");
+        assert.equal(await target.getAttribute("aria-expanded"), "false");
+      }
+      await toggle.focus();
+      const opened = await saved();
+      await page.keyboard.down("Enter");
+      const collapsed = await saved();
+      try {
+        for (let i = 1; i < count; i++) await page.keyboard.down("Enter");
+      } finally {
+        await page.keyboard.up("Enter");
+      }
       assert.equal(await toggle.getAttribute("aria-expanded"), "false");
-      assert((await saved())[1] > before[1]);
+      assert(collapsed[1] > opened[1]);
+      assert.deepEqual(await saved(), collapsed);
     }
   }
 }

@@ -94,9 +94,11 @@ try {
       if (moment === "review") {
         const review = summary.locator('[data-fold="pr"] > button');
         await review.click();
-        for (const step of ["CI", "Revisão"]) {
-          await page.locator(".task-header").getByText(step, { exact: true }).click();
-          await page.waitForFunction(() => document.activeElement.matches('[data-fold="pr"] > button[aria-expanded="true"]'));
+        for (const [step, part] of [["CI", "ci"], ["Comentários", "comments"]]) {
+          await page.keyboard.press("Control+Shift+B");
+          await page.locator(".tasks .board-search input").fill("!418");
+          await page.locator('.task-card[data-task="r6"]').getByRole("button", { name: new RegExp("^" + step + ":") }).click();
+          await summary.locator('[data-fold="pr"][data-open="true"] [data-part="' + part + '"]:focus').waitFor();
         }
         const comments = summary.locator('[data-part="comments"]');
         await comments.click();
@@ -328,6 +330,14 @@ async function pausedReview() {
   await page.locator('[data-session-id="r1"] .stage-comments').waitFor();
   await page.locator('[data-fold="pr"] > button:focus').waitFor();
   assert.equal(await spawned(), false, "opening the paused review spawned an agent");
+  for (const mode of ["board", "list"]) {
+    await page.keyboard.press("Control+Shift+B");
+    await page.locator('button[data-view="' + mode + '"]').click();
+    await page.locator(".tasks .board-search input").fill("PF-1234");
+    await page.locator('.task-card[data-task="r1"]').getByRole("button", { name: /^Comentários:/ }).press("Enter");
+    await page.locator('[data-session-id="r1"] [data-part="comments"]:focus').waitFor();
+    assert.equal(await spawned(), false, "delivery inspection resumed a paused session");
+  }
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Retomar sessão" }).waitFor();
   assert.equal(await spawned(), false);

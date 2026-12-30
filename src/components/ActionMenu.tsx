@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { MoreIcon } from "./Icons";
 import { Popover } from "./Popover";
 
@@ -24,6 +24,10 @@ type Props = {
   tip: string;
   items: MenuItem[];
   buttonClass?: string;
+  /** Uma troca de destino invalida o menu aberto, mas preserva o botão. */
+  menuKey?: string;
+  /** Gatilho que pode reaparecer em outro grupo na mesma atualização. */
+  buttonId?: string;
   /** Texto do botão no lugar do "…". */
   children?: ReactNode;
 };
@@ -63,28 +67,53 @@ function MenuItems({ items, onDone }: { items: MenuItem[]; onDone: () => void })
 }
 
 /** Botão "…" com um menu de ações pouco usadas. */
-export function ActionMenu({ label, tip, items, buttonClass = "icon-btn", children }: Props) {
-  const [open, setOpen] = useState(false);
+export function ActionMenu({ label, tip, items, menuKey, buttonId, buttonClass = "icon-btn", children }: Props) {
+  const [opened, setOpened] = useState<{ key?: string; items: MenuItem[] } | null>(null);
+  const open = !!opened;
+  const invalid = open && opened.key !== menuKey;
+  const spaceKey = useRef<string | undefined>(undefined);
   const ref = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!buttonId) return;
+    const anchor = ref.current;
+    return () => {
+      if (!anchor?.contains(document.activeElement) && !list.current?.contains(document.activeElement)) return;
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body || anchor?.isConnected) return;
+        const target = document.getElementById(buttonId);
+        if (target?.getClientRects().length) target.focus({ preventScroll: true });
+      });
+    };
+  }, [buttonId]);
+  useLayoutEffect(() => {
+    if (!invalid) return;
+    if (list.current?.contains(document.activeElement)) ref.current?.querySelector("button")?.focus({ preventScroll: true });
+    setOpened(null);
+  }, [invalid]);
   // Aberto pelo teclado, o foco entra no menu e volta ao botão ao fechar.
   const keyboard = useRef(false);
   useEffect(() => { if (open && keyboard.current) list.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus(); }, [open]);
   const close = () => {
-    setOpen(false);
+    setOpened(null);
     if (keyboard.current) ref.current?.querySelector("button")?.focus();
   };
 
   return (
-    <div className="menu-anchor" ref={ref}>
+    <div className="menu-anchor" ref={ref}
+      onKeyDownCapture={e => { if (e.key === " " && !e.repeat) spaceKey.current = menuKey; }}
+      onKeyUpCapture={e => {
+        if (e.key === " " && spaceKey.current !== menuKey) e.preventDefault();
+      }}>
       <button
         type="button"
+        id={buttonId}
         className={buttonClass}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         data-tip={open || children ? undefined : tip}
-        onClick={(e) => { keyboard.current = e.detail === 0; setOpen(!open); }}
+        onClick={(e) => { keyboard.current = e.detail === 0; setOpened(open ? null : { key: menuKey, items }); }}
       >
         {children ?? <MoreIcon />}
       </button>
@@ -97,7 +126,8 @@ export function ActionMenu({ label, tip, items, buttonClass = "icon-btn", childr
             const all = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
             all[(all.indexOf(e.target as HTMLButtonElement) + step + all.length) % all.length]?.focus();
           }}>
-          <div ref={list}><MenuItems items={items} onDone={close} /></div>
+          {/* Keep the focused item mounted until the layout effect restores focus. */}
+          <div ref={list}><MenuItems items={invalid ? opened.items : items} onDone={close} /></div>
         </Popover>
       )}
     </div>

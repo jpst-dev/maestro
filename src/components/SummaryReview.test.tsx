@@ -46,3 +46,16 @@ it("keeps the MR title accessible without repeating it above CI", () => {
   expect(html).toContain("Conflito com develop");
   expect(html.indexOf("1 resposta")).toBeGreaterThan(html.indexOf("Corrigir"));
 });
+
+it("exposes missing CI or comments only when requested, without stale threads", () => {
+  const inspect = (part?: "ci" | "comments", state: ChangeRequest["state"] = "merged") => renderToStaticMarkup(
+    <SummaryReview cr={{ ...cr, state, provider: "github", threads: state === "merged" ? [thread] : null }}
+      own builds={[]} part={part} onCode={() => {}} commentsOpen onToggle={() => {}} />
+  );
+  expect(inspect()).not.toContain("stage-review-body");
+  expect(inspect("ci")).toContain("Sem resultados de CI");
+  expect(inspect("comments")).toContain("Consulte os comentários no GitHub");
+  expect(inspect("comments")).not.toContain("Corrigir");
+  expect(inspect("comments", "open")).toContain('data-part="comments"');
+  expect(inspect(undefined, "open")).not.toContain('data-part="comments"');
+});

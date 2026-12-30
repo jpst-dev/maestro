@@ -23,7 +23,9 @@ describe("linha do tempo da entrega", () => {
   it("marks the opinion without hiding an existing blocker", () => {
     const input = { session: session({ status: "working" }), state: undefined, qa: false, opinion: true };
     expect(currentStep(deliverySteps(input))).toMatchObject({ state: "you", tone: "attention", hint: "Pede opinião" });
-    expect(currentStep(deliverySteps({ ...input, state: { cr: cr({ ci: "failed" }) } }))?.id).toBe("ci");
+    const blocked = deliverySteps({ ...input, state: { cr: cr({ ci: "failed", blocker: "discussions" }) } });
+    expect(currentStep(blocked)?.id).toBe("ci");
+    expect(blocked.filter(s => s.state === "you").map(s => s.id)).toEqual(["ci", "review"]);
   });
   it("tem as seis etapas em ordem, e QA só para quem tem card do ME.PRO", () => {
     expect(run().map((s) => s.label)).toEqual(["Código", "MR", "CI", "Revisão", "Merge", "QA"]);

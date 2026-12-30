@@ -31,6 +31,12 @@ try {
   async function open(mode = "") {
     url.search = "?retomar&comentarios&sibling&diff=" + mode;
     await page.goto(url.href);
+    if (mode === "recovered") {
+      // A pending permission must belong to a live launch, even behind the review.
+      await page.locator('.sidebar [data-session="r1"]').click();
+      await page.waitForFunction(() => window.__spawns?.some(s => s.id === "r1"));
+      await page.locator('.sidebar [data-session="r0"]').click();
+    }
     await page.locator(".nav-mrs").click();
     await button("Consultar pedidos").click();
     const dialog = page.getByRole("dialog", { name: "Projetos para revisar" });
@@ -117,6 +123,8 @@ try {
 
   // Fechar a sessão atrás da revisão troca a seleção interna, sem sair da revisão.
   await analyze();
+  await page.locator('.review-top .track[aria-label="Etapas da entrega"] button').first().waitFor();
+  if (await page.locator(".sidebar[data-collapsed]").count()) await button("Mostrar a barra lateral").click();
   const original = page.locator(".session-row").filter({ hasText: "Preferências do comprador" });
   await original.click({ button: "right" });
   await page.getByText("Fechar a sessão", { exact: true }).click();

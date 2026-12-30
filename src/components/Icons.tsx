@@ -81,6 +81,7 @@ import {
   RotateCw,
   Search,
   SquareKanban,
+  Kanban, Activity, CirclePause, CodeXml,
   SquarePen,
   Settings,
   Trash2,
@@ -112,6 +113,10 @@ export const SearchIcon = make(Search);
 export const NewTaskIcon = make(SquarePen);
 export const AutomationIcon = make(Workflow);
 export const BoardIcon = make(SquareKanban);
+export const TaskBoardIcon = make(Kanban);
+export const TaskCodeIcon = make(CodeXml);
+export const TaskActivityIcon = make(Activity, 15);
+export const TaskPausedIcon = make(CirclePause, 15);
 export const AttentionIcon = make(CircleHelp);
 export const ExpandIcon = make(Maximize2);
 export const ShrinkIcon = make(Minimize2);

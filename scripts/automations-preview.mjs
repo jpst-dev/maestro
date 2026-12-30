@@ -98,7 +98,8 @@ try {
     // Pausar tudo: grava, mostra na barra lateral e volta.
     await button("Pausar tudo").press("Enter");
     await page.getByText("Tudo pausado").waitFor();
-    await page.locator(".nav-automations .nav-paused").waitFor();
+    const paused = width === 900 ? nav.and(button("Automações, pausadas")) : nav.locator(".nav-paused");
+    await paused.waitFor();
     await page.evaluate(() => { window.__failPause = true; });
     await button("Retomar").click();
     await page.getByRole("alert").getByText(/gravar a pausa/).waitFor();
@@ -106,7 +107,8 @@ try {
     await page.evaluate(() => { window.__failPause = false; });
     await button("Retomar").click();
     await button("Pausar tudo").waitFor();
-    assert.equal(await page.locator(".nav-paused").count(), 0);
+    assert.equal(await paused.count(), 0);
+    assert(await nav.and(button("Automações")).isVisible());
     await button("Configurações").click();
     // As Configurações não repetem o modo: levam até aqui.
     await page.locator(".settings-nav").getByRole("button", { name: "Agentes e perfis" }).click();
@@ -455,7 +457,7 @@ try {
       }
       await resume(offline, "r1");
       if (!rules) await controls.getByText(/Pedido enviado ao terminal/).first().waitFor();
-      else await offline.getByText(/Voltou do QA/).first().waitFor();
+      else await offline.locator('.tasks .task-card[data-task="r1"]:visible').getByText(/Voltou do QA/).waitFor();
     }
     await offline.locator(".nav-automations").click();
     if (rules) await offline.getByText(/GitLab desconectado/).waitFor();

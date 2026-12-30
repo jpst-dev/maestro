@@ -4,7 +4,7 @@ import { feedbackKey, type Build, type BuildState, type ChangeRequest, type Chan
 import { decisionQueue } from "./decisionQueue";
 import { deliverySteps } from "./deliverySteps";
 import type { MeproCard } from "./mepro";
-import { afterSaid, boardStage, taskGroups, taskItems, taskSaid, type TaskItem } from "./taskList";
+import { afterSaid, boardStage, partitionTasks, taskGroups, taskItems, taskSaid, type TaskItem } from "./taskList";
 import { taskState } from "./taskState";
 
 const SHA = "a".repeat(40);
@@ -48,12 +48,30 @@ describe("etapa da tarefa", () => {
     expect(one(session("a", { status: "input" }), { mrs: { a: cr({ review: "approved" }) } })).toMatchObject({ stage: "ready", state: { situation: "you" } });
   });
 
-  it("no quadro, a mergeada sai das colunas e a que o QA devolveu volta para Desenvolvendo", () => {
+  it("keeps confirmed QA returns after merge but moves reopened cards back to development", () => {
     const at = (s: Partial<Session>, mr: Partial<ChangeRequest>) => boardStage(one(session("a", s), { mrs: { a: cr(mr) }, qa: true }));
     expect(at({}, {})).toBe("review");
     expect(at({}, { state: "merged" })).toBeNull();
     expect(at({ status: "input" }, { state: "merged" })).toBeNull();
-    expect(at({ mepro: { back: "qa" } as never }, { state: "merged" })).toBe("code");
+    for (const back of ["qa", "reopened"] as const) {
+      const s = { mepro: { key: "PI-6034", status: "In Development", category: null, returns: 1, back } };
+      expect(at(s, { state: "merged" })).toBe(back === "qa" ? null : "code");
+      expect(at(s, { state: "open" })).toBe("review");
+      expect(boardStage(one(session("a", s), { states: { a: { error: "unavailable" } }, qa: true }))).toBe("code");
+    }
+  });
+
+  it("partitions each session once in queue order, including tasks with the same name", () => {
+    const list = items(["a", "b", "c", "d", "e", "f"].map((id) => session(id, { title: "FRS", status: id === "f" ? "paused" : "idle" })), {
+      mrs: { b: cr(), c: cr({ review: "approved" }), d: cr({ state: "merged" }), e: cr({ ci: "failed" }) },
+    });
+    const { stages, after } = partitionTasks(list);
+    const ids = [...stages.code, ...stages.review, ...stages.ready, ...after].map(t => t.id);
+    expect(new Set(ids).size).toBe(list.length);
+    expect([...ids].sort()).toEqual(list.map(t => t.id).sort());
+    expect(stages.review.map(t => t.id)).toEqual(["e", "b"]);
+    expect(stages.ready.map(t => t.id)).toEqual(["c"]);
+    expect(after.map(t => t.id)).toEqual(["d"]);
   });
 
   it("depois do merge, diz o que falta pelo status do card", () => {
@@ -183,6 +201,12 @@ describe("agrupar", () => {
     const [g] = taskGroups(direct, "work", { cards, trees, projects, narrowed: true, maestros: [] });
     expect(g.kids).toEqual([]);
     expect(g.direct!.map((t) => t.id)).toEqual(["d"]);
+  });
+
+  it("keeps sessions whose project is missing visible once", () => {
+    const tasks = items([session("orphan", { projectId: "missing" }), session("a")]);
+    const groups = taskGroups(tasks, "project", { cards, trees, projects, narrowed: false, maestros: [] });
+    expect(groups.flatMap(group => group.items.map(t => t.id))).toEqual(["a", "orphan"]);
   });
 
   it("por projeto, sem grupo vazio", () => {

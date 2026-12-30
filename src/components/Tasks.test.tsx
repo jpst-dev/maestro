@@ -13,12 +13,14 @@ import type { CardRow } from "../lib/cardList";
 import { composeInbox, type ReviewItem } from "../lib/reviewInbox";
 import { taskState } from "../lib/taskState";
 import type { Project, Session } from "../types";
+import { taskItems } from "../lib/taskList";
+import { TaskCard } from "./TaskCard";
 import { Tasks } from "./Tasks";
 
 const saved = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
 beforeEach(() => saved.clear());
-afterEach(() => closeRequest(1));
+afterEach(() => { closeRequest(1); closeRequest(2); });
 
 const project: Project = { id: "p", name: "loja-web", path: "C:/loja", color: "#88f", mono: "LW" };
 const other: Project = { id: "q", name: "api-pagamentos", path: "C:/api", color: "#f96", mono: "AP" };
@@ -28,7 +30,7 @@ const cr = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
   conflict: false, blocker: null, review: "pending", approvedBy: [], comments: 0, ci: "passed", ...over,
 });
 
-function render(sessions: Session[], states: Record<string, ChangeState> = {}, over: Partial<ComponentProps<typeof Tasks>> = {}, requests?: ReadonlyMap<string, "card" | "terminal">) {
+function render(sessions: Session[], states: Record<string, ChangeState> = {}, over: Partial<ComponentProps<typeof Tasks>> = {}, requests?: ReadonlyMap<string, "card" | "terminal">, builds: ComponentProps<typeof Tasks>["ask"]["builds"] = {}) {
   const noop = () => {};
   const decisions = decisionQueue({ sessions, mrs: states, requests });
   const cardOf = (s: Session) => over.cards?.[s.card?.key ?? s.id];
@@ -37,7 +39,7 @@ function render(sessions: Session[], states: Record<string, ChangeState> = {}, o
     <Tasks hidden={false} projects={[project, other]} sessions={sessions} cards={{}} trees={{}} decisions={decisions} inbox={composeInbox(decisions, over.reviews ?? [])} reviews={[]} cardRows={[]} titles={{ mrs: "MRs no GitLab", cards: "Cards no ME.PRO" }}
       onInbox={noop} onReview={noop} onMrs={noop} onCards={noop} onStartCard={noop} stepsOf={stepsOf}
       stateOf={(s) => taskState({ session: s, steps: stepsOf(s), decision: decisions.find((d) => d.sessionId === s.id) })}
-      ask={{ states, builds: {}, feedbackModes: sameModes("button"), overrides: new Map(), request: "MR", onOpen: noop, onTerminal: noop, onRetry: noop, onChanges: noop, onSeen: noop, onFeedback: noop, onFeedbackAction: noop }}
+      ask={{ states, builds, feedbackModes: sameModes("button"), overrides: new Map(), request: "MR", onOpen: noop, onTerminal: noop, onRetry: noop, onChanges: noop, onSeen: noop, onFeedback: noop, onFeedbackAction: noop }}
       connected checkedAt={null} refreshing={false} onRefresh={noop} onConnect={noop} onOpen={noop} onArchive={noop} onNewTask={noop} onOpenMaestro={noop} menuFor={() => []} railOnly={false} archivedSignal={0}
       archived={[]} onForget={noop} onHistory={() => undefined} {...over} />,
   );
@@ -58,7 +60,7 @@ it("cada tarefa fica na coluna da etapa dela, e a coluna vazia diz que está vaz
   expect(plain(part(html, "Prontas para merge"))).toContain("Nenhum MR aprovado");
 });
 
-it("depois do merge a tarefa sai do quadro e vai para o lado, com o que falta", () => {
+it("depois do merge a tarefa sai das colunas e vai para a faixa, com o que falta", () => {
   const card = { key: "PF-1", status: "Waiting for Build", statusCategoria: "in_progress", titulo: null } as MeproCard;
   const html = render([session("a", { card: { key: "PF-1", url: "u" } }), session("b"), session("c", { status: "input" })],
     { a: { cr: cr({ state: "merged" }) }, b: { cr: cr({ state: "merged" }) }, c: { cr: cr({ state: "merged" }) } }, { cards: { "PF-1": card } });
@@ -69,6 +71,25 @@ it("depois do merge a tarefa sai do quadro e vai para o lado, com o que falta", 
   expect(plain(after)).toMatch(/Tarefa c .*Resolver/);
   expect(html).toMatch(/Precisam de você <span>1</);
   expect(html).not.toContain('class="task-card"');
+});
+
+it("keeps the merged status and actions without a project, key or timestamp", () => {
+  const s = session("orphan", { projectId: "removed" });
+  const states = { orphan: { cr: cr({ state: "merged" }) } };
+  const [task] = taskItems({
+    sessions: [s], projects: [], cards: {}, states, decisions: [], stepsOf: () => [],
+    stateOf: session => taskState({ session, steps: [] }),
+  });
+  const noop = () => {};
+  const html = renderToStaticMarkup(
+    <TaskCard task={task} by="stage" now={0} cards={{}} menuFor={() => []}
+      ask={{ states, builds: {}, feedbackModes: sameModes("button"), overrides: new Map(), request: "PR", onOpen: noop, onTerminal: noop, onRetry: noop, onChanges: noop, onSeen: noop, onFeedback: noop, onFeedbackAction: noop }}
+      onArchive={noop} onMerge={noop} onResolve={noop} onOpen={noop} />,
+  );
+  expect(html).toContain('data-anchor="item:orphan"');
+  expect(html).not.toMatch(/task-project|task-when|cr-track|undefined/);
+  expect(plain(html)).toMatch(/Sem card.*#7.*Tarefa orphan.*Mergeada.*Arquivar/);
+  expect(buttons(html).filter(x => x === "Arquivar")).toHaveLength(1);
 });
 
 it("o cartão diz o projeto por extenso e leva ao card pelo número dele", () => {
@@ -83,24 +104,99 @@ it("os filtros são só os que as colunas não dizem", () => {
   expect(html).toMatch(/Precisam de você <span>1</);
   // Entregue não conta como parada.
   expect(html).toMatch(/Paradas <span>1</);
-  for (const gone of ["Trabalhando <span", "Falta o merge", "Concluídas", "Arquivadas", "Quadro", "Lista"]) expect(html).not.toContain(gone);
+  for (const gone of ["Trabalhando <span", "Falta o merge", "Concluídas", "Arquivadas", "Quadro"]) expect(html).not.toContain(gone);
 });
 
 it("o cartão mostra o motivo e manda resolver em Precisa de você, sem responder ali", () => {
   addRequest({ id: 1, session: "a", toolName: "Bash", toolInput: { command: "npm test" }, suggestions: null });
   const html = render([session("a", { status: "input" })], {}, {}, new Map([["a", "card"]]));
-  expect(plain(cardOf(html, "a"))).toContain("Quer rodar um comando");
-  expect(buttons(cardOf(html, "a"))).toContain("Resolver");
+  expect(plain(cardOf(html, "a"))).toContain("Pede autorização");
+  expect(cardOf(html, "a")).toContain("Quer rodar um comando");
+  expect(buttons(cardOf(html, "a"))).toContain("Ver pedido");
   expect(html).not.toContain('aria-haspopup="dialog"');
   expect(html).not.toContain("Permitir");
 });
 
-it("Agora: a fila inteira com a mesma conta da lateral, e um botão só de destaque", () => {
-  const html = render([session("a", { status: "input" }), session("b")], {}, { reviews: [review("r1"), review("r2")] });
-  const now = part(html, "Agora");
-  expect(plain(now)).toMatch(/3 esperam você .*1 para decidir, 2 para revisar .*Tarefa a .*Resolver a fila/);
-  expect(html.match(/btn-accent/g)).toHaveLength(1);
-  expect(plain(part(render([session("a", { status: "input" })]), "Agora"))).toContain("1 espera você");
+it("uses the specific queue action only for a single actionable question", () => {
+  addRequest({ id: 1, session: "a", toolName: "AskUserQuestion", toolInput: { questions: [
+    { question: "Which?", options: [{ label: "One" }, { label: "Two" }] },
+  ] }, suggestions: null });
+  const sessions = [session("a", { status: "input" })];
+  const card = new Map([["a", "card" as const]]);
+  const single = cardOf(render(sessions, {}, {}, card), "a");
+  expect(plain(single)).toContain("Aguarda resposta");
+  expect(buttons(single)).toContain("Responder");
+  expect(buttons(cardOf(render(sessions, { a: { cr: cr({ ci: "failed" }) } }, {}, card), "a"))).toContain("Resolver");
+  expect(buttons(cardOf(render(sessions, {}, {}, new Map([["a", "terminal"]])), "a"))).toContain("Resolver");
+});
+
+it("keeps the queue for multiple reasons, missing requests and unsupported input", () => {
+  const sessions = [session("a", { status: "input" })];
+  expect(buttons(cardOf(render(sessions), "a"))).toContain("Resolver");
+  addRequest({ id: 1, session: "a", toolName: "AskUserQuestion", toolInput: {}, suggestions: null });
+  expect(buttons(cardOf(render(sessions, {}, {}, new Map([["a", "card"]])), "a"))).toContain("Resolver");
+  closeRequest(1);
+  addRequest({ id: 1, session: "a", toolName: "Bash", toolInput: { command: "npm test" }, suggestions: null });
+  const card = cardOf(render(sessions, { a: { cr: cr({ review: "changes" }) } }, {}, new Map([["a", "card"]])), "a");
+  expect(plain(card)).toContain("Pede autorização");
+  expect(buttons(card)).toContain("Resolver");
+  expect(buttons(card)).not.toContain("Ver pedido");
+  addRequest({ id: 2, session: "a", toolName: "Bash", toolInput: { command: "npm run build" }, suggestions: null });
+  const two = cardOf(render(sessions, {}, {}, new Map([["a", "card"]])), "a");
+  expect(buttons(two)).toContain("Resolver");
+});
+
+it("offers the error through the same queue only when it stands alone", () => {
+  const sessions = [session("a", { status: "error" })];
+  expect(buttons(cardOf(render(sessions), "a"))).toContain("Ver erro");
+  expect(buttons(cardOf(render(sessions, { a: { cr: cr({ ci: "failed" }) } }), "a"))).toContain("Resolver");
+});
+
+it("pairs live CI work with the remaining review and keeps unrelated or stale work separate", () => {
+  const request = cr({ ci: "failed", review: "changes" });
+  const active = { key: feedbackKey("ci", request), at: 1 };
+  const card = (key: string, summary?: string) => cardOf(render([session("a", {
+    status: "working", feedback: { ...active, key }, summary,
+  })], { a: { cr: request } }), "a");
+  const working = card(active.key, "Repairing the checkout suite");
+  expect(plain(working)).toContain("Repairing the checkout suite");
+  expect(buttons(working)).toContain("Ver revisão");
+  expect(plain(card(active.key))).toContain("Corrigindo CI");
+  const stale = card("old", "Unrelated work");
+  expect(plain(stale)).toContain("Mudanças pedidas");
+  expect(buttons(stale)).toContain("Resolver");
+});
+
+it("uses one view selector and a single task tree", () => {
+  const html = render([session("a")]);
+  expect(html).toContain('data-view="board"');
+  const group = html.match(/<div role="group" aria-label="Visualização de tarefas".*?<\/div>/)?.[0] ?? "";
+  expect(group).toContain('aria-label="Cartões"');
+  expect(group).toContain('aria-label="Lista"');
+  expect(group.match(/aria-pressed="true"/g)).toHaveLength(1);
+  expect(html.match(/data-task="a"/g)).toHaveLength(1);
+});
+
+it("counts the composed inbox, including reminders and unique reviews, separately from task filters", () => {
+  const sessions = [session("a", { status: "input" })];
+  const decisions = decisionQueue({ sessions, mrs: { a: { cr: cr({ ci: "failed" }) } } });
+  expect(decisions[0].reasons.length).toBeGreaterThan(1);
+  const reviews = [review("r"), review("r"), review("x", { completionUnconfirmed: true })];
+  const inbox = composeInbox(decisions, reviews, [{ id: "daily", at: 1, title: "Daily", detail: "Reminder", dismiss: () => {} }]);
+  const html = render(sessions, {}, { inbox, decisions, reviews: [review("r")] });
+  expect(plain(html)).toContain("3 na fila");
+  expect(plain(html)).toContain("1 para decidir · 1 para revisar · 1 resultado");
+  expect(html).toMatch(/Precisam de você <span>1</);
+  expect(html.match(/aria-controls="tasks-(now|pending|after)"/g)).toHaveLength(3);
+});
+
+it("shows the QA warning when collapsed without duplicating the task", () => {
+  const s = session("qa", { card: { key: "PI-6034", url: "u" }, mepro: { key: "PI-6034", back: "qa", status: "Return QA", returns: 1, category: null } });
+  const html = render([s], { qa: { cr: cr({ state: "merged" }) } }, { cards: { "PI-6034": { key: "PI-6034" } as MeproCard } });
+  expect(plain(html)).toContain("1 retorno do QA");
+  expect(html.match(/data-task="qa"/g)).toHaveLength(1);
+  expect(part(html, "Depois do merge")).toContain("Resolver");
+  expect(html).toMatch(/Precisam de você <span>1</);
 });
 
 it("Agora: o que o Claude faz, com os passos só quando ele tem uma lista", () => {
@@ -110,8 +206,8 @@ it("Agora: o que o Claude faz, com os passos só quando ele tem uma lista", () =
   expect(plain(now)).toMatch(/Tarefa a .*Trabalhando .*Editando frete.ts .*3 de 5 passos .*\+12 −4/);
   expect(now.match(/role="progressbar"/g)).toHaveLength(1);
   expect(plain(now)).toContain("Maestro de Alçada");
-  // O que Agora já diz não se repete no cartão.
-  expect(cardOf(html, "a")).not.toContain("Editando frete.ts");
+  // Com a faixa fechada o cartão mantém o andamento.
+  expect(cardOf(html, "a")).toContain("Editando frete.ts");
   expect(plain(cardOf(html, "a"))).toContain("Trabalhando");
 });
 
@@ -121,14 +217,20 @@ it("Agora diz o que o Claude foi corrigir, e não só que trabalha", () => {
   expect(plain(part(html, "Agora"))).toMatch(/Resolvendo conflito .*Lendo frete.ts/);
 });
 
-it("sem fila e sem ninguém trabalhando, Agora não aparece", () => {
-  expect(render([session("a")])).not.toContain('aria-label="Agora"');
+it("empty segments have no toggleable content", () => {
+  expect(plain(render([session("a")]))).toContain("0 trabalhando");
 });
 
-it("muita gente trabalhando: as primeiras e um botão para o resto", () => {
+it("uses the same branch key in the overview and the card", () => {
+  const html = render([session("a", { status: "working", branch: "feature/PI-6024" })]);
+  expect(cardOf(html, "a")).toContain("PI-6024");
+  expect(part(html, "Agora")).toContain("PI-6024");
+});
+
+it("includes all working sessions in the disclosure", () => {
   const html = render([1, 2, 3, 4, 5].map((n) => session(`w${n}`, { status: "working", workingSince: n })));
-  expect(part(html, "Agora").match(/class="now-tile"/g)).toHaveLength(3);
-  expect(buttons(html)).toContain("Mostrar mais 2");
+  expect(part(html, "Agora").match(/class="now-tile"/g)).toHaveLength(5);
+  expect(part(html, "Agora").match(/class="task-when"/g)).toHaveLength(5);
 });
 
 it("código pronto sem MR oferece abrir", () => {
@@ -136,7 +238,7 @@ it("código pronto sem MR oferece abrir", () => {
   expect(buttons(cardOf(html, "a"))).toContain("Revisar e abrir MR");
 });
 
-it("ao lado, os MRs de colegas e os cards da sprint sem tarefa", () => {
+it("blocos complementares com os MRs de colegas e os cards da sprint sem tarefa", () => {
   const html = render([session("a")], {}, { reviews: [review("r1")], cardRows: [mine("PF-1", "To Do", "ready"), mine("PF-2", "In Development", "dev"), mine("PF-3", "Ready for Testing", "qa")] });
   expect(plain(part(html, "Para você revisar"))).toMatch(/1 .*Revisão r1 .*!40 .*de Paula .*Revisar/);
   const next = plain(part(html, "Para começar"));
@@ -147,9 +249,9 @@ it("ao lado, os MRs de colegas e os cards da sprint sem tarefa", () => {
   expect(part(render([session("a")], {}, { cardRows: [mine("LOJA-1", "To Do", "ready")], titles: { mrs: "PRs no GitHub", cards: "Issues no Jira" } }), "Para começar")).toContain(">Issues<");
 });
 
-it("bloco vazio ao lado não aparece", () => {
+it("bloco complementar vazio não aparece", () => {
   const html = render([session("a")]);
-  for (const name of ["Para você revisar", "Para começar", "Depois do merge"]) expect(part(html, name)).toBe("");
+  for (const name of ["Para você revisar", "Para começar"]) expect(part(html, name)).toBe("");
 });
 
 it("parada fica no fim da coluna, sem cor", () => {
@@ -157,7 +259,7 @@ it("parada fica no fim da coluna, sem cor", () => {
   expect(html.indexOf("Tarefa a")).toBeLessThan(html.indexOf("Tarefa parada"));
   expect(cardOf(html, "parada")).toContain('data-calm="true"');
   // "Pronta", a palavra da lateral, aqui se leria como tarefa acabada.
-  expect(plain(cardOf(html, "parada"))).toMatch(/Parada .*Sem card/);
+  expect(plain(cardOf(html, "parada"))).toMatch(/Sem card .*Parada/);
   expect(cardOf(html, "parada")).not.toContain("Pronta");
 });
 
@@ -198,16 +300,34 @@ it("sem tarefa, convida a abrir uma", () => {
 
 it("o cartão acompanha o MR: CI, comentários, aprovação e merge, sempre com nome", () => {
   const html = render([session("a", { status: "working" }), session("b", { status: "working" }), session("c")],
-    { a: { cr: cr({ ci: "passed", review: "approved", approvedBy: ["marina"], comments: 3 }) }, b: { cr: null }, c: { cr: cr({ ci: "failed", review: "changes" }) } });
+    { a: { cr: cr({ ci: "passed", review: "approved", approvedBy: ["marina"], comments: 3 }) }, b: { cr: null }, c: { cr: cr({ ci: "failed", review: "changes" }) } }, { onMr: () => {} });
   for (const text of ["#7", "CI", "Comentários", "3", "Aprovação", "Merge"]) expect(cardOf(html, "a")).toContain(`>${text}<`);
   expect(cardOf(html, "a")).toContain('aria-label="Aprovação: Aprovado por marina"');
   expect(cardOf(html, "b")).not.toMatch(/cr-chip|cr-track/);
   // A linha do tempo já diz que o CI falhou e que pediram mudanças: o cartão não repete.
   expect(cardOf(html, "c")).toContain('aria-label="CI: CI falhou"');
-  expect(cardOf(html, "c")).not.toContain("task-state");
+  expect(cardOf(html, "c").match(/<button[^>]*aria-label="(?:CI|Comentários|Aprovação|Merge):/g)).toHaveLength(4);
   expect(buttons(cardOf(html, "c"))).toContain("Resolver");
   // Nada de símbolo sem nome.
   expect(html).not.toMatch(/task-dots|<i data-tone/);
+});
+
+it("describes the new summary destinations only with delivery navigation connected", () => {
+  const html = render([session("a")], { a: { cr: cr() } }, { onDelivery: vi.fn(), onMr: vi.fn() });
+  const card = cardOf(html, "a");
+  expect(card).toMatch(/aria-label="CI:[^"]+" aria-description="Ver CI no Resumo"/);
+  expect(card).toMatch(/aria-label="Comentários:[^"]+" aria-description="Ver comentários no Resumo"/);
+  expect(card).toMatch(/aria-label="Aprovação:[^"]+" aria-description="Abrir o PR"/);
+  expect(card).toMatch(/aria-label="Merge:[^"]+" aria-description="Abrir o PR #7 no GitHub"/);
+});
+
+it("only links directly to a build for the current head", () => {
+  const headSha = "a".repeat(40);
+  const point = (revision: string) => render([session("a")], { a: { cr: cr({ headSha }) } }, { onMr: () => {} }, undefined, {
+    a: { builds: [{ provider: "jenkins", config: "j", name: "Core", id: "1", number: "984", ci: "failed", webUrl: "https://example.test/984", revision, statusText: "2 testes" }], error: null },
+  });
+  expect(point(headSha)).toMatch(/aria-label="CI:[^"]+" aria-description="Abrir o build"/);
+  expect(point("b".repeat(40))).toMatch(/aria-label="CI:[^"]+" aria-description="Abrir o PR"/);
 });
 
 it("o que a linha do tempo não diz continua escrito", () => {
@@ -215,14 +335,23 @@ it("o que a linha do tempo não diz continua escrito", () => {
   expect(said({ conflict: true })).toContain("Conflito");
   expect(said({ draft: true })).toContain("Rascunho");
   expect(said({ ci: "failed" }, { status: "error" })).toContain("Erro na sessão");
-  expect(cardOf(render([session("a")], { a: { cr: cr() } }), "a")).not.toContain("task-state");
+  expect(said({})).toContain("Esperando revisão");
 });
 
-it("o título do grupo conta as tarefas em palavras, com as que já entraram", () => {
+it("counts only project cards in the column and includes merged tasks in the accessible summary", () => {
   saved.set("tasksGroup", "project");
   const html = render([session("a", { status: "input" }), session("b"), session("d"), session("c", { projectId: "q" })], { d: { cr: cr({ state: "merged" }) } });
-  const said = [...html.matchAll(/<span class="task-said">(.*?)<\/span><span class="spacer"/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
-  expect(said).toEqual(["3 tarefas · 1 precisa de você · 1 depois do merge", "1 tarefa"]);
+  expect(html).toContain('aria-label="Recolher loja-web" aria-description="3 tarefas · 1 precisa de você · 1 depois do merge"');
+  expect(html).toContain('aria-label="Recolher api-pagamentos" aria-description="1 tarefa"');
+  expect(html).toMatch(/<h2[^>]*>loja-web<\/h2><span class="task-count">2<\/span>/);
+});
+
+it("keeps a project with only merged tasks in the overview without an empty card column", () => {
+  saved.set("tasksGroup", "project");
+  const html = render([session("a"), session("b", { projectId: "q" })], { b: { cr: cr({ state: "merged" }) } });
+  expect(html).not.toContain('aria-label="Recolher api-pagamentos"');
+  expect(plain(part(html, "Depois do merge"))).toContain("Tarefa b");
+  expect(html.match(/data-task="b"/g)).toHaveLength(1);
 });
 
 it("no grupo do projeto, o cartão não repete o projeto", () => {
