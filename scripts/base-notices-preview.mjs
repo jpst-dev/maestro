@@ -130,7 +130,9 @@ try {
   await page.goto(url.href);
   await button("Tarefas").press("Enter");
   // Com QA no fluxo, o merge não encerra a tarefa; sem ele, sobra arquivar. Nos dois, ela sai do quadro.
-  const merged = page.locator(".rail-item").filter({hasText:"PI-6037"});
+  const after = page.locator('[aria-controls="tasks-after"]');
+  if (await after.getAttribute("aria-expanded") === "false") await after.press("Enter");
+  const merged = page.locator("#tasks-after .rail-item").filter({hasText:"PI-6037"});
   await merged.waitFor();
   assert.equal(await card.count(),0);
   if (me) {
@@ -265,6 +267,8 @@ try {
   await button("Tarefas").click();
   await card.getByRole("button",{name:/Abrir Detalhes · Conflito/}).waitFor();
   await page.evaluate(()=>window.preview.activity("r7","working"));
+  const now = page.locator('[aria-controls="tasks-now"]');
+  if (await now.getAttribute("aria-expanded") === "false") await now.click();
   await page.locator(".now-tile").getByText("Resolvendo conflito",{exact:true}).waitFor();
   assert.equal(await card.getByRole("button",{name:/Abrir Detalhes ·/}).count(),0);
   await page.evaluate(()=>window.preview.activity("r7","idle"));

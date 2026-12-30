@@ -101,6 +101,7 @@ import { changeRows, countOpen } from "./lib/mrList";
 import type { MrPage } from "./lib/mrPage";
 import { useLooseMrs } from "./lib/useLooseMrs";
 import { Tasks } from "./components/Tasks";
+import { resolveDeliveryStep, type DeliveryIntent } from "./components/taskDelivery";
 import { useTaskMoves } from "./lib/useTaskMoves";
 import { useRules } from "./lib/automationApi";
 import { Automations, type AutomationsTab } from "./components/Automations";
@@ -253,20 +254,26 @@ export default function App() {
   const [publicationReceipt,setPublicationReceipt]=useState<PublicationOutcome[]>();
   const [gitlab, setGitlab] = useState<TokenInfo | null | undefined>(undefined);
   const [gitlabFailed, setGitlabFailed] = useState(false);
+  const [checkingGitlab, setCheckingGitlab] = useState(false);
   const gitlabAttempt = useRef(0);
   const checkGitlab = (baseUrl: string) => {
     const attempt = ++gitlabAttempt.current;
+    setCheckingGitlab(true);
     void invoke<TokenInfo | null>("gitlab_status", { baseUrl }).then(info => {
       if (gitlabAttempt.current !== attempt) return;
+      setCheckingGitlab(false);
       setGitlabFailed(false);
       setGitlab(info);
     }, () => {
       if (gitlabAttempt.current !== attempt) return;
+      setCheckingGitlab(false);
       setGitlabFailed(true);
       setGitlab(null);
     });
   };
-  const [github, setGithub] = useState<TokenInfo | null | undefined>(undefined);
+  const [githubProfile, setGithubProfile] = useState<TokenInfo | null | "failed">();
+  const github = githubProfile === "failed" ? null : githubProfile;
+  const githubAttempt = useRef(0);
   const [jira, setJira] = useState<TokenInfo | null | undefined>(undefined);
   const [teamcity, setTeamcity] = useState<TokenInfo | null | undefined>(undefined);
   const [jenkins, setJenkins] = useState<TokenInfo | null | undefined>(undefined);
@@ -394,9 +401,12 @@ export default function App() {
       setLoaded(true);
       loadArchived().then(setArchived).catch(() => {});
       checkGitlab(st.gitlabUrl);
-      invoke<TokenInfo | null>("github_status", { baseUrl: st.githubUrl })
-        .then(setGithub)
-        .catch(() => setGithub(null));
+      const attempt = ++githubAttempt.current;
+      invoke<TokenInfo | null>("github_status", { baseUrl: st.githubUrl }).then(info => {
+        if (githubAttempt.current === attempt) setGithubProfile(info);
+      }, () => {
+        if (githubAttempt.current === attempt) setGithubProfile("failed");
+      });
       if (st.jiraUrl)
         invoke<TokenInfo | null>("jira_status", { baseUrl: st.jiraUrl })
           .then(setJira)
@@ -642,13 +652,15 @@ export default function App() {
     });
   const onGitlab = (info: TokenInfo | null, url: string) => {
     gitlabAttempt.current++;
+    setCheckingGitlab(false);
     setGitlabFailed(false);
     patchSettings({ gitlabUrl: url });
     setGitlab(info);
   };
   const onGithub = (info: TokenInfo | null, url: string) => {
     patchSettings({ githubUrl: url });
-    setGithub(info);
+    githubAttempt.current++;
+    setGithubProfile(info);
   };
   const onJira = (info: TokenInfo | null, url: string) => {
     patchSettings({ jiraUrl: url });
@@ -2149,14 +2161,25 @@ export default function App() {
     setChangesRequest((r) => ({ sessionId: id, n: (r?.n ?? 0) + 1 }));
   };
   /** Cada etapa leva ao que existe nela. */
-  const onStep = (s: Session, step: Step) => {
+  const onStep = (s: Session, step: Step, part?: SummaryPart) => {
     const cr = observedCr(mrs[s.id]);
     if (step.id === "code" && decisions.find(d => d.sessionId === s.id)?.target === "opinion") return openTask(s.id);
     if (step.id === "code") return step.state === "you" || step.state === "run" ? openTask(s.id, showAgent) : openChanges(s.id);
     if (step.id === "qa" && s.card) return void openUrl(s.card.url);
     if (!cr) return openChanges(s.id);
     if (step.id === "mr" || step.id === "merge") return void openUrl(cr.webUrl);
-    openTask(s.id, revealReview);
+    openTask(s.id, id => revealReview(id, part));
+  };
+  const onDelivery = (intent: DeliveryIntent) => {
+    const session = sessionsRef.current.find(s => s.id === intent.session.id);
+    const step = session && resolveDeliveryStep(intent, session, mrs[session.id], stepsOf(session), {
+      github: githubProfile,
+      gitlab: checkingGitlab || gitlab === undefined ? undefined : gitlabFailed ? "failed" : gitlab?.userId ?? null,
+    });
+    if (session && step) return onStep(session, step, intent.part);
+    void message("Não foi possível confirmar a tarefa, a revisão ou a conta atual. Confira a conexão e tente novamente.", {
+      title: "Tarefas", kind: "warning",
+    }).catch(() => {});
   };
   /** A caixa de resposta de uma pendência: a mesma em Precisa de você e na página Tarefas. */
   const askPage: AskPage = {
@@ -2773,6 +2796,8 @@ export default function App() {
           )}
           {baseView === "board" && (
             <Tasks
+              onDelivery={onDelivery}
+              githubLogin={github?.username ?? undefined}
               hidden={pageOpen || view !== "board"}
               reviewOpen={!!incoming.current}
               onReports={() => showAutomations("reports")}
@@ -2838,8 +2863,6 @@ export default function App() {
               session={current}
               project={currentProject}
               title={taskTitle(current, meproCards, currentProject.name)}
-              steps={steps}
-              onStep={(step) => onStep(current, step)}
               railOnly={centerRail}
             />
           ))}

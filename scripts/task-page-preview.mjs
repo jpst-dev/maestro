@@ -26,6 +26,7 @@ try {
     const bounds = await frame.boundingBox();
     const tools = await frame.locator(".task-tabs").boundingBox();
     const bar = await page.locator(".statusbar").boundingBox();
+    assert.equal(head.height, 56);
     assert(head.y + head.height <= bounds.y);
     assert(tools.y >= bounds.y && tools.y + tools.height <= bounds.y + bounds.height);
     assert(bounds.y + bounds.height <= bar.y);
@@ -53,8 +54,7 @@ try {
   await checkFrame();
   assert.equal(await page.locator(".topbar").count(), 0);
   assert.equal(await page.locator(".task-header .window-controls").count(), 1);
-  assert.deepEqual(await page.locator(".track li").evaluateAll((li) => li.map((x) => x.textContent.replace(/ [!#]\d+/, ""))),
-    me ? ["Código", "MR", "CI", "Revisão", "Merge", "QA"] : ["Código", "PR", "CI", "Revisão", "Merge"]);
+  assert.equal(await page.locator(".session-area > .task-header .track").count(), 0);
   await tab("chat").click();
   const originalChat = await page.locator(".chat").elementHandle();
   await tab("changes").click();
@@ -78,7 +78,7 @@ try {
   await page.keyboard.press("Escape");
   await button("Ampliar painel").and(page.locator(":focus")).waitFor();
   assert(await originalChat.evaluate(el => el.isConnected && el.clientWidth > 0));
-  console.log("Header, steps, tabs and arrow keys OK");
+  console.log("Compact header, tabs and arrow keys OK");
 
   // Sem a conferência do conteúdo, nada pode ser commitado (A2-PRE-01).
   await open(me ? "?demo" : "?vitrine");

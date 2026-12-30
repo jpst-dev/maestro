@@ -18,13 +18,24 @@ import { groupByWork, whereOf, type WorkKind } from "./work";
 export type Stage = "code" | "review" | "ready" | "qa" | "done";
 export const STAGE_NAME: Record<Stage, string> = { code: "Desenvolvendo", review: "Em revisão", ready: "Pronta para merge", qa: "Com o QA", done: "Concluída" };
 
-/** As colunas da página Tarefas. O que já entrou fica ao lado, em "Depois do merge". */
+/** As colunas da página Tarefas. O que já entrou fica em "Depois do merge". */
 export type BoardStage = Exclude<Stage, "qa" | "done">;
 export const BOARD: [BoardStage, string][] = [["code", "Desenvolvendo"], ["review", "Em revisão"], ["ready", "Prontas para merge"]];
-/** A coluna da tarefa; `null` depois do merge. O que o QA devolveu está de novo em desenvolvimento. */
+/** A coluna da tarefa; `null` depois do merge. Só a reabertura do card volta a Desenvolvimento. */
 export function boardStage({ stage, session }: Pick<TaskItem, "stage" | "session">): BoardStage | null {
   if (stage !== "qa" && stage !== "done") return stage;
-  return session.mepro?.back ? "code" : null;
+  return session.mepro?.back === "reopened" ? "code" : null;
+}
+
+/** Uma única distribuição nas duas visões, na ordem da fila. */
+export function partitionTasks(items: TaskItem[]) {
+  const stages: Record<BoardStage, TaskItem[]> = { code: [], review: [], ready: [] };
+  const after: TaskItem[] = [];
+  for (const item of items) {
+    const stage = boardStage(item);
+    (stage ? stages[stage] : after).push(item);
+  }
+  return { stages, after };
 }
 
 /** Os filtros da página: só o que as colunas não dizem. */
@@ -172,7 +183,15 @@ type GroupInput = {
 export function taskGroups(items: TaskItem[], by: Exclude<GroupBy, "stage">, { cards, trees, projects, narrowed, maestros }: GroupInput): TaskGroup[] {
   const pick = (list: Session[]) => { const ids = new Set(list.map((s) => s.id)); return items.filter((t) => ids.has(t.id)); };
   const full = (g: TaskGroup) => g.items.length > 0 || g.toOpen > 0;
-  if (by === "project") return projects.map((project): TaskGroup => ({ id: project.id, kind: "project", name: project.name, project, items: items.filter((t) => t.session.projectId === project.id), toOpen: 0 })).filter(full);
+  if (by === "project") {
+    const groups = projects.map((project): TaskGroup => ({
+      id: project.id, kind: "project", name: project.name, project,
+      items: items.filter(t => t.session.projectId === project.id), toOpen: 0,
+    })).filter(full);
+    const missing = items.filter(t => !projects.some(project => project.id === t.session.projectId));
+    if (missing.length) groups.push({ id: "missing:project", kind: "loose", name: "Projeto indisponível", items: missing, toOpen: 0 });
+    return groups;
+  }
   const { pdds, bugs, loose } = groupByWork([...items.map((t) => t.session), ...(narrowed ? [] : maestros)], cards, trees, narrowed);
   return [
     ...pdds.map(({ work, title, direct, stories }): TaskGroup => {

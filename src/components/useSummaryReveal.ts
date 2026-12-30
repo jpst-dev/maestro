@@ -22,9 +22,9 @@ export function useSummaryReveal(request: SummaryRequest | undefined, valid: boo
     interrupted.current = false;
     setNotice("");
     const interrupt = (event: Event) => {
-      // xterm restores focus on the next frame. A real pointer/key action
-      // in the terminal has already interrupted us before this focus event.
-      if (event.type === "focusin" && event.target instanceof Element && event.target.closest(".xterm")) return;
+      // Chat and xterm restore focus on activation. A real pointer/key action
+      // has already interrupted us before either automatic focus event.
+      if (event.type === "focusin" && event.target instanceof Element && event.target.closest(".xterm, .chat-composer textarea")) return;
       interrupted.current = true;
     };
     const events = ["pointerdown", "keydown", "focusin"];

@@ -227,15 +227,12 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `status === "working"`, inclusive quando o total for zero.
 - **Página da tarefa** — O cabeçalho de 56 px (`TaskHeader` ou `PddHeader`)
   permite arrastar a janela e guarda os botões dela. Mostra sigla, título, branch e projeto.
-  Card, PDD e história ficam em Dados da tarefa. À direita fica a linha do tempo. Nenhuma ação importante fica ao
-  lado dos botões da janela: elas vão na linha de baixo.
-- **Linha do tempo (`DeliveryTrack`):** Código, MR, CI, Revisão, Merge e, com
-  card do ME.PRO, QA. As etapas saem de `src/lib/deliverySteps.ts`, uma função
-  pura que segue as regras de `cardStatus`; não calcule etapa em outro lugar. O cabeçalho
-  da tarefa usa os mesmos símbolos da Lista. Círculo vazio indica uma etapa futura,
-  barras indicam trabalho e o visto marca uma etapa concluída. A interrogação
-  indica decisão, o X indica falha e os balões indicam comentários. O motivo fica na dica. Cada etapa leva ao que existe nela.
-  Sem espaço, só a etapa atual mostra o nome.
+  Card, PDD e história ficam em Dados da tarefa. Na tarefa comum, a entrega fica em
+  Tarefas. A área livre do cabeçalho continua disponível para arrastar a janela.
+- **Linha do tempo (`DeliveryTrack`)** permanece em Precisa de você e na revisão
+  privada. A fila usa a versão larga com o detalhe de cada etapa. O nome, o estado
+  e a dica continuam disponíveis por teclado e leitor de tela. As etapas de uma
+  tarefa vêm de `src/lib/deliverySteps.ts`.
 - **Navegação da sessão (`TaskTabs`, `TerminalBar`, 40 px)** mantém uma seleção
   no centro e outra à direita. No centro ficam o agente, Andamento no PDD,
   terminais extras, arquivos e Opinião quando disponível. Com mais de uma aba,
@@ -470,39 +467,31 @@ A lista de elementos que recebem o hover padrão fica no começo de
   com o Claude de relance. **Tarefas mostra, Precisa de você resolve:** nada aqui responde
   um pedido; o botão **Resolver** abre a fila já naquela tarefa. Ficam só as ações de um
   clique: Revisar e abrir MR (leva às Alterações), Fazer merge, Retomar, Arquivar, Começar.
-  Só em cartões, sem troca para lista. De cima para baixo:
-  - **Desde ontem (`lib/sinceLast.ts`):** uma linha com o que andou desde o último dia em
-    que a página abriu (MRs que entraram, cards que o QA devolveu, conversas com fala nova
-    de outra pessoa). Dispensa no × e só volta em outro dia. Sem novidade, não aparece.
-  - **Agora:** a fila (a mesma conta da lateral, com `inboxSummary` embaixo e o único
-    `btn-accent` da página) e as sessões trabalhando, inclusive o maestro, com o que o
-    Claude foi corrigir (`fixingOf`) e os passos só quando ele tem uma lista. Até três; o resto em "Mostrar mais". Âmbar é só da fila.
-    Sem fila e sem ninguém trabalhando, some.
-  - **Etapas:** Desenvolvendo, Em revisão e Prontas para merge (`BOARD`). O que já entrou
-    sai do quadro; o que o QA devolveu volta para Desenvolvendo (`boardStage`). Em cada
-    coluna, a ordem é a da fila e as paradas ficam no fim, sem fundo. Uma linha fina
-    (`--border-strong`) separa as etapas, como em Cards; coluna vazia diz que está vazia.
-  - **Ao lado, só o que não está no quadro:** Para você revisar, Para começar (cards da
-    sprint sem tarefa, `startNext`) e Depois do merge (`afterSaid`), cada um com o link da
-    página dele. Até cinco por bloco; bloco vazio não aparece.
-  Com filtro, busca ou PDD escolhido, a página é só o que foi pedido: saem Desde ontem,
-  Agora e os blocos que não são tarefas. Os filtros são só o que as colunas não dizem:
-  Precisam de você, Paradas e Arquivadas. **Agrupar por** PDD e história ou Projeto repete
-  as colunas em cada grupo, com um título de etapas só; o título do grupo conta em palavras
-  ("6 tarefas · 4 precisam de você · 1 para abrir"). Abaixo de 1040 px úteis os blocos do
-  lado descem; abaixo de 760, uma etapa fica embaixo da outra.
-  Etapa, ordem, motivo e ação saem de `lib/taskList.ts`, que só projeta `deliverySteps`,
-  `taskState` e a `decisionQueue`: não crie outra fila nem calcule etapa na página.
-- **Cartão de tarefa:** sigla e nome do projeto e o tempo ("Trabalhando" no lugar dele);
-  título; PDD ou Bug (o que o título do grupo já diz não se repete); o motivo, com ícone; a
-  linha do tempo do MR (`CrTrack`); o número do card (abre em Cards), o do MR (`CrChip`) e
-  **uma ação só**. "Mais ações" aparece no lugar do tempo, ao passar o mouse ou com o foco.
-  A linha tem sempre os quatro pontos de `crTrack` (`lib/mrList.ts`), com o nome embaixo: CI
-  (vale o pior entre o CI e os builds de fora, e abre o build), Comentários (com a conta),
-  Aprovação e Merge. Só o que pede atenção ganha cor no nome; a dica diz por extenso. O
-  motivo que a linha ou a coluna já dizem não se escreve de novo (`isSaid`), nem o que a
-  tarefa faz quando Agora já mostra. Nenhum ponto ou quadradinho sem nome. O título é o
-  botão e o alvo dele cobre o cartão. Sem faixa, tom de coluna nem cor do projeto no fundo.
+  - **Cartões e Lista** usam o mesmo recorte, seleção, ordem e agrupamento.
+    A janela começa em Cartões e lembra a escolha em `sessionStorage`. Na volta,
+    preserve a busca, o grupo e a rolagem. Devolva o foco ao controle de origem,
+    à mesma tarefa se ela mudou de lugar ou ao botão do grupo recolhido.
+  - **Desde ontem** resume novidades desde a última visita. A faixa expansível
+    reúne Agora, a fila de pendências e Depois do merge. Abra um bloco por vez.
+    O aviso de retorno do QA continua visível com a faixa fechada. Para você
+    revisar e Para começar têm blocos próprios quando há itens.
+  - **Agrupar por** permite Etapa, Projeto e, no ME.Maestro, PDD e história.
+    As etapas vêm de `lib/taskList.ts`, que usa `deliverySteps`, `taskState` e
+    `decisionQueue`. Depois do merge reúne as entregas integradas, inclusive
+    devoluções de QA com merge confirmado. Um card reaberto volta para
+    Desenvolvendo. Com busca ou filtro, as entregas aparecem no recorte como
+    cartões ou linhas, uma vez por tarefa. Arquivadas mantém histórico por projeto.
+- **Cartão ou linha de tarefa** mostra projeto, tempo, título, motivo e ação
+  principal. O título abre a tarefa. Mais ações dá acesso ao agente, a Opinião
+  ou a Alterações conforme a etapa, além dos links do card e do pedido.
+  - **Pedido aberto** mostra CI, Comentários, Aprovação e Merge em `CrTrack`.
+    CI e Comentários abrem o trecho correspondente no Resumo da sessão. Se
+    houver um build da revisão atual, Mais ações também abre o build diretamente.
+    Aprovação e o número abrem o detalhe interno. O ponto Merge só abre o
+    provedor. Fazer merge continua sendo um comando separado.
+  - **Sem pontos**, o menu preserva os destinos disponíveis de CI e Comentários
+    e, na faixa compacta, o detalhe do pedido integrado. Sem pedido, mantenha
+    Alterações. Resolver abre a pendência na fila.
   Em Tarefas, Precisa de você e na tarefa, até 1140 px de janela, use o trilho da lateral.
   Abrir ou redimensionar a lateral nesse modo preserva as preferências das demais telas.
 - **Escolha entre várias num botão (`PickMenu`):** agrupar e filtrar por PDD ou projeto.

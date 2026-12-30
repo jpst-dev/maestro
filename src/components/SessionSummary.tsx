@@ -256,6 +256,11 @@ export function SessionSummary({ onCode, verifiedCard, projectName, onChanges, o
   const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} modes={feedbackModes} held={held} onSend={onFeedback} onAction={onFeedbackAction} />;
   const valid = !reveal || sameOrigin(reveal, session, cr);
   const part = valid && reveal?.section === "pr" ? reveal.part : undefined;
+  // Keep an explicitly requested empty section mounted after focus is delivered.
+  const [lastRequest, setLastRequest] = useState<SummaryRequest>();
+  useEffect(() => { if (reveal) setLastRequest(reveal); }, [reveal]);
+  const inspection = reveal ?? lastRequest;
+  const inspectedPart = inspection?.section === "pr" && sameOrigin(inspection, session, cr) ? inspection.part : undefined;
   const target = reveal?.section === "task" && session.kind !== "maestro" ? (hasCard ? "card" : "data") : reveal?.section;
   const [folds, toggle] = useFolds(reveal, valid ? target : undefined);
   const [copied, setCopied] = useState(false);
@@ -493,7 +498,7 @@ export function SessionSummary({ onCode, verifiedCard, projectName, onChanges, o
       {feedbackInTask && !inlineReturn && <Fix>{feedbackControls}</Fix>}
 
       {!maestro && (cr || builds.length > 0 || (buildState && "error" in buildState && buildState.error)) && (
-          <SummaryReview expanded={isFoldOpen(folds, "pr")} onExpand={() => toggle("pr")} cr={cr} own={!!own} builds={builds} onCode={onCode}
+          <SummaryReview part={inspectedPart} expanded={isFoldOpen(folds, "pr")} onExpand={() => toggle("pr")} cr={cr} own={!!own} builds={builds} onCode={onCode}
             loading={buildState && "loading" in buildState} error={buildState && "error" in buildState ? buildState.error : null}
             status={prStatus && !REVIEW_LABELS.has(prStatus) && !["Conflito", "Build falhou", "CI falhou"].includes(prStatus) ? status : undefined}
             conflictShown={notice?.kind === "conflict" && !changed}

@@ -135,6 +135,8 @@ describe("crTrack", () => {
   const seen = (...args: Parameters<typeof track>) => track(...args).map((x) => `${x.label}:${x.state}${x.count ? `:${x.count}` : ""}`);
 
   it("CI, Comentários, Aprovação e Merge, sempre os quatro e nessa ordem", () => {
+    expect(track({}).map(p => p.id)).toEqual(["ci", "comments", "approval", "merge"]);
+    expect(track({ state: "closed" })).toEqual([]);
     expect(seen({})).toEqual(["CI:done", "Comentários:todo", "Aprovação:todo", "Merge:todo"]);
     expect(seen({ ci: "running", comments: 3 })).toEqual(["CI:run", "Comentários:seen:3", "Aprovação:todo", "Merge:todo"]);
     expect(seen({ ci: "failed", threads: [thread, thread], comments: 5, review: "changes" })).toEqual(["CI:fail", "Comentários:talk:2", "Aprovação:talk", "Merge:todo"]);

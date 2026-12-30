@@ -1,6 +1,6 @@
 /**
  * Linha do tempo da entrega: Código → MR → CI → Revisão → Merge → QA.
- * Função pura, a mesma no cabeçalho da tarefa e nas listas. Usa as regras de
+ * Função pura, a mesma em Tarefas e em Precisa de você. Usa as regras de
  * `cardStatus`: só MR da pessoa pede algo a ela, e um aviso que o
  * agente já está tratando anda em vez de pedir.
  */

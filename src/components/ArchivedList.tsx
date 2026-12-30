@@ -26,7 +26,7 @@ export function ArchivedList({ list, projects, onForget, onHistory }: ArchivedAc
           const time = new Date(a.archivedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
           const meta = [a.branch, a.workedMs ? `${formatTempo(Math.round(a.workedMs / 60_000))} de Claude` : null, `arquivada ${time}`].filter(Boolean).join(" · ");
           return (
-            <article key={a.id} className="archived-row">
+            <article key={a.id} className="archived-row" data-anchor={`archive:${a.id}`}>
               <div className="archived-main">
                 <span className="archived-title" title={a.title}>{a.title}</span>
                 {a.summary && <span className="archived-summary">{a.summary}</span>}

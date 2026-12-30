@@ -1,3 +1,5 @@
+import type { KeyboardEvent } from "react";
+import type { SummaryPart } from "../lib/summaryStage";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BUILD_NAME, buildHint, crKind, crRef, type Build, type ChangeRequest, type Ci } from "../lib/board";
 import { Brand } from "./Brand";
@@ -24,7 +26,13 @@ function BuildLine({ build: b, cr }: { build: Build; cr: ChangeRequest | null })
     : <div className="summary-build" title={count ? b.name + " · " + title : b.name}>{body}</div>;
 }
 
+// A shortcut can transfer focus here before Enter is released.
+function preventRepeat(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key === "Enter" && event.repeat) event.preventDefault();
+}
+
 type Props = {
+  part?: SummaryPart;
   cr: ChangeRequest | null;
   own: boolean;
   builds: Build[];
@@ -39,7 +47,7 @@ type Props = {
   onToggle: () => void;
 };
 
-export function SummaryReview({ cr, own, builds, error, loading, status, conflictShown, onCode, expanded = true, onExpand, commentsOpen, onToggle }: Props) {
+export function SummaryReview({ part, cr, own, builds, error, loading, status, conflictShown, onCode, expanded = true, onExpand, commentsOpen, onToggle }: Props) {
   const open = cr?.state === "open";
   const threads = open ? cr.threads : null;
   const failed = (b: Build) => b.ci === "failed" && !buildHint(b, cr);
@@ -49,7 +57,7 @@ export function SummaryReview({ cr, own, builds, error, loading, status, conflic
     : cr?.review === "changes" ? "Mudanças pedidas" : "Aguardando revisão";
   const request = cr && crKind(cr.provider) + " " + crRef(cr);
   const merged = cr?.state === "merged";
-  const hasDetails = open || !own || status || builds.length > 0 || loading || error;
+  const hasDetails = part === "ci" || part === "comments" || open || !own || status || builds.length > 0 || loading || error;
   const destination = cr && <span data-merged={merged || undefined}>{merged ? <><StageReadyIcon />Integrado em {cr.targetBranch}</>
     : open ? "→ " + cr.targetBranch : "Fechado"}</span>;
   const link = cr && <button type="button" className="summary-link summary-request" onClick={() => openUrl(cr.webUrl)} title={cr.title}
@@ -60,10 +68,7 @@ export function SummaryReview({ cr, own, builds, error, loading, status, conflic
     {hasDetails ? <>
       {link && <div className="stage-request">{link}</div>}
       <button type="button" className="stage-review-toggle" aria-expanded={expanded} onClick={onExpand}
-        onKeyDown={event => {
-          // The header can transfer focus here before Enter is released.
-          if (event.key === "Enter" && event.repeat) event.preventDefault();
-        }}
+        onKeyDown={preventRepeat}
         aria-label={cr ? "Revisão e CI · " + request + " · " + cr.targetBranch + (open ? " · " + review : "") : "Builds"}>
         {destination || "Builds"}<DropdownIcon />
       </button>
@@ -79,17 +84,22 @@ export function SummaryReview({ cr, own, builds, error, loading, status, conflic
       <div className="stage-ci" data-part="ci" role="group" aria-label="CI" tabIndex={-1}>
         {ci !== "none" && <CiLine ci={ci} text={CI_TEXT[ci]} />}
         {open && cr.ciUnconfirmed && <div className="summary-warn">Revisão não confirmada</div>}
+        {part === "ci" && ci === "none" && !(open && cr.ciUnconfirmed) && !sorted.length && !loading && !error &&
+          <span className="summary-sub">Sem resultados de CI nesta revisão</span>}
         {sorted.map(b => <BuildLine key={b.provider + ":" + b.config} build={b} cr={cr} />)}
         {loading && <span role="status">Conferindo builds…</span>}
         {error && <span className="summary-warn">{error}</span>}
       </div>
       {!!threads?.length ? <section className="stage-comments">
-        <button type="button" data-part="comments" aria-expanded={commentsOpen} onClick={onToggle}>
+        <button type="button" data-part="comments" aria-expanded={commentsOpen} onClick={onToggle} onKeyDown={preventRepeat}>
           Comentários <span>{threads.length} em aberto</span><DropdownIcon />
         </button>
         {commentsOpen && <ThreadList summary threads={threads} max={5} onCode={onCode} />}
-      </section> : open && cr.provider === "gitlab" &&
-        <p data-part="comments" tabIndex={-1} className="summary-sub">{threads ? "Nenhum comentário em aberto" : "Comentários não disponíveis"}</p>}
+      </section> : open && cr.provider === "gitlab" ?
+        <p data-part="comments" tabIndex={-1} className="summary-sub">{threads ? "Nenhum comentário em aberto" : "Comentários não disponíveis"}</p>
+        : part === "comments" && cr && <p data-part="comments" tabIndex={-1} className="summary-sub">
+          Consulte os comentários no {cr.provider === "github" ? "GitHub" : "GitLab"}
+        </p>}
     </div>}
   </section>;
 }
