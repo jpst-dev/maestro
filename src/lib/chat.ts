@@ -51,6 +51,7 @@ export function waitingMessages(queue: QueuedMessage[]): QueuedMessage[] {
 }
 
 export type ToolCall = {
+  timestamp?: string;
   id: string;
   name: string;
   input: Record<string, unknown>;
@@ -174,7 +175,7 @@ export function buildChat(entries: TranscriptEntry[]): ChatItem[] {
       } else if (b.type === "thinking") {
         items.push({ kind: "thinking", key: k, text: b.text });
       } else if (b.type === "tool_use") {
-        const tool: ToolCall = { id: b.id, name: b.name, input: b.input ?? {} };
+        const tool: ToolCall = { id: b.id, name: b.name, input: b.input ?? {}, timestamp: e.timestamp };
         tools.set(b.id, tool);
         const prev = items[items.length - 1];
         if (lastTools && prev === lastTools) lastTools.tools.push(tool);
@@ -864,7 +865,7 @@ export async function cycleTo(
 const EXPLORE = new Set(["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch"]);
 
 /** Só contamos uma suíte identificada com segurança no final da saída. */
-function passedTests(output: string) {
+export function passedTests(output: string) {
   const lines = output.trim().split(/\r?\n/);
   const last = lines.pop() ?? "";
   if (lines.some(line => /^(Passed|Aprovado|Failed|Falha|Reprovado)!/i.test(line))) return;

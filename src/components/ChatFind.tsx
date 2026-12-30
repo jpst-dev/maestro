@@ -7,6 +7,8 @@ type Props = {
   root: HTMLElement | null;
   /** Muda quando a conversa muda: a busca é refeita. */
   version: unknown;
+  queue?: React.RefObject<HTMLDivElement | null>;
+  queued?: unknown;
   onClose: () => void;
 };
 
@@ -16,17 +18,34 @@ type Props = {
  * ponytail: busca dentro de cada trecho de texto; uma palavra partida por
  * formatação (ex.: metade em negrito) não é achada.
  */
-export function ChatFind({ root, version, onClose }: Props) {
+export function ChatFind({ root, version, queue, queued, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [ranges, setRanges] = useState<Range[]>([]);
   const [index, setIndex] = useState(0);
   // Só rola até o resultado quando a pessoa busca ou navega, não quando chega mensagem nova.
-  const scroll = useRef(false);
+  const previousQuery = useRef("");
+
+  const reveal = (match: Range) => {
+    // Center the actual hit, from the innermost scroller out. The first or
+    // last line can stay at an edge of a pre after its scrollTop is clamped.
+    const center = (el: Element) => {
+      const hit = match.getBoundingClientRect();
+      const area = el.getBoundingClientRect();
+      el.scrollTop += hit.top - area.top + (hit.height - area.height) / 2;
+    };
+    const list = queue?.current;
+    if (list?.contains(match.startContainer)) return center(list);
+    const pre = match.startContainer.parentElement?.closest(".chat-pre");
+    if (pre) center(pre);
+    const chat = root?.closest(".chat-scroll");
+    if (chat) center(chat);
+  };
 
   useEffect(() => {
     const found: Range[] = [];
-    if (root && query.trim()) {
-      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (const region of [root, queue?.current]) {
+      if (!region || !query.trim()) continue;
+      const walk = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
       for (let n = walk.nextNode(); n; n = walk.nextNode()) {
         for (const [a, b] of matchOffsets(n.nodeValue ?? "", query)) {
           const r = document.createRange();
@@ -36,20 +55,19 @@ export function ChatFind({ root, version, onClose }: Props) {
         }
       }
     }
+    if (query !== previousQuery.current && found.length) reveal(found[0]);
+    previousQuery.current = query;
     setRanges(found);
     setIndex((i) => Math.min(i, Math.max(0, found.length - 1)));
-  }, [root, query, version]);
+  }, [root, query, version, queue, queued]);
 
   useEffect(() => {
     const hl = CSS.highlights;
     if (!hl) return;
     hl.set("chat-find", new Highlight(...ranges));
     const cur = ranges[index];
-    if (cur) {
-      hl.set("chat-find-current", new Highlight(cur));
-      if (scroll.current) cur.startContainer.parentElement?.scrollIntoView({ block: "center" });
-    } else hl.delete("chat-find-current");
-    scroll.current = false;
+    if (cur) hl.set("chat-find-current", new Highlight(cur));
+    else hl.delete("chat-find-current");
     return () => {
       hl.delete("chat-find");
       hl.delete("chat-find-current");
@@ -58,8 +76,9 @@ export function ChatFind({ root, version, onClose }: Props) {
 
   const go = (d: 1 | -1) => {
     if (!ranges.length) return;
-    scroll.current = true;
-    setIndex((i) => (i + d + ranges.length) % ranges.length);
+    const next = (index + d + ranges.length) % ranges.length;
+    reveal(ranges[next]);
+    setIndex(next);
   };
 
   return (
@@ -70,7 +89,6 @@ export function ChatFind({ root, version, onClose }: Props) {
         placeholder="Buscar na conversa"
         aria-label="Buscar na conversa"
         onChange={(e) => {
-          scroll.current = true;
           setIndex(0);
           setQuery(e.target.value);
         }}

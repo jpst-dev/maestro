@@ -17,7 +17,7 @@ import {
   type Question,
   type QuestionPick,
 } from "../lib/permissions";
-import { AttentionIcon, BranchIcon, DiffIcon, DropdownIcon, GrantIcon, InboxIcon } from "./Icons";
+import { AttentionIcon, BranchIcon, DiffIcon, DropdownIcon, GrantIcon, InboxIcon, TerminalIcon } from "./Icons";
 
 type Props = {
   req: OpenRequest;
@@ -132,8 +132,8 @@ function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNo
   const refuseButton = useRef<HTMLButtonElement>(null);
   const commit = task && req.toolName === "Bash" && typeof req.toolInput.command === "string" && simpleCommit.test(req.toolInput.command);
   const what = requestLabel(req);
-  const title = commit ? "Permitir este commit?" : inbox && what.startsWith("Quer") ? `Claude ${what.charAt(0).toLowerCase()}${what.slice(1)}` : approvalTitle(req, root);
-  const why = inbox && typeof req.toolInput.description === "string" ? req.toolInput.description : null;
+  const title = commit ? "Permitir este commit?" : task && req.toolName === "Bash" ? "Permitir este comando?" : inbox && what.startsWith("Quer") ? `Claude ${what.charAt(0).toLowerCase()}${what.slice(1)}` : approvalTitle(req, root);
+  const why = (task || inbox) && typeof req.toolInput.description === "string" ? req.toolInput.description : null;
   const detail = toolDetail(tool);
   const lines = detail.split("\n");
   const long = lines.length > SHOWN_LINES && !(task && req.toolName === "Bash");
@@ -208,15 +208,16 @@ function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNo
           </> : <>
             <button type="button" className="btn btn-small btn-accent" onClick={allow} data-tip="Enter com foco no pedido">Permitir uma vez</button>
             <button ref={refuseButton} type="button" className="btn btn-small btn-primary" onClick={() => { setOptions(false); setRefusing(true); }} data-tip="Esc com foco no pedido recusa sem mensagem">Recusar…</button>
-            <button type="button" className="btn btn-small btn-ghost" aria-expanded={options} onClick={() => setOptions(!options)}>Mais opções <DropdownIcon /></button>
+            {rules && <button type="button" className="btn btn-small btn-ghost" aria-expanded={options} onClick={() => setOptions(!options)}>Mais opções <DropdownIcon /></button>}
           </>}
           <span className="spacer" />
+          <button type="button" className="btn btn-small btn-ghost" onClick={onShowTerminal}><TerminalIcon /> Terminal</button>
           <button type="button" className="btn btn-small btn-ghost" onClick={task.onChanges}><DiffIcon /> Ver alterações</button>
         </div>
-        {options && <CardFoot onShowTerminal={onShowTerminal}>
+        {rules && options && <div className="chat-card-actions">
           {always}
           {rules && <span className="task-command-hint">{ruleText(rules)}</span>}
-        </CardFoot>}
+        </div>}
       </> : <CardFoot onShowTerminal={onShowTerminal}>
         {inbox ? refusing ? (
           <>
