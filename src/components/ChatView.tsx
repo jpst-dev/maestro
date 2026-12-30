@@ -41,13 +41,14 @@ import { newsLines } from "../lib/maestroNews";
 import { approvalToolId, closeRequest, mayTakeFocus, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
+import { activeCommand, toolRows, localTests, localFailure, commandError, isTestCommand } from "../lib/chatPresentation";
 import { ChatFind } from "./ChatFind";
 import { ModelMenu } from "./ModelMenu";
 import { MaestroFace } from "./PddPage";
 import { Markdown } from "./Markdown";
 import { terminalScreen, terminalSuggestion } from "../lib/terminals";
 import { useFileDrop } from "../lib/drop";
-import { AttentionIcon, BellIcon, PassIcon, ForwardIcon, ChevronIcon, OutboxIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
+import { FailIcon, DiffIcon, HistoryIcon, SearchIcon, AttentionIcon, BellIcon, PassIcon, ForwardIcon, ChevronIcon, OutboxIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
   session: Session;
@@ -185,13 +186,18 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   const asking = waiting || trust || switching;
   const pending = useMemo(() => pendingTool(items), [items]);
   const approvalId = useMemo(() => approvalToolId(items, requests), [items, requests]);
-  const runningId = session.status === "working" && !requests.length && !hookPrompt ? pending?.id : undefined;
-  const activity = useMemo(() => ({ approvalId, runningId }), [approvalId, runningId]);
+  const runningId = session.status === "working" && !requests.length && !hookPrompt &&
+    (pending?.name !== "Bash" || activeCommand(pending, session)) ? pending?.id : undefined;
   const todos = useMemo(() => maestro ? latestTodos(items) : null, [items, !!maestro]);
   const starts = useMemo(() => speechStarts(items), [items]);
 
   const receipts = useReceipts(session.id);
   const receiptsById = useMemo(() => receiptMap(receipts, items), [receipts, items]);
+  const live = !maestro && !!onChanges && !!runningId && pending?.name === "Bash" && !receiptsById.has(runningId);
+  const stop = useCallback(() => onKeys("\x1b"), [onKeys]);
+  const activity = useMemo(() => ({
+    approvalId, runningId, stop: live ? stop : undefined, subagents: session.subagents,
+  }), [approvalId, runningId, live, stop, session.subagents]);
   // Última tecla no campo de mensagem: quem está digitando não perde o foco para um cartão.
   const lastKeyAt = useRef(0);
   const dock = useRef<HTMLDivElement>(null);
@@ -214,8 +220,10 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
 
   // Rola até o fim quando chega coisa nova, a não ser que a pessoa tenha subido.
   const scrollRef = useRef<HTMLDivElement>(null);
+  const queueRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atEnd, setAtEnd] = useState(true);
+  const [finding, setFinding] = useState(false);
   const marks = useMemo(() => historyMarks(items), [items]);
   const [currentQ, setCurrentQ] = useState<string | null>(null);
   const jumped = useRef(false);
@@ -257,7 +265,8 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     if (el) el.scrollTop = el.scrollHeight;
   };
   useLayoutEffect(() => {
-    if (stick.current) toEnd();
+    // A search hit can be inside the 48 px follow threshold.
+    if (!finding && stick.current) toEnd();
     findCurrent();
   }, [items, queued, prompt, session.status, active, req?.id]);
 
@@ -273,22 +282,35 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
   const working = session.status === "working";
 
   // Ctrl+F na visão chat: a busca da conversa, no lugar da busca do WebView.
-  const [finding, setFinding] = useState(false);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const openFind = () => {
+    if (finding) {
+      scrollRef.current?.parentElement?.querySelector<HTMLInputElement>(".chat-find input")?.focus();
+      return;
+    }
+    returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setFinding(true);
+  };
+  const closeFind = () => {
+    setFinding(false);
+    const el = returnTo.current;
+    if (active && el?.isConnected && !el.closest("[inert], .chat-perm")) el.focus({ preventScroll: true });
+  };
   useEffect(() => {
     if (!active) {
       setFinding(false);
       return;
     }
     const onKey = (e: KeyboardEvent) => {
-      if (isFindKey(e) && !(e.target as Element | null)?.closest?.(".session-side, .session-editor")) {
+      if (isFindKey(e) && !scrollRef.current?.closest("[inert]") && !document.querySelector("dialog[open], [role=dialog], [role=alertdialog], .popover") &&
+          !(e.target as Element | null)?.closest?.(".session-side, .session-editor, .xterm")) {
         e.preventDefault();
-        setFinding(true);
-        document.querySelector<HTMLInputElement>(".chat-find input")?.focus();
+        openFind();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active]);
+  }, [active, finding]);
 
   return (
     <Maestro.Provider value={maestro}>
@@ -307,25 +329,25 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             <Item key={it.key} item={it} face={starts.has(it.key)} onChanges={maestro ? undefined : onChanges} finding={finding} opening={!!maestro && i === 0} root={session.cwd} activity={activity} receipts={receiptsById} onOpenFile={onOpenFile} />
           ))}
           {asking && !req && <PromptCard sessionId={session.id} prompt={hookPrompt && !switching ? null : prompt} tool={trust || switching ? null : pending} trust={trust} root={session.cwd} onKeys={onKeys} onShowTerminal={onShowTerminal} />}
-          <StatusRow session={session} onStop={() => onKeys("\x1b")} onShowTerminal={onShowTerminal} />
-          {session.status !== "exited" && queued.map((q, i) => (
-            <div className="chat-user" data-queued key={i}>
-              <div className="chat-byline">Na fila</div>
-              <div className="chat-user-text">{q.text}</div>
-            </div>
-          ))}
+          {!live && <StatusRow session={session} onStop={stop} onShowTerminal={onShowTerminal} />}
         </div>
       </div>
       {marks.length >= 2 && <ChatHistory marks={marks} current={currentQ} onGo={goTo} />}
-      {finding && <ChatFind root={scrollRef.current?.querySelector<HTMLElement>(".chat-col") ?? null} version={items} onClose={() => setFinding(false)} />}
-      </div>
+      {finding && <ChatFind root={scrollRef.current?.querySelector<HTMLElement>(".chat-col") ?? null} version={items} queue={queueRef} queued={queued} onClose={closeFind} />}
       {!atEnd && (
         <button type="button" className="chat-to-end btn btn-primary btn-small" onClick={toEnd}>
           Ir para o fim
         </button>
       )}
+      </div>
       <div ref={dock} className="chat-dock" onKeyDownCapture={() => (lastKeyAt.current = Date.now())}>
         {todos && todos.length > 0 && <TodoDock todos={todos} />}
+        {session.status !== "exited" && queued.length > 0 && (
+          <div ref={queueRef} className="chat-queue" role="region" aria-label="Mensagens na fila">
+            <strong><OutboxIcon /> Na fila <span>{queued.length}</span></strong>
+            {queued.map((q, i) => <div data-queued key={i}>{q.text}</div>)}
+          </div>
+        )}
         {req ? (
           <PermissionCard task={maestro ? undefined : { branch: session.branch, onChanges }} req={req} more={requests.length - 1} root={session.cwd} active={active} onAnswer={answer} onShowTerminal={onShowTerminal} />
         ) : (
@@ -335,6 +357,14 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             slash={slash}
             asking={asking}
             working={working}
+            navigation={!maestro && <>
+              {marks.length >= 2 && <button type="button" className="chat-icon-btn" aria-label="Ir para um pedido" data-tip="Ir para um pedido"
+                onClick={() => {
+                  const nav = scrollRef.current?.parentElement?.querySelector("nav.chat-history");
+                  (nav?.querySelector<HTMLElement>("[aria-current]") ?? nav?.querySelector("button"))?.focus();
+                }}><HistoryIcon /></button>}
+              <button type="button" className="chat-icon-btn" aria-label="Buscar nesta conversa" data-tip="Buscar nesta conversa (Ctrl+F)" onClick={openFind}><SearchIcon /></button>
+            </>}
             suggestion={suggestion}
             onSend={onSend}
             onKeys={onKeys}
@@ -351,17 +381,35 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
 
 /** Tracinhos à direita, um por pergunta: prévia ao passar o mouse, clique rola até ela. */
 function ChatHistory({ marks, current, onGo }: { marks: HistoryMark[]; current: string | null; onGo: (key: string) => void }) {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = list.current;
+    const active = el?.querySelector<HTMLElement>("[aria-current]");
+    if (el && active && !el.contains(document.activeElement) && el.scrollHeight > el.clientHeight)
+      el.scrollTop = active.offsetTop - el.clientHeight / 2;
+  }, [current, marks.length]);
   return (
-    <nav className="chat-history" aria-label="Histórico da conversa">
-      {marks.map((m) => (
-        <button key={m.key} type="button" className="chat-history-mark" aria-label={`Ir para: ${m.question}`} aria-current={m.key === current || undefined} onClick={() => onGo(m.key)}>
-          <span className="chat-history-line" aria-hidden="true" />
-          <span className="chat-history-card" aria-hidden="true">
-            <span className="chat-history-q">{m.question}</span>
-            {m.answer && <span className="chat-history-a">{m.answer}</span>}
-          </span>
-        </button>
-      ))}
+    <nav className="chat-history" aria-label="Histórico da conversa" onKeyDown={e => {
+      const buttons = Array.from(e.currentTarget.querySelectorAll("button"));
+      const i = buttons.indexOf(e.target as HTMLButtonElement);
+      if (i < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+      const next = e.key === "Home" ? 0 : e.key === "End" ? buttons.length - 1
+        : e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : null;
+      if (next === null) return;
+      e.preventDefault();
+      buttons[next]?.focus();
+    }}>
+      <div ref={list} className="chat-history-list">
+        {marks.map((m, index) => (
+          <button key={m.key} type="button" className="chat-history-mark" aria-label={`Ir ao pedido ${index + 1} — ${m.question}`} tabIndex={m.key === (current ?? marks[0].key) ? 0 : -1} aria-current={m.key === current || undefined} onClick={() => onGo(m.key)}>
+            <span className="chat-history-line" aria-hidden="true" />
+            <span className="chat-history-card" aria-hidden="true">
+              <span className="chat-history-q">{m.question}</span>
+              {m.answer && <span className="chat-history-a">{m.answer}</span>}
+            </span>
+          </button>
+        ))}
+      </div>
     </nav>
   );
 }
@@ -369,7 +417,12 @@ function ChatHistory({ marks, current, onGo }: { marks: HistoryMark[]; current: 
 // ---------- Itens da conversa ----------
 
 type Receipts = Map<string, string>;
-type ToolActivity = { approvalId: string | null; runningId: string | undefined };
+type ToolActivity = {
+  approvalId: string | null;
+  runningId: string | undefined;
+  stop?: () => void;
+  subagents?: number;
+};
 
 /** Linhas a partir das quais o primeiro pedido do maestro (o texto do modelo) entra recolhido. */
 const LONG_OPENING = 8;
@@ -379,7 +432,7 @@ const chatTime = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-
 function Byline({ timestamp, user }: { timestamp?: string; user?: boolean }) {
   const time = timestamp ? Date.parse(timestamp) : NaN;
   return <div className="chat-byline">
-    {user ? "Você" : <><span aria-hidden="true">✳</span> Claude</>}
+    {user ? "Você" : <><span className="session-star" aria-hidden="true">✳</span> Claude</>}
     {Number.isFinite(time) && <time dateTime={timestamp}>{chatTime.format(time)}</time>}
   </div>;
 }
@@ -441,30 +494,39 @@ const Item = memo(function Item({ item, face, opening, root, activity, receipts,
 });
 
 function ToolBatch({ item, root, activity, receipts, onOpenFile, onChanges, finding }: Omit<ItemProps, "item"> & { item: Extract<ChatItem, { kind: "tools" }> }) {
-  const [expanded, setExpanded] = useState(false);
   // Se o hook reconheceu este pedido, o cartão já mostra seu conteúdo.
   const tools = onChanges && activity.approvalId
     ? item.tools.filter(t => t.id !== activity.approvalId || receipts.has(t.id))
     : item.tools;
-  if (!tools.length) return null;
+  const whole = onChanges && !tools.some(t => receipts.has(t.id)) && completedTools(tools);
+  const rows = !onChanges || whole ? [tools] : toolRows(tools, receipts);
+  return rows.map(row => <ToolBlock key={row[0]?.id} tools={row} root={root} activity={activity}
+    receipts={receipts} onOpenFile={onOpenFile} onChanges={onChanges} finding={finding} />);
+}
+
+function ToolBlock({ tools, root, activity, receipts, onOpenFile, onChanges, finding }: Omit<ItemProps, "item"> & { tools: ToolCall[] }) {
+  const [expanded, setExpanded] = useState(false);
   const summary = onChanges && !tools.some(t => receipts.has(t.id)) ? completedTools(tools) : null;
   const open = expanded || finding;
   return <>
-    {summary && <div className="chat-batch">
-      <button type="button" className="chat-batch-toggle" aria-expanded={open} onClick={() => setExpanded(!expanded)} disabled={finding}>
-        <ChevronIcon open={open} />{summary.label}
-        {summary.tests && <span><PassIcon />{summary.tests}</span>}
+    {summary?.label && <div className="chat-batch">
+      <button type="button" className={summary.tests ? "chat-files-toggle" : "chat-batch-toggle"} aria-expanded={open} onClick={() => setExpanded(!expanded)} disabled={finding}>
+        {summary.edited && <DiffIcon />}{summary.label}<ChevronIcon open={open} />
       </button>
       {summary.edited && <button type="button" className="chat-link" onClick={onChanges}>Ver alterações <ForwardIcon /></button>}
     </div>}
+    {summary?.tests && <button type="button" className="chat-batch-toggle chat-local-result" aria-expanded={open}
+      onClick={() => setExpanded(!expanded)} disabled={finding}>
+      <PassIcon />{summary.tests} localmente<ChevronIcon open={open} />
+    </button>}
     {(!summary || open) && <div className="chat-tools">
       {groupTools(tools).map((g) =>
         g.kind === "explore" ? (
-          <ExploreRow key={g.key} group={g} root={root} activity={activity} receipts={receipts} onOpenFile={onOpenFile} />
+          <ExploreRow finding={finding} key={g.key} group={g} root={root} activity={activity} receipts={receipts} onOpenFile={onOpenFile} />
         ) : sentMessage(g.tool) ? (
           <SentRow key={g.key} tool={g.tool} awaiting={g.tool.id === activity.approvalId && !receipts.get(g.tool.id)} receipt={receipts.get(g.tool.id)} />
         ) : (
-          <ToolRow key={g.key} tool={g.tool} root={root} activity={activity} receipt={receipts.get(g.tool.id)} onOpenFile={onOpenFile} />
+          <ToolRow key={g.key} tool={g.tool} root={root} activity={activity} finding={finding} compact={!!onChanges && !summary} receipt={receipts.get(g.tool.id)} onOpenFile={onOpenFile} />
         ),
       )}
     </div>}
@@ -492,13 +554,14 @@ function SentRow({ tool, awaiting, receipt }: { tool: ToolCall; awaiting: boolea
 }
 
 /** Leituras e buscas seguidas numa linha recolhida ("Explorou 3 arquivos, 1 busca"). */
-function ExploreRow({ group, root, activity, receipts, onOpenFile }: { group: Extract<ToolGroup, { kind: "explore" }>; root: string; activity: ToolActivity; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
-  const [open, setOpen] = useState(false);
+function ExploreRow({ group, root, activity, receipts, onOpenFile, finding }: { finding: boolean; group: Extract<ToolGroup, { kind: "explore" }>; root: string; activity: ToolActivity; receipts: Receipts; onOpenFile: Props["onOpenFile"] }) {
+  const [expanded, setOpen] = useState(false);
+  const open = expanded || finding;
   const running = group.tools.some((t) => t.id === activity.runningId && !t.result);
   return (
     <div className="chat-explore">
-      <button type="button" className="chat-explore-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        {group.label}
+      <button type="button" className="chat-explore-head" disabled={finding} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <SearchIcon />{group.label}
         {running && <span className="prep-spinner" aria-label="Rodando" />}
         <ChevronIcon open={open} />
       </button>
@@ -513,7 +576,7 @@ function ExploreRow({ group, root, activity, receipts, onOpenFile }: { group: Ex
   );
 }
 
-function ToolRow({ tool, root, activity, receipt, onOpenFile }: { tool: ToolCall; root: string; activity: ToolActivity; receipt?: string; onOpenFile: Props["onOpenFile"] }) {
+function ToolRow({ tool, root, activity, receipt, onOpenFile, compact, finding }: { compact?: boolean; finding?: boolean; tool: ToolCall; root: string; activity: ToolActivity; receipt?: string; onOpenFile: Props["onOpenFile"] }) {
   const [open, setOpen] = useState(false);
   const awaiting = tool.id === activity.approvalId && !receipt;
   const running = tool.id === activity.runningId && !receipt?.startsWith("recusado");
@@ -521,6 +584,32 @@ function ToolRow({ tool, root, activity, receipt, onOpenFile }: { tool: ToolCall
   const detail = open ? toolDetail(tool) : "";
   const result = tool.result;
   const isEdit = v.icon === "edit";
+  const local = !receipt && localTests(tool);
+  const live = running && activity.stop;
+  if (compact && tool.name === "Bash" && !receipt && !awaiting && (live || result?.error || local)) {
+    const summary = live ? (isTestCommand(String(tool.input.command)) ? "Executando os testes" : "Executando comando")
+      : local || localFailure(tool);
+    const expanded = open || !!finding;
+    return <div className={live ? "chat-run" : local ? "chat-success" : "chat-failure"}>
+      <div className="chat-outcome">
+        <button type="button" aria-expanded={expanded} disabled={finding} onClick={() => setOpen(!open)}>
+          {live ? <span className="chat-running-bars" aria-hidden="true" /> : local ? <PassIcon /> : <FailIcon />}
+          {summary || commandError(tool)}
+          {!summary && v.target && !finding && <span className="chat-tool-target mono" title={v.target}>{v.target}</span>}
+          <ChevronIcon open={expanded} />
+        </button>
+        {live && <>
+          {!!activity.subagents && <span>{activity.subagents} subagente{activity.subagents > 1 ? "s" : ""}</span>}
+          <button type="button" className="chat-link" onClick={live}>Parar</button>
+        </>}
+      </div>
+      {expanded && <div className="chat-tool-body">
+        <pre className="chat-pre">{toolDetail(tool)}</pre>
+        {result?.text && <pre className={result.error ? "chat-pre chat-output-error" : "chat-pre"}>{result.text}</pre>}
+      </div>}
+    </div>;
+  }
+  const label = v.verb;
   return (
     <div className={`chat-tool${open ? " open" : ""}`}>
       <div className="chat-tool-row">
@@ -528,7 +617,7 @@ function ToolRow({ tool, root, activity, receipt, onOpenFile }: { tool: ToolCall
           <span className="chat-tool-icon">
             <ToolIcon kind={v.icon} />
           </span>
-          <span className="chat-tool-verb" data-awaiting={awaiting || undefined}>{v.verb}</span>
+          <span className="chat-tool-verb" data-awaiting={awaiting || undefined} data-local={local ? "passed" : undefined}>{label}</span>
           {v.target && <span className={`chat-tool-target${v.mono ? " mono" : ""}`}>{v.target}</span>}
           {v.added !== undefined && <span className="chat-add">+{v.added}</span>}
           {v.removed !== undefined && <span className="chat-del">−{v.removed}</span>}
@@ -738,6 +827,7 @@ function Composer({
   slash,
   asking,
   working,
+  navigation,
   suggestion,
   onSend,
   onKeys,
@@ -750,6 +840,7 @@ function Composer({
   slash: SlashItem[];
   asking: boolean;
   working: boolean;
+  navigation: ReactNode;
   suggestion: string | null;
   onSend: Props["onSend"];
   onKeys: Props["onKeys"];
@@ -898,6 +989,11 @@ function Composer({
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Closing search can return focus here while the key is still down.
+    if (e.repeat && (e.key === "Enter" || e.key === "Escape")) {
+      e.preventDefault();
+      return;
+    }
     if (menu) {
       const n = menu.items.length;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -979,7 +1075,7 @@ function Composer({
     : offer
       ? `${offer}   (→ para usar)`
       : working
-      ? "Mande outra mensagem (entra na fila) · Esc para parar"
+      ? maestro ? "Mande outra mensagem (entra na fila) · Esc para parar" : "Escreva para o Claude… · Esc para parar"
       : maestro
       ? "Peça um plano, um resumo ou uma mudança para todas as tarefas"
       : "Responda ao Claude…  ( / comandos · @ arquivos )";
@@ -1051,14 +1147,17 @@ function Composer({
           </button>
           <ModeMenu mode={session.permissionMode ?? null} disabled={modeBlocked} onPick={pickMode} />
           {maestro?.tools}
+          {navigation && <span className="chat-action-separator" aria-hidden="true" />}
+          {navigation}
           <span className="spacer" />
           {!exited && onCommand && <ModelMenu up session={session} onCommand={onCommand} />}
+          {!maestro && working && !locked && <span className="chat-queue-hint">Entra na fila</span>}
           {working && !text.trim() && !files.length ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
               <StopIcon />
             </button>
           ) : (
-            <button type="button" className="chat-send" onClick={send} disabled={(!text.trim() && !files.length) || locked} aria-label="Enviar" data-tip="Enviar (Enter)">
+            <button type="button" className="chat-send" onClick={send} disabled={(!text.trim() && !files.length) || locked} aria-label={working && !maestro ? "Adicionar à fila" : "Enviar"} data-tip={working && !maestro ? "Adicionar à fila (Enter)" : "Enviar (Enter)"}>
               <SendIcon />
             </button>
           )}

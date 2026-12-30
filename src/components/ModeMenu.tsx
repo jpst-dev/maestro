@@ -36,6 +36,7 @@ export function ModeMenu({ mode, disabled, onPick }: Props) {
         onClick={() => setOpen((v) => !v)}
       >
         <ModeIcon mode={current} />
+        <span className="chat-mode-label">{label}</span>
         <DropdownIcon />
       </button>
       {open && (

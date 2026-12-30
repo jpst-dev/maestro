@@ -43,7 +43,8 @@ import { ReviewSession } from "./components/ReviewSession";
 import { useIncomingReviews } from "./lib/useIncomingReviews";
 import { composeInbox, inboxKey, needsReview, nextItem, type InboxItem } from "./lib/reviewInbox";
 import { useBaseNotices } from "./lib/useBaseNotices";
-import { decisionQueue, type DecisionRow, type SummaryTarget } from "./lib/decisionQueue";
+import { decisionQueue, type DecisionRow } from "./lib/decisionQueue";
+import { finishReveal, requestSummary, type SummaryPart, type SummaryRequest } from "./lib/summaryStage";
 import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
 import { GrantMenu } from "./components/GrantPanel";
@@ -150,7 +151,8 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [summaryRequest, setSummaryRequest] = useState<{ id: string; section: SummaryTarget } | null>(null);
+  const [summaryRequest, setSummaryRequest] = useState<SummaryRequest | null>(null);
+  const onRevealed = useCallback((shown: SummaryRequest) => setSummaryRequest(current => finishReveal(current, shown)), []);
   const [dialogOpen, setDialogOpen] = useState(false);
   // Projeto já escolhido ao abrir a nova tarefa pelo "+" do projeto.
   const [dialogProjectId, setDialogProjectId] = useState<string | null>(null);
@@ -1584,10 +1586,13 @@ export default function App() {
         openTab(id, "opinion");
         return;
       }
-      showAgent(id);
       if (target === "base") bases.acknowledge(reason.key);
-      if (target === "base" || target === "pr" || target === "task" || target === "feedback" || target === "overlap") setSummaryRequest({ id, section: target });
-      else if (target === "terminal" || target === "chat") setSessionView(id, target);
+      if (target === "pr") revealReview(id, reason.kind === "ci" ? "ci" : "review");
+      else if (target === "base" || target === "task" || target === "feedback" || target === "overlap") revealSummary({ id, section: target });
+      else {
+        showAgent(id);
+        if (target === "terminal" || target === "chat") setSessionView(id, target);
+      }
     };
     // Configurações abertas com um modelo de prompt não salvo: pergunta antes de sair de lá.
     if (settingsOpen && settingsLeave.current) settingsLeave.current(go);
@@ -1760,8 +1765,9 @@ export default function App() {
     } else showAgent(current.id);
   }, [current, currentTab, opinion.visible]);
   useLayoutEffect(() => {
-    if (summaryRequest && summaryRequest.id === selectedId) openTool(summaryRequest.id, "summary");
-  }, [summaryRequest, selectedId]);
+    if (summaryRequest && (summaryRequest.id !== selectedId || view !== "sessions"))
+      setSummaryRequest(current => current === summaryRequest ? null : current);
+  }, [summaryRequest, selectedId, view]);
   /** Barra lateral: largura arrastável e recolhível, as duas salvas. */
   const [savedWidth, setSavedWidth] = useState(() => clamp(loadNumber("sidebarWidth", SIDEBAR.initial), SIDEBAR.min, SIDEBAR.max));
   const [savedRail, setSavedRail] = useState(() => loadFlag("sidebarCollapsed"));
@@ -2096,8 +2102,17 @@ export default function App() {
         canShip: !!current.branch && current.kind !== "maestro", canArchive: canArchive(current, currentMr), request: requestName,
       })
     : null;
-  const revealReview = (id: string) => setSummaryRequest({ id, section: "pr" });
-  const revealReturn = (id: string) => setSummaryRequest({ id, section: "task" });
+  // Enter inspection in the same render as selection. After selection a paused
+  // agent can already be visible, making a deferred openTool resume it.
+  const revealSummary = (request: SummaryRequest) => {
+    openTool(request.id, "summary");
+    setSummaryRequest(request);
+  };
+  const revealReview = (id: string, part?: SummaryPart) => {
+    const session = sessions.find(s => s.id === id);
+    if (session) revealSummary(requestSummary(session, observedCr(mrs[id]), part));
+  };
+  const revealReturn = (id: string) => revealSummary({ id, section: "task" });
   const onAction = async (s: Session, { id }: NextAction) => {
     if (id === "opinion") openTab(s.id, "opinion");
     if (id === "agent") showAgent(s.id);
@@ -3074,6 +3089,11 @@ export default function App() {
               {panelOpen && center.tool === "summary" && (
               <PddSide page={pdd} context={current.usage?.contextPercent} loading={pddLoading} onOpen={(id) => openTask(id)} reveal={summaryRequest?.id === current.id}>
               <SessionSummary
+                key={current.id}
+                projectName={currentProject?.name}
+                verifiedCard={mepro ? verifiedCards[meproKey(current) ?? ""] : undefined}
+                onChanges={() => openChanges(current.id)}
+                onShowTerminal={current.status !== "paused" && !current.opening ? () => openMode(current.id, "terminal") : undefined}
                 onCode={(path, line) => openFromChat(current.id, path, true, line)}
                 baseDetails={bases.details.get(current.id)}
                 showSummary={bases.showSummary}
@@ -3090,11 +3110,11 @@ export default function App() {
                 onPeer={id => {
                   if (!sessionsRef.current.some(s => s.id === id)) return;
                   setSelectedId(id);
-                  showAgent(id);
-                  setSummaryRequest({ id, section: "overlap" });
+                  revealSummary({ id, section: "overlap" });
                 }}
-                reveal={summaryRequest?.id === current.id ? summaryRequest.section : undefined}
-                onRevealed={() => setSummaryRequest(null)}
+                reveal={summaryRequest?.id === current.id ? summaryRequest : undefined}
+                covered={!taskPage || overlayOpen || anyDialog}
+                onRevealed={onRevealed}
                 session={current}
                 state={mrs[current.id]}
                 builds={builds[current.id]}

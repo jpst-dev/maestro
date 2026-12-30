@@ -290,20 +290,40 @@ A lista de elementos que recebem o hover padrão fica no começo de
   recusa do commit e o envio que falhou ficam no estado do painel (`PanelState`):
   trocar de aba ou de tarefa não confirma nem esquece nada pela pessoa.
 - **Conversa da tarefa** mostra horário quando disponível e identifica quem fala.
-  Recolha em uma linha só blocos concluídos de ferramentas conhecidas.
-  Preserve erros, recibos e pedidos. Ctrl+F abre os resumos durante a busca.
-  O plano fica nos Detalhes. No PDD, preserve o plano acima do campo.
-  Mensagem que o Claude ainda não leu fica depois da linha de estado, com
-  "Na fila" no lugar de "Você" e contorno tracejado (`data-queued`).
-- **Autorizações na tarefa** mostram o comando e a branch. "Permitir uma vez"
-  é a ação principal. "Mais opções" contém a regra para a sessão, se houver,
-  e o terminal. "Recusar…" abre o motivo opcional. Ir ao código preserva o
+  Um traço à direita por pedido, com prévia no foco ou ao passar o mouse.
+  Enter ou clique vai ao pedido. Setas, Home e End percorrem os traços.
+  Reserve 46 px à direita do texto. Na conversa e no Resumo deixe 4 px
+  visíveis de rolagem em uma faixa de 10 px.
+  Agrupe ferramentas conhecidas concluídas e diferencie testes locais da CI.
+  Preserve erros, recibos e pedidos. Ctrl+F abre os grupos durante a busca.
+  Ao fechar, a repetição de Escape não pode parar o agente. O plano fica
+  no Resumo. No PDD, preserve o plano acima do campo.
+  Mantenha o resultado local em linha própria, separado das alterações.
+  O comando completo e a saída ficam no detalhe. Mostre Parar na execução.
+  A fila é somente leitura. Mantenha a contagem e as mensagens junto ao campo
+  (`data-queued`), com rolagem própria e busca por Ctrl+F. Posicione
+  “Ir para o fim” dentro da conversa, acima da fila e do rascunho.
+- **Autorizações na tarefa** mostram o comando e a branch. “Permitir uma vez”
+  é a ação principal. Deixe Terminal e Ver alterações visíveis. “Mais opções”
+  contém a regra para a sessão, se houver. “Recusar…” abre o motivo opcional.
+  Ir ao código preserva o
   rascunho em memória só para aquele pedido. A fila mantém os atalhos numéricos.
 - **Resumo** reúne os detalhes da sessão no painel direito (Ctrl+Shift+O, 264 a 480 px).
-  Mostre revisão e CI antes do plano, com os builds atuais que falharam primeiro.
-  O comentário abre o fio original. "Ver no código" abre a linha na cópia local.
-  Preserve os avisos da base e a correção automática fora de Dados da tarefa,
-  que começa recolhido. O rodapé mantém modelo, esforço e contexto à vista.
+  Na tarefa comum, destaque o card do ME.PRO quando disponível. Em desenvolvimento,
+  abra seus detalhes. Na revisão, compacte o card e mostre o MR, a CI com as
+  falhas atuais primeiro e os fios em aberto antes do plano. O comentário abre
+  o fio original. Mostre a contagem de respostas junto ao arquivo e à linha.
+  O link com arquivo e linha abre a cópia local. A volta de QA exige card
+  verificado e aparece separada de reabertura, junto à ação disponível. Na edição pessoal
+  preserve o vínculo com o Jira e a sessão sem integração.
+  Mantenha visíveis avisos da base e controles de correção. Mostre a execução
+  atual sob a etapa ativa, o acesso às alterações locais e as novidades no Histórico. Histórico e
+  Dados da sessão começam recolhidos e respeitam escolhas salvas. Abrir uma
+  seção por atalho não grava preferências nem marca o histórico como visto.
+  Para chegar à CI, à revisão ou aos comentários, confira sessão e MR do
+  pedido vigente. Confirme a navegação só com destino ou aviso visível.
+  Respeite o foco posterior da pessoa e preserve sessões pausadas.
+  O rodapé mantém modelo, esforço e contexto à vista.
   A partir de 65% aparece "Compactar" para o Claude. Sem o painel, a caixa de
   mensagem volta a mostrar o seletor de modelo.
   Na janela de 900 px, use 310 px por padrão mesmo com a lateral sobreposta.
