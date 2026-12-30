@@ -65,13 +65,13 @@ type Props = {
 const SHORTCUTS: [string, string][] = [
   ["T", "Nova tarefa"],
   ["K", "Buscar tarefa, MR, card ou ação (no terminal, Ctrl+Shift+K)"],
-  ["W", "Fechar a aba (na do Claude, a sessão)"],
+  ["W", "Fechar arquivo, terminal extra, painel ampliado ou sessão"],
   ["1…9", "Ir para a sessão 1 a 9"],
-  ["M", "Alternar entre Conversa e Terminal"],
+  ["M", "Alternar entre Chat e Terminal do agente"],
   ["U", "Ir para a próxima sessão que precisa de você"],
   ["E", "Mostrar só o que precisa de você"],
   ["B", "Alternar entre a tarefa e a página Tarefas"],
-  ["O", "Mostrar ou esconder os Detalhes da tarefa"],
+  ["O", "Mostrar ou recolher o painel direito"],
   ["P", "Buscar arquivo da sessão pelo nome"],
   ["L", "Recolher ou mostrar a barra lateral"],
 ];

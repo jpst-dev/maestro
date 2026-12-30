@@ -69,7 +69,7 @@ function TaskAsk({ row, look, page: p, onNextDecision }: { row: DecisionRow; loo
   switch (reason.kind) {
     case "input":
       if (requests[0])
-        return <PermissionCard inbox req={requests[0]} more={requests.length - 1} root={session.cwd} active={false} lastKeyAt={0} onAnswer={(d) => respond(requests[0], d)} onShowTerminal={() => p.onTerminal(id)} />;
+        return <PermissionCard inbox req={requests[0]} more={requests.length - 1} root={session.cwd} active={false} onAnswer={(d) => respond(requests[0], d)} onShowTerminal={() => p.onTerminal(id)} />;
       return <Box look={look} title="O pedido está no terminal" actions={goTo("Abrir o terminal", true)}><p>Este só dá para responder por lá.</p></Box>;
     case "uncertain":
       return <Box look={look} title="Envio incerto" actions={goTo("Conferir no terminal", true)}><p>O texto foi para o terminal, mas o app não confirmou o envio. Confira antes de repetir.</p></Box>;
@@ -159,7 +159,7 @@ export function InboxTask({ row, title, look, page: p, onNextDecision }: { row: 
           <div><strong>{agentName(session)} trabalhando</strong>{session.summary && <p title={session.summary}>{session.summary}</p>}</div>
         </div>
       ) : words && reason.kind !== "result" && reason.target !== "opinion" && <div className="inbox-said"><Markdown text={words} /></div>}
-      {reason.kind === "opinion" && opinion ? <InboxOpinion key={reason.key} {...opinion} item={decision} />
+      {reason.kind === "opinion" && opinion ? <InboxOpinion key={reason.key} {...opinion} covered={p.covered} item={decision} />
         : reason.kind === "opinionResult" && opinion && result ?
         <Box look={look} title="O parecer ficou com você" actions={<>
           <button type="button" className="btn btn-small btn-accent" data-act onClick={open}>Ver parecer</button>

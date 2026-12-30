@@ -20,7 +20,7 @@ try {
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const tab = (name) => page.locator(`.task-tab[data-tab="${name}"]`);
+  const tab = (name) => page.locator(`.session-area [data-tab="${name}"]`);
   const maestro = page.locator(".sidebar .session-row[data-kind=maestro]").first();
   const group = page.locator(".work-group").first();
   const box = page.getByRole("textbox", { name: "Mensagem para o maestro" });
@@ -46,8 +46,9 @@ try {
   const hosts = await page.locator(".terminal-host").count();
   assert.match(await page.locator(".pdd-header").innerText(), /PDD\s+PI-5877/);
   assert.equal(await page.locator(".pdd-header .window-controls").count(), 1);
-  assert.deepEqual((await page.locator(".task-tab").allInnerTexts()).map((t) => t.replace(/\s+\d+$/, "").trim()), ["Maestro", "Andamento", "Arquivos", "Terminal"]);
-  assert.equal(await tab("chat").getAttribute("aria-selected"), "true");
+  assert.deepEqual(await page.locator(".session-strip [role=tab]").evaluateAll(t => t.map(b => b.dataset.tab)), ["agent", "score"]);
+  assert.deepEqual(await page.locator(".session-tool-tabs [role=tab]").evaluateAll(t => t.map(b => b.ariaLabel)), ["Resumo", "Arquivos"]);
+  assert.equal(await tab("chat").getAttribute("aria-pressed"), "true");
   const rows = await group.locator(".session-row:not([data-kind=maestro])").count();
   assert.match(await page.locator(".podium-numbers").innerText(), new RegExp(`^${rows} tarefas`));
   assert.equal(await side.locator(".pdd-task").count(), rows);
@@ -88,11 +89,11 @@ try {
   await tab("score").click();
   assert.equal(await page.locator(".pdd-track").count(), rows);
   assert.deepEqual(await page.locator(".pdd-stages > span").allInnerTexts(), ["Código", "MR", "CI", "Revisão", "Merge", "QA"]);
-  assert.equal(await page.locator(".details").count(), 0);
+  assert.equal(await page.locator(".details:visible").count(), 0);
   const typed = await calls("pty_write");
   await page.locator(".pdd-act").getByRole("button", { name: "Dividir em tarefas" }).click();
   await page.waitForFunction(() => /^Divida a história PI-6025/.test(document.querySelector(".chat-composer textarea")?.value ?? ""));
-  assert.equal(await tab("chat").getAttribute("aria-selected"), "true");
+  assert.equal(await tab("chat").getAttribute("aria-pressed"), "true");
   assert(await box.evaluate((el) => el === document.activeElement));
   // De novo, agora pela lateral: o pedido não se repete no campo.
   await group.locator(".tree-more").click();
@@ -119,17 +120,17 @@ try {
   await open("?demo&pdd");
   await page.getByText("Abrir as 2 tarefas de PI-6025?").first().waitFor();
   await tab("score").click();
-  await tab("chat").getByLabel("O maestro espera sua resposta").waitFor();
+  await tab("agent").getByLabel("O maestro espera sua resposta").waitFor();
   assert.equal(await page.locator(".pdd-todo").count(), 2);
   await page.getByRole("button", { name: "Abrir 2 tarefas" }).waitFor();
   await page.getByRole("button", { name: "Responder", exact: true }).click();
-  assert.equal(await tab("chat").getAttribute("aria-selected"), "true");
+  assert.equal(await tab("chat").getAttribute("aria-pressed"), "true");
   console.log("Question from the maestro OK");
 
   // Janela mínima: nada passa da borda.
   await page.setViewportSize({ width: 900, height: 600 });
   await open("?demo&pdd");
-  for (const name of ["chat", "score", "changes", "terminal"]) {
+  for (const name of ["chat", "score", "agent", "changes", "terminal"]) {
     await tab(name).click();
     const wide = await page.evaluate(() => [".pdd-header", ".task-tabs", ".chat-scroll", ".pdd-progress"].filter((q) => { const e = document.querySelector(q); return e && e.scrollWidth > e.clientWidth + 1; }));
     assert.deepEqual(wide, [], name);

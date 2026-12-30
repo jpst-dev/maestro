@@ -1,39 +1,45 @@
 import type { Session } from "../types";
-import { agentName, isCodex } from "../lib/codex";
-import { CloseIcon, PlusIcon } from "./Icons";
+import { isCodex } from "../lib/codex";
+import { shortcutLabel } from "../lib/shortcuts";
+import { ChatIcon, PlusIcon, TerminalIcon } from "./Icons";
 
 type Props = {
   session: Session;
-  shells: number[];
-  /** Terminal na tela (null = o do agente). */
-  active: number | null;
-  onSelect: (shell: number | null) => void;
-  onClose: (shell: number) => void;
   onNew: () => void;
+  onMode: (mode: "chat" | "terminal") => void;
+  onAgent: boolean;
 };
 
-/** Terminais da tarefa, dentro da aba Terminal: o do agente e os abertos pelo "+". */
-export function TerminalBar({ session, shells, active, onSelect, onClose, onNew }: Props) {
+/** Controles da faixa central. Os shells são abas independentes do modo do agente. */
+export function TerminalBar({ session, onNew, onMode, onAgent }: Props) {
+  if (session.opening) return null;
   return (
-    <div className="terminal-bar">
-      <div className="terminal-list" role="group" aria-label="Terminais da tarefa">
-        <button type="button" aria-pressed={active == null} onClick={() => onSelect(null)}>
-          {session.kind === "maestro" ? "Maestro" : agentName(session)}
+    <>
+      {session.kind !== "maestro" && (
+        <button type="button" className="icon-btn" aria-label="Novo terminal" data-tip="Novo terminal na pasta da tarefa (Ctrl+Shift+`)" onClick={onNew}>
+          <PlusIcon />
         </button>
-        {shells.map((n) => (
-          <span key={n} className="terminal-item" data-selected={active === n || undefined}>
-            <button type="button" aria-pressed={active === n} onClick={() => onSelect(n)}>Terminal {n}</button>
-            <button type="button" className="icon-btn" aria-label={`Fechar Terminal ${n}`} data-tip="Fechar" onClick={() => onClose(n)}>
-              <CloseIcon />
-            </button>
-          </span>
-        ))}
-      </div>
-      <button type="button" className="icon-btn" aria-label="Novo terminal" data-tip="Novo terminal na pasta da tarefa (Ctrl+Shift+`)" onClick={onNew}>
-        <PlusIcon />
-      </button>
+      )}
       <span className="spacer" />
-      {active == null && !isCodex(session) && <span className="muted small terminal-hint">A mesma sessão da Conversa</span>}
-    </div>
+      {!isCodex(session) && (
+        <div className="agent-modes" role="group" aria-label="Modo do agente" onKeyDown={e => {
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          e.preventDefault();
+          const [chat, terminal] = e.currentTarget.querySelectorAll("button");
+          (e.target === chat ? terminal : chat).focus();
+        }}>
+          {(["chat", "terminal"] as const).map(mode => {
+            const label = mode === "chat" ? "Chat" : "Terminal";
+            return (
+              <button type="button" key={mode} className="icon-btn" data-tab={mode} aria-label={label}
+                data-tip={`${label} (${shortcutLabel("M")})`} aria-pressed={onAgent && (session.view === "chat" ? "chat" : "terminal") === mode}
+                onClick={() => onMode(mode)}>
+                {mode === "chat" ? <ChatIcon /> : <TerminalIcon />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </>
   );
 }

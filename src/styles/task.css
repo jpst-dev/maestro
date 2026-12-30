@@ -13,6 +13,114 @@
   .task-header:not(.review-top) .track li:not(:has([aria-current])) button { padding-top: 3px; }
 }
 
+/* Uma faixa por área. Só a lista das abas abertas rola horizontalmente. */
+.workspace { position: relative; min-width: 0; }
+.session-center, .session-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.session-center { flex: 1; container: session-center / inline-size; }
+.opening-card [data-inspection] { width: fit-content; }
+.session-editor { display: flex; flex: 1; min-height: 0; }
+.session-editor .code-main { flex: 1; }
+.workspace :is(.session-center, .session-side, .workspace-code, .session-editor)[hidden] { display: none; }
+.session-side.details { container: session-side / inline-size; position: relative; max-width: none; box-shadow: none; z-index: auto; border-left-color: var(--border-strong); }
+.session-side[data-wide] { border-left: none; }
+.session-side[data-overlay] { position: absolute; inset: 0 0 0 auto; z-index: 6; box-shadow: var(--shadow-pop); }
+.session-side .workspace-code { min-height: 0; }
+.session-bar, .session-tool-tabs { height: 40px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px; border: none; box-shadow: inset 0 -1px var(--border); background: var(--panel); }
+.session-bar .task-actions { flex: 0 1 auto; gap: 4px; margin-left: auto; }
+.session-bar .task-actions .prep, .session-bar .task-actions .token-warning { max-width: 130px; }
+.session-bar .icon-btn, .session-tool-tabs .icon-btn { width: 28px; height: 28px; }
+.session-bar .session-strip { align-items: stretch; min-width: 0; overflow-x: auto; scrollbar-width: none; gap: 2px; }
+.session-tab { display: flex; align-items: center; flex: none; gap: 4px; position: relative; padding: 0 6px 0 10px; max-width: 208px; }
+.session-tab:first-child { padding-inline: 8px 12px; }
+.session-tab [role="tab"], .session-tool-tabs [role="tab"] { display: inline-flex; align-items: center; justify-content: center; min-width: 0; height: 100%; padding: 0; gap: 7px; color: var(--muted); background: none; border: none; font-size: var(--text-sm); font-weight: 500; cursor: pointer; white-space: nowrap; }
+.session-tab [role="tab"] svg, .session-tool-tabs [role="tab"] svg { flex: none; }
+.session-label { overflow: hidden; text-overflow: ellipsis; }
+.session-tab[data-preview] .session-label { font-style: italic; }
+.session-tab .icon-btn { width: 20px; height: 22px; }
+.session-tab .icon-btn svg { width: 13px; height: 13px; }
+.session-star { color: var(--claude); font: 700 17px/1 var(--font-ui); }
+.session-busy { margin-left: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
+.session-tab:hover [role="tab"], .session-tab[data-selected] [role="tab"], .session-tool-tabs [role="tab"]:is(:hover, [aria-selected="true"]) { color: var(--text); }
+.session-tab [role="tab"]:focus-visible, .session-tool-tabs [role="tab"]:focus-visible { outline-offset: -3px; }
+.session-tab[data-selected]:not(:only-child)::after, .session-tool-tabs [aria-selected="true"]::after { content: ""; position: absolute; inset: auto 9px 0; border-radius: 2px; height: 2px; background: var(--accent); pointer-events: none; }
+.agent-modes { flex: none; display: flex; align-items: center; gap: 2px; }
+.agent-modes::after { content: ""; height: 16px; width: 1px; background: var(--border-strong); margin-inline: 6px 2px; }
+.agent-modes button[aria-pressed="true"] { color: var(--text); background: var(--hover); border-color: transparent; }
+.session-bar .task-details-btn[aria-pressed] { border-color: transparent; color: var(--muted); background: none; }
+.session-bar .task-details-btn[aria-pressed]:hover, .agent-modes button:hover { color: var(--text); background: var(--pressed); }
+.agent-modes button svg { width: 16px; height: 16px; }
+.agent-modes button[aria-pressed="true"] svg { stroke-width: 2; }
+.session-tool-tabs [role="tablist"] { flex: 1; display: flex; gap: 2px; align-self: stretch; min-width: 0; }
+.session-tool-tabs [role="tab"] { position: relative; flex: 1; padding: 0 6px; gap: 6px; }
+.session-tool-tabs small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.session-side[data-wide] .session-tool-tabs [role="tab"], .session-area:has(.pdd-header) .session-tool-tabs [role="tab"] { flex: none; }
+.session-area:has(.pdd-header) :is(.session-tab, .session-tool-tabs) [role="tab"] { font-size: 13px; }
+.session-area:has(.pdd-header) .session-tool-tabs [role="tab"] { padding-inline: 10px; }
+.session-area:has(.pdd-header) :is(.session-tab[data-selected], .session-tool-tabs [aria-selected="true"])::after { inset-inline: 10px; }
+.session-side[data-shut] .session-tool-tabs { height: auto; padding: 8px 0; box-shadow: none; }
+.session-side[data-shut] [role="tablist"] { flex-direction: column; align-items: center; gap: 8px; }
+.session-side[data-shut] [role="tab"] { flex: none; width: 32px; height: 30px; border-radius: var(--radius-sm); }
+.session-side[data-shut] [role="tab"]:hover { background: var(--hover); }
+.session-side[data-shut] [role="tab"] span:not(.tab-dirty) { display: none; }
+.session-side[data-shut] [role="tab"] small { position: absolute; top: -3px; right: -3px; font-size: 9px; line-height: 13px; background: var(--selected); padding-inline: 4px; border-radius: var(--radius); }
+.session-side[data-shut] .tab-dirty { position: absolute; left: 0; top: 0; }
+
+@container session-panel (max-width: 910px) {
+  .session-strip .session-tab:not(:first-child) { padding-inline: 6px 2px; gap: 2px; }
+  .session-tab [role="tab"] { gap: 4px; }
+  .session-strip:has(.session-tab:nth-child(3)) .session-tab:first-child:not([data-selected]) { padding-inline: 8px; }
+  /* Manter o nome acessível e o fechamento no percurso de Tab. */
+  .session-strip:has(.session-tab:nth-child(3)) .session-tab:first-child:not([data-selected]) :is(.session-label, .session-busy),
+  .session-tab:has([data-tab^="sh:"]):not([data-selected], :hover, :focus-within) .icon-btn {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .session-area:has(.pdd-header) .session-tool-tabs [role="tab"] { padding-inline: 8px; }
+}
+@container session-center (max-width: 620px) {
+  .session-tab { max-width: 188px; }
+  .session-bar .task-actions .prep, .session-bar .task-actions .token-warning { max-width: 78px; }
+  .session-center .code-toolbar { flex-wrap: wrap; gap: var(--space-1); }
+}
+@container session-center (max-width: 475px) {
+  .session-bar { gap: 2px; padding-inline: 6px; }
+  .session-bar .task-actions { gap: 2px; max-width: 42%; }
+  .session-bar .task-actions > .btn { max-width: calc(100% - 62px); min-width: 0; justify-content: flex-start; padding-inline: 6px; overflow: hidden; text-overflow: ellipsis; }
+  .session-tab { max-width: 130px; padding-inline: 5px; }
+  .session-tab:first-child { padding-inline: 6px; }
+}
+/* Ampliar na janela compacta aumenta o painel, mas mantém as abas de texto. */
+@media (max-width: 1000px) {
+  .session-area:not(:has(.pdd-header)) .session-side[data-wide] .session-tool-tabs [role="tab"] { gap: 4px; padding-inline: 4px; }
+  .session-area:not(:has(.pdd-header)) .session-side[data-wide] .session-tool-tabs [role="tab"] svg { display: none; }
+}
+@container session-side (min-width: 100px) and (max-width: 359px) {
+  .session-tool-tabs [role="tab"] { gap: 4px; padding-inline: 4px; }
+  .session-area:not(:has(.pdd-header)) .session-tool-tabs [role="tab"] svg { display: none; }
+}
+.session-side[data-overlay] .session-tool-tabs { gap: 2px; padding-inline: 4px; }
+.session-side[data-overlay] .session-tool-tabs [role="tab"] { padding-inline: 2px; }
+.session-side[data-overlay] .session-tool-tabs small { display: none; }
+@container session-side (min-width: 100px) and (max-width: 293px) {
+  .session-side[data-overlay] .session-tool-tabs [role="tab"] span:not(.tab-dirty) { display: none; }
+  .session-side[data-overlay] .session-tool-tabs [role="tab"] svg { display: block; }
+  .session-tool-tabs { gap: 2px; padding-inline: 4px; }
+  .session-tool-tabs [role="tab"] { font-size: 11px; gap: 2px; padding-inline: 1px; }
+}
+
+/* A árvore, os diffs e a entrega continuam no mesmo painel, mesmo com o editor no centro. */
+.session-side .code-panel:not([data-diffs]) { grid-template-columns: minmax(0, 1fr); }
+.session-side .code-panel:not([data-diffs]) > .splitter { display: none; }
+.session-side .code-panel:not([data-diffs]) > .code-side { width: 100% !important; max-width: none; }
+@container session-side (max-width: 650px) {
+  .session-side .code-panel[data-diffs] { grid-template: minmax(100px, 32%) minmax(110px, 1fr) auto / minmax(0, 1fr); overflow-y: auto; }
+  .session-side .code-panel > .splitter { display: none; }
+  .session-side .code-side { width: 100% !important; max-width: none; }
+  .session-side .code-diffs { padding: var(--space-2); border-top: 1px solid var(--border); }
+  .session-side .ship-footer { padding: var(--space-2); gap: var(--space-1); }
+  .session-side .ship-footer-message { max-height: 76px; }
+  .session-side .browser-bar { padding-inline: var(--space-1); gap: 0; }
+}
+
 /* Conversa */
 .chat-byline { display: flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); font-weight: 600; margin-bottom: var(--space-1); }
 .chat-byline time { font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -35,9 +143,8 @@
 
 /* Painel e rodapé fixo */
 .task-summary { display: flex; flex-direction: column; height: 100%; min-width: 0; }
-.task-summary-head, .task-summary-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-4); }
-.task-summary-head h2 { margin: 0; font-size: var(--text-lg); font-weight: 600; }
-.details .task-summary .summary { height: auto; flex: 1; min-height: 0; padding-block-start: 0; }
+.task-summary-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-4); }
+.details .task-summary .summary { height: auto; flex: 1; min-height: 0; padding-block-start: var(--space-3); }
 .task-summary .summary > * { flex-shrink: 0; }
 .task-summary-footer { border-top: 1px solid var(--border); font-size: var(--text-sm); flex-wrap: wrap; }
 .task-summary-footer > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
@@ -70,11 +177,10 @@
 
 /* Com o trilho, a conversa ainda cabe ao lado dos Detalhes na janela mínima. */
 @container session-panel (min-width: 820px) and (max-width: 980px) {
-  .workspace > .details:has(.task-summary) { position: relative; box-shadow: none; max-width: min(34cqi, 320px); }
   .chat:not([data-maestro]) .chat-dock { padding-inline: var(--space-3); }
   .chat:not([data-maestro]) .chat-scroll { padding-left: var(--space-3); }
   .chat:not([data-maestro]) .chat-history-mark { width: 24px; }
   .chat-perm[data-task-approval] { padding: var(--space-3); gap: var(--space-2); }
   .chat-perm[data-task-approval] .chat-card-actions { gap: var(--space-1); }
-  .task-summary-head, .task-summary-footer, .details .task-summary .summary { padding-inline: var(--space-3); }
+  .task-summary-footer, .details .task-summary .summary { padding-inline: var(--space-3); }
 }

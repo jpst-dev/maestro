@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { describeTool, toolDetail } from "../lib/chat";
 import {
   allowDecision,
@@ -10,7 +10,6 @@ import {
   requestLabel,
   isArmed,
   isRecommended,
-  mayTakeFocus,
   ruleText,
   questionsOf,
   type Decision,
@@ -25,10 +24,8 @@ type Props = {
   /** Quantos outros pedidos esperam depois deste. */
   more: number;
   root: string;
-  /** A aba está na tela, no modo chat: o cartão pega o foco. */
+  /** O Chat foi revelado. A fila controla a própria ativação. */
   active: boolean;
-  /** Última tecla no campo de mensagem (ms): digitando há pouco, o cartão não rouba o foco. */
-  lastKeyAt: number;
   /** Em Precisa de você: os botões respondem pelo número (`data-act`) e o cartão não disputa o foco. */
   inbox?: boolean;
   task?: { branch?: string | null; onChanges: () => void };
@@ -45,22 +42,18 @@ export function PermissionCard(props: Props) {
   return questions ? <QuestionCard key={props.req.id} {...props} questions={questions} /> : <ApprovalCard key={props.req.id} {...props} />;
 }
 
-/**
- * Foco no cartão quando ele aparece (ou a aba volta para a tela), a não ser
- * que a pessoa esteja digitando: um Enter destinado a outra coisa aprovaria o
- * pedido. Devolve também `armed`, falso no primeiro instante do cartão.
- */
-function useCardFocus(active: boolean, lastKeyAt: number) {
-  const ref = useRef<HTMLDivElement>(null);
-  const mountedAt = useRef(Date.now());
-  useEffect(() => {
-    const el = document.activeElement as HTMLElement | null;
-    const editableElsewhere = !!el && !ref.current?.contains(el) && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-    if (mayTakeFocus({ active, lastKeyAt, now: Date.now(), editableElsewhere })) ref.current?.focus();
-    // lastKeyAt só importa no momento em que o cartão aparece.
-  }, [active]);
-  const armed = () => isArmed(mountedAt.current, Date.now());
-  return { ref, armed };
+/** O prazo começa de novo quando o mesmo pedido volta à tela. */
+function useCardArmed(active: boolean) {
+  const shownAt = useRef(Date.now());
+  useLayoutEffect(() => { shownAt.current = Date.now(); }, [active]);
+  return () => isArmed(shownAt.current, Date.now());
+}
+
+// Enter repetido em um botão também gera clique nativo. Interceptar antes dos filhos.
+function blockRepeatedDecision(e: React.KeyboardEvent) {
+  if (!e.repeat || (e.key !== "Enter" && e.key !== "Escape" && !(onCard(e) && /^[1-9]$/.test(e.key)))) return;
+  e.preventDefault();
+  e.stopPropagation();
 }
 
 /** Atalho do cartão: só vale com o foco no próprio cartão, não num botão ou no campo de texto. */
@@ -120,8 +113,8 @@ const refusalDrafts = new WeakMap<OpenRequest, string>();
 // Só descreve a forma literal conhecida. Nunca avalia nem altera o comando.
 const simpleCommit = /^git commit -(?:am|a -m) "[\p{L}\p{N} .,():_/#-]+"$/u;
 
-function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, task, onAnswer: answerNow, onShowTerminal }: Props) {
-  const { ref, armed } = useCardFocus(active, lastKeyAt);
+function ApprovalCard({ req, more, root, active, inbox, task, onAnswer: answerNow, onShowTerminal }: Props) {
+  const armed = useCardArmed(active);
   const onAnswer = (d: Decision) => armed() && answerNow(d);
   const [note, setNote] = useState(() => task ? refusalDrafts.get(req) ?? "" : "");
   const editNote = (value: string) => {
@@ -132,7 +125,7 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, task, onAnswe
     setNote(value);
   };
   const [full, setFull] = useState(false);
-  const [refusing, setRefusing] = useState(!!note);
+  const [refusing, setRefusing] = useState<boolean | "restored">(note ? "restored" : false);
   const tool = { id: "", name: req.toolName, input: req.toolInput };
   const v = describeTool(tool, root);
   const [options, setOptions] = useState(false);
@@ -157,12 +150,12 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, task, onAnswe
 
   return (
     <div
-      ref={ref}
+      onKeyDownCapture={blockRepeatedDecision}
       className="chat-card chat-perm"
       data-task-approval={!!task || undefined}
       role="group"
       aria-label={title}
-      tabIndex={-1}
+      tabIndex={inbox ? -1 : 0}
       onKeyDown={(e) => {
         if (task && refusing && e.key === "Escape" && !e.defaultPrevented) {
           e.preventDefault();
@@ -202,7 +195,7 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, task, onAnswe
       )}
       {why && <p className="chat-perm-why">{why}</p>}
       {commit && <p className="task-command-hint">Inclui alterações já preparadas e de arquivos rastreados. Sem push explícito.</p>}
-      {task || inbox ? refusing && <NoteField autoFocus value={note} onChange={editNote} onSubmit={deny} placeholder="Diga o que fazer em vez disso (opcional)" />
+      {task || inbox ? refusing && <NoteField autoFocus={refusing === true} value={note} onChange={editNote} onSubmit={deny} placeholder="Diga o que fazer em vez disso (opcional)" />
         : <NoteField value={note} onChange={setNote} onSubmit={deny} placeholder="Ao recusar, diga ao Claude o que fazer (opcional)" />}
       {task ? <>
         <div className="chat-card-actions">
@@ -256,8 +249,8 @@ function ApprovalCard({ req, more, root, active, lastKeyAt, inbox, task, onAnswe
   );
 }
 
-function QuestionCard({ req, more, active, lastKeyAt, inbox, onAnswer: answerNow, onShowTerminal, questions }: Props & { questions: Question[] }) {
-  const { ref, armed } = useCardFocus(active, lastKeyAt);
+function QuestionCard({ req, more, active, inbox, onAnswer: answerNow, onShowTerminal, questions }: Props & { questions: Question[] }) {
+  const armed = useCardArmed(active);
   const onAnswer = (d: Decision) => armed() && answerNow(d);
   const [index, setIndex] = useState(0);
   const [picks, setPicks] = useState<QuestionPick[]>(() => questions.map(() => ({ labels: [], other: "" })));
@@ -287,11 +280,11 @@ function QuestionCard({ req, more, active, lastKeyAt, inbox, onAnswer: answerNow
 
   return (
     <div
-      ref={ref}
+      onKeyDownCapture={blockRepeatedDecision}
       className="chat-card chat-perm"
       role="group"
       aria-label={q.question}
-      tabIndex={-1}
+      tabIndex={inbox ? -1 : 0}
       onKeyDown={(e) => {
         if (inbox || !onCard(e)) return;
         const n = Number(e.key);

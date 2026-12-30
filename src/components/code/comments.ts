@@ -16,6 +16,7 @@ export type CommentHandlers = {
   edit: (id: string) => void;
   /** Texto do rascunho a cada tecla, para não perder ao trocar de arquivo. */
   type: (id: string, text: string) => void;
+  read: (id: string) => string;
   /** Se dá para mandar ao Claude agora; senão, o motivo. */
   blocked: () => string | null;
 };
@@ -60,7 +61,8 @@ class CommentWidget extends WidgetType {
     box.append(head);
     if (this.c.draft) {
       const area = el("textarea", "cm-review-input");
-      area.value = this.c.text;
+      // A decoração pode ser anterior à digitação, por exemplo ao voltar à aba.
+      area.value = h.read(this.c.id);
       area.rows = 3;
       area.placeholder = "O que o Claude deve ajustar aqui?";
       area.setAttribute("aria-label", "Comentário");

@@ -68,7 +68,7 @@ try {
     await button("Tarefas").click();
     await page.getByRole("button", { name: /Retomar.*Desconto/ }).first().click();
     await page.waitForFunction(() => window.__spawns?.some(s => s.id === "shop"));
-    await page.locator('[data-tab="chat"][aria-selected=true]').waitFor();
+    await page.locator('[data-tab="chat"][aria-pressed=true]').waitFor();
     await check();
 
     await open("request&tabs&quiet", narrow);
@@ -203,7 +203,11 @@ try {
     await button("Mostrar a barra lateral").click();
     await page.locator(".inbox-item").focus();
     await arm();
+    assert(await page.locator(".main-column[inert] .inbox-focus").count());
     assert.equal(await allow.isVisible(), false);
+    assert(!await page.locator(".main-column").evaluate(el => el.contains(document.activeElement)));
+    await page.keyboard.press("1");
+    assert.equal(await calls("consultation_confirm"), 0);
     await page.setViewportSize({ width: 1380, height: 1100 });
     await allow.click();
     await page.keyboard.press("1");
@@ -248,7 +252,7 @@ try {
     await check();
 
     await open("empty&busy");
-    const chat = page.locator('[data-tab="chat"]');
+    const chat = page.locator('[data-tab="agent"]');
     await chat.focus();
     await set("request");
     await tab.waitFor();
@@ -310,7 +314,7 @@ try {
     await shot("07-falha");
     const writes = await calls("pty_write");
     await button("Abrir um terminal").click();
-    await page.locator('[data-tab="terminal"][aria-selected=true]').waitFor();
+    await page.locator('[data-tab^="sh:"][aria-selected=true]').waitFor();
     assert.equal(await calls("pty_write"), writes);
     await check();
 
@@ -318,18 +322,34 @@ try {
     await button("Ver pedido de opinião").click();
     await allow.waitFor();
     await shot("09-pedido-900");
-    // With only the rail the useful width is still above the overlay breakpoint.
+    // At 900 px the sidebar floats above both columns. Force an actual right overlay
+    // with the widest docked sidebar just above the compact breakpoint.
+    await page.evaluate(() => localStorage.setItem("sidebarWidth", "480"));
+    await open("request&quiet", { width: 1001, height: 600 });
+    await button("Ver pedido de opinião").click();
+    await allow.waitFor();
     await button("Mostrar a barra lateral").click();
+    await page.locator(".session-side[data-shut]").waitFor();
     await button("Detalhes").click();
+    await page.locator('.session-side[data-overlay]').waitFor();
     assert.equal(await button("Detalhes").getAttribute("aria-pressed"), "true");
     await page.locator(".opinion-panel[inert]").waitFor();
     await page.keyboard.press("Escape");
     await page.locator('.task-details-btn[aria-pressed=false]').waitFor();
     assert(await button("Detalhes").evaluate(b => b === document.activeElement));
+    for (const common of [true, false]) {
+      await button("Detalhes").click();
+      await page.locator(".session-side[data-overlay]").waitFor();
+      await page.evaluate(value => window.opinion.open(value), common);
+      await page.locator(`.session-center:not([inert]) [data-tab="${common ? "agent" : "opinion"}"][aria-selected="true"]`).waitFor();
+      assert.equal(await calls("consultation_confirm"), 0);
+    }
     await button("Recolher a barra lateral").click();
+    await page.evaluate(() => localStorage.removeItem("sidebarWidth"));
+    await page.setViewportSize(narrow);
     await tab.focus();
     await page.keyboard.press("Control+Tab");
-    await page.locator('[data-tab=chat][aria-selected=true]').waitFor();
+    await page.locator('[data-tab=chat][aria-pressed=true]').waitFor();
     await page.keyboard.press("Control+Shift+Tab");
     await allow.waitFor();
     await set("returned");
@@ -367,7 +387,7 @@ try {
     }
     await open("request&codex&pausadas&checking");
     await tab.click();
-    assert.equal(await chat.count(), 0);
+    assert.equal(await page.locator('[data-tab="chat"]').count(), 0);
     await panel.getByText(/Anthropic/).waitFor();
     await panel.getByText(/automações estiverem pausadas/).waitFor();
     await arm();
@@ -420,6 +440,10 @@ try {
     await page.locator(".inbox-item").focus();
     await arm();
     await page.keyboard.press("1");
+    assert.equal(await calls("consultation_confirm"), 0);
+    assert.equal(await allow.count(), 0);
+    await button("Recolher a barra lateral").click();
+    await page.locator(".inbox-item").focus();
     await allow.waitFor();
     assert.equal(await calls("consultation_confirm"), 0);
     await page.keyboard.press("2");
@@ -547,6 +571,7 @@ try {
       await page.waitForFunction(() => window.__spawns?.some(s => s.id === "other"));
       await arm();
       await page.evaluate(t => window.preview.output("other", "\x1b[2J\x1b[H──────\r\n❯ " + t + "\r\n──────\x1b[1A\r\x1b[" + (t.length + 2) + "C"), text);
+      if (await button("Mostrar a barra lateral").isVisible()) await button("Mostrar a barra lateral").click();
       await row("Desconto do cliente").click();
     };
     for (const start of ["panel", "inbox"]) {
@@ -584,9 +609,8 @@ try {
     }
     // One shared choice. The second question stays on MCP in the same turn.
     await open("request&tabs&quiet&duo", narrow);
-    await button("Mostrar a barra lateral").click();
     await boxOf("");
-    await button("Recolher a barra lateral").click();
+    await page.locator(".sidebar[data-collapsed]").waitFor();
     await tab.click();
     const twice = page.getByRole("checkbox", { name: /Permitir até duas rodadas/ });
     const swap = page.getByRole("checkbox", { name: /Inverter funções/ });

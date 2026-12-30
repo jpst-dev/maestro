@@ -4,23 +4,23 @@ import { nextAction } from "./nextAction";
 
 const steps = (over: Partial<Record<Step["id"], Partial<Step>>> = {}): Step[] =>
   (["code", "mr", "ci", "review", "merge"] as const).map((id) => ({ id, label: id, state: "todo", ...over[id] }));
-const base = { status: "idle" as const, tab: "chat" as const, steps: steps(), provider: null, changes: 0, canShip: true, canArchive: false, request: "MR" as const };
+const base = { status: "idle" as const, onAgent: true, onOpinion: false, changesVisible: false, steps: steps(), provider: null, changes: 0, canShip: true, canArchive: false, request: "MR" as const };
 
 describe("ação sugerida da tarefa", () => {
   it("opens the opinion from another tab while work continues", () => {
     const pending = { ...base, opinion: true, status: "working" as const };
     expect(nextAction(pending)).toEqual({ id: "opinion", label: "Ver pedido de opinião", urgent: true });
-    expect(nextAction({ ...pending, tab: "opinion" })).toBeNull();
+    expect(nextAction({ ...pending, onOpinion: true, onAgent: false })).toBeNull();
   });
   it("leva ao pedido do agente quando a pessoa está em outra aba", () => {
-    expect(nextAction({ ...base, status: "input", tab: "changes" })).toMatchObject({ id: "agent", label: "Responder", urgent: true });
-    expect(nextAction({ ...base, status: "input", tab: "chat" })).toBeNull();
-    expect(nextAction({ ...base, status: "input", tab: "terminal" })).toBeNull();
-    expect(nextAction({ ...base, status: "input", tab: "terminal", extraShell: true })).toMatchObject({ id: "agent" });
-    expect(nextAction({ ...base, status: "error", tab: "browser" })).toMatchObject({ id: "agent", label: "Ver o erro" });
+    expect(nextAction({ ...base, status: "input", changesVisible: true, onAgent: false })).toMatchObject({ id: "agent", label: "Responder", urgent: true });
+    expect(nextAction({ ...base, status: "input", onAgent: true, changesVisible: true })).toBeNull();
+    expect(nextAction({ ...base, status: "input", onAgent: true })).toBeNull();
+    expect(nextAction({ ...base, status: "input", onAgent: false })).toMatchObject({ id: "agent" });
+    expect(nextAction({ ...base, status: "error", onAgent: false })).toMatchObject({ id: "agent", label: "Ver o erro" });
   });
   it("não sugere nada enquanto o agente trabalha", () => {
-    expect(nextAction({ ...base, status: "working", tab: "changes", changes: 3, steps: steps({ review: { state: "you", tone: "talk" } }) })).toBeNull();
+    expect(nextAction({ ...base, status: "working", changesVisible: true, onAgent: false, changes: 3, steps: steps({ review: { state: "you", tone: "talk" } }) })).toBeNull();
   });
   it("mostra comentários, CI e conflito do MR", () => {
     expect(nextAction({ ...base, steps: steps({ review: { state: "you", tone: "talk" } }) })).toMatchObject({ id: "review", label: "Ver comentários" });
@@ -41,7 +41,7 @@ describe("ação sugerida da tarefa", () => {
   });
   it("sem MR e com arquivos alterados, convida a revisar", () => {
     expect(nextAction({ ...base, changes: 2 })).toMatchObject({ id: "changes", label: "Revisar e abrir MR" });
-    expect(nextAction({ ...base, changes: 2, tab: "changes" })).toBeNull();
+    expect(nextAction({ ...base, changes: 2, changesVisible: true, onAgent: false })).toBeNull();
     expect(nextAction({ ...base, changes: 2, canShip: false })).toBeNull();
     expect(nextAction({ ...base, changes: 0 })).toBeNull();
   });

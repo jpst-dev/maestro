@@ -49,15 +49,6 @@
   .opinion-terms { row-gap: var(--space-1); }
   .opinion-question { padding: var(--space-2); }
 }
-@container session-panel (max-width: 960px) {
-  .task-tabs:has([data-tab="opinion"]) .task-tab { padding-inline: var(--space-2); gap: var(--space-1); }
-  .task-tabs:has([data-tab="opinion"]) .task-tab:not([aria-selected="true"]) > svg { display: none; }
-}
-@container session-panel (max-width: 760px) {
-  .task-tabs:has([data-tab="opinion"]) [role="tablist"] { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
-  .task-tabs:has([data-tab="opinion"]) .task-tab { padding-inline: var(--space-1); }
-  .task-tabs:has([data-tab="opinion"]) .task-tab > svg { display: none; }
-}
 .opinion-version { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .opinion-version select { min-width: 0; max-width: 100%; height: var(--control-md); background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius); padding-inline: var(--space-2); }
 .opinion-files summary { cursor: pointer; }

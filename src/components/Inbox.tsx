@@ -24,6 +24,7 @@ export type InboxProps = {
   opinions?: ReturnType<typeof import("../lib/useConsultations").useConsultations>;
   /** As abas abertas, para escolher quem responde uma consulta. */
   opinionTabs?: import("./OpinionCard").OpinionTabs;
+  covered?: boolean;
   /** A fila única (`decisionQueue` + revisões + lembretes), já em ordem. */
   items: InboxItem[];
   selected: string | null;

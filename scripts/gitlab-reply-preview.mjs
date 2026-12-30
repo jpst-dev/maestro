@@ -13,9 +13,17 @@ try {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  for (const outcome of ["uncertain", "partial", "success", "refused", "cancel", "close"]) {
+  // A chamada simulada precisa pertencer à sessão retomada, assim como no app.
+  const openForReply = async (...ids) => {
     await page.goto(url.href);
+    for (const id of ids) {
+      await page.locator(`.rail-session[data-session="${id}"]`).click();
+      await page.waitForFunction(id => window.__spawns?.some(s => s.id === id), id);
+    }
     await page.waitForFunction(() => window.__calls?.review_status >= 6);
+  };
+  for (const outcome of ["uncertain", "partial", "success", "refused", "cancel", "close"]) {
+    await openForReply("r6");
     await page.evaluate(() => window.preview.tool("r6", "mr_reply", {
       replies: [{ thread: "d1", body: "fixture", resolve: true }],
     }));
@@ -93,8 +101,7 @@ try {
     assert.equal(await page.evaluate(() => window.__calls.gitlab_reply), 1);
   }
   // Two calls in the same turn must not both acquire the editor before the first render.
-  await page.goto(url.href);
-  await page.waitForFunction(() => window.__calls?.review_status >= 6);
+  await openForReply("r6");
   await page.evaluate(() => Promise.all(["one", "two"].map(body =>
     window.preview.tool("r6", "mr_reply", { replies: [{ thread: "d1", body, resolve: false }] })
   )));
@@ -112,8 +119,7 @@ try {
   // Release the first request and schedule the second before React commits the close.
   for (const sameSession of [false, true]) {
     for (const outcome of ["success", "uncertain", "pending", "refused", "editing"]) {
-      await page.goto(url.href);
-      await page.waitForFunction(() => window.__calls?.review_status >= 6);
+      await openForReply("r1", "r6");
       await page.evaluate(() => window.preview.tool("r6", "mr_reply", {
         replies: [{ thread: "d1", body: "first", resolve: true }],
       }));

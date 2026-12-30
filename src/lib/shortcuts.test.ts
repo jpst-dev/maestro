@@ -33,6 +33,13 @@ describe("matchShortcut", () => {
     expect(matchShortcut(key("Backquote", { ctrlKey: true, shiftKey: true }), true)).toEqual({ type: "new-terminal" });
     expect(matchShortcut(key("Tab", {}), false)).toBeNull();
   });
+  it("leaves both Tab directions to an engaged shell and cycles only with Ctrl", () => {
+    for (const shiftKey of [false, true]) {
+      expect(matchShortcut(key("Tab", { shiftKey }), false, true)).toBeNull();
+      expect(terminalKey(key("Tab", { shiftKey }), false)).toBeNull();
+      expect(matchShortcut(key("Tab", { ctrlKey: true, shiftKey }), false, true)).toEqual({ type: "cycle-tab", step: shiftKey ? -1 : 1 });
+    }
+  });
   it("Ctrl+K busca em qualquer lugar, menos no terminal, onde apaga a linha", () => {
     expect(matchShortcut(key("KeyK", { ctrlKey: true }), false)).toEqual({ type: "search" });
     expect(matchShortcut(key("KeyK", { ctrlKey: true }), false, true)).toBeNull();
