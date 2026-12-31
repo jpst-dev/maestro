@@ -16,6 +16,7 @@ import {
   FileDiff,
   Layers,
   Link2,
+  ArrowDown,
   ArrowUp,
   Palette,
   Archive,
@@ -59,6 +60,7 @@ import {
   Wrench,
   LocateFixed, ChevronsDownUp, ChevronsUpDown,
   ChevronDown,
+  ChevronUp,
   Code,
   Copy,
   Ellipsis,
@@ -159,7 +161,9 @@ export const LocateIcon = make(LocateFixed);
 export const FoldGroupsIcon = make(ChevronsDownUp);
 export const UnfoldGroupsIcon = make(ChevronsUpDown);
 export const DropdownIcon = make(ChevronDown, 14);
+export const CollapseUpIcon = make(ChevronUp, 14);
 export const TerminalIcon = make(SquareTerminal);
+export const EndIcon = make(ArrowDown, 14);
 export const ChatIcon = make(MessagesSquare);
 export const SendIcon = make(ArrowUp);
 /** Recado que um agente mandou a outra tarefa. */

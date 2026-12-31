@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { Session } from "../types";
-import { toolsFor, type Place, type Tool } from "../lib/centerTabs";
+import { shellName, toolsFor, type Center, type Place, type Tool } from "../lib/centerTabs";
 import { baseName } from "../lib/code";
 import { agentName, isCodex } from "../lib/codex";
 import type { NextAction } from "../lib/nextAction";
@@ -13,6 +13,7 @@ import { TerminalBar } from "./TerminalBar";
 
 type Props = {
   session: Session;
+  center: Center;
   tabs: Place[];
   active: Place;
   files: FileTab[];
@@ -21,6 +22,7 @@ type Props = {
   onSelect: (tab: Place) => void;
   onClose: (tab: Place) => void;
   onPin: (path: string) => void;
+  onRename: (shell: number) => void;
   onNew: () => void;
   onMode: (mode: "chat" | "terminal") => void;
   action: NextAction | null;
@@ -46,7 +48,7 @@ function moveFocus(e: KeyboardEvent<HTMLDivElement>) {
   tabs[next].focus();
 }
 
-export function TaskTabs({ session, tabs, active, files, opinionPending, pdd, onSelect, onClose, onPin, onNew, onMode, action, onAction, detailsOpen, onDetails, menu, children }: Props) {
+export function TaskTabs({ session, center, tabs, active, files, opinionPending, pdd, onSelect, onClose, onPin, onRename, onNew, onMode, action, onAction, detailsOpen, onDetails, menu, children }: Props) {
   const strip = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = strip.current!;
@@ -73,7 +75,7 @@ export function TaskTabs({ session, tabs, active, files, opinionPending, pdd, on
           const diff = tab.startsWith("diff:") ? tab.slice(tab.indexOf(":", 5) + 1) : "";
           const comparison = tab.startsWith("diff:committed:") ? "Na branch" : "Local";
           const shell = tab.startsWith("sh:");
-          const name = diff ? baseName(diff) : file ? baseName(file.path) : shell ? `Terminal ${tab.slice(3)}`
+          const name = diff ? baseName(diff) : file ? baseName(file.path) : shell ? shellName(center, Number(tab.slice(3)))
             : tab === "opinion" ? "Opinião" : tab === "score" ? "Andamento" : agent;
           const icon = diff ? <DiffIcon /> : file ? <SourceFileIcon /> : shell ? <TerminalIcon /> : tab === "opinion" ? <ChatIcon />
             : tab === "score" ? <ProgressIcon /> : pdd ? <Ponto size={19} /> : isCodex(session) ? <CodexMark size={16} /> : <span aria-hidden="true" className="session-star">✳</span>;
@@ -84,7 +86,8 @@ export function TaskTabs({ session, tabs, active, files, opinionPending, pdd, on
               onMouseDown={e => { if (closable && e.button === 1) { e.preventDefault(); onClose(tab); } }}>
               <button type="button" role="tab" data-tab={tab} aria-selected={selected} tabIndex={selected ? 0 : -1}
                 aria-label={diff ? `${diff} · ${comparison}` : undefined} data-tip={diff ? `${diff} · ${comparison}` : file ? file.path + (file.preview ? " · Clique duas vezes para manter aberto" : "") : name}
-                onClick={() => onSelect(tab)} onDoubleClick={() => file && onPin(file.path)}>
+                onClick={() => onSelect(tab)} onDoubleClick={() => file ? onPin(file.path) : shell && onRename(Number(tab.slice(3)))}
+                onKeyDown={e => { if (shell && e.key === "F2") { e.preventDefault(); onRename(Number(tab.slice(3))); } }}>
                 {icon}<span className="session-label">{name}</span>
                 {tab === "agent" && !pdd && session.status === "working" && <span className="session-busy" role="img" aria-label="Trabalhando" />}
                 {tab === "opinion" && opinionPending && !selected && <span className="tab-dirty" role="img" aria-label="Pedido de opinião aguardando decisão" />}

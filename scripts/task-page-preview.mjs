@@ -306,9 +306,11 @@ try {
   await button("Ampliar painel").and(page.locator(":focus")).waitFor();
   const writes = await page.evaluate(() => window.__calls.pty_write ?? 0);
   await button("Opções da tarefa").focus();
-  await page.keyboard.press("Tab");
+  // Entre o menu e o divisor só há os botões do rodapé, nunca a entrada do terminal.
+  let stops = 0;
+  for (await page.keyboard.press("Tab"); await page.locator(".terminal-foot :focus").count(); stops++) await page.keyboard.press("Tab");
   assert(await page.locator(".details-splitter:focus").count());
-  await page.keyboard.press("Shift+Tab");
+  for (let i = 0; i <= stops; i++) await page.keyboard.press("Shift+Tab");
   assert(await button("Opções da tarefa").evaluate(e => e === document.activeElement));
   assert.equal(await page.evaluate(() => window.__calls.pty_write ?? 0), writes);
   await button("Novo terminal").click();

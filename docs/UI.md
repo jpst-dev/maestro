@@ -249,6 +249,23 @@ A lista de elementos que recebem o hover padrão fica no começo de
     alterações e indique texto não salvo no arquivo e em Alterações. Abrir
     Alterações preserva a tela central. Ampliar e restaurar preservam as
     seleções e o foco na ferramenta. Recolher deixa um trilho de 43 px.
+- **Terminal (`TerminalView`, `TerminalFoot`, `lib/terminals.ts`, `styles/terminal.css`)**
+  tem um rodapé fixo de 36 px, no agente e nos terminais extras. O rodapé fica dentro
+  da área que o Chat cobre. Nada nele muda de altura: outra linha a mais ou a menos
+  redimensionaria o programa.
+  - Nenhuma tecla da interface chega ao programa. No Claude, Esc interrompe e Enter
+    aceita um pedido. Leve o foco ao campo antes da próxima tecla e confira também
+    Enter e Esc segurados.
+  - Quando some algo que recebia digitação (o terminal encerrou, o Claude reabriu),
+    o foco vai para `.focus-rest`, nunca para a entrada de outro programa ou do Chat.
+    Quem espera o foco ao aparecer precisa respeitar esse ponto.
+  - F2 na aba, duplo clique ou o nome no rodapé renomeiam um terminal extra. Dentro
+    do terminal, F2 é do shell. O nome dura enquanto o terminal existe.
+  - Ctrl+Shift+F (⌘F) busca no que o terminal guarda: 5.000 linhas nos extras e
+    1.000 no agente. Só age com um terminal na tela e fora das ferramentas.
+  - O último servidor local visto naquele terminal abre no painel Navegador, pelo
+    rodapé ou pelo endereço no texto. O que já está aberto não recarrega. No PDD, sem
+    Navegador, o endereço abre fora do app.
 - **Navegador (`BrowserPane`, `lib/browser.ts`, `styles/browser.css`)** mantém a
   página carregada ao ampliar, recolher e trocar de ferramenta ou de tela. Esconda
   com `hidden`, sem desmontar o iframe. Trocar de sessão recarrega a página e

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addressLabel, currentUrl, findLocalUrls, isLocal, newBrowser, normalizeUrl, openAddress, recentAddresses, reloadPage, stepAddress,
+  addressLabel, currentUrl, findLocalUrls, isLocal, localLinks, newBrowser, readServers, normalizeUrl, openAddress, recentAddresses, reloadPage, showAddress, stepAddress,
 } from "./browser";
 
 describe("endereço", () => {
@@ -82,5 +82,37 @@ describe("histórico", () => {
     let many = newBrowser();
     for (const p of ["1", "2", "3", "4", "3", "5"]) many = openAddress(many, a + p);
     expect(recentAddresses(many, [])).toEqual([a + 3, a + 4, a + 2]);
+  });
+});
+
+describe("local server in the terminal", () => {
+  it("finds where each local address starts and ends in a line", () => {
+    expect(localLinks("  Local:   http://localhost:5173/")).toEqual([{ start: 11, end: 33, url: "http://localhost:5173/" }]);
+    expect(localLinks("em http://127.0.0.1:3000.")[0]).toMatchObject({ end: 24, url: "http://127.0.0.1:3000/" });
+    expect(localLinks("http://0.0.0.0:8080/a (http://localhost:81)").map(l => l.url)).toEqual(["http://localhost:8080/a", "http://localhost:81/"]);
+    expect(localLinks("https://exemplo.com")).toEqual([]);
+  });
+  it("reads an address that arrives in two pieces", () => {
+    const first = readServers("", "  Local: http://localhost:51");
+    expect(first).toMatchObject({ urls: ["http://localhost:51/"], open: "http://localhost:51/" });
+    expect(readServers(first.tail, "73/pedidos\r\n")).toEqual({ urls: ["http://localhost:5173/pedidos"], open: undefined, tail: "" });
+    // O começo pode vir sem a porta, e a cor pode separar os pedaços.
+    const cut = readServers("", "http://local");
+    expect(cut.urls).toEqual([]);
+    expect(readServers(cut.tail, "host:\x1b[1m3000\x1b[22m/ ok").urls).toEqual(["http://localhost:3000/"]);
+    expect(readServers("", "x".repeat(9000)).tail).toBe("");
+  });
+  it("does not join text written elsewhere on the screen to an address", () => {
+    const first = readServers("", "Local: http://localhost:5173/");
+    expect(readServers(first.tail, "\x1b[10;1HPronto").urls).toEqual(["http://localhost:5173/"]);
+    expect(findLocalUrls("http://localhost:5173/\x1b[2K\x1b[1GPronto")).toEqual(["http://localhost:5173/"]);
+    // A cor continua sem separar.
+    expect(findLocalUrls("http://localhost:\x1b[1;36m5173\x1b[0m/pedidos")).toEqual(["http://localhost:5173/pedidos"]);
+  });
+  it("shows an address already open without reloading it", () => {
+    const s = openAddress(newBrowser(), "http://localhost:5173/");
+    expect(showAddress(s, "http://localhost:5173/")).toMatchObject({ index: 0, reload: 0 });
+    expect(showAddress({ ...s, draft: "x" }, "http://localhost:5173/").draft).toBeNull();
+    expect(showAddress(s, "http://localhost:3000/").history).toHaveLength(2);
   });
 });

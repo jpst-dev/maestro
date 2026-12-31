@@ -1,3 +1,4 @@
+import { NEW_CENTER } from "../lib/centerTabs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { PddPage, PddStory } from "../lib/pddPage";
@@ -62,7 +63,7 @@ it("no andamento, a nota de cada tarefa fica na coluna da etapa, e a história o
 
 it("as abas do PDD mostram o Andamento e avisam quando o maestro espera resposta em outra aba", () => {
   const tabs = (active: "agent" | "score", asking: boolean) => renderToStaticMarkup(
-    <TaskTabs session={item("pdd", { kind: "maestro" }).session} tabs={["agent", "score"]} active={active} files={[]} pdd={{ tasks: 5, asking }}
+    <TaskTabs center={NEW_CENTER} onRename={() => {}} session={item("pdd", { kind: "maestro" }).session} tabs={["agent", "score"]} active={active} files={[]} pdd={{ tasks: 5, asking }}
       onClose={noop} onPin={noop} onNew={noop} onMode={noop} onSelect={noop} action={null} onAction={noop} detailsOpen onDetails={noop} menu={[]} />);
   expect(text(tabs("agent", true))).toMatch(/^Maestro Andamento 5/);
   expect(tabs("agent", true)).not.toContain("O maestro espera sua resposta");

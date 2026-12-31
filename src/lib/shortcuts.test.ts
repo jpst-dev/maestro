@@ -92,3 +92,10 @@ describe("links do terminal", () => {
     expect(isWebLink("javascript:alert(1)")).toBe(false);
   });
 });
+
+it("finds in the terminal output without taking Ctrl+F from the shell", () => {
+  const key = { code: "KeyF", ctrlKey: true, shiftKey: true, metaKey: false, altKey: false };
+  expect(matchShortcut(key, false, true)).toEqual({ type: "find-terminal" });
+  expect(matchShortcut({ ...key, shiftKey: false }, false, true)).toBeNull();
+  expect(matchShortcut({ ...key, ctrlKey: false, shiftKey: false, metaKey: true }, true, true)).toEqual({ type: "find-terminal" });
+});
