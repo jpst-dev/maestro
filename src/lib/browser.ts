@@ -34,6 +34,10 @@ export function openAddress(s: BrowserState, url: string): BrowserState {
   return { ...s, history, index: history.length - 1, moved: false, draft: null };
 }
 
+/** Mostra um endereço sem perder a página que já está nele. */
+export const showAddress = (s: BrowserState, url: string): BrowserState =>
+  url === currentUrl(s) ? { ...s, draft: null } : openAddress(s, url);
+
 export function stepAddress(s: BrowserState, delta: 1 | -1): BrowserState {
   const index = s.index + delta;
   return { ...s, index: index < 0 || index >= s.history.length ? s.index : index, moved: false, draft: null };
@@ -74,9 +78,32 @@ export const isLocal = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1|0\.
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 const LOCAL_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?:\/[^\s'"`<>)\]]*)?/gi;
 
-/** URLs locais (com porta) na saída do terminal, sem repetir pela barra final; 0.0.0.0 vira localhost. */
-export function findLocalUrls(output: string): string[] {
-  const found = output.replace(ANSI, "").match(LOCAL_URL) ?? [];
-  const urls = found.map((u) => normalizeUrl(u.replace("0.0.0.0", "localhost").replace(/[.,;:]+$/, "")));
-  return [...new Set(urls.filter((u) => u !== null))];
+/** Endereços locais (com porta) numa linha e onde ficam nela; 0.0.0.0 vira localhost. */
+export function localLinks(line: string): { start: number; end: number; url: string }[] {
+  return [...line.matchAll(LOCAL_URL)].flatMap(m => {
+    const text = m[0].replace(/[.,;:]+$/, "");
+    const url = normalizeUrl(text.replace("0.0.0.0", "localhost"));
+    return url ? [{ start: m.index, end: m.index + text.length, url }] : [];
+  });
+}
+
+/** Só a cor some sem deixar espaço: os outros códigos levam o texto seguinte a outro ponto da tela. */
+const plain = (output: string) => output.replace(ANSI, code => /^\x1b\[[0-9;]*m$/.test(code) ? "" : " ");
+
+/** URLs locais na saída do terminal, sem repetir pela barra final. */
+export const findLocalUrls = (output: string): string[] => [...new Set(localLinks(plain(output)).map(l => l.url))];
+
+const MAX_TAIL = 500;
+
+/**
+ * Lê a saída em pedaços. `tail` é a palavra que ficou aberta no fim e volta na
+ * próxima leitura. `open` é o endereço que está nela e ainda pode crescer.
+ */
+export function readServers(tail: string, data: string): { urls: string[]; open?: string; tail: string } {
+  const text = tail + data;
+  const word = text.slice(Math.max(...[" ", "\n", "\r", "\t"].map(c => text.lastIndexOf(c))) + 1);
+  const rest = word.length > MAX_TAIL ? "" : word;
+  // Roda em toda saída: sem endereço à vista, nem tira as cores.
+  if (!/https?:/i.test(text)) return { urls: [], tail: rest };
+  return { urls: findLocalUrls(text), open: findLocalUrls(rest)[0], tail: rest };
 }

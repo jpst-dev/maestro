@@ -8,6 +8,7 @@ export type ShortcutAction =
   | { type: "toggle-code" }
   | { type: "toggle-chat" }
   | { type: "find-file" }
+  | { type: "find-terminal" }
   | { type: "toggle-sidebar" }
   | { type: "search" }
   | { type: "new-terminal" }
@@ -41,6 +42,7 @@ export function matchShortcut(e: KeyLike, mac: boolean, terminal = false): Short
   if (e.code === "KeyO") return { type: "toggle-code" };
   if (e.code === "KeyM") return { type: "toggle-chat" };
   if (e.code === "KeyP") return { type: "find-file" };
+  if (e.code === "KeyF") return { type: "find-terminal" };
   if (e.code === "KeyL") return { type: "toggle-sidebar" };
   if (e.code === "KeyK") return { type: "search" };
   const digit = /^Digit([1-9])$/.exec(e.code);

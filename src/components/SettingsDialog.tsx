@@ -73,6 +73,7 @@ const SHORTCUTS: [string, string][] = [
   ["B", "Alternar entre a tarefa e a página Tarefas"],
   ["O", "Mostrar ou recolher o painel direito"],
   ["P", "Buscar arquivo da sessão pelo nome"],
+  ["F", "Buscar na saída do terminal"],
   ["L", "Recolher ou mostrar a barra lateral"],
 ];
 

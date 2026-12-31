@@ -2,7 +2,7 @@ import type { DiffTab } from "./changes";
 /** Centro e ferramenta direita de uma única sessão. session.view guarda o modo do agente. */
 export type Place = "agent" | "score" | "opinion" | `sh:${number}` | `file:${string}` | DiffTab;
 export type Tool = "summary" | "changes" | "browser";
-export type Center = { diffs?: DiffTab[]; shells: number[]; nextShell: number; active: Place; tool: Tool; wide: boolean; selection: number; inspecting: boolean };
+export type Center = { diffs?: DiffTab[]; shells: number[]; /** Nomes dados aos terminais. Valem enquanto eles existem. */ names?: Record<number, string>; nextShell: number; active: Place; tool: Tool; wide: boolean; selection: number; inspecting: boolean };
 
 export const NEW_CENTER: Center = { shells: [], nextShell: 1, active: "agent", tool: "summary", wide: false, selection: 0, inspecting: false };
 
@@ -41,7 +41,17 @@ export function dropShell(c: Center, n: number): Center {
   const i = c.shells.indexOf(n);
   const shells = c.shells.filter((x) => x !== n);
   const near = shells[Math.max(0, i - 1)];
-  return { ...c, shells, active: c.active !== `sh:${n}` ? c.active : near == null ? "agent" : `sh:${near}` };
+  const { [n]: _, ...names } = c.names ?? {};
+  return { ...c, shells, names, active: c.active !== `sh:${n}` ? c.active : near == null ? "agent" : `sh:${near}` };
+}
+
+export const SHELL_NAME_MAX = 30;
+
+export const shellName = (c: Center, n: number) => c.names?.[n] ?? `Terminal ${n}`;
+
+export function renameShell(c: Center, n: number, name: string): Center {
+  const clean = name.trim().slice(0, SHELL_NAME_MAX).trim();
+  return clean && c.shells.includes(n) ? { ...c, names: { ...c.names, [n]: clean } } : c;
 }
 
 export function cycleTab<T extends string>(tabs: T[], active: T, step: 1 | -1): T {

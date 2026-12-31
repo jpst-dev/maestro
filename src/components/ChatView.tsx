@@ -209,7 +209,7 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
     previous.current = { active, req };
     if (!arrived || dock.current?.closest("[inert]") || document.querySelector("dialog[open], [role=dialog], [role=alertdialog], .popover")) return;
     const el = document.activeElement as HTMLElement | null;
-    if (el?.closest(".session-side, .task-details-btn")) return;
+    if (el?.closest(".session-side, .task-details-btn, .focus-rest")) return;
     const editableElsewhere = !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
     if (mayTakeFocus({ active, lastKeyAt: lastKeyAt.current, now: Date.now(), editableElsewhere }))
       dock.current?.querySelector<HTMLElement>(".chat-perm")?.focus();
@@ -894,7 +894,7 @@ function Composer({
   }, [notice]);
 
   useEffect(() => {
-    if (active && !locked && !document.activeElement?.closest(".session-side, .task-details-btn")) ref.current?.focus();
+    if (active && !locked && !document.activeElement?.closest(".session-side, .task-details-btn, .focus-rest, .sidebar :is(input, textarea)")) ref.current?.focus();
   }, [active, locked]);
 
   // Altura acompanha o texto, até um limite.

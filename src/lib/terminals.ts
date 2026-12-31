@@ -1,18 +1,21 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { SearchAddon } from "@xterm/addon-search";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "./diagnostics";
 import { isWebLink } from "./shortcuts";
 import { forgetDraft, noteTerminalData } from "./feedbackDelivery";
 import { composerDraft, composerText, promptSuggestion } from "./chat";
 import { onThemeChange } from "./theme";
+import { parseShellId } from "./centerTabs";
+import { isLocal, localLinks } from "./browser";
 
 /**
  * Um terminal por sessão, guardado fora do React para manter o histórico
  * quando a aba é trocada ou o componente remonta.
  */
-type Entry = { launch: string; exited?: boolean; term: Terminal; fit: FitAddon; spawned: boolean; gpu: boolean; waiting?: boolean;
+type Entry = { launch: string; exited?: boolean; term: Terminal; fit: FitAddon; search: SearchAddon; spawned: boolean; gpu: boolean; waiting?: boolean;
   /** Até qual saída do Rust esta tela já mostra (a contagem de pty://output). */
   shown?: number };
 
@@ -126,6 +129,48 @@ function composerRows(id: string) {
   return { rows, cursorRow: buf.cursorY };
 }
 
+let openLocal: (terminalId: string, url: string) => boolean = () => false;
+
+/** Quem recebe o clique num endereço local. Devolve false para abrir fora do app. */
+export function onLocalLink(handler: typeof openLocal): () => void {
+  openLocal = handler;
+  return () => { if (openLocal === handler) openLocal = () => false; };
+}
+
+function openLink(id: string, uri: string) {
+  if (isLocal(uri) && openLocal(id, uri)) return;
+  if (isWebLink(uri)) openUrl(uri).catch(() => {});
+}
+
+/** Endereços locais em texto comum. Um endereço quebrado em várias linhas é um só. */
+function linkLocalAddresses(id: string, term: Terminal) {
+  term.registerLinkProvider({
+    provideLinks(row, callback) {
+      const buf = term.buffer.active;
+      let y = row - 1;
+      while (y > 0 && buf.getLine(y)?.isWrapped) y--;
+      let text = "";
+      const cells: { x: number; y: number }[] = [];
+      for (let line = buf.getLine(y); line; line = buf.getLine(++y)) {
+        for (let x = 0; x < line.length; x++) {
+          const cell = line.getCell(x);
+          if (!cell?.getWidth()) continue;
+          const chars = cell.getChars() || " ";
+          text += chars;
+          for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, y: y + 1 });
+        }
+        if (!buf.getLine(y + 1)?.isWrapped) break;
+      }
+      callback(localLinks(text).map(({ start, end, url }) => ({
+        text: url,
+        range: { start: cells[start], end: cells[end - 1] },
+        // Arrastar por cima do endereço é selecionar, não abrir.
+        activate: () => { if (!term.hasSelection()) openLink(id, url); },
+      })));
+    },
+  });
+}
+
 export function getTerminal(id: string): Entry {
   let entry = registry.get(id);
   if (!entry) {
@@ -138,13 +183,18 @@ export function getTerminal(id: string): Entry {
       customGlyphs: true,
       rescaleOverlappingGlyphs: true,
       cursorBlink: true,
+      // O shell guarda mais: não tem o histórico do Chat para consultar depois.
+      scrollback: parseShellId(id) ? 5000 : 1000,
       allowProposedApi: true,
       theme: themeFromTokens(),
       // Sem isto o xterm pergunta "Do you want to navigate…" e chama window.open, que o WebView ignora.
-      linkHandler: { activate: (_e, uri) => void (isWebLink(uri) && openUrl(uri).catch(() => {})) },
+      linkHandler: { activate: (_e, uri) => openLink(id, uri) },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const search = new SearchAddon({ highlightLimit: FIND_LIMIT });
+    term.loadAddon(search);
+    linkLocalAddresses(id, term);
     const launch = crypto.randomUUID();
     term.onData((data) => {
       noteTerminalData(id, data);
@@ -153,7 +203,7 @@ export function getTerminal(id: string): Entry {
     term.onResize(({ cols, rows }) => {
       invoke("pty_resize", { id, launch, cols, rows }).catch(() => {});
     });
-    entry = { launch, term, fit, spawned: false, gpu: false };
+    entry = { launch, term, fit, search, spawned: false, gpu: false };
     registry.set(id, entry);
   }
   return entry;
@@ -167,6 +217,62 @@ export function writeToTerminal(id: string, data: string, launch: string, n?: nu
   if (n) entry.term.write(data, () => { entry.shown = n; });
   else entry.term.write(data);
 }
+
+/** Avisa agora e a cada mudança se a tela mostra o fim da saída. */
+export function watchTerminalEnd(id: string, onChange: (atEnd: boolean) => void): () => void {
+  const { term } = getTerminal(id);
+  const report = () => onChange(term.buffer.active.viewportY >= term.buffer.active.baseY);
+  // Limpar o histórico não rola a tela: só a escrita avisa.
+  const watching = [term.onScroll(report), term.onWriteParsed(report), term.onResize(report), term.buffer.onBufferChange(report)];
+  report();
+  return () => watching.forEach(w => w.dispose());
+}
+
+/** Rola até o fim da saída e devolve o foco ao terminal. */
+export function scrollTerminalToEnd(id: string) {
+  const term = registry.get(id)?.term;
+  term?.scrollToBottom();
+  term?.focus();
+}
+
+/** Resultado da busca. `index` é -1 sem resultado atual ou acima do limite. */
+export type TerminalFind = { index: number; count: number };
+const FIND_LIMIT = 1000;
+// O xterm pinta só o fundo e exige cores em hexadecimal. Servem aos três temas, todos escuros.
+const FIND_COLORS = {
+  matchBackground: "#4a3a1c", matchOverviewRuler: "#4a3a1c",
+  activeMatchColorOverviewRuler: "#efb563",
+};
+// O resultado atual é a seleção do xterm, desenhada por cima do destaque. O foco está no campo, fora do terminal.
+const FIND_SELECTION = { selectionBackground: "#efb563", selectionInactiveBackground: "#efb563", selectionForeground: "#1a1408" };
+
+/** Busca no que o terminal guarda. 0 acompanha a digitação, 1 vai ao próximo e -1 ao anterior. */
+export function findInTerminal(id: string, text: string, step: 0 | 1 | -1) {
+  const entry = registry.get(id);
+  if (!text || !entry) return clearTerminalFind(id);
+  const { search, term } = entry;
+  if (term.options.theme?.selectionForeground !== FIND_SELECTION.selectionForeground) term.options.theme = { ...themeFromTokens(), ...FIND_SELECTION };
+  const options = { incremental: step === 0, decorations: FIND_COLORS };
+  if (step < 0) search.findPrevious(text, options);
+  else search.findNext(text, options);
+}
+
+export function onTerminalFind(id: string, onChange: (r: TerminalFind) => void): () => void {
+  const watching = getTerminal(id).search.onDidChangeResults(r => onChange({ index: r.resultIndex, count: r.resultCount }));
+  return () => watching.dispose();
+}
+
+/** Tira os destaques e a seleção que a busca fez. */
+export function clearTerminalFind(id: string) {
+  const entry = registry.get(id);
+  if (!entry) return;
+  entry.search.clearDecorations();
+  entry.term.clearSelection();
+  if (entry.term.options.theme?.selectionForeground) entry.term.options.theme = themeFromTokens();
+}
+
+export const findCount = ({ index, count }: TerminalFind, text: string) =>
+  !text ? "" : index < 0 && count >= FIND_LIMIT ? `${count}+` : `${index + 1} / ${count}${count >= FIND_LIMIT ? "+" : ""}`;
 
 /** Até qual saída do terminal a tela já mostra. O Rust recusa o Enter se houver outra depois dela. */
 export function terminalShown(id: string): number {

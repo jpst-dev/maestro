@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  addressLabel, currentUrl, isLocal, newBrowser, normalizeUrl, openAddress, recentAddresses, reloadPage, stepAddress,
+  addressLabel, currentUrl, isLocal, newBrowser, normalizeUrl, openAddress, recentAddresses, reloadPage, showAddress, stepAddress,
   type BrowserState, type PageWidth,
 } from "../lib/browser";
 import { BackIcon, BrowserIcon, DropdownIcon, ForwardIcon, HistoryIcon, LinkIcon, PhoneIcon, RefreshIcon, ScreenIcon, TabletIcon, TerminalIcon } from "./Icons";
@@ -10,6 +10,16 @@ import { Popover } from "./Popover";
 
 /** Navegador de cada sessão, guardado fora do React. */
 const states = new Map<string, BrowserState>();
+
+/** O painel que está montado, para o endereço que vem do terminal. */
+let mounted: { sessionId: string; update: (change: (s: BrowserState) => BrowserState) => void } | null = null;
+
+/** Mostra um endereço, com o painel montado ou não. O que já está aberto não recarrega. */
+export function openInBrowser(sessionId: string, url: string) {
+  const show = (s: BrowserState) => showAddress(s, url);
+  if (mounted?.sessionId === sessionId) mounted.update(show);
+  else states.set(sessionId, show(states.get(sessionId) ?? newBrowser()));
+}
 
 export function disposeBrowser(sessionId: string) {
   states.delete(sessionId);
@@ -73,6 +83,12 @@ export function BrowserPane({ sessionId, found, wide, onWide }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const location = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const me = { sessionId, update: (change: (s: BrowserState) => BrowserState) => { setBad(false); update(change); } };
+    mounted = me;
+    return () => { if (mounted === me) mounted = null; };
+  }, [sessionId]);
 
   // Ao entrar no campo, o endereço curto vira o completo, já selecionado.
   useLayoutEffect(() => { if (editing) input.current?.select(); }, [editing]);

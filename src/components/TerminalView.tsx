@@ -6,6 +6,7 @@ import type { resumeRequest } from "../lib/restore";
 import { grantStamp, type GrantSpec } from "../lib/grant";
 import { attachmentRef, pasteImages } from "../lib/chat";
 import { useFileDrop } from "../lib/drop";
+import { TerminalFoot, type FootProps } from "./TerminalFoot";
 
 type Props = {
   sessionId: string;
@@ -33,13 +34,14 @@ type Props = {
   /** Aba do Codex: abre o `codex` no lugar do `claude` (claudeArgs = extras do Codex). */
   codex?: { model: string | null; effort: string | null; bypassHookTrust: boolean } | null;
   generation?: number;
+  foot: Omit<FootProps, "terminalId">;
   onStarting?: (id: string, generation: number, grant: string) => void;
   /** `grant` é a identidade da concessão que foi de fato nesta abertura. */
   onStarted: (id: string, generation: number, grant: string) => void;
   onSpawnError: (id: string, generation: number, message: string) => void;
 };
 
-export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, grant, codex, generation = 0, onStarting, onStarted, onSpawnError }: Props) {
+export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs, prompt, context, externalMcp, env, resume, deferred, hold = false, shell = false, grant, codex, generation = 0, foot, onStarting, onStarted, onSpawnError }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   // Arquivo colado ou solto entra como @caminho no Claude; no terminal comum, entre aspas.
   const typePaths = (paths: string[]) => {
@@ -170,12 +172,17 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
         entry.fit.fit();
         if (!focus) return entry.term.blur();
         if (host.closest("[inert]") || document.querySelector("dialog[open], .popover")) return;
-        if (document.activeElement?.closest(".session-side, .task-details-btn")) return;
+        if (document.activeElement?.closest(".session-side, .task-details-btn, .focus-rest, .sidebar :is(input, textarea)")) return;
         if (document.activeElement === previous || document.activeElement === document.body) entry.term.focus();
       });
       return () => cancelAnimationFrame(frame);
     }
   }, [visible, focus, sessionId]);
 
-  return <div ref={ref} className="terminal-host" data-drop style={{ display: visible ? "block" : "none" }} />;
+  return (
+    <div className="terminal-view" hidden={!visible}>
+      <div ref={ref} className="terminal-host" data-drop />
+      <TerminalFoot terminalId={sessionId} {...foot} />
+    </div>
+  );
 }

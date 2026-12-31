@@ -23,7 +23,7 @@ import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
 import { displayTitle, samePath, projectsFromPaths, taskTitle } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
-import { applyActivity, notificationFor } from "./lib/attention";
+import { applyActivity, notificationFor, statusLabel } from "./lib/attention";
 import { setUpdateChannel, useUpdateCheck } from "./lib/update";
 import { applyTheme, THEMES } from "./lib/theme";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
@@ -34,7 +34,7 @@ import { unsavedBySession, unsavedMessage } from "./lib/editorSync";
 import { loadProblemMessage, saveDelay, type LoadPart } from "./lib/persistence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isMac, matchShortcut, shortcutLabel } from "./lib/shortcuts";
-import { disposeTerminal, killTerminal, terminalDraft, terminalExited, terminalLaunch, terminalScreen, writeToTerminal } from "./lib/terminals";
+import { disposeTerminal, killTerminal, onLocalLink, terminalDraft, terminalExited, terminalLaunch, terminalScreen, writeToTerminal } from "./lib/terminals";
 import { StatusBar } from "./components/StatusBar";
 import { Sidebar } from "./components/Sidebar";
 import { PublicationReceipt } from "./components/ReviewPublishDialog";
@@ -49,18 +49,19 @@ import { useOverlap } from "./lib/useOverlap";
 import { SessionSummary } from "./components/SessionSummary";
 import { GrantMenu } from "./components/GrantPanel";
 import { canRelaunch, needsTerminalStop, grantDiffers, grantFor, grantStamp, grantStarted, type Grant } from "./lib/grant";
-import { BrowserPane, disposeBrowser } from "./components/BrowserPane";
-import { findLocalUrls } from "./lib/browser";
+import { BrowserPane, disposeBrowser, openInBrowser } from "./components/BrowserPane";
+import { normalizeUrl, readServers } from "./lib/browser";
 import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { TaskHeader } from "./components/TaskHeader";
 import { TaskTabs, ToolTabs } from "./components/TaskTabs";
 import { explicitBase } from "./lib/baseNotice";
 import { diffTab } from "./lib/changes";
-import { addShell, centerTabs, cycleTab, dropShell as withoutShell, NEW_CENTER, parseShellId, revealEditor, selectTab, selectTool, shellId, type Center, type Place, type Tool } from "./lib/centerTabs";
+import { addShell, centerTabs, cycleTab, dropShell as withoutShell, NEW_CENTER, parseShellId, renameShell, revealEditor, selectTab, selectTool, shellId, shellName, type Center, type Place, type Tool } from "./lib/centerTabs";
 import { deliverySteps, type Step } from "./lib/deliverySteps";
 import { taskState } from "./lib/taskState";
 import { nextAction, type NextAction } from "./lib/nextAction";
 import { TerminalView } from "./components/TerminalView";
+import { RenameTerminalDialog } from "./components/RenameTerminalDialog";
 import { ChatView } from "./components/ChatView";
 import { commitPrefix, markCommitted, roundedMinutes, trackWork, workedMs } from "./lib/worktime";
 import { prTitle, sendBlock } from "./lib/ship";
@@ -146,6 +147,8 @@ function canRestoreFocus() {
 
 type ReadIssue = ReturnType<typeof meproReadError>;
 const NO_CARDS: Record<string, MeproCard> = {};
+/** Nome do terminal comum no rodapé. */
+const SHELL_NAME = /^Win/i.test(navigator.platform) ? "PowerShell" : "Shell";
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -177,6 +180,9 @@ export default function App() {
   };
   const closeRequestRef = useRef<Closing | null>(null);
   const [closing, setClosing] = useState<Session | null>(null);
+  /** Pedido de busca pelo atalho: em qual terminal, e um número que só cresce. */
+  const [terminalFind, setTerminalFind] = useState({ id: "", n: 0 });
+  const [renaming, setRenaming] = useState<{ id: string; n: number } | null>(null);
   /** Sessão com PR mergeado sendo arquivada (diálogo aberto). */
   const [archiving, setArchiving] = useState<Session | null>(null);
   const [archived, setArchived] = useState<ArchivedSession[]>([]);
@@ -350,6 +356,15 @@ export default function App() {
   const [fileRequest, setFileRequest] = useState<(FileRequest & { sessionId: string }) | null>(null);
   const [editorHost, setEditorHost] = useState<HTMLDivElement | null>(null);
   const workspace = useRef<HTMLDivElement>(null);
+  /** Descanso do foco quando some o que recebia a digitação: as teclas seguintes não vão a programa nenhum. */
+  const focusRest = useRef<HTMLSpanElement>(null);
+  const restFocus = (within: string) => {
+    const focused = document.activeElement?.closest(within);
+    if (!focused) return;
+    // Com o diálogo aberto, o resto da janela não aceita foco.
+    focused.closest("dialog")?.close();
+    focusRest.current?.focus({ preventScroll: true });
+  };
   const [frameWidth, setFrameWidth] = useState(window.innerWidth);
   useLayoutEffect(() => {
     const frame = workspace.current!;
@@ -360,6 +375,8 @@ export default function App() {
     return () => observer.disconnect();
   }, []);
   const [localUrls, setLocalUrls] = useState<Record<string, string[]>>({});
+  /** Último endereço local de cada terminal. Vale só para a abertura em que apareceu. */
+  const [servers, setServers] = useState<Record<string, { url: string; launch: string }>>({});
   const [findSignal, setFindSignal] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [archivedSignal, setArchivedSignal] = useState(0);
@@ -513,20 +530,26 @@ export default function App() {
     const update = (id: string, fn: (s: Session) => Session) =>
       setSessions((prev) => prev.map((s) => (s.id === id ? trackWork(s, fn(s), Date.now()) : s)));
     const lastStatus = new Map<string, Session["status"]>();
+    /** Fim da última saída de cada terminal: um endereço pode chegar em dois pedaços. */
+    const cut = new Map<string, { launch: string; tail: string; open?: string }>();
     const unlisteners = [
       getCurrentWindow().listen<{ id: string; data: string; n?: number } & { launch: string }>("pty://output", ({ payload }) => {
         writeToTerminal(payload.id, payload.data, payload.launch, payload.n);
         if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
         // Servidor local no terminal (do Claude ou do "+") vira atalho no Navegador.
-        if (/localhost|127\.0\.0\.1|0\.0\.0\.0/.test(payload.data)) {
-          const urls = findLocalUrls(payload.data);
+        const last = cut.get(payload.id);
+        const { urls, open, tail } = readServers(last?.launch === payload.launch ? last.tail : "", payload.data);
+        cut.set(payload.id, { launch: payload.launch, tail, open });
+        const url = urls[urls.length - 1];
+        if (url) {
           const owner = parseShellId(payload.id)?.sessionId ?? payload.id;
-          if (urls.length)
-            setLocalUrls((prev) => {
-              const known = prev[owner] ?? [];
-              const add = urls.filter((u) => !known.includes(u));
-              return add.length ? { ...prev, [owner]: [...known, ...add].slice(-5) } : prev;
-            });
+          setServers((prev) => prev[payload.id]?.url === url && prev[payload.id].launch === payload.launch ? prev : { ...prev, [payload.id]: { url, launch: payload.launch } });
+          setLocalUrls((prev) => {
+            // O que estava pela metade dá lugar ao endereço inteiro.
+            const known = (prev[owner] ?? []).filter((u) => u !== last?.open || urls.includes(u));
+            const add = urls.filter((u) => !known.includes(u));
+            return add.length ? { ...prev, [owner]: [...known, ...add].slice(-5) } : prev;
+          });
         }
       }),
       getCurrentWindow().listen<ActivityPayload & { launch: string }>("pty://activity", ({ payload }) => {
@@ -631,6 +654,7 @@ export default function App() {
         if (shell) return dropShellRef.current(shell.sessionId, shell.n);
         if (relaunching.current.delete(payload.id)) {
           // Terminal novo (a chave do TerminalView muda); o primeiro pedido não se repete.
+          if (payload.id === visibleClaudeRef.current) restFocus(".terminal-foot");
           disposeTerminal(payload.id);
           lastStatus.set(payload.id, "paused");
           update(payload.id, restartSession);
@@ -1515,6 +1539,7 @@ export default function App() {
         delegations.some((d) => d.from === id || d.to === id)) return;
     if (!needsTerminalStop(s, terminalLaunch(id))) {
       // Sem processo, pty_kill não produziria outro evento de saída.
+      if (id === selectedId) restFocus(".terminal-foot");
       disposeTerminal(id);
       setSessions((prev) => prev.map((tab) => tab.id === id ? restartSession(tab) : tab));
       return;
@@ -1769,6 +1794,8 @@ export default function App() {
   };
 
   const centerOf = (id: string): Center => centers[id] ?? NEW_CENTER;
+  // O terminal pode encerrar com o diálogo aberto: o diálogo sai junto.
+  const renamingShell = renaming && centerOf(renaming.id).shells.includes(renaming.n) ? renaming : null;
   const currentOpinion = current && opinions.entries.get(current.id);
   const opinion = opinionOf(currentOpinion ?? undefined);
   const files = current ? fileTabs[current.id] ?? [] : [];
@@ -1858,7 +1885,7 @@ export default function App() {
       if (document.activeElement !== before && document.activeElement !== document.body) return;
       const section = area.querySelector<HTMLElement>(".session-center:not([inert])");
       const field = section?.querySelector<HTMLElement>(".chat-composer:not([data-locked]) textarea, .session-editor:not([hidden]) .code-mount:not([hidden]) .code-editor .cm-content, .session-editor:not([hidden]) .diff-scroll");
-      const input = section?.querySelector<HTMLElement>(".terminal-stack:not([inert]) .terminal-host:not([style*='none']) .xterm-helper-textarea");
+      const input = section?.querySelector<HTMLElement>(".terminal-stack:not([inert]) .terminal-view:not([hidden]) .xterm-helper-textarea");
       const target = section?.querySelector<HTMLElement>("[data-inspection]") ??
         (field?.getClientRects().length ? field : input?.getClientRects().length ? input : section?.querySelector<HTMLElement>(".session-tab [aria-selected=true]"));
       target?.focus({ preventScroll: true });
@@ -1886,6 +1913,26 @@ export default function App() {
       return c.active === "score" ? selectTab(next, "agent") : next;
     });
   };
+  /** Servidor local no painel Navegador. Devolve false quando a sessão não tem Navegador. */
+  const openServer = (terminalId: string, address: string) => {
+    const id = parseShellId(terminalId)?.sessionId ?? terminalId;
+    const url = normalizeUrl(address, window.location.origin);
+    const session = sessionsRef.current.find(s => s.id === id);
+    if (!url || !session || session.opening || session.kind === "maestro") return false;
+    openInBrowser(id, url);
+    openTool(id, "browser");
+    // Quem abriu pode ficar coberto pelo painel: o foco vai ao endereço, nunca solto na janela.
+    requestAnimationFrame(() => workspace.current?.querySelector<HTMLElement>(".browser-url")?.focus({ preventScroll: true }));
+    return true;
+  };
+  const openServerRef = useRef(openServer);
+  openServerRef.current = openServer;
+  useEffect(() => onLocalLink((terminalId, url) => openServerRef.current(terminalId, url)), []);
+  /** O endereço some do rodapé quando o programa daquele terminal encerra ou recomeça. */
+  const serverFoot = (s: Session, terminalId: string) => ({
+    url: s.kind !== "maestro" && servers[terminalId]?.launch === terminalLaunch(terminalId) ? servers[terminalId]?.url : undefined,
+    onUrl: (url: string) => void openServer(terminalId, url),
+  });
   const findFile = (id: string) => {
     openTool(id, "changes");
     setFindSignal(n => n + 1);
@@ -1916,7 +1963,12 @@ export default function App() {
     patchCenter(id, (c) => withoutShell(c, n));
     disposeTerminal(shellId(id, n));
   };
-  dropShellRef.current = dropShell;
+  // Encerrou sozinho: quem digitava nele, na busca ou no nome não continua no programa que ficou.
+  dropShellRef.current = (id, n) => {
+    if (renaming?.id === id && renaming.n === n) restFocus(".rename-terminal");
+    if (id === selectedId && currentTab === `sh:${n}`) restFocus(".session-center");
+    dropShell(id, n);
+  };
   const closeShell = (id: string, n: number) => {
     killTerminal(shellId(id, n)).catch(() => {});
     dropShell(id, n);
@@ -2046,7 +2098,7 @@ export default function App() {
     );
   };
 
-  const anyDialog = dialogOpen || paletteOpen || closing !== null || editingId !== null || onboardingOpen || importRoot !== null;
+  const anyDialog = dialogOpen || paletteOpen || closing !== null || editingId !== null || onboardingOpen || importRoot !== null || renamingShell !== null;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
   useEffect(() => {
@@ -2057,6 +2109,16 @@ export default function App() {
       if (action?.type === "search") {
         e.preventDefault();
         if (!onboardingOpen && !document.querySelector("dialog[open]")) setPaletteOpen(true);
+        return;
+      }
+      // No macOS é o ⌘F, que também busca na conversa e no editor: só age com um terminal na tela.
+      if (action?.type === "find-terminal") {
+        const target = !taskPage || !current || current.opening || covered || inspecting ? null
+          : currentTab === "agent" ? (chatMode ? null : current.id)
+          : currentTab.startsWith("sh:") ? shellId(current.id, Number(currentTab.slice(3))) : null;
+        if (!target || e.defaultPrevented || anyDialog || document.querySelector("dialog[open], .popover") || document.activeElement?.closest(".session-side")) return;
+        e.preventDefault();
+        setTerminalFind(f => ({ id: target, n: f.n + 1 }));
         return;
       }
       if (!action || anyDialog || document.querySelector(".changes-modal[open], .incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
@@ -2887,9 +2949,11 @@ export default function App() {
           <div ref={workspace} data-session-id={current?.id} className={current && currentProject ? "workspace-frame" : "session-body"}>
           <div className="workspace">
           <div className="session-center" hidden={wide} inert={covered}>
+          <span ref={focusRest} className="focus-rest" tabIndex={-1} />
           {current && currentProject ? (
             <TaskTabs
               session={current}
+              center={center}
               files={files}
               tabs={tabs}
               opinionPending={!!opinion.decision}
@@ -2899,6 +2963,7 @@ export default function App() {
               onMode={(mode) => { openMode(current.id, mode); focusCenter(current.id); }}
               onClose={(tab) => closeTab(current.id, tab)}
               onPin={(path) => requestFile(current.id, path, "pin")}
+              onRename={(n) => setRenaming({ id: current.id, n })}
               onNew={() => newTerminal(current.id)}
               action={action}
               onAction={(a) => void onAction(current, a)}
@@ -2987,6 +3052,13 @@ export default function App() {
                 onStarting={onStarting}
                 visible={s.id === visibleClaude}
                 focus={isCodex(s) || s.view !== "chat"}
+                foot={{
+                  label: s.kind === "maestro" ? "Maestro" : agentName(s),
+                  status: { text: statusLabel(s), asking: s.status === "input" },
+                  ...serverFoot(s, s.id),
+                  findSignal: terminalFind.id === s.id ? terminalFind.n : 0,
+                  onChat: s.status === "input" && !isCodex(s) ? () => { openMode(s.id, "chat"); focusCenter(s.id); } : undefined,
+                }}
                 onStarted={onStarted}
                 onSpawnError={onSpawnError}
               />
@@ -3001,6 +3073,12 @@ export default function App() {
                   env={s.env}
                   shell
                   visible={s.id === selectedId && taskPage && !covered && currentTab === `sh:${n}`}
+                  foot={{
+                    label: SHELL_NAME,
+                    rename: { name: shellName(centerOf(s.id), n), open: () => setRenaming({ id: s.id, n }) },
+                    ...serverFoot(s, shellId(s.id, n)),
+                    findSignal: terminalFind.id === shellId(s.id, n) ? terminalFind.n : 0,
+                  }}
                   onStarted={() => {}}
                   onSpawnError={() => {}}
                 />
@@ -3299,6 +3377,11 @@ export default function App() {
           />
         );
       })()}
+      {renamingShell && (
+        <RenameTerminalDialog key={shellId(renamingShell.id, renamingShell.n)} name={shellName(centerOf(renamingShell.id), renamingShell.n)}
+          onRename={(name) => patchCenter(renamingShell.id, c => renameShell(c, renamingShell.n, name))}
+          onClose={() => setRenaming(null)} />
+      )}
       {closing && (
         <CloseSessionDialog
           session={closing}

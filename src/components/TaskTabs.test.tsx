@@ -10,7 +10,7 @@ function render(agent: Session["agent"], pdd = false) {
   const files = [{ path: "a/b.ts", dirty: true, preview: false }];
   const session = { id: "a", view: "chat", agent, kind: pdd ? "maestro" : undefined } as Session;
   return renderToStaticMarkup(<>
-    <TaskTabs session={session} tabs={centerTabs(center, pdd, files.map(f => f.path), !pdd)} files={files} active="agent"
+    <TaskTabs center={NEW_CENTER} onRename={() => {}} session={session} tabs={centerTabs(center, pdd, files.map(f => f.path), !pdd)} files={files} active="agent"
       opinionPending pdd={pdd ? { tasks: 6, asking: true } : undefined} onSelect={noop} onClose={noop} onPin={noop}
       onNew={noop} onMode={noop} action={null} onAction={noop} detailsOpen onDetails={noop} menu={[]} />
     <ToolTabs pdd={pdd} tool="changes" open wide={false} changes={3} unsaved={1} onTool={noop} onExpand={noop} />

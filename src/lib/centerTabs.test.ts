@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addShell, centerTabs, cycleTab, dropShell, NEW_CENTER, parseShellId, revealEditor, selectTab, selectTool, shellId, toolsFor } from "./centerTabs";
+import { addShell, centerTabs, cycleTab, dropShell, NEW_CENTER, parseShellId, renameShell, revealEditor, selectTab, selectTool, shellId, shellName, toolsFor } from "./centerTabs";
 
 describe("session navigation", () => {
   it("keeps the active agent, shell or file when choosing a tool", () => {
@@ -60,6 +60,16 @@ describe("session navigation", () => {
     expect(dropShell(dropShell(c, 2), 1)).toMatchObject({ shells: [], active: "agent" });
     expect(dropShell(selectTab(c, "opinion"), 2).active).toBe("opinion");
     expect(addShell(dropShell(c, 2)).active).toBe("sh:3");
+  });
+
+  it("names a terminal while it exists", () => {
+    const c = addShell(NEW_CENTER);
+    expect(shellName(c, 1)).toBe("Terminal 1");
+    expect(shellName(renameShell(c, 1, "  Servidor  "), 1)).toBe("Servidor");
+    expect(renameShell(c, 1, "   ")).toBe(c);
+    expect(shellName(renameShell(c, 1, "x".repeat(40)), 1)).toHaveLength(30);
+    expect(renameShell(c, 9, "Outro")).toBe(c);
+    expect(dropShell(renameShell(c, 1, "Testes"), 1).names).toEqual({});
   });
 
   it("round trips terminal ids", () => {

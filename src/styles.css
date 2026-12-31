@@ -523,7 +523,7 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 
 /* Conversa e Terminal dividem a mesma área: a conversa cobre o terminal, que continua do mesmo tamanho. */
 .session-center > .terminals { flex: 1 1 0; min-width: 0; flex-direction: column; padding: 0; }
-.terminal-stack { position: relative; flex: 1; min-height: 0; display: flex; padding: var(--space-2) 0 0 var(--space-3); }
+.terminal-stack { position: relative; flex: 1; min-height: 0; display: flex; }
 .workspace-code { flex: 1 1 0; min-width: 0; display: flex; }
 /* Detalhes: um fato por linha, em qualquer aba. */
 .details { position: relative; flex-shrink: 0; min-width: 0; max-width: 45cqi; overflow: hidden; border-left: 1px solid var(--border); background: var(--panel); }

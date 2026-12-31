@@ -1,12 +1,15 @@
 import { expect, it, vi } from "vitest";
-import { disposeTerminal, getTerminal, startTerminal, terminalExited, terminalLaunch, terminalShown, writeToTerminal } from "./terminals";
+import { disposeTerminal, findCount, getTerminal, startTerminal, terminalExited, terminalLaunch, terminalShown, writeToTerminal } from "./terminals";
 
 vi.mock("./theme", () => ({ onThemeChange: vi.fn() }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
+vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
+    constructor(public options: Record<string, unknown>) {}
     loadAddon = vi.fn();
+    registerLinkProvider = vi.fn();
     onData = vi.fn();
     onResize = vi.fn();
     dispose = vi.fn();
@@ -63,6 +66,26 @@ it("renders trailing output only in its own terminal, without restoring a closed
     writeToTerminal("tab", "late", old.launch);
     expect(next.term.write).not.toHaveBeenCalled();
   } finally {
+    disposeTerminal("tab");
+    vi.unstubAllGlobals();
+  }
+});
+
+it("counts the matches, up to the highlight limit", () => {
+  expect(findCount({ index: 0, count: 13 }, "a")).toBe("1 / 13");
+  expect(findCount({ index: -1, count: 0 }, "a")).toBe("0 / 0");
+  expect(findCount({ index: -1, count: 1000 }, "a")).toBe("1000+");
+  expect(findCount({ index: -1, count: 0 }, "")).toBe("");
+});
+
+it("keeps more history on a shell than on the agent", () => {
+  vi.stubGlobal("document", { documentElement: {} });
+  vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "" }));
+  try {
+    expect(getTerminal("tab-sh1").term.options.scrollback).toBe(5000);
+    expect(getTerminal("tab").term.options.scrollback).toBe(1000);
+  } finally {
+    disposeTerminal("tab-sh1");
     disposeTerminal("tab");
     vi.unstubAllGlobals();
   }

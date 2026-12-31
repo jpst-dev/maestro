@@ -16,6 +16,7 @@ import "./styles/sidebar.css";
 import "./styles/tasks.css";
 import "./styles/task.css";
 import "./styles/browser.css";
+import "./styles/terminal.css";
 import "./styles/chat-summary.css";
 import "./styles/pdd.css";
 import "./styles/palette.css";
