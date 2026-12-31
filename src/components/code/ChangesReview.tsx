@@ -50,7 +50,7 @@ export function ChangesReview({ notes, changed, agent, sending, blocked, onRead,
       </header>
       <div className="changes-review-body">
         <p>O pedido vai direto ao {agent} desta sessão, com todos os comentários guardados.</p>
-        {sorted.map(c => <div key={c.id} className="review-quote">
+        {sorted.map(c => <div key={c.id} ref={keepListFocus} className="review-quote">
           <button type="button" onClick={() => { dialog.current?.close(); onRead(c); }}>
             <strong>{c.path} · linha {c.line}</strong>
             <code>{c.snippet || "Linha vazia"}</code>
@@ -82,8 +82,8 @@ type RecoveryProps = {
   sending: boolean;
 };
 
-// Se apenas uma nota voltar ao código, não transfira o gesto à nota vizinha.
-function keepRecoveryFocus(section: HTMLElement | null) {
+// Se apenas uma nota sair da lista (enviada ou de volta ao código), não transfira o gesto à nota vizinha.
+function keepListFocus(section: HTMLElement | null) {
   if (!section) return;
   return () => {
     if (section.contains(document.activeElement)) section.closest("dialog")?.focus({preventScroll:true});
@@ -112,7 +112,7 @@ export function DraftRecovery({ drafts, changed, actions, sending, editorHost, o
       if (drafts.length === 1) {
         // O diff central fica no portal da própria sessão, fora da lateral.
         const target = [panel, editorHost].flatMap(root =>
-          Array.from(root?.querySelectorAll<HTMLElement>(".diff-scroll, .code-editor .cm-content, .code-search input") ?? [])
+          Array.from(root?.querySelectorAll<HTMLElement>(".diff-scroll, .code-editor .cm-scroller, .code-search input") ?? [])
         ).find(el => el.getClientRects().length && !el.closest("[inert]"));
         if (target) target.focus({preventScroll:true});
         else onEmpty();
@@ -137,7 +137,7 @@ export function DraftRecovery({ drafts, changed, actions, sending, editorHost, o
             if (blocked || sending || !actions.read(c.id).trim()) return;
             finish(() => actions.send(c.id, actions.read(c.id)), false);
           };
-          return <section key={c.id} ref={keepRecoveryFocus}>
+          return <section key={c.id} ref={keepListFocus}>
             <strong>{c.path} · linha {c.line}</strong>
             <p>{changed(c) ? "O trecho mudou ou não existe mais." : "O arquivo não está aberto para conferir o trecho."}</p>
             <code>{c.snippet || "Linha vazia"}</code>

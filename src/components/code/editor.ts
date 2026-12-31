@@ -7,9 +7,12 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
   highlightSpecialChars,
+  type KeyBinding,
   keymap,
   lineNumbers,
   rectangularSelection,
+  runScopeHandlers,
+  ViewPlugin,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
@@ -71,6 +74,18 @@ const highlight = HighlightStyle.define([
 export const languageSlot = new Compartment();
 export const diffSlot = new Compartment();
 
+// Depois de uma ação num comentário, o foco fica na área de rolagem, fora do texto.
+// Ali valem só salvar, buscar, desfazer e refazer: nenhuma outra tecla altera o arquivo.
+const READING = "reading";
+const alsoReading = (keys: readonly KeyBinding[]) => keys.map(k => ({ ...k, scope: `${k.scope ?? "editor"} ${READING}` }));
+const readingKeys = ViewPlugin.define(view => {
+  const onKey = (event: KeyboardEvent) => {
+    if (event.target === view.scrollDOM && runScopeHandlers(view, event, READING)) event.preventDefault();
+  };
+  view.scrollDOM.addEventListener("keydown", onKey);
+  return { destroy: () => view.scrollDOM.removeEventListener("keydown", onKey) };
+});
+
 /** Base do editor, comum a todos os arquivos. */
 export function baseExtensions(onSave: () => void, onChange: (doc: Text) => void): Extension[] {
   // O comentário pode devolver o foco enquanto a tecla ainda está pressionada.
@@ -103,16 +118,17 @@ export function baseExtensions(onSave: () => void, onChange: (doc: Text) => void
     highlightSelectionMatches(),
     search({ top: true }),
     keymap.of([
-      { key: "Mod-s", run: () => (onSave(), true), preventDefault: true },
+      ...alsoReading([{ key: "Mod-s", run: () => (onSave(), true), preventDefault: true }]),
       ...defaultKeymap,
-      ...searchKeymap,
-      ...historyKeymap,
+      ...alsoReading(searchKeymap),
+      ...alsoReading(historyKeymap),
       ...foldKeymap,
       indentWithTab,
     ]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) onChange(u.state.doc);
     }),
+    readingKeys,
     theme,
     languageSlot.of([]),
     diffSlot.of([]),

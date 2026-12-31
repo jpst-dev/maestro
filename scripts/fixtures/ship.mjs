@@ -63,8 +63,9 @@ function installShip(config) {
       if (s.holdSnapshot) await new Promise(resolve => s.snapshotRelease = resolve);
       if (s.failSnapshot) throw "Falha de leitura";
       // Only the tests file changes with the tree. "t4" keeps the totals of "t1".
-      const files = args.paths ?? (await api.invoke("git_changes",args)).map(f=>f.path);
-      return {tree, files:files.map(path=>({path, id:path.endsWith("Tests.cs") ? tree : "same"}))};
+      // "gone" is still listed by Git but adds nothing to the commit. Neither does a file already committed.
+      const gone = [...s.gone ?? [], ...s.done], files = args.paths ?? (await api.invoke("git_changes",args)).map(f=>f.path);
+      return {tree, files:files.filter(path=>!gone.includes(path)).map(path=>({path, id:path.endsWith("Tests.cs") ? tree : "same"}))};
     }
     if (["git_commit_all","git_push","change_request_open"].includes(cmd)) {
       s.calls.push({cmd,...args});
@@ -123,6 +124,8 @@ export async function showShip(page, url, me, config = {}, theme = "noite", fold
   }
   await page.waitForFunction(id=>window.__spawns?.some(s=>s.id===id),id);
   await page.locator('.session-area [data-tab="chat"]').click();
+  // The demo marks this session as working 400 ms after it opens. Finishing before that leaves it stuck.
+  if (me) await page.locator('.session-area [data-tab="agent"] .session-busy').waitFor();
   await activity(page,id,"finished");
   await page.evaluate(({id,entries})=>window.preview.transcript(id,entries,true),{id,entries:conversation("done",me)});
   await page.locator('.session-area [data-tab="changes"]').click();

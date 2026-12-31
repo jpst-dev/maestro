@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Change } from "./code";
-import { commitArgs, commitBlock, contentChanged, followList, retryDestination, retryPush, sameTotals, type CommitCheck } from "./commitCheck";
+import { commitArgs, commitBlock, contentChanged, followList, retryDestination, retryPush, sameTotals, selectedFiles, type CommitCheck } from "./commitCheck";
 
 const files: Change[] = [{ path: "a.cs", status: "M" }, { path: "b.cs", status: "?" }];
 const ok: CommitCheck = { changes: files, reviewed: files, picked: null, snapshot: { state: "ready", tree: "t1" } };
@@ -103,4 +103,16 @@ it("compares each file's content whatever the selection", () => {
   // A file never read before has nothing to be compared with.
   expect(contentChanged(known, [{ path: "new.cs", id: "100644 2" }])).toBe(false);
   expect(contentChanged(new Map(), [{ path: "a.cs", id: "100644 1" }])).toBe(false);
+});
+
+it("a known file that leaves the reading counts as changed (183-4)", () => {
+  const known = new Map([["a.cs", "100644 1"]]);
+  const reading = [{ path: "b.cs", id: "100644 2" }];
+  const files = selectedFiles(known, reading, ["a.cs", "b.cs", "new.cs"]);
+  // "new.cs" was never read, so its absence says nothing.
+  expect(files).toEqual([...reading, { path: "a.cs", id: "" }]);
+  expect(contentChanged(known, files)).toBe(true);
+  // Left out of the commit, or already accepted as absent.
+  expect(contentChanged(known, selectedFiles(known, reading, ["b.cs"]))).toBe(false);
+  expect(contentChanged(new Map([["a.cs", ""]]), files)).toBe(false);
 });

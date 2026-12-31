@@ -517,6 +517,80 @@ try {
     await button("Voltar às alterações").waitFor();
     assert.deepEqual((await calls()).map(c=>c.tree),["t1"]);
   });
+  // 183-2 · A file that was committed starts over. One left out keeps its reference.
+  const tests = "tests/Frs/FrsServiceTests.cs";
+  for (const mode of ["committed","left out"]) await scenario("183-2 file "+mode+" changes after a partial commit",{},async({p,button,modal,prepare,calls,set})=>{
+    const boxes = p.locator(".change-row input"), committed = mode==="committed";
+    await p.waitForTimeout(1000);
+    await (committed ? boxes.first() : boxes.last()).uncheck();
+    await p.waitForTimeout(300);
+    await prepare();
+    await button("Commitar").click();
+    await button("Voltar às alterações").click();
+    await modal.waitFor({state:"hidden"});
+    await p.waitForTimeout(300);
+    assert.equal((await calls()).length,1);
+    if (!committed) {
+      await set({tree:"t4"});
+      await boxes.last().check();
+      await p.waitForTimeout(400);
+      await button("Conferir lista").click();
+      return modal.getByText("O conteúdo mudou").waitFor();
+    }
+    // The same file changes again and the dialog opens before the first reading ends.
+    await set({done:[],tree:"t4",holdSnapshot:true,snapshotRelease:undefined});
+    await button("Atualizar árvore e alterações").click();
+    await p.waitForFunction(()=>!!window.shipping.snapshotRelease);
+    await button("Preparar commit").click();
+    await set({holdSnapshot:false});
+    await p.evaluate(()=>window.shipping.snapshotRelease());
+    await p.waitForTimeout(500);
+    assert.doesNotMatch(await modal.innerText(),/O conteúdo mudou/);
+    await button("Commitar").click();
+    await button("Voltar às alterações").waitFor();
+    assert.deepEqual((await calls()).map(c=>[c.tree,c.paths]),[["t1",[tests]],["t4",[tests]]]);
+  });
+  await scenario("183-3 selection changed before the first reading ends",{holdSnapshot:true},async({p,button,modal,calls,set})=>{
+    const box = p.locator(".change-row input").last();
+    await p.waitForTimeout(1000);
+    await p.waitForFunction(()=>!!window.shipping.snapshotRelease);
+    await set({holdSnapshot:false});
+    await box.uncheck();
+    await p.waitForTimeout(300);
+    await p.evaluate(()=>window.shipping.snapshotRelease());
+    await set({tree:"t4"});
+    await box.check();
+    await p.waitForTimeout(400);
+    await button("Conferir lista").click();
+    await modal.getByText("O conteúdo mudou").waitFor();
+    assert.deepEqual(await calls(),[]);
+    await button(accept).click();
+    await button("Commitar").click();
+    await button("Voltar às alterações").waitFor();
+    assert.deepEqual((await calls()).map(c=>c.tree),["t4"]);
+  });
+  await scenario("183-4 listed file no longer in the commit",{},async({p,button,modal,calls,set})=>{
+    const box = p.locator(".change-row input").last();
+    await p.waitForTimeout(1000);
+    const toggle = async gone => {
+      await box.uncheck();
+      await p.waitForTimeout(300);
+      await set({gone});
+      await box.check();
+      await p.waitForTimeout(400);
+    };
+    await toggle([tests]);
+    await button("Conferir lista").click();
+    await modal.getByText("O conteúdo mudou").waitFor();
+    await button(accept).click();
+    await button("Cancelar").click();
+    // Once accepted, the same absence is not a change. The return of the content is.
+    await toggle([tests]);
+    await button("Preparar commit").waitFor();
+    await toggle([]);
+    await button("Conferir lista").waitFor();
+    assert.deepEqual(await calls(),[]);
+  });
   await scenario("08-N2 outside edit warns before the commit",{},async({button,modal,calls,set})=>{
     await set({tree:"t2"});
     await button("Preparar commit").click();

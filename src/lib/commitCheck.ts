@@ -14,6 +14,12 @@ export type SnapshotReading = { tree: string; files: SnapshotFile[] };
 export const contentChanged = (known: ReadonlyMap<string, string>, files: SnapshotFile[]) =>
   files.some(({ path, id }) => known.has(path) && known.get(path) !== id);
 
+/** A leitura com os arquivos escolhidos já conhecidos que não entram mais no commit (id vazio). */
+export const selectedFiles = (known: ReadonlyMap<string, string>, files: SnapshotFile[], selected: string[]): SnapshotFile[] => {
+  const read = new Set(files.map(f => f.path));
+  return [...files, ...selected.filter(path => known.has(path) && !read.has(path)).map(path => ({ path, id: "" }))];
+};
+
 export type CommitCheck = {
   /** O que o Git mostra agora. */
   changes: Change[];

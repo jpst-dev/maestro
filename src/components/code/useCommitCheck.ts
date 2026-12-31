@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FileStat, LocalStats } from "../../lib/changes";
 import type { Change } from "../../lib/code";
-import { commitArgs, commitBlock, commitPaths, contentChanged, followList, sameTotals, type Snapshot, type SnapshotFile, type SnapshotReading } from "../../lib/commitCheck";
+import { commitArgs, commitBlock, commitPaths, contentChanged, followList, sameTotals, selectedFiles, type Snapshot, type SnapshotFile, type SnapshotReading } from "../../lib/commitCheck";
 import { invoke } from "../../lib/diagnostics";
 
 export type CheckMemory = {
@@ -18,6 +18,13 @@ export type CheckMemory = {
 function remember(memory: CheckMemory, files: SnapshotFile[]) {
   memory.contents ??= new Map();
   for (const { path, id } of files) memory.contents.set(path, id);
+}
+
+/** Os arquivos que entraram no commit recomeçam. Os que ficaram de fora mantêm a referência. */
+function forget(memory: CheckMemory, files: SnapshotFile[]) {
+  const done = new Set(files.map(f => f.path));
+  // Um mapa novo: uma leitura iniciada antes do commit não devolve o que saiu.
+  memory.contents = new Map([...memory.contents ?? []].filter(([path]) => !done.has(path)));
 }
 
 type Options = {
@@ -65,20 +72,26 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
     }
     if (!memory.refused) memory.reviewed = changes;
     let live = true;
+    const known = memory.contents ??= new Map();
+    // Uma leitura descartada ainda serve de primeira referência para os arquivos que ninguém leu.
+    const discard = (files: SnapshotFile[] = []) => {
+      if (memory.contents === known) remember(memory, files.filter(f => !known.has(f.path)));
+    };
     const load = async () => {
       const reading = await invoke<SnapshotReading>("ship_snapshot", read);
-      if (!live) return;
+      if (!live) return discard(reading?.files);
       if (!reading?.tree) throw new Error("o Git não respondeu");
-      const { tree, files } = reading;
+      const { tree } = reading;
+      const files = selectedFiles(known, reading.files, read.paths ?? changes.map(c => c.path));
       // Lidos antes da árvore, os totais da janela só servem se ainda forem os mesmos depois dela.
       const same = !shown || sameTotals(shown, (await invoke<LocalStats>("git_local_stats", { root })).files);
-      if (!live) return;
+      if (!live) return discard(reading.files);
       if (!same && memory.refused) throw new Error("os arquivos mudaram durante a leitura");
       const previous = memory.baseline;
       // Depois de uma recusa, a árvore lida só vale quando a pessoa a aceitar.
       if (!memory.refused) {
         const moved = memory.touched && ((previous && (previous.selection !== selection || tree !== previous.tree)) ||
-          contentChanged(memory.contents ?? new Map(), files));
+          contentChanged(known, files));
         if (!same || moved) {
           refuse(memory);
           void onRefresh();
@@ -110,5 +123,6 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
       next(n => n + 1);
     },
     retry: () => next(n => n + 1),
+    committed: () => forget(memory, result?.files ?? []),
   };
 }

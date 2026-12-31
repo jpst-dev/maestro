@@ -63,9 +63,10 @@ class CommentWidget extends WidgetType {
     box.setAttribute("aria-label", `Comentário na linha ${this.c.line}`);
     const head = el("div", "cm-review-head", this.c.draft ? `Seu comentário · linha ${this.c.line}` : `Linha ${this.c.line} · na revisão`);
     box.append(head);
-    // Antes de substituir o widget, mantenha o teclado na mesma leitura.
+    // Antes de substituir o widget, mantenha o teclado na mesma leitura. No editor, fora
+    // do texto: uma segunda pressão da mesma tecla não pode alterar o arquivo.
     const act = (action: () => void) => {
-      const parent = wrap.closest<HTMLElement>(".diff-scroll") ?? wrap.closest<HTMLElement>(".cm-content");
+      const parent = wrap.closest<HTMLElement>(".diff-scroll") ?? wrap.closest<HTMLElement>(".cm-scroller");
       if (box.contains(document.activeElement) && parent?.getClientRects().length && !parent.closest("[inert]")) {
         parent.focus({preventScroll:true});
       }
