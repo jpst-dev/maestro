@@ -68,6 +68,7 @@ import {
   GitCompare,
   Maximize2,
   MessageSquare,
+  MessageSquareText,
   MessageSquareReply,
   Minimize2,
   PanelLeftClose,
@@ -82,7 +83,7 @@ import {
   Search,
   SquareKanban,
   Kanban, Activity, CirclePause, CodeXml,
-  SquarePen,
+  Columns2, WrapText, ArrowUpRight, MessageSquarePlus, SquarePen,
   Settings,
   Trash2,
   X,
@@ -110,6 +111,10 @@ export const CodeIcon = make(Code);
 export const FilesIcon = make(Files);
 export const ChangesIcon = make(GitCompare);
 export const SearchIcon = make(Search);
+export const CompareIcon = make(Columns2);
+export const WrapIcon = make(WrapText);
+export const OpenCenterIcon = make(ArrowUpRight, 14);
+export const AddCommentIcon = make(MessageSquarePlus, 14);
 export const NewTaskIcon = make(SquarePen);
 export const AutomationIcon = make(Workflow);
 export const BoardIcon = make(SquareKanban);
@@ -126,6 +131,7 @@ export const CopyIcon = make(Copy, 14);
 export const LinkIcon = make(ExternalLink, 14);
 export const ChainIcon = make(Link2, 14);
 export const RefreshIcon = make(RotateCw);
+export const NoteIcon = make(MessageSquareText, 14);
 export const CommentIcon = make(MessageSquare, 12);
 /** Faixa "N comentários a resolver" do cartão. */
 export const ThreadIcon = make(MessageSquare, 14);

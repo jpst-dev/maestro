@@ -54,6 +54,8 @@ import { findLocalUrls } from "./lib/browser";
 import type { FileRequest, FileTab } from "./components/code/CodePanel";
 import { TaskHeader } from "./components/TaskHeader";
 import { TaskTabs, ToolTabs } from "./components/TaskTabs";
+import { explicitBase } from "./lib/baseNotice";
+import { diffTab } from "./lib/changes";
 import { addShell, centerTabs, cycleTab, dropShell as withoutShell, NEW_CENTER, parseShellId, revealEditor, selectTab, selectTool, shellId, type Center, type Place, type Tool } from "./lib/centerTabs";
 import { deliverySteps, type Step } from "./lib/deliverySteps";
 import { taskState } from "./lib/taskState";
@@ -1855,7 +1857,7 @@ export default function App() {
       if (!area || area.dataset.sessionId !== id || area.closest("[inert]") || document.querySelector("dialog[open], .popover")) return;
       if (document.activeElement !== before && document.activeElement !== document.body) return;
       const section = area.querySelector<HTMLElement>(".session-center:not([inert])");
-      const field = section?.querySelector<HTMLElement>(".chat-composer:not([data-locked]) textarea, .session-editor:not([hidden]) .code-editor .cm-content");
+      const field = section?.querySelector<HTMLElement>(".chat-composer:not([data-locked]) textarea, .session-editor:not([hidden]) .code-mount:not([hidden]) .code-editor .cm-content, .session-editor:not([hidden]) .diff-scroll");
       const input = section?.querySelector<HTMLElement>(".terminal-stack:not([inert]) .terminal-host:not([style*='none']) .xterm-helper-textarea");
       const target = section?.querySelector<HTMLElement>("[data-inspection]") ??
         (field?.getClientRects().length ? field : input?.getClientRects().length ? input : section?.querySelector<HTMLElement>(".session-tab [aria-selected=true]"));
@@ -1920,12 +1922,21 @@ export default function App() {
     dropShell(id, n);
   };
   const closeTab = (id: string, tab: Place) => {
+    if (tab.startsWith("diff:")) {
+      patchCenter(id, c => {
+        const diffs = c.diffs?.filter(d => d !== tab) ?? [];
+        const next = c.active === tab ? selectTab(c, diffs[diffs.length - 1] ?? "agent") : c;
+        return { ...next, diffs };
+      });
+      if (currentTab === tab) focusCenter(id);
+      return;
+    }
     if (tab.startsWith("sh:")) return closeShell(id, Number(tab.slice(3)));
     if (tab.startsWith("file:")) requestFile(id, tab.slice(5), "close");
   };
   const closeCurrent = (id: string) => {
     if (covered) return toggleDetails();
-    if (currentTab.startsWith("file:") || currentTab.startsWith("sh:")) return closeTab(id, currentTab);
+    if (currentTab.startsWith("diff:") || currentTab.startsWith("file:") || currentTab.startsWith("sh:")) return closeTab(id, currentTab);
     closeSession(id);
   };
 
@@ -2040,6 +2051,7 @@ export default function App() {
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented && e.code === "KeyP") return;
       const action = matchShortcut(e, isMac, !!(e.target as Element | null)?.closest?.(".xterm"));
       // A busca vale também nas Configurações, mas nunca por cima de outro diálogo.
       if (action?.type === "search") {
@@ -2047,7 +2059,7 @@ export default function App() {
         if (!onboardingOpen && !document.querySelector("dialog[open]")) setPaletteOpen(true);
         return;
       }
-      if (!action || anyDialog || document.querySelector(".incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
+      if (!action || anyDialog || document.querySelector(".changes-modal[open], .incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
       if (settingsOpen && !(overlayOpen && action.type === "toggle-sidebar" && !document.querySelector("dialog[open], [role=alertdialog], .popover"))) return;
       e.preventDefault();
       if (view === "review" || view === "automations") {
@@ -3036,7 +3048,7 @@ export default function App() {
               openMode(maestro.session.id, "chat");
             }} />
           )}
-          <div ref={setEditorHost} className="session-editor" hidden={!currentTab.startsWith("file:")} />
+          <div ref={setEditorHost} className="session-editor" hidden={!currentTab.startsWith("file:") && !currentTab.startsWith("diff:")} />
           </div>
           {current && currentProject && !current.opening && (
             <aside className="details session-side" aria-label={pdd ? "Ferramentas do PDD" : "Ferramentas da tarefa"}
@@ -3068,6 +3080,23 @@ export default function App() {
                   sessionId={current.id}
                   root={current.cwd}
                   editorHost={editorHost}
+                  center={currentTab}
+                  wide={wide && center.tool === "changes"}
+                  base={currentCr?.targetBranch ?? explicitBase(current) ?? null}
+                  onCenter={reading => {
+                    const tab = diffTab(reading);
+                    if (toolOverlay.current) setDetailsOpen(false);
+                    patchCenter(current.id, c => ({
+                      ...selectTab(c, tab), diffs: Array.from(new Set([...(c.diffs ?? []), tab])),
+                    }));
+                    focusCenter(current.id);
+                  }}
+                  backLabel={current.status === "paused" ? "Voltar à sessão" : isCodex(current) ? "Voltar ao Terminal" : "Voltar ao Chat"}
+                  onBack={() => {
+                    if (current.status === "paused" || isCodex(current)) openTab(current.id, "agent");
+                    else openMode(current.id, "chat");
+                    focusCenter(current.id);
+                  }}
                   centerSelection={taskPage && !covered ? `${center.selection}:${current.view ?? "terminal"}` : null}
                   visible={taskPage && panelOpen && center.tool === "changes"}
                   onFind={() => findFile(current.id)}

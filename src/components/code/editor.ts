@@ -1,5 +1,6 @@
-import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state";
+import { Compartment, EditorState, Prec, type Extension, type Text } from "@codemirror/state";
 import {
+  gutter, GutterMarker,
   crosshairCursor,
   drawSelection,
   EditorView,
@@ -14,7 +15,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { getChunks, unifiedMergeView } from "@codemirror/merge";
+import { type Chunk, getOriginalDoc, getChunks, unifiedMergeView } from "@codemirror/merge";
 import { tags as t } from "@lezer/highlight";
 import { languageFileName } from "../../lib/code";
 
@@ -72,7 +73,20 @@ export const diffSlot = new Compartment();
 
 /** Base do editor, comum a todos os arquivos. */
 export function baseExtensions(onSave: () => void, onChange: (doc: Text) => void): Extension[] {
+  // O comentário pode devolver o foco enquanto a tecla ainda está pressionada.
+  // Só o código que recebeu o primeiro keydown pode aceitar suas repetições.
+  const held = new Set<string>();
   return [
+    Prec.highest(EditorView.domEventHandlers({
+      keydown(event, view) {
+        if (view.state.readOnly || event.isComposing || event.keyCode === 229) return false;
+        const key = event.code || event.key;
+        if (!event.repeat) held.add(key);
+        return !held.has(key);
+      },
+      keyup(event) { held.delete(event.code || event.key); },
+      blur() { held.clear(); },
+    })),
     lineNumbers(),
     foldGutter(),
     highlightSpecialChars(),
@@ -125,6 +139,7 @@ export function diffExtension(original: string): Extension {
 export function cardExtensions(): Extension[] {
   return [
     lineNumbers(),
+    highlightActiveLineGutter(),
     highlightSpecialChars(),
     syntaxHighlighting(highlight, { fallback: true }),
     EditorState.readOnly.of(true),
@@ -134,6 +149,80 @@ export function cardExtensions(): Extension[] {
     EditorView.theme({ "&": { height: "auto" }, ".cm-scroller": { overflowX: "auto" }, ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "transparent" } }, { dark: true }),
     languageSlot.of([]),
   ];
+}
+
+// A lacuna em Antes não é uma anotação. Uma inserção no início precede
+// inclusive a primeira linha. Num bloco desigual, limite ao fim do trecho.
+export function gapLine(before: Text, after: Text, chunks: readonly Chunk[], number: number) {
+  const at = after.line(number).from;
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (at < chunk.fromB) break;
+    if (at < chunk.toB) {
+      if (chunk.fromA === chunk.toA) return chunk.fromA ? before.lineAt(chunk.fromA - 1).number : 0;
+      const first = before.lineAt(chunk.fromA).number;
+      const last = before.lineAt(chunk.endA).number;
+      return Math.min(last, first + number - after.lineAt(chunk.fromB).number);
+    }
+    offset = chunk.toA - chunk.toB;
+  }
+  return before.lineAt(at + offset).number;
+}
+
+/** Numeração da versão anterior. Nas inserções só a coluna nova tem número. */
+export function originalLine(state: EditorState, line: number) {
+  const at = state.doc.line(line).from;
+  const chunks = getChunks(state)?.chunks ?? [];
+  let lo = 0, hi = chunks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (chunks[mid].fromB <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  if (!lo) return line;
+  const previous = chunks[lo - 1];
+  if (at < previous.toB) return null;
+  const original = getOriginalDoc(state);
+  const pos = at - previous.toB + previous.toA;
+  return pos > original.length ? null : original.lineAt(pos).number;
+}
+
+class BeforeNumber extends GutterMarker {
+  constructor(readonly n: number) { super(); }
+  eq(other: BeforeNumber) { return other.n === this.n; }
+  toDOM() { return document.createTextNode(String(this.n)); }
+}
+
+export const beforeNumbers = gutter({
+  class: "before-numbers",
+  lineMarker(view, line) {
+    const n = originalLine(view.state, view.state.doc.lineAt(line.from).number);
+    return n === null ? null : new BeforeNumber(n);
+  },
+  widgetMarker(view, _widget, block) {
+    const chunk = getChunks(view.state)?.chunks.find(c => c.fromB === block.from && c.fromA < c.toA);
+    return chunk ? new BeforeNumber(getOriginalDoc(view.state).lineAt(Math.min(chunk.fromA, getOriginalDoc(view.state).length)).number) : null;
+  },
+});
+
+/** Primeiro trecho com três linhas de contexto de cada lado. */
+export function firstHunk(state: EditorState) {
+  const chunks = getChunks(state)?.chunks;
+  if (!chunks?.length) return null;
+  const before = getOriginalDoc(state), after = state.doc;
+  const start = chunks[0];
+  const from = (doc: Text, pos: number) => Math.max(1, doc.lineAt(Math.min(pos, doc.length)).number - 3);
+  const end = (doc: Text, pos: number) => Math.min(doc.lines, (pos ? doc.lineAt(Math.min(doc.length,pos-1)).number : 0) + 3);
+  let last = start;
+  for (const next of chunks.slice(1)) {
+    if (from(after, next.fromB) > end(after, last.toB) + 1) break;
+    last = next;
+  }
+  const a = from(before,start.fromA), b = from(after,start.fromB);
+  const count = (doc: Text, pos: number, first: number) =>
+    Math.min(end(doc,pos), doc.lines - Number(!doc.line(doc.lines).length)) - first + 1;
+  const label = `@@ −${a},${count(before,last.toA,a)} +${b},${count(after,last.toB,b)} @@`;
+  return {label, line: after.lineAt(Math.min(after.length, Math.max(0,start.toB-1))).number};
 }
 
 export const cardDiff = (original: string): Extension =>

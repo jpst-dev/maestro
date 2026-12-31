@@ -70,18 +70,20 @@ export function TaskTabs({ session, tabs, active, files, opinionPending, pdd, on
       <div className="session-strip" role="tablist" aria-label="Abas da sessão" ref={strip} onKeyDown={moveFocus}>
         {tabs.map(tab => {
           const file = tab.startsWith("file:") ? files.find(f => f.path === tab.slice(5)) : undefined;
+          const diff = tab.startsWith("diff:") ? tab.slice(tab.indexOf(":", 5) + 1) : "";
+          const comparison = tab.startsWith("diff:committed:") ? "Na branch" : "Local";
           const shell = tab.startsWith("sh:");
-          const name = file ? baseName(file.path) : shell ? `Terminal ${tab.slice(3)}`
+          const name = diff ? baseName(diff) : file ? baseName(file.path) : shell ? `Terminal ${tab.slice(3)}`
             : tab === "opinion" ? "Opinião" : tab === "score" ? "Andamento" : agent;
-          const icon = file ? <SourceFileIcon /> : shell ? <TerminalIcon /> : tab === "opinion" ? <ChatIcon />
+          const icon = diff ? <DiffIcon /> : file ? <SourceFileIcon /> : shell ? <TerminalIcon /> : tab === "opinion" ? <ChatIcon />
             : tab === "score" ? <ProgressIcon /> : pdd ? <Ponto size={19} /> : isCodex(session) ? <CodexMark size={16} /> : <span aria-hidden="true" className="session-star">✳</span>;
           const selected = active === tab;
-          const closable = shell || !!file;
+          const closable = shell || !!file || !!diff;
           return (
             <div key={tab} className="session-tab" data-selected={selected || undefined} data-preview={file?.preview || undefined}
               onMouseDown={e => { if (closable && e.button === 1) { e.preventDefault(); onClose(tab); } }}>
               <button type="button" role="tab" data-tab={tab} aria-selected={selected} tabIndex={selected ? 0 : -1}
-                data-tip={file ? file.path + (file.preview ? " · Clique duas vezes para manter aberto" : "") : name}
+                aria-label={diff ? `${diff} · ${comparison}` : undefined} data-tip={diff ? `${diff} · ${comparison}` : file ? file.path + (file.preview ? " · Clique duas vezes para manter aberto" : "") : name}
                 onClick={() => onSelect(tab)} onDoubleClick={() => file && onPin(file.path)}>
                 {icon}<span className="session-label">{name}</span>
                 {tab === "agent" && !pdd && session.status === "working" && <span className="session-busy" role="img" aria-label="Trabalhando" />}
@@ -91,7 +93,7 @@ export function TaskTabs({ session, tabs, active, files, opinionPending, pdd, on
                 {file?.dirty && <span className="tab-dirty" role="img" aria-label="Alterações não salvas" />}
               </button>
               {closable && (
-                <button type="button" className="icon-btn" aria-label={`Fechar ${file?.path ?? name}`} data-tip={`Fechar ${name}`} onClick={() => onClose(tab)}>
+                <button type="button" className="icon-btn" aria-label={`Fechar ${diff ? `${diff} · ${comparison}` : file?.path ?? name}`} data-tip={`Fechar ${name}`} onClick={() => onClose(tab)}>
                   <CloseIcon />
                 </button>
               )}

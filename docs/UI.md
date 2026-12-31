@@ -281,10 +281,23 @@ A lista de elementos que recebem o hover padrão fica no começo de
   a ação fica no menu da sessão. Preserve os terminais montados ao navegar.
   O Tab da interface passa pelo xterm sem cair na entrada. Com foco explícito
   no terminal, Tab, Shift+Tab e Ctrl+K continuam no shell.
-- **Alterações** mantém Alterados (arquivos com caixas de seleção) e Todos
-  (busca e árvore) no painel direito. Empilhe a lista e as diferenças
-  (`DiffCard`) até 650 px de painel. O editor abre no centro. A entrega
-  continua embaixo (`ShipFooter`) com mensagem, “Só commit” e “Abrir MR” ou
+- **Alterações** separa a leitura da seleção para entrega. Em Alterados, só
+  Locais tem caixas. Na branch compara commits desde o ancestral da base
+  verificada e é somente leitura. Um mesmo caminho pode ter dois diffs e uma
+  única edição. Mostre totais apenas com todas as contagens disponíveis.
+  Todos traz a árvore, busca (Ctrl+P no painel) e inclusão optativa de ignorados.
+  - Empilhe lista e mini ao lado da sessão. Com leitura ou edição no centro,
+    deixe a lista ocupar a altura disponível. No ampliado, coloque a lista
+    de 28% (274 a 345 px por padrão) à esquerda. A divisória aceita setas
+    de 16 px e Shift de 64 px. Até 340 px de painel, use linhas compactas.
+  - O mini quebra linhas. Centro e ampliado permitem comparar lado a lado
+    quando há duas versões. O editor mantém a alteração ao mudar de lugar.
+    Ctrl+S grava somente no editor. Antes de fechar uma aba suja, ofereça
+    cancelar, descartar ou salvar e fechar. Preserve o texto em conflito.
+  - Comentários são locais por arquivo e linha. Guardar ou revisar não envia.
+    Mandar agora inclui os guardados. O envio direto explícito mantém as
+    restrições da sessão e só remove as versões enviadas com sucesso.
+  - A entrega continua embaixo (`ShipFooter`) com mensagem, “Só commit” e “Abrir MR” ou
   “Commit e push”. Nada é commitado sem a conferência do conteúdo
   (`useCommitCheck`): enquanto ela lê, falha ou fica velha, o botão não age. A
   recusa do commit e o envio que falhou ficam no estado do painel (`PanelState`):

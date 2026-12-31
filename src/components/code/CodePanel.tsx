@@ -6,7 +6,6 @@ import { terminalLaunch } from "../../lib/terminals";
 import { Transaction, type Text, type TransactionSpec } from "@codemirror/state";
 import {
   baseName,
-  CHANGE_LABEL,
   changedDirs,
   changesNotice,
   detectEol,
@@ -20,7 +19,7 @@ import {
   type Encoding,
   type FileContent,
 } from "../../lib/code";
-import { ChevronIcon, CloseIcon, RefreshIcon } from "../Icons";
+import { ChevronIcon, CloseIcon, FolderIcon, NoteIcon, RefreshIcon, SearchIcon, SourceFileIcon, WarnIcon } from "../Icons";
 import { commentExtension, setComments, type CommentHandlers, type LineComment } from "./comments";
 import { DiffCard } from "./DiffCard";
 import { ShipDialog, type ShipProps } from "./ShipDialog";
@@ -31,7 +30,11 @@ import { clamp, loadNumber, startDrag } from "../../lib/layout";
 import { useFileDrop } from "../../lib/drop";
 import { baseExtensions, diffExtension, diffSlot, EditorState, EditorView, languageFor, languageSlot } from "./editor";
 import { canReplace, fileWriter } from "../../lib/editorSync";
-import { uncollapseUnchanged } from "@codemirror/merge";
+import { ChangesList } from "./ChangesList";
+import { ChangesReview, DraftRecovery } from "./ChangesReview";
+import { cancelDraft, keepDraft, leaveBlankDrafts, beginReview, finishReview, diffTab, pickedPaths, sessionChanges, type Reading, type ReviewState,
+  type FileStat, type LocalNote, type CommittedList, type LocalStats } from "../../lib/changes";
+import type { Place } from "../../lib/centerTabs";
 
 type OpenFile = {
   path: string;
@@ -57,7 +60,16 @@ type OpenFile = {
 };
 
 /** Estado do painel de cada sessão, mantido ao trocar de aba. */
-type PanelState = {
+type PanelState = ReviewState & {
+  reading: Reading | null;
+  expandedBranch?: boolean;
+  repository: Change[];
+  prefix: string;
+  stats: FileStat[];
+  positions: Map<string, {top?:number}>;
+  wrap: boolean;
+  split?: boolean;
+  nextNote: number;
   children: Map<string, DirEntry[]>;
   expanded: Set<string>;
   tabs: OpenFile[];
@@ -77,10 +89,8 @@ type PanelState = {
   refused: boolean;
   /** Commit feito cujo envio falhou. */
   pending: PendingPush | null;
-  /** Comentários de revisão (guardados e rascunhos), de todos os arquivos. */
-  comments: (ReviewComment & { draft?: boolean; fromDiff: boolean })[];
   /** Chamados pelo editor; trocados a cada montagem do painel. */
-  handlers: { save: () => void; change: (doc: Text) => void; comments: (diffPath?: string) => CommentHandlers };
+  handlers: { sync?: () => void; save: () => void; change: (doc: Text) => void; comments: (diffPath?: string) => CommentHandlers };
   /** Diferenças na tela, por arquivo. */
   cards: Map<string, EditorView>;
   /** Estado atual do editor de um arquivo (o mostrado vive na view, não na aba). */
@@ -99,7 +109,8 @@ function panelOf(id: string, mode: PanelState["mode"] = "changes"): PanelState {
       active: null,
       mode,
       showIgnored: false,
-      changes: [],
+      changes: [], repository: [], prefix: "", stats: [], reading: null,
+      positions: new Map(), wrap: true, nextNote: 1,
       off: new Set(),
       message: null,
       touched: false,
@@ -110,7 +121,7 @@ function panelOf(id: string, mode: PanelState["mode"] = "changes"): PanelState {
       handlers: {
         save: () => {},
         change: () => {},
-        comments: () => ({ read: () => "", add: () => {}, keep: () => {}, send: () => {}, cancel: () => {}, remove: () => {}, edit: () => {}, type: () => {}, blocked: () => null }),
+        comments: () => ({ sending: false, read: () => "", add: () => {}, keep: () => {}, send: () => {}, cancel: () => {}, remove: () => {}, edit: () => {}, type: () => {}, blocked: () => null }),
       },
       live: (tab) => tab.state,
     };
@@ -153,7 +164,7 @@ export async function saveUnsaved(id: string, root: string) {
   }
 }
 
-const ROW = 24;
+const ROW = 29;
 
 /** Largura da coluna de arquivos, igual em todas as tarefas. */
 const SIDE = { min: 200, max: 480, initial: 256 };
@@ -164,6 +175,12 @@ export type FileRequest = { path: string; action: "select" | "pin" | "close"; n:
 
 type Props = {
   editorHost: HTMLElement;
+  center: Place;
+  wide: boolean;
+  base: string | null;
+  onCenter: (reading: Reading) => void;
+  onBack: () => void;
+  backLabel: string;
   centerSelection: string | null;
   fileRequest: FileRequest | null;
   onFind: () => void;
@@ -189,12 +206,25 @@ type Props = {
  * Aba Alterações da tarefa. "Alterados" mostra a diferença de cada arquivo, com
  * comentário na linha e a entrega no rodapé; "Todos", a árvore e o editor.
  */
-export default function CodePanel({ sessionId, root, searchSignal, openRequest, changesRequest = 0, visible, editorHost, centerSelection, fileRequest, onFind, onFiles, onChanges, ship }: Props) {
+export default function CodePanel({ sessionId, root, center, wide, base, onCenter, onBack, backLabel, searchSignal, openRequest, changesRequest = 0, visible, editorHost, centerSelection, fileRequest, onFind, onFiles, onChanges, ship }: Props) {
   const panel = panelOf(sessionId, ship ? "changes" : "files");
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [problem, setProblem] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
 
+  const [mount] = useState(() => document.createElement("div"));
+  const wideHost = useRef<HTMLDivElement>(null);
+  const [editingWide, setEditingWide] = useState(false);
+  const [lineTarget, setLineTarget] = useState<{path:string; line:number}>();
+  const centerReading: Reading | null = center.startsWith("diff:") ? {
+    source: center.startsWith("diff:local:") ? "local" : "committed",
+    path: center.slice(center.indexOf(":",5)+1),
+  } : null;
+  const centerFile = center.startsWith("file:") ? center.slice(5) : null;
+  const centered = !wide && !!(centerReading || centerFile);
+  const editing = wide && editingWide;
+  const currentContext = useRef(0);
+  const dirReads = useRef(new Map<string, object>());
   const viewRef = useRef<EditorView | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   /** Arquivo mostrado no editor agora (o estado dele vive na view). */
@@ -202,20 +232,59 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   const revealFile = useRef(false);
   const opening = useRef<{ path: string } | null>(null);
   // Uma leitura antiga não deve selecionar o arquivo depois de outra escolha.
-  useLayoutEffect(() => () => { opening.current = null; }, [visible, centerSelection, panel]);
+  useLayoutEffect(() => () => { opening.current = null; }, [visible, centerSelection, panel, wide, root]);
+  useLayoutEffect(() => () => {
+    currentContext.current++;
+    dirReads.current.clear();
+  }, [root, panel]);
+  useLayoutEffect(() => {
+    if (!wide) {
+      setEditingWide(false);
+      if (centerFile && panel.tabs.some(t => t.path === centerFile) && panel.active !== centerFile) {
+        panel.active = centerFile;
+        bump();
+      }
+    }
+  }, [wide, centerFile, panel]);
+  useLayoutEffect(() => {
+    const target = editing ? wideHost.current : editorHost;
+    if (!target) return;
+    mount.className = "code-mount";
+    target.appendChild(mount);
+    viewRef.current?.requestMeasure();
+    return () => mount.remove();
+  }, [editing, editorHost, mount]);
+  useLayoutEffect(() => {
+    if (centerReading && !wide) panel.reading = centerReading;
+  }, [center, wide]);
+  useLayoutEffect(() => {
+    mount.hidden = !editing && !centerFile;
+  }, [mount, editing, centerFile]);
   const stateOf = (tab: OpenFile) => (shownRef.current === tab && viewRef.current ? viewRef.current.state : tab.state);
   panel.live = stateOf;
 
   const activeTab = panel.tabs.find((t) => t.path === panel.active) ?? null;
+  const closeDialog = useRef<HTMLDialogElement>(null);
+  const [savingClose, setSavingClose] = useState(false);
+  useLayoutEffect(() => {
+    const dialog = closeDialog.current;
+    if (!dialog || (!centerFile && !editing)) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [closing, activeTab, editing, centerFile]);
 
   // ---------- Árvore ----------
 
   const loadDir = useCallback(
     async (dir: string) => {
+      const ticket = {};
+      dirReads.current.set(dir, ticket);
       try {
         const list = await invoke<DirEntry[]>("fs_list_dir", { root, dir, showIgnored: panel.showIgnored });
+        if (dirReads.current.get(dir) !== ticket) return;
         panel.children.set(dir, list);
       } catch (e) {
+        if (dirReads.current.get(dir) !== ticket) return;
         panel.children.set(dir, []);
         panel.expanded.delete(dir);
         setProblem(String(e));
@@ -239,23 +308,71 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   const githubUrl = ship?.githubUrl ?? "";
   const gitlabUrl = ship?.gitlabUrl ?? "";
   const refreshChanges = useCallback(async () => {
-    const changes = await invoke<Change[]>("git_changes", { root }).catch(() => null);
-    panel.changesUnavailable = changes === null;
-    if (changes) {
-      if (!sameChanges(panel.changes, changes)) panel.changes = changes;
-      // O arquivo que saiu da lista (commitado ou desfeito) volta marcado se mudar de novo.
-      for (const path of panel.off) if (!changes.some((c) => c.path === path)) panel.off.delete(path);
-      if (!changes.length) panel.touched = false;
+    const ticket = ++currentContext.current;
+    const [changes, stats] = await Promise.all([
+      invoke<Change[]>("git_changes", { root }).catch(() => null),
+      invoke<LocalStats>("git_local_stats", { root }).catch(() => null),
+    ]);
+    if (ticket !== currentContext.current) return;
+    panel.changesUnavailable = !changes || (!!changes.length && !stats);
+    if (changes && !panel.changesUnavailable) {
+      const prefix = stats?.prefix ?? "";
+      const local = sessionChanges(changes, prefix);
+      if (!sameChanges(panel.repository, changes)) panel.repository = changes;
+      if (!sameChanges(panel.changes, local)) panel.changes = local;
+      panel.prefix = prefix;
+      panel.stats = stats?.files ?? [];
+      for (const path of panel.off) if (!local.some(c => c.path === path)) panel.off.delete(path);
+      if (!local.length) panel.touched = false;
+      if (panel.reading?.source === "local" && !local.some(c => c.path === panel.reading?.path)) panel.reading = null;
+      if (!panel.reading && local.length) panel.reading = {source:"local",path:local[0].path};
+      if (panel.expandedBranch === undefined) panel.expandedBranch = !local.length;
     }
-    setRev((n) => n + 1);
+    setRev(n => n + 1);
     bump();
-    if (shipOn) invoke<ShipInfo>("ship_info", { root, githubUrl, gitlabUrl }).then(setInfo, () => {});
+    if (shipOn) invoke<ShipInfo>("ship_info", { root, githubUrl, gitlabUrl }).then(value => {
+      if (ticket === currentContext.current) setInfo(value);
+    }, () => {});
   }, [root, panel, shipOn, githubUrl, gitlabUrl]);
 
   useEffect(() => {
     if (!panel.children.has("")) loadDir("");
     refreshChanges();
   }, [panel, loadDir, refreshChanges]);
+
+  const branch = ship?.branch;
+  // Uma atualização de fundo não muda a identidade da comparação.
+  const scope = JSON.stringify([sessionId, root, base, branch]);
+  const [comparison, setComparison] = useState<{scope:string; rev:number; list?:CommittedList; error?:string}>();
+  const showBranch = !!branch && ((visible && panel.mode === "changes") || centerReading?.source === "committed");
+  useEffect(() => {
+    if (!showBranch || !branch || rev === 0) {
+      setComparison(undefined);
+      return;
+    }
+    setComparison(previous => previous?.scope === scope ? previous : undefined);
+    let live = true;
+    void invoke<CommittedList>("git_committed_changes", {root, base, branch}).then(list => {
+      if (!live) return;
+      if (list.revision.branch !== branch || (base && list.revision.base !== base)) throw new Error("A branch mudou.");
+      setComparison({scope, rev, list});
+      if (panel.changesUnavailable === false && !panel.changes.length && list.files.length && !panel.reading) {
+        panel.expandedBranch = true;
+        panel.reading = {source:"committed",path:list.files[0].path};
+      }
+    }).catch(() => { if (live) setComparison({scope, rev, error:"Comparação indisponível. Confira a base e atualize."}); });
+    return () => { live = false; };
+  }, [scope, showBranch, rev]);
+  const comparisonHere = showBranch && comparison?.scope === scope ? comparison : undefined;
+  const committed = comparisonHere?.list;
+  const branchNotice = !branch ? "Sessão sem branch." : !comparisonHere ? "Conferindo a base…" : comparisonHere.error;
+  const local = useMemo(() => {
+    const stats = new Map(panel.stats.map(f => [f.path, f]));
+    return panel.changes.map(c => {
+      const f = stats.get(c.path);
+      return f?.status === c.status ? f : {...c,added:null,removed:null};
+    });
+  }, [panel.changes, panel.stats]);
 
   const toggleDir = (path: string) => {
     if (panel.expanded.has(path)) panel.expanded.delete(path);
@@ -326,10 +443,12 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
 
   const save = useCallback(
     async (tab: OpenFile | null, force = false) => {
-      if (!tab || !stateOf(tab) || tab.kind !== "text") return;
+      if (!tab || !stateOf(tab) || tab.kind !== "text" || !tab.dirty) return;
       try {
         await writeTab(root, tab, panel.live, force);
         refreshChanges();
+        bump();
+        return !tab.dirty;
       } catch (e) {
         if (String(e) !== "conflito") setProblem(String(e));
       }
@@ -347,12 +466,19 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       tab.dirty = dirty;
       tab.preview = false;
       bump();
-    }
+    } else if (panel.comments.some(c => !c.fromDiff && c.path === tab.path)) bump();
   };
 
   // ---------- Comentários de revisão ----------
 
-  const [sending, setSending] = useState(false);
+  const modes = useRef<HTMLDivElement>(null);
+  const focusModes = useCallback(() => {
+    const target = modes.current;
+    if (target?.getClientRects().length && !target.closest("[inert]")) target.focus({preventScroll:true});
+  }, []);
+  const focusNote = useRef<string | undefined>(undefined);
+  const noteIcon = useRef<HTMLSpanElement>(null);
+  const sending = !!panel.sending;
   const [notice, setNotice] = useState<string | null>(null);
 
   /** Mostra os comentários de cada arquivo aberto no editor dele. */
@@ -367,68 +493,99 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   // Diferença e editor podem mostrar o mesmo arquivo. O rascunho só tem um campo.
   const commentsOf = (path: string, fromDiff: boolean): LineComment[] => panel.comments
     .filter(c => c.path === path && (!c.draft || c.fromDiff === fromDiff))
-    .map(c => ({ id: c.id, line: c.line, text: c.text, draft: !!c.draft }));
+    .map(c => ({ id: c.id, line: c.line, text: c.text, draft: !!c.draft, snippet:c.snippet }));
   const kept = panel.comments.filter((c) => !c.draft);
 
-  const sendComments = async (list: ReviewComment[]) => {
+  const sendComments = async (list: LocalNote[]) => {
     if (!ship || !list.length) return;
     const why = ship.sendBlocked;
     if (why) {
       setNotice(why);
       return;
     }
-    setSending(true);
+    const batch = beginReview(panel, sessionId, list);
+    if (!batch) return;
+    bump();
     try {
-      await ship.sendToClaude(reviewMessage(list));
-      const sent = new Set(list.map((c) => c.id));
-      panel.comments = panel.comments.filter((c) => !sent.has(c.id));
+      await ship.sendToClaude(reviewMessage(batch.notes));
+      finishReview(panel, batch, true);
       setNotice(`${list.length === 1 ? "Comentário mandado" : `${list.length} comentários mandados`} ao ${ship.agent}.`);
-      syncComments();
+      panel.handlers.sync?.();
     } catch (e) {
+      finishReview(panel, batch, false);
       setProblem(`Não foi possível mandar ao ${ship.agent}: ${String(e)}`);
     }
-    setSending(false);
     bump();
   };
 
+  const checkSnippet = (note: LocalNote) => {
+    const tab = panel.tabs.find(t => t.path === note.path);
+    const doc = note.fromDiff ? panel.cards.get(note.path)?.state.doc : tab && stateOf(tab)?.doc;
+    if (!doc) return undefined;
+    return note.line > doc.lines || doc.line(note.line).text !== note.snippet;
+  };
+  // Ao sair do arquivo, preserve o último aviso até poder conferir a linha de novo.
+  useLayoutEffect(() => {
+    for (const note of panel.comments) {
+      const stale = checkSnippet(note);
+      if (stale !== undefined) note.stale = stale;
+    }
+  });
+  const noteChanged = (note: LocalNote) => checkSnippet(note) ?? note.stale;
+  const detached = panel.comments.filter(note => note.draft && checkSnippet(note) !== false);
   const lineText = (path: string, line: number, fromDiff: boolean) => {
     const tab = panel.tabs.find((t) => t.path === path);
     const doc = (fromDiff && panel.cards.get(path)?.state.doc) || (tab && stateOf(tab)?.doc);
     return doc && line <= doc.lines ? doc.line(line).text : "";
   };
 
+  panel.handlers.sync = () => { syncComments(); bump(); };
   panel.handlers.comments = (diffPath) => ({
+    sending: !!panel.sending,
+    icon: () => noteIcon.current?.firstElementChild?.cloneNode(true),
     add: (line) => {
       const path = diffPath ?? shownRef.current?.path;
       if (!path) return;
       const fromDiff = diffPath !== undefined;
-      panel.comments = panel.comments.filter(c => !(c.draft && !c.text.trim()));
-      const open = panel.comments.find(c => c.draft && c.path === path && c.line === line);
+      panel.comments = leaveBlankDrafts(panel.comments);
+      const snippet = lineText(path, line, fromDiff);
+      const open = panel.comments.find(c => c.draft && c.path === path && c.line === line && c.snippet === snippet);
       if (open) open.fromDiff = fromDiff;
-      else panel.comments.push({ id: `c${Date.now()}`, path, line, text: "", snippet: lineText(path, line, fromDiff), draft: true, fromDiff });
+      else {
+        const id = `c${panel.nextNote++}`;
+        focusNote.current = id;
+        panel.comments.push({ id, version: 0, path, line, text: "", snippet, draft: true, fromDiff });
+      }
       syncComments();
       bump();
+    },
+    takeFocus: id => {
+      if (focusNote.current !== id) return false;
+      focusNote.current = undefined;
+      return true;
     },
     read: id => panel.comments.find(c => c.id === id)?.text ?? "",
     type: (id, text) => {
       const c = panel.comments.find((x) => x.id === id);
-      if (c) c.text = text;
+      if (c) { c.text = text; c.version++; }
     },
     keep: (id, text) => {
       const c = panel.comments.find((x) => x.id === id);
-      if (!c) return;
-      Object.assign(c, { text: text.trim(), draft: false, snippet: lineText(c.path, c.line, c.fromDiff) || c.snippet });
+      if (!c?.draft || !text.trim()) return;
+      const kept = keepDraft(c, text);
+      panel.comments = panel.comments.flatMap(note => note === c ? kept ?? [] : note);
       syncComments();
       bump();
     },
     send: (id, text) => {
       const c = panel.comments.find((x) => x.id === id);
-      if (!c) return;
-      Object.assign(c, { text: text.trim(), draft: false });
+      if (!c?.draft || panel.sending || !text.trim() || ship?.sendBlocked) return;
+      Object.assign(c, { text: text.trim(), draft: false, version:c.version + 1, previous:undefined });
+      syncComments();
       void sendComments(panel.comments.filter((x) => !x.draft));
     },
     cancel: (id) => {
-      panel.comments = panel.comments.filter((c) => c.id !== id);
+      panel.comments = panel.comments.flatMap(note => note.id === id && note.draft ? cancelDraft(note) ?? [] : note);
       syncComments();
       bump();
     },
@@ -440,6 +597,9 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     edit: (id) => {
       const c = panel.comments.find((x) => x.id === id);
       if (!c) return;
+      focusNote.current = id;
+      c.previous = {text:c.text, version:c.version};
+      c.version++;
       c.draft = true;
       c.fromDiff = diffPath !== undefined;
       syncComments();
@@ -448,41 +608,34 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     blocked: () => (ship ? ship.sendBlocked : "Indisponível."),
   });
 
-  /** Mostra a diferença do arquivo; com a linha, rola até ela. */
-  const goToDiff = (path: string, line?: number) => {
+  const selectReading = (reading: Reading, line?: number) => {
     opening.current = null;
+    panel.reading = reading;
     panel.mode = "changes";
+    setEditingWide(false);
     setQuery("");
+    setLineTarget(line ? {path:reading.path,line} : undefined);
+    if (centered) onCenter(reading);
     bump();
-    requestAnimationFrame(() => {
-      const card = diffsRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
-      card?.scrollIntoView({ block: "start" });
-      const view = panel.cards.get(path);
-      if (!line || !view) return;
-      const at = view.state.doc.line(Math.min(line, view.state.doc.lines)).from;
-      view.dispatch({ effects: uncollapseUnchanged.of(at) });
-      requestAnimationFrame(() => {
-        const { node } = view.domAtPos(at);
-        (node instanceof HTMLElement ? node : node.parentElement)?.scrollIntoView({ block: "center" });
-      });
-    });
   };
+  const goToDiff = (path: string, line?: number) => selectReading({ source:"local", path }, line);
 
   /** Leva até a linha comentada, na diferença ou no editor. */
   const goToComment = async (c: Pick<ReviewComment, "path" | "line">) => {
-    if (panel.changes.some(file => file.path === c.path)) return goToDiff(c.path, c.line);
+    const inEditor = "fromDiff" in c && !c.fromDiff && panel.tabs.some(t => t.path === c.path);
+    if (!inEditor && panel.changes.some(file => file.path === c.path)) return goToDiff(c.path, c.line);
     if (!await openFile(c.path)) return;
     requestAnimationFrame(() => {
       const view = viewRef.current;
       if (!view || shownRef.current?.path !== c.path) return;
-      const line = view.state.doc.line(Math.min(c.line, view.state.doc.lines));
+      if (c.line < 1 || c.line > view.state.doc.lines) return setNotice("A linha não existe mais nesta versão.");
+      const line = view.state.doc.line(c.line);
       view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
     });
   };
 
   /** Mensagem levada do rodapé para o diálogo do PR/MR. */
   const [shipping, setShipping] = useState<string | null>(null);
-  const diffsRef = useRef<HTMLDivElement>(null);
 
   const newState = (text: string, readOnly = false) =>
     EditorState.create({
@@ -518,7 +671,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       }
       if (request !== opening.current) return false;
       panel.active = path;
-      revealFile.current = true;
+      revealFile.current = !wide;
+      if (wide) setEditingWide(true);
       bump();
       return true;
     }
@@ -564,7 +718,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       panel.tabs.splice(at < 0 ? panel.tabs.length : at + 1, 0, tab);
     }
     panel.active = path;
-    revealFile.current = true;
+    revealFile.current = !wide;
+    if (wide) setEditingWide(true);
     bump();
     if (tab.state && tab.kind === "text") {
       const lang = await languageFor(path);
@@ -572,7 +727,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       if (tab.diff) await applyDiff(tab);
       syncComments(tab);
     }
-    return panel.active === path;
+    return opening.current === request && panel.active === path;
   };
 
   const closeTab = (path: string, discard = false) => {
@@ -582,7 +737,8 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     // Uma aba limpa de outro caminho não interfere na leitura pendente.
     if (tab.dirty || opening.current?.path === path) opening.current = null;
     if (tab.dirty && !discard) {
-      revealFile.current = true;
+      revealFile.current = !wide;
+      if (wide) setEditingWide(true);
       panel.active = path;
       setClosing(path);
       bump();
@@ -590,6 +746,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     }
     setClosing(null);
     panel.tabs.splice(index, 1);
+    if (editing && activeTab === tab) setEditingWide(false);
     if (panel.active === path) panel.active = (panel.tabs[index] ?? panel.tabs[index - 1])?.path ?? null;
     bump();
   };
@@ -625,6 +782,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
     shownRef.current = target;
     if (target?.state) {
       view.setState(target.state);
+      syncComments(target);
       view.dispatch({ effects: target.scroll ?? EditorView.scrollIntoView(target.state.selection.main.head) });
     }
   });
@@ -699,6 +857,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<string[]>([]);
+  const [searchError, setSearchError] = useState(false);
   const [searching, setSearching] = useState(false);
   const [pick, setPick] = useState(0);
 
@@ -780,14 +939,15 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
   }, [searchSignal]);
 
   useEffect(() => {
+    setSearchError(false);
+    setResults([]);
     if (!query.trim()) {
-      setResults([]);
       return;
     }
     let stale = false;
     setSearching(true);
     const timer = window.setTimeout(async () => {
-      const found = await invoke<string[]>("fs_find", { root, query }).catch(() => []);
+      const found = await invoke<string[]>("fs_find", { root, query, showIgnored: panel.showIgnored }).catch(() => { if (!stale) setSearchError(true); return []; });
       if (stale) return;
       setResults(found);
       setPick(0);
@@ -797,7 +957,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
       stale = true;
       window.clearTimeout(timer);
     };
-  }, [query, root]);
+  }, [query, root, panel.showIgnored]);
 
   const openResult = async (path: string) => {
     setQuery("");
@@ -815,6 +975,13 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
 
   // Ctrl+P dentro do painel (fora dele o atalho é do terminal).
   const onPanelKey = (e: React.KeyboardEvent) => {
+    if (e.defaultPrevented || (e.target as HTMLElement).closest("textarea,dialog,.cm-review,.ship-footer,.popover")) return;
+    if (editing && activeTab && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyW") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) closeTab(activeTab.path);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyP") {
       e.preventDefault();
       onFind();
@@ -823,33 +990,65 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
 
   // ---------- Divisória entre árvore e editor ----------
 
+  const [sideWidth, setSideWidth] = useState<number | undefined>(() =>
+    loadNumber("changesSideWidth", 0) ? layout.width : undefined);
+  const resize = (value: number) => {
+    layout.width = clamp(value, SIDE.min, SIDE.max);
+    setSideWidth(layout.width);
+  };
+  const persistWidth = () => localStorage.setItem("changesSideWidth", String(layout.width));
   const startResize = (e: React.MouseEvent) => {
-    const start = layout.width;
-    startDrag(
-      e,
-      (dx) => {
-        layout.width = clamp(start + dx, SIDE.min, SIDE.max);
-        bump();
-      },
-      () => localStorage.setItem("changesSideWidth", String(layout.width)),
-    );
+    const start = e.currentTarget.previousElementSibling!.getBoundingClientRect().width;
+    startDrag(e, dx => resize(start + dx), persistWidth);
   };
 
   const changeCount = panel.changes.length;
   const changeNotice = changesNotice(changeCount, panel.changesUnavailable);
   const inChanges = activeTab ? changeOf.get(activeTab.path) : undefined;
   const dirtyTabs = panel.tabs.filter((t) => t.dirty).length;
-  const picked = panel.off.size ? panel.changes.filter((c) => !panel.off.has(c.path)).map((c) => c.path) : null;
+  const picked = pickedPaths(panel.changes, panel.off, panel.prefix);
   const toDiffs = !!ship && panel.mode === "changes";
+  const reading = !wide && centerReading ? centerReading : panel.reading;
+  const historical = reading?.source === "committed";
+  const selected = (historical ? committed?.files : local)?.find(f => f.path === reading?.path);
+  const place = wide ? "wide" : centerReading ? "center" : "mini";
+  const id = reading && `${place}:${diffTab(reading)}`;
+  if (id && !panel.positions.has(id)) panel.positions.set(id, {});
+  const revision = historical ? committed?.revision : undefined;
+  const content = reading && id && selected && !(!historical && panel.changesUnavailable) ?
+    <DiffCard key={revision ? JSON.stringify([scope, id]) : id}
+      root={root} rev={rev} change={selected} place={place} base={base}
+      revision={revision} checking={historical && comparisonHere?.rev !== rev}
+      onReaderLost={focusModes} position={panel.positions.get(id)!}
+      dirty={!historical && !!panel.tabs.find(t => t.path === selected.path)?.dirty}
+      comments={historical ? [] : commentsOf(selected.path, true).filter(c => !detached.some(d => d.id === c.id))}
+      handlers={() => panel.handlers.comments(selected.path)}
+      register={(path, view) => {
+        if (view) panel.cards.set(path,view);
+        else panel.cards.delete(path);
+        if (panel.comments.some(c => c.fromDiff && c.path === path)) bump();
+      }}
+      reveal={lineTarget?.path === selected.path ? lineTarget : undefined}
+      onReveal={() => setLineTarget(undefined)}
+      wrap={panel.wrap} onWrap={() => { panel.wrap = !panel.wrap; bump(); }}
+      split={panel.split ?? (wide && window.innerWidth >= 1200)}
+      onSplit={() => { panel.split = !(panel.split ?? (wide && window.innerWidth >= 1200)); bump(); }}
+      onCenter={() => onCenter(reading)}
+      onEdit={historical ? undefined : () => void openFile(selected.path)} />
+    : <div className="code-empty muted small">{historical && branchNotice ? branchNotice :
+      reading ? "Esta versão não está disponível." : "Selecione um arquivo para conferir a diferença."}</div>;
+  const showDiff = !editing && (wide || (!!toDiffs && !centered));
 
   return (
-    <div className="code-panel" data-diffs={toDiffs || undefined} onKeyDown={onPanelKey}>
-      <div className="code-side" style={{ width: layout.width }}>
+    <div className="code-panel" data-diffs={toDiffs || undefined} data-wide={wide || undefined} data-centered={centered || undefined}
+      data-branch={panel.expandedBranch || undefined} onKeyDown={onPanelKey}>
+      <div className="code-browser">
+      <div className="code-side" style={{ width: sideWidth }}>
         <div className="code-side-head">
           {ship && (
-            <div className="segmented segmented-sm code-modes" role="group" aria-label="Mostrar">
+            <div className="segmented segmented-sm code-modes" ref={modes} tabIndex={-1} role="group" aria-label="Mostrar">
               <button type="button" aria-pressed={toDiffs} onClick={() => ((panel.mode = "changes"), refreshChanges())}>
-                Alterados {changeCount > 0 && changeCount}
+                Alterados
               </button>
               <button type="button" aria-pressed={!toDiffs} onClick={() => ((panel.mode = "files"), bump())}>
                 Todos
@@ -872,82 +1071,38 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
           </button>
         </div>
         {toDiffs ? (
-          <div className="code-list">
-            {changeNotice && changeCount === 0 && (
-              <div className={panel.changesUnavailable ? "error" : "code-note"} role="status">
-                {changeNotice}
-              </div>
-            )}
-            {panel.changes.map((c) => {
-              const notes = kept.filter((k) => k.path === c.path).length;
-              return (
-                <div key={c.path} className="change-row">
-                  <input
-                    type="checkbox"
-                    checked={!panel.off.has(c.path)}
-                    aria-label={`Incluir ${c.path} no commit`}
-                    onChange={(e) => {
-                      if (e.target.checked) panel.off.delete(c.path);
-                      else panel.off.add(c.path);
-                      panel.touched = true;
-                      bump();
-                    }}
-                  />
-                  <button type="button" onClick={() => goToDiff(c.path)} title={`${c.path} · ${CHANGE_LABEL[c.status]}`}>
-                    <span className="change-name">{baseName(c.path)}</span>
-                    {notes > 0 && <span className="change-notes" aria-label={`${notes} ${notes === 1 ? "comentário" : "comentários"}`}>{notes}</span>}
-                    <span className="change-status mono" data-change={c.status}>{c.status === "?" ? "A" : c.status}</span>
-                  </button>
-                </div>
-              );
-            })}
-            {ship && kept.length > 0 && (
-              <section className="change-comments">
-                <h3>{kept.length === 1 ? "1 comentário seu" : `${kept.length} comentários seus`}</h3>
-                  <ul className="ship-comments" aria-label="Comentários guardados">
-                    {kept.map((c) => (
-                      <li key={c.id}>
-                        <button type="button" className="ship-comment" onClick={() => goToComment(c)} title={c.text}>
-                          <span className="mono small">
-                            {baseName(c.path)}:{c.line}
-                          </span>
-                          <span className="ship-comment-text">{c.text}</span>
-                        </button>
-                        <button type="button" className="icon-btn" aria-label="Remover comentário" data-tip="Remover" data-tip-side="left" onClick={() => panel.handlers.comments().remove(c.id)}>
-                          <CloseIcon />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                <button
-                  type="button"
-                  className="btn btn-accent btn-small"
-                  disabled={sending || !!ship.sendBlocked}
-                  data-tip={ship.sendBlocked ?? `Manda os comentários ao ${ship.agent} da tarefa para ele ajustar`}
-                  onClick={() => sendComments(kept)}
-                >
-                  {sending ? "Mandando…" : `Pedir os ajustes ao ${ship.agent}`}
-                </button>
-              </section>
-            )}
-          </div>
+          <ChangesList local={local} committed={committed?.files ?? []} base={committed?.revision.base ?? base ?? undefined}
+            localNotice={panel.changesUnavailable === undefined ? "Carregando…" : panel.changesUnavailable ? changeNotice : null}
+            branchNotice={branchNotice} expanded={!!panel.expandedBranch}
+            selected={reading} off={panel.off} notes={kept} dirty={panel.tabs.filter(t=>t.dirty).map(t=>t.path)}
+            onSelect={selectReading} onExpand={() => { panel.expandedBranch = !panel.expandedBranch; bump(); }}
+            onInclude={(checked,path) => {
+              for (const c of panel.changes) {
+                if (path !== undefined && c.path !== path) continue;
+                if (checked) panel.off.delete(c.path);
+                else panel.off.add(c.path);
+              }
+              panel.touched = true;
+              bump();
+            }} />
         ) : (
           <>
         <div className="code-search">
+          <SearchIcon />
           <input
             ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onSearchKey}
-            placeholder="Buscar arquivo pelo nome (Ctrl+P)"
+            placeholder="Buscar arquivo"
             spellCheck={false}
             aria-label="Buscar arquivo pelo nome"
-          />
+          /><kbd>Ctrl P</kbd>
         </div>
         {query.trim() ? (
           <div className="code-list" role="listbox" aria-label="Arquivos encontrados">
             {searching && results.length === 0 && <div className="code-note">Procurando… (na primeira vez o repositório é indexado)</div>}
-            {!searching && results.length === 0 && <div className="code-note">Nenhum arquivo com esse nome.</div>}
+            {!searching && results.length === 0 && <div className="code-note">{searchError ? "Não foi possível buscar arquivos." : "Nenhum arquivo com esse nome."}</div>}
             {results.map((path, i) => (
               <button
                 type="button"
@@ -974,7 +1129,7 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
                     type="button"
                     key={entry.path}
                     className="code-row"
-                    style={{ top: (first + i) * ROW, paddingLeft: 8 + row.depth * 14 }}
+                    style={{ top: (first + i) * ROW, paddingLeft: 7 + row.depth * 17, "--indent": `${row.depth * 17}px` } as React.CSSProperties}
                     data-ignored={entry.ignored || undefined}
                     data-drop={entry.dir || undefined}
                     data-dir={entry.dir ? entry.path : undefined}
@@ -985,8 +1140,12 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
                     onClick={() => (entry.dir ? toggleDir(entry.path) : openFile(entry.path, { preview: true }))}
                     onDoubleClick={() => !entry.dir && openFile(entry.path)}
                   >
-                    <span className="code-caret">{entry.dir ? <ChevronIcon open={row.open} /> : null}</span>
+                    {entry.dir && <span className="code-caret"><ChevronIcon open={row.open} /></span>}
+                    {entry.dir ? <FolderIcon /> : <SourceFileIcon />}
                     <span className="code-row-name">{entry.name}</span>
+                    {!entry.dir && panel.tabs.some(t => t.path === entry.path && t.dirty) &&
+                      <span className="tab-dirty" role="img" aria-label="Alterações não salvas" />}
+                    {!entry.dir && status && <small>{status === "?" ? "A" : status}</small>}
                     {row.loading && <span className="muted small">…</span>}
                   </button>
                 );
@@ -1001,64 +1160,39 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
             checked={panel.showIgnored}
             onChange={(e) => {
               panel.showIgnored = e.target.checked;
-              refreshTree();
+              dirReads.current.clear();
+              panel.children.clear();
+              panel.expanded.clear();
+              bump();
+              void loadDir("");
             }}
           />
-          Mostrar arquivos ignorados pelo git
+          Mostrar ignorados pelo Git
         </label>
           </>
         )}
       </div>
-      <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" aria-label="Largura da lista de arquivos" />
-
-      {/* As diferenças ficam montadas ao ir para o editor: a rolagem e os rascunhos continuam lá. */}
-      {ship && (
-        <div className="code-diffs" ref={diffsRef} style={toDiffs ? undefined : { display: "none" }}>
-        {problem && (
-          <div className="code-banner error">
-            <span className="code-banner-text">{problem}</span>
-            <span className="code-banner-actions">
-              <button type="button" className="banner-btn" onClick={() => setProblem(null)}>
-                Ok
-              </button>
-            </span>
-          </div>
-        )}
-
-          {notice && (
-            <div className="ship-notice small" role="status">
-              <span>{notice}</span>
-              <button type="button" className="cm-review-link" onClick={() => setNotice(null)}>
-                Ok
-              </button>
-            </div>
-          )}
-          {changeCount === 0 && !panel.changesUnavailable && (
-            <div className="code-empty muted">
-              <h2>Nenhuma alteração ainda</h2>
-              <p>Os arquivos aparecem aqui assim que o {ship.agent} editar algo.</p>
-            </div>
-          )}
-          {panel.changes.map((c) => (
-            <DiffCard
-              key={`${c.path}:${c.status}`}
-              root={root}
-              change={c}
-              rev={rev}
-              comments={commentsOf(c.path, true)}
-              handlers={() => panel.handlers.comments(c.path)}
-              register={(path, view) => (view ? panel.cards.set(path, view) : panel.cards.delete(path))}
-              onEdit={c.status === "D" ? undefined : () => void openFile(c.path, { diff: true })}
-            />
-          ))}
-        </div>
-      )}
-
+      <div className="splitter" onMouseDown={startResize} role="separator" tabIndex={0}
+        aria-orientation="vertical" aria-label="Largura da lista de arquivos"
+        aria-valuemin={SIDE.min} aria-valuemax={SIDE.max} aria-valuenow={sideWidth}
+        onKeyDown={e => {
+          if (!["ArrowLeft","ArrowRight"].includes(e.key)) return;
+          e.preventDefault();
+          const start = e.currentTarget.previousElementSibling!.getBoundingClientRect().width;
+          resize(start + (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 64 : 16));
+          persistWidth();
+        }} />
+      <div className="code-wide-host" hidden={!editing} ref={wideHost} />
+      {showDiff && content}
+      {!wide && centerReading && createPortal(content, editorHost)}
+      {centered && toDiffs && <div className="in-center"><SourceFileIcon />
+        <span>{baseName(centerReading?.path ?? centerFile ?? "")} no centro</span>
+        <button type="button" onClick={onBack}>{backLabel}</button></div>}
       {createPortal(<div className="code-main">
         {activeTab && (
           <div className="code-toolbar">
             <span className="mono small code-path" title={`${root}/${activeTab.path}`}>
-              {activeTab.path}
+              <SourceFileIcon /><span>{baseName(activeTab.path)}</span>
             </span>
             <span className="spacer" />
             {activeTab.kind === "text" && (
@@ -1080,7 +1214,12 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
                   {activeTab.encoding === "windows-1252" ? "ANSI" : activeTab.encoding === "utf-8-bom" ? "UTF-8 BOM" : "UTF-8"} ·{" "}
                   {activeTab.eol === "\r\n" ? "CRLF" : "LF"}
                 </span>
-                <button type="button" className="btn btn-ghost btn-small" disabled={!activeTab.dirty} onClick={() => save(activeTab)}>
+                {editing && <button type="button" className="btn btn-small code-done"
+                  onClick={() => {
+                    setEditingWide(false);
+                    if (changeOf.has(activeTab.path)) goToDiff(activeTab.path);
+                  }}>Fechar editor</button>}
+                <button type="button" className="btn btn-accent btn-small" disabled={!activeTab.dirty} onClick={() => save(activeTab)}>
                   Salvar
                 </button>
               </>
@@ -1089,20 +1228,28 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
         )}
 
         {closing && activeTab?.path === closing && (
-          <div className="code-banner warning">
-            <span className="code-banner-text">{baseName(closing)} tem alterações não salvas.</span>
-            <span className="code-banner-actions">
-              <button type="button" className="banner-btn banner-btn-main" onClick={async () => (await save(activeTab), closeTab(closing))}>
-                Salvar e fechar
-              </button>
-              <button type="button" className="banner-btn" onClick={() => closeTab(closing, true)}>
-                Descartar
-              </button>
-              <button type="button" className="banner-btn" onClick={() => setClosing(null)}>
-                Cancelar
-              </button>
-            </span>
-          </div>
+          <dialog ref={closeDialog} className="changes-modal code-banner" aria-label="Alterações não salvas"
+            onCancel={() => setClosing(null)}>
+            <header>
+              <WarnIcon /><h2>Alterações não salvas</h2>
+              <button type="button" className="icon-btn" aria-label="Fechar aviso" onClick={() => setClosing(null)}><CloseIcon /></button>
+            </header>
+            <p>Há uma edição em <strong>{baseName(closing)}</strong>. O que você quer fazer antes de fechar a aba?</p>
+            <footer>
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => setClosing(null)}>Cancelar</button>
+              <button type="button" className="btn btn-ghost btn-small discard-edit" disabled={savingClose} onClick={() => closeTab(closing, true)}>Descartar</button>
+              <button type="button" className="btn btn-accent btn-small" disabled={savingClose} onClick={async () => {
+                const dialog = closeDialog.current;
+                setSavingClose(true);
+                const saved = await save(activeTab);
+                setSavingClose(false);
+                if (dialog && dialog === closeDialog.current && dialog.open) {
+                  if (saved && !activeTab.dirty) closeTab(closing);
+                  else setClosing(null);
+                }
+              }}>Salvar e fechar</button>
+            </footer>
+          </dialog>
         )}
         {activeTab?.external && (
           <div className="code-banner warning">
@@ -1129,7 +1276,9 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
         )}
         {activeTab?.kind === "deleted" && <div className="code-banner muted small">Arquivo apagado. Mostrando a versão do último commit.</div>}
 
+        {activeTab?.kind === "text" && <div className="edit-path"><span>{activeTab.path}</span><kbd>Ctrl S</kbd></div>}
         <div className="code-editor" ref={hostRef} style={{ display: activeTab?.state ? "block" : "none" }} />
+        {activeTab?.kind === "text" && <div className="edit-state">{activeTab.dirty ? "Alterações não salvas" : "Edição local"}</div>}
         {!activeTab?.state && (
           <div className="code-empty muted">
             {!activeTab && (
@@ -1143,13 +1292,25 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
             {activeTab?.kind === "error" && <p>{activeTab.error}</p>}
           </div>
         )}
-      </div>, editorHost)}
+      </div>, mount)}
+      </div>
+      <div className="changes-footer">
+        <span hidden ref={noteIcon}><NoteIcon /></span>
+        {!!detached.length && <DraftRecovery onEmpty={focusModes} editorHost={editorHost} drafts={detached} changed={noteChanged}
+          actions={panel.handlers.comments()} sending={sending} />}
+        {problem && !centerFile && !editing && <div className="code-banner error" role="alert">{problem}
+          <button type="button" className="banner-btn" onClick={() => setProblem(null)}>Ok</button></div>}
+        {notice && <div className="ship-notice small" role="status">{notice}
+          <button type="button" className="cm-review-link" onClick={() => setNotice(null)}>Ok</button></div>}
+        {ship && <ChangesReview onEmpty={focusModes} changed={noteChanged} notes={kept} agent={ship.agent} sending={sending} blocked={ship.sendBlocked}
+          onRead={c => void goToComment(c)} onRemove={id => panel.handlers.comments().remove(id)}
+          onSend={() => void sendComments(kept)} />}
       {ship && (
         <ShipFooter
           root={root}
           ship={ship}
           info={info}
-          changes={panel.changes}
+          changes={panel.repository}
           picked={picked}
           unavailable={panel.changesUnavailable}
           visible={visible}
@@ -1176,13 +1337,14 @@ export default function CodePanel({ sessionId, root, searchSignal, openRequest, 
           onRefresh={refreshChanges}
         />
       )}
+      </div>
       {ship && shipping !== null && (
         <ShipDialog
           key={root}
           root={root}
           ship={ship}
           info={info}
-          changes={panel.changes}
+          changes={panel.repository}
           picked={picked}
           message={shipping}
           unavailable={panel.changesUnavailable}
