@@ -3,6 +3,8 @@
  * na linha que vão para o Claude da sessão, commit e PR/MR.
  */
 
+import { crOf, observedCr, type ChangeState } from "./board";
+import type { FileStat } from "./changes";
 import type { Change } from "./code";
 
 /** Uma releitura do Git só preserva a conferência se os mesmos caminhos têm os mesmos estados. */
@@ -105,4 +107,19 @@ export function sendBlock(status: string): string | null {
     default:
       return null;
   }
+}
+
+export function shipFiles(local: FileStat[], off: ReadonlySet<string>) {
+  return { included: local.filter(c => !off.has(c.path)), excluded: local.filter(c => off.has(c.path)) };
+}
+
+export function shipOptions(branch: string | null, provider: Provider | null, lookup: ChangeState | undefined, noGithubToken: boolean) {
+  const cr = observedCr(lookup);
+  const open = cr?.state === "open" ? cr : null;
+  const own = !!open && open.provider === provider && !!crOf(lookup);
+  const checked = !!lookup && "cr" in lookup && (!cr || cr.provider === provider);
+  const page = !!branch && provider === "github" && noGithubToken && !open &&
+    (!lookup || "error" in lookup || (checked && !lookup.readOnly));
+  const request = !!branch && !!provider && checked && !open && !lookup?.readOnly;
+  return { open, own, checked, page, request };
 }

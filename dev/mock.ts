@@ -1467,7 +1467,7 @@ mockIPC(
         // window.__shipStale = true simula um arquivo novo depois da conferência.
         if (cmd === "git_commit_all" && (window as any).__shipStale) throw "Os arquivos mudaram desde que você conferiu. Confira a lista de novo antes de commitar.";
         // window.__pushFails = true recusa o envio: o commit fica só no computador.
-        if (cmd === "git_push" && (window as any).__pushFails) throw "sem conexão com o servidor";
+        if (cmd === "git_push" && (window as any).__pushFails) throw "O push falhou: sem conexão com o servidor";
         if (cmd === "git_commit_all") {
           for (const path of (a.paths as string[] | null) ?? Object.keys(changedFiles)) committed.add(`${a.root}:${path}`);
           return "abc1234";

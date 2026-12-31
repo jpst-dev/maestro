@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { defaultTarget, prTitle, reviewMessage, requestKind, sendBlock, sameChanges } from "./ship";
+import type { ChangeRequest, ChangeState } from "./board";
+import { shipFiles, shipOptions, defaultTarget, prTitle, reviewMessage, requestKind, sendBlock, sameChanges } from "./ship";
 
 describe("conferência antes do commit e do PR", () => {
   const a = { path: "src/a.ts", status: "M" } as const;
@@ -86,4 +87,27 @@ describe("sendBlock", () => {
     expect(sendBlock("paused")).toBeTruthy();
     expect(sendBlock("exited")).toBeTruthy();
   });
+});
+
+it("partitions local files without including siblings or losing unknown totals", () => {
+  const a = { path: "a", added: null, removed: null, status: "M" as const };
+  const b = { ...a, path: "b" };
+  expect(shipFiles([a,b], new Set(["b"]))).toEqual({included:[a], excluded:[b]});
+});
+
+it("distinguishes an unconfirmed lookup from absence and from a read-only request", () => {
+  const cr = { provider: "gitlab", state: "open", gitlab: {role: "self"} } as ChangeRequest;
+  const options = (lookup?: ChangeState) => shipOptions("fix", "gitlab", lookup, false);
+  for (const state of [undefined, {loading:true}, {error:"offline"}, {unsupported:true}] as const)
+    expect(options(state).request).toBe(false);
+  expect(options({cr:null}).request).toBe(true);
+  expect(options({cr:{...cr,state:"merged"}}).request).toBe(true);
+  expect(options({cr})).toMatchObject({own:true,request:false});
+  expect(options({cr,readOnly:true})).toMatchObject({own:false,request:false});
+  expect(options({cr:{...cr,gitlab:undefined}}).own).toBe(false);
+  expect(shipOptions("fix","github",undefined,true).page).toBe(true);
+  expect(shipOptions("fix","github",{loading:true},true).page).toBe(false);
+  expect(shipOptions("fix","github",{cr:null,readOnly:true},true).page).toBe(false);
+  expect(shipOptions("fix","github",{error:"offline"},false).request).toBe(false);
+  expect(shipOptions(null,"gitlab",{cr:null},false).request).toBe(false);
 });

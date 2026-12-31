@@ -22,9 +22,8 @@ import {
 import { ChevronIcon, CloseIcon, FolderIcon, NoteIcon, RefreshIcon, SearchIcon, SourceFileIcon, WarnIcon } from "../Icons";
 import { commentExtension, setComments, type CommentHandlers, type LineComment } from "./comments";
 import { DiffCard } from "./DiffCard";
-import { ShipDialog, type ShipProps } from "./ShipDialog";
-import type { PendingPush } from "../../lib/commitCheck";
-import { ShipFooter } from "./ShipFooter";
+import type { ShipProps } from "./ShipDialog";
+import { ShipFooter, type Delivery } from "./ShipFooter";
 import { reviewMessage, sameChanges, type ReviewComment, type ShipInfo } from "../../lib/ship";
 import { clamp, loadNumber, startDrag } from "../../lib/layout";
 import { useFileDrop } from "../../lib/drop";
@@ -81,14 +80,7 @@ type PanelState = ReviewState & {
   changesUnavailable?: boolean;
   /** Arquivos desmarcados: ficam fora do próximo commit. */
   off: Set<string>;
-  /** Mensagem de commit em edição (null = a sugerida). */
-  message: string | null;
-  /** A pessoa já mexeu na entrega desta lista de arquivos. */
-  touched: boolean;
-  /** O commit recusou a lista e ela ainda não foi conferida de novo. */
-  refused: boolean;
-  /** Commit feito cujo envio falhou. */
-  pending: PendingPush | null;
+  delivery: Delivery;
   /** Chamados pelo editor; trocados a cada montagem do painel. */
   handlers: { sync?: () => void; save: () => void; change: (doc: Text) => void; comments: (diffPath?: string) => CommentHandlers };
   /** Diferenças na tela, por arquivo. */
@@ -112,10 +104,7 @@ function panelOf(id: string, mode: PanelState["mode"] = "changes"): PanelState {
       changes: [], repository: [], prefix: "", stats: [], reading: null,
       positions: new Map(), wrap: true, nextNote: 1,
       off: new Set(),
-      message: null,
-      touched: false,
-      refused: false,
-      pending: null,
+      delivery: {},
       cards: new Map(),
       comments: [],
       handlers: {
@@ -301,14 +290,16 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
     await Promise.all(dirs.map(loadDir));
   }, [panel, loadDir]);
 
-  const [info, setInfo] = useState<ShipInfo | null>(null);
+  const [info, setInfo] = useState<{ scope: string; value: ShipInfo | null }>();
   /** Sobe quando o disco pode ter mudado: as diferenças na tela são relidas. */
   const [rev, setRev] = useState(0);
   const shipOn = !!ship;
   const githubUrl = ship?.githubUrl ?? "";
   const gitlabUrl = ship?.gitlabUrl ?? "";
+  const infoScope = JSON.stringify([root, ship?.projectId, ship?.branch, githubUrl, gitlabUrl]);
   const refreshChanges = useCallback(async () => {
     const ticket = ++currentContext.current;
+    const { awaiting } = panel.delivery;
     const [changes, stats] = await Promise.all([
       invoke<Change[]>("git_changes", { root }).catch(() => null),
       invoke<LocalStats>("git_local_stats", { root }).catch(() => null),
@@ -316,6 +307,7 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
     if (ticket !== currentContext.current) return;
     panel.changesUnavailable = !changes || (!!changes.length && !stats);
     if (changes && !panel.changesUnavailable) {
+      if (panel.delivery.awaiting === awaiting) panel.delivery.awaiting = undefined;
       const prefix = stats?.prefix ?? "";
       const local = sessionChanges(changes, prefix);
       if (!sameChanges(panel.repository, changes)) panel.repository = changes;
@@ -323,7 +315,12 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
       panel.prefix = prefix;
       panel.stats = stats?.files ?? [];
       for (const path of panel.off) if (!local.some(c => c.path === path)) panel.off.delete(path);
-      if (!local.length) panel.touched = false;
+      if (!local.length) {
+        panel.delivery.touched = false;
+        panel.delivery.refused = false;
+        panel.delivery.baseline = undefined;
+        panel.delivery.reviewed = undefined;
+      }
       if (panel.reading?.source === "local" && !local.some(c => c.path === panel.reading?.path)) panel.reading = null;
       if (!panel.reading && local.length) panel.reading = {source:"local",path:local[0].path};
       if (panel.expandedBranch === undefined) panel.expandedBranch = !local.length;
@@ -331,9 +328,11 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
     setRev(n => n + 1);
     bump();
     if (shipOn) invoke<ShipInfo>("ship_info", { root, githubUrl, gitlabUrl }).then(value => {
-      if (ticket === currentContext.current) setInfo(value);
-    }, () => {});
-  }, [root, panel, shipOn, githubUrl, gitlabUrl]);
+      if (ticket === currentContext.current) setInfo({ scope: infoScope, value });
+    }, () => {
+      if (ticket === currentContext.current) setInfo({ scope: infoScope, value: null });
+    });
+  }, [root, panel, shipOn, githubUrl, gitlabUrl, infoScope]);
 
   useEffect(() => {
     if (!panel.children.has("")) loadDir("");
@@ -633,9 +632,6 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
       view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
     });
   };
-
-  /** Mensagem levada do rodapé para o diálogo do PR/MR. */
-  const [shipping, setShipping] = useState<string | null>(null);
 
   const newState = (text: string, readOnly = false) =>
     EditorState.create({
@@ -1082,7 +1078,8 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
                 if (checked) panel.off.delete(c.path);
                 else panel.off.add(c.path);
               }
-              panel.touched = true;
+              panel.delivery.touched = true;
+              panel.delivery.baseline = undefined;
               bump();
             }} />
         ) : (
@@ -1305,60 +1302,22 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
         {ship && <ChangesReview onEmpty={focusModes} changed={noteChanged} notes={kept} agent={ship.agent} sending={sending} blocked={ship.sendBlocked}
           onRead={c => void goToComment(c)} onRemove={id => panel.handlers.comments().remove(id)}
           onSend={() => void sendComments(kept)} />}
-      {ship && (
-        <ShipFooter
-          root={root}
-          ship={ship}
-          info={info}
-          changes={panel.repository}
-          picked={picked}
-          unavailable={panel.changesUnavailable}
-          visible={visible}
-          unsaved={dirtyTabs}
-          message={panel.message}
-          onMessage={(m) => {
-            panel.message = m;
-            panel.touched = m !== null;
-            bump();
+        {ship && <ShipFooter
+          root={root} ship={ship} info={info?.scope === infoScope ? info.value : undefined}
+          changes={panel.repository} picked={picked} local={local} off={panel.off}
+          unavailable={panel.changesUnavailable !== false || !rev} revision={rev}
+          visible={visible} unsaved={dirtyTabs} delivery={panel.delivery} onRefresh={refreshChanges}
+          onEdit={() => {
+            const tab = panel.tabs.find(t => t.dirty);
+            if (tab) void openFile(tab.path);
           }}
-          touched={panel.touched}
-          refused={panel.refused}
-          onRefused={(refused) => {
-            panel.refused = refused;
-            bump();
-          }}
-          pending={panel.pending}
-          onPending={(pending) => {
-            panel.pending = pending;
-            bump();
-          }}
-          onOpenRequest={setShipping}
-          onNotice={setNotice}
-          onRefresh={refreshChanges}
-        />
-      )}
+          onRead={path => selectReading({ source:"local", path })}
+          onBranch={committed?.files.length ? () => {
+            panel.expandedBranch = true;
+            selectReading({ source:"committed", path:committed.files[0].path });
+          } : undefined}
+          onReturn={focusModes} />}
       </div>
-      {ship && shipping !== null && (
-        <ShipDialog
-          key={root}
-          root={root}
-          ship={ship}
-          info={info}
-          changes={panel.repository}
-          picked={picked}
-          message={shipping}
-          unavailable={panel.changesUnavailable}
-          onClose={() => setShipping(null)}
-          onDone={(msg) => {
-            setShipping(null);
-            panel.message = null;
-            panel.touched = false;
-            setNotice(msg);
-            refreshChanges();
-          }}
-          onStale={refreshChanges}
-        />
-      )}
     </div>
   );
 }

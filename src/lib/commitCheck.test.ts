@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Change } from "./code";
-import { commitArgs, commitBlock, followList, retryPush, type CommitCheck } from "./commitCheck";
+import { commitArgs, commitBlock, followList, retryDestination, retryPush, sameTotals, type CommitCheck } from "./commitCheck";
 
 const files: Change[] = [{ path: "a.cs", status: "M" }, { path: "b.cs", status: "?" }];
 const ok: CommitCheck = { changes: files, reviewed: files, picked: null, snapshot: { state: "ready", tree: "t1" } };
@@ -25,6 +25,34 @@ it("o envio que falhou só volta na mesma pasta e na mesma branch", () => {
   expect(retryPush(pending, "C:/a", "outra")).toBeNull();
   expect(retryPush(pending, "C:/b", "fix")).toBeNull();
   expect(retryPush(null, "C:/a", "fix")).toBeNull();
+});
+
+describe("destino do envio que ficou pendente (08-T3)", () => {
+  const a = "gitlab/frs", b = "gitlab/other";
+  it("repete direto só com o mesmo destino já identificado no commit", () => {
+    expect(retryDestination(a, undefined, a)).toBe("ready");
+    expect(retryDestination(a, undefined, b)).toBe("changed");
+  });
+  it("a primeira leitura válida pede confirmação, sem contar como troca", () => {
+    expect(retryDestination(null, undefined, null)).toBe("confirm");
+    expect(retryDestination(null, a, a)).toBe("confirm");
+  });
+  it("depois da primeira leitura, outro destino é uma troca", () => {
+    expect(retryDestination(null, a, b)).toBe("changed");
+  });
+  it("um destino conhecido que não pôde ser relido não vira outro", () => {
+    expect(retryDestination(a, undefined, null)).toBe("unread");
+    expect(retryDestination(null, a, null)).toBe("unread");
+  });
+});
+
+it("a árvore só vale com os totais exibidos (08-N3)", () => {
+  const shown = [{ path: "a.cs", status: "M" as const, added: 4, removed: 1 }, { path: "b.png", status: "?" as const, added: null, removed: null }];
+  expect(sameTotals(shown, shown.map(f => ({ ...f })))).toBe(true);
+  expect(sameTotals(shown, [...shown, { path: "fora.cs", status: "M", added: 9, removed: 0 }])).toBe(true);
+  expect(sameTotals(shown, [{ ...shown[0], added: 5 }, shown[1]])).toBe(false);
+  expect(sameTotals(shown, [shown[1]])).toBe(false);
+  expect(sameTotals([shown[1]], [])).toBe(true);
 });
 
 describe("conferência antes do commit", () => {
@@ -55,5 +83,14 @@ describe("conferência antes do commit", () => {
     expect(commitArgs({ ...ok, picked: ["b.cs"] })).toEqual({ expected: ["a.cs", "b.cs"], tree: "t1", paths: ["b.cs"] });
     expect(commitArgs({ ...ok, picked: ["a.cs", "b.cs"] }).paths).toBeNull();
     expect(commitBlock({ ...ok, picked: [] })).toEqual({ kind: "empty", text: "Marque pelo menos um arquivo." });
+  });
+});
+
+it("keeps the repository paths and refuses a forged selection of equal length", () => {
+  for (const picked of [["b.cs","b.cs"], ["b.cs","sibling"]])
+    expect(() => commitArgs({...ok, picked})).toThrow();
+  const changes = ["scope/A","scope/B","other/C"].map(path=>({path,status:"M" as const}));
+  expect(commitArgs({...ok, changes, reviewed:changes, picked:["scope/A"]})).toEqual({
+    tree:"t1", paths:["scope/A"], expected:changes.map(c=>c.path),
   });
 });

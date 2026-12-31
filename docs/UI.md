@@ -297,11 +297,27 @@ A lista de elementos que recebem o hover padrão fica no começo de
   - Comentários são locais por arquivo e linha. Guardar ou revisar não envia.
     Mandar agora inclui os guardados. O envio direto explícito mantém as
     restrições da sessão e só remove as versões enviadas com sucesso.
-  - A entrega continua embaixo (`ShipFooter`) com mensagem, “Só commit” e “Abrir MR” ou
-  “Commit e push”. Nada é commitado sem a conferência do conteúdo
-  (`useCommitCheck`): enquanto ela lê, falha ou fica velha, o botão não age. A
-  recusa do commit e o envio que falhou ficam no estado do painel (`PanelState`):
-  trocar de aba ou de tarefa não confirma nem esquece nada pela pessoa.
+  - Embaixo, mostre branch, seleção e **Preparar commit**. O menu da branch
+    mantém os acessos ao pedido e à abertura com a revisão local conferida.
+    Com edição pendente, destaque Ver edição e deixe a versão salva como
+    escolha explícita. Nunca salve ou descarte texto para entregar.
+  - Comece em **Só commit**. Separe os arquivos incluídos dos que ficam fora,
+    mostre a mensagem e explique o destino. O push atualiza a branch. Abrir
+    MR ou PR é uma escolha separada e já inclui o envio. Mostre o provedor,
+    o destino, o rascunho e como concluir na página quando aplicável.
+  - A entrega aguarda o agente parar. Uma interrupção não retoma o envio.
+    Uma mudança na lista ou no conteúdo exige nova conferência e outra
+    confirmação. Preserve a recusa e o resultado na sessão ao trocar de aba
+    ou tarefa. Uma nova tentativa envia só o SHA confirmado. Em resultado
+    incerto, indique o que verificar e nunca repita a abertura.
+  - Ao abrir a preparação e depois de uma recusa, só libere a ação com a lista e
+    os totais lidos a partir dali. Eles precisam continuar iguais depois da
+    leitura da árvore. O aceite vale para essa leitura. A consulta do destino não
+    interrompe **Só commit**. Descobrir o destino de um envio pendente pede
+    confirmação e não conta como troca.
+  - Se o controle em foco ficar desabilitado ou sumir, leve o foco ao título do
+    diálogo, ao botão principal do rodapé ou a Alterados / Todos. Em `body`, a próxima tecla decidiria um
+    pedido que chegasse ao Chat.
 - **Conversa da tarefa** mostra horário quando disponível e identifica quem fala.
   Um traço à direita por pedido, com prévia no foco ou ao passar o mouse.
   Enter ou clique vai ao pedido. Setas, Home e End percorrem os traços.

@@ -1,72 +1,102 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { FileStat, LocalStats } from "../../lib/changes";
 import type { Change } from "../../lib/code";
-import { commitArgs, commitBlock, followList, type CommitCheck, type Snapshot } from "../../lib/commitCheck";
+import { commitArgs, commitBlock, commitPaths, followList, sameTotals, type Snapshot } from "../../lib/commitCheck";
 import { invoke } from "../../lib/diagnostics";
 
-type Options = {
-  root: string;
-  changes: Change[];
-  /** Só estes arquivos (null = todos). */
-  picked: string[] | null;
-  unavailable?: boolean;
-  /** Ninguém está entregando agora (aba escondida, agente trabalhando): não lê o conteúdo. */
-  paused?: boolean;
-  /**
-   * A lista nova vale sozinha enquanto a pessoa não começou a entregar. No
-   * diálogo, e depois que ela mexe no rodapé, só ela confirma a lista.
-   */
-  follow?: boolean;
-  /** O commit recusou esta lista antes de a pessoa sair da tarefa: ela volta pedindo conferência. */
+export type CheckMemory = {
+  touched?: boolean;
   refused?: boolean;
-  onRefused?: (refused: boolean) => void;
+  /** A abertura e a recusa esperam uma leitura da lista e dos totais iniciada depois delas. */
+  awaiting?: object;
+  reviewed?: Change[];
+  baseline?: { selection: string; tree: string };
 };
 
-/**
- * Conferência do que entra no commit: a lista que a pessoa viu e o conteúdo
- * exato dela (`ship_snapshot`). Sem os dois, `args()` falha e nada é commitado.
- */
-export function useCommitCheck({ root, changes, picked, unavailable, paused, follow, refused, onRefused }: Options) {
-  const [reviewed, setReviewed] = useState<Change[] | null>(refused ? null : changes);
-  const [snapshot, setSnapshot] = useState<Snapshot>({ state: "loading" });
-  const [round, setRound] = useState(0);
-  const pick = picked && JSON.stringify(picked);
+type Options = {
+  memory: CheckMemory;
+  root: string;
+  changes: Change[];
+  picked: string[] | null;
+  unavailable: boolean;
+  paused: boolean;
+  revision: number;
+  /** Totais na janela aberta (null = fechada). */
+  shown: FileStat[] | null;
+  onRefresh: () => Promise<void>;
+};
+
+/** Só uma leitura válida, iniciada a partir de agora, libera a conferência. */
+export function reread(memory: CheckMemory) {
+  memory.awaiting = {};
+}
+
+export function refuse(memory: CheckMemory) {
+  memory.refused = true;
+  reread(memory);
+}
+
+/** A conferência acompanha a sessão mesmo quando o painel é desmontado. */
+export function useCommitCheck({ memory, root, changes, picked, unavailable, paused, revision, shown, onRefresh }: Options) {
+  const [round, next] = useState(0);
+  const reviewed = memory.refused ? null : followList(memory.reviewed ?? changes, changes, !memory.touched);
+  const paths = picked?.length ? commitPaths(changes, picked) : picked;
+  const selection = JSON.stringify([root, paths]);
+  // Mesmo A → B → A precisa de uma leitura nova antes do primeiro efeito.
+  const read = useMemo(() => ({ root, paths }), [selection, changes, paused, unavailable, revision, round]);
+  const [result, setResult] = useState<{ read: typeof read; snapshot: Snapshot }>();
+  const snapshot: Snapshot = !memory.awaiting && result?.read === read ? result.snapshot : { state: "loading" };
+  const check = { changes, reviewed, picked, snapshot, unavailable };
+  const block = commitBlock(check);
 
   useEffect(() => {
-    if (unavailable) return;
-    const next = followList(reviewed, changes, !!(follow || paused));
-    if (next === reviewed) return;
-    setReviewed(next);
-    if (!reviewed) onRefused?.(false);
-  }, [follow, paused, unavailable, changes, reviewed]);
-
-  // A cada conferência (lista nova, arquivos marcados, "Conferir"), guarda o conteúdo visto.
-  useEffect(() => {
-    setSnapshot({ state: "loading" });
-    if (paused || !reviewed?.length || pick === "[]") return;
+    if (paused || unavailable || !changes.length || read.paths?.length === 0 || memory.awaiting) return;
+    if (block?.kind === "stale" && !memory.refused) {
+      refuse(memory);
+      void onRefresh();
+      return;
+    }
+    if (!memory.refused) memory.reviewed = changes;
     let live = true;
-    invoke<string>("ship_snapshot", { root, paths: pick && JSON.parse(pick) })
-      .then((tree) => live && setSnapshot(tree ? { state: "ready", tree } : { state: "failed", error: "o Git não respondeu" }))
-      .catch((e) => live && setSnapshot({ state: "failed", error: String(e).replace(/^Error: /, "") }));
-    return () => {
-      live = false;
+    const load = async () => {
+      const tree = await invoke<string>("ship_snapshot", read);
+      if (!live) return;
+      if (!tree) throw new Error("o Git não respondeu");
+      // Lidos antes da árvore, os totais da janela só servem se ainda forem os mesmos depois dela.
+      const same = !shown || sameTotals(shown, (await invoke<LocalStats>("git_local_stats", { root })).files);
+      if (!live) return;
+      if (!same && memory.refused) throw new Error("os arquivos mudaram durante a leitura");
+      const previous = memory.baseline;
+      // Depois de uma recusa, a árvore lida só vale quando a pessoa a aceitar.
+      if (!memory.refused) {
+        if (!same || (memory.touched && previous && (previous.selection !== selection || tree !== previous.tree))) {
+          refuse(memory);
+          void onRefresh();
+        } else {
+          memory.baseline = { selection, tree };
+        }
+      }
+      setResult({ read, snapshot: { state: "ready", tree } });
     };
-  }, [root, reviewed, pick, paused, round]);
+    load().catch(e => {
+      if (live) setResult({ read, snapshot: { state: "failed", error: String(e).replace(/^Error: /, "") } });
+    });
+    return () => { live = false; };
+  }, [read]);
 
-  const check: CommitCheck = { changes, reviewed, picked, snapshot, unavailable };
   return {
-    block: commitBlock(check),
+    block,
+    /** A nova versão recusada: em leitura, sem resposta, sem seleção ou pronta para conferir. */
+    review: !memory.refused || !changes.length ? null : unavailable ? "failed" : memory.awaiting ? "loading" : !paths || paths.length ? snapshot.state : "empty",
     args: () => commitArgs(check),
-    /** "Conferi a nova lista". */
     accept: () => {
-      setReviewed(changes);
-      onRefused?.(false);
+      if (!memory.refused || memory.awaiting || unavailable || snapshot.state !== "ready") return;
+      memory.reviewed = changes;
+      // O aceite vale para a árvore lida com os totais exibidos. Outra volta a ser recusada.
+      memory.baseline = { selection, tree: snapshot.tree };
+      memory.refused = false;
+      next(n => n + 1);
     },
-    /** O commit recusou: a lista precisa ser conferida de novo. */
-    reject: () => {
-      setReviewed(null);
-      onRefused?.(true);
-    },
-    /** Lê o conteúdo de novo. */
-    retry: () => setRound((n) => n + 1),
+    retry: () => next(n => n + 1),
   };
 }
