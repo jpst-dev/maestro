@@ -405,6 +405,40 @@ try {
     assert.deepEqual(await calls("fs_write_file"),[]);
   },"local",1440);
 
+  for(const action of ["save","ctrl","cancel"])await scenario("185-2 shortcuts after "+action,async(p,button,tab,calls)=>{
+    const code=await openCode(p,button);
+    const saved=await p.evaluate(path=>window.files[path],service);
+    const first=p.locator(".code-editor .cm-line").first();
+    const before=await first.textContent();
+    await code.press("Control+Home");
+    await p.keyboard.type("// x");
+    await p.locator(".code-editor .cm-review-gutter .cm-gutterElement:visible").nth(4).click();
+    await p.locator(draft).fill("Review");
+    if(action==="ctrl")await p.keyboard.press("Control+Enter");
+    else await button(action==="save"?"Guardar comentário":"Cancelar").press("Enter");
+    await settle(p);
+    // Keys that edit the text still do nothing.
+    for(const key of ["x","Enter","Backspace","Control+Enter","Control+Backspace","Tab"]){
+      await p.locator(".code-editor .cm-scroller").focus();
+      await p.keyboard.press(key);
+    }
+    await p.locator(".code-editor .cm-scroller").focus();
+    assert.equal(await first.textContent(),"// x"+before);
+    await p.keyboard.press("Control+z");
+    await settle(p);
+    assert.equal(await first.textContent(),before,"undo");
+    await p.keyboard.press("Control+y");
+    await settle(p);
+    assert.equal(await first.textContent(),"// x"+before,"redo");
+    await p.keyboard.press("Control+s");
+    await settle(p);
+    assert.equal((await calls("fs_write_file")).length,1,"saved once");
+    assert.equal(await p.locator(".tab-dirty").count(),0);
+    assert.equal(await p.evaluate(path=>window.files[path],service),"// x"+saved);
+    await p.keyboard.press("Control+f");
+    await settle(p);
+    assert(await p.locator(".code-editor .cm-search input").first().evaluate(e=>e===document.activeElement),"search");
+  },"local",1440);
   for(const action of ["save","ctrl","recover"])await scenario("07-R4-1 repeat "+action,async(p,button,tab,calls)=>{
     if(action==="recover"){
       const rows=p.locator(".change-row[data-source=local] button");

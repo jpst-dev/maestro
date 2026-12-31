@@ -207,6 +207,28 @@ fn index_entries(root: &str, index: &std::path::Path, paths: &[String]) -> Resul
     Ok(out.stdout.split_inclusive(|b| *b == 0).filter(picked).collect::<Vec<_>>().concat())
 }
 
+/// Nomes antigos dos arquivos do commit em que só mudou a caixa das letras (`a.txt` virou
+/// `A.txt`), no formato que `update-index --index-info` lê para apagar. Num disco que não
+/// diferencia a caixa, o nome antigo ainda "existe": o `add` o manteria ao lado do novo.
+fn case_renames(root: &str, index: &std::path::Path, paths: &[String]) -> Result<Vec<(String, String)>, String> {
+    let (gone, kept): (Vec<_>, Vec<_>) = staged_files(root, index)?.into_iter().partition(|f| f.id.starts_with("000000 "));
+    if gone.is_empty() || kept.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kept: std::collections::HashMap<String, String> = kept.into_iter().map(|f| (f.path.to_lowercase(), f.path)).collect();
+    let top = run(root, &["rev-parse", "--show-toplevel"])?;
+    let real = |path: &str| std::path::Path::new(top.trim_end_matches(['\r', '\n'])).join(path).canonicalize().ok();
+    Ok(gone
+        .into_iter()
+        .filter(|old| {
+            kept.get(&old.path.to_lowercase()).is_some_and(|new| {
+                (paths.contains(&old.path) || paths.contains(new)) && real(&old.path).is_some_and(|file| real(new) == Some(file))
+            })
+        })
+        .map(|old| (format!("{}\t{}\0", old.id, old.path), old.path))
+        .collect())
+}
+
 /// Prepara o commit num índice à parte. `paths`: só estes arquivos, a partir
 /// do último commit; sem eles, tudo o que mudou.
 fn stage(root: &str, paths: Option<&[String]>) -> Result<Staged, String> {
@@ -225,16 +247,23 @@ fn stage(root: &str, paths: Option<&[String]>) -> Result<Staged, String> {
             git_with_index(root, &staged.index, &["add", "-A"])?;
         }
         Some(paths) => {
-            let paths = with_renames(root, paths)?;
+            let mut paths = with_renames(root, paths)?;
             let head = run(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
-            let entries = index_entries(root, &staged.index, &paths)?;
+            // Os nomes antigos saem antes de os novos entrarem, e ficam fora do `add`.
+            let (removals, old): (Vec<_>, Vec<_>) = case_renames(root, &staged.index, &paths)?.into_iter().unzip();
+            let entries = [removals.concat().into_bytes(), index_entries(root, &staged.index, &paths)?].concat();
+            paths.retain(|p| !old.contains(p));
             git_with_index(root, &staged.index, if head { &["read-tree", "--reset", "HEAD"] } else { &["read-tree", "--empty"] })?;
             // O `add` troca o conteúdo pelo da pasta, mas com `core.fileMode=false` (o padrão no
             // Windows) tira do índice a permissão de execução. Sem isto, valeria a do último commit.
             let mut update = git_top(root)?;
             update.args(["update-index", "-z", "--index-info"]);
             git_with_input(update, Some(&staged.index), &entries)?;
-            git_on_paths(root, Some(&staged.index), &["add", "-A"], &paths)?;
+            // Sem nenhum caminho, o `add -A` levaria a pasta inteira.
+            if !paths.is_empty() {
+                git_on_paths(root, Some(&staged.index), &["add", "-A"], &paths)?;
+            }
+            paths.extend(old);
             staged.paths = Some(paths);
         }
     }
@@ -733,6 +762,54 @@ mod tests {
         // O arquivo de fora continua preparado como estava.
         assert_eq!(run(&work, &["status", "--porcelain"]).unwrap().trim(), "A  out.sh");
         assert!(run(&work, &["ls-files", "-s", "out.sh"]).unwrap().starts_with("100755 "));
+    }
+
+    /// No Windows e no macOS, `a.txt` ainda "existe" no disco depois de virar `A.txt`.
+    #[test]
+    fn partial_commit_of_a_case_only_rename_keeps_one_name() {
+        let text = "linha um\nlinha dois\nlinha três\nlinha quatro\n";
+        let edited = "linha um\nlinha dois\nlinha três\nlinha 4\n";
+        let rewritten = "nada em comum com o texto de antes";
+        // (nome, conteúdo novo, marcados, arquivos do commit, o que sobra no status)
+        let mut cases = vec![
+            ("pure", text, "Src/A.txt", vec!["Src/A.txt", "src/b.txt"], "R  src/b.txt -> Src/b.txt\n?? o.txt"),
+            ("edited", edited, "Src/A.txt", vec!["Src/A.txt", "src/b.txt"], "R  src/b.txt -> Src/b.txt\n?? o.txt"),
+            // Sem semelhança, o Git mostra um apagado e um novo, que podem ser marcados à parte.
+            ("deleted", rewritten, "src/a.txt", vec!["src/b.txt"], "A  Src/A.txt\nR  src/b.txt -> Src/b.txt\n?? o.txt"),
+        ];
+        if cfg!(windows) {
+            cases.push(("added", rewritten, "Src/A.txt", vec!["Src/A.txt", "src/b.txt"], "R  src/b.txt -> Src/b.txt\n?? o.txt"));
+        }
+        for (name, content, pick, files, left) in cases {
+            let (work, _) = sandbox(&format!("case-{name}"));
+            let dir = std::path::Path::new(&work);
+            std::fs::create_dir(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/a.txt"), text).unwrap();
+            std::fs::write(dir.join("src/b.txt"), "outro arquivo da mesma pasta, que fica de fora\n").unwrap();
+            run(&work, &["rm", "-q", "a.txt"]).unwrap();
+            run(&work, &["add", "-A"]).unwrap();
+            run(&work, &["commit", "-q", "-m", "base"]).unwrap();
+            run(&work, &["mv", "src", "tmp"]).unwrap();
+            run(&work, &["mv", "tmp", "Src"]).unwrap();
+            run(&work, &["mv", "Src/a.txt", "Src/A.txt"]).unwrap();
+            std::fs::write(dir.join("Src/A.txt"), content).unwrap();
+            if content == rewritten {
+                run(&work, &["add", "Src/A.txt"]).unwrap();
+            }
+            std::fs::write(dir.join("o.txt"), "o").unwrap();
+
+            let status = crate::files::parse_status(&crate::files::status_output(&work).unwrap().stdout).unwrap();
+            let expected: Vec<String> = status.into_iter().map(|c| c.path).collect();
+            let picked = vec![pick.to_string()];
+            let snapshot = tauri::async_runtime::block_on(ship_snapshot(work.clone(), Some(picked.clone()))).unwrap();
+            commit(&work, "caixa", &expected, &snapshot.tree, Some(&picked)).unwrap();
+            let tree = run(&work, &["ls-tree", "-r", "--name-only", "HEAD"]).unwrap();
+            assert_eq!(tree.lines().collect::<Vec<_>>(), files, "{name}");
+            if files.contains(&"Src/A.txt") {
+                assert_eq!(run(&work, &["show", "HEAD:Src/A.txt"]).unwrap(), content, "{name}");
+            }
+            assert_eq!(run(&work, &["status", "--porcelain"]).unwrap().trim_end(), left, "{name}");
+        }
     }
 
     #[test]
