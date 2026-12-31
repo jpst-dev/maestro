@@ -1477,8 +1477,8 @@ mockIPC(
         return null;
       case "ship_snapshot":
         // window.__shipHold = true segura a conferência até window.__shipRelease().
-        if ((window as any).__shipHold) return new Promise((done) => { (window as any).__shipRelease = () => done("arvore-conferida"); });
-        return "arvore-conferida";
+        if ((window as any).__shipHold) return new Promise((done) => { (window as any).__shipRelease = () => done({ tree: "arvore-conferida", files: [] }); });
+        return { tree: "arvore-conferida", files: [] };
       case "fs_read_file":
         if (changedFiles[String(a.path)]) {
           const { text } = changedFiles[String(a.path)];

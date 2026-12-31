@@ -502,7 +502,10 @@ try {
     if(await button("Lado a lado").getAttribute("aria-pressed")!=="true")await button("Lado a lado").click();
     for(const i of [6,1]){
       await p.locator(".cm-merge-b .cm-review-gutter .cm-gutterElement:visible").nth(i).click();
-      await p.locator(draft+":focus").fill("Note "+i);
+      // The focus moves on the next frame. Until then, it is still in the previous note.
+      const field = p.locator(draft+":focus");
+      await p.waitForFunction(selector=>document.querySelector(selector)?.value==="",draft+":focus");
+      await field.fill("Note "+i);
     }
     await button("Lado a lado").click();
     await p.keyboard.press("Escape");

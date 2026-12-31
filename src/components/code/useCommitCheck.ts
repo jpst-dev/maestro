@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FileStat, LocalStats } from "../../lib/changes";
 import type { Change } from "../../lib/code";
-import { commitArgs, commitBlock, commitPaths, followList, sameTotals, type Snapshot } from "../../lib/commitCheck";
+import { commitArgs, commitBlock, commitPaths, contentChanged, followList, sameTotals, type Snapshot, type SnapshotFile, type SnapshotReading } from "../../lib/commitCheck";
 import { invoke } from "../../lib/diagnostics";
 
 export type CheckMemory = {
@@ -11,7 +11,14 @@ export type CheckMemory = {
   awaiting?: object;
   reviewed?: Change[];
   baseline?: { selection: string; tree: string };
+  /** Último conteúdo conferido de cada arquivo. Continua valendo quando a seleção muda. */
+  contents?: Map<string, string>;
 };
+
+function remember(memory: CheckMemory, files: SnapshotFile[]) {
+  memory.contents ??= new Map();
+  for (const { path, id } of files) memory.contents.set(path, id);
+}
 
 type Options = {
   memory: CheckMemory;
@@ -44,7 +51,7 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
   const selection = JSON.stringify([root, paths]);
   // Mesmo A → B → A precisa de uma leitura nova antes do primeiro efeito.
   const read = useMemo(() => ({ root, paths }), [selection, changes, paused, unavailable, revision, round]);
-  const [result, setResult] = useState<{ read: typeof read; snapshot: Snapshot }>();
+  const [result, setResult] = useState<{ read: typeof read; snapshot: Snapshot; files?: SnapshotFile[] }>();
   const snapshot: Snapshot = !memory.awaiting && result?.read === read ? result.snapshot : { state: "loading" };
   const check = { changes, reviewed, picked, snapshot, unavailable };
   const block = commitBlock(check);
@@ -59,9 +66,10 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
     if (!memory.refused) memory.reviewed = changes;
     let live = true;
     const load = async () => {
-      const tree = await invoke<string>("ship_snapshot", read);
+      const reading = await invoke<SnapshotReading>("ship_snapshot", read);
       if (!live) return;
-      if (!tree) throw new Error("o Git não respondeu");
+      if (!reading?.tree) throw new Error("o Git não respondeu");
+      const { tree, files } = reading;
       // Lidos antes da árvore, os totais da janela só servem se ainda forem os mesmos depois dela.
       const same = !shown || sameTotals(shown, (await invoke<LocalStats>("git_local_stats", { root })).files);
       if (!live) return;
@@ -69,14 +77,17 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
       const previous = memory.baseline;
       // Depois de uma recusa, a árvore lida só vale quando a pessoa a aceitar.
       if (!memory.refused) {
-        if (!same || (memory.touched && previous && (previous.selection !== selection || tree !== previous.tree))) {
+        const moved = memory.touched && ((previous && (previous.selection !== selection || tree !== previous.tree)) ||
+          contentChanged(memory.contents ?? new Map(), files));
+        if (!same || moved) {
           refuse(memory);
           void onRefresh();
         } else {
           memory.baseline = { selection, tree };
+          remember(memory, files);
         }
       }
-      setResult({ read, snapshot: { state: "ready", tree } });
+      setResult({ read, snapshot: { state: "ready", tree }, files });
     };
     load().catch(e => {
       if (live) setResult({ read, snapshot: { state: "failed", error: String(e).replace(/^Error: /, "") } });
@@ -94,6 +105,7 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
       memory.reviewed = changes;
       // O aceite vale para a árvore lida com os totais exibidos. Outra volta a ser recusada.
       memory.baseline = { selection, tree: snapshot.tree };
+      remember(memory, result?.files ?? []);
       memory.refused = false;
       next(n => n + 1);
     },

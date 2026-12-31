@@ -467,7 +467,12 @@ try {
         await tab(p,"changes");
       }
       await p.waitForTimeout(400);
-      await prepare();
+      // The changed file was already read, so the person confirms it after touching the selection.
+      if (how==="toggle") {
+        await button("Conferir lista").click();
+        await modal.getByText("O conteúdo mudou").waitFor();
+        await button(accept).click();
+      } else await prepare();
       if (mode==="push") await button("Commit e push").click();
       await ready(p);
       assert.match(await modal.innerText(),/\+17/);
@@ -475,6 +480,43 @@ try {
       await button("Voltar às alterações").waitFor();
       assert.deepEqual((await calls()).map(c=>[c.cmd,c.tree]),[[commit,"t2"],...(mode==="push"?[[push,undefined]]:[])]);
     },1440);
+  // 08-R3-1 · Same totals, other content. Only the content of the file can tell.
+  for (const when of ["before","between"]) await scenario("08-R3-1 same totals, selection changed, edit "+when,{},async({p,button,modal,calls,set})=>{
+    const box = p.locator(".change-row input").last();
+    if (when==="before") await set({tree:"t4"});
+    await box.uncheck();
+    await p.waitForTimeout(300);
+    if (when==="between") await set({tree:"t4"});
+    await box.check();
+    await p.waitForTimeout(400);
+    await button("Conferir lista").click();
+    await modal.getByText("O conteúdo mudou").waitFor();
+    assert.deepEqual(await calls(),[]);
+    await button(accept).click();
+    await button("Commitar").click();
+    await button("Voltar às alterações").waitFor();
+    assert.deepEqual((await calls()).map(c=>c.tree),["t4"]);
+  });
+  await scenario("08-R3-1 edit in a file left out",{},async({p,button,prepare,calls,set})=>{
+    await p.locator(".change-row input").last().uncheck();
+    await p.waitForTimeout(300);
+    await set({tree:"t4"});
+    await p.locator(".change-row input").first().uncheck();
+    await p.locator(".change-row input").first().check();
+    await p.waitForTimeout(400);
+    await prepare();
+    await button("Commitar").click();
+    await button("Voltar às alterações").waitFor();
+    assert.deepEqual((await calls()).map(c=>c.tree),["t4"]);
+  });
+  await scenario("08-R3-1 selection changed, same content",{},async({p,button,prepare,calls})=>{
+    for (const box of await p.locator(".change-row input").all()) { await box.uncheck(); await box.check(); }
+    await p.waitForTimeout(400);
+    await prepare();
+    await button("Commitar").click();
+    await button("Voltar às alterações").waitFor();
+    assert.deepEqual((await calls()).map(c=>c.tree),["t1"]);
+  });
   await scenario("08-N2 outside edit warns before the commit",{},async({button,modal,calls,set})=>{
     await set({tree:"t2"});
     await button("Preparar commit").click();

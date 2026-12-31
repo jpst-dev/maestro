@@ -62,7 +62,9 @@ function installShip(config) {
       const tree = s.tree;
       if (s.holdSnapshot) await new Promise(resolve => s.snapshotRelease = resolve);
       if (s.failSnapshot) throw "Falha de leitura";
-      return tree;
+      // Only the tests file changes with the tree. "t4" keeps the totals of "t1".
+      const files = args.paths ?? (await api.invoke("git_changes",args)).map(f=>f.path);
+      return {tree, files:files.map(path=>({path, id:path.endsWith("Tests.cs") ? tree : "same"}))};
     }
     if (["git_commit_all","git_push","change_request_open"].includes(cmd)) {
       s.calls.push({cmd,...args});

@@ -319,6 +319,7 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
         panel.delivery.touched = false;
         panel.delivery.refused = false;
         panel.delivery.baseline = undefined;
+        panel.delivery.contents = undefined;
         panel.delivery.reviewed = undefined;
       }
       if (panel.reading?.source === "local" && !local.some(c => c.path === panel.reading?.path)) panel.reading = null;

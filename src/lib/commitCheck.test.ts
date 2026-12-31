@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Change } from "./code";
-import { commitArgs, commitBlock, followList, retryDestination, retryPush, sameTotals, type CommitCheck } from "./commitCheck";
+import { commitArgs, commitBlock, contentChanged, followList, retryDestination, retryPush, sameTotals, type CommitCheck } from "./commitCheck";
 
 const files: Change[] = [{ path: "a.cs", status: "M" }, { path: "b.cs", status: "?" }];
 const ok: CommitCheck = { changes: files, reviewed: files, picked: null, snapshot: { state: "ready", tree: "t1" } };
@@ -93,4 +93,14 @@ it("keeps the repository paths and refuses a forged selection of equal length", 
   expect(commitArgs({...ok, changes, reviewed:changes, picked:["scope/A"]})).toEqual({
     tree:"t1", paths:["scope/A"], expected:changes.map(c=>c.path),
   });
+});
+
+it("compares each file's content whatever the selection", () => {
+  const known = new Map([["a.cs", "100644 1"], ["logo.png", "100644 7"]]);
+  expect(contentChanged(known, [{ path: "a.cs", id: "100644 1" }])).toBe(false);
+  expect(contentChanged(known, [{ path: "logo.png", id: "100644 8" }])).toBe(true);
+  expect(contentChanged(known, [{ path: "a.cs", id: "100755 1" }])).toBe(true);
+  // A file never read before has nothing to be compared with.
+  expect(contentChanged(known, [{ path: "new.cs", id: "100644 2" }])).toBe(false);
+  expect(contentChanged(new Map(), [{ path: "a.cs", id: "100644 1" }])).toBe(false);
 });
