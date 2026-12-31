@@ -9,7 +9,7 @@ type Props = HTMLAttributes<HTMLDivElement> & {
   anchor: RefObject<HTMLElement | null>;
   /** Lado preferido; troca para o oposto se não couber. */
   side?: PopoverSide;
-  /** Clique fora ou Esc. */
+  /** Clique fora, clique numa página embutida ou Esc. */
   onClose: () => void;
 };
 
@@ -57,11 +57,21 @@ export function Popover({ anchor, side = "below-end", onClose, className, childr
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close.current();
     };
+    // O clique numa página embutida não chega aqui: a janela só perde o foco para ela.
+    const onBlur = () => {
+      const frame = document.activeElement;
+      if (!(frame instanceof HTMLIFrameElement)) return;
+      close.current();
+      // Fechar pode devolver o foco ao botão do menu, mas a pessoa já está na página.
+      frame.focus();
+    };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
     };
   }, [anchor]);
 

@@ -249,6 +249,19 @@ A lista de elementos que recebem o hover padrão fica no começo de
     alterações e indique texto não salvo no arquivo e em Alterações. Abrir
     Alterações preserva a tela central. Ampliar e restaurar preservam as
     seleções e o foco na ferramenta. Recolher deixa um trilho de 43 px.
+- **Navegador (`BrowserPane`, `lib/browser.ts`, `styles/browser.css`)** mantém a
+  página carregada ao ampliar, recolher e trocar de ferramenta ou de tela. Esconda
+  com `hidden`, sem desmontar o iframe. Trocar de sessão recarrega a página e
+  preserva endereço, histórico, largura e texto da barra, só em memória.
+  - O app não enxerga a navegação dentro da página. A barra mostra o endereço que
+    ele abriu, e Voltar e Avançar percorrem só esses endereços. Um carregamento
+    que o app não pediu mostra “A página pode ter mudado” no rodapé.
+  - 390 e 768 px são larguras reais, sem escala. A que não cabe amplia o painel
+    e, fora do ampliado, vira “Ajustar”.
+  - Ao abrir um endereço ou desligar o botão em uso, leve o foco ao campo. Um pedido
+    de permissão que chegue depois não recebe a tecla.
+  - O clique em um iframe não gera evento no app. O `Popover` fecha quando a janela
+    perde o foco para ele e deixa o foco na página.
 - **Opinião (`OpinionPanel`, `OpinionCard`, `styles/opinion.css`)** aparece por último
   quando há pedido, parecer ou histórico na tarefa. Só na pessoal para Windows com
   a trava de compilação ligada. Um pedido novo preserva a aba e o foco, mostra um ponto

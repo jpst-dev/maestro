@@ -3141,7 +3141,8 @@ export default function App() {
               </div>
               {current.kind !== "maestro" && (browserFor === current.id || center.tool === "browser") && (
                 <div className="workspace-code" hidden={!panelOpen || center.tool !== "browser"}>
-                  <BrowserPane key={current.id} sessionId={current.id} found={localUrls[current.id] ?? []} />
+                  <BrowserPane key={current.id} sessionId={current.id} found={localUrls[current.id] ?? []}
+                    wide={wide} onWide={wide => patchCenter(current.id, c => ({ ...c, wide }))} />
                 </div>
               )}
               {panelOpen && center.tool === "summary" && (

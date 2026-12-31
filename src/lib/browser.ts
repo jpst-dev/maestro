@@ -3,15 +3,69 @@
  * locais que aparecem no terminal da sessão viram atalhos.
  */
 
-/** "localhost:5173", "5173" ou "exemplo.com" viram uma URL que o iframe abre. */
-export function normalizeUrl(input: string): string | null {
-  const text = input.trim();
-  if (!text) return null;
+/** Largura da página no painel. 0 = ajustar ao painel. */
+export type PageWidth = 0 | 390 | 768;
+
+/** Navegador de uma sessão. O histórico só tem os endereços abertos pelo app. */
+export type BrowserState = {
+  history: string[];
+  index: number;
+  /** Muda para recarregar o mesmo endereço. */
+  reload: number;
+  /** A página saiu do endereço de abertura por um link. */
+  moved: boolean;
+  width: PageWidth;
+  /** Texto digitado na barra e ainda não aberto. */
+  draft: string | null;
+};
+
+const MAX_HISTORY = 50;
+const MAX_RECENT = 3;
+
+export const newBrowser = (): BrowserState => ({ history: [], index: -1, reload: 0, moved: false, width: 0, draft: null });
+
+export const currentUrl = (s: BrowserState): string | null => s.history[s.index] ?? null;
+
+export const reloadPage = (s: BrowserState): BrowserState => ({ ...s, reload: s.reload + 1, moved: false, draft: null });
+
+export function openAddress(s: BrowserState, url: string): BrowserState {
+  if (url === currentUrl(s)) return reloadPage(s);
+  const history = [...s.history.slice(0, s.index + 1), url].slice(-MAX_HISTORY);
+  return { ...s, history, index: history.length - 1, moved: false, draft: null };
+}
+
+export function stepAddress(s: BrowserState, delta: 1 | -1): BrowserState {
+  const index = s.index + delta;
+  return { ...s, index: index < 0 || index >= s.history.length ? s.index : index, moved: false, draft: null };
+}
+
+/** Últimos endereços abertos, sem o atual e sem os servidores que o menu já lista. */
+export function recentAddresses(s: BrowserState, found: string[]): string[] {
+  const listed = new Set([currentUrl(s), ...found.map(u => normalizeUrl(u))]);
+  return [...new Set([...s.history].reverse())].filter(u => !listed.has(u)).slice(0, MAX_RECENT);
+}
+
+/** Endereço sem o protocolo e sem a barra final, só para leitura. */
+export const addressLabel = (url: string) => url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+
+function withProtocol(text: string): string | null {
   if (/^\d{2,5}$/.test(text)) return `http://localhost:${text}/`;
   if (/^https?:\/\//i.test(text)) return text;
   if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(text)) return `http://${text}`;
   if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/.*)?$/.test(text)) return `https://${text}`;
   return null;
+}
+
+/**
+ * "localhost:5173", "5173" ou "exemplo.com" viram uma URL que o iframe abre.
+ * Recusa senha no endereço e a origem do próprio app (`self`): uma cópia do
+ * Maestro no painel teria acesso aos comandos.
+ */
+export function normalizeUrl(input: string, self?: string): string | null {
+  const text = withProtocol(input.trim());
+  if (!text || !URL.canParse(text)) return null;
+  const url = new URL(text);
+  return url.username || url.password || url.origin === self ? null : url.href;
 }
 
 /** Endereço local (o servidor de desenvolvimento): abre embutido sem problema. */
@@ -20,8 +74,9 @@ export const isLocal = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1|0\.
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 const LOCAL_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?:\/[^\s'"`<>)\]]*)?/gi;
 
-/** URLs locais (com porta) na saída do terminal; 0.0.0.0 vira localhost. */
+/** URLs locais (com porta) na saída do terminal, sem repetir pela barra final; 0.0.0.0 vira localhost. */
 export function findLocalUrls(output: string): string[] {
   const found = output.replace(ANSI, "").match(LOCAL_URL) ?? [];
-  return [...new Set(found.map((u) => u.replace("0.0.0.0", "localhost").replace(/[.,;:]+$/, "")))];
+  const urls = found.map((u) => normalizeUrl(u.replace("0.0.0.0", "localhost").replace(/[.,;:]+$/, "")));
+  return [...new Set(urls.filter((u) => u !== null))];
 }

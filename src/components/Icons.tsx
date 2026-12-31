@@ -38,6 +38,7 @@ import {
   FileText,
   CircleArrowDown,
   Globe,
+  Monitor, Smartphone, Tablet,
   ListChecks,
   Keyboard,
   List,
@@ -213,6 +214,9 @@ export function CodexMark({ size = 22 }: { size?: number }) {
 }
 export const SummaryIcon = make(List);
 export const BrowserIcon = make(Globe);
+export const ScreenIcon = make(Monitor, 14);
+export const PhoneIcon = make(Smartphone, 14);
+export const TabletIcon = make(Tablet, 14);
 export const IntegrationsIcon = make(Plug);
 export const AgentsIcon = make(Cpu);
 export const PromptsIcon = make(FileText);
