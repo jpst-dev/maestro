@@ -38,7 +38,12 @@ async function scenario(name, run, width = 1440) {
   const files = page.locator('.session-strip [data-tab^="file:"]');
   const editor = page.locator(".session-editor .code-editor .cm-content:visible");
   const openFile = async () => {
-    await page.locator(".diff-card .icon-btn:visible").first().click();
+    await page.locator('.diff-card button[aria-label^="Editar "]:visible').first().click();
+    if (await page.locator(".session-side[data-wide]").count()) {
+      await page.locator(".code-wide-host .cm-content:visible").waitFor();
+      await button("Voltar ao lado da sessão").click();
+      await files.first().click();
+    }
     await editor.waitFor();
   };
   const open = async search => {

@@ -2,12 +2,14 @@ import { StateEffect, StateField, RangeSetBuilder, type Extension } from "@codem
 import { Decoration, EditorView, GutterMarker, WidgetType, gutter, type DecorationSet } from "@codemirror/view";
 
 /** Comentário mostrado no editor: guardado na revisão ou ainda sendo escrito. */
-export type LineComment = { id: string; line: number; text: string; draft: boolean };
+export type LineComment = { id: string; line: number; text: string; draft: boolean; snippet?: string };
 
 /** Ações dos comentários; trocadas a cada montagem do painel. */
 export type CommentHandlers = {
+  sending: boolean;
+  icon?: () => Node | undefined;
   add: (line: number) => void;
-  /** "Juntar à revisão": guarda para mandar depois, junto com os outros. */
+  /** Guardar comentário: guarda para mandar depois, junto com os outros. */
   keep: (id: string, text: string) => void;
   /** "Mandar agora": manda este e os guardados ao Claude. */
   send: (id: string, text: string) => void;
@@ -16,6 +18,7 @@ export type CommentHandlers = {
   edit: (id: string) => void;
   /** Texto do rascunho a cada tecla, para não perder ao trocar de arquivo. */
   type: (id: string, text: string) => void;
+  takeFocus?: (id: string) => boolean;
   read: (id: string) => string;
   /** Se dá para mandar ao Claude agora; senão, o motivo. */
   blocked: () => string | null;
@@ -55,11 +58,23 @@ class CommentWidget extends WidgetType {
     const wrap = el("div", "cm-review-wrap");
     const box = el("div", `cm-review${this.c.draft ? " cm-review-draft" : ""}`);
     wrap.append(box);
+    wrap.dataset.commentId = this.c.id;
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", `Comentário na linha ${this.c.line}`);
-    const head = el("div", "cm-review-head", this.c.draft ? `Comentário na linha ${this.c.line}` : `Linha ${this.c.line} · na revisão`);
+    const head = el("div", "cm-review-head", this.c.draft ? `Seu comentário · linha ${this.c.line}` : `Linha ${this.c.line} · na revisão`);
     box.append(head);
+    // Antes de substituir o widget, mantenha o teclado na mesma leitura.
+    const act = (action: () => void) => {
+      const parent = wrap.closest<HTMLElement>(".diff-scroll") ?? wrap.closest<HTMLElement>(".cm-content");
+      if (box.contains(document.activeElement) && parent?.getClientRects().length && !parent.closest("[inert]")) {
+        parent.focus({preventScroll:true});
+      }
+      action();
+    };
     if (this.c.draft) {
+      const icon = h.icon?.();
+      if (icon) head.prepend(icon);
+      head.append(el("span", "spacer"), el("span", "cm-review-local", "Local"));
       const area = el("textarea", "cm-review-input");
       // A decoração pode ser anterior à digitação, por exemplo ao voltar à aba.
       area.value = h.read(this.c.id);
@@ -69,27 +84,48 @@ class CommentWidget extends WidgetType {
       area.addEventListener("input", () => h.type(this.c.id, area.value));
       const actions = el("div", "cm-review-actions");
       const why = h.blocked();
-      const send = button("Mandar agora", "btn btn-accent btn-small", () => area.value.trim() && h.send(this.c.id, area.value), why ?? "Manda este e os comentários guardados ao Claude da sessão (Ctrl+Enter)");
-      const keep = button("Juntar à revisão", "btn btn-ghost btn-small", () => area.value.trim() && h.keep(this.c.id, area.value), "Guarda para mandar depois, junto com os outros");
+      const save = () => area.value.trim() && act(() => h.keep(this.c.id, area.value));
+      const submit = (shortcut: boolean) => {
+        const actions = this.h();
+        if (actions.sending || !area.value.trim()) return;
+        if (actions.blocked()) {
+          if (shortcut) save();
+          return;
+        }
+        act(() => actions.send(this.c.id, area.value));
+      };
+      const send = button("Mandar agora", "btn btn-ghost btn-small", () => submit(false), why ?? "Manda este e os comentários guardados ao Claude da sessão (Ctrl+Enter)");
+      const keep = button("Guardar comentário", "btn btn-accent btn-small", save, "Guarda para mandar depois, junto com os outros");
       send.disabled = !!why;
+      const cancel = () => act(() => h.cancel(this.c.id));
       area.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") h.cancel(this.c.id);
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          cancel();
+        }
         else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-          if (!area.value.trim()) return;
-          if (why) h.keep(this.c.id, area.value);
-          else h.send(this.c.id, area.value);
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat && !e.isComposing) submit(true);
         } else return;
         e.preventDefault();
       });
-      actions.append(button("Cancelar", "btn btn-ghost btn-small", () => h.cancel(this.c.id)), el("span", "spacer"), keep, send);
+      actions.append(button("Cancelar", "btn btn-ghost btn-small", cancel), el("span", "spacer"), send, keep);
       box.append(area, actions);
-      // Foca depois de entrar na tela.
-      requestAnimationFrame(() => area.isConnected && !area.value && area.focus());
+      // Só Abrir e Editar pedem foco. Uma remontagem também pode ter texto vazio.
+      if (!h.takeFocus?.(this.c.id)) return wrap;
+      const previous = document.activeElement;
+      requestAnimationFrame(() => {
+        if (!area.isConnected || !area.getClientRects().length || document.querySelector("dialog[open]")) return;
+        if (document.activeElement !== previous && document.activeElement !== document.body && document.activeElement !== area) return;
+        area.focus({preventScroll:true});
+        if (!wrap.closest(".cm-mergeView")) wrap.scrollIntoView({block:"nearest", inline:"nearest"});
+      });
     } else {
       head.append(
         el("span", "spacer"),
-        button("Editar", "cm-review-link", () => h.edit(this.c.id)),
-        button("Remover", "cm-review-link", () => h.remove(this.c.id)),
+        button("Editar", "cm-review-link", () => act(() => h.edit(this.c.id))),
+        button("Remover", "cm-review-link", () => act(() => h.remove(this.c.id))),
       );
       box.append(el("div", "cm-review-text", this.c.text));
     }
@@ -113,7 +149,9 @@ function build(doc: EditorView["state"]["doc"], list: LineComment[], h: () => Co
   const b = new RangeSetBuilder<Decoration>();
   const sorted = [...list].sort((a, z) => a.line - z.line);
   for (const c of sorted) {
-    const line = doc.line(Math.min(Math.max(1, c.line), doc.lines));
+    if (c.line < 1 || c.line > doc.lines) continue;
+    const line = doc.line(c.line);
+    if (c.snippet !== undefined && c.snippet !== line.text) continue;
     b.add(line.to, line.to, Decoration.widget({ widget: new CommentWidget(c, h), block: true, side: 1 }));
   }
   return b.finish();
@@ -133,10 +171,11 @@ export function commentExtension(handlers: () => CommentHandlers): Extension {
     field,
     gutter({
       class: "cm-review-gutter",
-      lineMarker: () => plus,
+      lineMarker: view => view.state.doc.length ? plus : null,
       initialSpacer: () => plus,
       domEventHandlers: {
         mousedown(view, line) {
+          if (!view.state.doc.length) return false;
           handlers().add(view.state.doc.lineAt(line.from).number);
           return true;
         },

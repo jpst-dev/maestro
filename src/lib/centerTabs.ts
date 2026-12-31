@@ -1,15 +1,17 @@
+import type { DiffTab } from "./changes";
 /** Centro e ferramenta direita de uma única sessão. session.view guarda o modo do agente. */
-export type Place = "agent" | "score" | "opinion" | `sh:${number}` | `file:${string}`;
+export type Place = "agent" | "score" | "opinion" | `sh:${number}` | `file:${string}` | DiffTab;
 export type Tool = "summary" | "changes" | "browser";
-export type Center = { shells: number[]; nextShell: number; active: Place; tool: Tool; wide: boolean; selection: number; inspecting: boolean };
+export type Center = { diffs?: DiffTab[]; shells: number[]; nextShell: number; active: Place; tool: Tool; wide: boolean; selection: number; inspecting: boolean };
 
 export const NEW_CENTER: Center = { shells: [], nextShell: 1, active: "agent", tool: "summary", wide: false, selection: 0, inspecting: false };
 
-export function centerTabs(c: Center, pdd: boolean, paths: string[], opinion: boolean): Place[] {
+export function centerTabs(c: Center, pdd: boolean, paths: string[], opinion: boolean, diffs: DiffTab[] = c.diffs ?? []): Place[] {
   const tabs: Place[] = ["agent"];
   if (pdd) tabs.push("score");
   for (const n of c.shells) tabs.push(`sh:${n}`);
   for (const path of paths) tabs.push(`file:${path}`);
+  tabs.push(...diffs);
   if (opinion) tabs.push("opinion");
   return tabs;
 }

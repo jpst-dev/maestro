@@ -14,6 +14,8 @@ use std::time::{Instant, UNIX_EPOCH};
 use ignore::WalkBuilder;
 use serde::Serialize;
 
+mod committed;
+
 /// Arquivos maiores que isso não abrem no editor.
 const MAX_FILE: u64 = 5 * 1024 * 1024;
 /// A lista de arquivos para a busca por nome é refeita depois disso.
@@ -224,11 +226,11 @@ type Indexed = (Instant, Arc<Vec<String>>);
 
 /// Lista de arquivos de cada pasta, para a busca por nome.
 #[derive(Default)]
-pub struct FileIndex(Mutex<HashMap<String, Indexed>>);
+pub struct FileIndex(Mutex<HashMap<(String, bool), Indexed>>);
 
-fn index_files(root: &str) -> Vec<String> {
+fn index_files(root: &str, show_ignored: bool) -> Vec<String> {
     let root_path = PathBuf::from(root);
-    walker(&root_path, true)
+    walker(&root_path, !show_ignored)
         .build()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
@@ -274,12 +276,14 @@ pub fn find(files: &[String], query: &str, limit: usize) -> Vec<String> {
 }
 
 #[tauri::command]
-pub async fn fs_find(index: tauri::State<'_, FileIndex>, root: String, query: String) -> Result<Vec<String>, String> {
+pub async fn fs_find(index: tauri::State<'_, FileIndex>, root: String, query: String, show_ignored: Option<bool>) -> Result<Vec<String>, String> {
+    let show = show_ignored.unwrap_or(false);
+    let key = (root.clone(), show);
     let cached = index
         .0
         .lock()
         .unwrap()
-        .get(&root)
+        .get(&key)
         .filter(|(at, _)| at.elapsed().as_secs() < INDEX_TTL_SECS)
         .map(|(_, files)| files.clone());
     let files = match cached {
@@ -287,9 +291,9 @@ pub async fn fs_find(index: tauri::State<'_, FileIndex>, root: String, query: St
         None => {
             let r = root.clone();
             let files = Arc::new(
-                tauri::async_runtime::spawn_blocking(move || index_files(&r)).await.map_err(|e| e.to_string())?,
+                tauri::async_runtime::spawn_blocking(move || index_files(&r, show)).await.map_err(|e| e.to_string())?,
             );
-            index.0.lock().unwrap().insert(root, (Instant::now(), files.clone()));
+            index.0.lock().unwrap().insert(key, (Instant::now(), files.clone()));
             files
         }
     };
@@ -406,6 +410,21 @@ pub async fn git_changes(root: String) -> Result<Vec<Change>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_committed_changes(root: String, base: Option<String>, branch: String) -> Result<committed::List, String> {
+    tauri::async_runtime::spawn_blocking(move || committed::list(&root, base.as_deref(), &branch)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_committed_file(root: String, base: Option<String>, revision: committed::Revision, path: String) -> Result<committed::File, String> {
+    tauri::async_runtime::spawn_blocking(move || committed::file(&root, base.as_deref(), &revision, &path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_local_stats(root: String) -> Result<committed::Local, String> {
+    tauri::async_runtime::spawn_blocking(move || committed::local(&root)).await.map_err(|e| e.to_string())?
 }
 
 /// Arquivo alterado na branch, com as linhas (None = binário).
@@ -949,6 +968,138 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn changes_repo(name: &str) -> PathBuf {
+        let dir = temp_dir(name);
+        let root = dir.join("scope");
+        std::fs::create_dir(&root).unwrap();
+        run_git(&dir, &["init", "-q", "-b", "develop"]);
+        std::fs::write(root.join("ação a.txt"), "A\n").unwrap();
+        std::fs::write(dir.join("ação a.txt"), "outside\n").unwrap();
+        run_git(&dir, &["add", "."]);
+        run_git(&dir, &["commit", "-qm", "base"]);
+        run_git(&dir, &["checkout", "-qb", "feature"]);
+        std::fs::write(root.join("ação a.txt"), "C\n").unwrap();
+        std::fs::write(dir.join("ação a.txt"), "outside 2\n").unwrap();
+        run_git(&dir, &["commit", "-qam", "feature"]);
+        std::fs::write(root.join("ação a.txt"), "D\n").unwrap();
+        run_git(&root, &["add", "."]);
+        std::fs::write(root.join("ação a.txt"), "E\nE2\n").unwrap();
+        std::fs::write(root.join("new"), "hello").unwrap();
+        root
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git_cmd(dir.to_str().unwrap()).args(["-c","core.autocrlf=false","-c","user.name=test","-c","user.email=test@test","-c","commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn committed_excludes_worktree_and_index() {
+        let dir = changes_repo("committed");
+        let root = dir.to_str().unwrap();
+        let base = Some("develop");
+        let list = committed::list(root, base, "feature").unwrap();
+        assert_eq!(list.files, vec![committed::Stat { path: "ação a.txt".into(), status: "M".into(), added: Some(1), removed: Some(1) }]);
+        let read = |path| committed::file(root, base, &list.revision, path);
+        let expected = committed::File::Text { before: "A\n".into(), after: "C\n".into() };
+        assert_eq!(read("ação a.txt").unwrap(), expected);
+        assert!(read("../ação a.txt").is_err());
+        assert!(read("new").is_err());
+        std::fs::write(dir.join("ação a.txt"), "A\n").unwrap();
+        assert_eq!(read("ação a.txt").unwrap(), expected);
+        assert_eq!(git_out(root, &["show", ":./ação a.txt"]).unwrap(), "D");
+        run_git(&dir, &["checkout", "-qb", "other"]);
+        assert!(read("ação a.txt").is_err());
+        assert!(committed::list(root, base, "feature").is_err());
+        run_git(&dir, &["checkout", "-q", "feature"]);
+        run_git(&dir, &["branch", "-f", "develop", "HEAD"]);
+        assert!(read("ação a.txt").is_err());
+        assert!(committed::list(root, base, "feature").unwrap().files.is_empty());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn committed_tracks_local_origin_head_and_clean_checkout() {
+        let dir = changes_repo("comparison-origin");
+        let root = dir.to_str().unwrap();
+        assert!(committed::list(root, None, "feature").is_err());
+        run_git(&dir, &["update-ref", "refs/remotes/origin/develop", "develop"]);
+        run_git(&dir, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+        let initial = committed::list(root, None, "feature").unwrap();
+        run_git(&dir, &["restore", "--source=HEAD", "--staged", "--worktree", "."]);
+        std::fs::remove_file(dir.join("new")).unwrap();
+        let clean = committed::list(root, Some("develop"), "feature").unwrap();
+        assert_eq!(clean.revision, initial.revision);
+        assert_eq!(clean.files, initial.files);
+        let read = || committed::file(root, None, &initial.revision, "ação a.txt");
+        assert_eq!(read().unwrap(), committed::File::Text { before: "A\n".into(), after: "C\n".into() });
+        run_git(&dir, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        assert!(read().is_err());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn committed_reads_only_verified_blobs() {
+        use committed::File;
+        let dir = changes_repo("branch-blobs");
+        let root = dir.to_str().unwrap();
+        let base = Some("develop");
+        run_git(&dir, &["mv", "ação a.txt", "renamed"]);
+        for (path, bytes) in [("empty", vec![]), ("binary", vec![0, 1]), ("big", vec![b'x'; MAX_FILE as usize + 1])] {
+            std::fs::write(dir.join(path), bytes).unwrap();
+        }
+        run_git(&dir, &["add", "."]);
+        run_git(&dir, &["commit", "-qm", "rename"]);
+        let list = committed::list(root, base, "feature").unwrap();
+        let read = |path| committed::file(root, base, &list.revision, path).unwrap();
+        assert_eq!(read("empty"), File::Text { before: "".into(), after: "".into() });
+        assert_eq!(read("binary"), File::Binary);
+        assert_eq!(read("big"), File::TooLarge);
+        assert_eq!(read("ação a.txt"), File::Text { before: "A\n".into(), after: "".into() });
+        assert_eq!(read("renamed"), File::Text { before: "".into(), after: "E\nE2\n".into() });
+        assert!(committed::list(root, Some("missing"), "feature").is_err());
+        run_git(&dir, &["checkout", "-q", "--detach"]);
+        assert!(committed::list(root, base, "feature").is_err());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn local_stats_match_status() {
+        let dir = changes_repo("local-stats");
+        let root = dir.to_str().unwrap();
+        let local = committed::local(root).unwrap();
+        assert_eq!(local.prefix, "scope/");
+        assert_eq!(local.files, [
+            committed::Stat { path: "ação a.txt".into(), status: "M".into(), added: Some(2), removed: Some(1) },
+            committed::Stat { path: "new".into(), status: "?".into(), added: Some(1), removed: Some(0) }
+        ]);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn local_stats_keep_verified_prefix_when_counts_fail() {
+        let dir = changes_repo("local-stats-unavailable");
+        let root = dir.to_str().unwrap();
+        // Metadata failure must not change the independent status contract.
+        std::fs::write(dir.parent().unwrap().join(".git/index"), b"bad").unwrap();
+        assert!(tauri::async_runtime::block_on(git_changes(root.into())).is_err());
+        let local = committed::local(root).unwrap();
+        assert_eq!(local.prefix, "scope/");
+        assert!(local.files.is_empty());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn find_ignored_is_opt_in() {
+        let root = temp_dir("find-ignored");
+        std::fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+        std::fs::write(root.join("ignored"), "example").unwrap();
+        let find_ignored = |enabled| index_files(root.to_str().unwrap(), enabled).contains(&"ignored".to_owned());
+        assert!(!find_ignored(false));
+        assert!(find_ignored(true));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn temp_dir(name: &str) -> PathBuf {

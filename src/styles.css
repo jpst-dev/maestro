@@ -561,31 +561,23 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 }
 
 /* Alterações: lista, diferenças e a entrega embaixo. */
-.code-panel { flex: 1; min-width: 0; display: grid; grid-template: minmax(0, 1fr) auto / auto auto minmax(0, 1fr); background: var(--panel); }
+.code-panel { flex: 1; min-width: 0; background: var(--panel); }
 .code-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; max-width: 40cqi; }
 .code-side-head { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-3) var(--space-3) var(--space-2); }
 .code-side-head > .icon-btn { margin-left: auto; }
 .code-modes { flex: 1; }
 .code-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--code); }
-.code-diffs { min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-4); }
-.code-diffs > * { flex-shrink: 0; }
-.code-diffs > .code-empty { flex: 1; }
 .code-empty h2 { margin: 0; font: 600 var(--text-lg)/1.3 var(--font-title); color: var(--text); }
 .change-row { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; height: var(--control-sm); padding: 0 var(--space-2); border-radius: var(--radius-sm); }
 .change-row:hover, .change-row:focus-within { background-image: linear-gradient(var(--hover), var(--hover)); }
 .change-row input { flex-shrink: 0; margin: 0; accent-color: var(--accent); }
 .change-row > button { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); height: 100%; padding: 0; border: none; background: none; color: var(--text-secondary); font-size: var(--text-md); text-align: left; cursor: pointer; }
 .change-row > button:focus-visible { outline-offset: -2px; }
-.change-row:has(input:not(:checked)) .change-name { color: var(--muted); }
 .change-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .change-notes { flex-shrink: 0; min-width: 18px; padding: 0 var(--space-1); border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent-soft-text); font-size: var(--text-xs); line-height: 18px; text-align: center; }
 .change-status { flex-shrink: 0; font-size: var(--text-xs); color: var(--accent); }
 .change-status[data-change="A"], .change-status[data-change="?"] { color: var(--success-text); }
 .change-status[data-change="D"], .change-status[data-change="U"] { color: var(--danger-text); }
-.change-comments { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-3) var(--space-1) 0; padding-top: var(--space-3); border-top: 1px solid var(--border); }
-.change-comments h3 { margin: 0; font-size: var(--text-sm); font-weight: 500; color: var(--muted); }
-.diff-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--code); overflow: clip; scroll-margin-top: var(--space-4); }
-.diff-card > header { position: sticky; top: calc(-1 * var(--space-4)); z-index: 3; display: flex; align-items: center; gap: var(--space-3); height: 36px; padding: 0 var(--space-2) 0 var(--space-3); background: var(--raised); border-bottom: 1px solid var(--border); font-size: var(--text-sm); }
 .diff-card-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diff-card > header > :not(.diff-card-path, .spacer) { flex-shrink: 0; }
 .diff-card-code { container-type: inline-size; }

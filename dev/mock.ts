@@ -1360,6 +1360,18 @@ mockIPC(
             { path: "src/Frete/Arredondamento.cs", added: 0, removed: 2 },
           ],
         };
+      case "git_local_stats":
+        return { prefix:"", files:Object.entries(changedFiles).map(([path, f]) => ({
+          path, status:f.status, added:null, removed:null,
+        })) };
+      case "git_committed_changes":
+        return {
+          revision: {branch:a.branch, base:a.base ?? "develop", baseRef:"refs/heads/" + (a.base ?? "develop"),
+            headSha:MOCK_SHA, baseSha:"b".repeat(40), mergeBaseSha:"c".repeat(40)},
+          files:[{ path:Object.keys(changedFiles)[0], status:"M", added:1, removed:1 }],
+        };
+      case "git_committed_file":
+        return {kind:"text",before:"// Versão anterior\n",after:"// Versão na branch\n"};
       case "git_head_file":
         return changedFiles[String(a.path)]?.head ?? null;
       case "git_changes":

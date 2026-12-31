@@ -86,7 +86,7 @@ try {
   await tab("changes").click();
   const cards = page.locator(".diff-card");
   const total = me ? 4 : 2;
-  await page.waitForFunction((n) => document.querySelectorAll(".diff-card").length === n, total);
+  await page.waitForFunction((n) => document.querySelectorAll(".change-row[data-source=local]").length === n && document.querySelectorAll(".diff-card").length === 1, total);
   await page.locator(".ship-footer").getByText("Conferindo").waitFor();
   assert(await button("Só commit").isDisabled());
   await button("Só commit").click({ force: true });
@@ -97,7 +97,7 @@ try {
   await page.locator(".change-row input").first().uncheck();
   await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
   await button("Só commit").click();
-  await page.waitForFunction(() => document.querySelectorAll(".diff-card").length === 1);
+  await page.waitForFunction(() => document.querySelectorAll(".change-row[data-source=local]").length === 1);
   const [commit] = await shipped("git_commit_all");
   assert.equal(commit.tree, "arvore-conferida");
   assert.equal(commit.paths.length, total - 1);
@@ -105,7 +105,7 @@ try {
   console.log("Pending check blocks the commit, picked files only OK");
 
   // Texto não salvo: o aviso aparece na aba e o texto continua lá na volta.
-  await page.locator(".diff-card .icon-btn").first().click();
+  await page.locator('.diff-card button[aria-label^="Editar "]').first().click();
   await page.locator(".code-editor .cm-content").click();
   await page.keyboard.press("Control+Home");
   for (let i = 0; i < 16; i++) await page.keyboard.press("ArrowDown");
@@ -180,6 +180,8 @@ try {
   await editor.click();
   await page.keyboard.press("Control+Home");
   await page.keyboard.type("edit-one ");
+  // Let CodeMirror finish the selection scroll requested by typing before the manual scroll.
+  await editor.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   await scroll.evaluate(el => { el.scrollTop = 1220; });
   await editor.press("Control+p");
   await search.and(page.locator(":focus")).waitFor();
