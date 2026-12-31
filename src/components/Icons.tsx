@@ -47,7 +47,7 @@ import {
   CircleX,
   Clock,
   CircleDot,
-  GitBranch,
+  GitBranch, GitCommitHorizontal, CloudOff,
   GitPullRequest,
   Ticket,
   ListTodo,
@@ -224,6 +224,8 @@ export const PassIcon = make(CircleCheck, 14);
 export const FailIcon = make(CircleX, 14);
 export const RunningIcon = make(CircleDot, 14);
 export const PullRequestIcon = make(GitPullRequest, 14);
+export const CommitIcon = make(GitCommitHorizontal, 16);
+export const CloudOffIcon = make(CloudOff, 16);
 export const BranchIcon = make(GitBranch, 14);
 export const CardIcon = make(Ticket, 14);
 export const CardNavIcon = make(Ticket);

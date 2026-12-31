@@ -1,189 +1,258 @@
-import { useState } from "react";
+import { useLayoutEffect, useReducer, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { crRef, fullSha } from "../../lib/board";
+import type { FileStat } from "../../lib/changes";
 import type { Change } from "../../lib/code";
+import { retryDestination, retryPush } from "../../lib/commitCheck";
 import { invoke } from "../../lib/diagnostics";
-import { requestKind, type ShipInfo } from "../../lib/ship";
+import { requestKind, shipFiles, shipOptions, targetKey, type ShipInfo } from "../../lib/ship";
+import { runShip, type ShipPlan, type ShipRun } from "../../lib/shipRun";
+import type { BranchSummary } from "../../lib/summary";
 import { ActionMenu } from "../ActionMenu";
-import { SendIcon } from "../Icons";
-import type { ShipProps } from "./ShipDialog";
-import { retryPush, type PendingPush } from "../../lib/commitCheck";
-import { useCommitCheck } from "./useCommitCheck";
+import { BranchIcon, CloudOffIcon, CommitIcon, DropdownIcon, EditIcon, PullRequestIcon, TaskActivityIcon, WarnIcon } from "../Icons";
+import { ShipDialog, type Mode, type RequestFields, type Receipt, type ShipProps } from "./ShipDialog";
+import { refuse, reread, useCommitCheck, type CheckMemory } from "./useCommitCheck";
+
+export type Delivery = ShipRun & CheckMemory & {
+  message?: string;
+  receipt?: Receipt;
+  update?: () => void;
+};
 
 type Props = {
   root: string;
   ship: ShipProps;
-  info: ShipInfo | null;
+  info: ShipInfo | null | undefined;
   changes: Change[];
   picked: string[] | null;
-  unavailable?: boolean;
-  /** A aba está na tela: só então lê o conteúdo dos arquivos. */
+  local: FileStat[];
+  off: Set<string>;
+  unavailable: boolean;
+  revision: number;
   visible: boolean;
-  /** Arquivos abertos no editor com texto ainda não salvo. */
   unsaved: number;
-  /** Mensagem em edição (null = a sugerida). */
-  message: string | null;
-  onMessage: (message: string | null) => void;
-  /** A pessoa já mexeu na entrega: a partir daí só ela confirma uma lista nova. */
-  touched: boolean;
-  /** O commit recusou esta lista. Fica guardado ao trocar de aba ou de tarefa. */
-  refused: boolean;
-  onRefused: (refused: boolean) => void;
-  /** Commit feito cujo envio falhou: a próxima tentativa só envia. */
-  pending: PendingPush | null;
-  onPending: (pending: PendingPush | null) => void;
-  onOpenRequest: (message: string) => void;
-  onNotice: (text: string) => void;
-  /** Relê a lista de arquivos no Git. */
+  delivery: Delivery;
   onRefresh: () => Promise<void>;
+  onEdit: () => void;
+  onBranch?: () => void;
+  onRead: (path: string) => void;
+  onReturn: () => void;
 };
 
-/** Rodapé das Alterações: mensagem, commit e MR/PR, sempre do que foi conferido. */
-export function ShipFooter({ root, ship, info, changes, picked, unavailable, visible, unsaved, message: written, onMessage, touched, refused, onRefused, pending, onPending, onOpenRequest, onNotice, onRefresh }: Props) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const committed = retryPush(pending, root, ship.branch);
-  const check = useCommitCheck({ root, changes, picked, unavailable, paused: ship.working || !visible, follow: !touched && !busy, refused, onRefused });
-  const kind = requestKind(info?.provider ?? ship.cr?.provider ?? null);
-  const message = written ?? ship.commitMessage();
-  const open = ship.cr?.state === "open" ? ship.cr : null;
-  const count = picked ? picked.length : changes.length;
-  const files = `${count} ${count === 1 ? "arquivo" : "arquivos"}`;
+export function ShipFooter({ root, ship, info, changes, picked, local, off, unavailable, revision, visible,
+  unsaved, delivery, onRefresh, onEdit, onBranch, onRead, onReturn }: Props) {
+  const { branch, projectId, githubUrl, gitlabUrl, working, lookup } = ship;
+  const [, render] = useReducer(n => n + 1, 0);
+  const [view, setView] = useState<"prepare" | "clean" | "receipt" | null>(null);
+  const [mode, setMode] = useState<Mode>("commit");
+  const [changed, setChanged] = useState(false);
+  const { included, excluded } = shipFiles(local, off);
+  const count = included.length;
+  const options = shipOptions(branch, info?.provider ?? null, lookup, ship.noGithubToken);
+  const { open, page, request } = options;
+  const kind = requestKind(info?.provider ?? open?.provider ?? null);
+  const receipt = delivery.receipt;
+  const result = receipt?.result;
+  const pending = result?.kind === "pending";
+  const uncertain = result?.kind === "uncertain";
+  const busy = !!delivery.active;
+  const check = useCommitCheck({ memory: delivery, root, changes, picked, unavailable,
+    paused: working || !visible || busy || !!receipt, revision, shown: view === "prepare" ? included : null, onRefresh });
+  const stale = check.block?.kind === "stale";
+  const clean = !local.length && !unavailable;
+  const origin = JSON.stringify([projectId, root, branch]);
+  const destination = JSON.stringify([origin, githubUrl, gitlabUrl]);
+  // Sem a resposta do ship_info, o repositório é desconhecido, não outro.
+  const remote = info ? JSON.stringify([info.provider, info.repo]) : null;
+  const context = JSON.stringify([destination, remote, options.checked, options.own, page, request, open?.number,
+    open?.provider, open?.targetBranch, open?.webUrl, open?.gitlab?.accountId]);
+  const retrySha = pending || (result?.kind === "uncertain" && result.stage === "push") ? result.sha : undefined;
+  const sameOrigin = !!retrySha && !!receipt && receipt.destination === destination && !!branch &&
+    !!retryPush({sha:retrySha, root:receipt.root, branch:receipt.branch}, root, branch);
+  const retry = sameOrigin ? retryDestination(receipt.remote, receipt.observed, remote) : "changed";
+  const [confirmed, setConfirmed] = useState<{ receipt: Receipt; remote: string | null }>();
+  const retryConfirmed = !!confirmed && confirmed.receipt === receipt && confirmed.remote === remote;
+  const canRetry = retry === "ready" || (retry === "confirm" && retryConfirmed);
+  const confirmedTarget = useRef<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const lifetime = useRef<object | null>(null);
+  const current = useRef({ origin, context, source: ship.source });
 
-  const refresh = async () => {
-    setBusy("Conferindo arquivos…");
-    await onRefresh();
-    setBusy(null);
+  useLayoutEffect(() => {
+    delivery.update = () => { render(); void onRefresh(); };
+    return () => { delivery.update = undefined; };
+  }, [delivery, onRefresh]);
+
+  // A primeira interrupção encerra a autorização, mesmo se o contexto voltar.
+  useLayoutEffect(() => {
+    const token = {};
+    lifetime.current = token;
+    // Só commit não depende do servidor: a consulta do destino não interrompe o preparo.
+    const moved = current.current.origin !== origin ||
+      (mode !== "commit" && (current.current.context !== context || current.current.source !== ship.source));
+    if (view && view !== "receipt" && moved) setChanged(true);
+    current.current = { origin, context, source: ship.source };
+    if (!visible) setView(null);
+    const interrupt = () => {
+      if (document.hidden) {
+        lifetime.current = null;
+        if (delivery.active) delivery.active.interrupted = true;
+        setView(null);
+      }
+    };
+    document.addEventListener("visibilitychange", interrupt);
+    return () => {
+      document.removeEventListener("visibilitychange", interrupt);
+      lifetime.current = null;
+      if (delivery.active) delivery.active.interrupted = true;
+    };
+  }, [delivery, context, ship.source, visible, view, working, clean, unavailable]);
+
+  useLayoutEffect(() => {
+    const target = confirmedTarget.current;
+    if (delivery.active && target && !info?.branches.includes(target)) delivery.active.interrupted = true;
+  }, [info, delivery]);
+
+  // A primeira leitura válida fixa o destino da pendência. Outra depois dela é uma troca.
+  useLayoutEffect(() => {
+    if (sameOrigin && receipt.remote === null && remote !== null) receipt.observed ??= remote;
+  }, [sameOrigin, receipt, remote]);
+
+  // O botão pode ficar desabilitado com o foco nele. Em body, o próximo pedido do Chat o receberia.
+  useLayoutEffect(() => {
+    if (trigger.current?.disabled && trigger.current === document.activeElement) onReturn();
+  });
+
+  const restoreFocus = () => {
+    const button = trigger.current;
+    if (button?.getClientRects().length && !button.disabled && !button.closest("[inert]")) button.focus({preventScroll:true});
+    else onReturn();
   };
-
-  const push = async (sha: string) => {
-    setBusy("Enviando…");
-    try {
-      // O backend confere a branch real e envia exatamente este commit.
-      await invoke("git_push", { root, branch: ship.branch, commit: sha });
-      onPending(null);
-      onNotice("Commit feito e enviado.");
-      ship.onOpened();
-    } catch (e) {
-      onPending({ sha, root, branch: ship.branch, error: `O commit ${sha} já está no seu computador, mas o envio falhou: ${String(e).replace(/^Error: /, "")}` });
+  const readHead = async () => {
+    const summary = await invoke<BranchSummary>("git_summary", { root, base: null });
+    return branch && summary.branch === branch ? fullSha(summary.headSha) : null;
+  };
+  const show = () => {
+    if (delivery.active || !visible || (working && !receipt)) return;
+    if (!receipt && !clean) {
+      delivery.touched = true;
+      delivery.message ??= ship.commitMessage();
+      // O arquivo pode ter mudado fora do Maestro desde a última leitura.
+      reread(delivery);
+      void onRefresh();
     }
+    setChanged(false);
+    setConfirmed(undefined);
+    setMode(clean ? "request" : "commit");
+    setView(receipt ? "receipt" : clean ? "clean" : "prepare");
   };
-
-  const commit = async (send: boolean) => {
-    setError(null);
-    setBusy("Commitando…");
-    try {
-      const sha = await invoke<string>("git_commit_all", { root, message, ...check.args() });
-      ship.onCommitted();
-      onMessage(null);
-      if (send) await push(sha);
-      else onNotice("Commit feito.");
-      await onRefresh();
-    } catch (e) {
-      const text = String(e).replace(/^Error: /, "");
-      setError(text);
-      // Mudou depois da conferência: relê a lista e espera a pessoa conferir.
-      if (text.startsWith("Os arquivos mudaram")) {
-        check.reject();
-        return void refresh();
+  const close = () => {
+    if (delivery.active) delivery.active.interrupted = true;
+    if (result && !pending && !uncertain) delivery.receipt = undefined;
+    setView(null);
+  };
+  const run = async (plan: ShipPlan, fields: RequestFields) => {
+    if (!visible || document.hidden || working || delivery.active || !view) return;
+    const retry = plan.mode === "retry";
+    const create = plan.mode === "request" || plan.mode === "clean";
+    const { title, body, draft, target } = fields;
+    const message = delivery.message ?? "";
+    if (retry) {
+      // A nova decisão autoriza apenas o push da revisão que ficou pendente.
+      if (!canRetry || plan.sha !== retrySha || receipt !== delivery.receipt) return;
+    } else {
+      if (changed || delivery.receipt || unavailable || clean !== (plan.mode === "clean")) return;
+      if (!clean && (check.block || !message.trim())) return;
+      if (plan.mode !== "commit" && !branch) return;
+      if (create && (!(request || page) || !title.trim() || !target || target === branch)) return;
+    }
+    const token = lifetime.current;
+    confirmedTarget.current = create && info?.branches.includes(target) ? target : null;
+    const promise = runShip(delivery, plan, {
+      head: readHead,
+      commit: () => invoke<string>("git_commit_all", { root, message, ...check.args() }),
+      committed: () => {
+        delivery.message = undefined;
+        delivery.baseline = undefined;
+        delivery.reviewed = undefined;
+        delivery.touched = false;
+        ship.onCommitted();
+      },
+      push: commit => invoke("git_push", { root, branch, commit }),
+      open: commit => invoke("change_request_open", {root, githubUrl, gitlabUrl, branch, commit, target, title, body, draft}),
+    });
+    render();
+    const outcome = await promise;
+    confirmedTarget.current = null;
+    if (!outcome) return;
+    const here = token === lifetime.current;
+    if (outcome.kind === "refused") {
+      refuse(delivery);
+    } else if (outcome.kind === "changed") {
+      if (here) setChanged(true);
+    } else {
+      delivery.receipt = {
+        result: outcome, root, branch, destination, remote, kind, target: create ? target : undefined,
+        reference: options.own && open ? `${kind} ${crRef(open)}` : undefined,
+      };
+      setView(previous => previous ? "receipt" : null);
+      if (outcome.kind === "opened") {
+        try { localStorage.setItem(targetKey(projectId), target); } catch { /* Preferência opcional. */ }
+        const { created, note, url } = outcome.result;
+        if (here && created && !note && url) void openUrl(url).catch(() => {});
+      }
+      if (outcome.kind === "sent" || outcome.kind === "opened") {
+        try { ship.onOpened(); } catch { /* A falha de atualização não desfaz a entrega. */ }
       }
     }
-    setBusy(null);
+    delivery.update?.();
   };
 
-  const viewRequest = open && (
-    <button type="button" className="btn btn-ghost btn-small" data-tip={open.title} onClick={() => openUrl(open.webUrl)}>
-      Ver {open.provider === "gitlab" ? "MR !" : "PR #"}{open.number}
-    </button>
-  );
+  const viewRequest = open && {
+    icon: <PullRequestIcon />, label: `Ver ${requestKind(open.provider)} ${crRef(open)}`,
+    onClick: () => void openUrl(open.webUrl).catch(() => {}),
+  };
+  const prepare = !clean && !unavailable && !!count && !working;
+  const extra = [
+    ...(unsaved && prepare && !receipt ? [{icon:<CommitIcon />, label:"Preparar com a versão salva", onClick: show}] : []),
+    ...(clean && (request || page) && !receipt ? [{
+      icon:<PullRequestIcon />, label:page ? "Continuar no GitHub" : `Abrir ${kind} com o que já foi commitado`,
+      onClick:show, disabled:working,
+    }] : []),
+  ];
+  const items = [...extra, ...(viewRequest ? [viewRequest] : [])];
+  const branchLabel = <span className="ship-branch mono" title={branch ?? "HEAD destacado"}>
+    <BranchIcon /><span>{branch || "Sem branch"}</span>{!!items.length && <DropdownIcon />}
+  </span>;
+  const reload = unavailable || (clean && info === null);
+  const [status, label, icon, action] = busy ? ["Entrega em andamento", "Aguardar", <TaskActivityIcon />, null] as const
+    : receipt ? [pending ? "Push pendente" : uncertain ? "Resultado incerto" : "Entrega concluída",
+      pending || uncertain ? "Ver pendência" : "Ver resultado", <CloudOffIcon />, show] as const
+    : unsaved ? ["Edição não salva", "Ver edição", <EditIcon />, onEdit] as const
+    : reload ? [unavailable ? "Lista indisponível" : "Destino indisponível", "Tentar novamente", <WarnIcon />, onRefresh] as const
+    : working ? [`${ship.agent} trabalhando`, "Aguardar", <TaskActivityIcon />, null] as const
+    : stale && !clean ? ["Lista alterada", "Conferir lista", <WarnIcon />, show] as const
+    : clean ? [changes.length ? "Sem alterações na pasta" : lookup && "error" in lookup ? "Vínculo não confirmado" : "Tudo em dia", "Ver branch", <BranchIcon />, onBranch] as const
+    : [count === 1 ? "1 selecionado" : `${count} selecionados`, "Preparar commit", <CommitIcon />, prepare ? show : null] as const;
 
-  if (committed) {
-    return (
-      <div className="ship-footer">
-        <span className="ship-footer-text" role="alert">{committed.error}</span>
-        <button type="button" className="btn btn-accent btn-small" disabled={!!busy} onClick={async () => (await push(committed.sha), setBusy(null))}>
-          {busy ?? "Tentar enviar de novo"}
-        </button>
-      </div>
-    );
-  }
-  if (!changes.length && !unavailable) {
-    return (
-      <div className="ship-footer">
-        <span className="ship-footer-text muted" role="status">Nada para commitar{ship.branch ? "" : ". A sessão não está numa branch"}</span>
-        {viewRequest || (
-          <button type="button" className="btn btn-ghost btn-small" disabled={!ship.branch || !info?.provider || ship.working} onClick={() => onOpenRequest(message)}>
-            Abrir {kind} com o que já foi commitado
-          </button>
-        )}
-      </div>
-    );
-  }
-  if (ship.working) {
-    return (
-      <div className="ship-footer">
-        <span className="ship-footer-text muted" role="status">Espere o {ship.agent} parar para entregar {files}</span>
-        {viewRequest}
-      </div>
-    );
-  }
-
-  const block = busy ? null : check.block;
-  const ready = !busy && !block && !!message.trim();
-  const problem = block?.kind === "stale" || block?.kind === "failed" || block?.kind === "unavailable";
-  const own = !!open && ship.ownsReview;
-  return (
+  return <>
     <div className="ship-footer">
-      {(problem || error || unsaved > 0) && (
-        <p className="ship-footer-note" role={problem || error ? "alert" : "note"} data-problem={problem || !!error || undefined}>
-          {problem ? block!.text : error ?? `${unsaved === 1 ? "1 arquivo aberto no editor não foi salvo" : `${unsaved} arquivos abertos no editor não foram salvos`} e fica fora do commit.`}
-        </p>
-      )}
-      <textarea
-        className="ship-footer-message mono"
-        rows={1}
-        value={message}
-        aria-label="Mensagem do commit"
-        placeholder="Mensagem do commit"
-        spellCheck={false}
-        disabled={!!busy}
-        onChange={(e) => onMessage(e.target.value)}
-      />
-      {busy || block?.kind === "loading" ? <span className="ship-footer-text muted small" role="status">{busy ?? block!.text}</span> : null}
-      {problem ? (
-        <button type="button" className="btn btn-accent btn-small" onClick={() => (block!.kind === "stale" ? check.accept() : unavailable ? void refresh() : check.retry())}>
-          {block!.kind === "stale" ? "Conferi a nova lista" : "Tentar novamente"}
-        </button>
-      ) : (
-        <>
-          <button type="button" className="btn btn-ghost btn-small" disabled={!ready} data-tip="Commit só no seu computador" onClick={() => commit(false)}>
-            Só commit
-          </button>
-          {own ? (
-            <button type="button" className="btn btn-accent btn-small" disabled={!ready} data-tip={`Commita ${files} e atualiza o ${kind}`} onClick={() => commit(true)}>
-              Commit e push
-            </button>
-          ) : (
-            <>
-              {viewRequest || (
-                <button
-                  type="button"
-                  className="btn btn-accent btn-small"
-                  disabled={!ready || !ship.branch || !info?.provider}
-                  data-tip={!ship.branch ? "A sessão não está numa branch" : info && !info.provider ? "O remoto não é do GitHub nem do GitLab de Conexões" : undefined}
-                  onClick={() => onOpenRequest(message)}
-                >
-                  Abrir {kind} com {files}
-                </button>
-              )}
-              <ActionMenu
-                label="Mais opções de entrega"
-                tip="Mais opções"
-                items={[{ icon: <SendIcon />, label: "Commit e push", note: ship.branch ? `Envia para origin/${ship.branch}, sem abrir ${kind}` : "A sessão não está numa branch", disabled: !ready || !ship.branch, onClick: () => void commit(true) }]}
-              />
-            </>
-          )}
-        </>
-      )}
+      <div className="ship-summary">
+        {items.length ? <ActionMenu label="Mais opções de entrega" tip="Mais opções de entrega" buttonClass="ship-menu"
+          menuKey={context} items={items} onLost={restoreFocus}>{branchLabel}</ActionMenu> : branchLabel}
+        <span role="status" data-alert={!!(pending || uncertain || stale || unsaved || reload) || undefined}>{status}</span>
+      </div>
+      <button ref={trigger} type="button" className="btn btn-accent btn-small" disabled={!action}
+        onClick={action ?? undefined}>{icon}{label}</button>
     </div>
-  );
+    {visible && view && <ShipDialog ship={ship} info={info} options={options} kind={kind} clean={view === "clean"}
+      included={included} excluded={excluded} unsaved={unsaved} busy={busy} check={check} receipt={receipt}
+      changed={changed || (view !== "receipt" && !unavailable && (view === "clean") !== clean)}
+      message={delivery.message ?? ""} onMessage={message => { delivery.message = message; render(); }}
+      onClose={close} onReturn={restoreFocus}
+      mode={mode} onMode={setMode} retry={retry} canRetry={canRetry} confirmed={retryConfirmed}
+      onConfirm={yes => setConfirmed(yes && receipt ? {receipt, remote} : undefined)} onRun={run} readHead={readHead} onRefresh={onRefresh}
+      onRead={path => { close(); onRead(path); }}
+      onDismiss={() => { delivery.receipt = undefined; close(); void onRefresh(); }} />}
+  </>;
 }

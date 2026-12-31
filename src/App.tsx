@@ -3116,8 +3116,9 @@ export default function App() {
                           return {
                             projectId: current.projectId,
                             branch: current.branch,
-                            cr: currentCr,
-                            ownsReview: !!currentMr,
+                            lookup: mrs[current.id] ?? (reviewSource.connected ? { loading: true } : undefined),
+                            source: reviewSource,
+                            noGithubToken: githubProfile === null,
                             working: current.status === "working",
                             agent: agentName(current),
                             sendBlocked: sendBlock(current.status),

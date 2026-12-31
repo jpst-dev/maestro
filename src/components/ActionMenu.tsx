@@ -28,6 +28,8 @@ type Props = {
   menuKey?: string;
   /** Gatilho que pode reaparecer em outro grupo na mesma atualização. */
   buttonId?: string;
+  /** O menu saiu da tela com o foco nele, e nada o recebeu. */
+  onLost?: () => void;
   /** Texto do botão no lugar do "…". */
   children?: ReactNode;
 };
@@ -67,22 +69,24 @@ function MenuItems({ items, onDone }: { items: MenuItem[]; onDone: () => void })
 }
 
 /** Botão "…" com um menu de ações pouco usadas. */
-export function ActionMenu({ label, tip, items, menuKey, buttonId, buttonClass = "icon-btn", children }: Props) {
+export function ActionMenu({ label, tip, items, menuKey, buttonId, onLost, buttonClass = "icon-btn", children }: Props) {
   const [opened, setOpened] = useState<{ key?: string; items: MenuItem[] } | null>(null);
   const open = !!opened;
   const invalid = open && opened.key !== menuKey;
   const spaceKey = useRef<string | undefined>(undefined);
   const ref = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const lost = useRef(onLost);
+  useLayoutEffect(() => { lost.current = onLost; });
   useLayoutEffect(() => {
-    if (!buttonId) return;
     const anchor = ref.current;
     return () => {
       if (!anchor?.contains(document.activeElement) && !list.current?.contains(document.activeElement)) return;
       queueMicrotask(() => {
         if (document.activeElement !== document.body || anchor?.isConnected) return;
-        const target = document.getElementById(buttonId);
+        const target = buttonId ? document.getElementById(buttonId) : null;
         if (target?.getClientRects().length) target.focus({ preventScroll: true });
+        else lost.current?.();
       });
     };
   }, [buttonId]);

@@ -87,16 +87,19 @@ try {
   const cards = page.locator(".diff-card");
   const total = me ? 4 : 2;
   await page.waitForFunction((n) => document.querySelectorAll(".change-row[data-source=local]").length === n && document.querySelectorAll(".diff-card").length === 1, total);
-  await page.locator(".ship-footer").getByText("Conferindo").waitFor();
-  assert(await button("Só commit").isDisabled());
-  await button("Só commit").click({ force: true });
+  await button("Preparar commit").click();
+  await page.locator(".ship-dialog").getByText(/Conferindo/).first().waitFor();
+  assert(await button("Commitar").isDisabled());
+  await button("Commitar").click({ force: true });
   assert.deepEqual(await shipped("git_commit_all"), []);
   await page.evaluate(() => { window.__shipHold = false; window.__shipRelease(); });
-  await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
+  await button("Cancelar").click();
   // Arquivo desmarcado fica fora do commit e continua na lista.
   await page.locator(".change-row input").first().uncheck();
-  await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
-  await button("Só commit").click();
+  await button("Preparar commit").click();
+  await page.getByText(/Fora do commit/).waitFor();
+  await button("Commitar").click();
+  await button("Voltar às alterações").click();
   await page.waitForFunction(() => document.querySelectorAll(".change-row[data-source=local]").length === 1);
   const [commit] = await shipped("git_commit_all");
   assert.equal(commit.tree, "arvore-conferida");
@@ -384,35 +387,30 @@ try {
     await tab("changes").click();
   };
   await tab("changes").click();
-  await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
+  await button("Preparar commit").click();
   await page.evaluate(() => { window.__shipStale = true; });
-  await button("Só commit").click();
-  await button("Conferi a nova lista").waitFor();
+  await button("Commitar").click();
+  await button("Conferi a nova versão").waitFor();
   await page.evaluate(() => { window.__shipStale = false; });
+  await page.keyboard.press("Escape");
   await tab("chat").click();
   await tab("changes").click();
-  await button("Conferi a nova lista").waitFor();
-  assert.equal(await button("Só commit").count(), 0);
+  await button("Conferir lista").waitFor();
   await away();
-  await button("Conferi a nova lista").waitFor();
-  assert.equal(await button("Só commit").count(), 0);
-  await button("Conferi a nova lista").click();
-  await page.waitForFunction(() => [...document.querySelectorAll(".ship-footer .btn")].some((b) => b.textContent === "Só commit" && !b.disabled));
-
-  // O commit que não foi enviado continua oferecendo o envio na volta.
+  await button("Conferir lista").click();
+  await button("Conferi a nova versão").click();
   await page.evaluate(() => { window.__pushFails = true; });
-  if (await button("Commit e push").count()) await button("Commit e push").click();
-  else {
-    await footer.getByRole("button", { name: "Mais opções de entrega" }).click();
-    await page.getByRole("menuitem", { name: /^Commit e push/ }).click();
-  }
-  await footer.getByText(/o envio falhou: sem conexão/).waitFor();
+  await button("Commit e push").click();
+  await button("Commitar e enviar").click();
+  await button("Tentar enviar de novo").waitFor();
+  await page.keyboard.press("Escape");
+  await footer.getByText("Push pendente").waitFor();
   await away();
-  await footer.getByText(/o envio falhou: sem conexão/).waitFor();
+  await button("Ver pendência").click();
   await page.evaluate(() => { window.__pushFails = false; });
   const commits = (await shipped("git_commit_all")).length;
   await button("Tentar enviar de novo").click();
-  await button("Tentar enviar de novo").waitFor({ state: "detached" });
+  await button("Voltar às alterações").click();
   assert.equal((await shipped("git_commit_all")).length, commits);
   assert.equal((await shipped("git_push")).at(-1).commit, "abc1234");
   console.log("Refused commit and failed push survive tabs and tasks OK");

@@ -242,8 +242,6 @@
 .review-quote > button:first-child { flex: 1; min-width: 0; align-items: flex-start; flex-direction: column; color: var(--text); white-space: pre-wrap; text-align: left; overflow-wrap: anywhere; }
 .review-quote code { font: 12px var(--font-code); color: var(--muted); }
 @container session-side (max-width: 650px) {
-  .session-side .ship-footer { padding: var(--space-2); gap: var(--space-1); }
-  .session-side .ship-footer-message { max-height: 50px; }
   .session-side .browser-bar { padding-inline: var(--space-1); gap: 0; }
 }
 @container session-side (max-width: 340px) {
@@ -271,7 +269,59 @@
 .code-toolbar .code-path svg { flex: none; }
 .code-mount .code-toolbar .btn { min-height: 32px; }
 .code-mount .code-toolbar .code-done { color: var(--accent); background: transparent; border: 0; }
-.code-panel[data-wide] .ship-footer { padding-block: 11px; }
+.ship-footer { display: flex; align-items: center; gap: 7px; padding: 11px 15px; border-top: 1px solid var(--border-strong); background: var(--panel); }
+.ship-footer .btn-small { height: var(--control-md); flex: none; gap: 6px; font-size: var(--text-md); }
+.ship-summary { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; color: var(--muted); font: 12px/1.4 var(--font-ui); }
+.ship-summary .menu-anchor { min-width: 0; }
+.ship-menu { min-width: 0; padding: 0; border: none; color: inherit; background: transparent; cursor: pointer; }
+.ship-menu:hover { color: var(--text); }
+.ship-summary [data-alert] { color: var(--attention-text); }
+.ship-summary [role=status], .ship-branch span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ship-branch { display: flex; align-items: center; gap: 6px; font: 11px/16.6px var(--font-code); }
+.ship-branch svg { flex: none; }
+@container session-side (max-width: 340px) {
+  .ship-footer { padding: 9px 10px; gap: 4px; }
+  .ship-footer .btn-small { font-size: var(--text-sm); padding-inline: 10px; }
+}
+.code-panel[data-wide] .ship-summary { flex-direction: row; align-items: center; gap: 14px; }
+.code-panel[data-wide] .ship-branch { min-width: 0; font-size: var(--text-sm); }
+.code-panel[data-wide] .ship-summary [role=status] { border-left: 1px solid var(--border-strong); padding-left: 14px; }
+.ship-dialog { margin: auto; font-weight: 400; max-width: none; overflow: hidden; box-shadow: var(--shadow-dialog); }
+.ship-dialog[data-large] { width: min(795px,93vw); }
+.ship-dialog header, .ship-dialog footer { flex: none; }
+.ship-dialog header > svg { color: var(--accent); width: 18px; height: 18px; }
+.ship-dialog footer { padding-block: 14px; background: var(--bg); }
+.ship-dialog footer small { font-size: var(--text-sm); }
+.ship-dialog .btn-ghost { border-color: transparent; }
+.ship-body { padding: 16px 20px 20px; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.ship-body p { line-height: 1.55; color: var(--text-secondary); margin: 9px 0 0; }
+.ship-body p:first-child { margin-top: 0; }
+.ship-body p:is([role=alert],[role=note]), .ship-new-count, .ship-files li[data-new] { color: var(--attention-text); }
+.ship-body .link-btn { margin-top: 12px; }
+.ship-choices { padding: 3px; display: flex; gap: 3px; border-radius: var(--radius); background: var(--bg); margin-bottom: 18px; }
+.ship-choices button { flex: 1; border: none; background: transparent; color: var(--text-secondary); cursor: pointer; min-height: var(--control-sm); border-radius: var(--radius-sm); font-weight: 550; }
+.ship-choices button:hover { background: var(--hover); }
+.ship-choices button[aria-pressed=true] { background: var(--selected); color: var(--text); }
+.ship-grid { display: grid; gap: 24px; grid-template-columns: minmax(0,1fr); }
+.ship-dialog[data-large] .ship-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.ship-grid > div + div { border-left: 1px solid var(--border); padding-left: 22px; }
+.ship-body label { display: block; font-weight: 500; }
+.ship-body label:not(:first-child), .ship-route { margin-top: 16px; }
+.ship-body label.ship-check, .ship-route, .ship-route span { display: flex; align-items: center; gap: 7px; }
+.ship-route .mono { font-size: var(--text-sm); min-width: 0; }
+.ship-route svg { flex: none; }
+.ship-route b { font-weight: 550; color: var(--accent); }
+.ship-body :is(textarea, select, input:not([type=checkbox])) { display: block; width: 100%; margin-top: 6px; padding: 8px 10px; border-radius: var(--radius); background: var(--bg); border: 1px solid var(--border-strong); font-size: var(--text-md); font-weight: 400; line-height: 1.5; resize: vertical; }
+.ship-body :is(textarea, select, input):hover { border-color: var(--faint); }
+.ship-body > p + .ship-files { margin-top: 12px; }
+.ship-grid label.ship-check { margin-top: 11px; }
+.ship-files summary { display: flex; align-items: center; gap: 4px; font-weight: 500; cursor: pointer; }
+.ship-files:not([open]) summary::before { content: "▸"; }
+.ship-files ul { list-style: none; margin: 7px 0 0; padding: 9px 11px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg); max-height: 180px; overflow: auto; }
+.ship-files li { display: flex; gap: 7px; align-items: center; color: var(--text-secondary); font: 12px/23px var(--font-code); }
+.ship-files svg, .ship-files .change-delta { flex: none; }
+.ship-files .mono { min-width: 0; overflow-wrap: anywhere; }
+.ship-files button { background: transparent; border: none; cursor: pointer; color: var(--accent); text-align: left; }
 .changes-list .code-note { display: flex; gap: 8px; align-items: center; padding: 10px 14px; }
 .diff-card .cm-collapsedLines { padding-block: 3px; line-height: 21px; }
 .diff-card .cm-mergeViewEditor [data-comment-gap],

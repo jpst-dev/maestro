@@ -1,3 +1,4 @@
+import type { FileStat } from "./changes";
 import type { Change } from "./code";
 import { sameChanges } from "./ship";
 
@@ -38,16 +39,48 @@ export function followList(reviewed: Change[] | null, changes: Change[], follow:
 }
 
 /** Commit feito cujo envio falhou, à espera de "Tentar enviar de novo". */
-export type PendingPush = { sha: string; root: string; branch: string | null; error: string };
+export type PendingPush = { sha: string; root: string; branch: string | null };
 
 /** O envio só pode ser repetido onde o commit foi feito. */
 export const retryPush = (pending: PendingPush | null, root: string, branch: string | null) =>
   pending && pending.root === root && pending.branch === branch ? pending : null;
+
+/**
+ * O destino do envio pendente ainda é o do commit? `saved` foi lido no commit,
+ * `observed` é a primeira leitura válida depois dele e `current`, a de agora.
+ * Descobrir o destino não é trocá-lo, mas pede a confirmação da pessoa.
+ */
+export function retryDestination(saved: string | null, observed: string | undefined, current: string | null): "ready" | "confirm" | "unread" | "changed" {
+  const known = saved ?? observed;
+  if (known === undefined) return "confirm";
+  if (current === null) return "unread";
+  if (current !== known) return "changed";
+  return saved === null ? "confirm" : "ready";
+}
+
+/** Os totais exibidos ainda são os de agora? `files` foi lido depois da árvore. */
+export function sameTotals(shown: FileStat[], files: FileStat[]) {
+  const now = new Map(files.map(f => [f.path, f]));
+  return shown.every(({ path, status, added, removed }) => {
+    const f = now.get(path);
+    // Sem contagem para esta mudança, a lista também a mostra sem totais.
+    return f?.status === status ? f.added === added && f.removed === removed : added === null && removed === null;
+  });
+}
+
+export function commitPaths(changes: Change[], picked: string[] | null) {
+  if (!picked) return null;
+  const paths = new Set(changes.map(c => c.path));
+  if (!picked.length || new Set(picked).size !== picked.length || picked.some(path => !paths.has(path))) {
+    throw new Error("Confira a seleção de arquivos.");
+  }
+  return picked.length === changes.length ? null : picked;
+}
 
 /** Argumentos do commit. Sem a conferência completa, falha em vez de commitar às cegas. */
 export function commitArgs(check: CommitCheck): { expected: string[]; tree: string; paths: string[] | null } {
   const block = commitBlock(check);
   if (block || check.snapshot.state !== "ready") throw new Error(block?.text ?? "Confira a lista de arquivos.");
   const expected = check.reviewed!.map((c) => c.path);
-  return { expected, tree: check.snapshot.tree, paths: check.picked && check.picked.length < expected.length ? check.picked : null };
+  return { expected, tree: check.snapshot.tree, paths: commitPaths(check.changes, check.picked) };
 }
