@@ -5,6 +5,15 @@ import { sameChanges } from "./ship";
 /** Leitura do conteúdo exato que entraria no commit (`ship_snapshot`). */
 export type Snapshot = { state: "loading" } | { state: "failed"; error: string } | { state: "ready"; tree: string };
 
+/** O conteúdo de um arquivo no commit preparado: muda mesmo com os totais iguais. */
+export type SnapshotFile = { path: string; id: string };
+/** Resposta de `ship_snapshot`. */
+export type SnapshotReading = { tree: string; files: SnapshotFile[] };
+
+/** Algum arquivo já lido voltou com outro conteúdo? Os que ficaram fora da leitura não contam. */
+export const contentChanged = (known: ReadonlyMap<string, string>, files: SnapshotFile[]) =>
+  files.some(({ path, id }) => known.has(path) && known.get(path) !== id);
+
 export type CommitCheck = {
   /** O que o Git mostra agora. */
   changes: Change[];

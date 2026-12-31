@@ -209,11 +209,53 @@ fn stage(root: &str, paths: Option<&[String]>) -> Result<Staged, String> {
     Ok(staged)
 }
 
-/// O conteúdo exato que o commit teria agora (hash da árvore do Git). A tela
-/// guarda isso na conferência e o commit recusa se mudar.
+/// Um arquivo do commit e o conteúdo dele no índice preparado (modo e hash do Git).
+#[derive(Serialize, Debug, PartialEq, Clone)]
+pub struct SnapshotFile {
+    pub path: String,
+    pub id: String,
+}
+
+#[derive(Serialize, Debug, PartialEq, Clone)]
+pub struct Snapshot {
+    pub tree: String,
+    pub files: Vec<SnapshotFile>,
+}
+
+/// O que muda em cada arquivo entre o último commit e o índice preparado.
+/// Um renomeado aparece como o nome antigo apagado e o novo incluído.
+fn staged_files(root: &str, index: &std::path::Path) -> Result<Vec<SnapshotFile>, String> {
+    let out = git(root)
+        .env("GIT_INDEX_FILE", index)
+        .args(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-relative"])
+        .output()
+        .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut parts = text.split('\0');
+    let mut files = Vec::new();
+    // ":<modo antigo> <modo novo> <hash antigo> <hash novo> <estado>" e, no campo seguinte, o caminho.
+    while let (Some(meta), Some(path)) = (parts.next(), parts.next()) {
+        let fields: Vec<&str> = meta.split(' ').collect();
+        let [_, mode, _, hash, _] = fields[..] else {
+            return Err("O Git devolveu uma lista que o app não entende.".into());
+        };
+        files.push(SnapshotFile { path: path.to_string(), id: format!("{mode} {hash}") });
+    }
+    Ok(files)
+}
+
+/// O conteúdo exato que o commit teria agora: o hash da árvore do Git e o de
+/// cada arquivo. A tela guarda isso na conferência e o commit recusa se a
+/// árvore mudar. O hash por arquivo compara leituras de seleções diferentes.
 #[tauri::command]
-pub async fn ship_snapshot(root: String, paths: Option<Vec<String>>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || stage(&root, paths.as_deref()).map(|s| s.tree.clone()))
+pub async fn ship_snapshot(root: String, paths: Option<Vec<String>>) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let staged = stage(&root, paths.as_deref())?;
+        Ok(Snapshot { tree: staged.tree.clone(), files: staged_files(&root, &staged.index)? })
+    })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -527,7 +569,7 @@ mod tests {
         assert!(tauri::async_runtime::block_on(git_commit_all(w.clone(), " ".into(), vec![], Some("x".into()), None)).is_err());
         // Conferiu só a.txt, mas apareceu b.txt depois: não commita nada.
         std::fs::write(work.join("b.txt"), "x\n").unwrap();
-        let snapshot = || tauri::async_runtime::block_on(ship_snapshot(w.clone(), None)).unwrap();
+        let snapshot = || tauri::async_runtime::block_on(ship_snapshot(w.clone(), None)).unwrap().tree;
         let first = |tree| tauri::async_runtime::block_on(git_commit_all(w.clone(), "primeiro".into(), vec!["a.txt".into()], tree, None));
         assert_eq!(first(Some(snapshot())).unwrap_err(), FILES_CHANGED);
         assert!(run(&w, &["rev-parse", "--verify", "HEAD"]).is_err());
@@ -583,6 +625,39 @@ mod tests {
         sh(&work, &["add", "-A"]);
         sh(&work, &["commit", "-q", "-m", "um"]);
         (work.to_string_lossy().to_string(), remote.to_string_lossy().to_string())
+    }
+
+    #[test]
+    fn snapshot_identifies_each_file_whatever_the_selection() {
+        let (work, _) = sandbox("snapshot-files");
+        let dir = std::path::Path::new(&work);
+        let read = |paths: Option<&[&str]>| {
+            let paths = paths.map(|p| p.iter().map(|s| s.to_string()).collect());
+            tauri::async_runtime::block_on(ship_snapshot(work.clone(), paths)).unwrap()
+        };
+        let id = |s: &Snapshot, path: &str| s.files.iter().find(|f| f.path == path).map(|f| f.id.clone());
+        std::fs::write(dir.join("a.txt"), "2").unwrap();
+        std::fs::write(dir.join("é b.bin"), [0u8, 1]).unwrap();
+        let all = read(None);
+        assert_eq!(all.files.len(), 2);
+        let only = read(Some(&["a.txt"]));
+        assert_eq!(only.files.len(), 1);
+        assert_ne!(only.tree, all.tree);
+        assert_eq!(id(&only, "a.txt"), id(&all, "a.txt"));
+
+        // Mesma contagem de linhas (ou nenhuma, no binário), outro conteúdo.
+        std::fs::write(dir.join("a.txt"), "3").unwrap();
+        std::fs::write(dir.join("é b.bin"), [0u8, 2]).unwrap();
+        assert_ne!(id(&read(Some(&["a.txt"])), "a.txt"), id(&all, "a.txt"));
+        let later = read(Some(&["é b.bin"]));
+        assert!(id(&later, "é b.bin").is_some());
+        assert_ne!(id(&later, "é b.bin"), id(&all, "é b.bin"));
+
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        assert!(id(&read(None), "a.txt").unwrap().starts_with("000000 "));
+        // Conferir não deixa nada preparado nem índices para trás.
+        assert!(run(&work, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
+        assert!(!std::fs::read_dir(dir.join(".git")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("maestro-index")));
     }
 
     #[test]
