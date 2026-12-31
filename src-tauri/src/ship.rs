@@ -135,26 +135,33 @@ fn git_path(root: &str, name: &str) -> Result<std::path::PathBuf, String> {
     Ok(if path.is_absolute() { path } else { std::path::Path::new(root).join(path) })
 }
 
+/// O git na raiz da pasta de trabalho: os caminhos do status partem dela, não da pasta da sessão.
+fn git_top(root: &str) -> Result<Command, String> {
+    let top = run(root, &["rev-parse", "--show-toplevel"])?;
+    Ok(git(top.trim_end_matches(['\r', '\n'])))
+}
+
 /// Caminhos do commit na entrada do git, sem interpretar `*`, `[` ou `:` e sem
 /// o limite de tamanho da linha de comando do Windows.
 fn git_on_paths(root: &str, index: Option<&std::path::Path>, args: &[&str], paths: &[String]) -> Result<(), String> {
+    let mut cmd = git_top(root)?;
+    cmd.env("GIT_LITERAL_PATHSPECS", "1").args(args).args(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    git_with_input(cmd, index, paths.join("\0").as_bytes())
+}
+
+/// Roda o git com `input` na entrada padrão.
+fn git_with_input(mut cmd: Command, index: Option<&std::path::Path>, input: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    // Os caminhos do status partem da raiz da pasta de trabalho, não da pasta da sessão.
-    let top = run(root, &["rev-parse", "--show-toplevel"])?;
-    let mut cmd = git(top.trim_end_matches(['\r', '\n']));
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
     }
     let mut child = cmd
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(args)
-        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
-    let sent = child.stdin.take().map(|mut input| input.write_all(paths.join("\0").as_bytes()));
+    let sent = child.stdin.take().map(|mut stdin| stdin.write_all(input));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -180,6 +187,26 @@ fn with_renames(root: &str, paths: &[String]) -> Result<Vec<String>, String> {
     Ok(list)
 }
 
+/// As entradas destes arquivos no índice, no formato que `update-index --index-info` lê.
+fn index_entries(root: &str, index: &std::path::Path, paths: &[String]) -> Result<Vec<u8>, String> {
+    let out = git_top(root)?
+        .env("GIT_INDEX_FILE", index)
+        .args(["ls-files", "--stage", "-z"])
+        .output()
+        .map_err(|e| format!("Não foi possível rodar o git: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let paths: std::collections::HashSet<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
+    // "<modo> <hash> <estágio>\t<caminho>\0"
+    let picked = |entry: &&[u8]| {
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else { return false };
+        // Em conflito (estágios 1 a 3) não há um modo escolhido: vale o último commit.
+        entry[..tab].ends_with(b" 0") && paths.contains(&entry[tab + 1..entry.len() - 1])
+    };
+    Ok(out.stdout.split_inclusive(|b| *b == 0).filter(picked).collect::<Vec<_>>().concat())
+}
+
 /// Prepara o commit num índice à parte. `paths`: só estes arquivos, a partir
 /// do último commit; sem eles, tudo o que mudou.
 fn stage(root: &str, paths: Option<&[String]>) -> Result<Staged, String> {
@@ -200,7 +227,13 @@ fn stage(root: &str, paths: Option<&[String]>) -> Result<Staged, String> {
         Some(paths) => {
             let paths = with_renames(root, paths)?;
             let head = run(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
+            let entries = index_entries(root, &staged.index, &paths)?;
             git_with_index(root, &staged.index, if head { &["read-tree", "--reset", "HEAD"] } else { &["read-tree", "--empty"] })?;
+            // O `add` troca o conteúdo pelo da pasta, mas com `core.fileMode=false` (o padrão no
+            // Windows) tira do índice a permissão de execução. Sem isto, valeria a do último commit.
+            let mut update = git_top(root)?;
+            update.args(["update-index", "-z", "--index-info"]);
+            git_with_input(update, Some(&staged.index), &entries)?;
             git_on_paths(root, Some(&staged.index), &["add", "-A"], &paths)?;
             staged.paths = Some(paths);
         }
@@ -658,6 +691,48 @@ mod tests {
         // Conferir não deixa nada preparado nem índices para trás.
         assert!(run(&work, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
         assert!(!std::fs::read_dir(dir.join(".git")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("maestro-index")));
+    }
+
+    /// Com `core.fileMode=false`, a permissão de execução só existe no índice da pessoa.
+    #[test]
+    fn partial_commit_keeps_the_staged_file_mode() {
+        let (work, _) = sandbox("staged-mode");
+        let dir = std::path::Path::new(&work);
+        run(&work, &["config", "core.fileMode", "false"]).unwrap();
+        for name in ["old é.sh", "drop.sh", "gone.sh"] {
+            std::fs::write(dir.join(name), format!("conteúdo de {name}, longo o bastante para a troca de nome\n")).unwrap();
+        }
+        run(&work, &["add", "-A"]).unwrap();
+        run(&work, &["update-index", "--chmod=+x", "old é.sh", "drop.sh", "gone.sh"]).unwrap();
+        run(&work, &["commit", "-q", "-m", "base"]).unwrap();
+
+        run(&work, &["mv", "old é.sh", "moved é.sh"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "2").unwrap();
+        std::fs::write(dir.join("new.sh"), "staged").unwrap();
+        std::fs::write(dir.join("out.sh"), "x").unwrap();
+        run(&work, &["add", "new.sh", "out.sh"]).unwrap();
+        run(&work, &["update-index", "--chmod=+x", "a.txt", "new.sh", "out.sh"]).unwrap();
+        run(&work, &["update-index", "--chmod=-x", "drop.sh"]).unwrap();
+        // O conteúdo do commit é o da pasta, não o que estava preparado.
+        std::fs::write(dir.join("new.sh"), "folder").unwrap();
+        std::fs::remove_file(dir.join("gone.sh")).unwrap();
+
+        let all = tauri::async_runtime::block_on(ship_snapshot(work.clone(), None)).unwrap();
+        let picked: Vec<String> = ["a.txt", "drop.sh", "gone.sh", "moved é.sh", "new.sh"].map(String::from).to_vec();
+        let some = tauri::async_runtime::block_on(ship_snapshot(work.clone(), Some(picked.clone()))).unwrap();
+        let without_out: Vec<_> = all.files.iter().filter(|f| f.path != "out.sh").cloned().collect();
+        assert_eq!(some.files, without_out, "a seleção não muda modo nem conteúdo");
+
+        let mut expected = picked.clone();
+        expected.push("out.sh".into());
+        commit(&work, "parcial", &expected, &some.tree, Some(&picked)).unwrap();
+        let tree = run(&work, &["-c", "core.quotePath=false", "ls-tree", "HEAD"]).unwrap();
+        let modes: Vec<_> = tree.lines().map(|l| (l.split('\t').nth(1).unwrap(), &l[..6])).collect();
+        assert_eq!(modes, [("a.txt", "100755"), ("drop.sh", "100644"), ("moved é.sh", "100755"), ("new.sh", "100755")]);
+        assert_eq!(run(&work, &["show", "HEAD:new.sh"]).unwrap(), "folder");
+        // O arquivo de fora continua preparado como estava.
+        assert_eq!(run(&work, &["status", "--porcelain"]).unwrap().trim(), "A  out.sh");
+        assert!(run(&work, &["ls-files", "-s", "out.sh"]).unwrap().starts_with("100755 "));
     }
 
     #[test]

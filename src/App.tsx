@@ -2010,7 +2010,7 @@ export default function App() {
   useEffect(() => {
     if (!overlayOpen) return;
     const close = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".popover, dialog[open], .sidebar input")) return;
+      if (e.key !== "Escape" || e.repeat || e.defaultPrevented || document.querySelector(".popover, dialog[open], .sidebar input")) return;
       e.preventDefault();
       e.stopPropagation();
       toggleSidebar();
@@ -2289,11 +2289,12 @@ export default function App() {
   const connected = [github ? "GitHub" : null, gitlab ? "GitLab" : null, teamcity ? "TeamCity" : null, jenkins ? "Jenkins" : null].filter((x): x is string => !!x);
 
   // Esc sai de Tarefas e das outras páginas, a não ser que esteja num campo, menu ou diálogo (esses usam o Esc antes).
+  // A repetição de uma tecla mantida não conta: a primeira pode ter fechado um menu.
   useEffect(() => {
     const opinionDetails = taskPage && panelOpen && (currentTab === "opinion" || covered);
     if ((view !== "board" && view !== "automations" && view !== "inbox" && view !== "mrs" && view !== "cards" && !opinionDetails) || pageOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.key !== "Escape" || e.repeat || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
       if (opinionDetails) {

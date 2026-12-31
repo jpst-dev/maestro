@@ -176,6 +176,7 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
         delivery.baseline = undefined;
         delivery.reviewed = undefined;
         delivery.touched = false;
+        check.committed();
         ship.onCommitted();
       },
       push: commit => invoke("git_push", { root, branch, commit }),

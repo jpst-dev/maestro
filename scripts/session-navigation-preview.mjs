@@ -152,6 +152,42 @@ try {
     });
   }
 
+  await scenario("Escape held over a menu only closes the menu", async ({ page, open, button, tab }) => {
+    await open(me ? "?demo" : "?vitrine");
+    await tab("changes").click();
+    const wide = page.locator(".session-side[data-wide]");
+    if (!await wide.count()) await button("Ampliar painel").click();
+    await wide.waitFor();
+    await page.locator(".session-row[data-session]:visible").first().click({ button: "right" });
+    await page.locator(".popover").waitFor();
+    await page.keyboard.down("Escape");
+    await page.locator(".popover").waitFor({ state: "detached" });
+    for (let i = 0; i < 3; i++) await page.keyboard.down("Escape");
+    await page.waitForTimeout(100);
+    assert.equal(await wide.count(), 1);
+    await page.keyboard.up("Escape");
+    await page.keyboard.press("Escape");
+    await wide.waitFor({ state: "detached" });
+  });
+
+  await scenario("Escape held over a menu keeps the overlaid sidebar", async ({ page, open }) => {
+    await open(me ? "?demo" : "?vitrine");
+    const collapsed = page.locator(".sidebar[data-collapsed]");
+    await collapsed.waitFor({ state: "attached" });
+    await page.keyboard.press("Control+Shift+L");
+    await page.locator(".sidebar:not([data-collapsed])").waitFor();
+    await page.locator(".session-row[data-session]:visible").first().click({ button: "right" });
+    await page.locator(".popover").waitFor();
+    await page.keyboard.down("Escape");
+    await page.locator(".popover").waitFor({ state: "detached" });
+    for (let i = 0; i < 3; i++) await page.keyboard.down("Escape");
+    await page.waitForTimeout(100);
+    assert.equal(await collapsed.count(), 0);
+    await page.keyboard.up("Escape");
+    await page.keyboard.press("Escape");
+    await collapsed.waitFor({ state: "attached" });
+  }, 900);
+
   for (const path of ["wide", "tasks"]) {
     await scenario(`Escape held across ${path} never writes to the terminal`, async ({ page, open, button, tab, responses }) => {
       await open(me ? "?demo" : "?vitrine");
