@@ -11,11 +11,13 @@ type Props = {
   blocked?: string | null;
   onRead: (note: LocalNote) => void;
   onRemove: (id: string) => void;
+  /** Os comentários vão ao rascunho do Chat, e não direto ao agente. */
+  chat?: boolean;
   onSend: () => void;
   onEmpty: () => void;
 };
 
-export function ChangesReview({ notes, changed, agent, sending, blocked, onRead, onRemove, onSend, onEmpty }: Props) {
+export function ChangesReview({ notes, changed, agent, sending, blocked, chat, onRead, onRemove, onSend, onEmpty }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [, refresh] = useState(0);
   // A confirmação pode retirar a barra com foco no diálogo ou no botão Revisar.
@@ -49,7 +51,8 @@ export function ChangesReview({ notes, changed, agent, sending, blocked, onRead,
         <button type="button" className="icon-btn" aria-label="Fechar" onClick={() => dialog.current?.close()}><CloseIcon /></button>
       </header>
       <div className="changes-review-body">
-        <p>O pedido vai direto ao {agent} desta sessão, com todos os comentários guardados.</p>
+        <p>{chat ? "Leve os comentários ao rascunho do Chat. Você poderá revisar o texto antes de enviar ao Claude."
+          : `O pedido vai direto ao ${agent} desta sessão, com todos os comentários guardados.`}</p>
         {sorted.map(c => <div key={c.id} ref={keepListFocus} className="review-quote">
           <button type="button" onClick={() => { dialog.current?.close(); onRead(c); }}>
             <strong>{c.path} · linha {c.line}</strong>
@@ -65,8 +68,13 @@ export function ChangesReview({ notes, changed, agent, sending, blocked, onRead,
         <small>Sem publicação no GitLab</small>
         <button type="button" className="btn btn-ghost btn-small" onClick={() => dialog.current?.close()}>Voltar</button>
         <button type="button" className="btn btn-accent btn-small" disabled={sending || !!blocked}
-          onClick={() => { dialog.current?.close(); onSend(); }}>
-          {sending ? "Mandando…" : `Pedir os ajustes ao ${agent}`}
+          onClick={() => {
+            dialog.current?.close();
+            // O foco vai ao Chat. Preso na barra que some, ele iria para a lista de alterações.
+            if (chat) (document.activeElement as HTMLElement | null)?.blur();
+            onSend();
+          }}>
+          {chat ? "Preparar no Chat" : sending ? "Mandando…" : `Pedir os ajustes ao ${agent}`}
         </button>
       </footer>
     </dialog>
@@ -134,8 +142,13 @@ export function DraftRecovery({ drafts, changed, actions, sending, editorHost, o
       <div className="changes-review-body">
         {drafts.map(c => {
           const send = () => {
-            if (blocked || sending || !actions.read(c.id).trim()) return;
-            finish(() => actions.send(c.id, actions.read(c.id)), false);
+            const { send } = actions;
+            if (!send || blocked || sending || !actions.read(c.id).trim()) return;
+            finish(() => send(c.id, actions.read(c.id)), false);
+          };
+          const keep = () => {
+            const text = actions.read(c.id);
+            if (text.trim()) finish(() => actions.keep(c.id, text), false);
           };
           return <section key={c.id} ref={keepListFocus}>
             <strong>{c.path} · linha {c.line}</strong>
@@ -147,22 +160,18 @@ export function DraftRecovery({ drafts, changed, actions, sending, editorHost, o
                 if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
                 event.preventDefault();
                 event.stopPropagation();
-                if (!event.repeat && !event.nativeEvent.isComposing) send();
+                if (!event.repeat && !event.nativeEvent.isComposing) (actions.send ? send : keep)();
               }} />
             <div className="cm-review-actions">
               <button type="button" className="btn btn-ghost btn-small" onClick={() => finish(() => actions.cancel(c.id), true)}>Cancelar</button>
               <span className="spacer" />
-              <button type="button" className="btn btn-ghost btn-small" disabled={!!blocked || sending} onClick={send}>Mandar agora</button>
-              <button type="button" className="btn btn-accent btn-small"
-                onClick={() => {
-                  const text = actions.read(c.id);
-                  if (text.trim()) finish(() => actions.keep(c.id, text), false);
-                }}>Guardar comentário</button>
+              {actions.send && <button type="button" className="btn btn-ghost btn-small" disabled={!!blocked || sending} onClick={send}>Mandar agora</button>}
+              <button type="button" className="btn btn-accent btn-small" onClick={keep}>Guardar comentário</button>
             </div>
           </section>;
         })}
       </div>
-      <footer><small>{blocked || "Mandar agora envia este texto e os comentários guardados."}</small></footer>
+      <footer><small>{!actions.send ? "Os comentários guardados podem ir juntos ao rascunho do Chat." : blocked || "Mandar agora envia este texto e os comentários guardados."}</small></footer>
     </dialog>
   </div>;
 }

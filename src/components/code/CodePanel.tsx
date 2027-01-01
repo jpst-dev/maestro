@@ -518,6 +518,19 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
     bump();
   };
 
+  /** Leva todos os guardados ao rascunho do Chat. Se ele não puder receber, continuam na lista. */
+  const prepareComments = () => {
+    const batch = ship?.prepare && beginReview(panel, sessionId, kept);
+    if (!batch) return;
+    const done = ship!.prepare!(reviewMessage(batch.notes));
+    finishReview(panel, batch, done);
+    setNotice(!done ? "O Chat não está disponível. Seus comentários continuam aqui."
+      : `${batch.notes.length === 1 ? "Comentário levado" : `${batch.notes.length} comentários levados`} ao rascunho do Chat.`);
+    if (done) panel.handlers.sync?.();
+    else focusModes();
+    bump();
+  };
+
   const checkSnippet = (note: LocalNote) => {
     const tab = panel.tabs.find(t => t.path === note.path);
     const doc = note.fromDiff ? panel.cards.get(note.path)?.state.doc : tab && stateOf(tab)?.doc;
@@ -577,7 +590,7 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
       syncComments();
       bump();
     },
-    send: (id, text) => {
+    send: ship?.prepare ? undefined : (id, text) => {
       const c = panel.comments.find((x) => x.id === id);
       if (!c?.draft || panel.sending || !text.trim() || ship?.sendBlocked) return;
       Object.assign(c, { text: text.trim(), draft: false, version:c.version + 1, previous:undefined });
@@ -1300,9 +1313,9 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
           <button type="button" className="banner-btn" onClick={() => setProblem(null)}>Ok</button></div>}
         {notice && <div className="ship-notice small" role="status">{notice}
           <button type="button" className="cm-review-link" onClick={() => setNotice(null)}>Ok</button></div>}
-        {ship && <ChangesReview onEmpty={focusModes} changed={noteChanged} notes={kept} agent={ship.agent} sending={sending} blocked={ship.sendBlocked}
+        {ship && <ChangesReview onEmpty={focusModes} changed={noteChanged} notes={kept} agent={ship.agent} sending={sending} blocked={ship.sendBlocked} chat={!!ship.prepare}
           onRead={c => void goToComment(c)} onRemove={id => panel.handlers.comments().remove(id)}
-          onSend={() => void sendComments(kept)} />}
+          onSend={() => (ship.prepare ? prepareComments() : void sendComments(kept))} />}
         {ship && <ShipFooter
           root={root} ship={ship} info={info?.scope === infoScope ? info.value : undefined}
           changes={panel.repository} picked={picked} local={local} off={panel.off}

@@ -14,6 +14,9 @@ button.terminal-foot-name svg:last-child { width: 12px; opacity: .65; }
 .terminal-foot-btn:focus-visible { outline-offset: -2px; }
 .terminal-foot-url { flex: 0 1 auto; min-width: 60px; max-width: 260px; }
 .terminal-foot-url span { overflow: hidden; text-overflow: ellipsis; }
+.terminal-foot-quote { background: var(--accent-soft); }
+.terminal-foot-btn:disabled { opacity: .5; cursor: default; background: none; }
+.terminal-foot-limit { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--attention-text); }
 .terminal-foot .icon-btn { flex: none; width: 27px; height: 27px; }
 .terminal-foot .icon-btn:focus-visible { outline-offset: -2px; }
 

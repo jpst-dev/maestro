@@ -75,6 +75,7 @@ import { PddHeader, PddPodium, PddProgress, PddSide } from "./components/PddPage
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
+import { bringBlock, cardRef, changeDraft, cleanExternal, dropDraft, gitlabAccount, gitlabDenied, setDraftAccount, terminalQuote, threadRef, withText, withRef, withoutService, type ChatDraft } from "./lib/chatDraft";
 import { agentPaste, hasTrustCue, isModelSwitch, parseTerminalPrompt, opensTerminal, slashItems, typedText, type QueueEntry, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CardReadNotice } from "./components/NewTaskParts";
@@ -313,6 +314,15 @@ export default function App() {
     teamcity: !!teamcity, jenkins: !!jenkins, teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl,
   }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
   const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
+  // O rascunho só guarda o que a conta de agora pode ver. Uma falha passageira não tira nada.
+  const gitlabWho = gitlab?.userId != null ? { userId: gitlab.userId, url: settings.gitlabUrl } : null;
+  const gitlabKey = gitlabWho && gitlabAccount(gitlabWho);
+  useEffect(() => setDraftAccount("gitlab", gitlabKey ?? (gitlab === null && !gitlabFailed ? null : undefined)), [gitlabKey, gitlab, gitlabFailed]);
+  useEffect(() => setDraftAccount("mepro", mepro && !cardError?.denied ? String(meproAccount) : null), [mepro, cardError, meproAccount]);
+  useEffect(() => {
+    for (const [id, state] of Object.entries(mrs))
+      if (state && "error" in state && gitlabDenied(state.error)) changeDraft(id, (d) => withoutService(d, "gitlab"));
+  }, [mrs]);
   const custom = useRules(gitlab, settings.gitlabUrl, gitlabFailed, () => checkGitlab(settings.gitlabUrl),
     reason => { incoming.connectionLost(reason); }, projects.some(p=>settings.reviewProjects?.includes(p.id)));
   const taskMoves = useTaskMoves({
@@ -897,8 +907,6 @@ export default function App() {
     void runOpening(id);
   };
 
-  /** Pedido deixado no campo da conversa do maestro, para a pessoa conferir e enviar. */
-  const [maestroDraft, setMaestroDraft] = useState<{ id: string; text: string; n: number } | null>(null);
   /**
    * Abre (ou foca) a aba maestro do PDD. O PDD.md é reescrito sempre, para o
    * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
@@ -940,7 +948,10 @@ export default function App() {
       openMode(session.id, "chat");
       // Veio de uma história: o pedido fica escrito na conversa, e a pessoa confere e envia.
       const story = !extra && focus && pddPage(groupByWork(sessionsRef.current, {}, { [key]: tree }, false).pdds.find((g) => g.work.key === key) ?? null, []).stories.find((h) => h.key === focus);
-      if (story && (story.split || story.todo.length)) setMaestroDraft({ id: session.id, text: storyRequest(story), n: Date.now() });
+      if (story && (story.split || story.todo.length)) {
+        changeDraft(session.id, d => withText(d, storyRequest(story)));
+        focusCenter(session.id);
+      }
     }
     setSelectedId(session.id);
     setDialogOpen(false);
@@ -1296,6 +1307,7 @@ export default function App() {
     }
     disposeCodePanel(id);
     disposeBrowser(id);
+    dropDraft(id);
     disposeTranscript(id);
     clearReceipts(id);
     endPermissionWait(id);
@@ -1902,6 +1914,36 @@ export default function App() {
     showAgent(id);
     setSessionView(id, mode);
   };
+  /** Por que o Chat da sessão não pode receber nada agora (null = pode). Conferido também no clique. */
+  const chatBlock = (id: string): string | null => {
+    const s = sessionsRef.current.find((x) => x.id === id);
+    if (!s || s.opening || isCodex(s)) return "O Chat desta sessão não está disponível.";
+    const screen = terminalScreen(id);
+    return bringBlock(isPermissionPending(id) || openRequests(id).length || hasTrustCue(screen) || parseTerminalPrompt(screen) ? "input" : s.status);
+  };
+  /** Inclui algo no rascunho e mostra o Chat. Nunca envia. Devolve false, sem mudar nada, quando ele não pode receber. */
+  const bringToChat = (id: string, change: (d: ChatDraft) => ChatDraft): boolean => {
+    if (chatBlock(id)) return false;
+    changeDraft(id, change);
+    openMode(id, "chat");
+    focusCenter(id);
+    return true;
+  };
+  const cite = (id: string, ref: ReturnType<typeof cardRef>) => {
+    const why = ref ? chatBlock(id) : "O conteúdo mudou desde que apareceu na tela. Confira e cite de novo.";
+    if (why) void message(why, { title: "Maestro" });
+    else bringToChat(id, (d) => withRef(d, ref!));
+  };
+  /** O que a tela já sabe, para mostrar os botões. A tela do terminal só é lida no clique. */
+  const shownBlock = (s: Session) => bringBlock(requests.has(s.id) ? "input" : s.status);
+  const canBring = (s: Session) => !s.opening && !isCodex(s) && !shownBlock(s);
+  const quoteFoot = (s: Session, name: string) => ({
+    onQuote: canBring(s) ? (text: string) => {
+      const why = chatBlock(s.id);
+      if (why) void message(why, { title: "Maestro" });
+      return !why && bringToChat(s.id, (d) => withText(d, terminalQuote(name, text)));
+    } : undefined,
+  });
   const openTool = (id: string, tool: Tool) => {
     const session = sessionsRef.current.find(s => s.id === id);
     if (!session || session.opening || (tool === "browser" && session.kind === "maestro")) return;
@@ -3057,6 +3099,7 @@ export default function App() {
                   label: s.kind === "maestro" ? "Maestro" : agentName(s),
                   status: { text: statusLabel(s), asking: s.status === "input" },
                   ...serverFoot(s, s.id),
+                  ...quoteFoot(s, s.kind === "maestro" ? "Maestro" : agentName(s)),
                   findSignal: terminalFind.id === s.id ? terminalFind.n : 0,
                   onChat: s.status === "input" && !isCodex(s) ? () => { openMode(s.id, "chat"); focusCenter(s.id); } : undefined,
                 }}
@@ -3078,6 +3121,7 @@ export default function App() {
                     label: SHELL_NAME,
                     rename: { name: shellName(centerOf(s.id), n), open: () => setRenaming({ id: s.id, n }) },
                     ...serverFoot(s, shellId(s.id, n)),
+                    ...quoteFoot(s, shellName(centerOf(s.id), n)),
                     findSignal: terminalFind.id === shellId(s.id, n) ? terminalFind.n : 0,
                   }}
                   onStarted={() => {}}
@@ -3101,7 +3145,6 @@ export default function App() {
                 onOpenFile={(path, diff) => openFromChat(current.id, path, diff)}
                 onCommand={pdd || !panelOpen || center.tool !== "summary" ? (command) => sendLine(current.id, command) : undefined}
                 onMode={(mode) => setSessions((prev) => prev.map((s) => (s.id === current.id ? { ...s, permissionMode: mode } : s)))}
-                draft={maestroDraft?.id === current.id ? maestroDraft : null}
                 maestro={pdd ? {
                   intro: <PddPodium page={pdd} asking={current.status === "input"} />,
                   asks: ASKS,
@@ -3123,8 +3166,9 @@ export default function App() {
           )}
           {maestro && pdd && currentTab === "score" && (
             <PddProgress page={pdd} loading={pddLoading} qa={mepro} request={requestName} onOpen={(id) => openTask(id)} onStory={(story) => {
-              setMaestroDraft({ id: maestro.session.id, text: storyRequest(story), n: Date.now() });
+              changeDraft(maestro.session.id, d => withText(d, storyRequest(story)));
               openMode(maestro.session.id, "chat");
+              focusCenter(maestro.session.id);
             }} />
           )}
           <div ref={setEditorHost} className="session-editor" hidden={!currentTab.startsWith("file:") && !currentTab.startsWith("diff:")} />
@@ -3200,7 +3244,9 @@ export default function App() {
                             noGithubToken: githubProfile === null,
                             working: current.status === "working",
                             agent: agentName(current),
-                            sendBlocked: sendBlock(current.status),
+                            // O Codex não tem Chat: recebe direto, e só parado.
+                            sendBlocked: isCodex(current) ? sendBlock(current.status) : shownBlock(current),
+                            prepare: isCodex(current) ? undefined : (text: string) => bringToChat(current.id, (d) => withText(d, cleanExternal(text))),
                             sendToClaude: (text: string) => sendTerminalLine(current.id, agentPaste(text)),
                             commitMessage: () =>
                               fromCard ? commitPrefix(settings.teamTag, fromCard.key, roundedMinutes(workedMs(current, Date.now()))) + (card?.titulo ?? "") : current.title,
@@ -3221,7 +3267,8 @@ export default function App() {
               {current.kind !== "maestro" && (browserFor === current.id || center.tool === "browser") && (
                 <div className="workspace-code" hidden={!panelOpen || center.tool !== "browser"}>
                   <BrowserPane key={current.id} sessionId={current.id} found={localUrls[current.id] ?? []}
-                    wide={wide} onWide={wide => patchCenter(current.id, c => ({ ...c, wide }))} />
+                    wide={wide} onWide={wide => patchCenter(current.id, c => ({ ...c, wide }))}
+                    onBring={isCodex(current) ? undefined : text => bringToChat(current.id, d => withText(d, text))} />
                 </div>
               )}
               {panelOpen && center.tool === "summary" && (
@@ -3233,6 +3280,10 @@ export default function App() {
                 onChanges={() => openChanges(current.id)}
                 onShowTerminal={current.status !== "paused" && !current.opening ? () => openMode(current.id, "terminal") : undefined}
                 onCode={(path, line) => openFromChat(current.id, path, true, line)}
+                onCite={canBring(current) ? {
+                  thread: (cr, thread) => cite(current.id, threadRef(cr, thread, observedCr(mrs[current.id]), gitlabWho)),
+                  card: (card) => cite(current.id, cardRef(card, mepro ? verifiedCards[meproKey(current) ?? ""] : undefined, String(meproAccount))),
+                } : undefined}
                 baseDetails={bases.details.get(current.id)}
                 showSummary={bases.showSummary}
                 retryBase={localChange => {

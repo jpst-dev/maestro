@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react";
 import type { SummaryPart } from "../lib/summaryStage";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { BUILD_NAME, buildHint, crKind, crRef, type Build, type ChangeRequest, type Ci } from "../lib/board";
+import { BUILD_NAME, buildHint, crKind, crRef, type Build, type ChangeRequest, type Ci, type ReviewThread } from "../lib/board";
 import { Brand } from "./Brand";
 import { StageReadyIcon, DropdownIcon, FailIcon, LinkIcon, PassIcon, RunningIcon } from "./Icons";
 import { ThreadList } from "./ThreadList";
@@ -41,13 +41,14 @@ type Props = {
   status?: { label: string; tone: string };
   conflictShown?: boolean;
   onCode: (path: string, line: number) => void;
+  onCite?: (cr: ChangeRequest, thread: ReviewThread) => void;
   expanded?: boolean;
   onExpand?: () => void;
   commentsOpen: boolean;
   onToggle: () => void;
 };
 
-export function SummaryReview({ part, cr, own, builds, error, loading, status, conflictShown, onCode, expanded = true, onExpand, commentsOpen, onToggle }: Props) {
+export function SummaryReview({ part, cr, own, builds, error, loading, status, conflictShown, onCode, onCite, expanded = true, onExpand, commentsOpen, onToggle }: Props) {
   const open = cr?.state === "open";
   const threads = open ? cr.threads : null;
   const failed = (b: Build) => b.ci === "failed" && !buildHint(b, cr);
@@ -94,7 +95,7 @@ export function SummaryReview({ part, cr, own, builds, error, loading, status, c
         <button type="button" data-part="comments" aria-expanded={commentsOpen} onClick={onToggle} onKeyDown={preventRepeat}>
           Comentários <span>{threads.length} em aberto</span><DropdownIcon />
         </button>
-        {commentsOpen && <ThreadList summary threads={threads} max={5} onCode={onCode} />}
+        {commentsOpen && <ThreadList summary threads={threads} max={5} onCode={onCode} onCite={onCite && (thread => onCite(cr!, thread))} />}
       </section> : open && cr.provider === "gitlab" ?
         <p data-part="comments" tabIndex={-1} className="summary-sub">{threads ? "Nenhum comentário em aberto" : "Comentários não disponíveis"}</p>
         : part === "comments" && cr && <p data-part="comments" tabIndex={-1} className="summary-sub">

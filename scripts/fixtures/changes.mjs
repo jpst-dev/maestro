@@ -78,8 +78,25 @@ public void LevelThreeInheritsParentRule()
   };
 }
 
-export async function showChanges(page, url, scene, me, theme, folded) {
-  await showSession(page,url,scene === "running" ? "review" : "done",me,theme,folded);
+/** Sessão do Codex (edição pessoal), parada e sem Chat: os comentários vão direto a ela. */
+async function showCodex(page, url, folded) {
+  await page.addInitScript(folded => {
+    localStorage.setItem("selectedSession","v2");
+    localStorage.setItem("sidebarCollapsed",String(folded));
+    localStorage.setItem("detailsOpen","true");
+  },folded);
+  await page.goto(url + "?vitrine&codex");
+  await page.locator('.workspace-frame[data-session-id="v2"]').waitFor();
+  await page.waitForFunction(() => window.__spawns?.some(s => s.id === "v2"));
+  await page.evaluate(async () => {
+    const { emit } = await import("/node_modules/.vite/deps/@tauri-apps_api_event.js");
+    await emit("pty://activity",{launch:window.__spawns.find(s => s.id === "v2").launch,instance:"fixture-v2",id:"v2",status:"finished",tool:null,subagents:0});
+  });
+}
+
+export async function showChanges(page, url, scene, me, theme, folded, codex = false) {
+  if (codex) await showCodex(page,url,folded);
+  else await showSession(page,url,scene === "running" ? "review" : "done",me,theme,folded);
   await page.evaluate(installFiles, scene === "clean");
   await page.locator('.session-area [data-tab="changes"]').click();
   await page.getByRole("button",{name:"Atualizar árvore e alterações"}).click();

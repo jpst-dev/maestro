@@ -2,6 +2,7 @@
  * Navegador do painel da direita: endereço digitado vira URL, e os servidores
  * locais que aparecem no terminal da sessão viram atalhos.
  */
+import { cleanExternal, opensCommand } from "./chatDraft";
 
 /** Largura da página no painel. 0 = ajustar ao painel. */
 export type PageWidth = 0 | 390 | 768;
@@ -17,12 +18,16 @@ export type BrowserState = {
   width: PageWidth;
   /** Texto digitado na barra e ainda não aberto. */
   draft: string | null;
+  /** Anotação ainda não levada ao Chat. */
+  note: string;
+  /** A anotação leva o caminho e o tamanho da página. */
+  include: boolean;
 };
 
 const MAX_HISTORY = 50;
 const MAX_RECENT = 3;
 
-export const newBrowser = (): BrowserState => ({ history: [], index: -1, reload: 0, moved: false, width: 0, draft: null });
+export const newBrowser = (): BrowserState => ({ history: [], index: -1, reload: 0, moved: false, width: 0, draft: null, note: "", include: false });
 
 export const currentUrl = (s: BrowserState): string | null => s.history[s.index] ?? null;
 
@@ -51,6 +56,19 @@ export function recentAddresses(s: BrowserState, found: string[]): string[] {
 
 /** Endereço sem o protocolo e sem a barra final, só para leitura. */
 export const addressLabel = (url: string) => url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+
+/** Página da anotação: sem busca nem âncora, que podem trazer dados da pessoa. O site só aparece quando não é local. */
+export function notePlace(url: string): string {
+  const { host, pathname } = new URL(url);
+  return isLocal(url) ? pathname : host + pathname;
+}
+
+/** Começa sempre por uma palavra: uma página `/clear` não pode virar comando do Claude Code. */
+export function browserNote(note: string, place: { url: string; size: string } | null): string {
+  const text = cleanExternal(note).trim();
+  if (place) return `Página ${notePlace(place.url)} · ${place.size} px\n${text}`;
+  return opensCommand(text) ? `Anotação: ${text}` : text;
+}
 
 function withProtocol(text: string): string | null {
   if (/^\d{2,5}$/.test(text)) return `http://localhost:${text}/`;

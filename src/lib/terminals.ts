@@ -16,6 +16,8 @@ import { isLocal, localLinks } from "./browser";
  * quando a aba é trocada ou o componente remonta.
  */
 type Entry = { launch: string; exited?: boolean; term: Terminal; fit: FitAddon; search: SearchAddon; spawned: boolean; gpu: boolean; waiting?: boolean;
+  /** A seleção de agora é o resultado da busca, não a da pessoa. */
+  finding?: boolean;
   /** Até qual saída do Rust esta tela já mostra (a contagem de pty://output). */
   shown?: number };
 
@@ -250,6 +252,7 @@ const FIND_SELECTION = { selectionBackground: "#efb563", selectionInactiveBackgr
 export function findInTerminal(id: string, text: string, step: 0 | 1 | -1) {
   const entry = registry.get(id);
   if (!text || !entry) return clearTerminalFind(id);
+  entry.finding = true;
   const { search, term } = entry;
   if (term.options.theme?.selectionForeground !== FIND_SELECTION.selectionForeground) term.options.theme = { ...themeFromTokens(), ...FIND_SELECTION };
   const options = { incremental: step === 0, decorations: FIND_COLORS };
@@ -268,11 +271,25 @@ export function clearTerminalFind(id: string) {
   if (!entry) return;
   entry.search.clearDecorations();
   entry.term.clearSelection();
+  entry.finding = false;
   if (entry.term.options.theme?.selectionForeground) entry.term.options.theme = themeFromTokens();
 }
 
 export const findCount = ({ index, count }: TerminalFind, text: string) =>
   !text ? "" : index < 0 && count >= FIND_LIMIT ? `${count}+` : `${index + 1} / ${count}${count >= FIND_LIMIT ? "+" : ""}`;
+
+/** O que a pessoa selecionou na tela. O resultado da busca não conta. */
+export function watchSelection(id: string, onChange: (text: string) => void): () => void {
+  const entry = getTerminal(id);
+  const report = () => onChange(entry.finding ? "" : entry.term.getSelection());
+  const watching = entry.term.onSelectionChange(report);
+  // O xterm não avisa quando a seleção nova é igual à anterior, já levada e limpa.
+  window.addEventListener("mouseup", report);
+  report();
+  return () => { watching.dispose(); window.removeEventListener("mouseup", report); };
+}
+
+export const clearSelection = (id: string) => registry.get(id)?.term.clearSelection();
 
 /** Até qual saída do terminal a tela já mostra. O Rust recusa o Enter se houver outra depois dela. */
 export function terminalShown(id: string): number {

@@ -11,8 +11,8 @@ export type CommentHandlers = {
   add: (line: number) => void;
   /** Guardar comentário: guarda para mandar depois, junto com os outros. */
   keep: (id: string, text: string) => void;
-  /** "Mandar agora": manda este e os guardados ao Claude. */
-  send: (id: string, text: string) => void;
+  /** "Mandar agora": manda este e os guardados ao agente. Só no Codex, que não tem Chat. */
+  send?: (id: string, text: string) => void;
   cancel: (id: string) => void;
   remove: (id: string) => void;
   edit: (id: string) => void;
@@ -20,7 +20,7 @@ export type CommentHandlers = {
   type: (id: string, text: string) => void;
   takeFocus?: (id: string) => boolean;
   read: (id: string) => string;
-  /** Se dá para mandar ao Claude agora; senão, o motivo. */
+  /** Se dá para mandar ao agente agora; senão, o motivo. */
   blocked: () => string | null;
 };
 
@@ -89,15 +89,16 @@ class CommentWidget extends WidgetType {
       const submit = (shortcut: boolean) => {
         const actions = this.h();
         if (actions.sending || !area.value.trim()) return;
-        if (actions.blocked()) {
+        const { send } = actions;
+        if (!send || actions.blocked()) {
           if (shortcut) save();
           return;
         }
-        act(() => actions.send(this.c.id, area.value));
+        act(() => send(this.c.id, area.value));
       };
-      const send = button("Mandar agora", "btn btn-ghost btn-small", () => submit(false), why ?? "Manda este e os comentários guardados ao Claude da sessão (Ctrl+Enter)");
-      const keep = button("Guardar comentário", "btn btn-accent btn-small", save, "Guarda para mandar depois, junto com os outros");
-      send.disabled = !!why;
+      const send = h.send && button("Mandar agora", "btn btn-ghost btn-small", () => submit(false), why ?? "Manda este e os comentários guardados ao agente da sessão (Ctrl+Enter)");
+      const keep = button("Guardar comentário", "btn btn-accent btn-small", save, send ? "Guarda para mandar depois, junto com os outros" : "Guarda para levar ao Chat com os outros (Ctrl+Enter)");
+      if (send) send.disabled = !!why;
       const cancel = () => act(() => h.cancel(this.c.id));
       area.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
@@ -111,7 +112,7 @@ class CommentWidget extends WidgetType {
         } else return;
         e.preventDefault();
       });
-      actions.append(button("Cancelar", "btn btn-ghost btn-small", cancel), el("span", "spacer"), send, keep);
+      actions.append(button("Cancelar", "btn btn-ghost btn-small", cancel), el("span", "spacer"), ...(send ? [send] : []), keep);
       box.append(area, actions);
       // Só Abrir e Editar pedem foco. Uma remontagem também pode ter texto vazio.
       if (!h.takeFocus?.(this.c.id)) return wrap;

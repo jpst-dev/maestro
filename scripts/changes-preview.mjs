@@ -13,7 +13,7 @@ const errors = [];
 const service = "src/Frs/FrsService.cs";
 const session = me ? "r6" : "v1";
 
-async function scenario(name, run, scene="local", width=900) {
+async function scenario(name, run, scene="local", width=900, codex=false) {
   const page = await browser.newPage({viewport:{width,height:width===900?600:900},reducedMotion:"reduce"});
   page.setDefaultTimeout(7000);
   page.on("pageerror",e => errors.push(e.message));
@@ -23,7 +23,7 @@ async function scenario(name, run, scene="local", width=900) {
     return route.abort();
   });
   try {
-    await showChanges(page,url.href,scene,me,"grafite",width===900);
+    await showChanges(page,url.href,scene,me,"grafite",width===900,codex);
     const button = name => page.getByRole("button",{name,exact:true});
     const tab = id => page.locator('.session-area [data-tab="'+id+'"]');
     const calls = cmd => page.evaluate(cmd => window.codeCalls.filter(c=>c.cmd===cmd),cmd);
@@ -33,6 +33,8 @@ async function scenario(name, run, scene="local", width=900) {
   } catch(e) { errors.push(name); console.error(name,e); }
   finally { await page.close(); }
 }
+// Só o Codex, da edição pessoal, recebe os comentários direto. O Claude recebe pelo rascunho do Chat.
+const direct = (name, run, scene="local", width=900) => me ? undefined : scenario(name+" (Codex)",run,scene,width,true);
 try {
   const settle = p => p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   const refresh = async (p,button) => {
@@ -112,14 +114,10 @@ try {
       assert.deepEqual(await calls("pty_write"),[]);
       return;
     }
-    await p.evaluate(()=>{
-      const api=window.__TAURI_INTERNALS__,invoke=api.invoke;
-      window.writes=[];
-      api.invoke=(cmd,args,...rest)=>cmd==="pty_write"?Promise.resolve(window.writes.push(args.data)):invoke(cmd,args,...rest);
-    });
     if(mode==="edit")await restored.press("Control+Enter");
-    else{
-      await dialog.getByText("Guardar comentário").click();
+    else await dialog.getByText("Guardar comentário").click();
+    await dialog.waitFor({state:"detached"});
+    {
       await p.locator(".change-notes-bar > button").click();
       const quote=await dialog.locator(".review-quote").innerText();
       assert.match(quote,/Rascunho preservado/);
@@ -135,16 +133,16 @@ try {
           assert.match(await dialog.locator(".review-quote").innerText(),/trecho mudou ou não existe mais/);
         }
       }
-      assert.equal(await p.evaluate(()=>window.writes.length),0);
-      await p.getByRole("button",{name:/Pedir os ajustes ao/}).click();
+      await button("Preparar no Chat").click();
     }
-    await p.waitForFunction(()=>window.writes.length>=2);
-    const sent=await p.evaluate(()=>window.writes);
-    assert.equal(sent.length,2);
-    assert.match(sent[0],/FrsService.cs:142/);
-    assert.match(sent[0],/Rascunho preservado/);
-    if(!empty)assert.match(sent[0],/levels\.ToList/);
-    assert.doesNotMatch(sent[0],/policies|Também cobrimos/);
+    const composer=p.locator(".chat-composer textarea");
+    await composer.waitFor();
+    const text=await composer.inputValue();
+    assert.match(text,/FrsService.cs:142/);
+    assert.match(text,/Rascunho preservado/);
+    if(!empty)assert.match(text,/levels\.ToList/);
+    assert.doesNotMatch(text,/policies|Também cobrimos/);
+    assert.deepEqual(await calls("pty_write"),[]);
   },"note");
 
   await scenario("07-T3 cancel focus",async(p,button)=>{
@@ -247,7 +245,7 @@ try {
     assert.equal(await head.locator("svg").count(),1);
     assert(await head.getByText("Local",{exact:true}).isVisible());
     assert.match(await button("Guardar comentário").getAttribute("class"),/btn-accent/);
-    assert.doesNotMatch(await button("Mandar agora").getAttribute("class"),/btn-accent/);
+    assert.equal(await button("Mandar agora").count(),0,"nothing goes straight to Claude");
     await button("Lado a lado").click();
     await p.locator(".cm-mergeView").waitFor();
     await settle(p);
@@ -306,7 +304,7 @@ try {
     await settle(p);
     assert.deepEqual((await calls("permission_respond")).map(c=>c.decision.behavior),["allow"]);
   };
-  for(const mode of ["close","back","closed","escape","away","remaining","quote","remove"])await scenario("07-R5-2 review "+mode,async(p,button,tab,calls)=>{
+  for(const mode of ["close","back","closed","escape","away","remaining","quote","remove"])await direct("07-R5-2 review "+mode,async(p,button,tab,calls)=>{
     await p.evaluate(()=>{
       const api=window.__TAURI_INTERNALS__,invoke=api.invoke;
       window.writes=[];
@@ -344,11 +342,9 @@ try {
       assert.deepEqual(await dialog.locator(".review-quote span").allTextContents(),["Later note"]);
     }else{
       await review.waitFor({state:"detached"});
-      await ask(p);
       if(mode==="away")assert(await other.evaluate(e=>e===document.activeElement));
       else{
         assert.equal(await p.locator(".code-modes:focus").count(),1);
-        await checkKeys(p,calls);
       }
     }
     const writes=await p.evaluate(()=>window.writes);
@@ -492,7 +488,7 @@ try {
     assert.deepEqual(await calls("permission_respond"),[]);
   },"local",1440);
 
-  for(const place of ["editor","diff"])await scenario("07-R4-2 pending "+place,async(p,button,tab,calls)=>{
+  for(const place of ["editor","diff"])await direct("07-R4-2 pending "+place,async(p,button,tab,calls)=>{
     if(place==="editor")await openCode(p,button);
     await p.evaluate(()=>{
       const api=window.__TAURI_INTERNALS__,invoke=api.invoke;
@@ -891,7 +887,7 @@ try {
       assert(Math.abs(box.x-bounds.x-12)<1 && Math.abs(box.width-bounds.width+24)<1 && Math.abs(box.height-153)<1,
         JSON.stringify({box,bounds}));
       const actions=await form.locator("button").evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().y));
-      assert.equal(actions.length,3);
+      assert.equal(actions.length,2);
       assert.equal(new Set(actions).size,1);
       assert.equal(await p.locator(draft).inputValue(),original);
       assert.match(await form.innerText(),/linha 142/);
@@ -969,7 +965,7 @@ try {
     const input=p.locator(".diff-card textarea");
     await input.fill("Nota pelo teclado");
     await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-    const bounds=await area.boundingBox(), send=await button("Mandar agora").boundingBox();
+    const bounds=await area.boundingBox(), send=await button("Guardar comentário").boundingBox();
     assert(send.y+send.height<=bounds.y+bounds.height+1,"actions fit mini reader");
     await button("Guardar comentário").click();
     await p.evaluate(path=>window.files[path]="short",service);
@@ -1148,7 +1144,7 @@ try {
     assert.deepEqual(await calls("pty_write"),[]);
   });
 
-  for (const mode of ["draft","keep","error","switch"]) await scenario("review "+mode,async(p,button,tab,calls)=>{
+  for (const mode of ["draft","keep","error","switch"]) await direct("review "+mode,async(p,button,tab,calls)=>{
     await p.locator(".change-row[data-source=local] button").last().click();
     await button("Comentar linha").click();
     await p.locator(".diff-card .cm-review-input").fill("Second file note");
@@ -1196,20 +1192,20 @@ try {
     if (await button("Mandar agora").isEnabled()) await button("Mandar agora").click();
     if (mode!=="draft") await button("Guardar comentário").click();
     if (mode==="switch") {
-      await p.locator('.session-row[data-session="'+(me?"r7":"v2")+'"]').click();
-      await p.locator('.workspace-frame:not([data-session-id="'+session+'"])').waitFor();
+      await p.locator('.session-row[data-session="v1"]').click();
+      await p.locator('.workspace-frame:not([data-session-id="v2"])').waitFor();
     }
     await p.evaluate(()=>window.releaseReview());
     if(mode!=="error") await p.waitForFunction(()=>window.sent.length>=2);
     await p.waitForTimeout(500);
     if(mode==="switch") {
       assert(!await p.getByText("Nota revisada").count());
-      await p.locator('.session-row[data-session="'+session+'"]').click();
+      await p.locator('.session-row[data-session="v2"]').click();
       await tab("file:"+service).click();
     }
     const sent = await p.evaluate(()=>window.sent);
     assert.equal(sent.length,mode==="error"?1:2);
-    assert.equal(sent[0].id,session);
+    assert.equal(sent[0].id,"v2");
     assert.match(sent[0].data,/Nota inicial/);
     assert.match(sent[0].data,/Second file note/);
     assert.match(sent[0].data,/FrsServiceTests.cs/);

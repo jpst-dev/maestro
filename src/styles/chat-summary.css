@@ -91,6 +91,19 @@
   .chat:not([data-maestro]) .chat-scroll { padding-left: var(--space-4); }
 }
 
+/* O que outra tela citou, acima do campo. Rola sozinho para não empurrar o campo. */
+.chat-refs { max-height: 14vh; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.chat-ref { padding: 5px 7px 8px 11px; border-left: 2px solid var(--accent); border-radius: 2px 8px 8px 2px; background: var(--bg); font-size: 13px; }
+.chat-ref + .chat-ref { margin-top: 6px; }
+.chat-ref > div { display: flex; align-items: center; gap: 7px; color: var(--accent); font-size: var(--text-sm); }
+.chat-ref > div > svg { flex: none; }
+.chat-ref b { flex: 1; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.chat-ref button { flex: none; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: var(--radius-sm); background: none; color: var(--muted); cursor: pointer; }
+.chat-ref button svg { width: 15px; height: 15px; }
+.chat-ref button:hover { background: var(--hover); color: var(--text); }
+.chat-ref small { color: var(--muted); font-size: var(--text-xs); }
+.chat-ref p { margin: 1px 0 0; color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+
 /* Summary by stage */
 .details .task-summary { min-height: 0; }
 .task-summary .task-summary-footer { min-height: 44px; }
@@ -243,3 +256,15 @@
   .task-summary .summary :is([data-fold="history"], [data-fold="data"]) .summary-fold-h { min-height: var(--control-md); }
   .task-summary .summary > .summary-fold { padding-bottom: var(--space-2); gap: var(--space-1); }
 }
+
+.cite-btn, .task-summary .stage-comments .board-threads .cite-btn { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; width: auto; min-height: 21px; padding: 0 3px; border: none; border-radius: var(--radius-sm); background: none; color: var(--muted); font: 400 var(--text-xs)/1.4 var(--font-ui); cursor: pointer; }
+.cite-btn:hover { color: var(--accent); }
+.cite-btn svg { width: 12px; height: 12px; }
+/* Na linha do autor, fora do botão que abre o fio no GitLab. */
+.stage-comments li[data-cite] { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.stage-comments li[data-cite] > :not(.thread-initials) { grid-column: 1 / -1; }
+.stage-comments li[data-cite] > button:first-of-type { grid-row: 1; }
+.task-summary .stage-comments .board-threads .cite-btn { grid-area: 1 / 2; align-self: start; padding-block: 0; }
+.task-summary .stage-comments li[data-cite] .board-thread-who { padding-right: 58px; }
+.stage-description .cite-btn { margin: 2px 0 var(--space-2); padding-left: 0; color: var(--accent); }
+.stage-description p:has(+ .cite-btn) { margin-bottom: var(--space-0); }

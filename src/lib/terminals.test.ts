@@ -1,10 +1,10 @@
 import { expect, it, vi } from "vitest";
-import { disposeTerminal, findCount, getTerminal, startTerminal, terminalExited, terminalLaunch, terminalShown, writeToTerminal } from "./terminals";
+import { clearTerminalFind, disposeTerminal, findCount, findInTerminal, getTerminal, startTerminal, terminalExited, terminalLaunch, terminalShown, watchSelection, writeToTerminal } from "./terminals";
 
 vi.mock("./theme", () => ({ onThemeChange: vi.fn() }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
-vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+vi.mock("@xterm/addon-search", () => ({ SearchAddon: class { findNext = vi.fn(); findPrevious = vi.fn(); clearDecorations = vi.fn(); } }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     constructor(public options: Record<string, unknown>) {}
@@ -14,6 +14,12 @@ vi.mock("@xterm/xterm", () => ({
     onResize = vi.fn();
     dispose = vi.fn();
     write = vi.fn();
+    selected = "";
+    listeners = new Set<() => void>();
+    getSelection = () => this.selected;
+    onSelectionChange = (tell: () => void) => { this.listeners.add(tell); return { dispose: () => this.listeners.delete(tell) }; };
+    select = (text: string) => { this.selected = text; this.listeners.forEach(tell => tell()); };
+    clearSelection = () => this.select("");
   },
 }));
 
@@ -65,6 +71,36 @@ it("renders trailing output only in its own terminal, without restoring a closed
     next.spawned = true;
     writeToTerminal("tab", "late", old.launch);
     expect(next.term.write).not.toHaveBeenCalled();
+  } finally {
+    disposeTerminal("tab");
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports what the person selected, never a search result", () => {
+  const win = new EventTarget();
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("document", { documentElement: {} });
+  vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "" }));
+  try {
+    const term = getTerminal("tab").term as unknown as { selected: string; select: (text: string) => void };
+    const seen: string[] = [];
+    const stop = watchSelection("tab", text => seen.push(text));
+    term.select("erro");
+    expect(seen).toEqual(["", "erro"]);
+    findInTerminal("tab", "x", 1);
+    term.select("achado");
+    expect(seen[seen.length - 1]).toBe("");
+    clearTerminalFind("tab");
+    term.select("outro");
+    expect(seen[seen.length - 1]).toBe("outro");
+    term.selected = "igual";
+    win.dispatchEvent(new Event("mouseup"));
+    expect(seen[seen.length - 1]).toBe("igual");
+    stop();
+    term.select("depois");
+    win.dispatchEvent(new Event("mouseup"));
+    expect(seen[seen.length - 1]).toBe("igual");
   } finally {
     disposeTerminal("tab");
     vi.unstubAllGlobals();

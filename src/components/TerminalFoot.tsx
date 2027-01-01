@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { clearTerminalFind, findCount, findInTerminal, getTerminal, onTerminalFind, scrollTerminalToEnd, watchTerminalEnd } from "../lib/terminals";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { clearSelection, clearTerminalFind, findCount, findInTerminal, getTerminal, onTerminalFind, scrollTerminalToEnd, watchSelection, watchTerminalEnd } from "../lib/terminals";
+import { QUOTE_LINES, terminalLines } from "../lib/chatDraft";
 import { shortcutLabel } from "../lib/shortcuts";
 import { addressLabel } from "../lib/browser";
-import { BrowserIcon, ChatIcon, CloseIcon, CollapseUpIcon, DropdownIcon, EditIcon, EndIcon, SearchIcon, TerminalIcon } from "./Icons";
+import { BrowserIcon, ChatIcon, CloseIcon, CollapseUpIcon, DropdownIcon, EditIcon, EndIcon, QuoteIcon, SearchIcon, TerminalIcon } from "./Icons";
 
 export type FootProps = {
   terminalId: string;
@@ -13,6 +14,8 @@ export type FootProps = {
   status?: { text: string; asking: boolean };
   /** Só com um pedido esperando e com Chat disponível. */
   onChat?: () => void;
+  /** Leva a seleção ao rascunho do Chat. Ausente quando o Chat não pode receber. */
+  onQuote?: (text: string) => boolean;
   /** Último servidor local que apareceu neste terminal. */
   url?: string;
   onUrl?: (url: string) => void;
@@ -21,16 +24,20 @@ export type FootProps = {
 };
 
 /** Rodapé do terminal. A altura é fixa: mudar as linhas redimensionaria o programa. */
-export function TerminalFoot({ terminalId, label, rename, status, onChat, url, onUrl, findSignal }: FootProps) {
+export function TerminalFoot({ terminalId, label, rename, status, onChat, onQuote, url, onUrl, findSignal }: FootProps) {
   const [atEnd, setAtEnd] = useState(true);
   const [finding, setFinding] = useState(false);
   const [text, setText] = useState("");
   const [found, setFound] = useState({ index: -1, count: 0 });
+  const [selected, setSelected] = useState("");
   const field = useRef<HTMLInputElement>(null);
   const seen = useRef(findSignal);
 
   useEffect(() => watchTerminalEnd(terminalId, setAtEnd), [terminalId]);
   useEffect(() => onTerminalFind(terminalId, setFound), [terminalId]);
+  useEffect(() => watchSelection(terminalId, setSelected), [terminalId]);
+  const lines = useMemo(() => terminalLines(selected).length, [selected]);
+  const quoting = !finding && !!onQuote && lines > 0;
   const open = () => {
     setFinding(true);
     // Já aberta: o atalho volta ao campo com o texto selecionado.
@@ -61,17 +68,26 @@ export function TerminalFoot({ terminalId, label, rename, status, onChat, url, o
           <TerminalIcon />{label}<EditIcon />
         </button>
       ) : <span className="terminal-foot-name"><TerminalIcon />{label}</span>}
-      {!finding && status && <span className="terminal-foot-status" data-asking={status.asking || undefined} data-tip={status.text}>{status.text}</span>}
+      {!finding && !quoting && status && <span className="terminal-foot-status" data-asking={status.asking || undefined} data-tip={status.text}>{status.text}</span>}
       <span className="spacer" />
-      {!atEnd && (
+      {!atEnd && !quoting && (
         <button type="button" className="terminal-foot-btn" aria-label="Ir ao fim da saída" onClick={() => { if (finding) close(); scrollTerminalToEnd(terminalId); }}>
           <EndIcon />Ir ao fim
         </button>
       )}
-      {!finding && onChat && <button type="button" className="terminal-foot-btn" onClick={onChat}><ChatIcon />Ver no Chat</button>}
-      {!finding && url && onUrl && (
+      {!finding && !quoting && onChat && <button type="button" className="terminal-foot-btn" onClick={onChat}><ChatIcon />Ver no Chat</button>}
+      {!finding && !quoting && url && onUrl && (
         <button type="button" className="terminal-foot-btn terminal-foot-url" aria-label={`Abrir ${addressLabel(url)} no Navegador`} data-tip="Abrir no painel Navegador" onClick={() => onUrl(url)}>
           <BrowserIcon /><span>{addressLabel(url)}</span>
+        </button>
+      )}
+      {quoting && lines > QUOTE_LINES && <span className="terminal-foot-limit" role="status">Selecione até {QUOTE_LINES} linhas</span>}
+      {quoting && (
+        <button type="button" className="terminal-foot-btn terminal-foot-quote" aria-label="Levar seleção ao rascunho do Chat" disabled={lines > QUOTE_LINES}
+          data-tip={`Levar ${lines} ${lines === 1 ? "linha" : "linhas"} ao rascunho do Chat`}
+          onKeyDown={e => { if (e.repeat) e.preventDefault(); }}
+          onClick={() => { if (onQuote(selected)) clearSelection(terminalId); }}>
+          <QuoteIcon />Levar ao Chat
         </button>
       )}
       {!finding && (

@@ -1,10 +1,10 @@
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "../lib/diagnostics";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { ReactNode } from "react";
 import type { Session } from "../types";
-import { restoreDraft } from "../lib/chatDraft";
+import { changeDraft, draftMessage, giveBack, PARTIAL, readDraft, watchDraft, type Attachment } from "../lib/chatDraft";
 import {
   describeChatTool,
   describeTool,
@@ -45,6 +45,7 @@ import { activeCommand, toolRows, localTests, localFailure, commandError, isTest
 import { ChatFind } from "./ChatFind";
 import { ModelMenu } from "./ModelMenu";
 import { MaestroFace } from "./PddPage";
+import { Brand, MeMark } from "./Brand";
 import { Markdown } from "./Markdown";
 import { terminalScreen, terminalSuggestion } from "../lib/terminals";
 import { useFileDrop } from "../lib/drop";
@@ -69,8 +70,6 @@ type Props = {
   onMode: (mode: string) => void;
   /** Conversa do maestro, no centro da página do PDD. */
   maestro?: MaestroChat;
-  /** Texto que outra tela deixou pronto no campo, para a pessoa conferir e enviar. */
-  draft?: { text: string; n: number } | null;
 };
 
 export type MaestroChat = {
@@ -99,17 +98,10 @@ function loadSlash(cwd: string): Promise<SlashItem[]> {
   return p;
 }
 
-/** Rascunho de cada aba, mantido ao trocar de aba ou de visão. */
-const drafts = new Map<string, string>();
-const placed = new WeakSet<object>();
-
-/** Arquivo anexado ao rascunho; imagem coladas trazem a miniatura (URL de objeto). */
-type Attachment = { path: string; image: boolean; preview?: string };
-const draftFiles = new Map<string, Attachment[]>();
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onChanges, onCommand, onMode, maestro, draft }: Props) {
+export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOpenFile, onChanges, onCommand, onMode, maestro }: Props) {
   const items = useChatItems(session.id);
   const queued = useQueued(session.id);
   const [slash, setSlash] = useState<SlashItem[]>([]);
@@ -370,7 +362,6 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
             onKeys={onKeys}
             onCommand={onCommand}
             maestro={maestro}
-            draft={draft}
           />
         )}
       </div>
@@ -833,7 +824,6 @@ function Composer({
   onKeys,
   onCommand,
   maestro,
-  draft,
 }: {
   session: Session;
   active: boolean;
@@ -846,31 +836,14 @@ function Composer({
   onKeys: Props["onKeys"];
   onCommand: Props["onCommand"];
   maestro?: MaestroChat;
-  draft: Props["draft"];
 }) {
   // Sem o Claude, o terminal é um shell e o texto rodaria como comando. O rascunho fica no campo.
   const exited = session.status === "exited";
   const locked = asking || exited;
-  const [text, setTextState] = useState(() => drafts.get(session.id) ?? "");
-  const setText = (t: string) => {
-    drafts.set(session.id, t);
-    setTextState(t);
-  };
-  // Pedido que outra tela deixou pronto: entra no fim do que já estava escrito, uma vez.
-  useEffect(() => {
-    if (!draft || placed.has(draft)) return;
-    placed.add(draft);
-    const kept = (drafts.get(session.id) ?? "").trimEnd();
-    if (!kept.includes(draft.text)) setText(kept ? `${kept}\n\n${draft.text}` : draft.text);
-    ref.current?.focus();
-  }, [draft]);
-  const [files, setFilesState] = useState<Attachment[]>(() => draftFiles.get(session.id) ?? []);
-  const updateFiles = (f: (prev: Attachment[]) => Attachment[]) =>
-    setFilesState((prev) => {
-      const next = f(prev);
-      draftFiles.set(session.id, next);
-      return next;
-    });
+  const draft = useSyncExternalStore(useCallback((tell) => watchDraft(session.id, tell), [session.id]), () => readDraft(session.id));
+  const { text, refs, files } = draft;
+  const setText = (t: string) => changeDraft(session.id, (d) => ({ ...d, text: t, notice: undefined }));
+  const updateFiles = (f: (prev: Attachment[]) => Attachment[]) => changeDraft(session.id, (d) => ({ ...d, files: f(d.files) }));
   const addFile = (a: Attachment) => updateFiles((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
   // Arquivo solto no campo vira anexo, como os do "+".
   const composerRef = useRef<HTMLDivElement>(null);
@@ -897,6 +870,9 @@ function Composer({
     if (active && !locked && !document.activeElement?.closest(".session-side, .task-details-btn, .focus-rest, .sidebar :is(input, textarea)")) ref.current?.focus();
   }, [active, locked]);
 
+  // O campo volta com o cursor no fim, onde entra o que outra tela trouxe.
+  useLayoutEffect(() => ref.current?.setSelectionRange(text.length, text.length), []);
+
   // Altura acompanha o texto, até um limite.
   useLayoutEffect(() => {
     const el = ref.current;
@@ -908,7 +884,8 @@ function Composer({
   // Menus: "/" no começo e "@" para arquivos.
   const fileQuery = useRef(0);
   const updateMenu = (value: string, caret: number) => {
-    const slashMatch = /^\/([\w:-]*)$/.exec(value.slice(0, caret));
+    // Com referência, a mensagem não começa pelo que está no campo: "/" é só texto.
+    const slashMatch = !refs.length && /^\/([\w:-]*)$/.exec(value.slice(0, caret));
     if (slashMatch && !value.slice(0, caret).includes(" ")) {
       const list = filterSlash(slash, slashMatch[1]).slice(0, 50);
       setMenu(list.length ? { kind: "slash", items: list, index: 0 } : null);
@@ -948,19 +925,14 @@ function Composer({
   };
 
   const send = () => {
-    const t = withAttachments(text.trim(), files.map((f) => attachmentRef(f.path, session.cwd)));
+    const t = withAttachments(draftMessage(draft), files.map((f) => attachmentRef(f.path, session.cwd)));
     if (!t || locked) return;
-    const sent = files;
+    const sent = draft;
+    changeDraft(session.id, () => ({ text: "", refs: [], files: [] }));
     void onSend(t).then((delivered) => {
-      if (delivered) return sent.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
-      setText(restoreDraft(text, drafts.get(session.id) ?? ""));
-      // Direto no guardado: a caixa pode ter saído da tela enquanto o envio falhava.
-      const back = [...sent, ...(draftFiles.get(session.id) ?? []).filter((f) => !sent.some((x) => x.path === f.path))];
-      draftFiles.set(session.id, back);
-      setFilesState(back);
+      if (delivered) return sent.files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+      changeDraft(session.id, (d) => giveBack(d, sent));
     });
-    setText("");
-    updateFiles(() => []);
     setMenu(null);
   };
 
@@ -1067,13 +1039,15 @@ function Composer({
   const modeBlocked =
     exited ? "O Claude não está rodando nesta sessão" : asking ? "Responda ao pedido do Claude primeiro" : switching ? "Trocando o modo…" : null;
 
-  const offer = !locked && !working && !text && !files.length ? suggestion : null;
+  const offer = !locked && !working && !text && !files.length && !refs.length ? suggestion : null;
   const placeholder = exited
     ? "O Claude não está rodando nesta sessão"
     : asking
     ? "Responda ao pedido acima ou abra o terminal"
     : offer
       ? `${offer}   (→ para usar)`
+      : refs.length
+      ? `O que o Claude deve fazer com ${refs.length === 1 ? "essa referência" : "essas referências"}?`
       : working
       ? maestro ? "Mande outra mensagem (entra na fila) · Esc para parar" : "Escreva para o Claude… · Esc para parar"
       : maestro
@@ -1112,7 +1086,28 @@ function Composer({
           {notice}
         </div>
       )}
+      {draft.notice && <div className="chat-composer-notice" role="status">{draft.notice}</div>}
       <div className="chat-composer" ref={composerRef} data-drop data-locked={locked || undefined}>
+        {refs.length > 0 && (
+          <div className="chat-refs" role="group" aria-label="Referências" tabIndex={-1}>
+            {refs.map((r) => (
+              <div key={r.service + r.id} className="chat-ref">
+                <div>
+                  {r.service === "mepro" ? <MeMark size={13} /> : <Brand of="gitlab" size={14} />}
+                  <b title={r.title}>{r.title}</b>
+                  <button type="button" aria-label={`Remover referência ${r.title}`} data-tip="Remover referência" onClick={() => {
+                    changeDraft(session.id, (d) => ({ ...d, refs: d.refs.filter((x) => x !== r) }));
+                    ref.current?.focus();
+                  }}>
+                    <CloseIcon />
+                  </button>
+                </div>
+                {r.partial && <small>{PARTIAL}</small>}
+                <p title={r.place}>{r.place && `${fileName(r.place)} — `}{r.text}</p>
+              </div>
+            ))}
+          </div>
+        )}
         {files.length > 0 && (
           <div className="chat-attachments" aria-label="Anexos">
             {files.map((f) => (
@@ -1152,12 +1147,12 @@ function Composer({
           <span className="spacer" />
           {!exited && onCommand && <ModelMenu up session={session} onCommand={onCommand} />}
           {!maestro && working && !locked && <span className="chat-queue-hint">Entra na fila</span>}
-          {working && !text.trim() && !files.length ? (
+          {working && !text.trim() && !files.length && !refs.length ? (
             <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
               <StopIcon />
             </button>
           ) : (
-            <button type="button" className="chat-send" onClick={send} disabled={(!text.trim() && !files.length) || locked} aria-label={working && !maestro ? "Adicionar à fila" : "Enviar"} data-tip={working && !maestro ? "Adicionar à fila (Enter)" : "Enviar (Enter)"}>
+            <button type="button" className="chat-send" onClick={send} disabled={(!text.trim() && !files.length && !refs.length) || locked} aria-label={working && !maestro ? "Adicionar à fila" : "Enviar"} data-tip={working && !maestro ? "Adicionar à fila (Enter)" : "Enviar (Enter)"}>
               <SendIcon />
             </button>
           )}

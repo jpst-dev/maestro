@@ -1,6 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ReviewThread } from "../lib/board";
-import { CodeIcon } from "./Icons";
+import { CiteIcon, CodeIcon } from "./Icons";
 
 // Caminhos do MR são externos. O editor também valida a raiz no Rust.
 function localLine({ path, line }: ReviewThread) {
@@ -12,10 +12,12 @@ function localLine({ path, line }: ReviewThread) {
  * Fios abertos do MR esperando quem o abriu: quem comentou, onde e o começo
  * do comentário. Cada linha abre o fio no GitLab.
  */
-export function ThreadList({ threads, max, onCode, summary }: {
+export function ThreadList({ threads, max, onCode, onCite, summary }: {
   threads: ReviewThread[];
   max: number;
   onCode?: (path: string, line: number) => void;
+  /** Leva o comentário ao rascunho do Chat, sem enviar. */
+  onCite?: (thread: ReviewThread) => void;
   summary?: boolean;
 }) {
   return (
@@ -34,7 +36,7 @@ export function ThreadList({ threads, max, onCode, summary }: {
             {summary ? <><CodeIcon />{location}</> : "Ver no código"}
           </button>
         );
-        return <li key={t.id}>
+        return <li key={t.id} data-cite={!!onCite || undefined}>
           {summary && <span className="thread-initials" aria-hidden="true">{t.author.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join("").toUpperCase()}</span>}
           <button type="button" onClick={() => openUrl(t.webUrl)} data-tip="Abre o fio no GitLab" data-tip-side="left">
             <span className="board-thread-who">
@@ -43,6 +45,8 @@ export function ThreadList({ threads, max, onCode, summary }: {
             </span>
             <span className="board-thread-body">{t.body}</span>
           </button>
+          {onCite && <button type="button" className="cite-btn" aria-label={`Citar comentário de ${t.author}`} data-tip="Citar no rascunho do Chat"
+            onClick={() => onCite(t)}><CiteIcon />Citar</button>}
           {summary ? (location || replies) && <div className="thread-location">{code || location}{replies}</div> : code}
         </li>;
       })}
