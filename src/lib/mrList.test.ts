@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Project, Session } from "../types";
 import type { Build, BuildState, ChangeRequest, ChangeState } from "./board";
 import type { Step } from "./deliverySteps";
-import { changeRows, crTrack, MR_GROUPS, countOpen, requestCell, requestSteps, requestTitle, type LooseMr } from "./mrList";
+import { changeRows, crTrack, mainTab, MR_GROUPS, countOpen, requestCell, requestSteps, requestTitle, type LooseMr } from "./mrList";
 import type { ReviewItem } from "./reviewInbox";
 
 const SHA = "a".repeat(40);
@@ -29,54 +29,54 @@ describe("lista de MRs", () => {
 
   it("comentário a resolver volta para você e mostra quem falou", () => {
     expect(row(session("a"), cr({ threads: [thread], reviewers: ["Paula"] }))).toMatchObject({
-      group: "back", ref: "!7", repo: "loja-web", ci: { text: "Passou" }, review: { who: "Paula", said: "Falta revisar" },
-      talk: { text: "1 a resolver", tone: "talk", said: "Marina: Falta um teste aqui." }, brief: { tone: "talk", text: "1 comentário a resolver" }, action: { id: "open", label: "Ver comentário" },
+      group: "back", ref: "!7", repo: "loja-web", ci: { text: "Passou" }, review: { who: "Paula", more: [], said: "Falta revisar" },
+      talk: { text: "1 pendente", tone: "talk", said: "Marina: Falta um teste aqui." }, brief: { tone: "talk", text: "1 comentário" },
     });
-    expect(row(session("a"), cr({ threads: [thread, { ...thread, id: "u" }] })).action?.label).toBe("Ver comentários");
+    expect(row(session("a"), cr({ threads: [thread, { ...thread, id: "u" }] })).talk.text).toBe("2 pendentes");
   });
 
-  it("aprovado com o merge preso no revisor espera, sem botão de merge", () => {
-    expect(row(session("a"), cr({ review: "approved", approvedBy: ["Marina"], blocker: "discussions", threads: [] }))).toMatchObject({ group: "waiting", action: null, review: { who: "Marina", said: "Aprovou" }, talk: { text: "Com o revisor", tone: "calm" } });
+  it("aprovado com o merge preso no revisor espera", () => {
+    expect(row(session("a"), cr({ review: "approved", approvedBy: ["Marina"], blocker: "discussions", threads: [] }))).toMatchObject({ group: "waiting", review: { who: "Marina", said: "Aprovou" }, talk: { text: "Com o revisor", tone: "calm" } });
   });
 
   it("build com falha diz qual e leva a ele", () => {
     expect(row(session("a"), cr(), { builds: { builds: [build({})], error: null } })).toMatchObject({
-      group: "back", ci: { text: "Falhou", tone: "danger", said: "Jenkins #984" }, review: { who: "Sem revisor", said: "" }, brief: { tone: "danger", text: "Build falhou" }, action: { id: "open", label: "Ver build" },
+      group: "back", ci: { text: "Falhou", tone: "danger", said: "Jenkins #984" }, review: { who: "Sem revisor", said: "" }, brief: { tone: "danger", text: "Build falhou" },
     });
   });
 
-  it("aprovado com CI em dia está pronto: o merge é no GitLab, com um clique seu", () => {
+  it("aprovado com CI em dia está pronto", () => {
     expect(row(session("a"), cr({ review: "approved", approvedBy: ["Marina", "Rafa"] }))).toMatchObject({
-      group: "ready", review: { who: "Marina e mais 1", said: "Aprovaram", tone: "success" }, talk: { text: "Nenhum" }, brief: { tone: "success", text: "Pode entrar em develop" }, action: { id: "merge", label: "Fazer merge" },
+      group: "ready", review: { who: "Marina", more: ["Rafa"], said: "Aprovaram", tone: "success" }, talk: { text: "Nenhum" }, brief: { tone: "success", text: "Pronto para merge" },
     });
   });
 
   it("conflito volta para você, mesmo com a revisão esperando", () => {
-    expect(row(session("a"), cr({ conflict: true }))).toMatchObject({ group: "back", brief: { text: "Conflito", tone: "attention" }, action: { label: "Ver conflito" } });
+    expect(row(session("a"), cr({ conflict: true }))).toMatchObject({ group: "back", brief: { text: "Conflito", tone: "attention" } });
   });
 
   it("o que o Claude pede na conversa não muda o MR: isso é de Precisa de você", () => {
-    expect(row(session("a", { status: "input" }), cr())).toMatchObject({ group: "waiting", action: null, brief: { text: "Esperando revisão" } });
+    expect(row(session("a", { status: "input" }), cr())).toMatchObject({ group: "waiting", brief: { text: "Esperando revisão" } });
     expect(row(session("a", { status: "error" }), cr({ review: "approved" }))).toMatchObject({ group: "ready" });
   });
 
   it("esperando revisão, rascunho, CI rodando e correção em curso: nada a fazer agora", () => {
-    expect(row(session("a"), cr({ comments: 2 }))).toMatchObject({ group: "waiting", action: null, talk: { text: "2 comentários", tone: "calm", said: "" } });
+    expect(row(session("a"), cr({ comments: 2 }))).toMatchObject({ group: "waiting", talk: { text: "2 comentários", tone: "calm", said: "" } });
     expect(row(session("a"), cr({ draft: true }))).toMatchObject({ group: "waiting", review: { who: "Sem revisor", said: "Rascunho" }, brief: { text: "Rascunho" } });
     expect(row(session("a"), cr({ ci: "running" }))).toMatchObject({ group: "waiting", ci: { text: "Rodando", tone: "working" }, brief: { text: "CI rodando", tone: "working" } });
-    expect(row(session("a", { status: "working", feedback: { key: "comments:7:1", at: 1 } }), cr({ threads: [thread] }))).toMatchObject({ group: "waiting", talk: { text: "Corrigindo" }, action: null });
+    expect(row(session("a", { status: "working", feedback: { key: "comments:7:1", at: 1 } }), cr({ threads: [thread] }))).toMatchObject({ group: "waiting", talk: { text: "Corrigindo" } });
   });
 
   it("falha nova com o agente ocupado em outra coisa continua sendo sua", () => {
-    expect(row(session("a", { status: "working" }), cr({ ci: "failed" }))).toMatchObject({ group: "back", action: { label: "Ver CI" } });
+    expect(row(session("a", { status: "working" }), cr({ ci: "failed" }))).toMatchObject({ group: "back", ci: { text: "Falhou" } });
   });
 
   it("MR de outra pessoa, visto por uma tarefa, não pede nada", () => {
-    expect(row(session("a"), null, { state: { cr: cr({ review: "approved", threads: [thread] }), readOnly: true } })).toMatchObject({ group: "waiting", action: null, mine: false });
+    expect(row(session("a"), null, { state: { cr: cr({ review: "approved", threads: [thread] }), readOnly: true } })).toMatchObject({ group: "waiting", mine: false });
   });
 
-  it("mergeado não tem ação", () => {
-    expect(row(session("a"), cr({ state: "merged" }))).toMatchObject({ group: "merged", brief: { text: "Entrou em develop" }, action: null });
+  it("mergeado diz onde entrou", () => {
+    expect(row(session("a"), cr({ state: "merged" }))).toMatchObject({ group: "merged", brief: { text: "Entrou em develop" } });
   });
 
   it("sem CI não inventa resultado", () => {
@@ -104,7 +104,25 @@ describe("lista de MRs", () => {
     expect(list.map((r) => r.id)).toEqual(["b", "a", "d", "c"]);
     expect(list[0].changedAt).toBe(Date.parse("2026-01-02T10:00:00Z"));
     expect(countOpen(list, [review(), review({ id: "z", done: true })])).toBe(4);
-    expect(MR_GROUPS.map((g) => g.id)).toEqual(["back", "review", "ready", "waiting", "merged"]);
+    expect(MR_GROUPS.map((g) => [g.id, g.name])).toEqual([["back", "Ajustes pendentes"], ["review", "Para revisar"], ["ready", "Prontos para merge"], ["waiting", "Aguardando"], ["merged", "Mergeados"]]);
+  });
+
+  it("abre na parte que pede ação: conversa, depois conflito, depois CI", () => {
+    const tab = (over: Partial<ChangeRequest>) => mainTab(row(session("a"), cr(over)));
+    expect(tab({ threads: [thread] })).toBe("talk");
+    expect(tab({ threads: [thread], ci: "failed", conflict: true })).toBe("talk");
+    expect(tab({ ci: "failed", conflict: true })).toBe("details");
+    expect(tab({ ci: "failed" })).toBe("runs");
+    expect(tab({ review: "approved" })).toBe("details");
+    expect(tab({ state: "merged", ci: "failed" })).toBe("details");
+    expect(mainTab(row(session("a"), cr(), { builds: { builds: [build({})], error: null } }))).toBe("runs");
+    // Com o agente corrigindo, a pendência continua sendo o assunto.
+    expect(mainTab(row(session("a", { status: "working", feedback: { key: "comments:7:1", at: 1 } }), cr({ threads: [thread] })))).toBe("talk");
+  });
+
+  it("onde o app não lê as partes do MR, abre nos Detalhes", () => {
+    expect(mainTab(row(session("a"), cr({ provider: "github", gitlab: undefined, ci: "failed" })))).toBe("details");
+    expect(mainTab(row(session("a"), null, { state: { cr: cr({ threads: [thread] }), readOnly: true } }))).toBe("details");
   });
 
   it("tira do título o prefixo do ME.PRO, que já está na coluna do card", () => {

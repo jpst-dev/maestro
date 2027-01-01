@@ -9,16 +9,18 @@ import { currentStep, deliverySteps, type Step } from "./deliverySteps";
 import { needsReview, reviewLabel, type ReviewItem } from "./reviewInbox";
 
 export type MrGroup = "back" | "review" | "ready" | "waiting" | "merged";
-export const MR_GROUPS: { id: MrGroup; name: string; hint: string }[] = [
-  { id: "back", name: "Devolvidos para você", hint: "Comentário, build ou conflito para resolver" },
-  { id: "review", name: "Para você revisar", hint: "Colegas pediram a sua revisão" },
-  { id: "ready", name: "Prontos para merge", hint: "Aprovados, sem nada segurando" },
-  { id: "waiting", name: "Esperando revisão", hint: "Nada a fazer agora" },
-  { id: "merged", name: "Mergeados", hint: "Já entraram na branch de destino" },
+export const MR_GROUPS: { id: MrGroup; name: string }[] = [
+  { id: "back", name: "Ajustes pendentes" },
+  { id: "review", name: "Para revisar" },
+  { id: "ready", name: "Prontos para merge" },
+  { id: "waiting", name: "Aguardando" },
+  { id: "merged", name: "Mergeados" },
 ];
+/** As partes do MR aberto: Conversas, Alterações, Pipelines e Detalhes. */
+export type MrTab = "talk" | "diff" | "runs" | "details";
 
 export type CellTone = "success" | "danger" | "attention" | "talk" | "working" | "calm";
-export type Cell = { tone: CellTone; icon: "passed" | "failed" | "running" | "waiting" | "comments" | "review" | "merged"; text: string; /** A segunda linha: quem falou o quê, qual build. */ said?: string };
+export type Cell = { tone: CellTone; icon: "passed" | "failed" | "running" | "waiting" | "comments" | "review" | "merged"; text: string; /** O que há por trás: quem falou o quê, qual build. */ said?: string };
 
 /** MR da pessoa que ainda não tem tarefa aqui (`my_loose_mrs`). */
 export type LooseMr = { localProjectId: string | null; change: ChangeRequest };
@@ -36,13 +38,12 @@ export type MrRow = {
   /** Falso para o MR de outra pessoa que uma tarefa acompanha. */
   mine: boolean;
   steps: Step[];
-  review: { who: string; said: string; tone: CellTone };
+  /** `named`: `who` é uma pessoa. `more`: as outras. */
+  review: { who: string; named: boolean; more: string[]; said: string; tone: CellTone };
   talk: Cell; ci: Cell;
   /** A situação em uma frase, para a lista estreita. */
   brief: { tone: CellTone; text: string };
   changedAt: number | null;
-  /** `open` abre o MR ao lado; `merge` abre a página dele no GitLab. */
-  action: { id: "open" | "merge"; label: string } | null;
 };
 
 type Input = {
@@ -71,21 +72,19 @@ function ciCell(cr: ChangeRequest, step: Step | undefined, builds: BuildState | 
   return { tone: "calm", icon: "waiting", text: "Sem CI" };
 }
 
-const people = (names: string[]) => (names.length > 1 ? `${names[0]} e mais ${names.length - 1}` : names[0]);
-
 function reviewOf(cr: ChangeRequest): MrRow["review"] {
-  const asked = people(cr.reviewers ?? []);
-  if (cr.review === "changes") return { who: asked ?? "Revisor", said: "Pediu mudanças", tone: "talk" };
-  if (cr.approvedBy.length) return { who: people(cr.approvedBy), said: cr.approvedBy.length > 1 ? "Aprovaram" : "Aprovou", tone: "success" };
-  if (cr.review === "approved") return { who: asked ?? "Aprovado", said: asked ? "Aprovado" : "", tone: "success" };
-  return { who: asked ?? "Sem revisor", said: cr.draft ? "Rascunho" : asked && cr.state === "open" ? "Falta revisar" : "", tone: "calm" };
+  const [asked, ...more] = cr.reviewers ?? [];
+  if (cr.review === "changes") return { who: asked ?? "Revisor", named: !!asked, more, said: "Pediu mudanças", tone: "talk" };
+  if (cr.approvedBy.length) return { who: cr.approvedBy[0], named: true, more: cr.approvedBy.slice(1), said: cr.approvedBy.length > 1 ? "Aprovaram" : "Aprovou", tone: "success" };
+  if (cr.review === "approved") return { who: asked ?? "Aprovado", named: !!asked, more, said: asked ? "Aprovado" : "", tone: "success" };
+  return { who: asked ?? "Sem revisor", named: !!asked, more, said: cr.draft ? "Rascunho" : asked && cr.state === "open" ? "Falta revisar" : "", tone: "calm" };
 }
 
 function talkCell(cr: ChangeRequest, step: Step | undefined): Cell {
   const n = cr.threads?.length ?? 0;
   if (step?.state === "run") return { tone: "working", icon: "running", text: "Corrigindo", said: threadSaid(cr) };
-  if (n) return { tone: "talk", icon: "comments", text: `${n} a resolver`, said: threadSaid(cr) };
-  if (cr.blocker === "discussions" && !cr.threads) return { tone: "talk", icon: "comments", text: "A resolver", said: "" };
+  if (n) return { tone: "talk", icon: "comments", text: `${n} ${n === 1 ? "pendente" : "pendentes"}`, said: threadSaid(cr) };
+  if (cr.blocker === "discussions" && !cr.threads) return { tone: "talk", icon: "comments", text: "Pendentes", said: "" };
   if (heldByReviewer(cr)) return { tone: "calm", icon: "waiting", text: "Com o revisor", said: "Falta fechar a conversa" };
   return { tone: "calm", icon: "comments", text: cr.comments ? countOf(cr.comments) : "Nenhum", said: "" };
 }
@@ -162,14 +161,23 @@ function rowOf(id: string, session: Session | null, state: ChangeState | undefin
     group: cr.state === "merged" ? "merged" : back ? "back" : ready ? "ready" : "waiting",
     review: reviewOf(cr), talk: talkCell(cr, talks), ci: ciCell(cr, ci, builds),
     brief: cr.state === "merged" ? { tone: "success", text: `Entrou em ${cr.targetBranch}` }
-      : back ? { tone: TONE[back.tone ?? "attention"], text: back.hint ?? "" }
-      : ready ? { tone: "success", text: `Pode entrar em ${cr.targetBranch}` }
+      : back ? { tone: TONE[back.tone ?? "attention"], text: (back.hint ?? "").replace(/ a resolver$/, "") }
+      : ready ? { tone: "success", text: "Pronto para merge" }
       : { tone: now?.state === "run" ? "working" : "calm", text: now?.hint ?? "Esperando revisão" },
     changedAt: Date.parse(cr.updatedAt ?? "") || null,
-    action: cr.state === "merged" ? null
-      : back ? { id: "open", label: back === talks ? (cr.threads?.length === 1 ? "Ver comentário" : "Ver comentários") : back === merge ? "Ver conflito" : cr.ci === "failed" ? "Ver CI" : "Ver build" }
-      : ready ? { id: "merge", label: "Fazer merge" } : null,
   };
+}
+
+/** Só do MR da própria pessoa no GitLab o app lê conversas, alterações e pipelines. */
+export const hasParts = (row: MrRow) => row.mine && row.cr.provider === "gitlab";
+
+/** A parte do MR que pede ação, na mesma ordem que decide o grupo. Em correção, ela continua sendo o assunto. */
+export function mainTab(row: MrRow): MrTab {
+  if (!hasParts(row) || row.cr.state !== "open") return "details";
+  const pending = (id: Step["id"]) => row.steps.some((s) => s.id === id && (s.state === "you" || s.state === "run"));
+  if (pending("review")) return "talk";
+  if (pending("merge")) return "details";
+  return pending("ci") && row.ci.text !== "Rodando" ? "runs" : "details";
 }
 
 /** "grupo/repo!7", igual em toda leitura do mesmo MR do GitLab. */
