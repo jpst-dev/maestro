@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   bringBlock, cardRef, changeDraft, cleanExternal, draftMessage, dropDraft, giveBack, readDraft, setDraftAccount, terminalQuote,
-  gitlabDenied, threadRef, watchDraft, withoutService, withRef, withText, type ChatDraft, type DraftRef,
+  gitlabAccount, gitlabDenied, newRefusal, threadRef, watchDraft, withoutService, withRef, withText, type ChatDraft, type DraftRef,
 } from "./chatDraft";
 import type { ChangeRequest, ReviewThread } from "./board";
 import type { MeproCard } from "./mepro";
@@ -148,6 +148,16 @@ it("says why the Chat cannot take anything now", () => {
 
 // 11-R1-1: no começo da mensagem, o CLI lê comando (/), shell (!), memória (#) ou arquivo (@).
 const who = { userId: 7, url: "u" };
+it("rejects a citation if either GitLab reading came from another account or instance", () => {
+  const profile = { userId: 7, url: "https://gitlab.example/" };
+  const mr = (accountId: number, instance = "https://gitlab.example") => ({ ...cr, gitlab: { ...cr.gitlab!, accountId, instance } });
+  expect(threadRef(mr(7), thread, mr(7), profile)).toBeTruthy();
+  for (const other of [mr(8), mr(0), mr(7, "https://other.example")]) {
+    expect(threadRef(mr(7), thread, other, profile)).toBeNull();
+    expect(threadRef(other, thread, mr(7), profile)).toBeNull();
+  }
+});
+
 const attacks = ["/clear", "/login", "!dir", "#nota", "@src/App.tsx", "\u200b/clear", " \u202e@a", "/!#@ /clear"];
 it.each(attacks)("never starts a message with a command from outside: %j", attack => {
   const place = { url: `http://localhost:5173/${attack.replace(/^\//, "")}`, size: "390 × 700" };
@@ -174,4 +184,31 @@ it("drops invisible characters from outside and keeps emojis whole", () => {
   expect(cleanExternal("a\u200db ❤️\u200bx")).toBe("ab ❤️x");
   expect(cleanExternal("a\u2028b\u2029c")).toBe("a\nb\nc");
   expect(browserNote("Falta\x1b[201~\u200b", null)).toBe("Falta[201~");
+});
+
+it("a recusa em uma tarefa tira o que a conta mostrou de todos os rascunhos", () => {
+  const known = new Set<string>();
+  const ok = { cr: null }, out = { error: "Token do GitLab inválido ou vencido" }, off = { error: "GitLab respondeu 502" };
+  expect(newRefusal(known, { a: ok, b: off, c: undefined })).toBe(false);
+  expect(newRefusal(known, { a: ok, b: out })).toBe(true);
+  // A mesma recusa não conta de novo, nem depois de uma falha passageira no meio.
+  expect(newRefusal(known, { a: ok, b: out })).toBe(false);
+  expect(newRefusal(known, { b: off })).toBe(false);
+  expect(newRefusal(known, { b: out })).toBe(false);
+  expect(newRefusal(known, { b: ok })).toBe(false);
+  expect(newRefusal(known, { b: out })).toBe(true);
+
+  const who = { userId: 7, url: "https://git" };
+  const mine: DraftRef = { id: "mr#1", service: "gitlab", account: gitlabAccount(who), title: "Marina", text: "Falta a matriz" };
+  setDraftAccount("gitlab", gitlabAccount(who));
+  for (const id of ["maestro", "outra"]) changeDraft(id, (d) => withRef(withText(d, "Antes"), mine));
+  setDraftAccount("gitlab", gitlabAccount({ ...who, refusals: 1 }));
+  for (const id of ["maestro", "outra"]) expect(readDraft(id)).toMatchObject({ text: "Antes", refs: [] });
+  // O envio que falhou não devolve o que já saiu; o que for citado depois entra.
+  changeDraft("maestro", (d) => withRef(d, mine));
+  expect(readDraft("maestro").refs).toEqual([]);
+  const later = { ...mine, account: gitlabAccount({ ...who, refusals: 1 }) };
+  changeDraft("maestro", (d) => withRef(d, later));
+  expect(readDraft("maestro").refs).toEqual([later]);
+  setDraftAccount("gitlab", undefined);
 });

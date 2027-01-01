@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { MeproCard } from "./mepro";
 import type { Step } from "./deliverySteps";
-import { columnsFor, pddPage, storyRequest, trackOf } from "./pddPage";
-import { taskItems } from "./taskList";
+import { citeTask, columnsFor, filterPdd, marksOf, nextSteps, pddPage, storyRequest, trackOf } from "./pddPage";
+import type { OpenRequest } from "./permissions";
+import { taskItems, type TaskItem } from "./taskList";
 import { taskState } from "./taskState";
 import { groupByWork } from "./work";
 
@@ -92,5 +93,125 @@ describe("andamento", () => {
   it("trabalhando, o texto é o que o agente está fazendo", () => {
     const [item] = page([maestro, tab("a", null, { status: "working", summary: "Escrevendo o teste do rateio" })]).stories.flatMap((h) => h.items);
     expect(trackOf(item, 6).said).toBe("Escrevendo o teste do rateio");
+  });
+});
+
+describe("filtros e próximos passos", () => {
+  const project = (id: string, name: string) => ({ id, name, path: id, mono: "X", color: "#888" });
+  const tree = [
+    card("PI-6023", "PI-5877", "Alçada por nível"), card("PI-6034", "PI-6023", "[meweb] [Backend] FRS por nível"), card("PI-6037", "PI-6023", "[prefs] [BFF] FRS por nível"),
+    card("PI-6024", "PI-5877", "Preferências do comprador"), card("PI-6042", "PI-6024", "Validar o limite"),
+    card("PI-6025", "PI-5877", "Replicar para filiais"),
+  ];
+  const pdd = (id: string, key: string | null, story: string, over: Partial<Session> = {}) => tab(id, key, { parent: story, work: { key: "PI-5877", kind: "pdd" }, ...over });
+  const sessions = [
+    pdd("r6", "PI-6034", "PI-6023", { status: "working", title: "[Backend] FRS por nível" }),
+    pdd("r7", "PI-6037", "PI-6023", { status: "input", title: "[BFF] FRS por nível", projectId: "prefs" }),
+    pdd("r3", "PI-6024", "PI-6024", { title: "Cadastro" }),
+  ];
+  const stepsOf = () => steps(0, "now");
+  const group = groupByWork(sessions, {}, { "PI-5877": tree }, false).pdds[0];
+  const row = (s: Session) => ({ sessionId: s.id, session: s, target: "chat", group: 0, reasons: [{ kind: "input", key: "input", label: "Claude aguarda resposta", action: "", target: "chat" }] }) as const;
+  const asking = { ...row(sessions[1]), reasons: [...row(sessions[1]).reasons] };
+  const page = pddPage(group, taskItems({
+    sessions, projects: [project("p", "meweb"), project("prefs", "prefs")], cards: {}, states: {}, decisions: [asking], stepsOf,
+    stateOf: (s) => taskState({ session: s, steps: stepsOf(), decision: s.id === "r7" ? asking : undefined }),
+  }));
+
+  it("o próximo passo é abrir o que falta ou dividir a história vazia", () => {
+    expect(nextSteps(page).map(({ story, said, action }) => [story.key, said, action])).toEqual([
+      ["PI-6024", "1 tarefa sem sessão", "Abrir"], ["PI-6025", "Sem tarefas", "Dividir"],
+    ]);
+  });
+
+  it("o que espera a pessoa segue a ordem da fila, não a das histórias", () => {
+    const first = { ...row(sessions[2]), reasons: [...row(sessions[2]).reasons] };
+    const queue = [first, asking];
+    const queued = pddPage(group, taskItems({
+      sessions, projects: [], cards: {}, states: {}, decisions: queue, stepsOf, stateOf: (s) => taskState({ session: s, steps: stepsOf(), decision: queue.find((r) => r.sessionId === s.id) }),
+    }));
+    expect(queued.stories.flatMap((h) => h.items.map((t) => t.id))).toEqual(["r6", "r7", "r3"]);
+    expect(queued.asks.map((t) => t.id)).toEqual(["r3", "r7"]);
+    expect(queued.you).toBe(2);
+  });
+
+  it("o filtro de situação esconde as histórias sem tarefa à vista", () => {
+    expect(filterPdd(page, "all", "")).toEqual(page.stories);
+    expect(filterPdd(page, "you", "").flatMap((h) => h.items.map((t) => t.key))).toEqual(["PI-6037"]);
+    expect(filterPdd(page, "work", "").map((h) => [h.key, h.items.map((t) => t.id)])).toEqual([["PI-6023", ["r6"]]]);
+    expect(filterPdd(page, "work", "nada")).toEqual([]);
+  });
+
+  it("a busca acha história, tarefa, projeto e o que falta abrir, sem depender de acento", () => {
+    const found = filterPdd(page, "all", "6042");
+    expect(found.map((h) => [h.key, h.items.length, h.todo.map((c) => c.key)])).toEqual([["PI-6024", 0, ["PI-6042"]]]);
+    expect(filterPdd(page, "all", "alcada")[0].title).toBe("Alçada por nível");
+    // O nome da história traz as tarefas dela; o da tarefa, só ela.
+    expect(filterPdd(page, "all", "alcada")[0].items).toHaveLength(2);
+    expect(filterPdd(page, "all", "bff")[0].items.map((t) => t.id)).toEqual(["r7"]);
+    expect(filterPdd(page, "all", "prefs").flatMap((h) => h.items.map((t) => t.id))).toEqual(["r7"]);
+    expect(filterPdd(page, "all", "filiais").map((h) => h.key)).toEqual(["PI-6025"]);
+    // Com filtro de situação, o que falta abrir não aparece.
+    expect(filterPdd(page, "you", "6042")).toEqual([]);
+  });
+});
+
+describe("etapas", () => {
+  const columns = columnsFor(true, "MR");
+  const item = (list: Step[], over: Partial<TaskItem> = {}) => {
+    const session = tab("a", null);
+    return { id: "a", session, state: taskState({ session, steps: list }), stage: "code", steps: list, title: "a", key: null, origin: null, action: null, ...over } as TaskItem;
+  };
+  const looks = (t: TaskItem) => marksOf(t, columns).map((m) => m.look);
+
+  it("a volta do QA depois do merge mantém o merge feito", () => {
+    expect(looks(item(steps(5, "you")))).toEqual(["done", "done", "done", "done", "done", "now"]);
+  });
+
+  it("tudo concluído não tem etapa atual", () => {
+    expect(looks(item(steps(6, "done")))).toEqual(Array(6).fill("done"));
+  });
+
+  it("uma etapa não fica feita só por vir antes da atual", () => {
+    const list = steps(3, "now");
+    list[2] = { ...list[2], state: "todo" }; // MR sem CI
+    expect(looks(item(list))).toEqual(["done", "done", "wait", "now", "wait", "wait"]);
+  });
+
+  it("sem branch, só o Código é a atual", () => {
+    expect(looks(item([]))).toEqual(["now", "wait", "wait", "wait", "wait", "wait"]);
+  });
+});
+
+describe("citar no Maestro", () => {
+  const item = (key: string | null, project: string, session: Partial<Session>, kind?: string, label = "Parada") => ({
+    id: "a", key, title: "Título do card", project: { name: project }, steps: [], stage: "code",
+    session: tab("a", key, session), state: { situation: kind ? "you" : "idle", label },
+    row: kind ? { reasons: [{ kind, label }] } : undefined,
+  }) as unknown as TaskItem;
+  const ask = (...questions: string[]) => ({ id: 1, session: "a", toolName: "AskUserQuestion", toolInput: { questions: questions.map((question) => ({ question, options: [{ label: "Sim" }] })) }, suggestions: null, baseline: 0 }) as OpenRequest;
+  const asking = item("PI-6037", "prefs", { status: "input" }, "input", "Claude aguarda resposta");
+
+  it("leva a chave, o projeto e o que a tarefa pede agora, sem o título do card", () => {
+    expect(citeTask(asking, [ask("Filial sem configuração segue a matriz?")])).toBe("Sobre PI-6037 · prefs\n> Filial sem configuração segue a matriz?");
+    expect(citeTask(asking, [ask("Uma?", "Duas?")])).toBe("Sobre PI-6037 · prefs\n> Uma?\n> Duas?");
+    expect(citeTask(item(null, "service-sheet-api", { status: "error", error: "limite de uso" }, "error"), [])).toBe("Sobre service-sheet-api\n> A sessão parou com erro: limite de uso");
+    expect(citeTask(item("PI-6034", "meweb", {}, "qa", "Voltou do QA"), [])).toBe("Sobre PI-6034 · meweb\n> Voltou do QA");
+  });
+
+  it("um pedido de permissão vai com o comando", () => {
+    const bash = { ...ask(), toolName: "Bash", toolInput: { command: "dotnet test\n--filter Frete" } } as OpenRequest;
+    expect(citeTask(asking, [bash])).toBe("Sobre PI-6037 · prefs\n> Rodar este comando?\n> dotnet test\n> --filter Frete");
+  });
+
+  it("sem o pedido na mão, diz só que ela espera", () => {
+    expect(citeTask(asking, [])).toBe("Sobre PI-6037 · prefs\n> Claude aguarda resposta");
+  });
+
+  it("caracteres de controle não chegam ao campo", () => {
+    const text = citeTask(asking, [ask("Certo?\x1b[201~\r\nrm -rf")]);
+    expect(text).not.toMatch(/[\x1b\r]/);
+    expect(text.split("\n").slice(1).every((line) => line.startsWith("> "))).toBe(true);
+    expect(citeTask({ ...asking, project: { ...asking.project!, name: "pre\nfs\x1b" } }, [])).toMatch(/^Sobre PI-6037 · pre fs\n/);
   });
 });

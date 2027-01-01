@@ -60,10 +60,21 @@ export function PromptTemplates({ guard, mepro, initial }: Props) {
   const [confirmRestore, setConfirmRestore] = useState(false);
   // Saída pendente (outra origem, outra seção, Voltar) com alterações não salvas.
   const [leaving, setLeaving] = useState<{ proceed: () => void } | null>(null);
+  const [savedExit, setSavedExit] = useState<typeof leaving>(null);
   const [busy, setBusy] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const editRef = useRef(edit);
   editRef.current = edit;
+
+  // Só prosseguir depois de aplicar o salvamento à edição. Continuar editando,
+  // outro destino ou um novo rascunho invalidam a decisão anterior.
+  useEffect(() => {
+    if (!savedExit) return;
+    setSavedExit(null);
+    if (savedExit !== leaving || !edit || editDirty(edit)) return;
+    setLeaving(null);
+    savedExit.proceed();
+  }, [savedExit, leaving, edit]);
 
   // Lê os arquivos ao abrir e quando a janela volta a ter foco (edição no editor externo).
   useEffect(() => {
@@ -331,11 +342,7 @@ export function PromptTemplates({ guard, mepro, initial }: Props) {
               className="btn btn-accent"
               disabled={!!problem || busy || !!conflict}
               onClick={async () => {
-                const { proceed } = leaving;
-                if (await save()) {
-                  setLeaving(null);
-                  proceed();
-                }
+                if (await save()) setSavedExit(leaving);
               }}
             >
               Salvar e sair

@@ -126,7 +126,11 @@ async function check(view, change, control, key = false) {
     }
     if (control === "away") await search.focus();
     await page.evaluate(() => window.releasePoll());
-    if (change === "remove") await chip.waitFor({ state: "detached" });
+    if (change === "account") {
+      // A divergência de conta já oculta o MR inteiro, inclusive a contagem nova.
+      await chip.waitFor({ state: "detached" });
+      assert.equal(await row.getByRole("button", { name: /^Comentários:/ }).count(), 0);
+    } else if (change === "remove") await chip.waitFor({ state: "detached" });
     else if (change === "merged") await button.waitFor({ state: "detached" });
     else await row.getByRole("button", { name: /^Comentários:.*77/ }).waitFor();
     const stable = change === "status";

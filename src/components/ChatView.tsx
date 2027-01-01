@@ -38,6 +38,7 @@ import {
 } from "../lib/chat";
 import { useChatItems, useQueued } from "../lib/chatStore";
 import { newsLines } from "../lib/maestroNews";
+import { splitTags } from "../lib/projects";
 import { approvalToolId, closeRequest, mayTakeFocus, receiptMap, respond, trackTerminalPrompt, useReceipts, useRequests, useHookPrompt, type Decision, type PromptWatch } from "../lib/permissions";
 import { PermissionCard } from "./PermissionCard";
 import { ModeMenu } from "./ModeMenu";
@@ -49,7 +50,7 @@ import { Brand, MeMark } from "./Brand";
 import { Markdown } from "./Markdown";
 import { terminalScreen, terminalSuggestion } from "../lib/terminals";
 import { useFileDrop } from "../lib/drop";
-import { FailIcon, DiffIcon, HistoryIcon, SearchIcon, AttentionIcon, BellIcon, PassIcon, ForwardIcon, ChevronIcon, OutboxIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
+import { NestIcon, FailIcon, DiffIcon, HistoryIcon, SearchIcon, AttentionIcon, BellIcon, PassIcon, ForwardIcon, ChevronIcon, OutboxIcon, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon, TerminalIcon, TodoIcon, ToolIcon } from "./Icons";
 
 type Props = {
   session: Session;
@@ -73,11 +74,7 @@ type Props = {
 };
 
 export type MaestroChat = {
-  /** Topo da conversa. */
-  intro: ReactNode;
-  /** Pedidos prontos em cima do campo: nome e texto enviado. */
-  asks: readonly (readonly [string, string])[];
-  /** Controle ao lado do modo de permissão. */
+  /** Controles ao lado do modo de permissão. */
   tools: ReactNode;
   /** A tarefa que uma mensagem do maestro cita. */
   find: (ref: string) => { id: string; title: string; key: string | null } | null;
@@ -310,7 +307,6 @@ export function ChatView({ session, active, onSend, onKeys, onShowTerminal, onOp
       <div className="chat-main">
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="chat-col">
-          {maestro?.intro}
           {items.length === 0 && !working && !req && (
             <div className="chat-empty">
               <p>A conversa aparece aqui assim que o Claude começar.</p>
@@ -515,7 +511,7 @@ function ToolBlock({ tools, root, activity, receipts, onOpenFile, onChanges, fin
         g.kind === "explore" ? (
           <ExploreRow finding={finding} key={g.key} group={g} root={root} activity={activity} receipts={receipts} onOpenFile={onOpenFile} />
         ) : sentMessage(g.tool) ? (
-          <SentRow key={g.key} tool={g.tool} awaiting={g.tool.id === activity.approvalId && !receipts.get(g.tool.id)} receipt={receipts.get(g.tool.id)} />
+          <SentRow key={g.key} tool={g.tool} finding={finding} awaiting={g.tool.id === activity.approvalId && !receipts.get(g.tool.id)} receipt={receipts.get(g.tool.id)} />
         ) : (
           <ToolRow key={g.key} tool={g.tool} root={root} activity={activity} finding={finding} compact={!!onChanges && !summary} receipt={receipts.get(g.tool.id)} onOpenFile={onOpenFile} />
         ),
@@ -525,14 +521,26 @@ function ToolBlock({ tools, root, activity, receipts, onOpenFile, onChanges, fin
 }
 
 /** Recado que o agente mandou a outra tarefa: para quem, o texto e se chegou. */
-function SentRow({ tool, awaiting, receipt }: { tool: ToolCall; awaiting: boolean; receipt?: string }) {
+function SentRow({ tool, finding, awaiting, receipt }: { tool: ToolCall; finding: boolean; awaiting: boolean; receipt?: string }) {
   const maestro = useContext(Maestro);
   const { to, text } = sentMessage(tool)!;
   const target = maestro?.find(to);
+  const [expanded, setExpanded] = useState(false);
   const failed = tool.result?.error || receipt?.startsWith("recusado");
   const state = failed ? `Não foi enviada${tool.result?.text ? `: ${tool.result.text}` : receipt ? `: ${receipt}` : ""}` : awaiting ? "Espera a sua autorização" : !tool.result ? "Enviando…" : null;
+  // No Maestro do PDD o recado entregue vira uma linha. O que espera ou falhou fica aberto, com o motivo.
+  const name = target ? splitTags(target.title).name : to;
+  const folds = !!maestro && !!tool.result && !failed && !awaiting;
+  const open = !folds || expanded || finding;
+  const head = folds && (
+    <button type="button" className="chat-sent-head" aria-expanded={open} disabled={finding} title={target?.title ?? to} onClick={() => setExpanded(!expanded)}>
+      <NestIcon /><span>Contexto enviado a {name}{target?.key && ` · ${target.key}`}</span><ChevronIcon open={open} />
+    </button>
+  );
+  if (!open) return <div className="chat-sent" data-folded>{head}</div>;
   return (
     <div className="chat-sent" data-failed={failed || undefined}>
+      {head}
       <p className="chat-sent-to">
         <OutboxIcon /> <span>{maestro ? "Maestro para" : "Mensagem para"}</span>
         {target ? <button type="button" className="link-btn" title={target.title} onClick={() => maestro!.onOpen(target.id)}>{target.title}</button> : <b>{to}</b>}
@@ -1084,12 +1092,6 @@ function Composer({
                   <span className="mono chat-menu-name">{p}</span>
                 </button>
               ))}
-        </div>
-      )}
-      {maestro && !locked && (
-        <div className="chat-asks" role="group" aria-label="Pedidos prontos">
-          {maestro.asks.map(([label, request]) => <button key={label} type="button" className="btn btn-small btn-ghost" data-tip={`Envia: ${request}`}
-            onKeyDown={e => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={() => onSend(request)}>{label}</button>)}
         </div>
       )}
       {notice && (

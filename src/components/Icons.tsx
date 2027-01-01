@@ -93,7 +93,7 @@ import {
   Trash2,
   X,
   type LucideIcon,
-  Undo2,
+  Undo2, CornerDownRight,
 } from "lucide-react";
 
 const STROKE = 1.75;
@@ -147,6 +147,10 @@ export const TuneIcon = make(SlidersHorizontal, 14);
 export const CheckIcon = make(Check, 14);
 // O que é cada coisa: sempre o mesmo desenho para PDD, Bug e história.
 export const PddIcon = make(Layers, 14);
+/** Pedidos prontos do Maestro. */
+export const AsksIcon = make(ListChecks, 15);
+/** O que fica embaixo da linha de cima: tarefa de uma história, contexto enviado. */
+export const NestIcon = make(CornerDownRight, 14);
 export const BugIcon = make(Bug, 14);
 export const StoryIcon = make(BookOpen, 14);
 // Em que etapa o card está.

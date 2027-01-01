@@ -41,6 +41,19 @@ export const readDraft = (sessionId: string): ChatDraft => drafts.get(sessionId)
 
 /** Respostas que provam a recusa do GitLab (`gitlab.rs`). 404 e falha de rede não provam. */
 export const gitlabDenied = (error: string) => /^(Token do GitLab inválido|O token não tem permissão)/.test(error);
+/** Recusa nova entre as consultas de MR. `known` guarda quem já foi recusado, até a próxima resposta boa. */
+export function newRefusal(known: Set<string>, states: Record<string, object | undefined>): boolean {
+  let found = false;
+  for (const [id, state] of Object.entries(states)) {
+    if (!state) continue;
+    if (!("error" in state)) known.delete(id);
+    else if (gitlabDenied(String(state.error)) && !known.has(id)) {
+      known.add(id);
+      found = true;
+    }
+  }
+  return found;
+}
 const allowed = (ref: DraftRef) => !accounts.has(ref.service) || accounts.get(ref.service) === ref.account;
 const SERVICE = { gitlab: "GitLab", mepro: "ME.PRO" };
 
@@ -136,12 +149,30 @@ export const cleanExternal = (text: string) => text
       && (!run.endsWith("\u200d") || /^\p{Extended_Pictographic}/u.test(all.slice(at + run.length))) ? run : "");
 const oneLine = (text: string) => cleanExternal(text).replace(/\s+/g, " ").trim();
 
-export const gitlabAccount = (who: { userId: number; url: string }) => `${who.userId}@${who.url}`;
+/** `refusals`: quantas recusas esta conta já teve. Depois de uma, o que foi citado antes não vale mais em nenhum rascunho. */
+export type GitlabWho = { userId: number; url: string; refusals?: number };
+export const gitlabAccount = (who: GitlabWho) => `${who.userId}@${who.url}${who.refusals ? `#${who.refusals}` : ""}`;
+
+// A instância do Rust é a URL configurada, normalizada e sem a barra final.
+function instance(url: string) {
+  try { return new URL(url).href.replace(/\/+$/, ""); }
+  catch { return url.replace(/\/+$/, ""); }
+}
+
+/** Zero é identidade ainda desconhecida. Não prova troca e também não autoriza uma citação. */
+export function otherGitlab(cr: ChangeRequest | null, who: Pick<GitlabWho, "userId" | "url">) {
+  const id = cr?.gitlab;
+  return !!id && ((id.accountId > 0 && id.accountId !== who.userId) ||
+    (!!id.instance && instance(id.instance) !== instance(who.url)));
+}
 
 /** Comentário do MR, conferido com o que o app sabe agora. `null`: mudou desde que apareceu na tela. */
-export function threadRef(shown: ChangeRequest, thread: ReviewThread, now: ChangeRequest | null, who: { userId: number; url: string } | null): DraftRef | null {
+export function threadRef(shown: ChangeRequest, thread: ReviewThread, now: ChangeRequest | null, who: GitlabWho | null): DraftRef | null {
   const same = now?.state === "open" && now.webUrl === shown.webUrl ? now.threads?.find(t => t.id === thread.id) : null;
-  if (!who || !same || same.body !== thread.body || (now!.gitlab && now!.gitlab.accountId !== who.userId)) return null;
+  if (!who || !now || !same || same.body !== thread.body) return null;
+  for (const cr of [shown, now]) {
+    if (cr.gitlab && (!cr.gitlab.accountId || otherGitlab(cr, who))) return null;
+  }
   return {
     id: `${shown.webUrl}#${same.id}`, service: "gitlab", account: gitlabAccount(who),
     title: oneLine([same.author, `${crKind(shown.provider)} ${crRef(shown)}`].filter(Boolean).join(" · ")),

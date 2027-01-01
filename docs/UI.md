@@ -314,17 +314,33 @@ A lista de elementos que recebem o hover padrão fica no começo de
     retido, visível e ainda não visto entra em **Resultados**. Citações são texto.
     O Maestro confere a existência dos trechos, sem validar as opiniões do agente.
 - **Página do PDD (`PddPage`, `styles/pdd.css`):** a aba do maestro. Abas
-  Maestro e Andamento no centro, Resumo e Arquivos à direita. As contas e os estados
-  saem de `src/lib/pddPage.ts`, que só projeta `groupByWork` e `taskItems`. A
-  conversa é o mesmo `ChatView` com a prop `maestro`: topo com as contas, rosto
-  só na primeira mensagem de cada fala, novidades das tarefas como aviso com
-  sino, recado para outra tarefa numa caixa que leva até ela e quatro pedidos
-  prontos em cima do campo. **Permissões** (`GrantMenu`) fica ao lado do modo.
-  O painel da direita são as **Histórias**, com os detalhes da sessão recolhidos
-  embaixo; o Andamento não tem painel. No Andamento, uma linha por tarefa: a
-  nota fica na etapa do motivo escrito ao lado, e o texto vai para a esquerda
-  depois da metade. Ponto âmbar na aba Maestro = ele espera resposta. "Abrir N
-  tarefas" e "Dividir em tarefas" escrevem o pedido na conversa e não enviam.
+  Maestro e Andamento no centro, Resumo e Arquivos à direita. As contas e os
+  estados saem de `src/lib/pddPage.ts`, que só projeta `groupByWork` e `taskItems`.
+  - A conversa é o mesmo `ChatView` com a prop `maestro`: rosto só na primeira
+    mensagem de cada fala e novidades das tarefas como aviso com sino. O recado
+    entregue a outra tarefa fica em uma linha que abre. O que espera autorização
+    ou falhou continua aberto.
+  - **Pedidos** (`AsksMenu`) e **Permissões** (`GrantMenu`) ficam ao lado do modo.
+    Pedido pronto, "Abrir N tarefas", "Dividir em tarefas" e "Citar no Maestro" só
+    escrevem no campo, sem apagar o que a pessoa digitou nem repetir o texto.
+  - O **Resumo** traz o que precisa da pessoa, na ordem de Precisa de você, e os
+    próximos passos. Plano, Histórico e Dados da sessão ficam recolhidos embaixo.
+  - O **Andamento** não tem painel. Uma linha por tarefa, com a situação na etapa
+    em que ela está. Só aparece como feita a etapa que o app sabe que passou.
+    Filtro, busca, dobras e rolagem ficam em memória, por conta e PDD. Se o filtro
+    de situação esvaziar enquanto a pessoa está fora, volta a Todas com a mesma busca.
+  - Tarefa, história e PDD abrem em `PddDialogs`. A descrição é lida uma vez por
+    abertura (`mepro_issue`), só com a conexão confirmada pelos cards, e some com o
+    acesso. A árvore das histórias vale para a conexão que a leu. Sem ME.PRO na
+    edição, a página mostra só as sessões e não consulta nada.
+  - O que pede algo da pessoa não troca sozinho com a janela aberta: aparece
+    **Atualizar**, e "Citar no Maestro" confere de novo. Trecho do MR entra como
+    referência presa à conta e ao acesso do GitLab. Uma recusa em qualquer tarefa
+    tira essas referências de todos os rascunhos. Falha passageira não tira nada.
+  - Quem sai do PDD por uma tarefa volta por `PddBack`, no cabeçalho dela, para a
+    mesma linha. Outra navegação desfaz esse caminho.
+  - Ponto âmbar na aba Maestro = ele espera resposta. Lendo, falha e vazio são
+    textos diferentes.
 - **Terminal** abre um shell na pasta pelo “+” (Ctrl+Shift+\`). No PDD,
   a ação fica no menu da sessão. Preserve os terminais montados ao navegar.
   O Tab da interface passa pelo xterm sem cair na entrada. Com foco explícito

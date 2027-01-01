@@ -1,14 +1,15 @@
 import { states as routineStates, useRoutineSchedule } from "./lib/useRoutineSchedule";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { invoke } from "./lib/diagnostics";
 import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ActivityPayload, Project, Session, SessionView, TaskTarget, Usage, Worktree } from "./types";
 import { cardUrl, firstMessage, parseSource, reuseTarget, type IssueDetails, type TaskPlan } from "./lib/source";
-import { backgroundMeproApi, bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, mergeTrees, restoreWork, whereOf } from "./lib/work";
+import { backgroundMeproApi, bugTaskPlan, classifyCard, findCardTab, findInvestigation, groupByWork, meproApi, restoreWork, whereOf } from "./lib/work";
 import { findMaestro, maestroFirstPrompt, maestroLaunch, once, MAESTRO_PROJECT, MAESTRO_PROJECT_ID, pddMarkdown, type MaestroExtra } from "./lib/maestro";
-import { ASKS, pddPage, storyRequest } from "./lib/pddPage";
+import { pddReads, pddTreeReads, samePddStory, visiblePddCards } from "./lib/pddAccess";
+import { citeTask, columnsFor, pddPage, storyRequest, taskText, type PddFilter, type PddStory } from "./lib/pddPage";
 import { taskItems } from "./lib/taskList";
 import type { PaletteAction, PaletteItem, PaletteLink } from "./lib/palette";
 import { CommandPalette } from "./components/CommandPalette";
@@ -21,7 +22,7 @@ import { ThreadReplyDialog } from "./components/ThreadReplyDialog";
 import { backendRecipe, hasPrepareSteps, recipeEnv, recipeFromRepo, type RecipeVars, type RepoConfig } from "./lib/recipe";
 import type { PrepState } from "./types";
 import { approvalText, EMPTY_ORCA, hasOrcaSteps, isTrusted, trustScript, type OrcaConfig } from "./lib/orca";
-import { displayTitle, samePath, projectsFromPaths, taskTitle } from "./lib/projects";
+import { displayTitle, samePath, projectsFromPaths, splitTags, taskTitle } from "./lib/projects";
 import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, type StepKey } from "./lib/opening";
 import { applyActivity, notificationFor, statusLabel } from "./lib/attention";
 import { setUpdateChannel, useUpdateCheck } from "./lib/update";
@@ -71,11 +72,13 @@ import { opinionOf, opinionSignals, tabPlace } from "./lib/consultations";
 import { OpinionPanel } from "./components/OpinionPanel";
 import type { OpinionTabs } from "./components/OpinionCard";
 import type { LeaveGuard } from "./components/PromptTemplates";
-import { PddHeader, PddPodium, PddProgress, PddSide } from "./components/PddPage";
+import { AsksMenu } from "./components/AsksMenu";
+import { PddDialogs, restOnPdd, type PddAccess, type PddOpen, type Shown } from "./components/PddDialogs";
+import { PddHeader, PddProgress, PddSide, spotOf } from "./components/PddPage";
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
-import { bringBlock, cardRef, changeDraft, cleanExternal, dropDraft, gitlabAccount, gitlabDenied, setDraftAccount, terminalQuote, threadRef, withText, withRef, withoutService, type ChatDraft } from "./lib/chatDraft";
+import { bringBlock, cardRef, changeDraft, cleanExternal, dropDraft, gitlabAccount, newRefusal, otherGitlab, setDraftAccount, terminalQuote, threadRef, withText, withRef, type ChatDraft } from "./lib/chatDraft";
 import { agentPaste, hasTrustCue, isModelSwitch, parseTerminalPrompt, opensTerminal, slashItems, typedText, type QueueEntry, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CardReadNotice } from "./components/NewTaskParts";
@@ -98,7 +101,7 @@ import { Cards } from "./components/Cards";
 import type { CardDetails } from "./components/CardPane";
 import type { CardPage } from "./lib/cardPage";
 import { cardRows, countCards } from "./lib/cardList";
-import { keepReads, keptStore, writeCard } from "./lib/kept";
+import { keepReads, keptStore, writeCard, type KeptStore } from "./lib/kept";
 import { cardFeed, keptAnd, touchesTree } from "./lib/cardFeed";
 import { useMyCards } from "./lib/useMyCards";
 import { changeRows, countOpen } from "./lib/mrList";
@@ -148,6 +151,8 @@ function canRestoreFocus() {
 
 type ReadIssue = ReturnType<typeof meproReadError>;
 const NO_CARDS: Record<string, MeproCard> = {};
+/** Árvores dos PDDs, com a conexão do ME.PRO que as leu. `denied`: PDDs que ela não pode ver. */
+const NO_TREES: Record<string, MeproCard[]> = {};
 /** Nome do terminal comum no rodapé. */
 const SHELL_NAME = /^Win/i.test(navigator.platform) ? "PowerShell" : "Shell";
 
@@ -300,12 +305,32 @@ export default function App() {
     [meproAccount, mepro, settings.meproUrl]);
   // Só na memória, e só desta conexão: trocar de conta ou desconectar começa do zero.
   const keptCards = useMemo(() => ({ page: keptStore(), people: keepReads<string[]>(3_600_000), sprints: keepReads<string[]>(3_600_000) }), [meproAccount, mepro]);
-  const [cardConnection, setCardConnection] = useState(0);
+  /** Filtro, busca, dobras e rolagem do Andamento de cada PDD. */
+  const keptPdds = useMemo(() => new Map<string, KeptStore>(), [meproAccount]);
+  const keptPdd = (key: string) => keptPdds.get(key) ?? keptPdds.set(key, keptStore()).get(key)!;
+  const [batchConnection, setCardConnection] = useState(0);
   const cardRead = useRef(0);
-  const [meproCards, setMeproCards] = useState<Record<string, MeproCard>>({});
+  const [batchCards, setMeproCards] = useState<Record<string, MeproCard>>({});
   const feed = useMemo(() => cardFeed(), [meproAccount, mepro]);
+  // A troca observada no feed invalida o lote anterior mesmo que o novo demore ou falhe.
+  const feedConnection = useSyncExternalStore(feed.subscribe, feed.connection);
+  const cardConnection = feedConnection > batchConnection ? 0 : batchConnection;
+  const meproCards = cardConnection ? batchCards : NO_CARDS;
+  const descriptions = useMemo(() => pddReads(), [feed, cardConnection]);
+  const treeCache = useMemo(() => pddTreeReads(), [feed, cardConnection]);
+  const { trees, denied: deniedTrees } = useSyncExternalStore(treeCache.subscribe, treeCache.snapshot);
+  const refused = useSyncExternalStore(descriptions.subscribe, descriptions.snapshot);
+  const currentReads = useRef(descriptions);
+  useLayoutEffect(() => { currentReads.current = descriptions; }, [descriptions]);
   /** Quando começou a última leitura de cada card das sessões. */
   const cardReads = useRef<{ connection: number; at: Record<string, number> }>({ connection: 0, at: {} });
+  // Confere também depois de uma espera e antes da próxima renderização.
+  const canPrepareStory = (root: string, story: string) => {
+    const blocked = descriptions.snapshot();
+    return currentReads.current === descriptions && cardConnection > 0 &&
+      feed.connection() <= cardConnection && cardReads.current.connection === cardConnection &&
+      !!blocked && !blocked.has(root) && !blocked.has(story) && !treeCache.snapshot().denied.includes(root);
+  };
   const myCards = useMyCards(mepro, meproAccount, feed);
   // Conservar os cards na tela, mas suspender ações até confirmar a leitura.
   const verifiedCards = cardError ? NO_CARDS : meproCards;
@@ -313,16 +338,52 @@ export default function App() {
     connected: !!(github || gitlab), githubUrl: settings.githubUrl, gitlabUrl: settings.gitlabUrl,
     teamcity: !!teamcity, jenkins: !!jenkins, teamcityUrl: settings.teamcityUrl, jenkinsUrl: settings.jenkinsUrl,
   }), [github, gitlab, teamcity, jenkins, settings.githubUrl, settings.gitlabUrl, settings.teamcityUrl, settings.jenkinsUrl]);
-  const { mrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
+  const { mrs: polledMrs, builds, checkedAt, refreshing, refreshMrs } = useReviewPoll(sessions, projects, reviewSource, selectedId, setSessions);
   // O rascunho só guarda o que a conta de agora pode ver. Uma falha passageira não tira nada.
-  const gitlabWho = gitlab?.userId != null ? { userId: gitlab.userId, url: settings.gitlabUrl } : null;
-  const gitlabKey = gitlabWho && gitlabAccount(gitlabWho);
-  useEffect(() => setDraftAccount("gitlab", gitlabKey ?? (gitlab === null && !gitlabFailed ? null : undefined)), [gitlabKey, gitlab, gitlabFailed]);
+  const [gitlabRefusals, setGitlabRefusals] = useState(0);
+  const refusedMrs = useRef(new Set<string>());
+  // Um MR pode identificar outra conta antes de Configurações. Só uma reconferência
+  // por divergência, mesmo se o perfil continuar antigo ou a consulta falhar.
+  const [conflict, setConflict] = useState(false);
+  // Sem perfil, uma identidade positiva anterior ainda prova uma troca. Não autoriza citar.
+  const [lastReader, setLastReader] = useState<{ userId: number; url: string }>();
+  const identity = useMemo(() => {
+    const reads = Object.values(polledMrs).map(observedCr);
+    const url = settings.gitlabUrl;
+    const seen = reads.find(cr => cr?.gitlab && cr.gitlab.accountId > 0)?.gitlab;
+    const userId = gitlab?.userId || (lastReader?.url === url && lastReader.userId) || seen?.accountId;
+    if (!userId) return null;
+    if (reads.some(cr => otherGitlab(cr, { userId, url }))) return "other";
+    return seen ? userId : null;
+  }, [gitlab, settings.gitlabUrl, polledMrs, lastReader]);
+  const suspended = conflict || identity === "other";
+  const mrs = useMemo(() => suspended
+    ? Object.fromEntries(Object.entries(polledMrs).filter(([, state]) => observedCr(state)?.provider !== "gitlab"))
+    : polledMrs, [suspended, polledMrs]);
+  useLayoutEffect(() => {
+    const changed = identity === "other" && !conflict;
+    if (newRefusal(refusedMrs.current, polledMrs) || changed) {
+      // Mesmo sem perfil conhecido, não aceitar a volta de uma referência antiga.
+      setDraftAccount("gitlab", null);
+      setGitlabRefusals(n => n + 1);
+    }
+    if (changed) {
+      setConflict(true);
+      checkGitlab(settings.gitlabUrl);
+    } else if (typeof identity === "number") {
+      if (lastReader?.userId !== identity || lastReader.url !== settings.gitlabUrl) {
+        setLastReader({ userId: identity, url: settings.gitlabUrl });
+      }
+      if (conflict && gitlab?.userId === identity && !checkingGitlab) setConflict(false);
+    }
+  }, [polledMrs, identity, conflict, checkingGitlab, settings.gitlabUrl, lastReader, gitlab]);
+  const gitlabWho = !suspended && gitlab?.userId ? { userId: gitlab.userId, url: settings.gitlabUrl, refusals: gitlabRefusals } : null;
+  /** `null`: sem acesso. `undefined`: ainda não se sabe. */
+  const gitlabKey = gitlabWho ? gitlabAccount(gitlabWho) : suspended || (gitlab === null && !gitlabFailed) ? null : undefined;
+  useLayoutEffect(() => {
+    if (gitlabKey !== undefined) setDraftAccount("gitlab", gitlabKey);
+  }, [gitlabKey]);
   useEffect(() => setDraftAccount("mepro", mepro && !cardError?.denied ? String(meproAccount) : null), [mepro, cardError, meproAccount]);
-  useEffect(() => {
-    for (const [id, state] of Object.entries(mrs))
-      if (state && "error" in state && gitlabDenied(state.error)) changeDraft(id, (d) => withoutService(d, "gitlab"));
-  }, [mrs]);
   const custom = useRules(gitlab, settings.gitlabUrl, gitlabFailed, () => checkGitlab(settings.gitlabUrl),
     reason => { incoming.connectionLost(reason); }, projects.some(p=>settings.reviewProjects?.includes(p.id)));
   const taskMoves = useTaskMoves({
@@ -687,6 +748,8 @@ export default function App() {
       return next;
     });
   const onGitlab = (info: TokenInfo | null, url: string) => {
+    setConflict(false);
+    setLastReader(undefined);
     gitlabAttempt.current++;
     setCheckingGitlab(false);
     setGitlabFailed(false);
@@ -718,7 +781,6 @@ export default function App() {
     setTreeError(null);
     setCardConnection(0);
     setCardsAt(0);
-    setTrees({});
     setMeproCards({});
     cardReads.current = { connection: 0, at: {} };
   };
@@ -912,17 +974,71 @@ export default function App() {
    * maestro reaberto ver o ME.PRO e as abas de agora. Não move o card do PDD.
    */
   const openingMaestro = useRef(new Map<string, Promise<void>>());
+  // Sair da página ou selecionar outra sessão abandona o pedido pendente,
+  // mesmo que a pessoa volte antes de a leitura terminar.
+  const maestroOrigin = useRef(0);
+  const maestroReturn = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => { maestroOrigin.current++; }, [view, selectedId, settingsOpen, onboardingOpen, dialogOpen]);
+  const treeReads = useRef<Record<string, number>>({});
+  // A leitura da lateral também informa todas as telas. Só a resposta vigente
+  // pode substituir a árvore, tirar o acesso ou devolvê-lo.
+  const readPddTree = useCallback(async (key: string, polling: boolean, active: () => boolean = () => true) => {
+    const started = Date.now();
+    const finish = treeCache.begin(key);
+    const current = () => active() && currentReads.current === descriptions && feed.connection() <= cardConnection;
+    try {
+      const tree = await invoke<MeproCard[]>("mepro_tree", { key, polling });
+      if (current() && finish(tree)) treeReads.current[key] = started;
+      return tree;
+    } catch (error) {
+      if (current() && meproReadError(error).denied && finish(null)) descriptions.treeError(error);
+      throw error;
+    }
+  }, [feed, cardConnection, descriptions, treeCache]);
   // `extra`: texto do editor, anexos, modelo e esforço escolhidos na Nova tarefa (só vale ao criar a aba).
   const openMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => once(openingMaestro.current, key, async () => {
+    // Lateral e Tarefas oferecem uma ação específica da árvore exibida. Uma resposta
+    // manual antiga nunca pode restaurá-la depois de uma troca, recusa ou remoção.
+    const origin = maestroOrigin.current;
+    const existing = findMaestro(sessions, key);
+    const action = extra ? null : focus;
+    const shown = trees[key];
+    const request = (tree: MeproCard[] | undefined, list: Session[]) => {
+      if (!tree || !action) return null;
+      const group = groupByWork(list, {}, { [key]: tree }, false).pdds.find(g => g.work.key === key);
+      const story = pddPage(group ?? null, []).stories.find(h => h.key === action);
+      return story && (story.split || story.todo.length) ? storyRequest(story) : null;
+    };
+    const wanted = request(shown, sessions);
+    const valid = (tree = shown) => {
+      if (origin !== maestroOrigin.current) return false;
+      const blocked = descriptions.snapshot();
+      const current = treeCache.snapshot();
+      if (!blocked || blocked.has(key) || (focus && blocked.has(focus)) || current.denied.includes(key) ||
+          currentReads.current !== descriptions || findMaestro(sessionsRef.current, key)?.id !== existing?.id) return false;
+      if (cardConnection && (feed.connection() > cardConnection || cardReads.current.connection !== cardConnection)) return false;
+      return !action || (!!wanted && canPrepareStory(key, action) && current.trees[key] === shown &&
+        samePddStory(action, shown, tree) && request(tree, sessionsRef.current) === wanted);
+    };
+    const changed = action ? "Não foi possível confirmar a história. Confira o PDD e tente de novo." : "Confira o PDD e tente de novo.";
+    if (!valid()) throw changed;
     const [pdd, docs, tree] = await Promise.all([
-      invoke<MeproCard>("mepro_issue", { key }),
+      descriptions.read(key, () => invoke<MeproCard>("mepro_issue", { key, connection: cardConnection || undefined })),
       invoke<string>("mepro_docs", { key }).catch(() => ""),
-      invoke<MeproCard[]>("mepro_tree", { key }),
+      readPddTree(key, false),
     ]);
-    const cwd = await invoke<string>("pdd_prepare", { key, content: pddMarkdown(pdd, docs, tree, sessionsRef.current) });
-    // Aba que já existe só recebe foco (o PDD.md acima já foi atualizado): nada é copiado nem enviado de novo.
+    const blocked = descriptions.snapshot();
+    if (pdd.key !== key || !blocked) throw changed;
+    const visible = visiblePddCards(tree, blocked);
+    if (!valid(visible)) throw changed;
+    // Descrição e docs são texto livre. Não dá para separar trechos da história recusada.
+    const restricted = visible.length !== tree.length || descriptions.refusedStories(key).length > 0;
+    const content = pddMarkdown(restricted ? { ...pdd, descricao: null } : pdd, restricted ? "" : docs, visible, sessionsRef.current);
+    const cwd = await invoke<string>("pdd_prepare", { key, content });
+    // Só a criação da aba precisa preparar o primeiro pedido.
     let prompt: string | null = null;
-    if (!findMaestro(sessionsRef.current, key)) {
+    if (!existing) {
+      if (!valid(visible)) throw changed;
       const refs = extra?.files.length ? await invoke<string[]>("pdd_attach", { key, paths: extra.files }) : [];
       // Barra lateral e Tarefas não passam pelo editor: vale o modelo salvo em Configurações › Prompts.
       const template = extra?.firstPrompt === undefined ? (await invoke<Record<string, string>>("templates_read").catch(() => ({}) as Record<string, string>)).maestro : null;
@@ -943,23 +1059,68 @@ export default function App() {
       view: "chat",
       launch: maestroLaunch(settings, extra),
     };
-    if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
-    else {
-      openMode(session.id, "chat");
-      // Veio de uma história: o pedido fica escrito na conversa, e a pessoa confere e envia.
-      const story = !extra && focus && pddPage(groupByWork(sessionsRef.current, {}, { [key]: tree }, false).pdds.find((g) => g.work.key === key) ?? null, []).stories.find((h) => h.key === focus);
-      if (story && (story.split || story.todo.length)) {
-        changeDraft(session.id, d => withText(d, storyRequest(story)));
-        focusCenter(session.id);
+    if (!valid(visible)) throw changed;
+    const select = () => {
+      if (!sessionsRef.current.some((s) => s.id === session.id)) setSessions((prev) => [...prev, session]);
+      else {
+        openMode(session.id, "chat");
+        // Veio de uma história: o pedido fica escrito na conversa, e a pessoa confere e envia.
+        if (wanted) {
+          changeDraft(session.id, d => withText(d, wanted));
+          focusCenter(session.id);
+        }
       }
-    }
-    setSelectedId(session.id);
-    setDialogOpen(false);
+      // Só revelar a área de sessões junto com a seleção confirmada. Antes disso
+      // ela ainda pertence à tarefa anterior, que pode estar em modo Terminal.
+      setSelectedId(session.id);
+      setView("sessions");
+      if (settingsOpen) setSettingsOpen(false);
+      if (onboardingOpen) setOnboardingOpen(false);
+      setDialogOpen(false);
+    };
+    if (settingsOpen && settingsLeave.current) {
+      // A confirmação de saída pode ter demorado. Só fechar junto com a seleção.
+      settingsLeave.current(() => {
+        if (valid(visible)) select();
+        else if (origin === maestroOrigin.current) void message(changed, { title: "ME.PRO" }).catch(() => {});
+      });
+    } else select();
   });
 
-  const visitMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => {
-    if (openedReview || automationsOpen || view === "cards") setView("sessions");
-    return openMaestro(key, focus, extra);
+  const visitMaestro = (key: string, story?: string) => {
+    // Uma única tentativa por PDD, inclusive para o aviso e a devolução do foco.
+    if (openingMaestro.current.has(key)) return;
+    const origin = maestroOrigin.current;
+    const trigger = document.activeElement;
+    if (overlayOpen) returnFocus.current = null;
+    const failed = async (error: unknown) => {
+      if (origin !== maestroOrigin.current) return;
+      await message(String(error), { title: "ME.PRO", kind: "error" }).catch(() => {});
+      if (origin !== maestroOrigin.current || (document.activeElement !== trigger && !canRestoreFocus() &&
+          !document.activeElement?.closest(".tree-more, .task-group"))) return;
+      // A história pode ter sumido. Deixar o teclado em um controle estável da página.
+      setOverlayRail(true);
+      requestAnimationFrame(() => {
+        if (origin !== maestroOrigin.current || document.querySelector("dialog[open], .popover")) return;
+        const list = [...document.querySelectorAll<HTMLElement>(".tasks .pick, .cards-page .pick")].find(el => el.getClientRects().length);
+        const target = list ?? document.querySelector<HTMLElement>(".sidebar-top button");
+        if (!target) return;
+        target.focus({ preventScroll: true });
+        maestroReturn.current = target;
+        target.addEventListener("blur", () => { maestroReturn.current = null; }, { once: true });
+      });
+    };
+    const proceed = () => {
+      // A resposta de Salvar pode chegar depois de outra navegação ou de outro clique.
+      if (origin !== maestroOrigin.current || openingMaestro.current.has(key)) return;
+      void openMaestro(key, story ?? null).catch(failed);
+    };
+    if (settingsOpen && settingsLeave.current) {
+      // A decisão vem antes das leituras e da escrita de PDD.md. A página continua
+      // aberta até o sucesso e pode precisar proteger outra edição feita na espera.
+      setOverlayRail(true);
+      settingsLeave.current(proceed);
+    } else proceed();
   };
 
   // Ferramentas do MCP do app, chamadas pelo Claude das sessões. O listener
@@ -1125,7 +1286,7 @@ export default function App() {
       if (read !== cardRead.current) return;
     }
     const known = cardReads.current;
-    const keys = polling ? wanted.filter((k) => !feed.fresh(k, known.at[k])) : wanted;
+    const keys = polling && feed.connection() <= known.connection ? wanted.filter((k) => !feed.fresh(k, known.at[k])) : wanted;
     if (!keys.length) {
       setCardError(null);
       setCardsAt((at) => Math.max(at, feed.checkedAt()));
@@ -1139,7 +1300,6 @@ export default function App() {
       setCardError(issue);
       if (issue.denied) {
         setMeproCards({});
-        setTrees({});
         setCardConnection(0);
         setCardsAt(0);
         cardReads.current = { connection: 0, at: {} };
@@ -1147,6 +1307,10 @@ export default function App() {
       return null;
     });
     if (!batch || read !== cardRead.current) return;
+    if (batch.connection < Math.max(feed.connection(), known.connection)) {
+      setCardError(meproReadError("O lote anterior ficou desatualizado."));
+      return;
+    }
     // Parte de uma conta não se junta com parte de outra.
     if (keys.length < wanted.length && batch.connection !== known.connection) return refreshCards(false);
     cardReads.current = { connection: batch.connection, at: Object.fromEntries(wanted.map((k) => [k, keys.includes(k) ? started : known.at[k]])) };
@@ -1175,43 +1339,37 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [refreshCards]);
   // Árvore de cada PDD com sessões (histórias "a abrir" e progresso na barra lateral): a cada 2 minutos, se algo nela mudou.
-  const [trees, setTrees] = useState<Record<string, MeproCard[]>>({});
-  const treesRef = useRef(trees);
-  treesRef.current = trees;
-  const treeReads = useRef<Record<string, number>>({});
+  // Cada leitura vale só para a conexão que a fez: as histórias de uma conta não aparecem com os cards de outra.
   const pddKeys = [...new Set(sessions.flatMap((s) => (s.work?.kind === "pdd" ? [s.work.key] : [])))].sort().join(",");
   useEffect(() => {
-    if (!mepro || !pddKeys) { setTreeError(null); setTrees({}); return; }
+    treeCache.keep(pddKeys.split(","));
+    if (!mepro || !pddKeys) { setTreeError(null); return; }
+    if (!cardConnection) return;
     let active = true;
     const load = async () => {
-      const next: Record<string, MeproCard[]> = {};
-      const denied = new Set<string>();
       const polling = !manualTreeRead.current;
       manualTreeRead.current = false;
       let warning: ReadIssue | null = null;
       if (polling) await feed.check();
-      if (!active) return;
+      // A conta mudou e os cards dela ainda não chegaram: a leitura espera por eles.
+      if (!active || feed.connection() > cardConnection) return;
       for (const key of pddKeys.split(",")) {
-        const tree = treesRef.current[key];
+        const tree = treeCache.snapshot().trees[key];
         if (polling && tree && feed.settled(treeReads.current[key] ?? 0, touchesTree(key, tree))) continue;
-        const started = Date.now();
         try {
-          next[key] = await invoke<MeproCard[]>("mepro_tree", { key, polling });
-          if (active) treeReads.current[key] = started;
+          await readPddTree(key, polling, () => active);
         } catch (error) {
           const issue = meproReadError(error);
-          if (issue.denied) denied.add(key);
           if (!warning || warning.deferred || issue.denied) warning = issue;
         }
-        if (!active) return;
+        if (!active || feed.connection() > cardConnection) return;
       }
       setTreeError(warning);
-      setTrees((prev) => mergeTrees(prev, next, pddKeys.split(",").filter(key => !denied.has(key))));
     };
     load();
     const timer = window.setInterval(load, 120_000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [mepro, pddKeys, meproAccount, retryTrees, feed]);
+  }, [mepro, pddKeys, meproAccount, cardConnection, retryTrees, feed, treeCache, readPddTree]);
   const retryMepro = () => {
     void refreshCards(false);
     manualTreeRead.current = true;
@@ -2151,7 +2309,11 @@ export default function App() {
     );
   };
 
-  const anyDialog = dialogOpen || paletteOpen || closing !== null || editingId !== null || onboardingOpen || importRoot !== null || renamingShell !== null;
+  /** Janela de detalhes da página do PDD. */
+  const [pddDialog, setPddDialog] = useState<PddOpen & { maestro: string } | null>(null);
+  /** De qual PDD a pessoa saiu, e para onde: só ali aparece o caminho de volta. */
+  const [fromPdd, setFromPdd] = useState<{ maestro: string; to: string; task: string } | null>(null);
+  const anyDialog = pddDialog !== null || dialogOpen || paletteOpen || closing !== null || editingId !== null || onboardingOpen || importRoot !== null || renamingShell !== null;
 
   // Atalhos de teclado (Cmd no macOS, Ctrl+Shift no Windows/Linux).
   useEffect(() => {
@@ -2174,7 +2336,7 @@ export default function App() {
         setTerminalFind(f => ({ id: target, n: f.n + 1 }));
         return;
       }
-      if (!action || anyDialog || document.querySelector(".changes-modal[open], .incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
+      if (!action || anyDialog || document.querySelector(".changes-modal[open], .grant-pop[open], .incoming-dialog[open], .investigation-dialog[open], .auto-dialog[open], .rule-editor[open], .routine-editor[open]")) return;
       if (settingsOpen && !(overlayOpen && action.type === "toggle-sidebar" && !document.querySelector("dialog[open], [role=alertdialog], .popover"))) return;
       e.preventDefault();
       if (view === "review" || view === "automations") {
@@ -2345,11 +2507,101 @@ export default function App() {
   }, [taskPage, selectedId, currentTab, covered, inspecting, chatMode, overlayOpen, anyDialog]);
   // Página do PDD: a aba do maestro com as histórias e as tarefas dele.
   const maestro = current?.kind === "maestro" && current.work ? { session: current, key: current.work.key } : null;
+  // A árvore e o lote podem dar título à mesma história. Uma recusa individual
+  // tira ambas as fontes e as tarefas derivadas, preservando as sessões locais.
+  const { cards: pddCards, trees: pddTrees } = useMemo(() => {
+    if (!refused) return { cards: NO_CARDS, trees: NO_TREES };
+    if (!refused.size) return { cards: meproCards, trees };
+    return {
+      cards: Object.fromEntries(visiblePddCards(Object.values(meproCards), refused).map(c => [c.key, c])),
+      trees: Object.fromEntries(Object.entries(trees).filter(([key]) => !refused.has(key))
+        .map(([key, tree]) => [key, visiblePddCards(tree, refused)])),
+    };
+  }, [meproCards, trees, refused]);
+  const pddAccess: PddAccess = !meproEnabled ? "off" : !mepro || !refused || cardError?.denied ||
+    (maestro && deniedTrees.includes(maestro.key)) ? "denied" : cardConnection || (cardError ? "failed" : "waiting");
   const pdd = maestro && pddPage(
-    groupByWork(sessions, meproCards, trees, false).pdds.find((g) => g.work.key === maestro.key) ?? null,
-    taskItems({ sessions: childrenOf(maestro.session, sessions), projects, cards: meproCards, states: bases.board, decisions, stepsOf, stateOf: (s) => states.get(s.id)! }),
+    groupByWork(sessions, pddCards, pddTrees, false).pdds.find((g) => g.work.key === maestro.key) ?? null,
+    taskItems({ sessions: childrenOf(maestro.session, sessions), projects, cards: pddCards, states: bases.board, decisions, stepsOf, stateOf: (s) => states.get(s.id)! })
+      .map(t => t.key && (pddAccess === "denied" || refused?.has(maestro.key) || refused?.has(t.key)) ? { ...t, title: t.key } : t),
   );
-  const pddLoading = !!maestro && !trees[maestro.key] && !treeError;
+  const pddReading = !maestro || pddTrees[maestro.key] ? null : pddAccess === "off" ? "off" as const : refused?.has(maestro.key) || treeError || typeof pddAccess === "string" && pddAccess !== "waiting" ? "failed" as const : "loading" as const;
+  const pddOpen = pdd && taskPage && pddDialog?.maestro === selectedId ? pddDialog : null;
+  const showPdd = (next: PddOpen | null) => setPddDialog(next && selectedId ? { ...next, maestro: selectedId } : null);
+  useEffect(() => { if (pddDialog && !pddOpen) setPddDialog(null); }, [pddDialog, pddOpen]);
+  /** Sai da página do PDD deixando o caminho de volta. */
+  const leavePdd = (task: string, to: string, go: () => void) => {
+    const from = maestro!.session.id;
+    go();
+    setFromPdd({ maestro: from, to, task });
+  };
+  const leftTo = fromPdd && !pageOpen && fromPdd.to === (view === "inbox" ? "inbox" : view === "sessions" ? selectedId : null);
+  const leftMaestro = leftTo ? sessions.find(s => s.id === fromPdd.maestro) : undefined;
+  useEffect(() => { if (fromPdd && !leftMaestro) setFromPdd(null); }, [fromPdd, leftMaestro]);
+  const backToPdd = leftMaestro?.work ? { pdd: leftMaestro.work.key, onBack: () => {
+    const { maestro: id, task } = fromPdd!;
+    setSelectedId(id);
+    setView("sessions");
+    // Dois quadros: a página volta à tela, e a lista à rolagem de antes.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (workspace.current?.dataset.sessionId !== id || document.querySelector("dialog[open]")) return;
+      const row = [...workspace.current.querySelectorAll<HTMLElement>("[data-pdd-task]")].find(el => el.dataset.pddTask === task && el.getClientRects().length);
+      if (row) row.focus({ preventScroll: true });
+      else focusCenter(id);
+    }));
+  } } : undefined;
+  // A janela saiu com outra por cima (a confirmação de fechar a tarefa): sem outro destino, o teclado fica na página.
+  const hadDialog = useRef(false);
+  useEffect(() => {
+    const closed = hadDialog.current && !anyDialog;
+    hadDialog.current = anyDialog;
+    if (!closed || !maestro || !taskPage || overlayOpen) return;
+    const frame = requestAnimationFrame(() => { if (canRestoreFocus()) restOnPdd(); });
+    return () => cancelAnimationFrame(frame);
+  }, [anyDialog]);
+  /** Escreve na conversa do Maestro o pedido de abrir ou dividir a história. */
+  const currentPdd = useRef(pdd);
+  useLayoutEffect(() => { currentPdd.current = pdd; }, [pdd]);
+  const askStory = (story: PddStory) => {
+    const id = maestro!.session.id;
+    const latest = currentPdd.current?.stories.find(h => h.key === story.key);
+    if (!story.key || !latest || typeof pddAccess !== "number" || !canPrepareStory(maestro!.key, story.key) ||
+        (!latest.split && !latest.todo.length) || storyRequest(latest) !== storyRequest(story)) return;
+    changeDraft(id, d => withText(d, storyRequest(latest)));
+    openMode(id, "chat");
+    focusCenter(id);
+  };
+  const askMaestro = (request: string) => {
+    const id = maestro!.session.id;
+    const why = chatBlock(id);
+    if (why) void message(why, { title: "Maestro" });
+    else bringToChat(id, d => withText(d, request));
+  };
+  /** Cita no campo do Maestro o que a janela da tarefa mostra, se ainda for o que vale. */
+  const citeInMaestro = ({ task: id, text, thread }: Shown): boolean => {
+    const to = maestro!.session.id;
+    const item = pdd?.stories.flatMap(h => h.items).find(t => t.id === id);
+    const session = sessionsRef.current.find(s => s.id === id);
+    const now = item && session && { ...item, session };
+    const open = openRequests(id);
+    const ref = thread && threadRef(thread.cr, thread.thread, observedCr(mrs[id]), gitlabWho);
+    const why = !now || taskText(now, open) !== text || (thread && !ref) ? "O conteúdo mudou desde que apareceu na tela. Confira e cite de novo." : chatBlock(to);
+    if (why || !now) {
+      void message(why!, { title: "Maestro" });
+      return false;
+    }
+    return bringToChat(to, d => ref ? withRef(d, ref) : withText(d, citeTask(now, open)));
+  };
+  const showProgress = (filter?: PddFilter) => {
+    const kept = keptPdd(maestro!.key);
+    if (filter) {
+      kept.set("filter", filter);
+      kept.set("query", "");
+      spotOf(kept).top = 0;
+    }
+    openTab(maestro!.session.id, "score");
+    requestAnimationFrame(() => workspace.current?.querySelector<HTMLElement>('.pdd-filters [aria-pressed="true"]')?.focus({ preventScroll: true }));
+  };
   const inboxPage = view === "inbox" && !pageOpen;
   const mrsAccount = `${settings.gitlabUrl} ${gitlab?.userId ?? ""}`;
   const keptMrs = useMemo(keptStore, [mrsAccount]);
@@ -2412,6 +2664,12 @@ export default function App() {
       if (e.key !== "Escape" || e.repeat || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".popover, dialog[open]")) return;
+      // Esc no pedido ainda pendente ou ao voltar do aviso não deve revelar o terminal anterior.
+      if (t === maestroReturn.current || (openingMaestro.current.size && (t === document.body || t?.closest(".tree-more, .task-group")))) {
+        e.preventDefault();
+        maestroReturn.current = null;
+        return;
+      }
       if (opinionDetails) {
         if (wide && selectedId) patchCenter(selectedId, c => ({ ...c, wide: false }));
         else toggleDetails();
@@ -2580,9 +2838,9 @@ export default function App() {
         width={sidebarWidth}
         projects={projects}
         sessions={sessions}
-        cards={meproCards}
-        trees={trees}
-        onOpenMaestro={(key, story) => leaveSettings(() => void visitMaestro(key, story ?? null).catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {})))}
+        cards={pddCards}
+        trees={pddTrees}
+        onOpenMaestro={visitMaestro}
         selectedId={view === "sessions" && !pageOpen ? selectedId : null}
         inboxOpen={inboxPage}
         pending={pending}
@@ -2778,6 +3036,7 @@ export default function App() {
             project={projects.find(p => incoming.current!.localProjectIds.includes(p.id))} />}
           {inboxPage && (
             <Inbox
+              fromPdd={backToPdd}
               covered={overlayOpen || anyDialog || !!request}
               opinions={opinions}
               opinionTabs={opinionTabs}
@@ -2937,8 +3196,8 @@ export default function App() {
               readNotice={readNotice}
               projects={projects}
               sessions={sessions}
-              cards={meproCards}
-              trees={trees}
+              cards={pddCards}
+              trees={pddTrees}
               decisions={decisions}
               inbox={inbox}
               onInbox={showInbox}
@@ -2971,11 +3230,7 @@ export default function App() {
                 if (s) closeSession(s.id, true);
               }}
               menuFor={menuFor}
-              onOpenMaestro={(key, story) =>
-                openMaestro(key, story)
-                  .then(() => setView("sessions"))
-                  .catch((e) => message(String(e), { title: "ME.PRO", kind: "error" }).catch(() => {}))
-              }
+              onOpenMaestro={visitMaestro}
               onNewTask={() => {
                 setDialogProjectId(null);
                 setDialogOpen(true);
@@ -2990,13 +3245,14 @@ export default function App() {
 
           <div className="session-area" style={view !== "sessions" || pageOpen ? { display: "none" } : undefined}>
           {current && currentProject && (maestro ? (
-            <PddHeader pdd={maestro.key} title={meproCards[maestro.key]?.titulo ?? "Maestro do PDD"} status={meproCards[maestro.key]?.status ?? null} railOnly={centerRail} />
+            <PddHeader pdd={maestro.key} title={pddCards[maestro.key]?.titulo ?? "Maestro do PDD"} status={pddCards[maestro.key]?.status ?? null} railOnly={centerRail} onOpen={meproEnabled ? () => showPdd({ kind: "pdd" }) : undefined} />
           ) : (
             <TaskHeader
               session={current}
               project={currentProject}
               title={taskTitle(current, meproCards, currentProject.name)}
               railOnly={centerRail}
+              fromPdd={backToPdd}
             />
           ))}
           {/* Sem chave por sessão: os terminais continuam montados ao trocar de página. */}
@@ -3157,14 +3413,15 @@ export default function App() {
                 onCommand={pdd || !panelOpen || center.tool !== "summary" ? (command) => sendLine(current.id, command) : undefined}
                 onMode={(mode) => setSessions((prev) => prev.map((s) => (s.id === current.id ? { ...s, permissionMode: mode } : s)))}
                 maestro={pdd ? {
-                  intro: <PddPodium page={pdd} asking={current.status === "input"} />,
-                  asks: ASKS,
-                  tools: <GrantMenu maestro={current} sessions={sessions} onApply={(g) => applyGrant(current.id, g)} onRetry={(id) => retryGrant(current, id)} />,
+                  tools: <>
+                    <AsksMenu disabled={!canBring(current)} onPick={askMaestro} />
+                    <GrantMenu maestro={current} sessions={sessions} titleOf={(s) => s.kind === "maestro" ? "Maestro" : [taskKey(s), splitTags(tabTitle(s)).name].filter(Boolean).join(" · ")} onApply={(g) => applyGrant(current.id, g)} onRetry={(id) => retryGrant(current, id)} />
+                  </>,
                   find: (ref) => {
                     const s = findSession(ref, sessions);
                     return s && { id: s.id, title: taskTitle(s, meproCards, projects.find((x) => x.id === s.projectId)?.name), key: taskKey(s) };
                   },
-                  onOpen: (id) => openTask(id),
+                  onOpen: (id) => leavePdd(id, id, () => openTask(id)),
                 } : undefined}
               />
             )}
@@ -3175,12 +3432,8 @@ export default function App() {
               paused={pause.held} broad={current.permissionMode === "bypassPermissions" || current.permissionMode === "auto"}
               onTerminal={() => newTerminal(current.id)} />
           )}
-          {maestro && pdd && currentTab === "score" && (
-            <PddProgress page={pdd} loading={pddLoading} qa={mepro} request={requestName} onOpen={(id) => openTask(id)} onStory={(story) => {
-              changeDraft(maestro.session.id, d => withText(d, storyRequest(story)));
-              openMode(maestro.session.id, "chat");
-              focusCenter(maestro.session.id);
-            }} />
+          {maestro && pdd && taskPage && currentTab === "score" && (
+            <PddProgress key={maestro.key} page={pdd} reading={pddReading} kept={keptPdd(maestro.key)} qa={mepro} request={requestName} onTask={(id) => showPdd({ kind: "task", id })} onStory={askStory} />
           )}
           <div ref={setEditorHost} className="session-editor" hidden={!currentTab.startsWith("file:") && !currentTab.startsWith("diff:")} />
           </div>
@@ -3283,7 +3536,8 @@ export default function App() {
                 </div>
               )}
               {panelOpen && center.tool === "summary" && (
-              <PddSide page={pdd} context={current.usage?.contextPercent} loading={pddLoading} onOpen={(id) => openTask(id)} reveal={summaryRequest?.id === current.id}>
+              <PddSide page={pdd} context={current.usage?.contextPercent} reading={pddReading}
+                onTask={(id) => showPdd({ kind: "task", id })} onStory={(key) => showPdd({ kind: "story", key })} onFilter={showProgress}>
               <SessionSummary
                 key={current.id}
                 projectName={currentProject?.name}
@@ -3326,7 +3580,7 @@ export default function App() {
                 connected={connected.length > 0}
                 onConnect={() => openSettings("connections")}
                 request={requestName}
-                card={meproCards[(current.kind === "maestro" ? current.work?.key : meproKey(current)) ?? ""]}
+                card={current.kind === "maestro" ? pddCards[current.work?.key ?? ""] : meproCards[meproKey(current) ?? ""]}
                 where={currentWhere}
                 onCommand={(command) => sendLine(current.id, command)}
               />
@@ -3340,6 +3594,17 @@ export default function App() {
         </main>
       </div>
 
+      {maestro && pdd && pddOpen && (
+        <PddDialogs open={pddOpen} onShow={showPdd} page={pdd}
+          pdd={{ key: maestro.key, title: pddCards[maestro.key]?.titulo ?? "Maestro do PDD", status: pddCards[maestro.key]?.status ?? null }}
+          descriptions={descriptions} storyOf={(key) => treeCache.snapshot().trees[maestro.key]?.find(c => c.key === key)}
+          retryTree={refused && cardConnection && deniedTrees.includes(maestro.key) ? () => readPddTree(maestro.key, false) : undefined}
+          cardUrl={(key) => cardUrl(key, settings.meproUrl)} access={pddAccess} reading={pddReading} onRetry={retryMepro} gitlab={gitlabKey} refusals={gitlabRefusals}
+          changeOf={(id) => observedCr(mrs[id])} columns={columnsFor(mepro, requestName)}
+          onCite={citeInMaestro} onStory={askStory} onProgress={() => showProgress()}
+          onSession={(id) => leavePdd(id, id, () => openTask(id))}
+          onInbox={(id) => leavePdd(id, "inbox", () => showInbox("task:" + id))} />
+      )}
       {publicationReceipt && <PublicationReceipt rows={publicationReceipt} close={()=>setPublicationReceipt(undefined)} />}
       {importRoot && <ImportReposDialog root={importRoot} projects={projects} onAdd={addProjects} onCancel={() => setImportRoot(null)} />}
       {paletteOpen && palette()}
@@ -3366,7 +3631,7 @@ export default function App() {
             }
             startTask(projectId, plan, target);
           }}
-          onOpenMaestro={visitMaestro}
+          onOpenMaestro={openMaestro}
           maestroKeys={sessions.flatMap((s) => (s.kind === "maestro" && s.work ? [s.work.key] : []))}
           cardKeys={sessions.flatMap((s) => (s.kind !== "maestro" && s.card ? [s.card.key] : []))}
           investigations={sessions.flatMap((s) => (s.kind === "investigation" && s.work ? [s.work.key] : []))}
