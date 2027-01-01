@@ -24,14 +24,14 @@ export function mrPage(mr: ChangeRequest, branch: string, me: string): MrPage {
   const full = mr.number === 418;
   const talks: MrPage["talks"] = (mr.threads ?? []).map((t, i) => ({
     id: t.id, path: t.path, line: t.line, side: "new" as const, resolvable: true, resolved: false, webUrl: t.webUrl,
-    notes: [{ id: t.lastNote, author: t.author, mine: false, body: t.body, at: agoIso(2 + i) }],
+    lastNoteVersion: t.lastNoteVersion ?? null, notes: [{ id: t.lastNote, author: t.author, mine: false, body: t.body, at: agoIso(2 + i) }],
   }));
   if (full) talks.push(
-    { id: "mine", path: "src/Frs/NivelRepository.cs", line: 31, side: "new", resolvable: true, resolved: false, webUrl: mr.webUrl, notes: [
+    { id: "mine", path: "src/Frs/NivelRepository.cs", line: 31, side: "new", resolvable: true, resolved: false, webUrl: mr.webUrl, lastNoteVersion: "preview-32", notes: [
       { id: 31, author: "Marina Lopes", mine: false, body: "`SingleAsync` lança exceção quando a filial não tem nível próprio.", at: agoIso(5) },
       { id: 32, author: me, mine: true, body: "Troquei por `FirstOrDefaultAsync` no último commit.", at: agoIso(1) },
     ] },
-    { id: "done", path: null, line: null, side: "old", resolvable: true, resolved: true, webUrl: mr.webUrl, notes: [{ id: 33, author: "Paula Reis", mine: false, body: "Descrição ficou clara, obrigada.", at: agoIso(20) }] },
+    { id: "done", path: null, line: null, side: "old", resolvable: true, resolved: true, webUrl: mr.webUrl, lastNoteVersion: "preview-33", notes: [{ id: 33, author: "Paula Reis", mine: false, body: "Descrição ficou clara, obrigada.", at: agoIso(20) }] },
   );
   return {
     headSha: mr.headSha, title: mr.title, author: me, sourceBranch: branch, targetBranch: mr.targetBranch, createdAt: agoIso(26), updatedAt: mr.updatedAt ?? "",

@@ -186,6 +186,38 @@ const scenarios = [
     assert.equal(await pen.textContent(), "Anotar");
     await silent();
   }],
+  ["browser note keeps the size chosen before resize", async ({ page, button, field, openPage, sheet, note, focused, silent }) => {
+    await openPage("pedidos/1");
+    const size = page.locator(".browser-size");
+    await size.filter({ hasText: "×" }).waitFor();
+    const before = await size.innerText();
+    await button("Anotar").click();
+    await note.fill("Largura do painel");
+    await sheet.getByRole("checkbox").check();
+    await page.keyboard.press("Escape");
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ ...viewport, height: viewport.height + 150 });
+    await page.waitForFunction(old => document.querySelector(".browser-size")?.innerText !== old, before);
+    await page.locator(".browser-pen").click();
+    await sheet.getByRole("button", { name: "Levar ao rascunho" }).click();
+    await focused();
+    assert.equal(await field.inputValue(), `Página /pedidos/1 · ${before} px\nLargura do painel`);
+    await silent();
+  }],
+  ["the next address does not replace the origin of a saved note", async ({ page, button, field, openPage, sheet, note, focused, silent }) => {
+    await openPage("pedidos/1");
+    await button("Anotar").click();
+    await note.fill("Na primeira página");
+    await sheet.getByRole("checkbox").check();
+    await page.keyboard.press("Escape");
+    await openPage("pedidos/2");
+    await page.locator(".browser-pen").click();
+    assert.equal(await sheet.getByRole("checkbox").isChecked(), false);
+    await sheet.getByRole("button", { name: "Levar ao rascunho" }).click();
+    await focused();
+    assert.equal(await field.inputValue(), "Na primeira página");
+    await silent();
+  }],
   ["a page or a note never becomes a command", async ({ page, button, field, openPage, sheet, note, written, focused }) => {
     const take = sheet.getByRole("button", { name: "Levar ao rascunho" });
     await openPage("clear");
@@ -256,6 +288,132 @@ const scenarios = [
     assert.equal(await page.locator(".change-notes-bar > button").count(), 1);
     await silent();
   }, { changes: "note" }],
+  ...["Enter", "Control+c"].map(key => ["manual key during paste wait "+key, async ({page,field,tab,button,written}) => {
+    await page.evaluate(() => {
+      const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+      api.invoke = async (cmd,args,...rest) => {
+        const result = await invoke(cmd,args,...rest);
+        if (cmd === "pty_write" && args.data === "alpha") {
+          await new Promise(resolve => window.releasePaste = resolve);
+          // Pare o relógio apenas na espera do Enter desta colagem.
+          const schedule = window.setTimeout;
+          window.setTimeout = (fn,ms,...args) => {
+            if (ms !== 150) return schedule(fn,ms,...args);
+            window.setTimeout = schedule;
+            window.finishWait = fn;
+          };
+        }
+        return result;
+      };
+    });
+    await field.fill("alpha");
+    await field.press("Enter");
+    await page.waitForFunction(() => !!window.releasePaste);
+    await tab("terminal").click();
+    await page.locator(".xterm-helper-textarea:focus").waitFor({ state: "attached" });
+    if (key === "Enter") await page.keyboard.type("x");
+    await page.evaluate(() => window.releasePaste());
+    await page.waitForFunction(() => !!window.finishWait);
+    await page.keyboard.press(key);
+    const before = key === "Enter" ? ["alpha","x","\r"] : ["alpha","\x03"];
+    assert.deepEqual(await written(), before);
+    await page.evaluate(() => window.finishWait());
+    await tab("chat").click();
+    await button("Recuperar texto").waitFor();
+    assert.deepEqual(await written(), before);
+    await field.fill("beta");
+    await field.press("Enter");
+    await page.waitForTimeout(350);
+    assert.deepEqual(await written(), [...before,"beta","\r"]);
+    await button("Recuperar texto").click();
+    assert.equal(await field.inputValue(),"alpha");
+  }, { width: 900, height: 600 }]),
+  ...["interrupted","lost","refused"].map(reason => ["unconfirmed paste "+reason, async ({page,field,tab,button,written})=>{
+    await page.evaluate(reason=>{
+      const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+      api.invoke = async (cmd,args,...rest)=>{
+        if (cmd !== "pty_write" || window.releasePaste) return invoke(cmd,args,...rest);
+        if (reason !== "refused") await invoke(cmd,args,...rest);
+        await new Promise(resolve=>window.releasePaste=resolve);
+        if (reason === "lost") throw "Confirmação perdida";
+        if (reason === "refused") throw "sessão não encontrada";
+      };
+    },reason);
+    await field.fill("alpha");
+    await field.press("Enter");
+    await page.waitForFunction(()=>!!window.releasePaste);
+    if (reason === "interrupted") {
+      await tab("terminal").click();
+      await page.locator(".xterm-helper-textarea:focus").waitFor({ state: "attached" });
+      await page.keyboard.type("x");
+    } else await field.fill("beta");
+    await page.evaluate(()=>window.releasePaste());
+    await page.waitForTimeout(350);
+    if (reason === "refused") {
+      assert.equal(await field.inputValue(),"alpha\n\nbeta");
+      assert.deepEqual(await written(),[]);
+      return;
+    }
+    if (reason === "interrupted") {
+      await tab("chat").click();
+      await field.fill("beta");
+    }
+    await field.press("Enter");
+    await page.waitForTimeout(300);
+    const before = reason==="lost" ? ["alpha"] : ["alpha","x"];
+    assert.deepEqual(await written(),before);
+    assert.equal(await field.inputValue(),"beta");
+    await tab("terminal").click();
+    await page.keyboard.press(reason==="lost"?"Control+c":"Enter");
+    await tab("chat").click();
+    if (reason==="lost") {
+      await button("Recuperar texto").click();
+      assert.equal(await field.inputValue(),"alpha\n\nbeta");
+      await field.fill("beta");
+    }
+    await field.press("Enter");
+    await page.waitForTimeout(350);
+    assert.deepEqual(await written(),[...before,reason==="lost"?"\x03":"\r","beta","\r"]);
+  }]),
+  ["typing during a pending delivery keeps the second draft", async ({page, field, shell, drag, quote, focused, written}) => {
+    await shell("primeiro\r\n");
+    await drag(1);
+    await quote.click();
+    await focused();
+    const first = await field.inputValue();
+    await page.evaluate(() => {
+      const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+      api.invoke = async (cmd, args, ...rest) => {
+        const result = await invoke(cmd, args, ...rest);
+        if (cmd === "pty_write" && !window.releasePaste)
+          await new Promise(resolve => window.releasePaste = resolve);
+        return result;
+      };
+    });
+    await field.press("Enter");
+    await page.waitForFunction(() => !!window.releasePaste);
+    await field.fill("segundo");
+    await field.press("Enter");
+    assert.equal(await field.inputValue(), "segundo");
+    await page.evaluate(() => window.releasePaste());
+    await page.waitForFunction(() => !document.querySelector(".chat-send")?.disabled);
+    assert.deepEqual(await written(), ["\x1b[200~" + first + "\x1b[201~", "\r"]);
+    await field.press("Enter");
+    await page.waitForFunction(() => window.effects.filter(e => e[0] === "pty_write").length >= 4);
+    assert.deepEqual(await written(), ["\x1b[200~" + first + "\x1b[201~", "\r", "segundo", "\r"]);
+  }],
+  ["held Enter on the queue button does not stop Claude", async ({page, field, shell, drag, quote, focused, hold, written}) => {
+    await shell("status ok\r\n");
+    await drag(1);
+    await quote.click();
+    await focused();
+    const text = await field.inputValue();
+    assert.match(text, /status ok/);
+    await page.locator(".chat-send").focus();
+    await hold();
+    await page.waitForTimeout(260);
+    assert.deepEqual(await written(), ["\x1b[200~" + text + "\x1b[201~", "\r"]);
+  }, { moment: "review" }],
   ["works while Claude is working", async ({ field, shell, drag, quote, focused, silent }) => {
     await shell("um\r\n");
     await drag(1);
@@ -300,7 +458,7 @@ const scenarios = [
       await refs.waitFor({ state: "detached" });
       assert.equal(await field.inputValue(), "");
     }],
-    ["a reference alone can be sent, and comes back on failure", async ({ page, button, field, refs, focused }) => {
+    ["a reference alone can be recovered after an uncertain write", async ({ page, button, field, refs, focused }) => {
       await cite(page).first().click();
       await focused();
       assert.equal(await field.getAttribute("placeholder"), "O que o Claude deve fazer com essa referência?");
@@ -309,7 +467,9 @@ const scenarios = [
         api.invoke = (cmd, args, ...rest) => cmd === "pty_write" ? Promise.reject("Falha simulada") : invoke(cmd, args, ...rest);
       });
       await button("Enviar").click();
-      await page.waitForTimeout(400);
+      await button("Recuperar texto").waitFor();
+      assert.equal(await refs.count(), 0);
+      await button("Recuperar texto").click();
       assert.equal(await refs.count(), 1);
     }],
     ["references leave only when GitLab refuses the account", async ({ page, field, refs }) => {
@@ -363,7 +523,7 @@ const scenarios = [
   ] : []),
 ];
 
-const queue = scenarios.slice();
+const queue = scenarios.filter(([name])=>name.includes(process.env.ONLY ?? ""));
 const worker = async () => { for (let next; (next = queue.shift());) { ran++; await scenario(...next); } };
 try { await Promise.all([worker(), worker(), worker()]); } finally { await browser.close(); }
 console.log(`${ran - failures.length}/${ran}`);

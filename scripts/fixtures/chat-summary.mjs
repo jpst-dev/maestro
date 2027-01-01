@@ -34,11 +34,14 @@ export function prepareSession(moment, me, theme, folded) {
       }) };
     }
     if (args?.branch !== "feature/PI-6034") return result;
-    if (cmd === "review_status" && result) return development ? null : {
-      ...result, targetBranch: "develop", gitlab: { ...result.gitlab, targetBranch: "develop" },
-      state: returned ? "merged" : "open", blocker: returned ? null : result.blocker,
-      threads: returned ? [] : result.threads.map((t, i) => ({ ...t, replies: i ? 0 : 1, webUrl: result.webUrl + "#note_" + t.lastNote })),
-    };
+    if (cmd === "review_status" && result?.cr) {
+      const {cr, originId} = result;
+      return {originId, cr: development ? null : {
+        ...cr, targetBranch: "develop", gitlab: { ...cr.gitlab, targetBranch: "develop" },
+        state: returned ? "merged" : "open", blocker: returned ? null : cr.blocker,
+        threads: returned ? [] : cr.threads.map((t, i) => ({ ...t, replies: i ? 0 : 1, webUrl: cr.webUrl + "#note_" + t.lastNote })),
+      }};
+    }
     if (cmd === "build_status" && (development || returned)) return { builds: [], error: null };
     return result;
   };

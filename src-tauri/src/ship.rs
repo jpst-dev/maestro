@@ -41,6 +41,8 @@ fn run(root: &str, args: &[&str]) -> Result<String, String> {
 #[derive(Serialize, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ShipInfo {
+    pub destination: Option<PushDestination>,
+    pub origin_id: Option<String>,
     /// "github", "gitlab" ou None (remoto de outro lugar ou sem remoto).
     pub provider: Option<&'static str>,
     /// Branches do `origin` (sem o prefixo), para escolher o destino.
@@ -54,6 +56,79 @@ pub struct ShipInfo {
     pub removed: u64,
     /// Assunto do último commit, para sugerir o título do PR.
     pub last_subject: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PushDestination {
+    /// A URL completa fica só no Rust, inclusive quando o Git embute credenciais.
+    id: String,
+    label: String,
+}
+
+/// Aceita um único endereço efetivo de escrita, já com pushurl e as substituições do Git.
+fn push_url(mut cmd: Command) -> Option<String> {
+    let out = cmd.args(["remote", "get-url", "--push", "--all", "origin"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = std::str::from_utf8(&out.stdout).ok()?.strip_suffix('\n')?;
+    let url = raw.strip_suffix('\r').unwrap_or(raw);
+    (!url.is_empty() && url == url.trim() && !url.contains(char::is_control)).then(|| url.to_string())
+}
+
+/// Endereço exibido na confirmação. Não envie usuário, senha nem parâmetros ao frontend.
+fn remote_label(remote: &str) -> Option<String> {
+    if remote.contains(['?', '#']) || remote.contains(char::is_control) {
+        return None;
+    }
+    if remote.contains("://") {
+        let mut url = reqwest::Url::parse(remote).ok()?;
+        if url.scheme() == "file" {
+            return Some(url.to_string());
+        }
+        if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") || !url.has_host() || url.path().contains('@') {
+            return None;
+        }
+        url.set_password(None).ok()?;
+        url.set_username("").ok()?;
+        return Some(url.to_string());
+    }
+    if std::path::Path::new(remote).is_absolute() || !remote.contains(':') {
+        return Some(remote.to_string());
+    }
+    // Formato SCP: [usuário@]host:grupo/projeto.git.
+    let (authority, path) = remote.split_once(':')?;
+    let host = authority.rsplit('@').next()?;
+    (!host.is_empty() && !path.is_empty() && !path.contains(['@', ':'])).then(|| format!("{host}:{path}"))
+}
+
+fn push_destination(root: &str) -> Option<PushDestination> {
+    let remote = push_url(git(root))?;
+    Some(PushDestination { id: crate::review_scheduler::fingerprint(&remote), label: remote_label(&remote)? })
+}
+
+/// A consulta de pedidos usa o origin de leitura. Não abra um pedido se o push vai para outro projeto.
+fn request_provider(root: &str, label: &str, github_url: &str, gitlab_url: &str) -> Option<(&'static str, String)> {
+    matching_provider(&review::origin(root)?, label, github_url, gitlab_url)
+}
+
+fn matching_provider(origin: &str, label: &str, github_url: &str, gitlab_url: &str) -> Option<(&'static str, String)> {
+    let fetch = remote_label(origin.trim())?;
+    let provider = review::provider_for(label, github_url, gitlab_url)?;
+    let base = if provider.0 == "github" { github_url } else { gitlab_url };
+    // A porta SSH pode diferir da HTTPS, mas os dois acessos SSH precisam coincidir.
+    let ssh_port = |remote: &str| {
+        if !remote.contains("://") {
+            return Some(22); // SCP
+        }
+        let url = reqwest::Url::parse(remote).ok()?;
+        (url.scheme() == "ssh").then(|| url.port().unwrap_or(22))
+    };
+    if let (Some(read), Some(write)) = (ssh_port(&fetch), ssh_port(label)) && read != write {
+        return None;
+    }
+    (gitlab::matches_instance(label, base) && gitlab::matches_instance(&fetch, base)
+        && review::provider_for(&fetch, github_url, gitlab_url)? == provider).then_some(provider)
 }
 
 /// Soma `git diff --numstat` (binários contam zero).
@@ -84,9 +159,15 @@ pub fn remote_branches(out: &str) -> Vec<String> {
 pub async fn ship_info(root: String, github_url: String, gitlab_url: String) -> Result<ShipInfo, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut info = ShipInfo::default();
-        if let Some(remote) = review::origin(&root) {
-            info.provider = review::provider_for(remote.trim(), &github_url, &gitlab_url).map(|(p, _)| p);
-            info.repo = gitlab::parse_remote(remote.trim()).and_then(|(_, project)| project.rsplit('/').next().map(String::from));
+        if let Some(destination) = push_destination(&root) {
+            if let Some(origin) = review::origin(&root)
+                && let Some((provider, _)) = matching_provider(&origin, &destination.label, &github_url, &gitlab_url)
+            {
+                info.provider = Some(provider);
+                info.origin_id = Some(crate::review_scheduler::fingerprint(origin.trim()));
+            }
+            info.repo = gitlab::parse_remote(&destination.label).and_then(|(_, project)| project.rsplit('/').next().map(String::from));
+            info.destination = Some(destination);
         }
         if let Ok(out) = run(&root, &["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"]) {
             info.branches = remote_branches(&out);
@@ -388,8 +469,8 @@ fn check_files(status: &std::process::Output, expected: &[String]) -> Result<(),
 /// Envia a branch atual ao `origin` (cria a branch remota se precisar).
 /// `commit`: o commit que acabou de ser feito; se o HEAD não for mais ele, não envia.
 #[tauri::command]
-pub async fn git_push(root: String, branch: String, commit: Option<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || push(&root, &branch, &[], commit.as_deref()).map(|_| ()))
+pub async fn git_push(root: String, branch: String, commit: Option<String>, destination: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || push(&root, &branch, &[], commit.as_deref(), &destination).map(|_| ()))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -414,21 +495,45 @@ fn checked_head(root: &str, branch: &str, commit: Option<&str>) -> Result<String
     Ok(head)
 }
 
-fn push(root: &str, branch: &str, options: &[String], commit: Option<&str>) -> Result<String, String> {
+const DESTINATION_CHANGED: &str = "O push falhou: o destino de escrita mudou ou não pôde ser confirmado. Nada foi enviado.";
+
+/// Zera a lista de pushurls e fixa a única URL conferida sem expô-la na linha de comando.
+/// Mantém o nome origin, inclusive para o acompanhamento da branch remota.
+fn pinned_git(root: &str, url: &str) -> Command {
+    let mut cmd = git(root);
+    cmd.env("MAESTRO_PUSH_URL", url)
+        .args(["-c", "remote.origin.pushurl=", "--config-env=remote.origin.pushurl=MAESTRO_PUSH_URL"]);
+    cmd
+}
+
+fn check_pinned_url(cmd: Command, url: &str) -> Result<(), String> {
+    if push_url(cmd).as_deref() != Some(url) {
+        return Err("O push falhou: o Git não confirmou um único destino. Confira a configuração do remoto e use Git 2.46 ou superior. Nada foi enviado.".into());
+    }
+    Ok(())
+}
+
+fn push(root: &str, branch: &str, options: &[String], commit: Option<&str>, destination: &str) -> Result<String, String> {
     if branch.trim().is_empty() || branch.starts_with('-') {
         return Err("Branch inválida.".into());
     }
     let head = checked_head(root, branch, commit)?;
-    let mut args: Vec<String> = vec!["push".into(), "-u".into()];
+    let url = push_url(git(root)).filter(|url| crate::review_scheduler::fingerprint(url) == destination).ok_or(DESTINATION_CHANGED)?;
+    // Uma substituição em cadeia ou um Git que não zere a lista não pode acrescentar outro destino.
+    check_pinned_url(pinned_git(root, &url), &url)?;
+    let mut cmd = pinned_git(root, &url);
+    // Sem -o, o Git herdaria até merge_request.create de push.pushOption.
+    cmd.args(["-c", "push.pushOption=", "push", "-u"]);
     for o in options {
-        args.push("-o".into());
-        args.push(o.clone());
+        cmd.args(["-o", o]);
     }
-    args.push("origin".into());
     // Envia o commit conferido, não o HEAD do momento do push.
-    args.push(format!("{head}:refs/heads/{branch}"));
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run(root, &refs).map_err(|e| format!("O push falhou: {e}"))
+    let out = cmd.arg("origin").arg(format!("{head}:refs/heads/{branch}")).output().map_err(|_| "O push falhou: não foi possível rodar o Git.")?;
+    // O erro bruto do Git pode conter credenciais e é registrado pelo frontend.
+    if !out.status.success() {
+        return Err("O push falhou: confira a conexão, o acesso ao repositório e a branch no servidor.".into());
+    }
+    Ok(format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
 }
 
 /// Opções de push que fazem o GitLab abrir o MR. Opção de push não aceita
@@ -449,12 +554,11 @@ pub fn gitlab_push_options(target: &str, title: &str, body: &str, draft: bool) -
     list
 }
 
-/// Link do MR na saída do push ("View merge request for x: https://…/-/merge_requests/12").
-pub fn find_mr_url(output: &str) -> Option<String> {
-    output
-        .split_whitespace()
-        .find(|w| w.starts_with("http") && w.contains("/merge_requests/") && w.rsplit('/').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty()))
-        .map(String::from)
+/// Endereços numerados na resposta. A sugestão de criação (.../new) não conta.
+fn mr_links(output: &str) -> impl Iterator<Item = &str> {
+    output.split_whitespace().filter(|word| {
+        word.split_once("/merge_requests/").is_some_and(|(_, suffix)| suffix.starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 /// Página "novo MR" do GitLab já preenchida (quando o push não criou).
@@ -488,10 +592,35 @@ pub fn github_compare_url(base_url: &str, repo: &str, branch: &str, target: &str
 pub struct Opened {
     /// Link do PR/MR, ou da página para terminar de abrir no navegador.
     pub url: Option<String>,
-    /// true: o PR/MR já existe; false: falta confirmar na página do link.
+    /// true confirma o PR/MR. Em caso de dúvida, a nota orienta a conferência.
     pub created: bool,
     /// Por que não deu para criar direto (mostrado à pessoa).
     pub note: Option<String>,
+}
+
+fn gitlab_opened(out: &str, gitlab_url: &str, project: &str, branch: &str, target: &str, title: &str) -> Opened {
+    let mut links = mr_links(out);
+    let Some(url) = links.next() else {
+        return Opened {
+            url: Some(gitlab_new_url(gitlab_url, project, branch, target, title)),
+            created: false,
+            note: Some("A branch foi enviada, mas o GitLab não abriu o MR pelo push (talvez já exista um). Confira na página.".into()),
+        };
+    };
+    let expected = format!("{}/{project}", gitlab_url.trim_end_matches('/'));
+    if let Some((address, iid)) = url.rsplit_once("/-/merge_requests/")
+        && address.eq_ignore_ascii_case(&expected)
+        && !iid.is_empty() && iid.bytes().all(|c| c.is_ascii_digit())
+        && links.all(|other| other == url)
+    {
+        return Opened { url: Some(url.into()), created: true, note: None };
+    }
+    // O push terminou. Um endereço inesperado não comprova a criação nem a ausência do MR.
+    Opened {
+        url: None,
+        created: false,
+        note: Some("O GitLab devolveu um endereço de MR diferente do esperado. Confira o pedido no GitLab.".into()),
+    }
 }
 
 /// Envia a branch e abre o PR/MR para `target`.
@@ -507,6 +636,7 @@ pub async fn change_request_open(
     body: String,
     draft: bool,
     commit: Option<String>,
+    destination: String,
 ) -> Result<Opened, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if target.trim().is_empty() {
@@ -515,21 +645,14 @@ pub async fn change_request_open(
         if target == branch {
             return Err("A branch de destino é a própria branch da sessão.".into());
         }
-        let remote = review::origin(&root).ok_or("O repositório não tem remoto origin.")?;
-        match review::provider_for(remote.trim(), &github_url, &gitlab_url) {
+        let remote = push_destination(&root).filter(|r| r.id == destination).ok_or(DESTINATION_CHANGED)?;
+        match request_provider(&root, &remote.label, &github_url, &gitlab_url) {
             Some(("gitlab", project)) => {
-                let out = push(&root, &branch, &gitlab_push_options(&target, &title, &body, draft), commit.as_deref())?;
-                Ok(match find_mr_url(&out) {
-                    Some(url) => Opened { url: Some(url), created: true, note: None },
-                    None => Opened {
-                        url: Some(gitlab_new_url(&gitlab_url, &project, &branch, &target, &title)),
-                        created: false,
-                        note: Some("A branch foi enviada, mas o GitLab não abriu o MR pelo push (talvez já exista um). Confira na página.".into()),
-                    },
-                })
+                let out = push(&root, &branch, &gitlab_push_options(&target, &title, &body, draft), commit.as_deref(), &destination)?;
+                Ok(gitlab_opened(&out, &gitlab_url, &project, &branch, &target, &title))
             }
             Some((_, repo)) => {
-                push(&root, &branch, &[], commit.as_deref())?;
+                push(&root, &branch, &[], commit.as_deref(), &destination)?;
                 let fallback = |note: String| Opened {
                     url: Some(github_compare_url(&github_url, &repo, &branch, &target, &title, &body)),
                     created: false,
@@ -540,6 +663,11 @@ pub async fn change_request_open(
                     Err(_) => return Ok(fallback("Sem token do GitHub no app: termine de abrir o PR na página.".into())),
                 };
                 let payload = json!({ "title": title.trim(), "head": branch, "base": target, "body": body.trim(), "draft": draft });
+                if push_destination(&root).as_ref() != Some(&remote)
+                    || request_provider(&root, &remote.label, &github_url, &gitlab_url) != Some(("github", repo.clone()))
+                {
+                    return Ok(Opened { url: None, created: false, note: Some("A branch foi enviada. O destino mudou e o PR não foi aberto.".into()) });
+                }
                 match github::post(&github_url, &token, &format!("/repos/{repo}/pulls"), &payload) {
                     Ok((201, pr)) => Ok(Opened { url: pr["html_url"].as_str().map(String::from), created: true, note: None }),
                     Ok((422, err)) if already_exists(&err) => {
@@ -553,7 +681,7 @@ pub async fn change_request_open(
                     Err(e) => Ok(fallback(format!("{e}. Termine de abrir o PR na página."))),
                 }
             }
-            None => Err("O remoto não é do GitHub nem do GitLab configurados em Conexões.".into()),
+            None => Err("O push falhou: os destinos de leitura e escrita divergem ou o remoto não é do GitHub nem do GitLab configurados. Nada foi enviado.".into()),
         }
     })
     .await
@@ -595,9 +723,9 @@ mod tests {
     #[test]
     fn acha_o_link_do_mr_na_saida_do_push() {
         let out = "remote: \nremote: View merge request for feature/PI-1:\nremote:   https://gitlab.miisy.me/meweb/meweb/-/merge_requests/41089\nremote: \nTo gitlab.miisy.me:meweb/meweb.git\n";
-        assert_eq!(find_mr_url(out).as_deref(), Some("https://gitlab.miisy.me/meweb/meweb/-/merge_requests/41089"));
+        assert_eq!(mr_links(out).next(), Some("https://gitlab.miisy.me/meweb/meweb/-/merge_requests/41089"));
         // A sugestão de criar (sem número) não conta.
-        assert_eq!(find_mr_url("remote: https://gitlab.com/a/b/-/merge_requests/new?merge_request%5Bsource_branch%5D=x"), None);
+        assert_eq!(mr_links("remote: https://gitlab.com/a/b/-/merge_requests/new?merge_request%5Bsource_branch%5D=x").next(), None);
     }
 
     #[test]
@@ -643,7 +771,8 @@ mod tests {
         assert!(run(&w, &["rev-parse", "--verify", "HEAD"]).is_err());
         let sha = first(Some(snapshot())).unwrap();
         assert!(!sha.is_empty());
-        tauri::async_runtime::block_on(git_push(w.clone(), "feature/PI-1".into(), Some(sha.clone()))).unwrap();
+        let id = push_destination(&w).unwrap().id;
+        tauri::async_runtime::block_on(git_push(w.clone(), "feature/PI-1".into(), Some(sha.clone()), id.clone())).unwrap();
         assert!(run(&o, &["rev-parse", "--verify", "refs/heads/feature/PI-1"]).is_ok());
         std::fs::write(work.join("a.txt"), "1\n2\n3\n").unwrap();
         let info = tauri::async_runtime::block_on(ship_info(w.clone(), "https://github.com".into(), "https://gitlab.com".into())).unwrap();
@@ -661,6 +790,7 @@ mod tests {
             "".into(),
             false,
             None,
+            id,
         ))
         .unwrap_err();
         assert!(err.contains("nem do GitLab"));
@@ -687,6 +817,109 @@ mod tests {
         sh(&work, &["add", "-A"]);
         sh(&work, &["commit", "-q", "-m", "um"]);
         (work.to_string_lossy().to_string(), remote.to_string_lossy().to_string())
+    }
+
+    #[test]
+    fn displayed_bytes_match_the_selected_git_blob_in_a_subfolder() {
+        let (work, _) = sandbox("displayed");
+        let dir = std::path::Path::new(&work).join("scope");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
+        let path = dir.join("ação.txt");
+        std::fs::write(&path, "four\r\n").unwrap();
+        let file = tauri::async_runtime::block_on(crate::files::fs_read_file(dir.to_str().unwrap().into(), "ação.txt".into(), Some(true))).unwrap();
+        let data = serde_json::to_value(file).unwrap();
+        let selected = || tauri::async_runtime::block_on(ship_snapshot(work.clone(), Some(vec!["scope/ação.txt".into()]))).unwrap().files.remove(0);
+        let id = selected().id;
+        assert_eq!(data["blob"], id.split_once(' ').unwrap().1);
+        std::fs::write(&path, "five\r\n").unwrap();
+        assert_ne!(selected().id, id);
+    }
+
+    #[test]
+    fn indexed_crlf_matches_add_but_a_later_edit_requires_review() {
+        let (work, _) = sandbox("indexed-crlf");
+        let dir = std::path::Path::new(&work).join("scope");
+        std::fs::create_dir(&dir).unwrap();
+        let names = ["ação[1].txt", "auto.txt", "lf.txt", "raw.txt", "mixed.txt", "filtered.txt"];
+        for name in names {
+            let old = if name == "mixed.txt" { "old\r\nline\n" } else { "old\r\n" };
+            std::fs::write(dir.join(name), old).unwrap();
+        }
+        run(&work, &["-c", "core.autocrlf=false", "add", "scope"]).unwrap();
+        run(&work, &["config", "core.autocrlf", "true"]).unwrap();
+        std::fs::write(dir.join(".gitattributes"), "auto.txt text=auto\nlf.txt text eol=lf\nraw.txt -text\nfiltered.txt text=auto filter=unspecified\n").unwrap();
+        for name in names {
+            std::fs::write(dir.join(name), "new\r\n").unwrap();
+        }
+        let selected = names.map(|name| format!("scope/{name}"));
+        let snapshot = |paths| tauri::async_runtime::block_on(ship_snapshot(work.clone(), paths)).unwrap();
+        let read = |name| crate::files::read_file(dir.to_str().unwrap(), name, true).unwrap().blob;
+        let checked = snapshot(Some(selected.to_vec()));
+        let all = snapshot(None);
+        let id = |s: &Snapshot, path: &str| s.files.iter().find(|f| f.path == path).unwrap().id.clone();
+        for (name, path) in names.iter().zip(&selected).take(5) {
+            let seen = format!("100644 {}", read(name).unwrap());
+            assert_eq!(seen, id(&checked, path), "partial {name}");
+            assert_eq!(seen, id(&all, path), "all {name}");
+        }
+        std::fs::write(dir.join(names[0]), "new\n").unwrap();
+        std::fs::write(dir.join(names[1]), "edit\r\n").unwrap();
+        let later = snapshot(Some(selected.to_vec()));
+        for path in &selected[..2] {
+            assert_ne!(id(&checked, path), id(&later, path));
+        }
+        let mut expected = selected.to_vec();
+        expected.push("scope/.gitattributes".into());
+        assert_eq!(commit(&work, "stale", &expected, &checked.tree, Some(&selected)).unwrap_err(), FILES_CHANGED);
+        // A driver can be named "unspecified". Never treat that name as proof that a filter is absent.
+        assert!(read("filtered.txt").is_none());
+    }
+
+    #[test]
+    fn gitlab_result_accepts_case_only_and_requires_an_exact_request_path() {
+        let read = |url| gitlab_opened(url, "https://git.example.test/", "MeWeb/app", "topic", "main", "test");
+        let url = "https://GIT.example.test/meweb/App/-/merge_requests/42";
+        assert_eq!(read(url), Opened { url: Some(url.into()), created: true, note: None });
+        assert!(read("https://git.example.test/MeWeb/app/-/merge_requests/42").created);
+        assert!(read("remote: done").url.unwrap().contains("/merge_requests/new?"));
+    }
+
+    #[test]
+    fn other_mr_addresses_neither_claim_success_nor_offer_another_creation() {
+        for url in [
+            "https://other.example.test/MeWeb/app/-/merge_requests/42",
+            "http://git.example.test/MeWeb/app/-/merge_requests/42",
+            "https://git.example.test:8443/MeWeb/app/-/merge_requests/42",
+            "https://git.example.test/MeWeb/moved/-/merge_requests/42",
+            "https://git.example.test/MeWeb/app/-/merge_requests/42/diffs/2",
+            "https://git.example.test/MeWeb/app/-/merge_requests/42?view=diff",
+            "ssh://git.example.test/MeWeb/app/-/merge_requests/42",
+            "https://git.example.test/MeWeb/app/-/merge_requests/42 https://git.example.test/MeWeb/app/-/merge_requests/43",
+        ] {
+            let result = gitlab_opened(url, "https://git.example.test", "MeWeb/app", "topic", "main", "test");
+            assert!(!result.created && result.url.is_none(), "{result:?}");
+            let note = result.note.unwrap();
+            assert!(note.contains("Confira") && !note.contains("não abriu") && !note.contains(url));
+        }
+    }
+
+    #[test]
+    fn legacy_pushurl_output_blocks_delivery_and_explains_the_git_requirement() {
+        let (work, remote) = sandbox("legacy-pushurl");
+        // Reproduce the empty entry followed by the pinned URL, even on a newer Git.
+        let legacy = || {
+            let mut cmd = git(&work);
+            cmd.args(["-c", &format!("remote.origin.pushurl=\n{remote}")]);
+            cmd
+        };
+        let output = legacy().args(["remote", "get-url", "--push", "--all", "origin"]).output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("\n{remote}\n"));
+        let error = check_pinned_url(legacy(), &remote).unwrap_err();
+        assert!(error.contains("Git 2.46") && error.contains("Nada foi enviado"), "{error}");
+        assert!(check_pinned_url(pinned_git(&work, &remote), &remote).is_ok());
+        assert!(check_pinned_url(pinned_git(&work, &remote), "different").is_err());
     }
 
     #[test]
@@ -897,19 +1130,136 @@ mod tests {
     }
 
     #[test]
+    fn ship_info_identifies_the_write_url_without_credentials() {
+        let (work, _) = sandbox("destination");
+        let read = || {
+            let info = tauri::async_runtime::block_on(ship_info(work.clone(), "https://hub.example.test".into(), "https://git.example.test".into())).unwrap();
+            serde_json::to_value(info).unwrap()
+        };
+        run(&work, &["remote", "set-url", "origin", "git@git.example.test:group/alpha/frs.git"]).unwrap();
+        run(&work, &["config", "remote.origin.pushurl", "https://user:secret@git.example.test/group/alpha/frs.git"]).unwrap();
+        let first = read();
+        assert_eq!(first["destination"]["label"], "https://git.example.test/group/alpha/frs.git");
+        assert_eq!(first["provider"], "gitlab");
+        assert_eq!(first["originId"], crate::review_scheduler::fingerprint("git@git.example.test:group/alpha/frs.git"));
+        assert_eq!(first["repo"], "frs");
+        assert!(!first.to_string().contains("secret"));
+        assert!(!first.to_string().contains("user"));
+        for url in [
+            "https://git.example.test/group/beta/frs.git",
+            "https://other.example.test/group/alpha/frs.git",
+            "https://git.example.test:8443/group/alpha/frs.git",
+        ] {
+            run(&work, &["config", "remote.origin.pushurl", url]).unwrap();
+            let next = read();
+            assert_ne!(next["destination"]["id"], first["destination"]["id"]);
+            assert!(next["provider"].is_null(), "a consulta do pedido pertence ao origin de leitura");
+        }
+        run(&work, &["config", "--add", "remote.origin.pushurl", "git@git.example.test:group/alpha/frs.git"]).unwrap();
+        let several = read();
+        assert!(several["destination"].is_null());
+        assert!(several["provider"].is_null());
+    }
+
+    #[test]
+    fn ship_info_follows_push_instead_of_and_keeps_the_ssh_port() {
+        let (work, _) = sandbox("rewrite");
+        run(&work, &["remote", "set-url", "origin", "https://git.example.test/a/frs.git"]).unwrap();
+        let before = push_destination(&work).unwrap();
+        run(&work, &["config", "url.ssh://git@git.example.test:2222/b/.pushInsteadOf", "https://git.example.test/a/"]).unwrap();
+        let after = push_destination(&work).unwrap();
+        assert_ne!(before.id, after.id);
+        assert_eq!(after.label, "ssh://git.example.test:2222/b/frs.git");
+        assert!(request_provider(&work, &after.label, "", "https://git.example.test").is_none());
+        run(&work, &["remote", "set-url", "origin", "ssh://git@git.example.test:2223/b/frs.git"]).unwrap();
+        assert!(request_provider(&work, &after.label, "", "https://git.example.test").is_none());
+        run(&work, &["remote", "set-url", "origin", "ssh://git@git.example.test:2222/b/frs.git"]).unwrap();
+        assert_eq!(request_provider(&work, &after.label, "", "https://git.example.test"), Some(("gitlab", "b/frs".into())));
+        assert_eq!(remote_label("git@host.example.test:a/b/frs.git").as_deref(), Some("host.example.test:a/b/frs.git"));
+        assert!(remote_label("https://git.example.test/a/frs.git?token=example").is_none());
+    }
+
+    #[test]
+    fn push_rejects_a_changed_write_destination_even_for_the_same_commit() {
+        let (work, remote) = sandbox("retarget");
+        let head = run(&work, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let id = push_destination(&work).unwrap().id;
+        let other = std::path::Path::new(&work).parent().unwrap().join("other.git");
+        let other = other.to_str().unwrap();
+        run(&work, &["init", "-q", "--bare", other]).unwrap();
+        run(&work, &["config", "remote.origin.pushurl", other]).unwrap();
+        let error = tauri::async_runtime::block_on(git_push(work.clone(), "topic".into(), Some(head.clone()), id.clone())).unwrap_err();
+        assert!(error.contains("Nada foi enviado"), "{error}");
+        let error = tauri::async_runtime::block_on(change_request_open(
+            work.clone(), "https://hub.example.test".into(), "https://git.example.test".into(), "topic".into(), "main".into(),
+            "title".into(), "".into(), false, Some(head.clone()), id.clone(),
+        )).unwrap_err();
+        assert!(error.contains("Nada foi enviado"), "{error}");
+        run(&work, &["config", "--add", "remote.origin.pushurl", &remote]).unwrap();
+        assert!(push(&work, "topic", &[], Some(&head), &id).is_err());
+        for path in [other, &remote] {
+            assert!(run(path, &["rev-parse", "--verify", "-q", "refs/heads/topic"]).is_err());
+        }
+        // A opção passada só a este processo substitui a lista, sem alterar a configuração da pessoa.
+        assert_eq!(push_url(pinned_git(&work, &remote)).as_deref(), Some(remote.as_str()));
+        assert_eq!(push_url(git(&work)), None);
+    }
+
+    #[test]
+    fn receiver_only_gets_explicit_push_options() {
+        let (work, remote) = sandbox("push-options");
+        let id = push_destination(&work).unwrap().id;
+        run(&work, &["config", "push.pushOption", "merge_request.create"]).unwrap();
+        run(&remote, &["config", "receive.advertisePushOptions", "true"]).unwrap();
+        // Git runs this hook with its own sh, including on Git for Windows.
+        let dir = std::path::Path::new(&remote);
+        let hook = dir.join("hooks/pre-receive");
+        std::fs::write(&hook, r#"#!/bin/sh
+cat >/dev/null
+if test -f reject; then exit 1; fi
+echo "options=$GIT_PUSH_OPTION_COUNT" >>received
+echo "$GIT_PUSH_OPTION_0|$GIT_PUSH_OPTION_1|$GIT_PUSH_OPTION_2" >>received
+"#).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let send = || {
+            let sha = run(&work, &["rev-parse", "HEAD"]).unwrap();
+            tauri::async_runtime::block_on(git_push(work.clone(), "topic".into(), Some(sha), id.clone()))
+        };
+        send().unwrap();
+        run(&work, &["commit", "-q", "--allow-empty", "-m", "retry"]).unwrap();
+        std::fs::write(dir.join("reject"), "").unwrap();
+        assert!(send().is_err());
+        std::fs::remove_file(dir.join("reject")).unwrap();
+        send().unwrap();
+        run(&work, &["commit", "-q", "--allow-empty", "-m", "request"]).unwrap();
+        push(&work, "topic", &gitlab_push_options("develop", "Manual", "", false), None, &id).unwrap();
+        let received = std::fs::read_to_string(dir.join("received")).unwrap();
+        assert_eq!(received.lines().collect::<Vec<_>>(), [
+            "options=0", "||", "options=0", "||", "options=3",
+            "merge_request.create|merge_request.target=develop|merge_request.title=Manual",
+        ]);
+        assert_eq!(run(&work, &["config", "--get", "push.pushOption"]).unwrap().trim(), "merge_request.create");
+    }
+
+    #[test]
     fn push_confere_a_branch_real() {
         let (work, remote) = sandbox("branch");
+        let id = push_destination(&work).unwrap().id;
         let head = run(&work, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
         // Branch certa: envia o commit conferido.
-        push(&work, "topic", &[], Some(&head[..7])).unwrap();
+        push(&work, "topic", &[], Some(&head[..7]), &id).unwrap();
         assert_eq!(run(&remote, &["rev-parse", "refs/heads/topic"]).unwrap().trim(), head);
         // Outra branch na pasta: a tela ainda acha que é "topic".
         run(&work, &["checkout", "-q", "-b", "outra"]).unwrap();
-        let err = push(&work, "topic", &[], None).unwrap_err();
+        let err = push(&work, "topic", &[], None, &id).unwrap_err();
         assert!(err.contains("está na branch outra"), "{err}");
         // HEAD destacado.
         run(&work, &["checkout", "-q", "--detach"]).unwrap();
-        let err = push(&work, "topic", &[], None).unwrap_err();
+        let err = push(&work, "topic", &[], None, &id).unwrap_err();
         assert!(err.contains("HEAD destacado"), "{err}");
     }
 
@@ -919,7 +1269,8 @@ mod tests {
         let first = run(&work, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
         std::fs::write(std::path::Path::new(&work).join("a.txt"), "2").unwrap();
         run(&work, &["commit", "-q", "-am", "dois"]).unwrap();
-        let err = push(&work, "topic", &[], Some(&first)).unwrap_err();
+        let id = push_destination(&work).unwrap().id;
+        let err = push(&work, "topic", &[], Some(&first), &id).unwrap_err();
         assert!(err.contains("andou depois do commit"), "{err}");
         assert!(run(&remote, &["rev-parse", "--verify", "-q", "refs/heads/topic"]).is_err(), "nada foi enviado");
     }

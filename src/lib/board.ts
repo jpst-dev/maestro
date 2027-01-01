@@ -26,8 +26,16 @@ export type ReviewThread = {
   replies: number;
   /** Id do último comentário: um comentário novo muda o pedido ao Claude. */
   lastNote: number;
+  /** Exigida para responder ao fio. */
+  lastNoteVersion?: string | null;
+  lastAuthor?: string | null;
+  lastBody?: string | null;
   webUrl: string;
 };
+
+/** A versão autorizada pertence à última fala, nunca ao resumo do início do fio. */
+export const completeReplyThread = (thread: ReviewThread | undefined): thread is ReviewThread =>
+  !!(thread?.lastNote && thread.lastNoteVersion?.trim() && thread.lastAuthor?.trim() && thread.lastBody?.trim());
 
 export type GitlabIdentity = {
   role: "self" | "other" | "unknown";
@@ -78,8 +86,8 @@ export type ChangeRequest = {
 export type TokenInfo = { userId?: number; username: string | null; name: string | null; scopes: string[]; expiresAt: string | null };
 
 /** Uma origem sem integração não equivale a uma consulta que não encontrou MR. */
-export type ReviewLookup = ChangeRequest | null | { unsupported: true };
-export type ChangeState = { unsupported: true } | { loading: true } | { cr: ChangeRequest | null; readOnly?: boolean; baseNotice?: {key:string; label:string} } | { error: string };
+export type ReviewLookup = { cr: ChangeRequest | null; originId: string } | { unsupported: true };
+export type ChangeState = { unsupported: true } | { loading: true } | { cr: ChangeRequest | null; originId?: string; readOnly?: boolean; baseNotice?: {key:string; label:string} } | { error: string };
 
 /** O MR de outra pessoa continua visível como referência, sem efeitos de autoria. */
 export const observedCr = (state: ChangeState | undefined) => state && "cr" in state ? state.cr : null;

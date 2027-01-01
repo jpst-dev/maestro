@@ -90,6 +90,21 @@ type PanelState = ReviewState & {
 };
 
 const panels = new Map<string, PanelState>();
+const unreadBlobs = new WeakMap<EditorView, string | null>();
+
+// O mini pode ser carregado atrás de outra aba. Só o diff local que chegou à tela conta.
+function rememberVisibleDiff(panel: PanelState) {
+  if (document.hidden) return;
+  for (const [path, view] of panel.cards) {
+    if (!view.dom.getClientRects().length || !unreadBlobs.has(view)) continue;
+    const blob = unreadBlobs.get(view) ?? null;
+    unreadBlobs.delete(view);
+    const seen = panel.delivery.presented ??= new Map();
+    const key = panel.prefix + path;
+    // Uma releitura passiva não autoriza substituir a primeira versão.
+    seen.set(key, seen.has(key) && seen.get(key) !== blob ? null : blob);
+  }
+}
 
 function panelOf(id: string, mode: PanelState["mode"] = "changes"): PanelState {
   let p = panels.get(id);
@@ -247,6 +262,12 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
     if (centerReading && !wide) panel.reading = centerReading;
   }, [center, wide]);
   useLayoutEffect(() => {
+    const shown = () => rememberVisibleDiff(panel);
+    shown();
+    document.addEventListener("visibilitychange", shown);
+    return () => document.removeEventListener("visibilitychange", shown);
+  }, [panel, visible, centerSelection, wide]);
+  useLayoutEffect(() => {
     mount.hidden = !editing && !centerFile;
   }, [mount, editing, centerFile]);
   const stateOf = (tab: OpenFile) => (shownRef.current === tab && viewRef.current ? viewRef.current.state : tab.state);
@@ -290,7 +311,7 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
     await Promise.all(dirs.map(loadDir));
   }, [panel, loadDir]);
 
-  const [info, setInfo] = useState<{ scope: string; value: ShipInfo | null }>();
+  const [info, setInfo] = useState<{ scope: string; ticket?: number; value: ShipInfo | null }>();
   /** Sobe quando o disco pode ter mudado: as diferenças na tela são relidas. */
   const [rev, setRev] = useState(0);
   const shipOn = !!ship;
@@ -299,6 +320,8 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
   const infoScope = JSON.stringify([root, ship?.projectId, ship?.branch, githubUrl, gitlabUrl]);
   const refreshChanges = useCallback(async () => {
     const ticket = ++currentContext.current;
+    // A resposta anterior só preserva o formulário. Não autoriza um envio enquanto o Git relê a pasta.
+    if (shipOn) setInfo(previous => previous?.scope === infoScope ? {...previous, ticket:undefined} : undefined);
     const { awaiting } = panel.delivery;
     const [changes, stats] = await Promise.all([
       invoke<Change[]>("git_changes", { root }).catch(() => null),
@@ -319,7 +342,7 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
         panel.delivery.touched = false;
         panel.delivery.refused = false;
         panel.delivery.baseline = undefined;
-        panel.delivery.contents = undefined;
+        // Uma lista vazia não comprova commit. Preserve as versões já exibidas.
         panel.delivery.reviewed = undefined;
       }
       if (panel.reading?.source === "local" && !local.some(c => c.path === panel.reading?.path)) panel.reading = null;
@@ -329,9 +352,9 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
     setRev(n => n + 1);
     bump();
     if (shipOn) invoke<ShipInfo>("ship_info", { root, githubUrl, gitlabUrl }).then(value => {
-      if (ticket === currentContext.current) setInfo({ scope: infoScope, value });
+      if (ticket === currentContext.current) setInfo({ scope: infoScope, ticket, value });
     }, () => {
-      if (ticket === currentContext.current) setInfo({ scope: infoScope, value: null });
+      if (ticket === currentContext.current) setInfo({ scope: infoScope, ticket, value: null });
     });
   }, [root, panel, shipOn, githubUrl, gitlabUrl, infoScope]);
 
@@ -1033,9 +1056,12 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
       dirty={!historical && !!panel.tabs.find(t => t.path === selected.path)?.dirty}
       comments={historical ? [] : commentsOf(selected.path, true).filter(c => !detached.some(d => d.id === c.id))}
       handlers={() => panel.handlers.comments(selected.path)}
-      register={(path, view) => {
-        if (view) panel.cards.set(path,view);
-        else panel.cards.delete(path);
+      register={(path, view, blob) => {
+        if (view) {
+          unreadBlobs.set(view, blob ?? null);
+          panel.cards.set(path,view);
+          rememberVisibleDiff(panel);
+        } else panel.cards.delete(path);
         if (panel.comments.some(c => c.fromDiff && c.path === path)) bump();
       }}
       reveal={lineTarget?.path === selected.path ? lineTarget : undefined}
@@ -1318,6 +1344,7 @@ export default function CodePanel({ sessionId, root, center, wide, base, onCente
           onSend={() => (ship.prepare ? prepareComments() : void sendComments(kept))} />}
         {ship && <ShipFooter
           root={root} ship={ship} info={info?.scope === infoScope ? info.value : undefined}
+          reading={info?.scope !== infoScope || !info.ticket} isCurrent={() => info?.ticket === currentContext.current}
           changes={panel.repository} picked={picked} local={local} off={panel.off}
           unavailable={panel.changesUnavailable !== false || !rev} revision={rev}
           visible={visible} unsaved={dirtyTabs} delivery={panel.delivery} onRefresh={refreshChanges}

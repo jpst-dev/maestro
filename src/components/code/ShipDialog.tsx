@@ -37,10 +37,9 @@ export type Receipt = {
   root: string;
   branch: string | null;
   destination: string;
-  /** Provedor e repositório lidos no commit (null = não identificados). */
+  /** Provedor e destino efetivo autorizados no envio. */
   remote: string | null;
-  /** Primeira leitura válida depois do commit, quando ele saiu sem identificação. */
-  observed?: string;
+  label?: string;
   kind: string;
   target?: string;
   reference?: string;
@@ -63,9 +62,7 @@ type Props = {
   mode: Mode;
   onMode: (mode: Mode) => void;
   retry: ReturnType<typeof retryDestination>;
-  canRetry: boolean;
-  confirmed: boolean;
-  onConfirm: (confirmed: boolean) => void;
+  reading: boolean;
   check: ReturnType<typeof useCommitCheck>;
   onMessage: (message: string) => void;
   onRun: (plan: ShipPlan, fields: RequestFields) => void;
@@ -116,7 +113,7 @@ function suggestedTarget(info: ShipInfo | undefined | null, ship: ShipProps) {
 }
 
 export function ShipDialog({ ship, info, options, kind, clean, included, excluded, message, unsaved, busy,
-  changed, receipt, mode, onMode, retry, canRetry, confirmed, onConfirm, check, onMessage, onRun, readHead, onClose, onDismiss, onReturn, onRefresh, onRead }: Props) {
+  changed, receipt, mode, onMode, retry, reading, check, onMessage, onRun, readHead, onClose, onDismiss, onReturn, onRefresh, onRead }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [title, setTitle] = useState(ship.title);
   const [body, setBody] = useState(ship.body);
@@ -134,6 +131,10 @@ export function ShipDialog({ ship, info, options, kind, clean, included, exclude
   const step = result?.kind ?? (changed ? "changed" : stale ? "stale" : "form");
   const heading = useRef<HTMLHeadingElement>(null);
   const blocked = busy || working;
+  const canSend = !reading && !!info?.destination?.id;
+  const destinationStatus = reading ? <p role="status">Conferindo o destino do push…</p>
+    : <p role="status">Não foi possível conferir um único destino de push para origin. <button type="button" className="link-btn"
+      disabled={busy} onClick={() => void onRefresh()}>Atualizar destino</button></p>;
   useLayoutEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
@@ -186,25 +187,18 @@ export function ShipDialog({ ship, info, options, kind, clean, included, exclude
             : result.stage === "push" ? "O envio não foi confirmado. Confira a branch no servidor antes de tentar de novo."
             : `Não foi possível confirmar a abertura do ${receipt.kind}. A branch pode ter sido enviada. Confira o pedido e a branch no servidor.`}</p>
         {route(from, result.sha ? receipt.reference ? `origin · ${receipt.reference}` : "origin" : undefined)}
+        {result.sha && receipt.label && <p>Destino confirmado · <code>{receipt.label}</code></p>}
         {to && <p>Destino do {receipt.kind} · <code>{to}</code></p>}
         <p role="alert">{result.error}</p>
         {pending && <p>{retry === "changed" ? "Volte à pasta, à branch e ao destino originais para repetir o envio."
           : "Confira o destino. Uma nova tentativa envia apenas esta revisão, sem abrir outro pedido."}</p>}
-        {result.sha && retry === "unread" && <p>Não foi possível conferir o destino agora. <button type="button" className="link-btn"
-          disabled={busy} onClick={() => void onRefresh()}>Atualizar destino</button></p>}
-        {result.sha && retry === "confirm" && <>
-          <p>O repositório não estava identificado no commit. {info ? <>Agora, origin aponta para <code>{info.repo ?? "um repositório sem nome"}</code>
-            {info.provider ? ` no ${info.provider === "gitlab" ? "GitLab" : "GitHub"}` : ", fora de Conexões"}.</>
-            : "Ainda sem resposta. O envio usa o origin desta pasta."}</p>
-          <label className="ship-check"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => onConfirm(e.target.checked)} />
-            Confirmo o envio desta revisão para este destino</label>
-        </>}
+        {result.sha && retry === "unread" && destinationStatus}
         <label className="ship-check"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} />
           Já conferi o resultado</label>
         {verified && <button type="button" className="link-btn" disabled={busy} onClick={onDismiss}>Encerrar aviso sem enviar</button>}
       </>;
       if (pending || (result.stage === "push" && verified && result.sha)) {
-        action = button("Tentar enviar de novo", () => onRun({mode:"retry", sha:result.sha!}, fields), blocked || !canRetry);
+        action = button("Tentar enviar de novo", () => onRun({mode:"retry", sha:result.sha!}, fields), blocked || retry !== "ready");
       }
     } else {
       icon = <OkIcon />;
@@ -241,9 +235,9 @@ export function ShipDialog({ ship, info, options, kind, clean, included, exclude
     const requestLabel = page ? "Continuar no GitHub" : `Abrir ${kind}`;
     if (creating) { name = requestLabel; icon = <PullRequestIcon />; }
     const invalidTarget = !target || target === branch || (branches.length > 0 && !branches.includes(target));
-    const incomplete = creating && (!(request || page) || !title.trim() || invalidTarget);
+    const incomplete = (mode !== "commit" && !canSend) || (creating && (!(request || page) || !title.trim() || invalidTarget));
     const choice = (id: typeof mode, label: string) => <button type="button" aria-pressed={mode === id}
-      disabled={busy} onClick={() => {
+      disabled={busy || (id !== "commit" && !canSend)} onClick={() => {
         // O destino pode ter chegado depois da abertura do diálogo.
         if (id === "request" && !branches.includes(target)) setTarget(suggestedTarget(info, ship));
         onMode(id);
@@ -264,14 +258,15 @@ export function ShipDialog({ ship, info, options, kind, clean, included, exclude
             onChange={e => onMessage(e.target.value)} rows={2} spellCheck={false} /></label>
         </>}
         {route(branch, mode === "commit" ? undefined : link)}
+        {branch && !canSend ? destinationStatus : mode !== "commit" && <p>Destino do push · <code>{info?.destination?.label}</code></p>}
         <p>{mode === "commit" ? "O commit fica apenas nesta máquina."
           : creating ? info?.provider === "gitlab" ? "O push abre o MR com seu login do Git. O token do app continua só de leitura."
             : page ? "Sem token, o push envia a branch. Confira se já há um PR e termine na página do GitHub."
             : "O push envia a branch. O app usa o token do GitHub para criar o PR ou oferece a página para concluir."
           : own ? `O push atualiza o ${link} da sua branch no ${open?.provider === "gitlab" ? "GitLab" : "GitHub"}.`
-            : `O push envia a branch para origin sem abrir outro pedido.${open ? " Isso pode atualizar o pedido existente." : ""}`}</p>
-        {!checked && branch && !page && <p role="status">{info === null ? "Destino indisponível. Atualize as alterações."
-          : info && !info.provider ? "Remoto sem integração em Conexões."
+            : `O push envia a branch para origin sem abrir outro pedido.${open && info?.provider ? " Isso pode atualizar o pedido existente." : ""}`}</p>
+        {branch && canSend && !page && (!checked || !info?.provider) && <p role="status">{!info?.provider
+          ? "Para abrir um pedido, a leitura e o push precisam apontar para o mesmo projeto no GitHub ou GitLab configurado em Conexões."
           : "Vínculo com o pedido não confirmado. A criação está indisponível."}</p>}
       </div>
       {creating && <div>

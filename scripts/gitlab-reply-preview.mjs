@@ -22,13 +22,37 @@ try {
     }
     await page.waitForFunction(() => window.__calls?.review_status >= 6);
   };
-  for (const outcome of ["uncertain", "partial", "success", "refused", "cancel", "close"]) {
+  for (const outcome of ["success", "incomplete", "uncertain", "partial", "refused", "cancel", "close"]) {
+    url.search = "?retomar&comentarios&hold-reply" + (outcome === "success" ? "&edited-reply" :
+      outcome === "incomplete" ? "&edited-reply&missing-body" : "");
     await openForReply("r6");
+    if (outcome === "success") await page.evaluate(() => {
+      const tauri = window.__TAURI_INTERNALS__;
+      const real = tauri.invoke;
+      tauri.invoke = (cmd, args, options) => {
+        if (cmd === "gitlab_reply") window.__approved = structuredClone(args.replies);
+        return real.call(tauri, cmd, args, options);
+      };
+    });
     await page.evaluate(() => window.preview.tool("r6", "mr_reply", {
-      replies: [{ thread: "d1", body: "fixture", resolve: true }],
+      replies: [{ thread: "d1", body: "fixture", resolve: true, lastNote: 99, lastNoteVersion: "ignored" }],
     }));
     const dialog = page.getByRole("dialog", { name: "Responder no GitLab" });
     const send = dialog.getByRole("button", { name: /Enviar e resolver/ });
+    await dialog.waitFor();
+    if (outcome === "success") {
+      const shown = dialog.locator(".reply-original");
+      assert.match(await shown.innerText(), /Ana Luz/);
+      assert.match(await shown.innerText(), /Ainda não resolva/);
+      assert(await shown.locator(".reply-original-body").evaluate(el=>el.scrollHeight <= el.clientHeight + 1));
+    }
+    if (outcome === "incomplete") {
+      assert(await send.isDisabled());
+      assert.match(await dialog.innerText(), /confira o fio/i);
+      await dialog.getByRole("button", {name:"Não enviar"}).click();
+      assert.equal(await page.evaluate(() => window.__calls.gitlab_reply ?? 0), 0);
+      continue;
+    }
     if (outcome === "cancel" || outcome === "close") {
       if (outcome === "close") await dialog.evaluate(el => el.close());
       else await send.press("Escape");
@@ -84,7 +108,12 @@ try {
     const { replies, notices, writes } = await page.evaluate(() => ({
       replies: window.__mcpReplies, notices: window.__dialogs ?? [], writes: window.__calls.gitlab_reply,
     }));
-    if (outcome === "success") assert.deepEqual(replies, [{ requestId: 1, ok: true, text: "Confirmado" }]);
+    if (outcome === "success") {
+      assert.deepEqual(replies, [{ requestId: 1, ok: true, text: "Confirmado" }]);
+      // A versão vem da leitura do quadro, nunca das sugestões recebidas pelo MCP.
+      assert.deepEqual(await page.evaluate(() => window.__approved),
+        [{ thread: "d1", body: "fixture", resolve: true, lastNote: 19, lastNoteVersion: "v19-edited" }]);
+    }
     else {
       assert.deepEqual(replies, [{ requestId: 1, ok: false, text: result }]);
       assert(notices.includes(result));

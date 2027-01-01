@@ -236,7 +236,14 @@ try {
       window.__sent = [];
       window.__edit = null;
       tauri.invoke = async (cmd, args, options) => {
-        if (cmd === "gitlab_reply") window.__sent.push(structuredClone(args));
+        if (cmd === "gitlab_reply") {
+          window.__sent.push(structuredClone(args));
+          if (window.__refuseEdit) {
+            window.__edit = window.__refuseEdit;
+            window.__refuseEdit = null;
+            throw "O fio mudou.";
+          }
+        }
         if (cmd === "my_mr_page" && window.__hang) return new Promise(() => {});
         const result = await real.call(tauri, cmd, args, options);
         if (cmd === "my_mr_page" && args.iid === 418) window.__edit?.(result.talks.find((t) => t.id === "d1"));
@@ -247,8 +254,51 @@ try {
     await page.locator(".mr-open", { hasText: "!418" }).click();
     await pane.getByRole("button", { name: "Responder", exact: true }).first().click();
     await pane.locator("textarea").fill("Pronto");
+    await pane.getByLabel("Resolver conversa").check();
+    // Editar sem trocar o ID invalida a leitura, inclusive depois de reabrir o rascunho.
     await page.evaluate(() => {
-      window.__edit = (talk) => talk.notes.push({ id: 98, author: "Ana", mine: true, body: "Feito.", at: "" }, { id: 99, author: "Marina Lopes", mine: false, body: "Ainda falta um caso", at: "" }, { id: 100, author: "Marina Lopes", mine: false, body: "O requisito mudou", at: "" });
+      window.__edit = (talk) => {
+        talk.notes.at(-1).body = "Conferi de novo, não resolva ainda.";
+        talk.lastNoteVersion = "v2";
+      };
+    });
+    await button("Atualizar").click();
+    await pane.getByText("Conferi de novo, não resolva ainda.").waitFor();
+    assert(await button("Enviar resposta").isDisabled());
+    await pane.locator("textarea").press("Escape");
+    await button("Editar rascunho").click();
+    assert.equal(await pane.locator("textarea").inputValue(), "Pronto");
+    assert(await pane.getByLabel("Resolver conversa").isChecked());
+    await pane.locator("form").evaluate((form) => form.requestSubmit());
+    assert.equal(await page.evaluate(() => window.__sent.length), 0);
+    await button("Já li").click();
+    assert(await focused(pane.locator("textarea")));
+    await button("Enviar resposta").click();
+    await pane.locator("textarea").waitFor({ state: "detached" });
+    assert.deepEqual(await page.evaluate(() => window.__sent.flatMap((x) => x.replies)),
+      [{ thread: "d1", lastNote: 7, lastNoteVersion: "v2", body: "Pronto", resolve: true }]);
+    console.log("Reply: edited note with the same ID, retained draft and acknowledged version OK");
+    await pane.getByRole("button", { name: "Responder", exact: true }).first().click();
+    await pane.locator("textarea").fill("Pronto");
+    // A edição só apareceu ao Rust, entre a leitura e o envio. A releitura é automática.
+    await page.evaluate(() => {
+      window.__refuseEdit = (talk) => {
+        talk.notes.at(-1).body = "Ainda não passou na homologação.";
+        talk.lastNoteVersion = "v3";
+      };
+    });
+    await button("Enviar resposta").click();
+    await pane.getByText("Ainda não passou na homologação.").waitFor();
+    assert.equal(await pane.locator("textarea").inputValue(), "Pronto");
+    assert(await button("Enviar resposta").isDisabled());
+    assert.equal(await page.evaluate(() => window.__sent.length), 2);
+    await button("Já li").click();
+    await page.evaluate(() => {
+      window.__sent = [];
+      window.__edit = (talk) => {
+        talk.lastNoteVersion = "preview-100";
+        talk.notes.push({ id: 98, author: "Ana", mine: true, body: "Feito.", at: "" }, { id: 99, author: "Marina Lopes", mine: false, body: "Ainda falta um caso", at: "" }, { id: 100, author: "Marina Lopes", mine: false, body: "O requisito mudou", at: "" });
+      };
     });
     await button("Atualizar").click();
     await pane.getByText("Marina Lopes escreveu depois que você começou.").waitFor();

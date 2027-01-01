@@ -265,13 +265,14 @@ try {
   const holdRead = async (p, change) => {
     await p.evaluate(({service,change})=>{
       const api=window.__TAURI_INTERNALS__,invoke=api.invoke;
-      let hold=true;
+      let pendingRead;
       api.invoke=async(cmd,args,...rest)=>{
         const result=await invoke(cmd,args,...rest);
         if(cmd==="git_committed_changes" && change==="sha")result.revision.headSha="e".repeat(40);
-        if(hold && cmd===(change==="sha"?"git_committed_file":"fs_read_file") && args.path===service){
-          hold=false;
-          await new Promise(resolve=>window.resumeRead=resolve);
+        if(cmd===(change==="sha"?"git_committed_file":"fs_read_file") && args.path===service){
+          // Toda releitura do mesmo arquivo espera a seleção, inclusive se a primeira ficar obsoleta.
+          pendingRead ??= new Promise(resolve=>window.resumeRead=resolve);
+          await pendingRead;
         }
         return result;
       };

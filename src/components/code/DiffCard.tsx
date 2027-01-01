@@ -19,7 +19,7 @@ type Props = {
   rev: number;
   comments: LineComment[];
   handlers: () => CommentHandlers;
-  register: (path: string, view: EditorView | null) => void;
+  register: (path: string, view: EditorView | null, blob?: string | null) => void;
   onEdit?: () => void;
   onCenter: () => void;
   dirty: boolean;
@@ -33,7 +33,7 @@ type Props = {
   onReaderLost: () => void;
 };
 
-type Loaded = { head: string | null; text: string; note?: undefined } | { note: string; text?: undefined; head?: undefined };
+type Loaded = { blob?: string | null; head: string | null; text: string; note?: undefined } | { note: string; blob?: undefined; text?: undefined; head?: undefined };
 
 async function read({root, change: {path, status}, revision, base}: Props): Promise<Loaded> {
   if (revision) {
@@ -45,11 +45,11 @@ async function read({root, change: {path, status}, revision, base}: Props): Prom
   }
   const fresh = status === "?" || status === "A";
   const head = fresh ? null : await invoke<string | null>("git_head_file", { root, path }).catch(() => null);
-  if (status === "D") return head === null ? { note: "Arquivo apagado." } : { head, text: "" };
-  const file = await invoke<FileContent>("fs_read_file", { root, path });
+  if (status === "D") return head === null ? { note: "Arquivo apagado." } : { head, text: "", blob: "deleted" };
+  const file = await invoke<FileContent>("fs_read_file", { root, path, forDiff: true });
   if (file.text === null) return { note: file.binary ? "Arquivo binário, não dá para mostrar aqui." : "Arquivo grande demais para mostrar aqui." };
   // Texto que não veio do último commit (renomeado, por exemplo): mostra sem pintar tudo de novo.
-  return { head: head ?? (fresh ? "" : null), text: file.text.replace(/\r\n?/g, "\n") };
+  return { blob: file.blob, head: head ?? (fresh ? "" : null), text: file.text.replace(/\r\n?/g, "\n") };
 }
 
 
@@ -100,7 +100,7 @@ export function DiffCard(props: Props) {
     setResult(prev => prev?.version === version ? prev : undefined);
     read(props).then(file => {
       if (live) setResult(prev => prev && prev.version === version && prev.file.note === file.note &&
-        prev.file.text === file.text && prev.file.head === file.head ? prev : {version, file});
+        prev.file.blob === file.blob && prev.file.text === file.text && prev.file.head === file.head ? prev : {version, file});
     }, error => { if (live) setResult({version, file:{note:String(error)}}); });
     return () => { live = false; };
   }, [root, path, status, rev, revision, props.checking]);
@@ -140,7 +140,7 @@ export function DiffCard(props: Props) {
         current.dom.dataset.region = "true";
       }
     }
-    if (!revision) register(path, current);
+    if (!revision) register(path, current, loaded.blob);
     if (allow && merge) {
       pairNotes.current = pairedComments(merge);
       pairNotes.current.sync(latest.current.comments, !continuingPair);

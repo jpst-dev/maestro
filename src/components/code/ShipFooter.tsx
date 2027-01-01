@@ -23,6 +23,8 @@ type Props = {
   root: string;
   ship: ShipProps;
   info: ShipInfo | null | undefined;
+  reading: boolean;
+  isCurrent: () => boolean;
   changes: Change[];
   picked: string[] | null;
   local: FileStat[];
@@ -39,7 +41,7 @@ type Props = {
   onReturn: () => void;
 };
 
-export function ShipFooter({ root, ship, info, changes, picked, local, off, unavailable, revision, visible,
+export function ShipFooter({ root, ship, info, reading, isCurrent, changes, picked, local, off, unavailable, revision, visible,
   unsaved, delivery, onRefresh, onEdit, onBranch, onRead, onReturn }: Props) {
   const { branch, projectId, githubUrl, gitlabUrl, working, lookup } = ship;
   const [, render] = useReducer(n => n + 1, 0);
@@ -48,7 +50,8 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
   const [changed, setChanged] = useState(false);
   const { included, excluded } = shipFiles(local, off);
   const count = included.length;
-  const options = shipOptions(branch, info?.provider ?? null, lookup, ship.noGithubToken);
+  const targetId = info?.destination?.id;
+  const options = shipOptions(branch, targetId ? info?.provider ?? null : null, lookup, ship.noGithubToken, info?.originId);
   const { open, page, request } = options;
   const kind = requestKind(info?.provider ?? open?.provider ?? null);
   const receipt = delivery.receipt;
@@ -62,21 +65,21 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
   const clean = !local.length && !unavailable;
   const origin = JSON.stringify([projectId, root, branch]);
   const destination = JSON.stringify([origin, githubUrl, gitlabUrl]);
-  // Sem a resposta do ship_info, o repositório é desconhecido, não outro.
-  const remote = info ? JSON.stringify([info.provider, info.repo]) : null;
-  const context = JSON.stringify([destination, remote, options.checked, options.own, page, request, open?.number,
+  const remote = targetId ? JSON.stringify([info?.provider, targetId]) : null;
+  const context = JSON.stringify([destination, remote, info?.originId, options.checked, options.own, page, request, open?.number,
     open?.provider, open?.targetBranch, open?.webUrl, open?.gitlab?.accountId]);
   const retrySha = pending || (result?.kind === "uncertain" && result.stage === "push") ? result.sha : undefined;
   const sameOrigin = !!retrySha && !!receipt && receipt.destination === destination && !!branch &&
     !!retryPush({sha:retrySha, root:receipt.root, branch:receipt.branch}, root, branch);
-  const retry = sameOrigin ? retryDestination(receipt.remote, receipt.observed, remote) : "changed";
-  const [confirmed, setConfirmed] = useState<{ receipt: Receipt; remote: string | null }>();
-  const retryConfirmed = !!confirmed && confirmed.receipt === receipt && confirmed.remote === remote;
-  const canRetry = retry === "ready" || (retry === "confirm" && retryConfirmed);
+  const retry = sameOrigin ? retryDestination(receipt.remote, reading ? null : remote) : "changed";
   const confirmedTarget = useRef<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const lifetime = useRef<object | null>(null);
   const current = useRef({ origin, context, source: ship.source });
+  // A lista pode ficar limpa pelo próprio commit. Só a abertura sem commit exige que continue limpa.
+  const cleanRequest = view === "clean" && clean;
+  const latestRead = useRef(isCurrent);
+  useLayoutEffect(() => { latestRead.current = isCurrent; }, [isCurrent]);
 
   useLayoutEffect(() => {
     delivery.update = () => { render(); void onRefresh(); };
@@ -106,17 +109,12 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
       lifetime.current = null;
       if (delivery.active) delivery.active.interrupted = true;
     };
-  }, [delivery, context, ship.source, visible, view, working, clean, unavailable]);
+  }, [delivery, context, ship.source, visible, view, working, cleanRequest, unavailable]);
 
   useLayoutEffect(() => {
     const target = confirmedTarget.current;
     if (delivery.active && target && !info?.branches.includes(target)) delivery.active.interrupted = true;
   }, [info, delivery]);
-
-  // A primeira leitura válida fixa o destino da pendência. Outra depois dela é uma troca.
-  useLayoutEffect(() => {
-    if (sameOrigin && receipt.remote === null && remote !== null) receipt.observed ??= remote;
-  }, [sameOrigin, receipt, remote]);
 
   // O botão pode ficar desabilitado com o foco nele. Em body, o próximo pedido do Chat o receberia.
   useLayoutEffect(() => {
@@ -142,7 +140,6 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
       void onRefresh();
     }
     setChanged(false);
-    setConfirmed(undefined);
     setMode(clean ? "request" : "commit");
     setView(receipt ? "receipt" : clean ? "clean" : "prepare");
   };
@@ -153,13 +150,14 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
   };
   const run = async (plan: ShipPlan, fields: RequestFields) => {
     if (!visible || document.hidden || working || delivery.active || !view) return;
-    const retry = plan.mode === "retry";
+    const retrying = plan.mode === "retry";
     const create = plan.mode === "request" || plan.mode === "clean";
     const { title, body, draft, target } = fields;
     const message = delivery.message ?? "";
-    if (retry) {
+    if (plan.mode !== "commit" && (reading || !targetId || !isCurrent())) return;
+    if (retrying) {
       // A nova decisão autoriza apenas o push da revisão que ficou pendente.
-      if (!canRetry || plan.sha !== retrySha || receipt !== delivery.receipt) return;
+      if (retry !== "ready" || plan.sha !== retrySha || receipt !== delivery.receipt) return;
     } else {
       if (changed || delivery.receipt || unavailable || clean !== (plan.mode === "clean")) return;
       if (!clean && (check.block || !message.trim())) return;
@@ -169,6 +167,9 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
     const token = lifetime.current;
     confirmedTarget.current = create && info?.branches.includes(target) ? target : null;
     const promise = runShip(delivery, plan, {
+      // Uma releitura equivalente substitui o ticket. Mudanças de contexto invalidam o token
+      // e o Rust ainda confere a branch, o commit e o destino originais antes do push.
+      current: () => token === lifetime.current && latestRead.current(),
       head: readHead,
       commit: () => invoke<string>("git_commit_all", { root, message, ...check.args() }),
       committed: () => {
@@ -179,8 +180,8 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
         check.committed();
         ship.onCommitted();
       },
-      push: commit => invoke("git_push", { root, branch, commit }),
-      open: commit => invoke("change_request_open", {root, githubUrl, gitlabUrl, branch, commit, target, title, body, draft}),
+      push: commit => invoke("git_push", { root, branch, commit, destination:targetId }),
+      open: commit => invoke("change_request_open", {root, githubUrl, gitlabUrl, branch, commit, destination:targetId, target, title, body, draft}),
     });
     render();
     const outcome = await promise;
@@ -193,7 +194,7 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
       if (here) setChanged(true);
     } else {
       delivery.receipt = {
-        result: outcome, root, branch, destination, remote, kind, target: create ? target : undefined,
+        result: outcome, root, branch, destination, remote, label:info?.destination?.label, kind, target: create ? target : undefined,
         reference: options.own && open ? `${kind} ${crRef(open)}` : undefined,
       };
       setView(previous => previous ? "receipt" : null);
@@ -218,14 +219,14 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
     ...(unsaved && prepare && !receipt ? [{icon:<CommitIcon />, label:"Preparar com a versão salva", onClick: show}] : []),
     ...(clean && (request || page) && !receipt ? [{
       icon:<PullRequestIcon />, label:page ? "Continuar no GitHub" : `Abrir ${kind} com o que já foi commitado`,
-      onClick:show, disabled:working,
+      onClick:show, disabled:working || reading,
     }] : []),
   ];
   const items = [...extra, ...(viewRequest ? [viewRequest] : [])];
   const branchLabel = <span className="ship-branch mono" title={branch ?? "HEAD destacado"}>
     <BranchIcon /><span>{branch || "Sem branch"}</span>{!!items.length && <DropdownIcon />}
   </span>;
-  const reload = unavailable || (clean && info === null);
+  const reload = unavailable || (clean && !reading && !targetId);
   const [status, label, icon, action] = busy ? ["Entrega em andamento", "Aguardar", <TaskActivityIcon />, null] as const
     : receipt ? [pending ? "Push pendente" : uncertain ? "Resultado incerto" : "Entrega concluída",
       pending || uncertain ? "Ver pendência" : "Ver resultado", <CloudOffIcon />, show] as const
@@ -248,11 +249,11 @@ export function ShipFooter({ root, ship, info, changes, picked, local, off, unav
     </div>
     {visible && view && <ShipDialog ship={ship} info={info} options={options} kind={kind} clean={view === "clean"}
       included={included} excluded={excluded} unsaved={unsaved} busy={busy} check={check} receipt={receipt}
-      changed={changed || (view !== "receipt" && !unavailable && (view === "clean") !== clean)}
+      changed={changed || (!busy && view !== "receipt" && !unavailable && (view === "clean") !== clean)}
       message={delivery.message ?? ""} onMessage={message => { delivery.message = message; render(); }}
       onClose={close} onReturn={restoreFocus}
-      mode={mode} onMode={setMode} retry={retry} canRetry={canRetry} confirmed={retryConfirmed}
-      onConfirm={yes => setConfirmed(yes && receipt ? {receipt, remote} : undefined)} onRun={run} readHead={readHead} onRefresh={onRefresh}
+      mode={mode} onMode={setMode} retry={retry} reading={reading}
+      onRun={run} readHead={readHead} onRefresh={onRefresh}
       onRead={path => { close(); onRead(path); }}
       onDismiss={() => { delivery.receipt = undefined; close(); void onRefresh(); }} />}
   </>;

@@ -27,6 +27,8 @@ export type ChatDraft = {
   files: Attachment[];
   /** Por que uma referência saiu sozinha. Some quando a pessoa escreve ou envia. */
   notice?: string;
+  /** Cópia de uma escrita sem confirmação, fora da próxima mensagem. */
+  recovery?: Pick<ChatDraft, "text" | "refs" | "files">;
 };
 
 const EMPTY: ChatDraft = { text: "", refs: [], files: [] };
@@ -45,7 +47,7 @@ const SERVICE = { gitlab: "GitLab", mepro: "ME.PRO" };
 export function changeDraft(sessionId: string, change: (d: ChatDraft) => ChatDraft): void {
   const before = readDraft(sessionId);
   let next = change(before);
-  for (const ref of next.refs) if (!allowed(ref)) next = withoutService(next, ref.service);
+  for (const ref of [...next.refs, ...(next.recovery?.refs ?? [])]) if (!allowed(ref)) next = withoutService(next, ref.service);
   if (next === before) return;
   drafts.set(sessionId, next);
   watchers.get(sessionId)?.forEach(tell => tell());
@@ -54,8 +56,9 @@ export function changeDraft(sessionId: string, change: (d: ChatDraft) => ChatDra
 /** Tira as referências de um serviço e diz o motivo. O texto da pessoa fica. */
 export function withoutService(d: ChatDraft, service: DraftRef["service"]): ChatDraft {
   const refs = d.refs.filter(r => r.service !== service);
-  if (refs.length === d.refs.length) return d;
-  return { ...d, refs, notice: `O conteúdo citado do ${SERVICE[service]} saiu do rascunho porque a conta ou o acesso mudou.` };
+  const recovery = d.recovery && withoutService(d.recovery, service);
+  if (refs.length === d.refs.length && recovery === d.recovery) return d;
+  return { ...d, refs, recovery, notice: `O conteúdo citado do ${SERVICE[service]} saiu do rascunho porque a conta ou o acesso mudou.` };
 }
 
 export function watchDraft(sessionId: string, onChange: () => void): () => void {
@@ -68,7 +71,8 @@ export function watchDraft(sessionId: string, onChange: () => void): () => void 
 }
 
 export function dropDraft(sessionId: string): void {
-  readDraft(sessionId).files.forEach(f => f.preview && URL.revokeObjectURL(f.preview));
+  const draft = readDraft(sessionId);
+  [...draft.files, ...(draft.recovery?.files ?? [])].forEach(f => f.preview && URL.revokeObjectURL(f.preview));
   drafts.delete(sessionId);
   watchers.get(sessionId)?.forEach(tell => tell());
 }
@@ -101,7 +105,9 @@ export const PARTIAL = "Trecho inicial do comentário";
 export function draftMessage({ text, refs }: Pick<ChatDraft, "text" | "refs">): string {
   const cited = refs.map(r => {
     const title = r.title.replace(/^[\s/!#@]+/, "");
-    return `${title}${r.place ? ` · ${r.place}` : ""}${r.partial ? ` · ${PARTIAL.toLowerCase()}` : ""}\n${quoted(r.text)}`;
+    const header = `${title}${r.place ? ` · ${r.place}` : ""}${r.partial ? ` · ${PARTIAL.toLowerCase()}` : ""}`;
+    // Uma menção a arquivo no título, autor ou caminho é parte da citação.
+    return `${header.includes("@") ? quoted(header) : header}\n${quoted(r.text)}`;
   });
   return [...cited, text.trim()].filter(Boolean).join("\n\n");
 }

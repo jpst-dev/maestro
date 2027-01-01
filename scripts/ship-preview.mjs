@@ -106,6 +106,21 @@ try {
       assert.deepEqual(await calls(),[]);
     });
   }
+  for (const lookup of ["own","none"]) await scenario("lookup changed project "+lookup,
+    {lookup,repo:"frs",owner:"alpha",server:me?"gitlab.com":"github.com"},async({p,prepare,button,modal,calls,set})=>{
+      await set({owner:"beta"});
+      await button("Atualizar árvore e alterações").click();
+      await prepare();
+      await button("Commit e push").click();
+      await modal.getByText(/beta\/frs/).first().waitFor();
+      assert.doesNotMatch(await modal.innerText(),/atualiza o (MR !|PR #)|pedido existente/);
+      assert.equal(await button("Abrir "+kind).count(),0);
+      assert.match(await modal.innerText(),/não confirmado/);
+      await button("Commitar e enviar").click();
+      await button("Voltar às alterações").waitFor();
+      assert.deepEqual((await calls()).map(c=>c.cmd),[commit,push]);
+      assert.match((await calls())[1].destination,/beta\/frs/);
+    });
   for (const lookup of ["error","hold","own",...(me?["other"]:[])]) {
     await scenario("lookup "+lookup,{lookup},async({prepare,button,modal,calls})=>{
       await prepare();
@@ -118,6 +133,37 @@ try {
       assert.deepEqual(await calls(),[]);
     });
   }
+  for (const mode of ["same","clean","changed","failed","pending"]) await scenario("R4 refresh during commit "+mode,
+    {hold:commit,lookup:"none",repo:"frs"},async({p,button,modal,prepare,calls,set,agent,release})=>{
+    await prepare();
+    await button("Commit e push").click();
+    await button("Commitar e enviar").click();
+    await p.waitForFunction(()=>!!window.shipping.release);
+    const [first] = await calls();
+    await set({holdInfo:true, failInfo:mode==="failed", owner:mode==="changed"?"beta":"alpha",
+      done:mode==="clean"?first.expected:[]});
+    await agent("finished");
+    await p.waitForFunction(()=>!!window.shipping.infoRelease);
+    assert.deepEqual((await calls()).map(c=>c.cmd),[commit]);
+    const resume = () => p.evaluate(()=>{window.shipping.holdInfo=false; window.shipping.infoRelease();});
+    if (mode!=="pending") {
+      await resume();
+      if (mode==="changed" || mode==="failed") await modal.getByText("Confira o destino de novo").waitFor();
+      else await modal.getByText("git.example.test/alpha/frs",{exact:true}).waitFor();
+    }
+    await release();
+    await p.locator(".ship-footer").getByText(/Push pendente|Entrega concluída/).waitFor();
+    if (mode==="pending") await resume();
+    if (mode==="same" || mode==="clean") {
+      const sent = await calls();
+      assert.deepEqual(sent.map(c=>c.cmd),[commit,push]);
+      assert.deepEqual([sent[1].root,sent[1].commit,sent[1].destination],[first.root,sha,"git.example.test/alpha/frs-id"]);
+      await modal.getByText("Branch enviada").waitFor();
+    } else {
+      await modal.getByText("Falta enviar a branch").waitFor();
+      assert.deepEqual((await calls()).map(c=>c.cmd),[commit]);
+    }
+  });
   for (const mode of ["toggle","away","back","hidden","close","busy","request"]) {
     await scenario("interruption "+mode,{hold:commit,lookup:"none"},async({p,id,button,prepare,close,agent,release,calls})=>{
       await prepare();
@@ -156,6 +202,16 @@ try {
       assert.deepEqual((await calls()).map(c=>[c.cmd,c.commit]),[[commit,undefined],[push,sha]]);
     },1440);
   }
+  if (me) await scenario("R4 other MR address",{lookup:"none",otherAddress:true},async({button,modal,prepare,calls})=>{
+    await prepare();
+    await button("Abrir MR").click();
+    await button("Commitar e abrir MR").click();
+    await modal.getByText("Branch enviada").waitFor();
+    assert.match(await modal.innerText(),/Confira o pedido no GitLab/);
+    assert.doesNotMatch(await modal.innerText(),/MR aberto|Abrir no navegador|Tentar enviar|Abrir MR/);
+    await button("Voltar às alterações").click();
+    assert.deepEqual((await calls()).map(c=>c.cmd),[commit,open]);
+  });
   for (const mode of ["success","merged","lostOpen","lostCommit","fallback","exists",...(!me?["noToken"]:[])]) {
     await scenario("request "+mode,{lookup:mode==="merged"?"merged":"none",[mode]:true},async({p,button,modal,prepare,close,calls})=>{
       await prepare();
@@ -454,6 +510,65 @@ try {
   // 08-N2 · The form never offers a tree next to totals read before it.
   const ready = p => p.waitForFunction(()=>!document.querySelector(".ship-dialog footer .btn-accent").disabled);
   const tab = (p,id) => p.locator('.session-area [data-tab="'+id+'"]').first().click();
+  for (const how of ["between","empty","unverified"]) await scenario("08-N2 displayed version "+how,
+    {prefix:how==="between",unverified:how==="unverified"},async({p,agent,button,modal,calls,set})=>{
+      const rows = p.locator(".change-row[data-source=local] button");
+      const path = "tests/Frs/FrsServiceTests.cs";
+      const replace = value => p.evaluate(({path,value})=>{
+        window.files[path] = window.files[path].replace(/Assert\.(True|Null)\(result\)/,"Assert."+value+"(result)");
+        window.shipping.tree = value==="True" ? "t1" : "t4";
+      },{path,value});
+      if (how==="between") await replace("Null");
+      await rows.last().click();
+      await p.locator(".diff-card .cm-content").filter({hasText:how==="between"?"Assert.Null(result)":"Assert.True(result)"}).first().waitFor();
+      await rows.first().click();
+      await p.locator('.diff-card[data-path$="Service.cs"] .cm-content').first().waitFor();
+      if (how==="empty") {
+        await set({done:["src/Frs/FrsService.cs",path]});
+        await button("Atualizar árvore e alterações").click();
+        await p.getByText("Tudo em dia",{exact:true}).first().waitFor();
+        await set({done:[]});
+        await replace("Null");
+      } else if (how==="between") await replace("True");
+      await agent("finished");
+      await p.waitForTimeout(1250);
+      if (await button("Preparar commit").isVisible()) {
+        await button("Preparar commit").click();
+        await modal.waitFor();
+        await p.locator(".ship-dialog footer .btn-accent:enabled, .ship-dialog .ship-review").first().waitFor();
+        if (await button("Commitar").isEnabled({timeout:500}).catch(()=>false)) await button("Commitar").click();
+      } else await button("Conferir lista").click();
+      assert.deepEqual(await calls(),[]);
+      await modal.getByText("O conteúdo mudou").waitFor();
+      await button(accept).click();
+      await button("Commitar").click();
+      await button("Voltar às alterações").waitFor();
+      assert.deepEqual((await calls()).map(c=>[c.cmd,c.tree]),[[commit,how==="empty"?"t4":"t1"]]);
+    },1440);
+  for (const how of ["activity","reopen"]) await scenario("08-N2 local diff seen before "+how,
+    {prefix:how==="reopen"},async({p,agent,button,modal,calls})=>{
+      const rows = p.locator(".change-row[data-source=local] button");
+      const path = "tests/Frs/FrsServiceTests.cs";
+      await rows.last().click();
+      await p.locator('.diff-card .cm-content').filter({hasText:"Assert.True(result)"}).first().waitFor();
+      await rows.first().click();
+      await p.locator('.diff-card[data-path$="Service.cs"] .cm-content').first().waitFor();
+      if (how==="reopen") await tab(p,"summary");
+      await p.evaluate(path=>{
+        window.files[path] = window.files[path].replace("Assert.True(result)","Assert.Null(result)");
+        window.shipping.tree = "t4"; // Same totals and selection as before.
+      },path);
+      if (how==="reopen") await tab(p,"changes");
+      else await agent("finished");
+      await button("Conferir lista").click();
+      await modal.getByText("O conteúdo mudou").waitFor();
+      assert.equal(await button("Commitar").count(),0);
+      assert.deepEqual(await calls(),[]);
+      await button(accept).click();
+      await button("Commitar").click();
+      await button("Voltar às alterações").waitFor();
+      assert.deepEqual((await calls()).map(c=>[c.cmd,c.tree]),[[commit,"t4"]]);
+    },1440);
   for (const how of ["toggle","hide"]) for (const mode of ["commit","push"])
     await scenario(`08-N2 outside edit, then ${how}, ${mode}`,{},async({p,button,modal,prepare,calls,set})=>{
       await set({tree:"t2"});
@@ -688,58 +803,105 @@ try {
     assert(await box.evaluate(el=>el===document.activeElement));
   },1440);
 
-  // 08-T3 · Learning the destination is not the same as changing it.
+  // 08-T3 · Every send needs the same verified write destination.
   const reload = p => p.getByRole("button",{name:"Atualizar árvore e alterações",exact:true}).click();
   const retry = "Tentar enviar de novo", confirm = "Confirmo o envio desta revisão para este destino";
   const pushed = [[commit,undefined],[push,sha],[push,sha]];
   const effects = async calls => (await calls()).map(c=>[c.cmd,c.commit]);
-  for (const mode of ["failInfo","holdInfo","unknown"]) await scenario("08-T3 destination learned later "+mode,
-    {[mode==="unknown"?"failInfo":mode]:true,failPush:true,repo:"frs"},async({p,button,modal,prepare,close,calls,set})=>{
+  await scenario("08-T3 separate write destination",{lookup:"none",repo:"frs",owner:"beta",separate:true},
+    async({button,modal,prepare,calls})=>{
     await prepare();
     await button("Commit e push").click();
+    assert.match(await modal.innerText(),/mesmo projeto/);
+    assert.equal(await button("Abrir "+kind).count(),0);
+    await modal.getByText("git.example.test/beta/frs").waitFor();
     await button("Commitar e enviar").click();
-    await modal.getByText("Falta enviar a branch").waitFor();
-    await close();
-    if (mode!=="unknown") {
-      await set({failInfo:false,holdInfo:false});
-      await reload(p);
-      await p.waitForTimeout(300);
-    }
-    await button("Ver pendência").click();
-    const text = await modal.innerText();
-    assert.match(text,new RegExp(sha));
-    if (mode!=="unknown") assert.match(text,/frs/);
-    assert(await button(retry).isDisabled(),"needs an explicit confirmation");
-    await modal.getByLabel(confirm).check();
-    await set({failPush:false});
-    await button(retry).click();
     await button("Voltar às alterações").waitFor();
-    assert.deepEqual(await effects(calls),pushed);
+    assert.equal((await calls())[1].destination,"git.example.test/beta/frs-id");
   });
-  await scenario("08-T3 other destination after the first reading",{failInfo:true,failPush:true,repo:"frs"},async({p,button,modal,prepare,close,calls,set})=>{
+  for (const mode of ["push","request","clean"]) await scenario("08-T3 recheck before "+mode,
+    {lookup:"none",repo:"frs",clean:mode==="clean"},async({p,button,modal,prepare,calls,set,agent,menu})=>{
+    if (mode==="clean") await menu();
+    else {
+      await prepare();
+      await button(mode==="request"?"Abrir "+kind:"Commit e push").click();
+    }
+    await modal.getByText("git.example.test/alpha/frs").waitFor();
+    const submit = button(mode==="push"?"Commitar e enviar":mode==="request"?"Commitar e abrir "+kind:"Abrir "+kind);
+    await set({owner:"beta",holdInfo:true});
+    await agent("working");
+    await agent("finished");
+    await p.waitForFunction(()=>!!window.shipping.infoRelease);
+    assert(await submit.isDisabled());
+    await p.evaluate(()=>window.shipping.infoRelease());
+    await modal.getByText("Confira o destino de novo").waitFor();
+    assert.deepEqual(await effects(calls),[]);
+  });
+  for (const create of [false,true]) await scenario("08-T3 pending read "+(create?"request":"push"),
+    {failPush:true,failOpenPush:true,lookup:"none",repo:"frs"},async({p,button,modal,prepare,calls,set,agent})=>{
+    await prepare();
+    await button(create?"Abrir "+kind:"Commit e push").click();
+    await button(create?"Commitar e abrir "+kind:"Commitar e enviar").click();
+    await modal.getByText("Falta enviar a branch").waitFor();
+    await p.waitForFunction(()=>!document.querySelector(".ship-dialog footer .btn-accent").disabled);
+    await set({owner:"beta",holdInfo:true});
+    await agent("working");
+    await agent("finished");
+    await p.waitForFunction(()=>!!window.shipping.infoRelease);
+    assert(await button(retry).isDisabled(),"the old destination must not authorize a retry during a refresh");
+    await p.evaluate(()=>window.shipping.infoRelease());
+    await modal.getByText(/Volte à pasta/).waitFor();
+    assert(await button(retry).isDisabled(),"same repo name in a new namespace");
+    assert.deepEqual(await effects(calls),[[commit,undefined],[create?open:push,sha]]);
+    assert.equal((await calls())[1].destination,"git.example.test/alpha/frs-id");
+  });
+  for (const mode of ["failInfo","holdInfo","noDestination"]) await scenario("08-T3 destination learned later "+mode,
+    {[mode]:true,lookup:"none",repo:"frs"},async({button,modal,prepare,calls,set})=>{
+    await prepare();
+    assert(await button("Commit e push").isDisabled());
+    assert.equal(await button("Abrir "+kind).count(),0);
+    assert.deepEqual(await effects(calls),[]);
+    if (mode==="holdInfo") {
+      await button("Commitar").click();
+      await button("Voltar às alterações").waitFor();
+      assert.deepEqual(await effects(calls),[[commit,undefined]]);
+      return;
+    }
+    await set({failInfo:false,noDestination:false});
+    await button("Atualizar destino").click();
+    await button("Commit e push").click();
+    await modal.getByText("git.example.test/alpha/frs").waitFor();
+    await button("Commitar e enviar").click();
+    await button("Voltar às alterações").waitFor();
+    assert.deepEqual(await effects(calls),pushed.slice(0,2));
+    assert.equal((await calls())[1].destination,"git.example.test/alpha/frs-id");
+  });
+  await scenario("08-T3 other destination after the first reading",{failPush:true,repo:"frs"},async({p,button,modal,prepare,close,calls,set})=>{
     await prepare();
     await button("Commit e push").click();
     await button("Commitar e enviar").click();
     await modal.getByText("Falta enviar a branch").waitFor();
     await close();
-    const see = async repo => {
-      await set({failInfo:false,repo});
+    const see = async server => {
+      await set({failInfo:!server,server});
       await reload(p);
       await p.waitForTimeout(300);
       await button("Ver pendência").click();
     };
-    await see("frs");
-    await modal.getByLabel(confirm).check();
+    await see(null);
+    assert(await button(retry).isDisabled());
     await close();
-    await see("other");
+    await see("other.example.test");
     await modal.getByText(/Volte à pasta/).waitFor();
     assert.equal(await modal.getByLabel(confirm).count(),0);
     assert(await button(retry).isDisabled());
     await close();
-    await see("frs");
-    assert.equal(await modal.getByLabel(confirm).isChecked(),false);
-    assert(await button(retry).isDisabled());
-    assert.deepEqual(await effects(calls),pushed.slice(0,2));
+    await see("git.example.test");
+    await set({failPush:false});
+    await button(retry).click();
+    await button("Voltar às alterações").waitFor();
+    assert.deepEqual(await effects(calls),pushed);
+    assert.deepEqual((await calls()).slice(1).map(c=>c.destination),["git.example.test/alpha/frs-id","git.example.test/alpha/frs-id"]);
   });
   await scenario("08-T3 known destination",{failPush:true,repo:"frs"},async({p,button,modal,prepare,close,calls,set})=>{
     await prepare();

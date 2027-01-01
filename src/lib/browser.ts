@@ -20,14 +20,14 @@ export type BrowserState = {
   draft: string | null;
   /** Anotação ainda não levada ao Chat. */
   note: string;
-  /** A anotação leva o caminho e o tamanho da página. */
-  include: boolean;
+  /** Tamanho da página quando a pessoa escolheu incluir o caminho na anotação. */
+  noteSize: string | null;
 };
 
 const MAX_HISTORY = 50;
 const MAX_RECENT = 3;
 
-export const newBrowser = (): BrowserState => ({ history: [], index: -1, reload: 0, moved: false, width: 0, draft: null, note: "", include: false });
+export const newBrowser = (): BrowserState => ({ history: [], index: -1, reload: 0, moved: false, width: 0, draft: null, note: "", noteSize: null });
 
 export const currentUrl = (s: BrowserState): string | null => s.history[s.index] ?? null;
 
@@ -36,7 +36,7 @@ export const reloadPage = (s: BrowserState): BrowserState => ({ ...s, reload: s.
 export function openAddress(s: BrowserState, url: string): BrowserState {
   if (url === currentUrl(s)) return reloadPage(s);
   const history = [...s.history.slice(0, s.index + 1), url].slice(-MAX_HISTORY);
-  return { ...s, history, index: history.length - 1, moved: false, draft: null };
+  return { ...s, history, index: history.length - 1, moved: false, draft: null, noteSize: null };
 }
 
 /** Mostra um endereço sem perder a página que já está nele. */
@@ -45,7 +45,8 @@ export const showAddress = (s: BrowserState, url: string): BrowserState =>
 
 export function stepAddress(s: BrowserState, delta: 1 | -1): BrowserState {
   const index = s.index + delta;
-  return { ...s, index: index < 0 || index >= s.history.length ? s.index : index, moved: false, draft: null };
+  if (index < 0 || index >= s.history.length) return { ...s, moved: false, draft: null };
+  return { ...s, index, moved: false, draft: null, noteSize: null };
 }
 
 /** Últimos endereços abertos, sem o atual e sem os servidores que o menu já lista. */

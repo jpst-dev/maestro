@@ -10,8 +10,20 @@ export type Talk = {
   /** Comentário solto não se resolve. */
   resolvable: boolean; resolved: boolean;
   notes: { id: number; author: string; mine: boolean; body: string; at: string }[];
+  /** Versão do texto integral da última fala, conferida no GitLab antes da escrita. */
+  lastNoteVersion: string | null;
   webUrl: string;
 };
+
+/** A leitura fica em memória. Só o ID e a versão voltam ao Rust com a resposta. */
+export function lastRead(talk: Talk) {
+  const last = talk.notes[talk.notes.length - 1];
+  return { id: last?.id ?? 0, body: last?.body ?? "", version: talk.lastNoteVersion };
+}
+export type ReadNote = ReturnType<typeof lastRead>;
+export const sameNote = (seen: ReadNote, current: ReadNote) =>
+  !!current.id && !!current.version && seen.id === current.id && seen.version === current.version && seen.body === current.body;
+
 /** `my_mr_page`. `null` na parte que o GitLab não entregou. */
 export type MrPage = {
   headSha: string; title: string; description: string; author: string; sourceBranch: string; targetBranch: string; createdAt: string; updatedAt: string;

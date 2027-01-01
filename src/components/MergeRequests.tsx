@@ -4,7 +4,7 @@ import { ago } from "../lib/glance";
 import { useKept, type KeptStore } from "../lib/kept";
 import { taskKey, type MeproCard } from "../lib/mepro";
 import { hasParts, mainTab, MR_GROUPS, requestTitle, type MrGroup, type MrRow as Row, type MrTab } from "../lib/mrList";
-import type { MrPage, Talk } from "../lib/mrPage";
+import { lastRead, sameNote, type MrPage, type Talk } from "../lib/mrPage";
 import { taskTitle } from "../lib/projects";
 import { filterReviews, needsReview } from "../lib/reviewInbox";
 import { matchesSearch } from "../lib/search";
@@ -209,14 +209,14 @@ export function MergeRequests(p: MergeRequestsProps) {
   const putReply = (key: string, next: Reply | null) => setReplies(({ [key]: _, ...rest }) => (next ? { ...rest, [key]: next } : rest));
   const send = async (r: Row, talk: Talk) => {
     const key = replyKey(r.id, talk.id);
-    const last = talk.notes[talk.notes.length - 1];
     const was = p.kept.first<Replies>("replies", () => ({}))[key];
-    if (!r.session || !last || !was?.body.trim() || was.sending || was.seen !== last.id) return;
+    if (!r.session || !was?.body.trim() || was.sending || !was.seen.version || !sameNote(was.seen, lastRead(talk))) return;
     putReply(key, { ...was, sending: true, failed: null });
-    const failed = await p.onReply(r.session, { thread: talk.id, lastNote: was.seen, body: was.body.trim(), resolve: was.resolve }).catch(failure);
+    const failed = await p.onReply(r.session, { thread: talk.id, lastNote: was.seen.id, lastNoteVersion: was.seen.version, body: was.body.trim(), resolve: was.resolve }).catch(failure);
     putReply(key, failed ? { ...was, failed } : null);
     const { gitlab } = r.cr;
-    if (!failed && gitlab) load(r.id, gitlab.project, gitlab.iid);
+    // O Rust pode ter recusado a resposta por uma edição ainda ausente na página.
+    if (gitlab) load(r.id, gitlab.project, gitlab.iid);
   };
   useEffect(() => {
     if (!p.asked) return;

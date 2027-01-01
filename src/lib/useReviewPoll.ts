@@ -9,7 +9,6 @@ async function readStatus({ cwd, jobs, source }: ReviewTarget, branch: string) {
   const [change, build] = await Promise.all([
     source.connected
       ? invoke<ReviewLookup>("review_status", { githubUrl, gitlabUrl, path: cwd, branch, polling: true })
-          .then((cr): ChangeState => cr && "unsupported" in cr ? cr : { cr })
           .catch((e): ChangeState => ({ error: String(e) }))
       : null,
     readBuilds(jobs, source.teamcity, source.jenkins, (selected) =>

@@ -57,7 +57,7 @@ type Props = {
   active: boolean;
   /** Manda uma mensagem ou comando ao Claude (o app digita no terminal). */
   /** `false`: nada chegou ao terminal; o campo recebe o texto de volta. */
-  onSend: (text: string) => Promise<boolean>;
+  onSend: (text: string) => Promise<boolean | "uncertain">;
   /** Teclas cruas para o terminal (ex.: "1" no menu de aprovação, Esc para parar). */
   onKeys: (data: string) => void;
   onShowTerminal: () => void;
@@ -867,7 +867,7 @@ function Composer({
   }, [notice]);
 
   useEffect(() => {
-    if (active && !locked && !document.activeElement?.closest(".session-side, .task-details-btn, .focus-rest, .sidebar :is(input, textarea)")) ref.current?.focus();
+    if (active && !locked && document.activeElement === document.body) ref.current?.focus();
   }, [active, locked]);
 
   // O campo volta com o cursor no fim, onde entra o que outra tela trouxe.
@@ -924,12 +924,22 @@ function Composer({
     }
   };
 
+  const [sending, setSending] = useState(false);
   const send = () => {
+    if (sending) return;
     const t = withAttachments(draftMessage(draft), files.map((f) => attachmentRef(f.path, session.cwd)));
     if (!t || locked) return;
-    const sent = draft;
-    changeDraft(session.id, () => ({ text: "", refs: [], files: [] }));
+    const { recovery, ...sent } = draft;
+    setSending(true);
+    // O botão pode virar Parar após o envio. O foco continua no campo de escrita.
+    if (document.activeElement?.matches(".chat-send")) ref.current?.focus({ preventScroll: true });
+    changeDraft(session.id, () => ({ text: "", refs: [], files: [], recovery }));
     void onSend(t).then((delivered) => {
+      setSending(false);
+      if (delivered === "uncertain") {
+        changeDraft(session.id, d => ({ ...d, recovery: d.recovery ? giveBack(sent, d.recovery) : sent }));
+        return;
+      }
       if (delivered) return sent.files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
       changeDraft(session.id, (d) => giveBack(d, sent));
     });
@@ -1078,7 +1088,8 @@ function Composer({
       )}
       {maestro && !locked && (
         <div className="chat-asks" role="group" aria-label="Pedidos prontos">
-          {maestro.asks.map(([label, request]) => <button key={label} type="button" className="btn btn-small btn-ghost" data-tip={`Envia: ${request}`} onClick={() => onSend(request)}>{label}</button>)}
+          {maestro.asks.map(([label, request]) => <button key={label} type="button" className="btn btn-small btn-ghost" data-tip={`Envia: ${request}`}
+            onKeyDown={e => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={() => onSend(request)}>{label}</button>)}
         </div>
       )}
       {notice && (
@@ -1086,6 +1097,17 @@ function Composer({
           {notice}
         </div>
       )}
+      {draft.recovery && <div className="chat-composer-notice" role="status">
+        Envio incerto. Confira o terminal antes de recuperar o texto.{" "}
+        <button type="button" className="link-btn" onClick={() => {
+          changeDraft(session.id, d => d.recovery ? giveBack({ ...d, recovery: undefined }, d.recovery) : d);
+          ref.current?.focus();
+        }}>Recuperar texto</button>{" "}
+        <button type="button" className="link-btn" onClick={() => {
+          draft.recovery?.files.forEach(f => f.preview && URL.revokeObjectURL(f.preview));
+          changeDraft(session.id, d => ({ ...d, recovery: undefined }));
+        }}>Descartar cópia</button>
+      </div>}
       {draft.notice && <div className="chat-composer-notice" role="status">{draft.notice}</div>}
       <div className="chat-composer" ref={composerRef} data-drop data-locked={locked || undefined}>
         {refs.length > 0 && (
@@ -1148,11 +1170,11 @@ function Composer({
           {!exited && onCommand && <ModelMenu up session={session} onCommand={onCommand} />}
           {!maestro && working && !locked && <span className="chat-queue-hint">Entra na fila</span>}
           {working && !text.trim() && !files.length && !refs.length ? (
-            <button type="button" className="chat-send chat-stop" onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
+            <button key="stop" type="button" className="chat-send chat-stop" onKeyDown={e => { if (e.repeat) e.preventDefault(); }} onClick={() => onKeys("\x1b")} aria-label="Parar o Claude" data-tip="Parar (Esc)">
               <StopIcon />
             </button>
           ) : (
-            <button type="button" className="chat-send" onClick={send} disabled={(!text.trim() && !files.length && !refs.length) || locked} aria-label={working && !maestro ? "Adicionar à fila" : "Enviar"} data-tip={working && !maestro ? "Adicionar à fila (Enter)" : "Enviar (Enter)"}>
+            <button key="send" type="button" className="chat-send" onKeyDown={e => { if (e.repeat) e.preventDefault(); }} onClick={send} disabled={sending || (!text.trim() && !files.length && !refs.length) || locked} aria-label={working && !maestro ? "Adicionar à fila" : "Enviar"} data-tip={working && !maestro ? "Adicionar à fila (Enter)" : "Enviar (Enter)"}>
               <SendIcon />
             </button>
           )}

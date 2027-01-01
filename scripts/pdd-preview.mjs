@@ -101,8 +101,22 @@ try {
   assert.equal((await box.inputValue()).match(/Divida a história/g).length, 1);
   assert.equal(await calls("pty_write"), typed, "nada foi enviado");
   await box.fill("");
-  await page.getByRole("button", { name: "Resumo de agora" }).click();
-  await page.waitForFunction((n) => (window.__calls.pty_write ?? 0) > n, typed);
+  const ready = page.getByRole("button", { name: "Resumo de agora" });
+  await ready.focus();
+  await page.keyboard.down("Enter");
+  await page.waitForFunction(n => window.__calls.pty_write === n + 2, typed);
+  // Repeat after the first delivery has finished. One physical keypress is still one request.
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.down("Enter");
+    await page.waitForTimeout(190);
+  }
+  await page.keyboard.up("Enter");
+  assert.equal(await calls("pty_write"), typed + 2, "held Enter must send only one request and one Enter");
+  await ready.press("Enter");
+  await page.waitForFunction(n => window.__calls.pty_write === n + 4, typed);
+  await ready.click();
+  await page.waitForFunction(n => window.__calls.pty_write === n + 6, typed);
+  console.log("Held Enter and new gestures OK");
   console.log("Progress and ready requests OK");
 
   // Permissões: abre com o foco dentro e Esc devolve ao botão.

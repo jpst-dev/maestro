@@ -65,7 +65,7 @@ const NOTE_WIDTH = 382;
 /** Quadro da anotação, ao lado da página para não cobrir o que se anota. */
 function NoteSheet({ state, url, size, wide, pane, onChange, onClose, onDone, onBring }: {
   state: BrowserState; url: string; size: string; wide: boolean; pane: RefObject<HTMLDivElement | null>;
-  onChange: (change: Partial<Pick<BrowserState, "note" | "include">>) => void; onClose: () => void;
+  onChange: (change: Partial<Pick<BrowserState, "note" | "noteSize">>) => void; onClose: () => void;
   /** Levada: o foco segue para o Chat, e não de volta ao botão. */
   onDone: () => void; onBring: (text: string) => boolean;
 }) {
@@ -97,17 +97,17 @@ function NoteSheet({ state, url, size, wide, pane, onChange, onClose, onDone, on
       <textarea aria-label="Anotação" placeholder="O que você observou nesta página?" rows={3} value={state.note}
         onChange={e => { setRefused(false); onChange({ note: e.target.value }); }} />
       <label>
-        <input type="checkbox" checked={state.include} onChange={e => onChange({ include: e.target.checked })} />
-        <span>Incluir <code>{notePlace(url)}</code>{state.moved && ", endereço aberto pela barra,"} e o tamanho da tela</span>
+        <input type="checkbox" checked={state.noteSize !== null} disabled={!size && !state.noteSize} onChange={e => onChange({ noteSize: e.target.checked ? size : null })} />
+        <span>Incluir <code>{notePlace(url)}</code>{state.moved && ", endereço aberto pela barra,"} e {state.noteSize ? `${state.noteSize} px` : "o tamanho da tela"}</span>
       </label>
       {refused && <p role="status">O Chat não está disponível. Sua anotação está aqui.</p>}
       <footer>
-        <button type="button" className="btn btn-quiet btn-small" onClick={() => { onChange({ note: "", include: false }); onClose(); }}>Descartar</button>
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => { onChange({ note: "", noteSize: null }); onClose(); }}>Descartar</button>
         <button type="button" className="btn btn-accent btn-small" disabled={!state.note.trim()}
           onKeyDown={e => { if (e.repeat) e.preventDefault(); }}
           onClick={() => {
-            if (!onBring(browserNote(state.note, state.include && size ? { url, size } : null))) return setRefused(true);
-            onChange({ note: "", include: false });
+            if (!onBring(browserNote(state.note, state.noteSize ? { url, size: state.noteSize } : null))) return setRefused(true);
+            onChange({ note: "", noteSize: null });
             onDone();
           }}><AddCommentIcon />Levar ao rascunho</button>
       </footer>
