@@ -106,7 +106,7 @@ export function recentActivity(events: HistoryEvent[], runs: Activity[]): Activi
 
 /** O que a pessoa decide em Precisa de você. A linha só leva até lá: a fila é uma só. */
 export function waitingActivity(proposals: Proposal[]): Activity[] {
-  return proposals.map((p) => ({ at: p.at, title: p.title, state: "Aguardando você", waiting: true, source: p.id, target: { inbox: "routine:" + p.id } }));
+  return proposals.map((p) => ({ at: p.at, title: p.run ? "Relatório de Meus cards" : p.title, state: "Aguardando você", waiting: true, source: p.id, target: { inbox: "routine:" + p.id } }));
 }
 
 /** Última vez de cada automação, só quando o histórico sabe qual foi. */

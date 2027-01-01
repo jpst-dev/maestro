@@ -334,12 +334,18 @@ try {
     if(configured)await query();
     await page.locator(".nav-automations").click();
     await failWith(op+":"+(configured?reason:"credential_unconfirmed"));
+    await page.locator("#entry-own-drafts").click();
     const rule=page.locator("#auto-drafts");
     const modal=op==="pause"?rule.getByRole("alert"):page.getByRole("dialog");
-    if(op==="pause")await rule.getByRole("button",{name:"Desligada",exact:true}).press("Enter");
+    if(op==="pause"){
+      await rule.getByRole("button",{name:"Desligada",exact:true}).press("Enter");
+      await rule.locator(".auto-confirm .btn-accent").click();
+    }
     else{
       await rule.locator(".menu-anchor > button").press("Enter");
       await page.getByRole("menuitem",{name:/^Duplicar/}).press("Enter");
+      await button("Continuar").click();
+      await button("Continuar").click();
       await button("Criar desligada").press("Enter");
     }
     await modal.getByText(/Alteração não confirmada/).waitFor();
@@ -1521,8 +1527,10 @@ try {
   await tick();
   await page.waitForFunction(()=>typeof window.__releaseRule==="function");
   await page.locator(".nav-automations").click();
+  await page.locator("#entry-own-drafts").click();
   await page.locator("#auto-drafts").getByRole("button",{name:"Desligada",exact:true}).click();
-  await page.locator('#auto-drafts [aria-pressed="true"]').getByText("Desligada").waitFor();
+  await page.locator("#auto-drafts .auto-confirm .btn-accent").click();
+  await page.locator('#auto-drafts [aria-pressed="true"]').getByText("Desligada").waitFor({state:"attached"});
   await page.evaluate(()=>window.__releaseRule());
   await tick();
   assert.equal(await calls("list_incoming_reviews"),before);

@@ -134,7 +134,7 @@ try {
   if (me) {
     await content.locator(".integration", { has: page.locator("#int-mepro") }).getByRole("button").first().click();
     await content.locator(".integration-body").getByRole("button", { name: "Automações" }).click();
-    await page.locator(".auto-row").first().waitFor();
+    await page.locator(".auto-line[data-kind]").first().waitFor();
     await button("Configurações").click();
   }
   console.log("Connections OK");

@@ -518,12 +518,16 @@ try {
         await target.press("Enter");
         if (link === ".nav-attention") {
           await page.locator(".inbox-item:focus").waitFor();
+        } else if (link === ".nav-automations") {
+          await page.locator(".sidebar:not([data-collapsed]) .nav-automations[aria-pressed=true]:focus").waitFor();
+          await page.keyboard.press("Tab");
+          assert(await page.locator(".sidebar :focus:not(.nav-automations)").count(), scenario);
         } else {
           await page.locator(`.sidebar[data-collapsed] > button${link}[aria-pressed=true]:focus`).waitFor();
           await page.keyboard.press("Tab");
           assert(await page.locator(`.sidebar[data-collapsed] > button${link} + :is(button:focus, .rail-scroll:focus-within)`).count(), scenario);
         }
-        await showSidebar();
+        if (link !== ".nav-automations") await showSidebar();
         if (key === "Enter") await target.press(key);
         else await page.keyboard.press(key);
         await page.locator(".session-area").waitFor();
@@ -555,10 +559,9 @@ try {
     await (fromQueue ? page.locator(".nav-attention") : button("Tarefas")).press("Enter");
     if (fromQueue) await page.locator(".inbox-item:focus").waitFor();
     else await search.fill(me ? "6034" : "LOJA");
-    await showSidebar();
+    if (fromQueue) await showSidebar();
     await automations.press("Enter");
     await page.locator(".nav-automations[aria-pressed=true]:focus").waitFor();
-    await showSidebar();
     await automations.press("Enter");
     if (fromQueue) await page.locator(".inbox-item:focus").waitFor();
     else {
@@ -665,6 +668,12 @@ try {
   await page.locator(".settings-nav").waitFor();
   await page.keyboard.press("Escape");
   await page.locator(".settings-nav").waitFor({ state: "hidden" });
+  // O botão ainda está na barra. O terminal não deve roubar seu foco.
+  await settings.and(page.locator(":focus")).waitFor();
+  await settings.press("Enter");
+  await page.locator(".settings-nav button").first().focus();
+  await page.keyboard.press("Escape");
+  await page.locator(".settings-nav").waitFor({ state: "hidden" });
   await page.locator(".session-area .xterm-helper-textarea:focus").waitFor({ state: "attached" });
   console.log("Status bar and rail OK");
 
@@ -731,8 +740,13 @@ try {
     for (const target of [automations, button("Tarefas")]) {
       await showSidebar();
       await target.press("Enter");
-      await page.locator(".sidebar[data-collapsed] > button[aria-pressed=true]:focus").waitFor();
-      await showSidebar();
+      if (target === automations) {
+        // A última escolha salva em 1440 px foi o trilho.
+        await page.locator(".sidebar[data-collapsed] .nav-automations[aria-pressed=true]:focus").waitFor();
+      } else {
+        await page.locator(".sidebar[data-collapsed] > button[aria-pressed=true]:focus").waitFor();
+        await showSidebar();
+      }
       await target.press("Enter");
       await card.waitFor();
       // O pedido já estava na tela. A volta mantém o foco no trilho, mesmo sem digitação recente.

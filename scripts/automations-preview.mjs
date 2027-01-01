@@ -26,28 +26,35 @@ try {
   const nav = page.locator(".nav-automations");
   const tab = name => page.getByRole("tab", { name: new RegExp("^" + name) });
   const menuItem = name => page.getByRole("menuitem", { name });
-  const row = title => page.locator(".auto-row").filter({ hasText: title });
-  const mode = (line, name) => line.locator(".auto-modes").getByRole("button", { name, exact: true });
-  const rules = page.locator("#auto-comments, #auto-ci, #auto-conflict, #auto-qa, #auto-status");
-  const pressed = async lines => {
-    const all = [];
-    for (const line of await lines.all()) all.push(await line.locator('.auto-modes [aria-pressed="true"]').innerText());
-    return all;
+  const row = title => page.locator(".auto-line[data-kind]").filter({ hasText: title });
+  const detail = page.locator(".auto-pane .auto-row[data-control]");
+  const back = async () => { if (await page.locator(".auto-back").isVisible()) await page.locator(".auto-back").click(); };
+  const reveal = async line => {
+    if (await line.getAttribute("aria-current") !== "true") { await back(); await line.click(); }
   };
+  const mode = (_, name) => detail.getByRole("button", {name,exact:true});
+  const choose = async (line, name) => {
+    await reveal(line);
+    if (await detail.locator(".auto-switch").count()) await detail.locator(".auto-switch").press("Enter");
+    else await mode(line,name === "Agendada" ? "Perguntar" : name).press("Enter");
+  };
+  const rules = page.locator(".auto-line[data-kind=general]");
+  const pressed = async lines => lines.locator('.auto-meaning').allTextContents();
   /** A página devolve o foco no quadro seguinte: a tecla antes disso cairia em outro lugar. */
   const settled = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   /** Escolhe o modo na linha e confirma embaixo dela. */
   const confirm = async (line, name) => {
     await settled();
-    await mode(line, name).press("Enter");
+    await choose(line,name);
     await settled();
-    await line.locator(".auto-confirm .btn-accent").press("Enter");
-    await line.locator(".auto-confirm").waitFor({ state: "detached" });
-    await line.locator('.auto-modes [aria-pressed="true"]').getByText(name, { exact: true }).waitFor();
+    await detail.locator(".auto-confirm .btn-accent").press("Enter");
+    await detail.locator(".auto-confirm").waitFor({ state: "detached" });
+    await line.locator(".auto-meaning").filter({hasText:name}).waitFor({state:"attached"});
   };
   const create = async item => {
-    await button("Nova automação").press("Enter");
-    await menuItem(item).press("Enter");
+    if(item.test("Montar uma regra")) return button("Nova regra").press("Enter");
+    await back();
+    await page.getByRole("button",{name:item}).press("Enter");
   };
   const calls = key => page.evaluate(k => window.__calls[k] ?? 0, key);
   for (const width of [900, 1380]) {
@@ -68,37 +75,52 @@ try {
     const saves = await calls("set:settings");
     await nav.press("Enter");
     await rules.first().waitFor();
-    assert.equal(await rules.count(), me ? 5 : 3);
+    assert.equal(await page.locator("#group-fix + button, #entry-ci, #entry-conflict, #entry-qa").count(), me ? 4 : 3);
+    assert.equal(await page.locator("#entry-status").count(), me ? 1 : 0);
     assert.equal(await tab("Relatórios").count(), me ? 1 : 0);
     assert.equal(await calls("automation_state") > 0, true);
     assert.equal(await calls("read_report_snapshot"), 0);
     assert.equal(await calls("mepro_report_options"), 0);
     assert.equal(await calls("analyze_review"), 0);
     assert.equal(await calls("compose_report"), 0);
-    assert(await page.locator(".auto-scroll").evaluate(e => e.scrollWidth <= e.clientWidth));
-    const comments = page.locator("#auto-comments");
+    assert(await page.locator(".auto-list").evaluate(e => e.scrollWidth <= e.clientWidth));
+    const comments = page.locator("#entry-comments");
+    await reveal(comments);
     await mode(comments, "Automática").press("Enter");
-    const warning = await comments.locator(".auto-confirm").innerText();
+    const warning = await detail.locator(".auto-confirm").innerText();
     assert.match(warning, /push/);
     assert.match(warning, /60 segundos/);
     if (me) assert.match(warning, /QA e do coordenador do PDD não entram nesse limite/);
     else assert.doesNotMatch(warning, /QA|PDD/);
-    assert(await page.locator(".auto-scroll").evaluate(e => e.scrollWidth <= e.clientWidth));
+    assert(await page.locator(".auto-pane").evaluate(e => e.scrollWidth <= e.clientWidth));
     // Esc fecha a confirmação sem sair da página nem mudar o modo.
     await page.keyboard.press("Escape");
-    await comments.locator(".auto-confirm").waitFor({state:"detached"});
+    await detail.locator(".auto-confirm").waitFor({state:"detached"});
     assert.equal(await calls("set:settings"), saves);
     assert.deepEqual(await pressed(comments), ["Perguntar"]);
     await mode(comments, "Perguntar").and(page.locator(":focus")).waitFor();
-    // Desligar vale na hora e só no assunto da linha.
+    // Desligar também exige confirmação, só no assunto escolhido.
     await mode(comments, "Desligada").click();
-    await comments.locator('[aria-pressed="true"]').getByText("Desligada").waitFor();
+    assert.equal(await calls("set:settings"), saves);
+    await button("Aplicar mudança").click();
+    await detail.locator('[aria-pressed="true"]').getByText("Desligada").waitFor();
     assert.equal(await calls("set:settings"), saves+1);
     assert.deepEqual(await pressed(rules), ["Desligada", ...Array(me ? 4 : 2).fill("Perguntar")]);
+    await mode(comments, "Automática").click();
+    await reveal(page.locator("#entry-ci"));
+    assert.equal(await page.locator(".auto-confirm").count(), 0);
+    assert.deepEqual(await pressed(page.locator("#entry-ci")), ["Perguntar"]);
+    await reveal(comments);
+    assert.deepEqual(await pressed(comments), ["Desligada"]);
+    assert.equal(await calls("set:settings"), saves+1);
+    if (me) {
+      await reveal(page.locator("#entry-status"));
+      assert.deepEqual(await pressed(page.locator("#entry-status")), ["Perguntar"]);
+    }
     // Pausar tudo: grava, mostra na barra lateral e volta.
     await button("Pausar tudo").press("Enter");
     await page.getByText("Tudo pausado").waitFor();
-    const paused = width === 900 ? nav.and(button("Automações, pausadas")) : nav.locator(".nav-paused");
+    const paused = await page.locator(".sidebar[data-collapsed]").count() ? nav.and(button("Automações, pausadas")) : nav.locator(".nav-paused");
     await paused.waitFor();
     await page.evaluate(() => { window.__failPause = true; });
     await button("Retomar").click();
@@ -115,16 +137,18 @@ try {
     await button("Ver Automações").click();
     await rules.first().waitFor();
     assert.deepEqual(await pressed(comments), ["Desligada"]);
-    await mode(comments, "Perguntar").click();
-    await comments.locator('[aria-pressed="true"]').getByText("Perguntar").waitFor();
+    await confirm(comments,"Perguntar");
+    await detail.locator('[aria-pressed="true"]').getByText("Perguntar").waitFor();
     assert.deepEqual(await pressed(comments), ["Perguntar"]);
+    await back();
     if (me) {
       if (width === 900) {
         await create(/Redigir um relatório/);
       } else {
-        await tab("Automações").press("ArrowRight");
+        await tab("Regras").press("ArrowRight");
         await page.keyboard.press("Enter");
       }
+      await page.locator(".report-kinds").waitFor();
       assert.equal(await page.locator(".report-kinds button").count(), 3);
       await button("Gerar relatório").click();
       await button("Atualizar").waitFor();
@@ -240,39 +264,48 @@ try {
   await create(/Montar uma regra/);
   const editor = page.locator(".rule-editor");
   await button("Comentários no meu MR").click();
+  await button("Continuar").click();
   await page.locator(".rule-projects button").first().click();
   await button("Adicionar condição").click();
   await page.locator(".rule-filter select").selectOption("prefix");
   await page.locator(".rule-filter input").fill("fix/");
   const initialSpawns = await calls("pty_spawn");
   const before = await calls("automation_rules");
-  await button("Testar com exemplos").press("Enter");
+  await button("Simular").press("Enter");
   await page.getByText("2 de 3 correspondem").waitFor();
   assert.equal(await calls("automation_rules"), before);
   assert.equal(await calls("pty_write"), 0);
   assert.equal(await calls("analyze_review"), 0);
   assert(await editor.evaluate(e=>e.scrollWidth <= e.clientWidth));
+  await button("Voltar à regra").click();
+  await button("Continuar").click();
   assert(await editor.locator("textarea").evaluate(e=>e.scrollHeight <= e.clientHeight));
+  await editor.locator(".rule-step > button").filter({hasText:"Onde"}).click();
   await page.locator(".rule-filter input").fill("feature/");
+  await button("Continuar").click();
   await button("Criar desligada").click();
-  const custom = page.locator('.auto-row:not(#auto-comments, #auto-ci, #auto-conflict, #auto-qa, #auto-status, #auto-sample)');
+  const custom = page.locator('.auto-line[data-kind="own"]');
   await custom.waitFor();
   assert.deepEqual(await pressed(custom), ["Desligada"]);
-  await mode(custom, "Perguntar").press("Enter");
-  await custom.getByText(/vale no lugar da regra geral/).waitFor();
+  await reveal(custom);
+  await choose(custom, "Perguntar");
+  await detail.getByText(/vale no lugar da regra geral/).waitFor();
   await page.keyboard.press("Escape");
   assert.deepEqual(await pressed(custom), ["Desligada"]);
   await confirm(custom.first(), "Perguntar");
   // Ligada, a regra não se edita nem se exclui.
-  await custom.first().locator(".menu-anchor > button").press("Enter");
+  await detail.locator(".menu-anchor > button").press("Enter");
   assert(await menuItem(/^Editar/).isDisabled());
   assert(await menuItem(/^Excluir/).isDisabled());
   await menuItem(/^Duplicar/).press("Enter");
+  await button("Continuar").click();
+  await button("Continuar").click();
   await button("Criar desligada").click();
   await custom.nth(1).waitFor();
   assert.deepEqual(await pressed(custom), ["Perguntar", "Desligada"]);
-  await mode(custom.nth(1), "Perguntar").click();
-  await custom.nth(1).getByRole("alert").getByText(/se sobrepõe/).waitFor();
+  await reveal(custom.nth(1));
+  await choose(custom.nth(1), "Perguntar");
+  await detail.getByRole("alert").getByText(/se sobrepõe/).waitFor();
   assert.deepEqual(await pressed(custom), ["Perguntar", "Desligada"]);
   await button("Tarefas").click();
   await page.getByText(/Retome a sessão para conferir/).first().waitFor();
@@ -305,11 +338,12 @@ try {
   await nav.click();
   await confirm(custom.first(), "Desligada");
   assert.deepEqual(await pressed(custom), ["Desligada", "Desligada"]);
-  await custom.nth(1).locator(".menu-anchor > button").press("Enter");
+  await reveal(custom.nth(1));
+  await detail.locator(".menu-anchor > button").press("Enter");
   await menuItem(/^Excluir/).press("Enter");
   await menuItem(/Excluir esta regra/).press("Enter");
   await custom.nth(1).waitFor({ state: "detached" });
-  await page.locator(".auto-group h2:focus").waitFor();
+  await page.locator("#group-fix:focus").waitFor();
   if (!me) assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter(k => k.startsWith("mepro_"))), []);
   assert.deepEqual(errors, []);
   console.log("Editor, pause, overlap, preview and single confirmed delivery OK");
@@ -326,12 +360,15 @@ try {
   await nav.click();
   await create(/Montar uma regra/);
   await button("Revisão de código").click();
+  await button("Continuar").click();
   await page.locator(".rule-projects button").first().click();
+  await button("Continuar").click();
   await button("Criar desligada").click();
   await confirm(custom, "Perguntar");
   const reads = await calls("list_incoming_reviews");
   await page.clock.fastForward(300_001);
   await page.waitForFunction(n => window.__calls.list_incoming_reviews > n, reads);
+  await back();
   await page.keyboard.press("Escape");
   await rows.filter({hasText:"!4825"}).waitFor();
   await rows.filter({hasText:"!4821"}).waitFor();
@@ -344,8 +381,8 @@ try {
   assert.equal(await calls("list_incoming_reviews"), reads + 1);
   await button("Retomar").click();
   await button("Pausar tudo").waitFor();
-  await mode(custom, "Desligada").click();
-  await custom.locator('[aria-pressed="true"]').getByText("Desligada").waitFor();
+  await back();
+  await confirm(custom, "Desligada");
   const stopped = await calls("list_incoming_reviews");
   await page.clock.fastForward(300_001);
   assert.equal(await calls("list_incoming_reviews"), stopped);
@@ -353,8 +390,10 @@ try {
   url.search = "?retomar&comentarios&automacoes&review-auto";
   await page.goto(url.href);
   await nav.click();
+  await back();
+  await reveal(custom);
   await mode(custom, "Automática").press("Enter");
-  const consent=custom.locator(".auto-confirm");
+  const consent=detail.locator(".auto-confirm");
   assert.match(await consent.innerText(), /Até 3 usos automáticos de modelo/);
   assert.equal((await consent.innerText()).includes("sem a descrição do ME.PRO"), me);
   assert.match(await consent.locator("summary").innerText(),/Alto/);
@@ -372,8 +411,8 @@ try {
   await page.getByText(/Pausado. Pedidos que chegarem agora/).waitFor();
   await page.clock.fastForward(300_001);
   assert.equal(await calls("poll_review_rules"),2);
-  await mode(custom, "Desligada").click();
-  await custom.locator('[aria-pressed="true"]').getByText("Desligada").waitFor();
+  await back();
+  await confirm(custom, "Desligada");
   await button("Retomar").click();
   await page.clock.fastForward(300_001);
   assert.equal(await calls("poll_review_rules"),2);
@@ -385,7 +424,9 @@ try {
     await nav.click();
     await create(/Montar uma regra/);
     await button("Retorno do QA").click();
+    await button("Continuar").click();
     await page.locator(".rule-projects button").nth(1).click();
+    await button("Continuar").click();
     await button("Criar desligada").click();
     await confirm(custom, "Perguntar");
     await page.keyboard.press("Escape");
@@ -398,7 +439,8 @@ try {
     await page.getByText("Regra atendida").first().waitFor();
     assert.equal(await calls("pty_write"), 2);
     await nav.click();
-    await mode(custom, "Desligada").click();
+    await reveal(custom);
+    await choose(custom, "Desligada");
     await page.getByText(/coordenador do PDD não recebe/).waitFor();
     await page.keyboard.press("Escape");
     console.log("Same origin QA without MR, confirmed target and pause notice OK");
@@ -501,8 +543,10 @@ try {
       assert(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1 && d.getBoundingClientRect().bottom<=innerHeight));
       await button("Ativar agenda").press("Enter");
       await button("Concluir").press("Enter");
-      await tab("Automações").click();
-      const job=row("Relatório Meus cards");
+      await tab("Regras").click();
+      await back();
+      await page.locator(".auto-line[data-kind=report]").first().click();
+      const job=page.locator(".auto-pane .auto-row");
       await job.waitFor();
       assert.match(await job.innerText(),/Só contagens, sem modelo/);
       assert.equal(await job.locator(".auto-modes").count(),0);
@@ -510,7 +554,7 @@ try {
       await menuItem(/^Excluir agendamento/).press("Enter");
       await menuItem(/Excluir este agendamento/).press("Enter");
       await job.waitFor({state:"detached"});
-      await page.getByRole("heading",{name:"Com hora marcada"}).and(page.locator(":focus")).waitFor();
+      await page.locator("#group-agenda").and(page.locator(":focus")).waitFor();
       assert.equal(await calls("compose_report"),0);
     }
     url.search="?retomar&comentarios&automacoes&agenda&agenda-errors&agenda-blocked";
@@ -542,6 +586,7 @@ try {
     await page.locator(".agenda-counts").waitFor();
     assert.equal(await page.getByText(/agenda está em uso/).count(),0);
     assert.match(await page.locator(".agenda-counts").innerText(),/Itens de trabalho/);
+    await back();
     await button("Remover agenda bloqueada").press("Enter");
     await page.locator(".auto-confirm:focus").waitFor();
     await button("Cancelar").press("Enter");
@@ -549,7 +594,7 @@ try {
     await button("Remover agenda bloqueada").press("Enter");
     await button("Confirmar remoção").press("Enter");
     await page.getByText(/Agenda bloqueada 1/).waitFor({state:"detached"});
-    await page.getByRole("heading",{name:"Com hora marcada"}).and(page.locator(":focus")).waitFor();
+    await page.locator("#group-agenda").and(page.locator(":focus")).waitFor();
     await create(/Agendar um relatório/);
     await button("Gerar relatório").click();
     await button("Ativar agenda").waitFor();
@@ -562,12 +607,14 @@ try {
   await page.goto(url.href);
   await nav.press("Enter");
   await create(/Criar um lembrete/);
-  assert.equal(await page.getByLabel("Gatilho",{exact:true}).inputValue(),"weekday");
+  assert.equal(await page.getByRole("combobox",{name:"Evento",exact:true}).inputValue(),"weekday");
   await page.getByLabel("Nome da regra",{exact:true}).fill("Check daily");
   await page.getByLabel("Hora local",{exact:true}).fill("09:00");
+  await button("Continuar").click();
   await page.locator(".rule-projects button").first().click();
+  await button("Continuar").click();
   await button("Criar desligada").click();
-  await confirm(row("Check daily"),"Perguntar");
+  await confirm(row("Check daily"),"Agendada");
   assert.equal(await calls("pty_write"),0);
   const inbox=page.locator(".sidebar button").filter({hasText:"Precisa de você"}).first();
   if(await page.locator(".sidebar[data-collapsed]").count()) await page.locator(".sidebar-top button").first().click();

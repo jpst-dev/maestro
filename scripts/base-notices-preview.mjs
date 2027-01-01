@@ -65,17 +65,23 @@ try {
     await row.getByText("Conflito de merge").waitFor();
     assert.equal(await row.count(),1);
     await nav.press("Enter");
-    const rule = page.locator(".auto-row").filter({hasText:"Base da minha branch"});
+    const openModes = async () => {
+      await page.locator("#entry-own-base").click();
+    };
+    await openModes();
+    const rule = page.locator("#auto-base");
     const mode = name => rule.locator(".auto-modes").getByRole("button",{name,exact:true});
-    const turned = name => rule.locator('.auto-modes [aria-pressed="true"]').getByText(name,{exact:true}).waitFor();
-    // Só religar pede confirmação: nenhuma regra geral assume o lugar desta.
+    const turned = name => rule.locator('.auto-modes [aria-pressed="true"]').getByText(name,{exact:true}).waitFor({state:"attached"});
+    // As duas mudanças são confirmadas no contexto.
     await mode("Desligada").click();
+    await rule.locator(".auto-confirm .btn-accent").click();
     await turned("Desligada");
     await mode("Perguntar").click();
     await rule.locator(".auto-confirm").getByText(/Ao abrir os Detalhes/).waitFor();
     await rule.locator(".auto-confirm").getByRole("button",{name:"Ligar"}).press("Enter");
     await turned("Perguntar");
     // Automações volta para Precisa de você, de onde saiu; de lá, Esc volta para a tarefa.
+    await page.locator(".auto-back").click();
     await page.keyboard.press("Escape");
     await row.waitFor();
     await page.keyboard.press("Escape");
@@ -83,6 +89,7 @@ try {
     assert.equal(await calls("pty_write"),0);
     assert.equal(await calls("poll_review_rules"),0);
     await nav.press("Enter");
+    await openModes();
     // De um modo para outro, sem passar por Desligada.
     await mode("Automática").click();
     await rule.locator(".auto-confirm").getByText(/5 minutos/).waitFor();

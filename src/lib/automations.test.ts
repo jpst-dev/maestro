@@ -99,12 +99,22 @@ it("cada assunto mostra a última vez que ele agiu", () => {
 
 it("filtra o que espera a pessoa e o que falhou, sem uma segunda fila", () => {
   const rows = [
-    ...waitingActivity([{ id: "x", title: "Meus cards · LOJA", detail: "", at: 7, dismiss() {} }]),
+    ...waitingActivity([{ id: "x", title: "Meus cards · LOJA", run() {}, detail: "", at: 7, dismiss() {} }]),
     ...recentActivity([delivery(1, "ci", "failed"), delivery(2, "comments")], [reportActivity("sprint", "Falha"), reportActivity("sprint", "Parcial")]),
   ];
   expect(rows[0]).toMatchObject({ state: "Aguardando você", target: { inbox: "routine:x" }, source: "x" });
   expect(filterActivity(rows, "all")).toHaveLength(5);
-  expect(filterActivity(rows, "waiting").map(r => r.title)).toEqual(["Meus cards · LOJA"]);
+  expect(filterActivity(rows, "waiting").map(r => r.title)).toEqual(["Relatório de Meus cards"]);
   expect(filterActivity(rows, "failed").map(r => r.title).sort()).toEqual(["Falha de CI", "Resumo da sprint"]);
   expect(filterActivity(rows, "all", "ci")).toHaveLength(1);
+});
+
+it("keeps the QA preference independent", () => {
+  const settings = { ...DEFAULT_SETTINGS, ...modePatch(DEFAULT_SETTINGS, "qa", "auto") };
+  expect(list(settings).map(r => r.mode)).toEqual(["ask","ask","ask","auto","ask"]);
+});
+
+it("retains the reminder title and directs only the actual proposal", () => {
+  expect(waitingActivity([{ id:"u/7/r/2", at: 1, title: "Daily", detail:"not for history", dismiss() {} }]))
+    .toEqual([{ at:1, title:"Daily", state:"Aguardando você", waiting:true, source:"u/7/r/2", target:{inbox:"routine:u/7/r/2"} }]);
 });

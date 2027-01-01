@@ -112,7 +112,7 @@ if (params.has("baseNotice")) {
 }
 // ?regras: uma regra de cada tipo, para ver a página de Automações cheia.
 if (params.has("regras")) {
-  const me = !params.has("vitrine");
+  const me = EDITION.mepro && !params.has("vitrine");
   const rule = (id: string, name: string, trigger: string, rest: object) => ({ id, version:1, name, trigger, action:"notify", mode:"off", projectIds:["p1","p2"], remoteIds:[101,102], where:{}, profileId:"", instructions:"", comparePrevious:false, localTime:"", ...rest });
   demoRules={userId:7,version:1,rules:[
     rule("base","Manter as branches em dia","base",{mode:"auto",where:{target:"develop"}}),
@@ -121,6 +121,12 @@ if (params.has("regras")) {
     rule("revisoes","Adiantar as revisões da API","reviewRequested",{mode:"auto",action:"privateReview",profileId:"review",projectIds:["p2"],remoteIds:[102]}),
     rule("daily","Preparar a daily","weekday",{mode:"ask",localTime:"08:45",zone:Intl.DateTimeFormat().resolvedOptions().timeZone,projectIds:["p1"],remoteIds:[101]}),
   ] as typeof demoRules.rules};
+  if (params.has("sections") || params.has("lista")) {
+    demoRules.rules = demoRules.rules.filter(rule => rule.id !== "limpar").map(rule =>
+      rule.id === "revisoes" ? { ...rule, mode: "off", remoteIds: [] }
+      : rule.id === "plano" && params.has("lista") ? { ...rule, name: "Revisar falha antes de corrigir", trigger: "ci", instructions: "Explique a causa da falha e proponha um plano antes de alterar o código." }
+      : rule.id === "plano" ? { ...rule, instructions: "Antes de alterar o código, proponha um plano para atender ao comentário." } : rule);
+  }
 }
 const firstRun = params.has("primeiro-uso");
 // ?demo: tudo preenchido com dados fictícios para apresentar o app (abas retomadas,
@@ -365,7 +371,7 @@ if (params.has("regras") && !vitrine && !firstRun) {
   const at = (min: number) => Date.now() - min * 60_000;
   const sent = (seq: number, min: number, kind: string, result = "sent") => ({ seq, at: at(min), type: "delivery", origin: "app", result, kind });
   const rows = (store.sessions as { id: string; projectId: string }[]).slice(0, 4);
-  const past = [[sent(1, 190, "ci"), sent(2, 38, "comments")], [sent(3, 51, "ci")], [sent(4, 1500, "conflict", "failed")], [sent(5, 26, "mepro")]];
+  const past = params.has("sections") || params.has("lista") ? [[sent(1, 72, "conflict", "failed")], [sent(2, 48, "ci")], EDITION.mepro ? [sent(3, 23, "mepro")] : [], []] : [[sent(1, 190, "ci"), sent(2, 38, "comments")], [sent(3, 51, "ci")], [sent(4, 1500, "conflict", "failed")], [sent(5, 26, "mepro")]];
   store.history = { version: 1, seq: 5, sessions: Object.fromEntries(rows.map((s, i) => [s.id, { projectId: s.projectId, since: at(3000), events: past[i] }])) };
 }
 /** Arquivo de exemplo da vitrine, antes (HEAD) e depois da alteração do Claude. */
@@ -471,6 +477,7 @@ const OWN_CARDS = [
   { key: "PI-6050", titulo: "Exportar pedidos em lote", tipo: "Tarefa", status: "To Do", statusCategoria: "todo", responsavelNome: "João Teixeira", paiKey: "PI-6024" },
 ].map((c) => ({ ...c, descricao: "Contexto fictício para conferir a página.\n\n- O valor considera a filial.\n- O arredondamento acontece só no total." }));
 // ?cards: o app não mexe no status sozinho, para o atraso aparecer.
+if (params.has("lista")) store.settings = { ...(store.settings as object), feedbackModes: { comments:"button", ci:"auto", conflict:"off", qa:"button" } };
 if (params.has("cards") && EDITION.mepro) store.settings = { ...(store.settings as object), meproFlow: "off", onboarded: true };
 const byKey = Object.fromEntries([...OWN_CARDS, ...hierarchy].map((c) => [c.key, c]));
 

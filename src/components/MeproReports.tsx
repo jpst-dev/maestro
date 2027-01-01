@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { EDITION } from "../lib/edition";
 import { ReportError, runFixedReport } from "../lib/reportApi";
 import { buildTeamReport, reportKey, type FixedReport, type TeamSnapshot, type ReportResult } from "../lib/teamReport";
-import { RefreshIcon } from "./Icons";
+import { GrantIcon, RefreshIcon } from "./Icons";
 import { clearReportFilters, codes, loadFilters, requestFor, saveFilters, type ReportDraft } from "../lib/reportFilters";
 import { ReportFilters } from "./ReportFilters";
 import { verifiedFacts } from "../lib/routines";
@@ -172,6 +172,8 @@ export function MeproReports({ agenda, startSchedule, startRoutine, startKind = 
         {(Object.keys(reports) as Kind[]).map(k => <button key={k} type="button" aria-pressed={k === kind}
           aria-label={reports[k][1]} onClick={() => { if (k !== kind) choose(k); }}>{reports[k][0]}</button>)}
       </div>
+      <div className="report-workspace">
+      <div className="report-controls">
       <div className="report-title">
         <div><h2 tabIndex={-1} ref={heading}>{reports[kind][1]}</h2>
           <p>{editing ? personal ? "Meus cards abertos, inclusive sem time ou sprint. Sem limite de data."
@@ -207,8 +209,14 @@ export function MeproReports({ agenda, startSchedule, startRoutine, startKind = 
             " · Pelo menos " + estimate.reads + " no total."}
         <button className="btn btn-ghost" type="button" ref={cancelButton} onClick={cancel}>Cancelar</button>
       </div>}
+      </div>
+      <div className="report-preview">
+        <h3><GrantIcon />Resultado privado</h3>
+        {editing && !busy && <p>As contagens aparecem aqui quando você gera o relatório.</p>}
       {!editing && reading && <RoutineReport key={reading.data.checkedAt + String(names)} result={reading.result}
         request={reading.request} meproUrl={meproUrl} onGroup={changeGroup} onAttention={() => choose("attention")} busy={busy} />}
+      </div>
+      </div>
     </div>
     <footer>{reading ? "Leitura às " + new Date(reading.data.checkedAt).toLocaleTimeString("pt-BR") : "Consulta manual"}
       <span>{inPreview ? "Dados fictícios" : "Piloto"} · Contagens locais · Somente leitura</span></footer>
