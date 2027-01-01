@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { Automations, type AutomationsProps } from "./Automations";
+import { modesOf } from "./CustomRules";
+import { ruleEntries } from "./AutomationList";
+import { Automations, decisionKey, type AutomationsProps } from "./Automations";
 import { DEFAULT_SETTINGS } from "../lib/storage";
 import { listAutomations, reportActivity, type Activity } from "../lib/automations";
 import { blankRule, type Rule } from "../lib/rulePolicy";
@@ -24,16 +26,22 @@ function custom(rule: Partial<Rule>, me = EDITION.mepro) {
 }
 
 it("agrupa por assunto, com um modo em cada linha", () => {
-  const html = render();
-  expect(html).toContain("Todos os projetos");
-  expect(html).toContain("O CI falha");
-  expect(html).toContain("Aparece um conflito");
-  expect(html).not.toContain("Mesmo modo de");
-  expect(html).toContain('aria-pressed="true">Perguntar');
-  expect(html.includes("Nos meus cards")).toBe(EDITION.mepro);
-  expect(html.includes("O QA devolve")).toBe(EDITION.mepro);
+  const html = render({ custom: custom({ trigger: "base", action: "notify" }) });
+  expect(html).toContain("workspace-frame");
+  expect(html).toContain("Correções com Claude");
+  expect(html).toContain("Projetos e revisões");
+  expect(html).toContain("Última vez");
+  expect(html).toContain("Onde vale");
+  expect(html).toContain("Agenda");
+  expect(html).toContain("Falha de CI");
+  expect(html).toContain("Conflito de merge");
+  expect(html.match(/aria-expanded="true"/g)).toHaveLength(3);
+  expect(html.includes("Movimentação de cards")).toBe(EDITION.mepro);
+  expect(html.includes("Retorno do QA")).toBe(EDITION.mepro);
   expect(html.includes(">Relatórios<")).toBe(EDITION.mepro);
-  expect(render({}, false).includes("Conecte o ME.PRO")).toBe(EDITION.mepro);
+  expect(render({tab:"reports"}, false).includes("Conecte o ME.PRO")).toBe(EDITION.mepro);
+  expect(render({tab:"activity"})).toContain("Pausar tudo");
+  expect(render({tab:"activity"})).not.toContain("Nova regra");
 });
 
 it("pausado, diz que nada roda e oferece retomar", () => {
@@ -54,25 +62,24 @@ it("o uso do Claude só aparece quando algo automático pode gastar", () => {
 it("uma regra própria mostra projeto, condição e que vale no lugar da geral", () => {
   const html = render({ custom: custom({ where: { prefix: "fix/" }, mode: "ask" }) });
   expect(html).toContain("Plano antes");
-  expect(html).toContain("LW");
-  expect(html).toContain("só se branch começa com fix/");
-  expect(html).toContain("vale no lugar da regra geral");
-  expect(render({ custom: custom({}) })).not.toContain("vale no lugar");
+  expect(html).toContain("loja-web");
+  expect(html).toContain("branch começa com fix/");
+  expect(html).toContain("exceção ativa");
+  expect(html.indexOf("Plano antes")).toBeGreaterThan(html.indexOf("Comentários"));
+  expect(html.indexOf("Plano antes")).toBeLessThan(html.indexOf("Falha de CI"));
+  expect(render({ custom: custom({}) })).not.toContain("exceção ativa");
 });
 
 it("só oferece Automática a quem pode rodar sozinha", () => {
-  const modes = (rule: Partial<Rule>) => {
-    const html = render({ rules: [], custom: custom(rule) });
-    return ["Desligada", "Perguntar", "Automática"].filter((m) => html.includes(`>${m}<`));
-  };
-  expect(modes({})).toEqual(["Desligada", "Perguntar"]);
-  expect(modes({ trigger: "base", action: "notify" })).toEqual(["Desligada", "Perguntar", "Automática"]);
-  expect(modes({ trigger: "reviewRequested", action: "privateReview" })).toEqual(["Desligada", "Automática"]);
+  const modes = (rule: Partial<Rule>) => modesOf({...blankRule(), ...rule});
+  expect(modes({})).toEqual(["off","ask"]);
+  expect(modes({ trigger: "base", action: "notify" })).toEqual(["off","ask","auto"]);
+  expect(modes({ trigger: "reviewRequested", action: "privateReview" })).toEqual(["off","auto"]);
 });
 
 it("mostra a última vez só quando o histórico sabe", () => {
-  const html = render({ activity: [{ at: Date.now() - 38 * 60_000, title: "Falha de CI", state: "Entregue", source: "ci" }] });
-  expect(html.match(/>há 38 min</g)).toHaveLength(1);
+  const html = render({ activity: [{ at: Date.now() - 38 * 60_000, title: "Comentários", state: "Entregue", source: "comments" }] });
+  expect(html).toMatch(/<time[^>]*>\d{2}:\d{2}</);
   expect(html).not.toContain("nunca");
 });
 
@@ -109,4 +116,31 @@ it("shows the local date outside today, even across midnight and the new year", 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("retains an unrelated decision but invalidates a changed target, scope or permission", () => {
+  const ctx = custom({ trigger: "ci", mode: "ask" }, true);
+  const rules = listAutomations(ctx.settings, ctx.projects, { me: true, reviews: true, mepro: true });
+  const entries = ruleEntries(rules, ctx.controller.book.rules, [], ctx.projects, {}, "MR");
+  const conflict = entries.find(e => e.key === "conflict")!;
+  const other = { ...ctx, settings: { ...ctx.settings, feedbackModes: { ...ctx.settings.feedbackModes, comments: "off" as const }, meproFlow: "off" as const } };
+  const key = decisionKey(conflict, ctx, false);
+  expect(decisionKey(conflict, other, false)).toBe(key);
+  expect(decisionKey(conflict, ctx, true)).not.toBe(key);
+  expect(decisionKey({ ...conflict, mode: "auto" }, ctx, false)).not.toBe(key);
+  expect(decisionKey(entries[0], ctx, false)).not.toBe(key);
+  expect(decisionKey(conflict, { ...ctx, caps: { ...ctx.caps, gitlab: false } }, false)).not.toBe(key);
+  expect(decisionKey(conflict, { ...ctx, projects: [{ ...project, path: "/other" }] }, false)).not.toBe(key);
+  for (const change of [{ userId: 8 }, { base: "https://other" }, { version: 2 }]) {
+    const controller = { ...ctx.controller, book: { ...ctx.controller.book, ...change } };
+    expect(decisionKey(conflict, { ...ctx, controller }, false)).not.toBe(key);
+  }
+  const own = entries.find(e => e.kind === "own")!;
+  const saved = decisionKey(own, ctx, false);
+  expect(decisionKey(own, other, false)).toBe(saved);
+  const changed = { ...ctx.settings, feedbackModes: { ...ctx.settings.feedbackModes, ci: "auto" as const } };
+  expect(decisionKey(own, { ...ctx, settings: changed }, false)).not.toBe(saved);
+  const flow = custom({ trigger: "taskFlow", mode: "ask" }, true);
+  const card = ruleEntries(rules, flow.controller.book.rules, [], flow.projects, {}, "MR").find(e => e.kind === "own")!;
+  expect(decisionKey(card, flow, false)).not.toBe(decisionKey(card, other, false));
 });

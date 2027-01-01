@@ -128,7 +128,7 @@ A lista de elementos que recebem o hover padrão fica no começo de
 - **Janela** — `.app-window` reserva a última linha para a barra de status.
   A lateral e os cabeçalhos das sessões e de Tarefas ficam sobre `--bg-deep`.
   O título, a área de arraste e os controles da janela ficam fora da moldura.
-- **Moldura compacta** — Em sessões e Tarefas, `.center-panel[data-framed]`
+- **Moldura compacta** — Em sessões, Tarefas e Automações, `.center-panel[data-framed]`
   deixa o contorno para `.workspace-frame`, a partir das abas ou dos filtros.
   Use `--panel`, borda de 1 px, raio `--radius-lg` e folga de 8 px à direita
   e embaixo. O conteúdo rola dentro dos painéis. Preserve o contêiner dos
@@ -144,6 +144,9 @@ A lista de elementos que recebem o hover padrão fica no começo de
   Até 1000 px, a lateral abre sobre a área do trilho e do conteúdo, preservando as
   dimensões da conversa e de Detalhes. Escolher uma sessão recolhe a lateral.
   Esc ou clique fora fecha a sobreposição sem trocar de tarefa.
+  Em Automações, a partir de 800 px, a lateral ocupa sua coluna e respeita a
+  preferência de recolhimento. Ao voltar à sessão compacta, o foco segue para a
+  conversa ou o terminal. Se há um pedido em espera, o destino seguro é o trilho.
 - **Lista de arquivos** e **Detalhes:** mesmas divisórias.
 - **Divisórias:** classe `.splitter`: linha de 1 px, área de pegar de 9 px e
   destaque `--accent` de 3 px no hover. Use `startDrag` de `src/lib/layout.ts`
@@ -577,15 +580,24 @@ A lista de elementos que recebem o hover padrão fica no começo de
   760 px a lista à esquerda vira "Ir para um dos N arquivos". Abaixo de 1200 px
   de janela os Detalhes abrem por cima, e o Esc fecha primeiro eles, depois a
   revisão. "Só você vê" fica sempre à vista.
-- **Automações (`Automations`, `styles/automations.css`):** três abas (Automações, Relatórios
-  na ME e Atividade). Regras agrupadas por assunto (`groups`, em `lib/rulePolicy`): gerais,
-  da pessoa e agendadas usam a mesma `AutomationRow` (ícone do gatilho, o que faz, onde vale,
-  última vez, modo e "…"). O modo é um `.segmented` só com o que aquela regra aceita.
-  O que passa a agir ou deixa outro modo valer confirma na própria linha (`InlineConfirm`:
-  o que muda, limites, um botão), nunca em diálogo; o resto vale no clique. "Última vez" só
-  aparece quando o histórico sabe. Cada assunto da correção automática tem a própria linha e o
-  próprio modo (`feedbackModes`); `SUBJECT`, em `lib/feedback`, diz a qual assunto cada pedido
-  pertence. Quem mostra um pedido usa `modeOf`, nunca um modo solto.
+- **Automações** usa a moldura com abas sublinhadas Regras, Relatórios (ME) e
+  Atividade. Pausa e retomada ficam à direita. Nova regra aparece em Regras.
+  A lista ocupa a moldura e agrupa correções, projetos e revisões e agenda.
+  Cada linha mostra modo, ação, alcance e última atividade atribuível. Cada
+  exceção fica abaixo do padrão correspondente. Um padrão desligado e um
+  grupo recolhido continuam indicando exceções ativas.
+- **Regras** abrem o detalhe ao selecionar uma linha. A lista se compacta
+  enquanto há seleção e dá lugar ao detalhe quando a largura é insuficiente.
+  Lista ou Esc recupera a linha de origem. Mudar o alvo cancela a proposta.
+  Cada assunto tem sua preferência (`feedbackModes`). A movimentação dos
+  cards usa `meproFlow` separadamente. A escolha prepara uma mudança e
+  `InlineConfirm` apresenta alcance, consequências ou retorno ao padrão
+  antes de aplicar. Quando, Onde e Ação ocupam a moldura ao criar ou editar
+  uma regra. O diálogo protege o rascunho. Simular só usa exemplos locais.
+  Criações e cópias começam desligadas. A definição ativa exige desligar
+  antes de editar.
+- **Relatórios** mantém os filtros de cada recorte acima do resultado privado.
+  A atividade só mostra tipo, hora e estado dessas leituras.
 - **Pausar tudo:** a chave fica no Rust (`automation_pause.rs`) e é conferida de novo antes de
   cada efeito. Na tela, `useAutomationPause().held` vale também enquanto a leitura não chegou.
   Automação nova precisa respeitar as duas pontas. A lateral mostra "pausadas".

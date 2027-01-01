@@ -27,6 +27,7 @@ import { failOpening, openingSteps, setStep, type Opening, type OpeningStep, typ
 import { applyActivity, notificationFor, statusLabel } from "./lib/attention";
 import { setUpdateChannel, useUpdateCheck } from "./lib/update";
 import { applyTheme, THEMES } from "./lib/theme";
+import { settingsWrites } from "./lib/settingsWrites";
 import { DEFAULT_SETTINGS, loadArchived, loadProjects, loadSessions, loadSettings, saveArchived, saveProjects, saveSessions, saveSettings, type Settings } from "./lib/storage";
 import { ArchiveScriptError, type ArchiveDecision, addArchived, canArchive, toArchived, type ArchivedSession, type ArchivePlan } from "./lib/archive";
 import { ArchiveSessionDialog } from "./components/ArchiveSessionDialog";
@@ -147,6 +148,10 @@ function restartSession(s: Session): Session {
   };
 }
 
+function sidebarLayout() {
+  return !sidebarOverlay(window.innerWidth) ? "wide" : window.innerWidth >= 800 ? "compact" : "overlay";
+}
+
 function canRestoreFocus() {
   return document.activeElement === document.body && !document.querySelector("dialog[open], [role=dialog], [role=alertdialog], .popover");
 }
@@ -196,6 +201,21 @@ export default function App() {
   const [archived, setArchived] = useState<ArchivedSession[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [writer] = useState(() => settingsWrites(DEFAULT_SETTINGS, saveSettings, setSettings));
+  const [savingSettings, setSavingSettings] = useState<string[]>([]);
+  const [settingsFailures, setSettingsFailures] = useState<string[]>([]);
+  const persist = async (label: string, operation: Promise<void>) => {
+    setSavingSettings(list => [...list, label]);
+    try {
+      await operation;
+    } catch {
+      setSettingsFailures(list => list.includes(label) ? list : [...list, label]);
+    } finally {
+      setSavingSettings(list => list.filter((_, i) => i !== list.indexOf(label)));
+    }
+  };
+  const formSettings = writer.formView();
+  const saveForm = (next: Settings) => { void persist("Configurações", writer.form(next, formSettings)); };
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Seção pedida pelo Ctrl+K; sem pedido, as Configurações abrem em Geral. */
   const [settingsStart, setSettingsStart] = useState<{ section: SettingsSection; n: number }>({ section: "general", n: 0 });
@@ -232,7 +252,11 @@ export default function App() {
     setOverlayRail(true);
     setAutomationsOpen(false);
     // A volta da sobreposição para uma sessão tem tratamento comum após os efeitos do centro.
-    if (overlayOpen && baseView === "sessions" && current) return;
+    if (returnFromSidebar && baseView === "sessions" && current) {
+      // O trilho salvo preserva o botão montado. Libere-o para a sessão recuperar o foco.
+      document.querySelector<HTMLButtonElement>(".sidebar .nav-automations:focus")?.blur();
+      return;
+    }
     requestAnimationFrame(() => {
       if (document.activeElement === document.body && !document.querySelector("dialog[open], [role=alertdialog]")) {
         document.querySelector<HTMLButtonElement>(".sidebar .nav-automations")?.focus();
@@ -540,9 +564,9 @@ export default function App() {
       else if (!st.onboarded) {
         // Quem já usava o app antes da tela de primeiro uso não a vê.
         st = { ...st, onboarded: true };
-        void saveSettings(st);
+        void persist("Configuração inicial", writer.write(() => ({ onboarded: true })));
       }
-      setSettings(st);
+      writer.load(st);
       setSessions(restored);
       setSelectedId(st.resumeMode === "off" ? null : restored.find((s) => s.id === lastSelected)?.id ?? restored[0]?.id ?? null);
       setLoaded(true);
@@ -798,12 +822,7 @@ export default function App() {
   }, []);
 
   /** Muda e salva parte das configurações (integrações, configuração inicial). */
-  const patchSettings = (patch: Partial<Settings>) =>
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      void saveSettings(next);
-      return next;
-    });
+  const patchSettings = (patch: Partial<Settings>) => { void persist("Configurações", writer.write(() => patch)); };
   const onGitlab = (info: TokenInfo | null, url: string) => {
     setConflict(false);
     setLastReader(undefined);
@@ -1897,6 +1916,7 @@ export default function App() {
   const agenda=useRoutineSchedule(mepro,meproAccount,custom.book,incoming.batches,projects,
     JSON.stringify([settings.model,settings.effort,settings.meproUrl,settings.reviewProjects]),pause.held);
   const receipt=agenda.receipt;
+  const [requestedResult, setRequestedResult] = useState<string>();
   const viewResult=(id:string)=>{
     const open=()=>{
       setSettingsOpen(false);
@@ -1906,13 +1926,7 @@ export default function App() {
       setReportStart(({ n }) => ({ n }));
       setAutomationsOpen(true);
       agenda.closeReceipt();
-      requestAnimationFrame(()=>{
-        const details=document.getElementById("result-"+id);
-        if(details instanceof HTMLDetailsElement){
-          details.open=true;
-          details.querySelector("summary")?.focus();
-        }
-      });
+      setRequestedResult(id);
     };
     if(settingsOpen && settingsLeave.current)settingsLeave.current(open);
     else open();
@@ -1979,6 +1993,10 @@ export default function App() {
     // Sem pedido, o anterior não se repete ao voltar.
     setReportStart(({ n }) => ({ ...start, n: start ? n + 1 : n }));
     setAutomationsOpen(true);
+    // Trocar o trilho pela lateral completa substitui o botão de origem.
+    if (document.activeElement?.matches(".nav-automations")) requestAnimationFrame(() => {
+      if (canRestoreFocus()) document.querySelector<HTMLButtonElement>(".sidebar .nav-automations[aria-pressed=true]")?.focus();
+    });
   });
   // Quantos usos do Claude restam hoje: relê ao abrir a página e quando uma análise ou redação avança.
   const spending = JSON.stringify([agenda.jobs.map((j) => [j.id, j.state]), incoming.schedule]);
@@ -2064,10 +2082,12 @@ export default function App() {
   const [savedRail, setSavedRail] = useState(() => loadFlag("sidebarCollapsed"));
   // Na fila, em Tarefas e na tarefa, ganhar espaço sem mudar a escolha para as demais telas.
   const [narrowLists, setNarrowLists] = useState(() => window.innerWidth <= 1140);
-  const [overlayMode, setOverlayMode] = useState(() => sidebarOverlay(window.innerWidth));
+  const [sidebarSize, setSidebarSize] = useState(sidebarLayout);
+  const pinnedAutomations = sidebarSize === "compact" && view === "automations" && !pageOpen;
+  const overlayMode = sidebarSize !== "wide" && !pinnedAutomations;
   const [overlayRail, setOverlayRail] = useState(true);
   useEffect(() => {
-    const resize = () => setOverlayMode(sidebarOverlay(window.innerWidth));
+    const resize = () => setSidebarSize(sidebarLayout());
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
@@ -2556,10 +2576,13 @@ export default function App() {
     onSeen: (id) => setSessions((prev) => prev.map((s) => (s.id === id && s.unseen ? { ...s, unseen: false } : s))),
   };
   const taskPage = view === "sessions" && !pageOpen && !!current;
+  // Ao sair da moldura fixa para uma sessão estreita, dar ao terminal o mesmo
+  // quadro de foco da sobreposição. Com pedido pendente, o trilho é o destino neutro.
+  const returnFromSidebar = overlayOpen || pinnedAutomations;
   const wasOverlayOpen = useRef(false);
   useEffect(() => {
-    const closed = wasOverlayOpen.current && !overlayOpen;
-    wasOverlayOpen.current = overlayOpen;
+    const closed = wasOverlayOpen.current && !returnFromSidebar;
+    wasOverlayOpen.current = returnFromSidebar;
     if (!closed || !overlayMode || !taskPage || anyDialog) return;
     // O xterm agenda o foco no próximo quadro. Um pedido que interrompeu a digitação
     // pode recusá-lo. Nesse caso, voltar à sessão no trilho sem focar nenhuma decisão.
@@ -2568,7 +2591,7 @@ export default function App() {
       document.querySelector<HTMLButtonElement>(".rail-session[aria-current]")?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [overlayOpen, overlayMode, taskPage, anyDialog, selectedId]);
+  }, [returnFromSidebar, overlayMode, taskPage, anyDialog, selectedId]);
   // Ao voltar sem controle focado, deixar o teclado em um destino neutro.
   useEffect(() => {
     if (!taskPage || !selectedId || covered || currentTab !== "agent" || overlayOpen || anyDialog) return;
@@ -2687,6 +2710,8 @@ export default function App() {
   const cardsPage = view === "cards" && !pageOpen;
   const tasksPage = view === "board" && !pageOpen;
   const automationsPage = view === "automations" && !pageOpen;
+  const savingLabel = savingSettings.length ? "Salvando preferências · " + savingSettings.join(" · ") : "";
+  const savingStatus = savingLabel && <div className="settings-write" role="status" title={savingLabel}>{savingLabel}</div>;
   const reviewPage = !!incoming.current && !pageOpen;
   const deliverable = sessions.filter((s) => s.kind !== "maestro");
   const loose = useLooseMrs({ visible: mrsPage, gitlabUrl: settings.gitlabUrl, account: gitlab ? String(gitlab.userId ?? gitlab.username) : null, projects, states: mrs });
@@ -3045,10 +3070,15 @@ export default function App() {
         {request && <RuleRequestDialog session={request.session} name={request.rule.name} instructions={request.rule.instructions}
           project={projects.find(p => p.id === request.session.projectId)?.name ?? "Projeto indisponível"}
           onSubmit={submitRequest} onClose={cancelRequest} />}
+        {!automationsPage && savingStatus}
+        {!!settingsFailures.length && <div className="settings-write" role="alert">
+          <span>Falha ao salvar · {settingsFailures.join(" · ")}. Confira as preferências antes de continuar.</span>
+          <button type="button" className="btn btn-quiet btn-small" onClick={() => setSettingsFailures([])}>Dispensar</button>
+        </div>}
         <main
           className="center-panel"
-          data-framed={inboxPage || tasksPage || cardsPage || (mrsPage && !reviewPage) || (taskPage && !!currentProject) || undefined}
-          data-flush={automationsPage || reviewPage || pageOpen || undefined}
+          data-framed={automationsPage || inboxPage || tasksPage || cardsPage || (mrsPage && !reviewPage) || (taskPage && !!currentProject) || undefined}
+          data-flush={reviewPage || pageOpen || undefined}
         >
           {settingsOpen && (
             <SettingsDialog
@@ -3060,7 +3090,7 @@ export default function App() {
               onAddProject={addProject}
               onAutomations={() => showAutomations()}
               leaveRef={settingsLeave}
-              settings={settings}
+              settings={formSettings}
               gitlab={gitlab ?? null}
               onGitlab={onGitlab}
               jira={jira ?? null}
@@ -3079,10 +3109,7 @@ export default function App() {
               onGithub={onGithub}
               mepro={mepro}
               onMepro={onMepro}
-              onSave={(next) => {
-                setSettings(next);
-                saveSettings(next);
-              }}
+              onSave={saveForm}
               onCancel={() => setSettingsOpen(false)}
               onOnboarding={() => {
                 setSettingsOpen(false);
@@ -3094,11 +3121,8 @@ export default function App() {
           {onboardingOpen && !settingsOpen && (
             <Onboarding
               railOnly={centerRail}
-              settings={settings}
-              onSettings={(next) => {
-                setSettings(next);
-                saveSettings(next);
-              }}
+              settings={formSettings}
+              onSettings={saveForm}
               projects={projects}
               onAddProjects={(paths) => setProjects((prev) => [...prev, ...projectsFromPaths(prev, paths)])}
               gitlab={gitlab ?? null}
@@ -3118,7 +3142,8 @@ export default function App() {
           )}
 
           {/* Continua montada por baixo da revisão: ao voltar, a aba, o relatório e a linha estão onde ficaram. */}
-          {automationsOpen && !pageOpen && <Automations hidden={!automationsPage} railOnly={centerRail} tab={automationsTab} onTab={setAutomationsTab}
+          {automationsOpen && !pageOpen && <Automations savingStatus={automationsPage && savingStatus} hidden={!automationsPage} railOnly={centerRail} tab={automationsTab} onTab={setAutomationsTab}
+            requestedResult={requestedResult} onResultShown={() => setRequestedResult(undefined)}
             pause={pause} agenda={agenda} create={createRule} onCreate={() => setCreateRule(false)}
             custom={{ projects, settings, schedule:incoming.schedule, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
             rules={listAutomations(settings, projects, { me: EDITION.mepro, mepro, reviews: !!(gitlab || github), request: automationRequest })}
@@ -3137,10 +3162,7 @@ export default function App() {
               else if ("inbox" in target) showInbox(target.inbox);
               else { setSelectedId(target.session); setView("sessions"); showAgent(target.session); }
             }}
-            onSave={async (rule, mode) => {
-              await saveSettings({ ...settingsRef.current, ...modePatch(settingsRef.current, rule.id, mode) });
-              setSettings(previous => ({ ...previous, ...modePatch(previous, rule.id, mode) }));
-            }}
+            onSave={(rule, mode) => persist(rule.title, writer.write(current => modePatch(current, rule.id, mode)))}
           />}
           {incoming.current && reviewPage && <ReviewSession
             key={JSON.stringify([incoming.current.id,incoming.current.revision,incoming.current.stale,incoming.historyEpoch])}
