@@ -1,0 +1,80 @@
+.prompt-templates { container: templates / inline-size; }
+.template-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.pref-hub .template-heading .set-group-title { margin: 0; }
+.dialog .template-heading select { width: 225px; min-width: 0; height: 34px; background-color: var(--panel); font-size: 13px; }
+@container settings (max-width: 1020px) {
+  .template-heading { margin-bottom: 12px; }
+}
+.template-pair {
+  --sample-height: clamp(230px, 42vh, 380px);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: calc(var(--space-5) + var(--space-0));
+  row-gap: calc(var(--space-2) + var(--space-0));
+}
+.template-write, .template-read {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 2;
+  min-width: 0;
+}
+.template-pair .prompt-editor-head, .template-caption {
+  min-height: calc(var(--control-xs) + 1px);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.template-pair .prompt-editor-head .prompt-editor-tools { align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.dialog .prompt-templates .template-pair .template-write .prompt-editor-head label[for], .template-caption {
+  margin: 0;
+  color: var(--text);
+  font: 550 var(--text-base)/1.4 var(--font-ui);
+}
+.template-caption small { margin-left: auto; color: var(--muted); font: 400 var(--text-sm)/1.45 var(--font-ui); }
+.template-var {
+  color: var(--text-secondary);
+  background-color: var(--raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font: var(--text-sm)/1.5 var(--font-mono);
+  padding: var(--space-0) var(--space-1);
+  cursor: pointer;
+}
+.template-var:hover { background-image: linear-gradient(var(--hover), var(--hover)); color: var(--accent); }
+.template-var:active { background-image: linear-gradient(var(--pressed), var(--pressed)); }
+.template-pair:has([data-expanded]) { --sample-height: max(420px, 60vh); }
+.dialog .template-write textarea.prompt-editor-text, .template-sample {
+  width: 100%;
+  height: var(--sample-height);
+  padding: var(--space-4);
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  font: 400 var(--text-base)/1.65 var(--font-ui);
+  color: var(--text);
+  background: var(--bg-deep);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  user-select: text;
+}
+.template-pair .template-sample { border-color: var(--border); background: var(--raised); color: var(--text-secondary); }
+.template-sample mark { background: var(--selected); color: var(--accent); padding: 1px var(--space-0); border-radius: var(--radius-xs); }
+.template-actions .link-btn:disabled { color: var(--muted); cursor: default; }
+.template-save { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+
+@container session-panel (max-width: 1020px) {
+  .template-pair { column-gap: var(--space-4); --sample-height: 260px; }
+  .dialog .template-write textarea.prompt-editor-text, .template-sample {
+    font-size: var(--text-md);
+    line-height: 1.55;
+    padding: var(--space-3);
+  }
+}
+
+/* O editor também pode ter menos espaço que a moldura da página. */
+@container templates (max-width: 800px) {
+  .template-pair { grid-template-columns: minmax(0, 1fr); --sample-height: 260px; }
+  .template-read { margin-top: var(--space-2); --sample-height: 260px; }
+}

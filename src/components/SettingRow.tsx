@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 /** Grupo de configurações: título opcional e uma linha por configuração. */
-export function Group(p: { title?: string; children: ReactNode }) {
+export function Group(p: { title?: ReactNode; children: ReactNode }) {
   return (
     <section className="set-group">
       {p.title && <h3 className="set-group-title">{p.title}</h3>}
@@ -12,6 +12,7 @@ export function Group(p: { title?: string; children: ReactNode }) {
 
 type RowProps = {
   label: ReactNode;
+  icon?: ReactNode;
   /** À vista, só o que muda a escolha; o resto vai em `tip`. */
   hint?: ReactNode;
   /** Dica de mouse do nome. */
@@ -31,6 +32,7 @@ export function Row(p: RowProps) {
   return (
     <div className="set-item">
       <div className={`set-row${p.stack ? " stack" : ""}`}>
+        {p.icon}
         <div className="set-text">
           {p.htmlFor ? (
             <label className="set-label" htmlFor={p.htmlFor} {...tip}>

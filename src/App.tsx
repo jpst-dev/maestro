@@ -1977,17 +1977,35 @@ export default function App() {
     else go();
   };
   /** Abre as Configurações na seção pedida, também com elas já abertas em outra. */
-  const openSettings = (section: SettingsSection = "general") => leaveSettings(() => {
-    setSettingsStart(({ n }) => ({ section, n: n + 1 }));
-    setSettingsOpen(true);
-  });
+  const settingsOrigin = useRef<HTMLElement | null>(null);
+  const openSettings = (section: SettingsSection = "general") => {
+    const open = () => {
+      setSettingsStart(({ n }) => ({ section, n: n + 1 }));
+      setSettingsOpen(true);
+    };
+    if (settingsOpen) open();
+    else {
+      settingsOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      leaveSettings(open);
+    }
+  };
+  const closeSettings = () => {
+    setSettingsOpen(false);
+    const trigger = settingsOrigin.current;
+    requestAnimationFrame(() => {
+      if (document.querySelector(".pref-hub, dialog[open]")) return;
+      if (trigger?.isConnected && trigger.getClientRects().length && !trigger.closest("[inert], .xterm")) trigger.focus();
+      else document.querySelector<HTMLButtonElement>('.statusbar [aria-label="Configurações"]')?.focus();
+    });
+  };
   const openReview = (target: string | ReviewTarget) => {
     setLastReview(typeof target === "string" ? target : target.review);
     leaveSettings(() => focusReview(target));
   };
   /** Abre uma página no lugar da tarefa. */
   const showPage = (page: "inbox" | "mrs" | "cards" | "board") => leaveSettings(() => setView(page));
-  const showAutomations = (tab: AutomationsTab = "rules", start?: Omit<typeof reportStart, "n">) => leaveSettings(() => {
+  const showAutomations = (tab: AutomationsTab = "rules", start?: Omit<typeof reportStart, "n">, afterOpen?: () => void) => leaveSettings(() => {
+    afterOpen?.();
     setReviewRoute(null);
     setAutomationsTab(tab);
     // Sem pedido, o anterior não se repete ao voltar.
@@ -2900,8 +2918,8 @@ export default function App() {
       { id: "mrs", label: mrsTitle, icon: <Brand of={mrsMark} />, run: () => showPage("mrs") },
       ...(hasCards ? [{ id: "cards", label: cardsTitle, icon: mark, run: openCards }] : []),
       { id: "automations", label: "Automações", icon: <AutomationIcon />, run: () => showAutomations() },
-      { id: "new-automation", label: "Nova automação", icon: <PlusIcon />, quiet: true, run: () => { showAutomations(); setCreateRule(true); } },
-      ...(pause.paused === undefined ? [] : [{ id: "pause", label: pause.paused ? "Retomar automações" : "Pausar automações", icon: pause.paused ? <PlayIcon /> : <PauseIcon />, quiet: !pause.paused, run: () => { showAutomations(); void pause.set(!pause.paused); } }]),
+      { id: "new-automation", label: "Nova automação", icon: <PlusIcon />, quiet: true, run: () => showAutomations("rules", undefined, () => setCreateRule(true)) },
+      ...(pause.paused === undefined ? [] : [{ id: "pause", label: pause.paused ? "Retomar automações" : "Pausar automações", icon: pause.paused ? <PlayIcon /> : <PauseIcon />, quiet: !pause.paused, run: () => showAutomations("rules", undefined, () => void pause.set(!pause.paused)) }]),
       ...(EDITION.mepro ? (Object.keys(REPORTS) as FixedReport["kind"][]).map((kind) => ({ id: `report-${kind}`, label: `Relatório: ${REPORTS[kind]}`, icon: <ReportIcon />, quiet: true, run: () => showAutomations("reports", { kind }) })) : []),
       { id: "archived", label: "Tarefas arquivadas", icon: <ArchiveIcon />, run: () => { showPage("board"); setArchivedSignal((n) => n + 1); } },
       { id: "settings", label: "Configurações", icon: <GearIcon />, run: () => openSettings() },
@@ -3077,12 +3095,13 @@ export default function App() {
         </div>}
         <main
           className="center-panel"
-          data-framed={automationsPage || inboxPage || tasksPage || cardsPage || (mrsPage && !reviewPage) || (taskPage && !!currentProject) || undefined}
-          data-flush={reviewPage || pageOpen || undefined}
+          data-framed={settingsOpen || automationsPage || inboxPage || tasksPage || cardsPage || (mrsPage && !reviewPage) || (taskPage && !!currentProject) || undefined}
+          data-flush={reviewPage || (onboardingOpen && !settingsOpen) || undefined}
         >
           {settingsOpen && (
             <SettingsDialog
-              key={settingsStart.n}
+              requestKey={settingsStart.n}
+              onMrs={() => showPage("mrs")}
               start={settingsStart.section}
               railOnly={centerRail}
               projects={projects}
@@ -3110,7 +3129,7 @@ export default function App() {
               mepro={mepro}
               onMepro={onMepro}
               onSave={saveForm}
-              onCancel={() => setSettingsOpen(false)}
+              onCancel={closeSettings}
               onOnboarding={() => {
                 setSettingsOpen(false);
                 setOnboardingOpen(true);
@@ -3142,7 +3161,7 @@ export default function App() {
           )}
 
           {/* Continua montada por baixo da revisão: ao voltar, a aba, o relatório e a linha estão onde ficaram. */}
-          {automationsOpen && !pageOpen && <Automations savingStatus={automationsPage && savingStatus} hidden={!automationsPage} railOnly={centerRail} tab={automationsTab} onTab={setAutomationsTab}
+          {automationsOpen && !onboardingOpen && <Automations savingStatus={automationsPage && savingStatus} hidden={!automationsPage} railOnly={centerRail} tab={automationsTab} onTab={setAutomationsTab}
             requestedResult={requestedResult} onResultShown={() => setRequestedResult(undefined)}
             pause={pause} agenda={agenda} create={createRule} onCreate={() => setCreateRule(false)}
             custom={{ projects, settings, schedule:incoming.schedule, controller:custom, caps:{me:EDITION.mepro, mepro, gitlab:!!custom.book?.userId, reviewProjects:incoming.selected} }}
@@ -3904,7 +3923,9 @@ export default function App() {
 
   return (
     <div className="app-window">
-      <StatusBar sessions={sessions} onSettings={() => setSettingsOpen(true)} />
+      <StatusBar sessions={sessions} settingsOpen={settingsOpen}
+        onSettings={() => settingsOpen ? settingsLeave.current?.(closeSettings) : openSettings()}
+        beforeInstall={install => settingsOpen ? settingsLeave.current?.(install) : install()} />
       {app}
     </div>
   );

@@ -69,11 +69,31 @@ export const saveProblem = (draft: string): string | null =>
   draft.trim() ? null : "Um modelo vazio não pode ser salvo. Para voltar ao texto do app, use Restaurar padrão.";
 
 /** Rascunho de uma origem: o texto na tela, o arquivo em que ele se baseia e o conflito pendente. */
-export type TemplateEdit = { origin: PromptKind; draft: string; base: TemplateState; conflict: TemplateState | null };
+export type TemplateEdit = {
+  origin: PromptKind;
+  draft: string;
+  base: TemplateState;
+  conflict: TemplateState | null;
+  // A pessoa voltou a editar depois de confirmar a restauração desta origem.
+  resetDraft?: "pending" | "conflict";
+};
 
 export const openTemplate = (origin: PromptKind, state: TemplateState): TemplateEdit => ({ origin, draft: savedTemplate(origin, state), base: state, conflict: null });
 
-export const editDirty = (e: TemplateEdit): boolean => e.draft !== savedTemplate(e.origin, e.base);
+export function editDirty(e: TemplateEdit): boolean {
+  if (e.resetDraft === "pending") return true;
+  const saved = e.resetDraft === "conflict" && e.conflict ? e.conflict : e.base;
+  return e.draft !== savedTemplate(e.origin, saved);
+}
+
+/** Termina a espera de uma restauração sem apagar a edição feita depois do pedido. */
+export function finishResetDraft(e: TemplateEdit, conflict = e.conflict): TemplateEdit {
+  if (conflict) {
+    if (!conflict.error && e.draft === savedTemplate(e.origin, conflict)) return openTemplate(e.origin, conflict);
+    return { ...e, conflict, resetDraft: "conflict" };
+  }
+  return { ...openTemplate(e.origin, e.base), draft: e.draft };
+}
 
 /**
  * O arquivo foi lido de novo (a janela voltou a ter foco, ou a gravação achou
@@ -81,7 +101,13 @@ export const editDirty = (e: TemplateEdit): boolean => e.draft !== savedTemplate
  * fica intacto e o conflito espera a decisão da pessoa.
  */
 export function refreshTemplate(e: TemplateEdit, fresh: TemplateState): TemplateEdit {
-  if (fresh.version === e.base.version && fresh.error === e.base.error) return e.conflict ? { ...e, conflict: null } : e;
+  if (e.resetDraft === "conflict") {
+    if (fresh.version === e.base.version && fresh.error === e.base.error) return finishResetDraft(e, null);
+    if (editDirty(e)) return finishResetDraft(e, fresh);
+  }
+  if (fresh.version === e.base.version && fresh.error === e.base.error) {
+    return e.conflict ? { ...e, conflict: null } : e;
+  }
   if (!editDirty(e)) return openTemplate(e.origin, fresh);
   return { ...e, conflict: fresh };
 }
@@ -99,21 +125,29 @@ const absentState: TemplateState = { text: null, version: ABSENT, error: null };
 export function afterSave(e: TemplateEdit, saved: string, out: TemplateOutcome): { edit: TemplateEdit; state: TemplateState; ok: boolean } {
   if (out.status === "done") {
     const state = { text: saved, version: out.version, error: null };
-    return { edit: { ...e, base: state, conflict: null }, state, ok: true };
+    return { edit: { ...openTemplate(e.origin, state), draft: e.draft }, state, ok: true };
   }
   const state = { text: out.text, version: out.version, error: out.error ?? null };
   return { edit: refreshTemplate(e, state), state, ok: false };
 }
 
 /**
- * Resultado de restaurar o padrão. Feito: o arquivo some e o rascunho volta ao
- * padrão do app. Conflito: nada foi apagado; com rascunho, ele fica e o
- * conflito aparece; sem rascunho, a tela passa a mostrar o arquivo atual.
+ * A confirmação de restauração só descarta o texto visto naquele instante.
+ * Digitar ou inserir uma variável depois preserva a nova edição, mesmo se
+ * ela coincidir com o texto anterior.
  */
-export function afterReset(e: TemplateEdit, out: TemplateOutcome): { edit: TemplateEdit; state: TemplateState; ok: boolean } {
-  if (out.status === "done") return { edit: openTemplate(e.origin, absentState), state: absentState, ok: true };
+export function afterReset(e: TemplateEdit, out: TemplateOutcome, fresh?: TemplateState): { edit: TemplateEdit; state: TemplateState; ok: boolean } {
+  const keepDraft = e.resetDraft === "pending";
+  if (out.status === "done") {
+    if (fresh && (fresh.version !== ABSENT || fresh.error)) {
+      const edit = keepDraft ? finishResetDraft(e, fresh) : openTemplate(e.origin, fresh);
+      return { edit, state: fresh, ok: true };
+    }
+    const edit = openTemplate(e.origin, absentState);
+    return { edit: keepDraft ? { ...edit, draft: e.draft } : edit, state: absentState, ok: true };
+  }
   const state = { text: out.text, version: out.version, error: out.error ?? null };
-  return { edit: refreshTemplate(e, state), state, ok: false };
+  return { edit: keepDraft ? finishResetDraft(e, state) : refreshTemplate(e, state), state, ok: false };
 }
 
 /** Recarregar o arquivo: descarta o rascunho e mostra o que está no disco. */

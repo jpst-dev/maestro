@@ -794,7 +794,7 @@ const scenes = {
       await t.idle();
       await box.fill("Rascunho guardado");
       await t.button("Configurações").click();
-      await page.locator(".settings-nav").getByRole("button", { name: "Prompts", exact: true }).click();
+      await page.locator(".settings-nav").getByRole("tab", { name: "Prompts", exact: true }).click();
       const editor = page.locator("#template-text");
       await editor.fill("Antes do pedido");
       if (await page.locator(".sidebar[data-collapsed]").count()) await t.button("Mostrar a barra lateral").click();
@@ -987,7 +987,7 @@ const scenes = {
       if (editing) {
         if (await page.locator(".app[data-sidebar-overlay]").count()) await t.button("Recolher a barra lateral").click();
         await t.button("Configurações").click();
-        await page.locator(".settings-nav").getByRole("button", { name: "Prompts", exact: true }).click();
+        await page.locator(".settings-nav").getByRole("tab", { name: "Prompts", exact: true }).click();
         await editor.fill("Texto meu ainda sem salvar");
       }
       if (mode === "leave") {

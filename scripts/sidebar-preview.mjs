@@ -674,7 +674,8 @@ try {
   await page.locator(".settings-nav button").first().focus();
   await page.keyboard.press("Escape");
   await page.locator(".settings-nav").waitFor({ state: "hidden" });
-  await page.locator(".session-area .xterm-helper-textarea:focus").waitFor({ state: "attached" });
+  // Mesmo saindo das abas, o foco volta ao botão que abriu as Configurações.
+  await settings.and(page.locator(":focus")).waitFor();
   console.log("Status bar and rail OK");
 
   await page.setViewportSize({ width: 900, height: 600 });
@@ -693,7 +694,7 @@ try {
 
   // O aviso de saída fica no centro da tela, que precisa voltar a receber foco.
   await settings.click();
-  await page.locator(".settings-nav").getByRole("button", { name: "Prompts", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("tab", { name: "Prompts", exact: true }).click();
   const template = page.locator("#template-text");
   await template.fill("Texto ainda não salvo");
   await showSidebar();
