@@ -22,9 +22,13 @@ it("tem o cabeçalho das páginas, com Voltar, e as sete seções do guia", () =
   expect(html).toMatch(/<h1[^>]*>Configurações<\/h1>/);
   expect(html).toContain('aria-label="Voltar"');
   expect(SECTIONS.map(([, label]) => label)).toEqual(["Geral", "Agentes e perfis", "Prompts", "Projetos e worktrees", "Conexões", "Atalhos", "Suporte"]);
-  for (const [, label] of SECTIONS) expect(nav(html)).toContain(label);
-  expect(html).toContain("<h2>Geral</h2>");
-  expect(html).toContain("Vale na hora, no app inteiro.");
+  for (const [id, label] of SECTIONS) expect(nav(html)).toContain(id === "projects" ? "Projetos" : label);
+  expect(nav(html)).toContain('role="tablist"');
+  expect(nav(html).match(/role="tab"/g)).toHaveLength(7);
+  expect(nav(html).match(/aria-selected="true"/g)).toHaveLength(1);
+  expect(html).toContain('role="tabpanel"');
+  expect(html).toContain('aria-label="Buscar ajuste"');
+  expect(html).toContain('Abertura e sessões');
 });
 
 it("Geral junta tema, avisos e onde a tarefa nova abre", () => {
@@ -49,10 +53,14 @@ it("os modos de correção e de status do card ficam só em Automações, com o 
 it("Agentes e perfis mostra os padrões e uma linha por perfil", () => {
   const html = show("agents");
   expect(html).toContain('id="default-model"');
-  expect(html).toContain('id="maestro-model"');
+  expect(html.includes('id="maestro-model"')).toBe(EDITION.mepro || !!DEFAULT_SETTINGS.meproUrl);
+  expect(show("agents", { settings: { ...DEFAULT_SETTINGS, meproUrl: "https://example.test" } })).toContain('id="maestro-model"');
   expect(html.includes('id="codex-model"')).toBe(!!EDITION.codex);
   for (const p of DEFAULT_SETTINGS.agentProfiles) expect(html).toContain(`aria-label="Editar o perfil ${p.name}"`);
   expect(html).toContain("Novo perfil");
+  expect(html).toContain('id="advanced-args"');
+  expect(html).toContain('aria-label="Argumentos extras"');
+  expect(html.includes('id="codex-args"')).toBe(EDITION.codex);
   // Fechados: o texto do perfil só aparece ao editar.
   expect(html).not.toContain('id="profile-instructions"');
 });
@@ -64,12 +72,14 @@ it("Projetos e worktrees lista os projetos, com caminho e Editar, e a pasta das 
   expect(html).toContain('aria-label="Editar o projeto loja-web"');
   expect(html).toContain("Adicionar projetos");
   expect(html).toContain('id="wt-template"');
+  expect(html).toContain('worktree-example');
   expect(show("projects", { projects: [] })).toContain("Nenhum projeto ainda");
 });
 
 it("Conexões diz o estado de cada serviço", () => {
   const html = show("connections", { gitlab: { username: "ana", name: "Ana", scopes: ["api"], expiresAt: null } });
   expect(html).toContain("@ana");
+  expect(html).toMatch(/id="int-gitlab-body"[^>]*>[\s\S]*@ana[\s\S]*Desconectar/);
   expect(html).toContain("Não conectado");
   expect(html.includes('id="int-mepro"')).toBe(EDITION.mepro || !!DEFAULT_SETTINGS.meproUrl);
 });

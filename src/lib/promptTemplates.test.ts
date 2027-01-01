@@ -144,6 +144,63 @@ describe("gravar e restaurar", () => {
     expect(r.edit).toEqual(openTemplate("jira", absent));
   });
 
+  it("restaurar só descarta a edição confirmada e atualiza a base do novo rascunho", () => {
+    const late = { ...edited, draft: "Texto novo {chave}", conflict: file("Outra versão", "v2") };
+    const r = afterReset({ ...late, resetDraft: "pending" }, { status: "done", version: ABSENT });
+    expect(r.edit).toEqual({ ...openTemplate("jira", absent), draft: late.draft });
+    expect(editDirty(r.edit)).toBe(true);
+    expect(afterSave(r.edit, late.draft, { status: "done", version: "v3" }).edit.base).toEqual(file(late.draft, "v3"));
+  });
+
+  it("preserva uma edição posterior mesmo se a pessoa voltou ao texto antes salvo", () => {
+    const same = openTemplate("jira", file("Do app", "v1"));
+    const r = afterReset({ ...same, resetDraft: "pending" }, { status: "done", version: ABSENT });
+    expect(r.edit.draft).toBe("Do app");
+    expect(editDirty(r.edit)).toBe(true);
+    const conflict = afterReset({ ...same, resetDraft: "pending" }, { status: "conflict", text: "Externo", version: "v2" });
+    expect(conflict.edit).toMatchObject({ draft: "Do app", conflict: file("Externo", "v2") });
+    expect(editDirty(conflict.edit)).toBe(true);
+    expect(refreshTemplate(conflict.edit, file("Externo", "v2")).draft).toBe("Do app");
+    expect(editDirty(reloadTemplate(conflict.edit))).toBe(false);
+  });
+
+  it("protege a redigitação contra releitura e saída enquanto a restauração está pendente", () => {
+    const pending = { ...openTemplate("jira", file("Anterior", "v1")), resetDraft: "pending" as const };
+    expect(editDirty(pending)).toBe(true);
+    const reread = refreshTemplate(pending, absent);
+    expect(reread.draft).toBe("Anterior");
+    expect(editDirty(reread)).toBe(true);
+    const result = afterReset(reread, { status: "done", version: ABSENT });
+    expect(result.edit).toEqual({ ...openTemplate("jira", absent), draft: "Anterior" });
+    expect(editDirty({ ...result.edit, draft: defaultTemplate("jira") })).toBe(false);
+  });
+
+  it("encerra a proteção quando o texto redigitado coincide com o arquivo encontrado", () => {
+    const pending = { ...openTemplate("jira", file("Anterior", "v1")), resetDraft: "pending" as const };
+    const result = afterReset(pending, { status: "conflict", text: "Anterior", version: "v2" });
+    expect(result.edit).toEqual(openTemplate("jira", file("Anterior", "v2")));
+    expect(editDirty(result.edit)).toBe(false);
+  });
+
+  it("encerra o conflito pós-restauração já na primeira releitura válida que coincide", () => {
+    const pending = { ...edited, resetDraft: "pending" as const };
+    const conflict = afterReset(pending, { status: "conflict", text: "Outro", version: "v2" }).edit;
+    expect(refreshTemplate(conflict, file(null, "v3", "erro")).draft).toBe(edited.draft);
+    const matching = file(edited.draft, "v4");
+    expect(refreshTemplate(conflict, matching)).toEqual(openTemplate("jira", matching));
+  });
+
+  it("reconcilia a restauração com o arquivo encontrado na conferência final", () => {
+    const fresh = file("Novo externo", "v3");
+    const done = { status: "done" as const, version: ABSENT };
+    const clean = afterReset(edited, done, fresh);
+    expect(clean.state).toEqual(fresh);
+    expect(clean.edit).toEqual(openTemplate("jira", fresh));
+    const late = afterReset({ ...edited, resetDraft: "pending" }, done, fresh);
+    expect(late.edit).toMatchObject({ draft: edited.draft, conflict: fresh });
+    expect(editDirty(late.edit)).toBe(true);
+  });
+
   it("conflito ao restaurar: nada é apagado; sem rascunho, a tela mostra o arquivo atual", () => {
     const clean = openTemplate("jira", file("Do app", "v1"));
     const r = afterReset(clean, { status: "conflict", text: "De fora", version: "v9" });

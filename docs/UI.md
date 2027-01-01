@@ -605,16 +605,14 @@ A lista de elementos que recebem o hover padrão fica no começo de
   Precisa de você. Não decide nada ali.
 - **Diálogos longos:** dividir em seções com `segmented` em vez de rolar.
   16 px entre grupos de campos.
-- **Configurações (`SettingsDialog`, `SettingRow`, `styles/settings.css`):** página com
-  o cabeçalho das outras (Voltar ao lado do título, ou Esc) e sete seções à esquerda:
-  Geral, Agentes e perfis, Prompts, Projetos e worktrees, Conexões, Atalhos, Suporte.
-  Cada mudança salva na hora; só Prompts tem Salvar, e sair de lá com texto não salvo
-  pergunta antes. Quem precisa de uma conexão abre direto em Conexões (`openSettings`).
-- **Linha de configuração (`Row`):** nome à esquerda, controle à direita, só um traço
-  embaixo, sem cartão. `hint` é para o que muda a escolha; o resto vai em `tip`. O que
-  precisa de formulário (perfil, conexão, relato) abre embaixo da própria linha, no
-  botão que vira "Fechar". O modo de uma automação nunca se repete aqui: a linha leva a
-  Automações.
+- **Configurações (`SettingsDialog`, `SettingRow`, `styles/settings.css`)** usa a moldura das páginas,
+  com Voltar, a lateral do Maestro e sete abas com traço. A busca local por / leva à linha ou à
+  origem do prompt. Esc resolve primeiro o painel ou a busca. Voltar e a engrenagem protegem
+  rascunhos. Regras permanecem em Automações.
+- **Linha de configuração (`Row`)** alinha nome e controle, com divisória e efeito explícito.
+  Tema muda na hora. Padrões valem nas próximas aberturas. Perfis têm salvamento automático.
+  Prompts exigem Salvar, com prévia fictícia ao lado ou abaixo em largura reduzida.
+  Perfis, conexões e relatos abrem um painel temporário com retorno de foco.
 - **Configuração inicial (`Onboarding`):** mesma página das Configurações, com as etapas
   no menu e as ações no rodapé. O botão principal fica sempre à vista, à direita. Um
   botão só é explicado quando está na tela.

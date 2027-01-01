@@ -133,8 +133,12 @@ try {
     assert(await nav.and(button("Automações")).isVisible());
     await button("Configurações").click();
     // As Configurações não repetem o modo: levam até aqui.
-    await page.locator(".settings-nav").getByRole("button", { name: "Agentes e perfis" }).click();
+    await page.locator(".settings-nav").getByRole("tab", { name: "Agentes e perfis" }).click();
     await button("Ver Automações").click();
+    // A página segue montada enquanto as Configurações cobrem o detalhe.
+    await detail.waitFor();
+    assert.equal(await page.locator(".auto-line[aria-current=true]").getAttribute("id"), me ? "entry-status" : "entry-comments");
+    await back();
     await rules.first().waitFor();
     assert.deepEqual(await pressed(comments), ["Desligada"]);
     await confirm(comments,"Perguntar");

@@ -1,7 +1,13 @@
 import { readProfiles } from "../lib/agentProfiles";
 import { AgentProfiles } from "./AgentProfiles";
 import { PromptTemplates, type LeaveGuard } from "./PromptTemplates";
-import { useEffect, useRef, useState } from "react";
+import { Brand, MeMark } from "./Brand";
+import { SettingsSheet } from "./SettingsSheet";
+import { CommitExample, WorktreeExample } from "./SettingsExamples";
+import { findSettings, settingsIndex, type SettingTarget } from "../lib/settingsSearch";
+import type { PromptKind } from "../lib/promptTemplates";
+import { Bot, Workflow, ShieldCheck, ChevronRight, X, Search, PanelsTopLeft, SquareTerminal, Bell, Monitor, GitBranch } from "lucide-react";
+import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState } from "react";
 import { RESUME_MODES, type ResumeMode } from "../lib/restore";
 import type { Settings } from "../lib/storage";
 import type { Project } from "../types";
@@ -32,6 +38,8 @@ type Props = {
   leaveRef?: React.MutableRefObject<LeaveGuard | null>;
   /** Seção em que as Configurações abrem. */
   start?: Section;
+  requestKey?: number;
+  onMrs?: () => void;
   settings: Settings;
   /** Barra lateral recolhida (cabeçalho da página). */
   railOnly: boolean;
@@ -95,18 +103,18 @@ export const SECTIONS: [Section, string, () => React.ReactElement][] = [
   ["support", "Suporte", SupportIcon],
 ];
 
-/** Uma linha sob o título de cada seção: para que serve e quando a mudança vale. É o único lugar que diz isso. */
-const SECTION_NOTE: Record<Section, string> = {
-  general: "Vale na hora, no app inteiro.",
-  agents: "Vale para as tarefas novas. As abertas continuam como estão.",
-  prompts: "O texto que abre cada tarefa nova. Só muda ao clicar em Salvar.",
-  projects: "Vale para as worktrees novas.",
-  connections: "Conecte só o que você usa. Os tokens ficam no cofre do sistema, nunca em arquivo.",
-  shortcuts: "Valem também com o cursor no terminal.",
-  support: "Nada é enviado pelo app: você confere, copia e compartilha.",
-};
+const ConnectionSheets = createContext(false);
+const targetId = (hit: SettingTarget) => [hit.section, hit.item, hit.service, hit.id].join(":");
+const shortcutGroups = [
+  ["Tarefas e busca", [0, 1, 5, 6, 7]],
+  ["Sessões e terminal", [4, 3, 9, 10, 14, 2]],
+  ["Navegação", [8, 11, 12, 13]],
+] as const;
+const shortcuts = [...SHORTCUTS.map(([key, label]) => [shortcutLabel(key), label]), ...FIXED_SHORTCUTS]
+  .map(([keys, title], index) => ({ keys, title, id: "shortcut-" + index }));
 
-export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef, start = "general", railOnly, projects, onEditProject, onAddProject, onAutomations }: Props) {
+export function SettingsDialog({ requestKey, onMrs, settings, gitlab, onGitlab, jira, onJira, github, onGithub, teamcity, onTeamcity, jenkins, onJenkins, mepro, onMepro, onSave, onCancel, onOnboarding, leaveRef, start = "general", railOnly, projects, onEditProject, onAddProject, onAutomations }: Props) {
+  const hasMepro = EDITION.mepro || !!settings.meproUrl;
   const [section, setSection] = useState<Section>(start);
   const [agentProfiles, setAgentProfiles] = useState(settings.agentProfiles);
   const [theme, setTheme] = useState(settings.theme);
@@ -153,8 +161,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   const keySourceField = (
     <>
       <label htmlFor="key-source">Uma chave solta (ex.: ABC-123) em Nova tarefa é</label>
-      <select id="key-source" value={keySource} onChange={(e) => setKeySource(e.target.value as "mepro" | "jira")}>
-        <option value="mepro">Card do ME.PRO</option>
+      <select id="key-source" disabled={!hasMepro} value={hasMepro ? keySource : "jira"} onChange={(e) => setKeySource(e.target.value as "mepro" | "jira")}>
+        {hasMepro && <option value="mepro">Card do ME.PRO</option>}
         <option value="jira">Issue do Jira</option>
       </select>
     </>
@@ -207,34 +215,114 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
   }, [theme, agentProfiles, claudeArgs, codexArgs, codexModel, codexEffort, codexHookTrust, model, effort, permissionMode, maestroModel, maestroEffort, meproUrl, teamTag, worktreeTemplate, gitlabUrl, githubUrl, jiraUrl, keySource, mcp, resumeMode, notify, defaultView, updateChannel]);
   // Prompts tem Salvar explícito: sair de lá com alterações pede a decisão antes.
   const promptGuard = useRef<LeaveGuard | null>(null);
+  const [query, setQuery] = useState("");
+  const [target, setTarget] = useState<SettingTarget | null>(null);
+  const [promptRequest, setPromptRequest] = useState<{ origin: PromptKind }>();
+  const [reportPending, setReportPending] = useState(false);
+  const [exitReport, setExitReport] = useState<{ proceed: () => void }>();
+  const search = useRef<HTMLInputElement>(null);
+  const content = useRef<HTMLFormElement>(null);
+  const tabs = useRef<HTMLElement>(null);
+  const searching = !!query.trim();
+  const entries = settingsIndex({
+    edition: EDITION, hasMeproUrl: !!settings.meproUrl, jiraConnected: !!jira,
+    projects, profiles: agentProfiles, shortcuts,
+  });
+  const results = findSettings(entries, query);
+  const focusTab = (id: Section) => tabs.current?.querySelector<HTMLButtonElement>("#pref-" + id)?.focus();
+  const clearSearch = () => {
+    setQuery("");
+    search.current?.focus();
+  };
   const leave = (proceed: () => void) => {
+    setQuery("");
     if (section === "prompts" && promptGuard.current) return promptGuard.current(proceed);
     proceed();
     return true;
   };
-  // Quem fecha as Configurações por fora (ex.: o botão "precisam de você") passa pela mesma pergunta.
-  useEffect(() => {
-    if (!leaveRef) return;
-    leaveRef.current = proceed => leave(() => { flushChanges(); proceed(); });
-    return () => {
-      leaveRef.current = null;
-    };
-  });
   const flushChanges = () => {
     if (timer.current === undefined) return;
     window.clearTimeout(timer.current);
     timer.current = undefined;
     onSave(buildRef.current());
   };
-  const back = () => leave(() => {
-    flushChanges();
-    onCancel();
+  const exit = (proceed: () => void) => {
+    const finish = () => leave(() => { flushChanges(); proceed(); });
+    if (!reportPending) return finish();
+    setExitReport({ proceed: finish });
+    return false;
+  };
+  const back = () => exit(onCancel);
+  useLayoutEffect(() => {
+    if (!leaveRef) return;
+    leaveRef.current = exit;
+    return () => { leaveRef.current = null; };
   });
-  // Esc volta, como fechava o diálogo.
+  const choose = (id: Section, hit?: SettingTarget) => {
+    const go = () => {
+      const panel = hit?.id === "claude-args" || hit?.id === "codex-args" ? "arguments" : hit?.service;
+      // O resultado clicado desaparece. O diálogo deve devolver o foco à busca.
+      if (panel) search.current?.focus();
+      setQuery("");
+      setSection(id);
+      setOpen(panel ?? null);
+      setTarget(hit ?? null);
+      setPromptRequest(hit?.origin ? { origin: hit.origin } : undefined);
+      if (!hit) focusTab(id);
+      if (content.current) content.current.scrollTop = 0;
+    };
+    if (section === id) go();
+    else leave(go);
+  };
+  useLayoutEffect(() => { focusTab(start); }, []);
+  const lastStart = useRef(requestKey);
+  useLayoutEffect(() => {
+    if (lastStart.current === requestKey) return;
+    lastStart.current = requestKey;
+    choose(start);
+  }, [requestKey]);
+  useLayoutEffect(() => {
+    if (!target || target.origin || section !== target.section) return;
+    const hit = entries.find(e => targetId(e) === targetId(target));
+    setTarget(null);
+    if (!hit) { focusTab(section); return; }
+    const id = hit.item ? hit.item + "-" + hit.id : hit.service === hit.id ? "int-" + hit.id : hit.id;
+    const root = content.current!;
+    const el = id === "theme" ? root.querySelector<HTMLElement>('input[name="theme"]:checked')
+      : id === "default-view" ? root.querySelector<HTMLElement>(".segmented [aria-pressed=true]")
+      : document.getElementById(id);
+    if (!el || !root.contains(el)) { focusTab(section); return; }
+    const details = id === "privacy" ? el.querySelector("details") : el.closest("details");
+    if (details) details.open = true;
+    const field = hit.service === hit.id ? document.getElementById(id + "-body")
+      : el instanceof HTMLSelectElement && el.disabled ? el.closest("details")?.querySelector("summary") : el;
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: "nearest" });
+    const row = field?.closest<HTMLElement>(".set-row, .pref-line, .theme-option, .integration-body, .shortcut-row, details") ?? field;
+    if (row && field) {
+      row.dataset.found = "";
+      field.addEventListener("blur", () => delete row.dataset.found, { once: true });
+    }
+  }, [target, section]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Uma janela aberta por cima (Editar projeto) ou uma pergunta da própria seção ficam com o Esc.
-      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]") && !(e.target as HTMLElement).closest("input, select, textarea")) back();
+      if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open], .popover, .app[data-sidebar-overlay]")) return;
+      const editing = e.target instanceof HTMLElement && e.target.closest("input, select, textarea, [contenteditable=true]");
+      const question = content.current?.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (e.key === "/" && !editing && !question && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault();
+        search.current?.focus();
+      }
+      if (e.key !== "Escape" || e.repeat) return;
+      if (searching) { e.preventDefault(); clearSearch(); return; }
+      if (question) {
+        e.preventDefault();
+        question.querySelector<HTMLButtonElement>("[data-resume], .set-confirm .btn-ghost")?.click();
+        return;
+      }
+      if (editing && e.target !== search.current) return;
+      e.preventDefault();
+      back();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -268,6 +356,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               savedUrl={settings.gitlabUrl}
               info={gitlab}
               onChange={(info) => onGitlab(info, clean(gitlabUrl, DEFAULT_GITLAB_URL))}
+              links={<div className="set-buttons">{onMrs && <button type="button" className="link-btn" onClick={onMrs}>Ver MRs</button>}<button type="button" className="link-btn" onClick={onAutomations}>Ver Automações</button></div>}
               mcp={mcpCheck(
                 "gitlab",
                 "Dar o MCP do GitLab ao Claude das sessões",
@@ -297,7 +386,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                     "Dar o MCP do Jira ao Claude das sessões",
                     <>Só Jira Cloud, e só se você ainda não tem um. Na primeira sessão, digite <span className="mono">/mcp</span>, escolha <span className="mono">atlassian</span> e autorize no navegador.</>,
                   )}
-                  {keySourceField}
+                  {(!hasMepro || jira) && keySourceField}
                 </>
               }
             />
@@ -314,7 +403,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               onToggle={() => toggle("mepro")}
             >
               <MeproToken connected={mepro} onChange={onMepro} />
-              {EDITION.mepro && <ReviewPrivacySettings />}
+              {EDITION.mepro && <div id="privacy" tabIndex={-1}><ReviewPrivacySettings /></div>}
               {mepro && <>
               <p className="muted small hint">
                 Mover o card sozinho ou perguntar antes é escolha sua, em{" "}
@@ -335,36 +424,67 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               <p className="muted small hint">O Claude lê o card pelo conector ME.PRO da conta dele; o token acima é só do app.</p>
               <label htmlFor="team-tag">Sigla do time nos commits</label>
               <input id="team-tag" className="mono" placeholder="Ex.: APIA" value={teamTag} onChange={(e) => setTeamTag(e.target.value)} />
-              <p className="muted small hint">
-                Os commits de card saem como <span className="mono">[{teamTag.trim().replace(/^\[|\]$/g, "") || "SIGLA"}] ME.PRO PI-123 - Tempo 02h00 - descrição</span>, com o tempo que o Claude da aba trabalhou.
-              </p>
+              <CommitExample tag={teamTag} />
               {!jira && keySourceField}
             </Integration>
             ),
   };
   const c = connections;
-  const [, title] = SECTIONS.find(([id]) => id === section)!;
+  const services = [gitlab, github, jira, ...(hasMepro ? [mepro] : [])];
+  const total = (items: unknown[]) => <small>{items.filter(Boolean).length} de {items.length} conectados</small>;
 
   return (
-    <div className="dialog settings-page">
+    <div className="dialog settings-page pref-hub">
       <PageHeader title="Configurações" railOnly={railOnly} mark={
         <button type="button" className="icon-btn" aria-label="Voltar" data-tip="Voltar (Esc)" data-tip-side="below-start" onClick={back}>
           <BackIcon />
         </button>
       } />
-      <div className="settings-body">
-      <nav className="settings-nav" aria-label="Seções das configurações">
-        {SECTIONS.map(([id, label, Icon]) => (
-          <button key={id} type="button" className="settings-nav-item" aria-current={section === id || undefined} onClick={() => id !== section && leave(() => setSection(id))}>
-            <Icon /> {label}
-          </button>
-        ))}
-      </nav>
-      <form className="settings-content" onSubmit={(e) => e.preventDefault()}>
-        <header>
-          <h2>{title}</h2>
-          <p>{SECTION_NOTE[section]}</p>
-        </header>
+      <div className="workspace-frame">
+        <div className="pref-toolbar">
+          <nav ref={tabs} className="settings-nav" role="tablist" aria-label="Seções das configurações">
+            {SECTIONS.map(([id, label], index) => (
+              <button key={id} id={"pref-" + id} type="button" role="tab" aria-selected={section === id}
+                aria-controls="pref-content" tabIndex={section === id ? 0 : -1}
+                onKeyDown={e => {
+                  const n = SECTIONS.length;
+                  const next = e.key === "ArrowRight" ? (index + 1) % n : e.key === "ArrowLeft" ? (index + n - 1) % n :
+                    e.key === "Home" ? 0 : e.key === "End" ? n - 1 : null;
+                  if (next !== null) { e.preventDefault(); choose(SECTIONS[next][0]); }
+                }}
+                onClick={() => choose(id)}>{id === "projects" ? "Projetos" : label}</button>
+            ))}
+          </nav>
+          <div className="pref-search">
+            <Search size={15} />
+            <input type="search" ref={search} placeholder="Buscar ajuste" aria-label="Buscar ajuste"
+              value={query} onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Escape" && query) { e.preventDefault(); clearSearch(); }
+                if (e.key !== "Enter" && e.key !== "ArrowDown") return;
+                e.preventDefault();
+                if (e.repeat) return;
+                const first = content.current?.querySelector<HTMLButtonElement>(".pref-results .pref-line");
+                if (e.key === "Enter") first?.click();
+                else first?.focus();
+              }} />
+            {query ? <button type="button" aria-label="Limpar busca" onClick={clearSearch}><X size={15} /></button> : <kbd>/</kbd>}
+          </div>
+        </div>
+        <form className="settings-content" ref={content} onSubmit={e => e.preventDefault()}>
+          {searching && <section className="pref-results" aria-label="Resultados da busca">
+            <h3 className="set-group-title" role="status">{results.length ? "Resultados da busca" : "Nenhum ajuste encontrado."}</h3>
+            {results.map(hit => (
+              <button type="button" className="pref-line" key={targetId(hit)}
+                onClick={() => choose(hit.section, hit)}>
+                <span><b>{hit.title}</b><small>{SECTIONS.find(([id]) => id === hit.section)?.[1]}{hit.service && hit.service !== hit.id ? " · " + (hit.service === "mepro" ? "ME.PRO" : "Jira") : ""}</small></span>
+                <ChevronRight size={16} />
+              </button>
+            ))}
+          </section>}
+          <div role="tabpanel" className="pref-content" data-tab={section} id="pref-content" aria-labelledby={"pref-" + section} hidden={searching}>
+
 
         {section === "general" && <>
           <ThemePicker
@@ -374,8 +494,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               applyTheme(next);
             }}
           />
-          <Group title="Avisos e abertura">
-            <Row label="Abas ao abrir o app" htmlFor="resume-mode" tip="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve.">
+          <Group title="Abertura e sessões">
+            <Row icon={<PanelsTopLeft />} label="Ao abrir o Maestro" hint="Escolha quando retomar as sessões da última vez." htmlFor="resume-mode" tip="As conversas continuam de onde pararam, com o mesmo modelo e modo. Retomar só ao abrir a aba deixa o app leve.">
               <select id="resume-mode" value={resumeMode} onChange={(e) => setResumeMode(e.target.value as ResumeMode)}>
                 {RESUME_MODES.map(([id, label]) => (
                   <option key={id} value={id}>
@@ -384,10 +504,8 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ))}
               </select>
             </Row>
-            <Row label="Notificações" htmlFor="notify" hint="Quando uma sessão fora da tela terminar ou precisar de você.">
-              <input id="notify" type="checkbox" className="switch" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
-            </Row>
-            <Row label="Abrir tarefa nova em" labelId="default-view-label" tip={`O mesmo Claude nos dois. Troque em cada aba com ${shortcutLabel("M")}.`}>
+
+            <Row icon={<SquareTerminal />} label="Abrir tarefa nova em" hint={`Alterne a qualquer momento com ${shortcutLabel("M")}.`} labelId="default-view-label" tip={`O mesmo Claude nos dois. Troque em cada aba com ${shortcutLabel("M")}.`}>
               <div className="segmented" role="group" aria-labelledby="default-view-label">
                 {(
                   [
@@ -401,13 +519,18 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 ))}
               </div>
             </Row>
+            <Row icon={<Bell />} label="Notificações" htmlFor="notify" hint="Quando uma sessão fora da tela terminar ou precisar de você.">
+              <input id="notify" type="checkbox" className="switch" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+            </Row>
           </Group>
         </>}
 
         {section === "agents" && <>
-          <Group title="Claude">
-            <Row label="Modelo" htmlFor="default-model" tip="Numa sessão aberta, troque pelo cabeçalho.">
-              <select id="default-model" value={model} onChange={(e) => setModel(e.target.value)}>
+          <Group title={<>Padrões dos agentes <small>Para novas tarefas</small></>}>
+            <div className="pref-agent pref-labels"><span>Agente</span><span>Modelo</span><span>Esforço</span></div>
+            <div className="pref-agent">
+              <div><Bot /><span>Claude<small>Sessões de tarefa</small></span></div>
+              <select aria-label="Modelo do Claude" id="default-model" value={model} onChange={(e) => setModel(e.target.value)}>
                 <option value="">O da sua conta</option>
                 {MODELS.map((m) => (
                   <option key={m.alias} value={m.alias}>
@@ -415,9 +538,7 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                   </option>
                 ))}
               </select>
-            </Row>
-            <Row label="Esforço" htmlFor="default-effort" tip="Quanto o Claude pensa antes de responder.">
-              <select id="default-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
+              <select aria-label="Esforço do Claude" id="default-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
                 <option value="">Padrão do modelo</option>
                 {EFFORTS.map((e) => (
                   <option key={e.level} value={e.level}>
@@ -425,8 +546,27 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                   </option>
                 ))}
               </select>
-            </Row>
-            <Row label="Permissões" htmlFor="default-mode" hint="O que o Claude faz sem perguntar." tip="A Nova tarefa troca por tarefa; numa aba aberta, troque pelo cabeçalho.">
+            </div>
+            {hasMepro && <div className="pref-agent">
+              <div><Workflow /><span>Maestro de PDD<small>Coordenação das histórias</small></span></div>
+              <select aria-label="Modelo do Maestro de PDD" id="maestro-model" value={maestroModel} onChange={(e) => setMaestroModel(e.target.value)}>
+                <option value="">O das sessões</option>
+                {MODELS.map((m) => (
+                  <option key={m.alias} value={m.alias}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <select aria-label="Esforço do Maestro de PDD" id="maestro-effort" value={maestroEffort} onChange={(e) => setMaestroEffort(e.target.value)}>
+                <option value="">O das sessões</option>
+                {EFFORTS.map((e) => (
+                  <option key={e.level} value={e.level}>
+                    {e.label}
+                  </option>
+                ))}
+              </select>
+            </div>}
+            <Row icon={<ShieldCheck />} label="Permissões do Claude" htmlFor="default-mode" hint="O que o Claude faz sem perguntar." tip="A Nova tarefa troca por tarefa; numa aba aberta, troque pelo cabeçalho.">
               <select id="default-mode" value={permissionMode} onChange={(e) => setPermissionMode(e.target.value)}>
                 {LAUNCH_MODES.map((m) => (
                   <option key={m} value={m}>
@@ -436,33 +576,6 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
               </select>
             </Row>
             {permissionMode === "bypassPermissions" && <p className="small hint warning-text">{BYPASS_WARNING}</p>}
-            <Row label="Correção automática" hint={`Comentários, CI${EDITION.mepro ? ", QA" : ""} e conflitos seguem as regras de Automações.`}>
-              <button type="button" className="btn btn-small btn-ghost" onClick={onAutomations}>Ver Automações</button>
-            </Row>
-          </Group>
-
-          {/* O grupo diz de quem são estes dois: dispensa a frase em cada linha. */}
-          <Group title="Maestro de PDD">
-            <Row label="Modelo" htmlFor="maestro-model" tip="Da aba maestro, que lê e divide o PDD inteiro. Dá para trocar ao abrir o PDD na Nova tarefa.">
-              <select id="maestro-model" value={maestroModel} onChange={(e) => setMaestroModel(e.target.value)}>
-                <option value="">O das sessões</option>
-                {MODELS.map((m) => (
-                  <option key={m.alias} value={m.alias}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </Row>
-            <Row label="Esforço" htmlFor="maestro-effort">
-              <select id="maestro-effort" value={maestroEffort} onChange={(e) => setMaestroEffort(e.target.value)}>
-                <option value="">O das sessões</option>
-                {EFFORTS.map((e) => (
-                  <option key={e.level} value={e.level}>
-                    {e.label}
-                  </option>
-                ))}
-              </select>
-            </Row>
           </Group>
 
           {EDITION.codex && (
@@ -492,43 +605,54 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
 
 
           <AgentProfiles profiles={agentProfiles} onChange={setAgentProfiles} />
-          <Advanced>
-            <div className="set-rows">
-              <Row label="Argumentos extras do Claude Code" htmlFor="claude-args" hint="Entram em toda sessão nova." stack>
-                <input id="claude-args" className="mono" placeholder="Ex.: --verbose" value={claudeArgs} onChange={(e) => setClaudeArgs(e.target.value)} />
+          <section className="set-group"><h3 className="set-group-title">Outros ajustes</h3>
+            <Row icon={<Workflow />} label="Correção automática" hint={`Comentários, CI${EDITION.mepro ? ", QA" : ""} e conflitos seguem as regras de Automações.`}>
+              <button id="automations" type="button" className="btn btn-small btn-ghost" onClick={onAutomations}>Ver Automações</button>
+            </Row>
+            <button type="button" id="advanced-args" className="pref-line" aria-haspopup="dialog" onClick={() => setOpen("arguments")}>
+              <SquareTerminal size={18} />
+              <span><b>Argumentos extras do Claude Code{EDITION.codex && " e do Codex"}</b><small>Incluídos nas novas sessões.</small></span>
+              <ChevronRight size={16} />
+            </button>
+            <SettingsSheet title="Argumentos extras" icon={<SquareTerminal size={18} />} open={open === "arguments"} onClose={() => setOpen(null)}>
+              <Row label="Claude Code" htmlFor="claude-args" stack>
+                <input id="claude-args" className="mono" placeholder="Ex.: --verbose" value={claudeArgs} onChange={e => setClaudeArgs(e.target.value)} />
               </Row>
               {EDITION.codex && (
-                <Row label="Argumentos extras do Codex" htmlFor="codex-args" hint="Entram em toda aba nova do Codex (ex.: --search, -s workspace-write)." stack>
-                  <input id="codex-args" className="mono" placeholder="Ex.: --search" value={codexArgs} onChange={(e) => setCodexArgs(e.target.value)} />
+                <Row label="Codex" htmlFor="codex-args" stack>
+                  <input id="codex-args" className="mono" placeholder="Ex.: --search" value={codexArgs} onChange={e => setCodexArgs(e.target.value)} />
                 </Row>
               )}
-            </div>
-          </Advanced>
+              <p className="set-hint">Salvamento automático. Os argumentos valem apenas para novas sessões.</p>
+              <footer><button type="button" className="btn btn-small btn-ghost" onClick={() => setOpen(null)}>Fechar</button></footer>
+            </SettingsSheet>
+          </section>
         </>}
 
-        {section === "prompts" && <PromptTemplates guard={promptGuard} mepro={EDITION.mepro || !!settings.meproUrl} />}
+        {section === "prompts" && <PromptTemplates request={promptRequest} guard={promptGuard} mepro={hasMepro} />}
 
         {section === "projects" && <>
           <section className="set-group">
+            <div className="pref-heading"><h3 className="set-group-title">Projetos</h3>
+              <button id="add-project" type="button" className="link-btn" onClick={onAddProject}><PlusIcon /> Adicionar projetos…</button>
+            </div>
             <div className="set-rows">
               {projects.map((p) => (
                 <Row key={p.id} label={<span className="set-project"><Monogram project={p} size={20} /> {p.name}</span>} hint={<span className="mono set-clip" title={p.path}>{p.path}</span>}>
-                  <button type="button" className="btn btn-small btn-ghost" aria-label={`Editar o projeto ${p.name}`} onClick={() => onEditProject(p.id)}>Editar</button>
+                  <button id={"project-" + p.id} type="button" className="btn btn-small btn-ghost" aria-label={`Editar o projeto ${p.name}`} onClick={() => onEditProject(p.id)}>Editar</button>
                 </Row>
               ))}
               {projects.length === 0 && <p className="set-empty">Nenhum projeto ainda. Adicione a pasta de um repositório, ou uma pasta com vários.</p>}
             </div>
-            <div className="set-buttons">
-              <button type="button" className="btn btn-small btn-ghost" onClick={onAddProject}><PlusIcon /> Adicionar projetos…</button>
-            </div>
+
           </section>
-          <Group title="Worktrees">
+          <Group title={<>Pasta das worktrees <small>Para novas worktrees</small></>}>
             <Row
-              label="Pasta das worktrees"
+              label="Caminho padrão"
               htmlFor="wt-template"
               hint={
                 <>
-                  <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome) e <span className="mono">{"{repo}"}</span> o repositório.
+                  <span className="mono">{"{tarefa}"}</span> vira a chave do card (ou o nome) e <span className="mono">{"{repo}"}</span> o repositório. A receita do projeto pode escolher outra pasta.
                 </>
               }
               tip="Cada projeto pode ter a sua, em Editar."
@@ -536,44 +660,42 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             >
               <input id="wt-template" className="mono" placeholder={DEFAULT_WORKTREE_TEMPLATE} value={worktreeTemplate} onChange={(e) => setWorktreeTemplate(e.target.value)} />
             </Row>
+            <WorktreeExample template={worktreeTemplate} mepro={hasMepro} />
           </Group>
         </>}
 
         {/* Conexões e Suporte continuam montadas: um token ou um relato começado não se perde ao olhar outra seção. */}
         <div hidden={section !== "connections"}>
-          <div className="integrations">
-            {EDITION.mepro
-              ? <>{c.gitlab}{c.mepro}{c.builds}{c.jira}{c.github}</>
-              : <>{c.github}{c.gitlab}{c.jira}{c.builds}{c.mepro}</>}
-          </div>
+          <ConnectionSheets.Provider value>
+            <div className="integrations">
+              <h3 className="set-group-title">Tarefas e código {total(services)}</h3>
+              {c.mepro}{c.gitlab}{c.github}{c.jira}
+              <h3 className="set-group-title">Builds {total([teamcity, jenkins])}</h3>
+              {c.builds}
+              <p className="pref-note">Os tokens ficam no cofre do sistema. Conecte só o que você usa.</p>
+            </div>
+          </ConnectionSheets.Provider>
         </div>
 
-        {section === "shortcuts" && (
-          <dl className="shortcuts">
-            {[...SHORTCUTS.map(([key, label]) => [shortcutLabel(key), label]), ...FIXED_SHORTCUTS].map(([key, label]) => (
-              <div key={key}>
-                <dt>{label}</dt>
-                <dd><kbd>{key}</kbd></dd>
-              </div>
-            ))}
-          </dl>
-        )}
+        {section === "shortcuts" && shortcutGroups.map(([title, positions]) => (
+          <section className="set-group" key={title}>
+            <h3 className="set-group-title">{title}</h3>
+            <dl className="shortcuts">
+              {positions.map(i => {
+                const { id, title, keys } = shortcuts[i];
+                return <div className="shortcut-row" key={id} id={id} tabIndex={-1}>
+                  <dt>{title}</dt>
+                  <dd>{keys.split("+").map(key => <kbd key={key}>{key}</kbd>)}</dd>
+                </div>;
+              })}
+            </dl>
+          </section>
+        ))}
+        <div hidden={section !== "support"} className="pref-support">
 
-        <div hidden={section !== "support"}>
-          <SupportCenter
-            version={version}
-            integrations={{
-              github: !!github, gitlab: !!gitlab, jira: !!jira, teamcity: !!teamcity, jenkins: !!jenkins,
-              mepro: EDITION.mepro || settings.meproUrl || mepro ? mepro : undefined,
-            }}
-          >
-            <Row label="Configuração inicial" hint="Ambiente, conexões, projetos e preferências.">
-              <button type="button" className="btn btn-small btn-ghost" onClick={onOnboarding}>Abrir de novo</button>
-            </Row>
-          </SupportCenter>
-          <Group title="Versão">
+          <Group title="Versões e atualizações">
             <Row
-              label={`${EDITION.name} ${version}`}
+              icon={<Monitor />} label={`${EDITION.name} ${version}`}
               hint={
                 <span className={update.kind === "error" ? "error" : undefined}>
                   {update.kind === "latest"
@@ -588,12 +710,12 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
                 </span>
               }
             >
-              <button type="button" className="btn btn-small btn-ghost" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
+              <button type="button" className="btn btn-small btn-ghost" id="version" disabled={update.kind === "checking" || update.kind === "installing"} onClick={() => void checkUpdate()}>
                 {update.kind === "checking" ? "Procurando…" : "Procurar atualização"}
               </button>
             </Row>
             <Row
-              label="Canal de atualização"
+              icon={<GitBranch />} label="Canal de atualização"
               htmlFor="update-channel"
               hint="No Beta você recebe as novidades antes, para testar. Voltar ao Estável vale a partir da próxima versão estável."
               tip="As versões beta podem ter defeitos. Quando sai a versão estável, ela chega nos dois canais."
@@ -608,9 +730,28 @@ export function SettingsDialog({ settings, gitlab, onGitlab, jira, onJira, githu
             </Row>
             <ClaudeVersion active={section === "support"} />
           </Group>
+          <SupportCenter onPending={setReportPending}
+            version={version}
+            integrations={{
+              github: !!github, gitlab: !!gitlab, jira: !!jira, teamcity: !!teamcity, jenkins: !!jenkins,
+              mepro: EDITION.mepro || settings.meproUrl || mepro ? mepro : undefined,
+            }}
+          >
+            <Row label="Configuração inicial" hint="Ambiente, conexões, projetos e preferências.">
+              <button type="button" className="btn btn-small btn-ghost" id="onboarding" onClick={() => exit(onOnboarding)}>Abrir de novo</button>
+            </Row>
+          </SupportCenter>
         </div>
-      </form>
+          </div>
+        </form>
       </div>
+      {exitReport && <SettingsSheet title="Descartar o relato?" open onClose={() => setExitReport(undefined)}>
+        <p>O texto de Suporte fica só nesta página. Se sair agora, o rascunho será descartado.</p>
+        <div className="set-buttons">
+          <button type="button" className="btn" data-initial-focus onClick={() => setExitReport(undefined)}>Continuar editando</button>
+          <button type="button" className="btn btn-ghost" onClick={() => { setExitReport(undefined); exitReport.proceed(); }}>Descartar e sair</button>
+        </div>
+      </SettingsSheet>}
     </div>
   );
 }
@@ -626,10 +767,18 @@ export function Integration(p: {
   onToggle: () => void;
   children: React.ReactNode;
 }) {
+  const sheet = useContext(ConnectionSheets);
+  const logo = (
+    <span className="pref-logo" data-service={p.id} aria-hidden="true">
+      {p.id === "gitlab" ? <Brand of="gitlab" size={22} /> : p.id === "mepro" ? <MeMark size={21} /> :
+        ({ github: "GH", jira: "JR", teamcity: "TC", jenkins: "JK" } as Record<string, string>)[p.id]}
+    </span>
+  );
   const action = p.open ? "Fechar" : (p.action ?? (p.status.ok ? "Gerenciar" : "Conectar"));
   return (
     <section className={`integration${p.open ? " open" : ""}`} aria-labelledby={`int-${p.id}`}>
       <div className="integration-head">
+        {sheet && logo}
         <div className="integration-text">
           <span id={`int-${p.id}`} className="integration-name">
             {p.name}
@@ -643,14 +792,26 @@ export function Integration(p: {
         <button
           type="button"
           className="btn btn-small btn-ghost"
+          aria-label={sheet ? action + " " + p.name : undefined}
           aria-expanded={p.open}
           aria-controls={`int-${p.id}-body`}
           onClick={p.onToggle}
         >
-          {action}
+          {sheet ? <ChevronRight size={16} /> : action}
         </button>
       </div>
-      {p.open && (
+      {sheet ? (
+        <SettingsSheet title={p.name} icon={logo} open={p.open} onClose={p.onToggle}>
+          <div tabIndex={-1} id={`int-${p.id}-body`} className="integration-body">
+            <div className="pref-account">
+              <span><b>Conta</b><small>{p.purpose}</small></span>
+              <span data-connected={p.status.ok || undefined}>{p.status.text}</span>
+            </div>
+            {p.children}
+          </div>
+          <footer><button type="button" className="btn btn-small btn-ghost" onClick={p.onToggle}>Fechar</button></footer>
+        </SettingsSheet>
+      ) : p.open && (
         <div id={`int-${p.id}-body`} className="integration-body">
           {p.children}
         </div>
@@ -706,6 +867,7 @@ export function ForgeConnect(p: {
   info: TokenInfo | null;
   onChange: (info: TokenInfo | null) => void;
   mcp: React.ReactNode;
+  links?: React.ReactNode;
 }) {
   const f = FORGE[p.kind];
   const [token, setToken] = useState("");
@@ -819,6 +981,7 @@ export function ForgeConnect(p: {
         <p className="muted small hint">{p.info ? "Para trocar, desconecte antes." : `Deixe vazio para ${host(f.fallback)}.`}</p>
         {p.mcp}
       </Advanced>
+      {p.links}
     </Integration>
   );
 }
