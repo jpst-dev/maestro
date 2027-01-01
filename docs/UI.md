@@ -279,6 +279,24 @@ A lista de elementos que recebem o hover padrão fica no começo de
     de permissão que chegue depois não recebe a tecla.
   - O clique em um iframe não gera evento no app. O `Popover` fecha quando a janela
     perde o foco para ele e deixa o foco na página.
+  - **Anotar** abre um quadro ao lado da página, na camada de cima. Recolher guarda o
+    texto. O caminho e o tamanho entram só com a caixa marcada, sem busca nem âncora.
+- **Levar ao Chat (`lib/chatDraft.ts`, `bringToChat` em `App.tsx`)** é o único caminho
+  de outra tela até a mensagem. Inclui no rascunho da sessão, mostra o Chat e leva o
+  foco ao campo. Nunca envia e nunca apaga o que a pessoa escreveu.
+  - O rascunho fica em memória, por sessão e fora do React: o campo sai da tela com
+    um pedido do Claude, no terminal e em outras abas.
+  - MR do GitLab e card entram como referência acima do campo, que a pessoa remove e
+    não edita. Troca de conta ou recusa de acesso tira a referência e diz o motivo.
+    Falha passageira não tira nada. Código, terminal e Navegador entram como texto.
+    Nenhuma origem começa a mensagem com `/`, `!`, `#` ou `@`, que o Claude Code lê
+    como comando, e o texto de fora perde os caracteres invisíveis.
+  - Com pedido aberto, sessão pausada ou encerrada, não leve nada e preserve a origem.
+    Com o Claude trabalhando, pode levar.
+  - Limpe com `cleanExternal` todo texto que não foi digitado no Maestro. A mensagem
+    começa pela referência, para o conteúdo nunca virar comando do CLI.
+  - No terminal, o botão aparece com texto selecionado, até 500 linhas. O resultado da
+    busca não conta como seleção.
 - **Opinião (`OpinionPanel`, `OpinionCard`, `styles/opinion.css`)** aparece por último
   quando há pedido, parecer ou histórico na tarefa. Só na pessoal para Windows com
   a trava de compilação ligada. Um pedido novo preserva a aba e o foco, mostra um ponto
@@ -325,8 +343,9 @@ A lista de elementos que recebem o hover padrão fica no começo de
     Ctrl+S grava somente no editor. Antes de fechar uma aba suja, ofereça
     cancelar, descartar ou salvar e fechar. Preserve o texto em conflito.
   - Comentários são locais por arquivo e linha. Guardar ou revisar não envia.
-    Mandar agora inclui os guardados. O envio direto explícito mantém as
-    restrições da sessão e só remove as versões enviadas com sucesso.
+    **Preparar no Chat** leva os guardados ao rascunho e os tira da lista. Só o
+    Codex, sem Chat, recebe direto (Mandar agora, Pedir os ajustes), com as
+    restrições da sessão, e perde da lista só as versões enviadas.
   - Embaixo, mostre branch, seleção e **Preparar commit**. O menu da branch
     mantém os acessos ao pedido e à abertura com a revisão local conferida.
     Com edição pendente, destaque Ver edição e deixe a versão salva como

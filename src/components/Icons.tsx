@@ -73,6 +73,8 @@ import {
   MessageSquare,
   MessageSquareText,
   MessageSquareReply,
+  MessageSquareQuote,
+  Quote,
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -136,6 +138,8 @@ export const ChainIcon = make(Link2, 14);
 export const RefreshIcon = make(RotateCw);
 export const NoteIcon = make(MessageSquareText, 14);
 export const CommentIcon = make(MessageSquare, 12);
+export const CiteIcon = make(Quote, 12);
+export const QuoteIcon = make(MessageSquareQuote, 14);
 /** Faixa "N comentários a resolver" do cartão. */
 export const ThreadIcon = make(MessageSquare, 14);
 export const CheckIcon = make(Check, 14);

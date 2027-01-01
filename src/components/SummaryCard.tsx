@@ -6,7 +6,7 @@ import { displayTitle, splitTags } from "../lib/projects";
 import type { whereOf } from "../lib/work";
 import type { summaryStage } from "../lib/summaryStage";
 import { MeMark } from "./Brand";
-import { DropdownIcon, LinkIcon, PddIcon, StageBackIcon, StoryIcon } from "./Icons";
+import { CiteIcon, DropdownIcon, LinkIcon, PddIcon, StageBackIcon, StoryIcon } from "./Icons";
 
 type Props = {
   session: Session;
@@ -17,9 +17,11 @@ type Props = {
   returnControls?: ReactNode;
   reopened?: boolean;
   stale?: boolean;
+  /** Leva a descrição ao rascunho do Chat, sem enviar. */
+  onCite?: (card: MeproCard) => void;
 };
 
-export function SummaryCard({ session, card, where, stage, returnControls, reopened, projectName, stale }: Props) {
+export function SummaryCard({ session, card, where, stage, returnControls, reopened, projectName, stale, onCite }: Props) {
   const [expanded, setExpanded] = useState(stage === "development");
   if (!card || card.key !== meproKey(session)) return null;
   const { key, titulo, status, descricao, responsavelNome } = card;
@@ -38,6 +40,8 @@ export function SummaryCard({ session, card, where, stage, returnControls, reope
     </button> : <div className="stage-title">{title}</div>}
     {expanded && details && <div className="stage-description">
       {descricao && <p>{descricao}</p>}
+      {descricao?.trim() && onCite && !stale && <button type="button" className="cite-btn" aria-label={`Citar o card ${key} na mensagem`}
+        onClick={() => onCite(card)}><CiteIcon />Citar no chat</button>}
       {where && where.work.key !== key && <div><PddIcon /><span>{where.work.kind === "bug" ? "Bug" : "PDD"}</span><span><b>{where.work.key}</b> {where.workTitle}</span></div>}
       {where?.story && where.story.key !== key && <div><StoryIcon /><span>História</span><span><b>{where.story.key}</b> {where.story.title}</span></div>}
       {responsavelNome && <div className="stage-owner">

@@ -12,7 +12,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Session } from "../types";
 import { statusLabel } from "../lib/attention";
 import { agentName, codexEffortLabel, isCodex } from "../lib/codex";
-import { buildsOf, reviewCardStatus, observedCr, crKind, crOf, crRef, type BuildState, type ChangeState } from "../lib/board";
+import { buildsOf, reviewCardStatus, observedCr, crKind, crOf, crRef, type BuildState, type ChangeRequest, type ChangeState, type ReviewThread } from "../lib/board";
 import { FeedbackControls, type FeedbackHandler } from "./FeedbackControls";
 import { ModelMenu } from "./ModelMenu";
 import { useHookPrompt, useRequests, useReceipts, receiptMap } from "../lib/permissions";
@@ -30,6 +30,8 @@ import { SessionTimeline } from "./SessionHistory";
 
 type Props = {
   onCode: (path: string, line: number) => void;
+  /** Levam conteúdo ao rascunho do Chat. Sem Chat disponível, não há botão. */
+  onCite?: { thread: (cr: ChangeRequest, thread: ReviewThread) => void; card: (card: MeproCard) => void };
   /** O que o Maestro viu mudar nesta sessão. */
   history: SessionLog | undefined;
   /** Abre o histórico completo, com o seletor das outras sessões. */
@@ -236,7 +238,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
 /**
  * Revisão e CI antes do plano. Dados do projeto recolhidos, modelo e contexto sempre à mão.
  */
-export function SessionSummary({ onCode, verifiedCard, projectName, onChanges, onShowTerminal, baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, covered, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
+export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onChanges, onShowTerminal, baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, covered, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -490,7 +492,7 @@ export function SessionSummary({ onCode, verifiedCard, projectName, onChanges, o
         {revealNotice} <button type="button" className="link-btn" onClick={dismiss}>Fechar</button>
       </div>}
       {maestro && data}
-      {hasCard && <SummaryCard key={card.key + stage} session={session} stage={stage} card={card} stale={!verifiedCard}
+      {hasCard && <SummaryCard key={card.key + stage} session={session} stage={stage} card={card} stale={!verifiedCard} onCite={onCite?.card}
         returnControls={inlineReturn && <Fix>{feedbackControls}</Fix>}
         where={where} projectName={projectName} reopened={confirmedReturn && session.mepro?.back === "reopened"} />}
       {!maestro && loading && session.branch && <div role="status" className="summary-sub">Procurando {request}…</div>}
@@ -498,7 +500,7 @@ export function SessionSummary({ onCode, verifiedCard, projectName, onChanges, o
       {feedbackInTask && !inlineReturn && <Fix>{feedbackControls}</Fix>}
 
       {!maestro && (cr || builds.length > 0 || (buildState && "error" in buildState && buildState.error)) && (
-          <SummaryReview part={inspectedPart} expanded={isFoldOpen(folds, "pr")} onExpand={() => toggle("pr")} cr={cr} own={!!own} builds={builds} onCode={onCode}
+          <SummaryReview part={inspectedPart} expanded={isFoldOpen(folds, "pr")} onExpand={() => toggle("pr")} cr={cr} own={!!own} builds={builds} onCode={onCode} onCite={onCite?.thread}
             loading={buildState && "loading" in buildState} error={buildState && "error" in buildState ? buildState.error : null}
             status={prStatus && !REVIEW_LABELS.has(prStatus) && !["Conflito", "Build falhou", "CI falhou"].includes(prStatus) ? status : undefined}
             conflictShown={notice?.kind === "conflict" && !changed}

@@ -23,6 +23,26 @@
 .browser-size { color: var(--muted); font-size: var(--text-xs); white-space: nowrap; }
 .browser-moved { min-width: 0; margin-left: auto; overflow: hidden; color: var(--muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 
+.browser-pen { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 27px; margin-left: auto; padding: 0 var(--space-2); border: none; border-radius: var(--radius-sm); background: none; color: var(--accent); font-size: var(--text-sm); font-weight: 500; cursor: pointer; }
+.browser-pen[aria-expanded="true"] { background: var(--raised); color: var(--text); }
+.browser-pen:hover { background: var(--hover); }
+.browser-moved + .browser-pen { margin-left: 0; }
+
+/* Anotação: fora do painel, para não cobrir a página que se anota. */
+.browser-sheet { inset: auto; width: min(382px, calc(100vw - 18px)); margin: 0; padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel); color: var(--text); box-shadow: var(--shadow-pop); }
+.browser-sheet:popover-open { display: flex; flex-direction: column; gap: 10px; }
+.browser-sheet header, .browser-sheet footer { display: flex; align-items: center; gap: var(--space-2); }
+.browser-sheet header svg:first-child { color: var(--accent); }
+.browser-sheet header strong { flex: 1; font-size: var(--text-md); font-weight: 600; }
+.browser-sheet header .icon-btn svg { width: 16px; height: 16px; }
+.browser-sheet textarea { width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); outline: none; background: var(--bg-deep); color: var(--text); font: 400 13px/1.48 var(--font-ui); }
+.browser-sheet textarea:focus { border-color: var(--accent); }
+.browser-sheet label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; cursor: pointer; }
+.browser-sheet input { flex: none; margin: 0; accent-color: var(--accent); }
+.browser-sheet label code { color: var(--text); font-size: var(--text-xs); }
+.browser-sheet p { margin: 0; color: var(--attention-text); font-size: var(--text-sm); }
+.browser-sheet footer { justify-content: space-between; }
+
 .browser-menu { width: 300px; max-height: min(420px, 60vh); overflow-y: auto; }
 .browser-menu > div { display: flex; flex-direction: column; }
 .browser-menu .menu-label, .browser-start .menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

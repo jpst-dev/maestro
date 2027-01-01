@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addressLabel, currentUrl, findLocalUrls, isLocal, localLinks, newBrowser, readServers, normalizeUrl, openAddress, recentAddresses, reloadPage, showAddress, stepAddress,
+  addressLabel, browserNote, currentUrl, findLocalUrls, isLocal, localLinks, newBrowser, readServers, normalizeUrl, openAddress, recentAddresses, reloadPage, showAddress, stepAddress,
 } from "./browser";
 
 describe("endereço", () => {
@@ -115,4 +115,10 @@ describe("local server in the terminal", () => {
     expect(showAddress({ ...s, draft: "x" }, "http://localhost:5173/").draft).toBeNull();
     expect(showAddress(s, "http://localhost:3000/").history).toHaveLength(2);
   });
+});
+
+it("takes the note alone or under the page it is about", () => {
+  expect(browserNote(" Falta a FRS ", null)).toBe("Falta a FRS");
+  expect(browserNote("Falta", { url: "http://localhost:5173/pedidos/1?token=x#a", size: "390 × 700" })).toBe("Página /pedidos/1 · 390 × 700 px\nFalta");
+  expect(browserNote("Falta", { url: "https://exemplo.com/a?b=1", size: "390 × 700" })).toBe("Página exemplo.com/a · 390 × 700 px\nFalta");
 });

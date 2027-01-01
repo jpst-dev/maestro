@@ -19,6 +19,8 @@ export type ShipProps = {
   agent: string;
   sendBlocked: string | null;
   sendToClaude: (text: string) => Promise<void>;
+  /** Deixa os comentários no rascunho do Chat, sem enviar. O Codex não tem Chat e recebe direto. */
+  prepare?: (text: string) => boolean;
   commitMessage: () => string;
   title: string;
   body: string;

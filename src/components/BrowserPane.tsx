@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  addressLabel, currentUrl, isLocal, newBrowser, normalizeUrl, openAddress, recentAddresses, reloadPage, showAddress, stepAddress,
+  addressLabel, browserNote, currentUrl, isLocal, newBrowser, normalizeUrl, notePlace, openAddress, recentAddresses, reloadPage, showAddress, stepAddress,
   type BrowserState, type PageWidth,
 } from "../lib/browser";
-import { BackIcon, BrowserIcon, DropdownIcon, ForwardIcon, HistoryIcon, LinkIcon, PhoneIcon, RefreshIcon, ScreenIcon, TabletIcon, TerminalIcon } from "./Icons";
+import { AddCommentIcon, BackIcon, BrowserIcon, CloseIcon, DropdownIcon, ForwardIcon, HistoryIcon, LinkIcon, NoteIcon, PhoneIcon, RefreshIcon, ScreenIcon, TabletIcon, TerminalIcon } from "./Icons";
 import { PickMenu } from "./PickMenu";
 import { Popover } from "./Popover";
 
@@ -32,6 +32,8 @@ type Props = {
   /** Painel ampliado, seja qual for a ferramenta à vista. */
   wide: boolean;
   onWide: (wide: boolean) => void;
+  /** Deixa a anotação no rascunho do Chat, sem enviar. `false`: o Chat não pode receber. Ausente: a sessão não tem Chat. */
+  onBring?: (text: string) => boolean;
 };
 
 const WIDTHS: { width: PageWidth; label: string; icon: ReactNode }[] = [
@@ -58,12 +60,67 @@ function Addresses({ found, recent, menu, onOpen }: { found: string[]; recent: s
   return <>{group("Do terminal desta sessão", <TerminalIcon />, found)}{group("Recentes", <HistoryIcon />, recent)}</>;
 }
 
+const NOTE_WIDTH = 382;
+
+/** Quadro da anotação, ao lado da página para não cobrir o que se anota. */
+function NoteSheet({ state, url, size, wide, pane, onChange, onClose, onDone, onBring }: {
+  state: BrowserState; url: string; size: string; wide: boolean; pane: RefObject<HTMLDivElement | null>;
+  onChange: (change: Partial<Pick<BrowserState, "note" | "include">>) => void; onClose: () => void;
+  /** Levada: o foco segue para o Chat, e não de volta ao botão. */
+  onDone: () => void; onBring: (text: string) => boolean;
+}) {
+  const sheet = useRef<HTMLElement>(null);
+  const [refused, setRefused] = useState(false);
+  useLayoutEffect(() => {
+    const el = sheet.current!, root = pane.current!;
+    // Na camada de cima, o painel não recorta o quadro.
+    if (!el.matches(":popover-open")) el.showPopover();
+    const place = () => {
+      const area = root.getBoundingClientRect();
+      const inside = wide || area.left < NOTE_WIDTH + 24;
+      el.style.bottom = `${window.innerHeight - area.bottom + 12}px`;
+      el.style.left = inside ? `${area.left + 14}px` : "auto";
+      el.style.right = inside ? "auto" : `${window.innerWidth - area.left + 12}px`;
+    };
+    place();
+    el.querySelector("textarea")?.focus({ preventScroll: true });
+    const watch = new ResizeObserver(place);
+    watch.observe(root);
+    window.addEventListener("resize", place);
+    return () => { watch.disconnect(); window.removeEventListener("resize", place); };
+  }, [wide]);
+  return (
+    <section ref={sheet} className="browser-sheet" popover="manual" role="group" aria-label="Anotação para o Chat">
+      <header><NoteIcon /><strong>Anotação para o Chat</strong>
+        <button type="button" className="icon-btn" aria-label="Recolher anotação" onClick={onClose}><CloseIcon /></button>
+      </header>
+      <textarea aria-label="Anotação" placeholder="O que você observou nesta página?" rows={3} value={state.note}
+        onChange={e => { setRefused(false); onChange({ note: e.target.value }); }} />
+      <label>
+        <input type="checkbox" checked={state.include} onChange={e => onChange({ include: e.target.checked })} />
+        <span>Incluir <code>{notePlace(url)}</code>{state.moved && ", endereço aberto pela barra,"} e o tamanho da tela</span>
+      </label>
+      {refused && <p role="status">O Chat não está disponível. Sua anotação está aqui.</p>}
+      <footer>
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => { onChange({ note: "", include: false }); onClose(); }}>Descartar</button>
+        <button type="button" className="btn btn-accent btn-small" disabled={!state.note.trim()}
+          onKeyDown={e => { if (e.repeat) e.preventDefault(); }}
+          onClick={() => {
+            if (!onBring(browserNote(state.note, state.include && size ? { url, size } : null))) return setRefused(true);
+            onChange({ note: "", include: false });
+            onDone();
+          }}><AddCommentIcon />Levar ao rascunho</button>
+      </footer>
+    </section>
+  );
+}
+
 /**
  * Aba "Navegador" do painel da direita: abre o servidor de desenvolvimento da
  * sessão (ou qualquer página) num iframe, sem sair do app. O app não enxerga a
  * navegação dentro da página: a barra mostra o endereço que ele abriu.
  */
-export function BrowserPane({ sessionId, found, wide, onWide }: Props) {
+export function BrowserPane({ sessionId, found, wide, onWide, onBring }: Props) {
   // Montar de novo (outra sessão no meio) recarrega a página no endereço da barra.
   const [state, setState] = useState(() => {
     const kept = { ...(states.get(sessionId) ?? newBrowser()), moved: false };
@@ -142,10 +199,19 @@ export function BrowserPane({ sessionId, found, wide, onWide }: Props) {
     update(s => ({ ...s, width }));
     if (!wide && stage.current && width > stage.current.clientWidth) onWide(true);
   };
+  // Recolher guarda o texto: só levar ou descartar limpa.
+  const pane = useRef<HTMLDivElement>(null);
+  const pen = useRef<HTMLButtonElement>(null);
+  const [noting, setNoting] = useState(false);
+  const closeNote = () => { pen.current?.focus({ preventScroll: true }); setNoting(false); };
   const chosen = WIDTHS.find(w => w.width === state.width)!;
 
   return (
-    <div className="browser">
+    <div className="browser" ref={pane} onKeyDown={e => {
+      if (e.key !== "Escape" || e.repeat || e.defaultPrevented || !noting || menu) return;
+      e.preventDefault();
+      closeNote();
+    }}>
       <div className="browser-bar">
         <button type="button" className="icon-btn" aria-label="Voltar" data-tip="Endereço anterior" disabled={state.index <= 0} onClick={() => step(-1)}>
           <BackIcon />
@@ -171,6 +237,7 @@ export function BrowserPane({ sessionId, found, wide, onWide }: Props) {
               else if (e.key === "Escape" && !e.repeat) {
                 if (menu) return; // o menu vazio deixa o foco aqui: este Esc é só dele
                 if (state.draft !== null || bad) { setBad(false); update(s => ({ ...s, draft: null })); }
+                else if (noting) return; // o Esc recolhe a anotação antes de sair do ampliado
                 else if (wide) onWide(false);
                 else return;
                 e.preventDefault();
@@ -229,7 +296,16 @@ export function BrowserPane({ sessionId, found, wide, onWide }: Props) {
                 A página pode ter mudado
               </span>
             )}
+            {onBring && (
+              <button type="button" ref={pen} className="browser-pen" aria-expanded={noting} onClick={() => (noting ? closeNote() : setNoting(true))}>
+                <AddCommentIcon />{state.note ? "Anotação" : "Anotar"}
+              </button>
+            )}
           </div>
+          {onBring && noting && (
+            <NoteSheet state={state} url={url} size={size} wide={wide} pane={pane} onClose={closeNote} onDone={() => setNoting(false)} onBring={onBring}
+              onChange={change => update(s => ({ ...s, ...change }))} />
+          )}
         </>
       ) : (
         <div className="browser-empty">
