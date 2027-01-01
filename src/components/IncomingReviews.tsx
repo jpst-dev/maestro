@@ -4,8 +4,8 @@ import type { BoardReviews } from "../lib/useIncomingReviews";
 import { filterReviews, needsReview } from "../lib/reviewInbox";
 import { requestCell, requestTitle } from "../lib/mrList";
 import { Monogram } from "./Monogram";
-import { CloseIcon, FindingsIcon, RefreshIcon } from "./Icons";
-import { MrItem, MrLine } from "./MrRow";
+import { AttentionIcon, CellIcon, CloseIcon, PullRequestIcon, RefreshIcon, TuneIcon } from "./Icons";
+import { GroupHead, MrItem, RequestLine } from "./MrRow";
 
 function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -57,11 +57,11 @@ function ProjectPicker({ projects, inbox, close }: { projects: Project[]; inbox:
 const time = (ts: number) => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
 /** Pedidos de revisão de colegas, na página de MRs. Consultar é sempre um clique da pessoa ou uma regra ativa. */
-export function IncomingReviews({ inbox, projects, query, hint, compact, open = true, fold }: {
-  inbox: BoardReviews; projects: Project[]; query: string; hint?: string;
+export function IncomingReviews({ inbox, projects, query, compact, open = true, locked = false, onFold }: {
+  inbox: BoardReviews; projects: Project[]; query: string;
   /** Ao lado de um MR aberto: só os pedidos, sem os controles. */
   compact?: boolean;
-  open?: boolean; fold?: ReactNode;
+  open?: boolean; locked?: boolean; onFold: () => void;
 }) {
   const [picking, setPicking] = useState(false);
   const [history, setHistory] = useState(false);
@@ -78,33 +78,31 @@ export function IncomingReviews({ inbox, projects, query, hint, compact, open = 
   const rows = items.map(mr => {
     const { state, keys } = mr.cardMatch;
     const said = requestCell(mr);
+    const waiting = said.text === "Com você";
+    const unsure = said.text === "Aprovação incerta";
     const base = { id: mr.id, refText: "!" + mr.iid, title: requestTitle(mr.title), onOpen: () => inbox.open(mr.id) };
-    if (compact) return <MrItem key={mr.id} {...base} brief={said.text === "Com você" ? { tone: "calm", text: `de ${mr.author}` } : said} />;
+    if (compact) return <MrItem key={mr.id} {...base} brief={waiting ? { tone: "calm", text: `de ${mr.author}` } : { tone: unsure ? "attention" : said.tone, text: said.text }} />;
     return (
-      <MrLine key={mr.id} {...base} project={projects.find(p => mr.localProjectIds.includes(p.id))} projectName={mr.projectName}
-        card={state === "ambiguous" ? "Conferir card" : keys[0] && <span className="mono" title={state === "suggested" ? "Sugestão pelo título ou pela branch. Confirme na revisão." : undefined}>{keys[0]}{state === "suggested" && " ?"}</span>}
-        review={said.text === "Com você" ? { who: mr.author, said: "Pediu a sua revisão", tone: "calm" } : { who: mr.author, said: said.text, tone: said.tone }} talk={null} ci={null}>
-        <button type="button" className="btn btn-small btn-primary" tabIndex={-1} aria-hidden="true" onClick={() => inbox.open(mr.id)}>{!needsReview(mr) || mr.stale ? "Ver detalhes" : "Revisar"}</button>
-      </MrLine>
+      <RequestLine key={mr.id} {...base} project={projects.find(p => mr.localProjectIds.includes(p.id))} projectName={mr.projectName}
+        card={state === "ambiguous" ? "Conferir card" : keys[0] && <><span className="mono" title={state === "suggested" ? "Sugestão pelo título ou pela branch. Confirme na revisão." : undefined}>{keys[0]}</span>{state === "suggested" && " sugerido"}</>}
+        author={mr.author} state={waiting ? { tone: "calm", text: "Pediu sua revisão" } : { tone: unsure ? "attention" : said.tone, icon: unsure ? <AttentionIcon /> : <CellIcon kind={said.icon} />, text: said.text }}
+        action={!needsReview(mr) || mr.stale ? "Ver detalhes" : "Revisar"} />
     );
   });
-  if (compact) return rows.length > 0 && <section aria-label="Para você revisar"><h2 className="mr-head-small">{past ? "Revisões concluídas" : "Para você revisar"} <span>{rows.length}</span></h2>{rows}</section>;
+  if (compact) return rows.length > 0 && <section aria-label="Para revisar"><h2 className="mr-head-small">{past ? "Revisões concluídas" : "Para revisar"}</h2>{rows}</section>;
   return (
-    <section className="incoming" aria-label="Para você revisar">
+    <section className="incoming" aria-label="Para revisar">
       <header className="mr-group" data-stage="review">
-        {fold}
-        <span className="stage-icon"><FindingsIcon /></span>
-        <h2>{past ? "Revisões concluídas" : "Para você revisar"} <span>{past ? done : count}</span></h2>
-        {hint && !past && <span className="card-hint">{hint}</span>}
+        <GroupHead icon={<PullRequestIcon />} name={past ? "Revisões concluídas" : "Para revisar"} count={past ? done : count} open={open} locked={locked} onFold={onFold} />
         {!!done && <button type="button" className="incoming-text" aria-pressed={past}
           onClick={() => setHistory(!past)}>{past ? "Ver pendentes" : "Concluídos (" + done + ")"}</button>}
         <span className="spacer" />
         {checked > 0 && !incomplete && !loading && <time>{time(checked)}</time>}
         <button type="button" className="incoming-text" disabled={loading} onClick={() => setPicking(true)}
           title={projects.filter(p => selected.includes(p.id)).map(p => p.name).join(", ") || "Escolher projetos"}>
-          Projetos{selected.length ? " (" + selected.length + ")" : ""}
+          <TuneIcon />Projetos{selected.length ? " (" + selected.length + ")" : ""}
         </button>
-        <button type="button" className="btn btn-small btn-ghost" disabled={loading || !projects.length} onClick={consult}>
+        <button type="button" className="btn btn-small btn-quiet" disabled={loading || !projects.length} onClick={consult}>
           <RefreshIcon />{loading ? "Consultando…" : incomplete ? "Tentar novamente" : "Consultar pedidos"}
         </button>
       </header>

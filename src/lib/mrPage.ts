@@ -1,8 +1,9 @@
-/** O MR aberto na página de MRs: o que falta para o merge e as conversas com o trecho comentado. */
-import type { BuildState, ChangeRequest, Ci } from "./board";
+/** O MR aberto na página de MRs: o que falta para o merge e onde está cada conversa. */
+import { buildsOf, currentBuilds, type BuildState, type ChangeRequest, type Ci } from "./board";
+import { agentName } from "./codex";
 import { READY, type Step } from "./deliverySteps";
-import { crTrack, type TrackPoint } from "./mrList";
-import type { Patch } from "./reviewSession";
+import { conflictSaid, crTrack, hasParts, type CellTone, type MrRow, type MrTab, type TrackPoint } from "./mrList";
+import type { Patch, Position } from "./reviewSession";
 
 export type Talk = {
   id: string; path: string | null; line: number | null; side: "new" | "old";
@@ -30,14 +31,15 @@ const CI_TITLE: Partial<Record<TrackPoint["state"], string>> = { fail: "CI falho
 
 /**
  * Os mesmos pontos da linha do tempo de Tarefas, por extenso, e o que ainda segura o merge.
- * `unresolved`: todas as conversas abertas, inclusive as que esperam o revisor.
+ * `unresolved`: todas as conversas abertas, inclusive as que esperam o revisor. O título
+ * conta só as que esperam a pessoa, como a aba e a lista.
  */
 export function mergeBox(cr: ChangeRequest, builds: BuildState | undefined, steps: Step[], unresolved = 0): { lines: BoxLine[]; ready: boolean; why: string } {
   const merge = steps.find((s) => s.id === "merge");
   const [ci, talk, approval, end] = crTrack(cr, builds, merge);
   if (!ci) return { lines: [], ready: false, why: "" };
   const open = cr.threads?.length ?? 0;
-  const total = Math.max(open, unresolved);
+  const theirs = Math.max(0, unresolved - open);
   const waiting = [...new Set((cr.threads ?? []).map((t) => t.author || "Alguém"))];
   const held = cr.blocker === "discussions" && !!cr.threads && !open;
   const missing = (cr.reviewers ?? []).filter((name) => !cr.approvedBy.includes(name));
@@ -46,8 +48,8 @@ export function mergeBox(cr: ChangeRequest, builds: BuildState | undefined, step
   const lines: BoxLine[] = [
     { id: "ci", state: ci.state, title: ciTitle, said: (ci.tip === ciTitle ? "" : ci.tip.replace(`${ciTitle}. `, "")) || undefined, url: ci.url },
     { id: "comments", state: held ? "now" : talk.state === "seen" ? "todo" : talk.state,
-      title: open ? `${total} ${total === 1 ? "conversa aberta" : "conversas abertas"}` : talk.state === "talk" ? "Conversas abertas" : held ? "Conversa com o revisor" : cr.threads ? "Nenhuma conversa aberta" : talk.tip,
-      said: open ? `${listed(waiting)} ${waiting.length > 1 ? "esperam" : "espera"} você` : held ? "Falta o revisor fechar a conversa" : undefined },
+      title: open ? `${open} ${open === 1 ? "conversa espera você" : "conversas esperam você"}` : talk.state === "talk" ? "Conversas abertas" : held ? "Conversa com o revisor" : cr.threads ? "Nenhuma conversa aberta" : talk.tip,
+      said: open ? `De ${listed(waiting)}${theirs ? `. Mais ${theirs} ${theirs > 1 ? "esperam" : "espera"} o revisor.` : ""}` : held ? "Falta o revisor fechar a conversa" : undefined },
     { id: "approval", state: approval.state, title: approval.state === "talk" ? "Mudanças pedidas" : approval.state === "done" ? "Aprovado" : "Falta aprovação",
       said: approval.state === "done" ? listed(cr.approvedBy) || undefined : missing.length ? `${listed(missing)} ainda não ${missing.length > 1 ? "aprovaram" : "aprovou"}` : "Nenhum revisor neste pedido" },
     ...(conflict ? [{ id: "merge" as const, state: end.state, title: cr.conflict ? `Conflito com ${cr.targetBranch}` : `Precisa de rebase com ${cr.targetBranch}` }] : []),
@@ -64,11 +66,44 @@ export function mergeBox(cr: ChangeRequest, builds: BuildState | undefined, step
   return { lines, ready, why: ready ? "" : needs.length ? `Libera quando ${listed(needs)}.` : "Ainda não está liberado." };
 }
 
-/** A linha comentada e as três de antes. Sem ela nesta versão do diff, nada. */
-export function snippet(diff: MrPage["diff"], talk: Talk): Patch | null {
-  const file = diff?.files.find((f) => (talk.side === "old" ? f.oldPath : f.newPath) === talk.path);
-  const at = file && talk.line != null ? file.lines.findIndex((l) => l[talk.side] === talk.line) : -1;
-  return file && at >= 0 ? { ...file, lines: file.lines.slice(Math.max(0, at - 3), at + 1) } : null;
+/** Onde está a linha comentada em Alterações. Sem ela nesta versão do diff, nada. */
+export function lineTarget(diff: MrPage["diff"], talk: Talk): Position | null {
+  const { side, line } = talk;
+  const file = diff?.files.find((f) => (side === "old" ? f.oldPath : f.newPath) === talk.path);
+  return file && line != null && file.lines.some((l) => l[side] === line) ? { oldPath: file.oldPath, newPath: file.newPath, side, line } : null;
+}
+
+/**
+ * As falas de uma conversa. Ficam à vista a primeira e todas as que vieram depois da
+ * última da pessoa: é a elas que a resposta responde. As do meio recolhem.
+ */
+export function splitNotes({ notes }: Pick<Talk, "notes">): { earlier: Talk["notes"]; recent: Talk["notes"] } {
+  const mine = notes.map((n) => n.mine).lastIndexOf(true);
+  const from = mine === notes.length - 1 ? notes.length : Math.max(1, mine + 1);
+  return { earlier: notes.slice(1, from), recent: notes.slice(from) };
+}
+
+/** `tab`: a parte do MR que explica o aviso. */
+export type Context = { id: "ci" | "conflict" | "agent" | "approval"; tone: CellTone; text: string; tab?: MrTab };
+
+/** O que está em volta do MR aberto, para não ficar escondido numa aba. */
+export function contextOf(row: MrRow, builds: BuildState | undefined): Context[] {
+  const { cr, session, steps } = row;
+  if (cr.state !== "open") return [];
+  const tab = (id: MrTab) => (hasParts(row) ? { tab: id } : {});
+  const broken = currentBuilds(cr, buildsOf(builds)).find((b) => b.ci === "failed");
+  const failed = cr.ci === "failed" || !!broken;
+  const running = (id: Step["id"]) => steps.some((s) => s.id === id && s.state === "run");
+  const conflict = conflictSaid(cr);
+  const fixing = session && (running("review") || running("merge") || (failed && running("ci")));
+  return [
+    ...(failed ? [{ id: "ci" as const, tone: "danger" as const, text: broken?.statusText?.trim() || "CI falhou", ...tab("runs") }]
+      : running("ci") ? [{ id: "ci" as const, tone: "working" as const, text: "CI rodando", ...tab("runs") }] : []),
+    ...(conflict ? [{ id: "conflict" as const, tone: "attention" as const, text: conflict, ...tab("details") }] : []),
+    ...(fixing ? [{ id: "agent" as const, tone: "working" as const, text: `${agentName(session)} corrigindo` }] : []),
+    ...(cr.review === "changes" ? [{ id: "approval" as const, tone: "talk" as const, text: "Mudanças pedidas", ...tab("details") }]
+      : cr.review !== "approved" && !cr.approvedBy.length ? [{ id: "approval" as const, tone: "calm" as const, text: "Falta aprovação", ...tab("details") }] : []),
+  ];
 }
 
 export const fileCount = (file: Patch) => ({ added: file.lines.filter((l) => l.old === null).length, removed: file.lines.filter((l) => l.new === null).length });

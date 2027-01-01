@@ -345,7 +345,7 @@ try {
     await modal.getByText(/Alteração não confirmada/).waitFor();
     assert(!(await modal.innerText()).includes(reason));
     const recovery=reason==="account_changed"?"A conta mudou ou o GitLab recusou o acesso. Reabra Automações."
-      :configured?"Confira a conexão com o GitLab. Na página de MRs, em Para você revisar, escolha Tentar novamente."
+      :configured?"Confira a conexão com o GitLab. Na página de MRs, em Para revisar, escolha Tentar novamente."
       :"Confira a conexão com o GitLab e tente novamente.";
     assert((await modal.innerText()).includes("Alteração não confirmada. "+recovery));
     // O erro ao desligar fica na própria linha; o do editor sai com ele.
@@ -748,7 +748,7 @@ try {
       else if(proof==="scoped")await page.getByText(/Desatualizado desde/).first().waitFor();
       else{
         await row(4900).waitFor();
-        assert.match(await main.textContent(),/\. Pediu a sua revisão$/);
+        assert.match(await main.textContent(),/\. Pediu sua revisão$/);
       }
     }else if(proof==="query"){
       await query();

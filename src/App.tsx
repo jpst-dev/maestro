@@ -2663,8 +2663,8 @@ export default function App() {
           onSubmit={submitRequest} onClose={cancelRequest} />}
         <main
           className="center-panel"
-          data-framed={inboxPage || tasksPage || (taskPage && !!currentProject) || undefined}
-          data-flush={mrsPage || cardsPage || automationsPage || reviewPage || pageOpen || undefined}
+          data-framed={inboxPage || tasksPage || (mrsPage && !reviewPage) || (taskPage && !!currentProject) || undefined}
+          data-flush={cardsPage || automationsPage || reviewPage || pageOpen || undefined}
         >
           {settingsOpen && (
             <SettingsDialog

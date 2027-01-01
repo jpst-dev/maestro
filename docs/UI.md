@@ -442,25 +442,38 @@ A lista de elementos que recebem o hover padrão fica no começo de
   do MR. Se o pedido está bloqueado, explique por quê. Enquanto o agente trabalha,
   se houver uma decisão, ofereça a navegação no lugar do botão desativado.
   "Repetir pedido" não leva `data-act`: só o clique repete.
-- **MRs (`MergeRequests`, `MrRow`, `MrPane`, `IncomingReviews`, `styles/lists.css` e
-  `styles/mrs.css`):** os MRs da pessoa, com ou sem tarefa aqui, e os pedidos de colegas,
-  com cada coisa onde o GitLab põe e as cores do Maestro. Só em lista. `PageHeader` com a
-  marca do serviço (`Brand`) e o filtro de projeto; embaixo, os filtros com contagem, que
-  não repetem os grupos (Abertos, Precisam de você, Sem tarefa, Mergeados), e `.board-search`.
-  - **Grupos (`MR_GROUPS`):** Devolvidos para você, Para você revisar, Prontos para merge e
-    Esperando revisão, com o cabeçalho de Cards. A página fala **só do MR**: o que o Claude
-    pede na conversa é de Precisa de você e não muda o grupo.
-  - **Linha (`MrLine`):** título, projeto, número e card; Revisão (quem e o que fez),
-    Comentários (quantos a resolver e quem falou), CI (com o build) e Mudou. O título é o
-    botão e o alvo dele cobre a linha (`::after`). Ao estreitar somem Mudou, Comentários e
-    Revisão, nessa ordem. Só a primeira linha com ação tem o botão cheio (`btn-accent`).
-  - **MR aberto (`MrPane`):** a lista encolhe à esquerda (`MrItem`) e o Esc fecha primeiro o
-    MR. De cima para baixo: origem e destino, o pedido ao Claude (`FeedbackControls`) e
-    Abrir tarefa, as abas Visão geral, Alterações e Pipelines, a descrição, o quadro do merge
-    (`mergeBox`: os pontos da linha do tempo de Tarefas por extenso e o que ainda falta) e as
-    conversas com o trecho do código. Responder só aparece onde a última fala é de outra
-    pessoa; sem tarefa ou sem o escopo `api`, a resposta é no GitLab. O MR inteiro só é lido
-    ao abrir; o que não veio diz que não veio. O de um colega abre em `ReviewSession`.
+- **MRs (`MergeRequests`, `MrRow`, `MrPane`, `MrTalks`, `IncomingReviews` e `styles/mrs.css`):**
+  os MRs da pessoa, com ou sem tarefa aqui, e os pedidos de colegas. Só em lista, dentro da
+  `workspace-frame`. O que é só desta página fica sob `.mrs-page`: as classes `mr-*` de fora
+  dele também são de Cards. `PageHeader` com a marca do serviço (`Brand`) e o filtro de
+  projeto; na moldura, os filtros em linha com contagem (Abertos, Precisam de você, Para
+  revisar, Sem tarefa, Mergeados; os zerados somem) e `.board-search`.
+  - **Grupos (`MR_GROUPS`):** Ajustes pendentes, Para revisar, Prontos para merge e
+    Aguardando. O nome do grupo recolhe a lista dele (`GroupHead`). A página fala **só do
+    MR**: o que o Claude pede na conversa é de Precisa de você e não muda o grupo.
+  - **Linha (`MrLine`):** título com as etiquetas depois do nome, projeto, número e card;
+    Revisão, Comentários, CI e Mudou. O título é o botão e o alvo dele cobre a linha
+    (`::after`). Comentários e CI ficam acima desse alvo e abrem a parte deles, só onde o app
+    lê o MR (`hasParts`). Sem botão de ação na linha. Ao estreitar somem Mudou e Revisão e,
+    depois, Comentários.
+  - **MR aberto (`MrPane`):** a lista vira índice à esquerda (`MrItem`); abaixo de 860 px o MR
+    cobre a lista e ganha o botão Lista. Origem e destino, uma linha de contexto
+    (`contextOf`: CI, conflito, agente e aprovação), o pedido ao Claude (`FeedbackControls`) e
+    as abas Conversas, Alterações, Pipelines e Detalhes. Abre em `mainTab`, a parte que pede
+    ação; depois só a pessoa troca, uma leitura nova não. Detalhes tem a descrição, o quadro
+    do merge (`mergeBox`) e os dados. PR do GitHub e MR de outra pessoa mostram só os Detalhes, sem
+    abas. O MR inteiro só é lido ao abrir; o que não veio diz que não veio. O pedido de um colega
+    abre em `ReviewSession`.
+  - **Conversas (`MrTalks`):** à mostra, a primeira fala e as que vieram depois da
+    última da pessoa (`splitNotes`); as do meio recolhem. Se chega outra durante a escrita, o
+    aviso segura o envio até **Já li**, e a resposta sai com o número da última fala vista.
+    Fechada a conversa no meio, o rascunho continua na tela. A linha comentada leva a Alterações (`lineTarget`); se ela não existe mais nesta versão, diz isso e
+    oferece o GitLab, nunca uma linha parecida. Responder só aparece onde a última fala é de
+    outra pessoa; sem tarefa ou sem o escopo `api`, a resposta é no GitLab. O rascunho é do MR
+    e da conversa, fica em memória por conta e some só quando o envio dá certo ou a pessoa descarta.
+  - **Volta à lista (`useListPlace`):** ao fechar o MR ou voltar à página, a mesma linha fica
+    na mesma altura e recebe o foco, se ele não estiver em outro lugar. Trocar filtro, busca
+    ou projeto volta ao topo.
   Grupos, frases e tons saem de `lib/mrList.ts` e `lib/mrPage.ts`, que só projetam
   `deliverySteps`: não consulte nada nem calcule próximo passo na página.
 - **Cards (`Cards`, `CardLine`, `CardParts`, `CardPane`, `styles/cards.css`):** os cards

@@ -87,7 +87,7 @@ export function useRules(gitlab:TokenInfo | null | undefined, base:string, accou
     await chain(book, operations, (at, operation) => change(at, operation).catch(e=>{
       if(source===current.current)connectionLost(e);
       if(e==="credential_unconfirmed")throw hasReviewProjects
-        ? "Alteração não confirmada. Confira a conexão com o GitLab. Na página de MRs, em Para você revisar, escolha Tentar novamente."
+        ? "Alteração não confirmada. Confira a conexão com o GitLab. Na página de MRs, em Para revisar, escolha Tentar novamente."
         : "Alteração não confirmada. Confira a conexão com o GitLab e tente novamente.";
       if(e==="account_changed")throw "Alteração não confirmada. A conta mudou ou o GitLab recusou o acesso. Reabra Automações.";
       throw e;

@@ -44,7 +44,12 @@ try {
   const total = await count("Abertos");
   assert.equal(await rows.count(), total);
   assert.equal(Number(await nav.locator(".nav-count").innerText()), total);
-  if (me) assert.deepEqual(await page.locator(".mr-group h2").evaluateAll((all) => all.map((x) => x.firstChild.textContent.trim())), ["Devolvidos para você", "Para você revisar", "Prontos para merge", "Esperando revisão"]);
+  if (me) assert.deepEqual(await page.locator(".mr-group h2").evaluateAll((all) => all.map((x) => x.querySelector("b").textContent)), ["Ajustes pendentes", "Para revisar", "Prontos para merge", "Aguardando"]);
+  const heading = page.getByRole("button", { name: /^Aguardando/ });
+  await heading.click();
+  assert.equal(await heading.getAttribute("aria-expanded"), "false");
+  assert(await rows.count() < total);
+  await heading.click();
   console.log("Groups, counts and window header OK");
 
   await filters.filter({ hasText: "Precisam de você" }).click();
@@ -68,11 +73,13 @@ try {
   assert(await focused(rows.first()));
   console.log("Filters, search and arrow keys OK");
 
-  // O merge é no GitLab ou no GitHub: o botão só abre a página de lá.
-  const merge = page.getByRole("button", { name: /^Fazer merge:/ }).first();
-  await merge.click();
+  // O merge fica nos Detalhes e é no GitLab ou no GitHub: o botão só abre a página de lá.
+  assert.equal(await page.getByRole("button", { name: /^Fazer merge/ }).count(), 0);
+  await page.locator(".mr-list section", { hasText: "Prontos para merge" }).locator(".mr-open").first().click();
+  await page.getByRole("button", { name: /^Fazer merge no/ }).click();
   assert.equal(await page.locator(".list-page").isVisible(), true);
   assert.equal(await calls("pty_write"), 0);
+  await page.keyboard.press("Escape");
   // O MR abre ao lado e a lista encolhe; Esc fecha primeiro ele, só depois a página.
   const pane = page.locator(".mr-pane");
   await rows.first().press("Enter");
@@ -103,10 +110,16 @@ try {
     // O número no cartão de Tarefas abre o MR na página de MRs.
     await page.locator(".nav-row", { hasText: "Tarefas" }).click();
     await page.getByRole("button", { name: /^Abrir !418\./ }).click();
-    await pane.getByText("Aplica a configuração de FRS por nível").waitFor();
+    assert.equal(await pane.getByRole("tab", { selected: true }).innerText(), "Conversas 2");
+    await pane.getByText("O nível pode vir nulo").waitFor();
     assert.equal(await pane.locator(".mr-bar .mono").innerText(), "!418");
-    assert.match(await pane.locator(".mr-box footer").innerText(), /Libera quando o CI passar, as conversas forem resolvidas e alguém aprovar/);
-    assert.equal(await pane.locator(".mr-thread .review-line[data-sign='+']").count() > 0, true);
+    // A linha comentada leva ao código; as outras falas ficam recolhidas.
+    await pane.getByRole("button", { name: /^FrsService\.cs:142/ }).click();
+    await page.waitForFunction(() => document.activeElement?.matches(".review-line") && document.activeElement.textContent.includes("FirstOrDefault"));
+    await pane.getByRole("tab", { name: /^Conversas/ }).click();
+    assert.equal(await pane.getByText("Troquei por").count(), 0);
+    await pane.getByRole("button", { name: "1 resposta", exact: true }).click();
+    await pane.getByText("Troquei por").waitFor();
     // Só dá para responder onde a última fala é de outra pessoa; a resposta sai com o número dela.
     assert.equal(await pane.getByRole("button", { name: "Responder", exact: true }).count(), 2);
     await pane.getByRole("button", { name: "Responder", exact: true }).first().click();
@@ -116,19 +129,34 @@ try {
     await field.fill("Trato o nulo antes de salvar.");
     await field.press("Escape");
     assert.equal(await pane.count(), 1);
-    await pane.getByRole("button", { name: "Responder", exact: true }).first().click();
+    await page.waitForFunction(() => document.activeElement?.textContent === "Editar rascunho");
+    // O rascunho é desta conversa: continua depois de ver outro MR.
+    await pane.getByRole("button", { name: /de baixo$/ }).click();
+    assert.notEqual(await pane.locator(".mr-bar .mono").innerText(), "!418");
+    assert.equal(await pane.getByRole("button", { name: "Editar rascunho" }).count(), 0);
+    await pane.getByRole("button", { name: /de cima$/ }).click();
+    await pane.getByRole("button", { name: "Editar rascunho" }).click();
     assert.equal(await field.inputValue(), "Trato o nulo antes de salvar.");
     await pane.getByLabel("Resolver conversa").check();
     await button("Enviar resposta").click();
     await field.waitFor({ state: "detached" });
     assert.equal(await calls("gitlab_reply"), 1);
     const reads = await calls("my_mr_page");
-    await pane.getByRole("tab", { name: /^Visão geral/ }).focus();
+    await pane.getByRole("tab", { name: /^Conversas/ }).focus();
     await page.keyboard.press("ArrowRight");
     assert.equal(await pane.locator(".review-file").count(), 2);
     await page.keyboard.press("ArrowRight");
     await pane.getByText("TeamCity · MeWeb Build #981").waitFor();
+    await page.keyboard.press("ArrowRight");
+    await pane.getByText("Aplica a configuração de FRS por nível").waitFor();
+    assert.match(await pane.locator(".mr-box footer").innerText(), /Libera quando o CI passar, as conversas forem resolvidas e alguém aprovar/);
     assert.equal(await calls("my_mr_page"), reads);
+    // O aviso do CI leva aos pipelines, e reler os dados não troca a parte aberta.
+    await pane.locator(".mr-context button").first().click();
+    assert.equal(await pane.getByRole("tab", { selected: true }).innerText(), "Pipelines");
+    await button("Atualizar").click();
+    await page.waitForTimeout(400);
+    assert.equal(await pane.getByRole("tab", { selected: true }).innerText(), "Pipelines");
     await page.keyboard.press("Escape");
     // Sem tarefa aqui, o MR abre do mesmo jeito e a resposta fica no GitLab.
     await filters.filter({ hasText: "Sem tarefa" }).click();
@@ -137,7 +165,14 @@ try {
     assert.equal(await pane.getByRole("button", { name: "Abrir tarefa" }).count(), 0);
     await page.keyboard.press("Escape");
     await filters.filter({ hasText: "Abertos" }).click();
-    console.log("Whole MR: merge box, reply, tabs and MR without a task OK");
+    // Comentários e CI, na linha, abrem direto a parte deles.
+    for (const [name, tab] of [["Abrir conversas de !418", "Conversas"], ["Abrir pipelines de !418", "Pipelines"]]) {
+      await page.locator(".mr-part", { hasText: name }).click();
+      assert.match(await pane.getByRole("tab", { selected: true }).innerText(), new RegExp("^" + tab));
+      await page.keyboard.press("Escape");
+      await pane.waitFor({ state: "detached" });
+    }
+    console.log("Whole MR: line, reply, draft, tabs and MR without a task OK");
 
     await button("Consultar pedidos").click();
     const picker = page.getByRole("dialog", { name: "Projetos para revisar" });
@@ -166,7 +201,119 @@ try {
     assert.equal(await calls("publish_discussions"), 0);
     await button("Concluídos (1)").waitFor();
     console.log("Colleague review: files, tabs, details and local conclusion OK");
+
+    // Uma resposta por vez, mesmo trocando de MR no meio; a falha devolve o texto e o motivo.
+    const held = new URL(url);
+    held.search = "?demo&sibling&hold-reply";
+    await page.goto(held.href);
+    await nav.click();
+    await page.locator(".mr-open", { hasText: "!418" }).click();
+    await pane.getByRole("button", { name: "Responder", exact: true }).first().click();
+    await pane.locator("textarea").fill("Texto que não pode sumir");
+    await pane.locator("form").evaluate((form) => { form.requestSubmit(); form.requestSubmit(); });
+    await button("Enviando…").waitFor();
+    await pane.getByRole("button", { name: /de baixo$/ }).click();
+    await pane.getByRole("button", { name: /de cima$/ }).click();
+    await button("Enviando…").waitFor();
+    assert.equal(await calls("gitlab_reply"), 1);
+    await page.evaluate(() => window.__rejectReply("GitLab respondeu 500"));
+    await pane.getByRole("alert").getByText("GitLab respondeu 500").waitFor();
+    assert.equal(await pane.locator("textarea").inputValue(), "Texto que não pode sumir");
+    await button("Enviar resposta").click();
+    await button("Enviando…").waitFor();
+    await page.evaluate(() => window.__resolveReply("ok"));
+    await pane.locator("textarea").waitFor({ state: "detached" });
+    assert.equal(await calls("gitlab_reply"), 2);
+    assert.equal(await pane.getByRole("button", { name: "Editar rascunho" }).count(), 0);
+    console.log("Reply: single send, failure and retry OK");
+
+    // Fala nova durante a escrita: fica à vista, segura o envio e só sai com o número dela depois de lida.
+    await page.goto(url.href);
+    await nav.waitFor();
+    await page.evaluate(() => {
+      const tauri = window.__TAURI_INTERNALS__;
+      const real = tauri.invoke;
+      window.__sent = [];
+      window.__edit = null;
+      tauri.invoke = async (cmd, args, options) => {
+        if (cmd === "gitlab_reply") window.__sent.push(structuredClone(args));
+        if (cmd === "my_mr_page" && window.__hang) return new Promise(() => {});
+        const result = await real.call(tauri, cmd, args, options);
+        if (cmd === "my_mr_page" && args.iid === 418) window.__edit?.(result.talks.find((t) => t.id === "d1"));
+        return result;
+      };
+    });
+    await nav.click();
+    await page.locator(".mr-open", { hasText: "!418" }).click();
+    await pane.getByRole("button", { name: "Responder", exact: true }).first().click();
+    await pane.locator("textarea").fill("Pronto");
+    await page.evaluate(() => {
+      window.__edit = (talk) => talk.notes.push({ id: 98, author: "Ana", mine: true, body: "Feito.", at: "" }, { id: 99, author: "Marina Lopes", mine: false, body: "Ainda falta um caso", at: "" }, { id: 100, author: "Marina Lopes", mine: false, body: "O requisito mudou", at: "" });
+    });
+    await button("Atualizar").click();
+    await pane.getByText("Marina Lopes escreveu depois que você começou.").waitFor();
+    for (const said of ["Ainda falta um caso", "O requisito mudou"]) assert.equal(await pane.getByText(said).isVisible(), true);
+    assert.equal(await pane.getByText("Feito.").count(), 0);
+    await pane.getByRole("button", { name: "1 resposta anterior", exact: true }).waitFor();
+    assert.equal(await button("Enviar resposta").isDisabled(), true);
+    await pane.locator("form").evaluate((form) => form.requestSubmit());
+    assert.equal(await page.evaluate(() => window.__sent.length), 0);
+    await button("Já li").click();
+    assert(await focused(pane.locator("textarea")));
+    // Resolvida por outra pessoa no meio: o texto continua na tela.
+    await page.evaluate(() => { window.__first = window.__edit; window.__edit = (talk) => { window.__first(talk); talk.resolved = true; }; });
+    await button("Atualizar").click();
+    await pane.getByText("Esta conversa foi resolvida").waitFor();
+    assert.equal(await pane.getByLabel("Rascunho guardado").inputValue(), "Pronto");
+    await page.evaluate(() => { window.__edit = window.__first; });
+    await button("Atualizar").click();
+    await button("Enviar resposta").click();
+    await pane.locator("textarea").waitFor({ state: "detached" });
+    assert.deepEqual(await page.evaluate(() => window.__sent.map((x) => x.replies[0].lastNote)), [100]);
+    // A tarefa passa a outro MR: as conversas do anterior saem da tela na hora.
+    await page.evaluate(() => {
+      const old = window.__review;
+      window.__hang = true;
+      window.__review = (x) => { const r = old(x); return r?.number === 418 ? { ...r, number: 500, updatedAt: new Date().toISOString() } : r; };
+    });
+    await button("Atualizar").click();
+    await pane.locator(".mr-bar .mono", { hasText: "!500" }).waitFor();
+    assert.equal(await pane.getByText("O nível pode vir nulo").count(), 0);
+    await pane.getByText("Lendo as conversas…").waitFor();
+    console.log("Reply: new note, resolved talk and another MR OK");
   }
+
+  // Ao fechar o MR, a lista volta à mesma altura e o foco à linha dele; ao trocar o filtro, ao topo.
+  await page.setViewportSize({ width: 1440, height: 420 });
+  await page.goto(url.href);
+  await nav.click();
+  await rows.last().waitFor();
+  const list = page.locator(".mrs-page .list-scroll");
+  await list.evaluate((el) => { el.scrollTop = 130; });
+  await page.waitForTimeout(100);
+  const line = me ? page.locator(".mr-open", { hasText: "!430" }) : rows.nth(1);
+  const id = await line.getAttribute("data-mr");
+  const place = () => page.evaluate((key) => {
+    const row = [...document.querySelectorAll("[data-mr]")].find((x) => x.dataset.mr === key);
+    return Math.round(row.closest(".mr-row").getBoundingClientRect().top);
+  }, id);
+  // O clique da prévia rola até o alvo caber; a medida vale a partir daí.
+  await line.hover();
+  await page.waitForTimeout(100);
+  const before = await place();
+  const near = async () => assert(Math.abs(await place() - before) <= 1, `${await place()} != ${before}`);
+  await line.click();
+  await page.locator(".mr-pane").waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction((key) => document.activeElement?.dataset?.mr === key, id);
+  await near();
+  await page.locator(".nav-row", { hasText: "Tarefas" }).click();
+  await nav.click();
+  await rows.last().waitFor();
+  await near();
+  await filters.filter({ hasText: "Precisam de você" }).click();
+  assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+  console.log("List place, focus and filter OK");
 
   await page.setViewportSize({ width: 900, height: 600 });
   await page.goto(url.href);

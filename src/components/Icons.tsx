@@ -88,7 +88,7 @@ import {
   Search,
   SquareKanban,
   Kanban, Activity, CirclePause, CodeXml,
-  Columns2, WrapText, ArrowUpRight, MessageSquarePlus, SquarePen,
+  Columns2, WrapText, ArrowUpRight, Reply, SlidersHorizontal, MessageSquarePlus, SquarePen,
   Settings,
   Trash2,
   X,
@@ -142,6 +142,8 @@ export const CiteIcon = make(Quote, 12);
 export const QuoteIcon = make(MessageSquareQuote, 14);
 /** Faixa "N comentários a resolver" do cartão. */
 export const ThreadIcon = make(MessageSquare, 14);
+export const ReplyIcon = make(Reply, 14);
+export const TuneIcon = make(SlidersHorizontal, 14);
 export const CheckIcon = make(Check, 14);
 // O que é cada coisa: sempre o mesmo desenho para PDD, Bug e história.
 export const PddIcon = make(Layers, 14);
