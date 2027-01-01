@@ -1,10 +1,11 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { saveFlag, storedFlag } from "../lib/layout";
-import { columnsFor, trackOf, type PddPage, type PddStory } from "../lib/pddPage";
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useKept, type KeptStore } from "../lib/kept";
+import { columnsFor, filterPdd, marksOf, nextSteps, taskText, trackOf, type PddFilter, type PddPage, type PddStory } from "../lib/pddPage";
+import { openRequests, useRequests } from "../lib/permissions";
+import { splitTags } from "../lib/projects";
 import { isMac } from "../lib/shortcuts";
-import { STAGE_NAME, type TaskItem } from "../lib/taskList";
-import { DropdownIcon, PddIcon, StoryIcon } from "./Icons";
-import { Monogram } from "./Monogram";
+import type { TaskItem } from "../lib/taskList";
+import { CheckIcon, ChevronIcon, NestIcon, OpenCenterIcon, PddIcon, PlusIcon, SearchIcon, StoryIcon, TaskActivityIcon } from "./Icons";
 import { Ponto } from "./Ponto";
 import { TaskGlyph } from "./TaskGlyph";
 import { WindowControls } from "./WindowControls";
@@ -12,14 +13,14 @@ import { WindowControls } from "./WindowControls";
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** Cabeçalho do PDD. Também é a barra da janela: arrasta, e guarda os botões de minimizar e fechar. */
-export function PddHeader({ pdd, title, status, railOnly }: { pdd: string; title: string; status: string | null; /** Barra lateral recolhida: no macOS, os botões da janela ficam por cima deste canto. */ railOnly: boolean }) {
+export function PddHeader({ pdd, title, status, railOnly, onOpen }: { pdd: string; title: string; status: string | null; /** Barra lateral recolhida: no macOS, os botões da janela ficam por cima deste canto. */ railOnly: boolean; /** Detalhes do PDD. Ausente: esta edição está sem ME.PRO. */ onOpen?: () => void }) {
   return (
     <header className="task-header pdd-header" data-tauri-drag-region data-mac={(isMac && railOnly) || undefined}>
       <span className="pdd-mark" aria-hidden="true" data-tauri-drag-region><PddIcon /></span>
       <div className="task-header-text" data-tauri-drag-region>
         <h1 title={title} data-tauri-drag-region>{title}</h1>
         <p data-tauri-drag-region>
-          <span className="pdd-crumb" data-tauri-drag-region>PDD {pdd}</span>
+          {onOpen ? <button type="button" className="link-btn pdd-crumb" aria-haspopup="dialog" data-tip="Descrição e histórias do PDD" onClick={onOpen}>PDD {pdd}<OpenCenterIcon /></button> : <span data-tauri-drag-region>PDD {pdd}</span>}
           {status && <span className="pdd-status" data-tauri-drag-region>{status}</span>}
         </p>
       </div>
@@ -28,137 +29,165 @@ export function PddHeader({ pdd, title, status, railOnly }: { pdd: string; title
   );
 }
 
-/** Topo da conversa: quem é o maestro e como o PDD está agora. */
-export function PddPodium({ page, asking }: { page: PddPage; asking: boolean }) {
-  const { tasks, you, work, qa } = page;
-  const numbers: [number, string, string, string?][] = [
-    [tasks, "tarefa", "tarefas"], [you, "espera você", "esperam você", "attention"], [work, "trabalhando", "trabalhando", "run"], [qa, "com o QA", "com o QA"],
-  ];
-  return (
-    <header className="podium">
-      <Ponto size={58} calm={!asking && !you} />
-      <div>
-        <h2>Maestro</h2>
-        <p>Planeja o PDD, abre as tarefas e leva o contexto de uma para a outra.</p>
-        {tasks > 0 && (
-          <p className="podium-numbers">
-            {numbers.filter(([n]) => n).map(([n, one, many, tone]) => <span key={one} data-tone={tone}><b>{n}</b> {n === 1 ? one : many}</span>)}
-          </p>
-        )}
-      </div>
-    </header>
-  );
-}
+/** Como está a leitura das histórias no ME.PRO. null: o que se vê é o que há. `off`: esta edição está sem ME.PRO. */
+export type Reading = "loading" | "failed" | "off" | null;
+export const FAILED = "Não foi possível ler as histórias no ME.PRO agora. O que falta abrir pode não aparecer.";
+const nothing = (reading: Reading) => reading === "loading" ? "Lendo as histórias no ME.PRO…" : reading === "failed" ? FAILED : reading === "off" ? "Nenhuma tarefa aberta neste PDD." : "Nenhuma história no ME.PRO ainda. Peça um plano ao Maestro.";
 
-const Empty = ({ loading }: { loading: boolean }) => <p className="pdd-empty">{loading ? "Lendo as histórias no ME.PRO…" : "Nenhuma história no ME.PRO ainda. Peça um plano ao maestro."}</p>;
+export const Named = ({ title }: { title: string }) => { const { name, tags } = splitTags(title); return <b>{name}{tags && <em>{tags}</em>}</b>; };
+/** O MR (ou PR) da tarefa, como a etapa o chama: "MR !418". */
+export const requestOf = (t: TaskItem) => t.steps.find((s) => s.id === "mr" && s.label.includes(" "))?.label ?? null;
+export const placeOf = (t: TaskItem) => [t.key, t.project?.name].filter(Boolean).join(" · ");
 
-/** O que falta abrir numa história, ou por que ela está vazia. */
-function Pending({ story }: { story: PddStory }) {
-  if (story.todo.length) return <>{story.todo.map((c) => <p key={c.key} className="pdd-todo" title={`${c.key} · ${c.title}\nNinguém abriu ainda`}><i aria-hidden="true" /><span className="mono">{c.key}</span><span>{c.title}</span></p>)}</>;
-  if (story.items.length) return null;
-  return <p className="pdd-none">{story.split ? "Ainda sem tarefas" : "Nenhuma tarefa aberta aqui"}</p>;
-}
+type List = { page: PddPage; reading: Reading; /** Detalhes de uma tarefa. */ onTask: (id: string) => void };
 
-const Done = ({ story: { done, total } }: { story: PddStory }) => total > 0 ? <span className="pdd-done" title={`${done} de ${total} tarefas com o dev concluído`}>dev {done}/{total}</span> : null;
+/** Onde a pessoa estava no Andamento. Muda sem redesenhar. */
+type Spot = { top: number; task: string | null; /** A pessoa deixou a lista vazia com o filtro ou a busca: não é para mexer neles. */ none: boolean };
+export const spotOf = (kept: KeptStore): Spot => kept.first("spot", () => ({ top: 0, task: null, none: false }));
 
-type List = { page: PddPage; /** A árvore do PDD ainda não chegou do ME.PRO. */ loading: boolean; onOpen: (id: string) => void };
+const FILTERS: [PddFilter, string, "tasks" | "you" | "work"][] = [["all", "Todas", "tasks"], ["you", "Precisa de você", "you"], ["work", "Trabalhando", "work"]];
 
-/** Histórias do PDD ao lado da conversa, com as tarefas de cada uma. */
-export function PddStories({ page, loading, onOpen }: List) {
-  if (!page.stories.length) return <Empty loading={loading} />;
-  return (
-    <>
-      {page.stories.map((h) => (
-        <section key={h.key ?? "direct"} className="pdd-story">
-          <h3 title={[h.key, h.title].filter(Boolean).join(" · ")}>{h.key && <><StoryIcon /><span className="mono">{h.key}</span></>}<span>{h.title}</span><Done story={h} /></h3>
-          {h.items.map((t) => <StoryTask key={t.id} task={t} onOpen={onOpen} />)}
-          <Pending story={h} />
-        </section>
-      ))}
-    </>
-  );
-}
-
-function StoryTask({ task: { id, title, project, state, stage }, onOpen }: { task: TaskItem; onOpen: (id: string) => void }) {
-  return (
-    <article className="pdd-task" data-tone={state.tone}>
-      <button type="button" className="task-open" title={title} onClick={() => onOpen(id)}>{title}</button>
-      {project && <span title={project.name}><Monogram project={project} size={20} /></span>}
-      <span className="pdd-state"><TaskGlyph state={state} /><span title={state.label}>{state.brief}</span></span>
-      {state.label !== STAGE_NAME[stage] && <span className="pdd-stage">{STAGE_NAME[stage]}</span>}
-    </article>
-  );
-}
-
-/** Aba Andamento: uma linha por tarefa, com a nota na etapa em que ela está. */
-export function PddProgress({ page, loading, qa, request, onOpen, onStory }: List & { qa: boolean; request: "MR" | "PR"; /** Leva à conversa com o pedido desta história escrito. */ onStory: (story: PddStory) => void }) {
+/** Aba Andamento: uma linha por tarefa, com o que já passou, a etapa atual e a situação. */
+export function PddProgress({ page, reading, kept, qa, request, onTask, onStory }: List & { kept: KeptStore; qa: boolean; request: "MR" | "PR"; /** Leva à conversa com o pedido desta história escrito. */ onStory: (story: PddStory) => void }) {
   const columns = columnsFor(qa, request);
+  const [filter, setFilter] = useKept<PddFilter>(kept, "filter", () => "all");
+  const [query, setQuery] = useKept(kept, "query", () => "");
+  const [shut, setShut] = useKept<Record<string, boolean>>(kept, "shut", () => ({}));
+  const box = useRef<HTMLDivElement>(null);
+  const spot = spotOf(kept);
+  const stories = filterPdd(page, filter, query);
+  const narrowed = filter !== "all" || !!query.trim();
+  useLayoutEffect(() => { box.current!.scrollTop = spot.top; }, [spot]);
+  // O que estava no filtro foi resolvido enquanto a pessoa estava fora: volta a mostrar todas as situações, com a mesma busca.
+  useEffect(() => { if (filter !== "all" && !stories.length && !spot.none && filterPdd(page, "all", query).some((h) => h.items.length)) setFilter("all"); }, []);
+  useEffect(() => { if (stories.length) spot.none = false; });
+  const restart = (next: PddFilter, text: string) => { spot.none = !filterPdd(page, next, text).length; spot.top = 0; box.current!.scrollTop = 0; };
+  const clear = () => { setFilter("all"); setQuery(""); restart("all", ""); };
   return (
     <div className="pdd-progress" style={{ "--columns": columns.length } as CSSProperties}>
-      {!page.stories.length ? <Empty loading={loading} /> : (
-        <div className="pdd-row pdd-columns">
-          <span>{plural(page.tasks, "tarefa", "tarefas")}{page.open > 0 && ` em ${plural(page.open, "história aberta", "histórias abertas")}`}</span>
-          <span className="pdd-stages">{columns.map((c) => <span key={c.id}>{c.label}</span>)}</span>
+      <div className="list-tools pdd-filters">
+        <div role="group" aria-label="Filtrar as tarefas do PDD">
+          {FILTERS.map(([id, name, n]) => <button key={id} type="button" className="btn btn-quiet btn-small" aria-pressed={filter === id} onClick={() => { setFilter(id); restart(id, query); }}>{name} <span>{page[n]}</span></button>)}
         </div>
-      )}
-      {page.stories.map((h) => (
-        <section key={h.key ?? "direct"} className="pdd-act">
-          <header>
-            {h.key && <><StoryIcon /><span className="pdd-kind">História</span><span className="mono">{h.key}</span></>}
-            <h2 title={h.title}>{h.title}</h2>
-            <Done story={h} />
-            {(h.split || h.todo.length > 0) && (
-              <button type="button" className="btn btn-small btn-primary" onClick={() => onStory(h)} data-tip="Escreve o pedido na conversa do maestro">
-                {h.split ? "Dividir em tarefas" : `Abrir ${plural(h.todo.length, "tarefa", "tarefas")}`}
-              </button>
-            )}
-          </header>
-          {h.items.map((t) => <TrackRow key={t.id} task={t} columns={columns.length} onOpen={onOpen} />)}
-          <Pending story={h} />
-        </section>
-      ))}
+        <span className="spacer" />
+        <label className="board-search" data-filled={!!query || undefined}>
+          <SearchIcon />
+          <input type="search" value={query} placeholder="Filtrar por nome ou chave" aria-label="Filtrar histórias e tarefas por nome, chave ou projeto"
+            onChange={(e) => { setQuery(e.target.value); restart(filter, e.target.value); }} onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                if (query) setQuery("");
+                else e.currentTarget.blur();
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                box.current?.querySelector<HTMLElement>(".pdd-track")?.focus();
+              }
+            }} />
+        </label>
+      </div>
+      <div className="pdd-list" ref={box} onScroll={(e) => { spot.top = e.currentTarget.scrollTop; }}>
+        {page.stories.length > 0 && <div className="pdd-row pdd-columns" aria-hidden="true">
+          <span>Histórias e tarefas</span>
+          <span className="pdd-stages">{columns.map((c) => <span key={c.id}>{c.label}</span>)}</span>
+          <span>Situação</span>
+        </div>}
+        {!page.stories.length ? <p className="pdd-empty" role="status">{nothing(reading)}</p> : reading === "failed" && <p className="pdd-empty" role="status">{FAILED}</p>}
+        {page.stories.length > 0 && !stories.length && (
+          <p className="pdd-empty" role="status">Nenhuma tarefa encontrada. <button type="button" className="link-btn" onClick={clear}>Limpar filtros</button></p>
+        )}
+        {stories.map((h) => {
+          const id = h.key ?? "direct";
+          const open = narrowed || !shut[id];
+          const all = page.stories.find((x) => x.key === h.key)!;
+          const count = [h.items.length && plural(h.items.length, "sessão", "sessões"), !narrowed && h.done && `${h.done} com dev concluído`].filter(Boolean).join(" · ");
+          return (
+            <section key={id} className="pdd-act" aria-label={[h.key, h.title].filter(Boolean).join(" · ")}>
+              <header>
+                <h2><button type="button" className="pdd-toggle" aria-expanded={open} disabled={narrowed} title={h.title} onClick={() => setShut((was) => ({ ...was, [id]: open }))}>
+                  <ChevronIcon open={open} />{h.key && <span>{h.key}</span>}<b>{h.title}</b>
+                </button></h2>
+                {count && <small title={h.total ? `${h.done} de ${h.total} tarefas com o dev concluído no ME.PRO` : undefined}>{count}</small>}
+                {!narrowed && (h.split || h.todo.length > 0) && (
+                  <button type="button" className="btn btn-small btn-ghost" onClick={() => onStory(all)} data-tip="Escreve o pedido na conversa do Maestro">
+                    <PlusIcon />{h.split ? "Dividir em tarefas" : `Abrir ${plural(h.todo.length, "tarefa", "tarefas")}`}
+                  </button>
+                )}
+              </header>
+              {open && <>
+                {h.items.map((t) => <TrackRow key={t.id} task={t} columns={columns} onTask={(x) => { spot.task = x; onTask(x); }} />)}
+                {h.todo.map((c) => <p key={c.key} className="pdd-todo" title={`${c.key} · ${c.title}`}><NestIcon /><span>{c.key} · <Named title={c.title} /></span><small>sem sessão</small></p>)}
+                {!h.items.length && !h.todo.length && <p className="pdd-todo"><NestIcon /><span>{h.split ? "Ainda sem tarefas" : "Nenhuma tarefa aberta aqui"}</span></p>}
+              </>}
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
-function TrackRow({ task, columns, onOpen }: { task: TaskItem; columns: number; onOpen: (id: string) => void }) {
-  const { id, title, key, project, state } = task;
-  const { at, left, state: note, tone, said } = trackOf(task, columns);
+function TrackRow({ task, columns, onTask }: { task: TaskItem; columns: ReturnType<typeof columnsFor>; onTask: (id: string) => void }) {
+  const { id, title, project, state } = task;
+  const { at, said } = trackOf(task, columns.length);
   return (
-    <article className="pdd-row pdd-track" data-tone={state.tone} style={{ "--at": `${Math.round(((at + 0.5) / columns) * 1000) / 10}%` } as CSSProperties}>
-      <span className="pdd-who">
-        {project && <Monogram project={project} size={24} />}
-        <span>
-          <button type="button" className="task-open" title={title} aria-label={`${title}${project ? `, ${project.name}` : ""}: ${said}`} onClick={() => onOpen(id)}>{title}</button>
-          <small>{key && <span className="mono">{key}</span>}{project && <span>{project.name}</span>}</small>
-        </span>
+    <button type="button" className="pdd-row pdd-track" data-pdd-task={id} data-tone={state.tone} aria-haspopup="dialog" onClick={() => onTask(id)}
+      aria-label={`${title}${project ? `, ${project.name}` : ""}. ${columns[at].label}: ${said}`}>
+      <span className="pdd-who" title={title}>
+        <Named title={title} />
+        <small>{[!task.key && "Sem card", placeOf(task), requestOf(task)].filter(Boolean).join(" · ")}</small>
       </span>
-      <span className="pdd-line" aria-hidden="true">
-        <i className="pdd-note" data-state={note} data-tone={tone} />
-        <span className="pdd-said" data-left={left || undefined} title={said}>{said}</span>
+      <span className="pdd-stages">
+        {marksOf(task, columns).map(({ id: step, look }) => <span key={step} data-look={look}><i>{look === "done" ? <CheckIcon /> : look === "now" && <TaskGlyph state={state} />}</i></span>)}
       </span>
-    </article>
+      <span className="pdd-state" title={said}>{state.brief}</span>
+      <ChevronIcon open={false} />
+    </button>
   );
 }
 
 /** Rosto do maestro ao lado da fala dele. */
 export const MaestroFace = ({ children }: { children: ReactNode }) => <div className="chat-said"><Ponto size={26} />{children}</div>;
 
+/** O que a tarefa pede, com o texto da pergunta ou do comando quando ele já chegou. */
+function Ask({ task, onTask }: { task: TaskItem; onTask: (id: string) => void }) {
+  useRequests(task.id);
+  const said = taskText(task, openRequests(task.id)).split("\n")[0];
+  return (
+    <button type="button" className="pdd-issue" data-pdd-task={task.id} data-tone={task.state.tone} aria-haspopup="dialog" title={task.title} onClick={() => onTask(task.id)}>
+      <TaskGlyph state={task.state} /><span><b>{said}</b><small>{placeOf(task)}</small></span><ChevronIcon open={false} />
+    </button>
+  );
+}
+
 /**
- * Coluna ao lado: no PDD, as histórias e, embaixo, os detalhes da sessão do maestro
- * (contexto, plano, atividade e histórico); numa tarefa, só os Detalhes dela.
+ * Resumo ao lado da conversa: o que precisa da pessoa, o próximo passo e o plano
+ * da sessão do maestro (`children`). Numa tarefa, só o Resumo dela.
  */
-export function PddSide({ page, reveal, context, children, ...list }: Omit<List, "page"> & { page: PddPage | null; /** Quanto do contexto a conversa já usa, em %. */ context?: number | null; /** Alguém pediu uma seção dos detalhes. */ reveal: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(() => storedFlag("maestroDetails") === true);
-  useEffect(() => { if (reveal) setOpen(true); }, [reveal]);
+export function PddSide({ page, reading, context, onTask, onStory, onFilter, children }: Omit<List, "page"> & { page: PddPage | null; /** Quanto do contexto a conversa já usa, em %. */ context?: number | null; /** Detalhes de uma história. */ onStory: (key: string) => void; /** Andamento já com o filtro. */ onFilter: (filter: PddFilter) => void; children: ReactNode }) {
   if (!page) return children;
+  const next = nextSteps(page);
   return (
     <div className="pdd-side">
-      <PddStories page={page} {...list} />
-      <section className="summary-fold pdd-more" data-open={open}>
-        <button type="button" className="summary-fold-h" aria-expanded={open} onClick={() => { setOpen(!open); saveFlag("maestroDetails", !open); }}><DropdownIcon /><h3 className="summary-h">Detalhes do maestro</h3>{context != null && <span className="summary-fold-meta">Contexto {Math.round(context)}%</span>}</button>
-        {open && children}
-      </section>
+      <div className="pdd-side-scroll">
+        {page.asks.length > 0 && <section className="pdd-block">
+          <header><h3>Precisa de você <span>{page.you}</span></h3><button type="button" className="link-btn" onClick={() => onFilter("you")}>Ver no andamento<OpenCenterIcon /></button></header>
+          {page.asks.map((t) => <Ask key={t.id} task={t} onTask={onTask} />)}
+        </section>}
+        {next.length > 0 && <section className="pdd-block">
+          <header><h3>Próximos passos</h3></header>
+          {next.map(({ story: h, said, action }) => (
+            <button key={h.key} type="button" className="pdd-issue" data-pdd-story={h.key} aria-haspopup="dialog" title={h.title} onClick={() => onStory(h.key!)}>
+              <StoryIcon /><span><b>{h.title}</b><small>{h.key} · {said}</small></span><span className="pdd-go">{action}<ChevronIcon open={false} /></span>
+            </button>
+          ))}
+        </section>}
+        {((reading && reading !== "off") || !page.stories.length) && <p className="pdd-empty" role="status">{nothing(reading)}</p>}
+        {children}
+      </div>
+      <footer className="pdd-foot">
+        {page.work ? <button type="button" className="link-btn" onClick={() => onFilter("work")}><TaskActivityIcon />{page.work} em execução no PDD<OpenCenterIcon /></button> : <span>Nada em execução</span>}
+        {context != null && <span className="pdd-context">Contexto <b>{Math.round(context)}%</b></span>}
+      </footer>
     </div>
   );
 }

@@ -23,6 +23,7 @@ export function cardFeed(
 ) {
   let cursor: string | null = null;
   let connection = 0;
+  const listeners = new Set<() => void>();
   /** O cursor já está no fim do feed. */
   let ready = false;
   let ok = false;
@@ -41,6 +42,15 @@ export function cardFeed(
     try {
       const found = await read(cursor, skip);
       const now = clock();
+      // A geração do Rust só cresce. Até uma página incompleta pode provar a troca.
+      if (found.connection < connection) { ok = false; return; }
+      if (found.connection > connection) {
+        connection = found.connection;
+        covered = now;
+        log = [];
+        ok = false;
+        listeners.forEach(tell => tell());
+      }
       cursor = found.cursor;
       if (skip) {
         if (!found.done) return;
@@ -48,10 +58,8 @@ export function cardFeed(
         covered = now;
         log = [];
       } else {
-        if (connection !== found.connection) covered = now;
         log = [...log.filter((c) => now - c.at < WHOLE), ...found.items.map((c) => ({ ...c, at: now }))];
       }
-      connection = found.connection;
       ok = found.done;
       if (found.done) at = started;
     } catch (error) {
@@ -84,6 +92,12 @@ export function cardFeed(
     },
     /** A última conferência deu certo e é recente. */
     live,
+    /** Conexão que respondeu à última conferência. 0: ainda não se sabe. */
+    connection: () => connection,
+    subscribe(tell: () => void) {
+      listeners.add(tell);
+      return () => { listeners.delete(tell); };
+    },
     /** Quando a última conferência que deu certo começou. */
     checkedAt: () => at,
     /** Nenhum card que interessa mudou desde a leitura iniciada em `readAt`. `any`: conta também comentário, anexo e vínculo. */

@@ -456,6 +456,14 @@ const MY_READ: Record<string, { sprint?: string; hours: number }> = {
 };
 // ?demo&pdd: uma história já dividida em tarefas que ninguém abriu, e o maestro perguntando se abre.
 if (params.has("pdd")) hierarchy.push(mc("PI-6041", "Tarefa", "subtarefa", "PI-6025", "[api] Copiar os níveis entre filiais"), mc("PI-6042", "Tarefa", "subtarefa", "PI-6025", "[prefs] Tela de filiais herdadas"));
+// ?demo&pdd-steps: seis sessões no PDD, uma tarefa sem sessão, uma história sem tarefas e a PI-6034 devolvida depois do merge.
+if (params.has("pdd-steps")) {
+  hierarchy.push(mc("PI-6042", "Tarefa", "subtarefa", "PI-6024", "[prefs] Validar o limite de aprovação"));
+  byHierarchy("PI-6034").status = "Return QA";
+  const review = (window as any).__review as (branch: string) => object | null;
+  (window as any).__review = (branch: string) => branch === "feature/PI-6034" ? { ...review(branch), state: "merged", review: "approved", approvedBy: ["Marina Lopes"], blocker: null, threads: [], comments: 0, ci: "passed" } : review(branch);
+  Object.assign((store.sessions as any[]).find((s) => s.id === "r6"), { mepro: { key: "PI-6034", status: "Return QA", category: "in_progress", returns: 1, back: "qa" } });
+}
 if (params.has("cards")) hierarchy.push(mc("PF-94533", "Tarefa", "tarefa", "PF-94400", "[service-sheet-api] Flag Emissor", "Return QA"), ...MY_CARDS.slice(2));
 function byHierarchy(key: string) { return hierarchy.find((c) => c.key === key)!; }
 const OWN_CARDS = [
@@ -1056,6 +1064,7 @@ mockIPC(
         if ((window as any).__failMove) throw (window as any).__failMove;
         return (moved[a.key] = a.status);
       case "mepro_issue":
+        if ((window as any).__failIssue) throw (window as any).__failIssue;
         if (!byKey[a.key]) throw `ME.PRO: card ${a.key} não encontrado`;
         return byKey[a.key];
       // window.__failPart = "comments" | "files" | "links" | "dev" | "fields": a parte que o ME.PRO não entrega.
@@ -1131,6 +1140,10 @@ mockIPC(
       case "mepro_children":
         return hierarchy.filter((c) => c.paiKey === a.key);
       case "mepro_tree": {
+        // ?tree-failed, ?tree-slow e ?tree-empty: a leitura das histórias falha, demora ou não traz nenhuma.
+        if (params.has("tree-failed")) throw "ME.PRO: sem resposta";
+        if (params.has("tree-slow")) return new Promise(() => {});
+        if (params.has("tree-empty")) return [];
         const kids = hierarchy.filter((c) => c.paiKey === a.key);
         return [...kids, ...hierarchy.filter((c) => kids.some((k) => k.key === c.paiKey))];
       }
@@ -1174,7 +1187,7 @@ mockIPC(
           gitlab: r.provider === "gitlab" ? {
             role: "self", accountId: 7, project: "g/r",
             projectId: params.has("automacoes") || params.has("baseNotice") ? 101 + projects.findIndex(p => p.id === (store.sessions as any[])?.find(s => s.cwd === a.path)?.projectId) : 17,
-            instance: params.has("automacoes") || params.has("baseNotice") ? a.gitlabUrl : "https://gitlab.com",
+            instance: a.gitlabUrl,
             iid: r.number, branch: a.branch, targetBranch: r.targetBranch, headSha: r.headSha ?? MOCK_SHA, mergeCommitSha: null,
           } : undefined, ...r,
         })((window as any).__review?.(a.branch) ?? null);
@@ -1563,6 +1576,7 @@ const DEMO: Record<string, () => void> = {
   },
   r6: () => {
     void window.preview.usage("r6", { model: "Opus 5.5", modelId: "claude-opus-5-5", effort: "high", ...limits(44, 48, 23) });
+    if (params.has("pdd-steps")) return void window.preview.activity("r6", "finished", "FRS por nível entregue");
     void window.preview.activity("r6", "working", "Corrigindo os 2 testes do FrsService");
   },
   r7: () => void window.preview.activity("r7", "input", "Pergunta: qual nível de FRS vale para filiais?").then(() => window.preview.permission("r7", "ask")),

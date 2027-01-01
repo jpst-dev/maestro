@@ -263,7 +263,7 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
   useEffect(() => { if (reveal) setLastRequest(reveal); }, [reveal]);
   const inspection = reveal ?? lastRequest;
   const inspectedPart = inspection?.section === "pr" && sameOrigin(inspection, session, cr) ? inspection.part : undefined;
-  const target = reveal?.section === "task" && session.kind !== "maestro" ? (hasCard ? "card" : "data") : reveal?.section;
+  const target = reveal?.section === "task" ? (hasCard && session.kind !== "maestro" ? "card" : "data") : reveal?.section;
   const [folds, toggle] = useFolds(reveal, valid ? target : undefined);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -274,7 +274,7 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
   const fresh = unread(history);
   // A marca vai só até o que estava na tela no clique.
   const lastSeq = history?.events[history.events.length - 1]?.seq ?? 0;
-  const selector = target === "feedback" ? ".details-fix" : target === "task" ? ".details-rows"
+  const selector = target === "feedback" ? ".details-fix"
     : target === "card" ? ".stage-card" : target === "base" ? ".base-notice"
     : part === "comments" || part === "ci" ? `[data-part="${part}"]` : `[data-fold="${target}"] > button`;
   const ready = !valid || (!!target && isFoldOpen(folds, target) && (part !== "comments" || isFoldOpen(folds, "comments")));
@@ -480,7 +480,7 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
       </ul>
     )}
     {maestro && session.summary && <p className="summary-note">{session.summary}</p>}
-    {session.error && (maestro || session.status !== "error") && <p className="summary-note summary-warn">{session.error}</p>}
+    {!maestro && session.error && session.status !== "error" && <p className="summary-note summary-warn">{session.error}</p>}
   </>;
 
   const inlineReturn = !maestro && feedbackInTask && hasCard && confirmedReturn;
@@ -491,7 +491,7 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
       {revealNotice && <div role="status" className="summary-sub" data-reveal-notice tabIndex={-1}>
         {revealNotice} <button type="button" className="link-btn" onClick={dismiss}>Fechar</button>
       </div>}
-      {maestro && data}
+      {maestro && session.error && <p className="summary-note summary-warn">{session.error}</p>}
       {hasCard && <SummaryCard key={card.key + stage} session={session} stage={stage} card={card} stale={!verifiedCard} onCite={onCite?.card}
         returnControls={inlineReturn && <Fix>{feedbackControls}</Fix>}
         where={where} projectName={projectName} reopened={confirmedReturn && session.mepro?.back === "reopened"} />}
@@ -533,7 +533,7 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
       )}
 
       {!!todos?.length && (
-        <Fold id="task" title={`Plano do ${agent}`} meta={<>{todoDone === todos.length ? <span className="stage-done"><CheckIcon /></span> : <span className="stage-progress" aria-hidden="true">{todos.length <= 6 && todos.map((t, i) => <i key={i} data-s={t.status} />)}</span>}{todoDone} de {todos.length}</>} folds={planFolds} onToggle={id => toggle(id, isFoldOpen(planFolds, id))}>
+        <Fold id="task" title={`Plano do ${maestro ? "Maestro" : agent}`} meta={<>{todoDone === todos.length ? <span className="stage-done"><CheckIcon /></span> : <span className="stage-progress" aria-hidden="true">{todos.length <= 6 && todos.map((t, i) => <i key={i} data-s={t.status} />)}</span>}{todoDone} de {todos.length}</>} folds={planFolds} onToggle={id => toggle(id, isFoldOpen(planFolds, id))}>
           <ul className="summary-todos">
             {todos.map((t, i) => (
               <li key={i} data-s={t.status} aria-current={t.status === "in_progress" ? "step" : undefined}>
@@ -547,19 +547,7 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
         </Fold>
       )}
 
-      {maestro ? <Fold id="activity" title="Atividade" folds={folds} onToggle={toggle}>
-        {execution}
-        {activity.length > 0 && (
-          <ol className="summary-timeline">
-            {activity.map((a) => (
-              <li key={a.key}>
-                <span className="summary-time">{a.at ? hhmm(a.at) : ""}</span>
-                <span>{a.text}</span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </Fold> : showExecution && activeStep < 0 && <div className="stage-execution">{execution}</div>}
+      {!maestro && showExecution && activeStep < 0 && <div className="stage-execution">{execution}</div>}
 
       {!maestro && showOverlap && overlapSection}
       {!maestro && session.branch && <button type="button" className="stage-changes" onClick={onChanges}>
@@ -573,9 +561,20 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
         </div>
       </Fold>
 
-      {!maestro && <Fold id="data" title="Dados da sessão" folds={folds} onToggle={toggle}>
+      <Fold id="data" title="Dados da sessão" folds={folds} onToggle={toggle}>
         {data}
-        {!showOverlap && overlapSection}
+        {maestro && execution}
+        {activity.length > 0 && (
+          <ol className="summary-timeline" aria-label="Atividade">
+            {activity.map((a) => (
+              <li key={a.key}>
+                <span className="summary-time">{a.at ? hhmm(a.at) : ""}</span>
+                <span>{a.text}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+        {!maestro && !showOverlap && overlapSection}
         {!!branchSum?.files.length && (
           <Fold id="changes" title="Arquivos da branch" meta={branchSum.files.length} hint={branchSum.base ? `Tudo que mudou em relação a ${branchSum.base}, com o que já foi commitado` : undefined} folds={folds} onToggle={toggle}>
             <ul className="summary-files">
@@ -593,7 +592,7 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
             </ul>
           </Fold>
         )}
-      </Fold>}
+      </Fold>
     </div>
   );
   if (maestro) return sections;

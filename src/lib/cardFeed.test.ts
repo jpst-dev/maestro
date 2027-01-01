@@ -19,6 +19,19 @@ function setup(...answers: (Changes | string)[]) {
   return { feed, calls, clock, cycle };
 }
 
+it("avisa uma conexão nova mesmo sem terminar o cursor e não volta à antiga", async () => {
+  const { feed, cycle } = setup(news([], { connection: 2, done: false }), news());
+  const seen: number[] = [];
+  const stop = feed.subscribe(() => seen.push(feed.connection()));
+  await cycle();
+  expect(seen).toEqual([2]);
+  expect(feed.live()).toBe(false);
+  await cycle();
+  expect(feed.connection()).toBe(2);
+  expect(feed.live()).toBe(false);
+  stop();
+});
+
 it("primeiro acha o fim do feed, e só vale para o que foi lido depois disso", async () => {
   const { feed, calls, clock, cycle } = setup();
   const before = clock.now - 1;

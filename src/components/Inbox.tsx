@@ -19,6 +19,7 @@ import type { FeedbackHandler } from "./FeedbackControls";
 import { BackIcon, CommentIcon, DropdownIcon, InboxIcon, TaskActivityIcon } from "./Icons";
 import { InboxReview, InboxRoutine, InboxTask } from "./InboxFocus";
 import { PageHeader } from "./PageHeader";
+import { PddBack } from "./PddBack";
 import { Ponto } from "./Ponto";
 import { DecisionLabel } from "./DecisionLabel";
 
@@ -33,6 +34,8 @@ export type InboxPosition = {
 };
 
 export type InboxProps = {
+  /** Aberta pela página do PDD: o caminho de volta. */
+  fromPdd?: import("./PddBack").FromPdd;
   position?: InboxPosition;
   verifiedCards?: Record<string, MeproCard>;
   opinions?: ReturnType<typeof import("../lib/useConsultations").useConsultations>;
@@ -288,7 +291,7 @@ export function Inbox(p: InboxProps) {
 
   return (
     <div className="inbox" ref={root} data-focused={(focused && !!current) || undefined}>
-      <PageHeader railOnly={p.railOnly} title={n ? "Precisa de você" : `${greeting(p.hour ?? new Date(now).getHours())}! Tudo em dia`} />
+      <PageHeader railOnly={p.railOnly} title={n ? "Precisa de você" : `${greeting(p.hour ?? new Date(now).getHours())}! Tudo em dia`}>{p.fromPdd && <PddBack {...p.fromPdd} />}</PageHeader>
       <div className="workspace-frame">
         {n > 0 && (
           <div className="inbox-filters" title={inboxSummary(items)}>

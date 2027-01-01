@@ -1,6 +1,7 @@
 import { isMac } from "../lib/shortcuts";
 import type { Project, Session } from "../types";
 import { BranchIcon } from "./Icons";
+import { PddBack, type FromPdd } from "./PddBack";
 import { Monogram } from "./Monogram";
 import { WindowControls } from "./WindowControls";
 
@@ -10,15 +11,18 @@ type Props = {
   title: string;
   /** Barra lateral recolhida: no macOS, os botões da janela ficam por cima deste canto. */
   railOnly: boolean;
+  /** Aberta pela página do PDD: o caminho de volta. */
+  fromPdd?: FromPdd;
 };
 
 /**
  * Cabeçalho da tarefa: o que é e de onde veio. Também é a
  * barra da janela: arrasta, e guarda os botões de minimizar e fechar.
  */
-export function TaskHeader({ session, project, title, railOnly }: Props) {
+export function TaskHeader({ session, project, title, railOnly, fromPdd }: Props) {
   return (
     <header className="task-header" data-tauri-drag-region data-mac={(isMac && railOnly) || undefined}>
+      {fromPdd && <PddBack {...fromPdd} />}
       <Monogram project={project} size={28} />
       <div className="task-header-text" data-tauri-drag-region>
         <h1 title={title} data-tauri-drag-region>{title}</h1>

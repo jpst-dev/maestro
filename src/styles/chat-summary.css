@@ -66,7 +66,7 @@
 .chat-queue strong span { color: var(--muted); font-weight: 400; }
 .chat-queue [data-queued] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-queue [data-queued] + [data-queued] { border-top: 1px solid var(--border); padding-block: 4px; }
-.chat-dock:not(:has(.chat-composer-notice, .chat-asks)) .chat-queue:has(+ .chat-composer-wrap) {
+.chat-dock:not(:has(.chat-composer-notice)) .chat-queue:has(+ .chat-composer-wrap) {
   margin-bottom: calc(-1 * var(--space-2)); border-bottom: 0; padding-bottom: 9px; border-radius: 16px 16px 0 0;
 }
 

@@ -174,16 +174,16 @@ async function pdd(page, shot) {
   await page.evaluate(() => window.preview.transcript("m1",
     [1, 2, 3].map(i => ({ type: "queue", operation: "enqueue", text: "Mensagem simulada " + i }))));
   await page.locator("[data-queued]").nth(2).waitFor();
-  await page.locator(".chat-asks").waitFor();
   await shot("pdd");
   const box = await page.locator(".chat-queue").evaluate(el => {
     const css = getComputedStyle(el);
     return [css.borderBottomWidth, css.borderBottomLeftRadius, css.borderBottomRightRadius,
-      el.getBoundingClientRect().bottom, document.querySelector(".chat-asks").getBoundingClientRect().top];
+      el.getBoundingClientRect().bottom, document.querySelector(".chat-composer-wrap").getBoundingClientRect().top];
   });
   console.log("PDD", box);
-  assert.equal(box[0], "1px");
-  assert(parseFloat(box[1]) > 0 && box[1] === box[2] && box[3] < box[4]);
+  // Os pedidos prontos ficam no campo: a fila encosta nele, como nas outras conversas.
+  assert.deepEqual(box.slice(0, 3), ["0px", "0px", "0px"]);
+  assert(box[3] >= box[4]);
   assert.deepEqual(await effects(), before);
 }
 

@@ -109,7 +109,7 @@ export function TaskTabs({ session, center, tabs, active, files, opinionPending,
         {children}
         {action?.urgent && <button type="button" className="btn btn-small btn-attention" onClick={() => onAction(action)}>{action.label}</button>}
         {active !== "score" && !session.opening && (
-          <button type="button" className="icon-btn task-details-btn" aria-pressed={detailsOpen} aria-label={pdd ? "Histórias" : "Detalhes"} onClick={onDetails}
+          <button type="button" className="icon-btn task-details-btn" aria-pressed={detailsOpen} aria-label={pdd ? "Resumo" : "Detalhes"} onClick={onDetails}
             data-tip={`${detailsOpen ? "Recolher" : "Mostrar"} painel direito (${shortcutLabel("O")})`}>
             <SidePanelIcon open={detailsOpen} />
           </button>
