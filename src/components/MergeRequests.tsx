@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ago } from "../lib/glance";
 import { useKept, type KeptStore } from "../lib/kept";
@@ -9,6 +9,7 @@ import { taskTitle } from "../lib/projects";
 import { filterReviews, needsReview } from "../lib/reviewInbox";
 import { matchesSearch } from "../lib/search";
 import type { BoardReviews } from "../lib/useIncomingReviews";
+import { useListPlace } from "../lib/useListPlace";
 import { useNow } from "../lib/useNow";
 import type { Project, Session } from "../types";
 import { Brand, MeMark } from "./Brand";
@@ -80,61 +81,6 @@ function loadClosed(): ReadonlySet<string> {
 
 const mrKey = (of: { project: string; iid: number }) => `${of.project}!${of.iid}`;
 
-/** Onde a lista estava: a linha de referência e a distância dela até o topo. */
-type Place = { id: string; offset: number; top: number };
-/** O cabeçalho das colunas e o do grupo ficam presos no topo. */
-const STICKY = 76;
-/**
- * A lista encolhe ao lado do MR e some quando ele a cobre ou a página sai. Na
- * volta, a mesma linha aparece na mesma altura.
- */
-function useListPlace(store: KeptStore, { hidden, opened, filter }: { hidden: boolean; opened: string | null; filter: string }) {
-  const list = useRef<HTMLDivElement>(null);
-  const lines = () => [...list.current?.querySelectorAll<HTMLElement>("[data-mr]") ?? []];
-  const lineOf = (id: string | null) => lines().find((x) => x.dataset.mr === id);
-  const box = (el: HTMLElement) => el.closest<HTMLElement>(".mr-row, .mr-item") ?? el;
-  const remember = (id?: string) => {
-    const pane = list.current;
-    if (!pane || opened || !pane.clientHeight) return;
-    const top = pane.getBoundingClientRect().top;
-    const line = lineOf(id ?? null) ?? lines().find((x) => box(x).getBoundingClientRect().bottom > top + STICKY);
-    if (line) store.set<Place | null>("place", { id: line.dataset.mr!, offset: box(line).getBoundingClientRect().top - top, top: pane.scrollTop });
-  };
-  const before = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const pane = list.current;
-    if (!pane || hidden) return;
-    const closed = before.current;
-    before.current = opened;
-    if (opened) {
-      const line = lineOf(opened);
-      if (line) box(line).scrollIntoView({ block: "nearest" });
-      return;
-    }
-    const place = store.first<Place | null>("place", () => null);
-    const line = place && lineOf(place.id);
-    if (line) pane.scrollTop += box(line).getBoundingClientRect().top - pane.getBoundingClientRect().top - place.offset;
-    else if (place) pane.scrollTop = place.top;
-    if (!closed) return;
-    const target = lineOf(closed) ?? lines()[0];
-    if (!target) return;
-    const [at, view] = [box(target).getBoundingClientRect(), pane.getBoundingClientRect()];
-    // Aberto pela lista, ele volta onde estava. Trocado de dentro do MR, pode ter ficado fora da vista.
-    if (at.bottom <= view.top + STICKY || at.top >= view.bottom) pane.scrollTop += at.top - view.top - STICKY;
-    // Quem já está em outro lugar continua lá.
-    if (pane.closest("[inert]") || (document.activeElement && document.activeElement !== document.body)) return;
-    target.focus({ preventScroll: true });
-  }, [hidden, opened]);
-  const shown = useRef(filter);
-  useLayoutEffect(() => {
-    if (shown.current === filter) return;
-    shown.current = filter;
-    store.set<Place | null>("place", null);
-    if (list.current) list.current.scrollTop = 0;
-  }, [filter]);
-  return { list, remember };
-}
-
 /**
  * MRs no GitLab (PRs no GitHub): quem precisa agir em cada um, com ou sem
  * tarefa aqui, e os pedidos de colegas. O MR abre ao lado. O merge é feito lá.
@@ -198,7 +144,7 @@ export function MergeRequests(p: MergeRequestsProps) {
   const again = () => { if (row && target) load(row.id, target.project, target.iid); };
   useEffect(again, [row?.id, version]);
 
-  const { list, remember } = useListPlace(p.kept, { hidden: p.hidden, opened: row?.id ?? null, filter: [cur, where, query].join("\n") });
+  const { list, remember } = useListPlace(p.kept, { hidden: p.hidden, opened: row?.id ?? null, filter: [cur, where, query].join("\n"), attr: "data-mr" });
   // Só daqui a parte aberta muda sozinha: atualizar os dados não tira a pessoa de onde ela está.
   const open = (r: Row, tab = mainTab(r)) => {
     remember(r.id);

@@ -33,3 +33,19 @@ it("distinguishes unconfirmed status, reopening and a Jira link", () => {
   const jira = { ...session, card: { ...session.card!, tracker: "jira" as const } };
   expect(renderToStaticMarkup(<SummaryCard session={jira} card={card} where={null} stage="development" />)).toBe("");
 });
+
+it("shows the last card comment only inside a confirmed QA return", () => {
+  const said = { author: "Paula Nunes", at: "2026-12-30T10:00:00Z", body: "Falhou com vírgula" };
+  const show = (stage: "qa" | "development", over = {}) => renderToStaticMarkup(
+    <SummaryCard session={session} card={card} where={null} stage={stage} returnControls={<i>controles</i>} said={said} onCard={() => {}} {...over} />);
+  const html = show("qa");
+  for (const text of ["Retorno do QA", "Último comentário no card", "Paula Nunes", "Falhou com vírgula", "Ver retorno no card", "controles"]) expect(html).toContain(text);
+  expect(html).toContain("PN");
+  expect(html).not.toContain("…");
+  // O ME.PRO entregou só o começo.
+  expect(show("qa", { said: { ...said, body: "a".repeat(160) } })).toContain("a…");
+  const quiet = show("qa", { said: null });
+  expect(quiet).not.toContain("Último comentário");
+  for (const text of ["Retorno do QA", "Ver retorno no card", "controles"]) expect(quiet).toContain(text);
+  for (const text of ["Último comentário", "Ver retorno"]) expect(show("development")).not.toContain(text);
+});

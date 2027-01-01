@@ -333,6 +333,22 @@ try {
     console.log("Reply: new note, resolved talk and another MR OK");
   }
 
+  // Na ME há um cabeçalho desabilitado de revisão antes da ação do estado vazio.
+  for (const [width, height] of [[1440, 900], [900, 600]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(url.href);
+    await nav.click();
+    await rows.first().press("Enter");
+    await search.fill("xxxxxxxxxxxxzzzzzz");
+    const clear = button("Limpar o filtro");
+    await page.locator(".mr-pane button[aria-label^='Fechar o ']").press("Enter");
+    await clear.waitFor();
+    assert.equal(await rows.count(), 0);
+    if (!me) assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter((k) => k.startsWith("mepro_"))), []);
+    assert(await focused(clear), "Ao fechar sem resultados, o foco volta a Limpar o filtro em " + width);
+  }
+  console.log("Empty results focus OK");
+
   // Ao fechar o MR, a lista volta à mesma altura e o foco à linha dele; ao trocar o filtro, ao topo.
   await page.setViewportSize({ width: 1440, height: 420 });
   await page.goto(url.href);

@@ -1,3 +1,4 @@
+import { nextCardRead } from "./cardScope";
 import { meproReadError, type MeproCard } from "./mepro";
 
 const lostConnection = (error: unknown) =>
@@ -5,7 +6,7 @@ const lostConnection = (error: unknown) =>
 
 /** Uma conexão. Guarda só as recusas e a ordem das leituras, nunca as descrições.
  * null bloqueia a conexão inteira até uma conexão nova. */
-export function pddReads() {
+export function pddReads(onDenied?: (key: string | null) => void) {
   let refused: ReadonlySet<string> | null = new Set();
   const roots = new Map<string, string>();
   const pending = new Map<string, symbol>();
@@ -24,7 +25,10 @@ export function pddReads() {
       return [...roots].flatMap(([key, parent]) => parent === root && key !== root && refused?.has(key) ? [key] : []);
     },
     treeError(error: unknown) {
-      if (lostConnection(error)) publish(null);
+      if (lostConnection(error)) {
+        onDenied?.(null);
+        publish(null);
+      }
     },
     async read<T>(key: string, get: () => Promise<T>, root = key) {
       const id = Symbol();
@@ -42,6 +46,7 @@ export function pddReads() {
         if (pending.get(key) === id && refused && meproReadError(error).denied) {
           const lost = lostConnection(error);
           if (!lost) roots.set(key, root);
+          onDenied?.(lost ? null : key);
           publish(lost ? null : new Set(refused).add(key));
         }
         throw error;
@@ -91,12 +96,28 @@ export function pddTreeReads() {
   let value: { trees: Record<string, MeproCard[]>; denied: string[] } = { trees: {}, denied: [] };
   const latest = new Map<string, number>();
   const listeners = new Set<() => void>();
-  let order = 0;
   const publish = (trees: typeof value.trees, denied: string[]) => {
     value = { trees, denied };
     listeners.forEach(tell => tell());
   };
+  // Só projeta campos de cards presentes. Não confirma a árvore nem cancela uma recusa em trânsito.
+  function sync(lookup: (key: string, order: number) => Pick<MeproCard, "status" | "statusCategoria"> | undefined) {
+    const trees = { ...value.trees };
+    let changed = false;
+    for (const [root, tree] of Object.entries(trees)) {
+      const order = latest.get(root) ?? 0;
+      tree.forEach((card, index) => {
+        const seen = lookup(card.key, order);
+        if (!seen?.status || (card.status === seen.status && card.statusCategoria === seen.statusCategoria)) return;
+        if (trees[root] === tree) trees[root] = [...tree];
+        trees[root][index] = { ...card, status: seen.status, statusCategoria: seen.statusCategoria };
+        changed = true;
+      });
+    }
+    if (changed) publish(trees, value.denied);
+  }
   return {
+    sync,
     snapshot: () => value,
     subscribe(tell: () => void) {
       listeners.add(tell);
@@ -107,8 +128,18 @@ export function pddTreeReads() {
       publish(Object.fromEntries(Object.entries(value.trees).filter(([key]) => keys.includes(key))),
         value.denied.filter(key => keys.includes(key)));
     },
-    begin(key: string) {
-      const id = ++order;
+    newer(key: string, order: number) {
+      return Object.entries(value.trees).some(([root, tree]) =>
+        (latest.get(root) ?? 0) > order && tree.some(c => c.key === key));
+    },
+    confirmed(key: string, tree: MeproCard[]) {
+      const current = value.trees[key];
+      return current && contents(current) === contents(tree) ? current : null;
+    },
+    observe(card: MeproCard, order: number) {
+      sync((key, at) => key === card.key && at <= order ? card : undefined);
+    },
+    begin(key: string, id = nextCardRead()) {
       // null é recusa. undefined é falha sem prova de perda de acesso.
       return (tree: MeproCard[] | null | undefined) => {
         if ((latest.get(key) ?? 0) > id || tree === undefined) return false;

@@ -11,6 +11,12 @@ const url = new URL(process.env.PREVIEW_URL ?? "http://127.0.0.1:1420/dev/previe
 assert(["localhost","127.0.0.1"].includes(url.hostname) && url.protocol === "http:" && url.pathname === "/dev/preview.html");
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
+  if (me) for (const width of [900, 1440]) {
+    await citationPermission(width);
+    for (const scenario of ["restore", "header", "503", "403", "account"]) await qaRemoved(width, scenario);
+    await qaPermission(width);
+    await qaDraft(width);
+  }
   await destinations();
   await pausedReview();
   for (const scene of ["review", "card", "done", "queue", "queue-wide", "qa", "permission"]) {
@@ -60,7 +66,7 @@ try {
         await summary.getByText("Retorno do QA", { exact: true }).waitFor();
         assert.equal(await summary.locator('[data-fold="task"]').getAttribute("data-open"), "false");
         assert.match(await summary.innerText(), /Integrado em develop/);
-        await summary.locator(".stage-return").getByText("Analisar retorno do QA").waitFor();
+        await summary.locator(".stage-return").getByText("Analisar com Claude").waitFor();
       } else if (moment === "card") {
         assert.match(await summary.innerText(), /Lívia Rocha/);
         assert.match(await summary.innerText(), /PI-6023/);
@@ -313,6 +319,219 @@ async function destinations() {
   assert.deepEqual(errors, []);
   await page.close();
   console.log("destinations OK");
+}
+
+async function citationPermission(width) {
+  const page = await browser.newPage({ viewport: { width, height: width === 900 ? 600 : 900 }, reducedMotion: "reduce" });
+  try {
+    await page.route("**/*", r => new URL(r.request().url()).origin === url.origin ? r.continue() : r.abort());
+    await page.clock.install();
+    await showSession(page, url.href, "card", true, "noite", width === 900);
+    await page.locator(".chat-composer textarea:visible").fill("Texto meu");
+    await page.clock.fastForward(1700);
+    const title = page.locator(".stage-card .stage-title");
+    await title.focus();
+    await page.keyboard.press("Tab");
+    const cite = page.getByRole("button", { name: "Citar o card PI-6034 na mensagem" });
+    assert(await cite.evaluate(el => el === document.activeElement));
+    const reads = await page.evaluate(() => window.__calls.mepro_cards);
+    const id = await page.evaluate(() => window.preview.permission("r6", "bash"));
+    const request = page.locator(".chat-perm:visible");
+    await request.waitFor();
+    await cite.waitFor({ state: "detached" });
+    await page.clock.fastForward(520);
+    const key = width === 900 ? "Enter" : "Escape";
+    await page.keyboard.down(key);
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    assert.deepEqual(await page.evaluate(() => window.effects), []);
+    assert.equal(await page.locator(".session-side .summary:focus").count(), 1);
+    assert.equal(await title.getAttribute("aria-expanded"), "true");
+    assert.equal(await page.evaluate(() => window.__calls.mepro_cards), reads);
+    assert.equal(await page.evaluate(async () => (await import("/src/lib/chatDraft.ts")).readDraft("r6").text), "Texto meu");
+    await request.focus();
+    await page.keyboard.press(key);
+    await page.waitForFunction(() => window.effects.length > 0);
+    assert.deepEqual(await page.evaluate(() => window.effects.map(([cmd, id]) => [cmd, id])), [["permission_respond", id]]);
+    console.log(`Card citation keeps permission pending ${width} OK`);
+  } finally {
+    await page.close();
+  }
+}
+
+async function requestPermission(page) {
+  await page.evaluate(async () => {
+    const { emit } = await import("/node_modules/.vite/deps/@tauri-apps_api_event.js");
+    const { launch } = window.__spawns.find(s => s.id === "r6");
+    const context = { launch, instance: "fixture-r6" };
+    await emit("pty://activity", { ...context, id: "r6", status: "input", tool: null, subagents: 0 });
+    await emit("chat://permission", { ...context, session: "r6", id: 6034, toolName: "Bash", toolInput: { command: "exemplo" }, suggestions: null });
+  });
+  await page.locator(".chat-perm:visible").waitFor();
+}
+
+async function qaRemoved(width, scenario) {
+  const page = await browser.newPage({ viewport: { width, height: width === 900 ? 600 : 900 }, reducedMotion: "reduce" });
+  try {
+    await page.route("**/*", r => new URL(r.request().url()).origin === url.origin ? r.continue() : r.abort());
+    await page.clock.install();
+    await showSession(page, url.href, "qa", true, "noite", width === 900);
+    await page.locator(".chat-composer textarea:visible").fill("Texto meu");
+    const back = page.locator(".stage-return");
+    await back.getByRole("button", { name: "Ver retorno no card" }).focus();
+    const loss = scenario === "restore" ? "503" : scenario === "header" ? "403" : scenario;
+    if (scenario === "header") {
+      await page.keyboard.press("Shift+Tab");
+      if (width === 1440) await page.keyboard.press("Shift+Tab");
+      assert.equal(await page.locator(width === 900 ? ".stage-title:focus" : ".stage-key button:focus").count(), 1);
+    } else {
+      if (loss !== "account") await page.keyboard.press("Tab");
+      if (loss === "503") await page.keyboard.press("Tab");
+      assert.equal(await back.locator(":focus").innerText(), loss === "503" ? "Responder" : loss === "403" ? "Analisar com Claude" : "Ver retorno no card");
+    }
+    async function refresh(error) {
+      await page.evaluate(error => {
+        window.qaLoss = error;
+        window.__changes = [{ key: "PI-6034", fields: true, parent: "PI-6023" }];
+      }, error);
+      await page.clock.fastForward(128000);
+    }
+    await refresh(loss);
+    if (scenario === "restore") {
+      await back.waitFor({ state: "detached" });
+      await page.keyboard.press("Tab");
+      if (width === 1440) await page.keyboard.press("Tab");
+      assert.equal(await page.locator(width === 900 ? ".stage-key button:focus" : ".stage-title:focus").count(), 1);
+      await refresh(null);
+      await back.waitFor();
+    } else if (width === 1440) {
+      await back.waitFor({ state: "detached" });
+      await page.clock.fastForward(700);
+    }
+    await requestPermission(page);
+    if (scenario !== "restore") await back.waitFor({ state: "detached" });
+    if (loss === "403") assert.equal(await page.locator(".stage-card").count(), 0);
+    const request = page.locator(".chat-perm:visible");
+    await page.clock.fastForward(600);
+    const key = width === 900 ? "Enter" : "Escape";
+    await page.keyboard.down(key);
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    assert.deepEqual(await page.evaluate(() => window.effects), []);
+    assert.equal(await page.locator(".session-side .summary:focus").count(), 1);
+    assert.equal(await page.evaluate(async () => (await import("/src/lib/chatDraft.ts")).readDraft("r6").text), "Texto meu");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator(".session-side :focus").count(), 1);
+    await request.focus();
+    await page.keyboard.press(key);
+    await page.waitForFunction(() => window.effects.length > 0);
+    assert.deepEqual(await page.evaluate(() => window.effects.map(([cmd]) => cmd)), ["permission_respond"]);
+    console.log(`QA focus ${scenario} ${width} OK`);
+  } finally {
+    await page.close();
+  }
+}
+
+async function qaPermission(width) {
+  const page = await browser.newPage({ viewport: { width, height: width === 900 ? 600 : 900 }, reducedMotion: "reduce" });
+  await page.route("**/*", r => new URL(r.request().url()).origin === url.origin ? r.continue() : r.abort());
+  await page.clock.install();
+  await showSession(page, url.href, "qa", true, "noite", width === 900);
+  const back = page.locator(".stage-return");
+  const action = back.getByRole("button", { name: width === 900 ? "Responder" : "Analisar com Claude" });
+  await action.focus();
+  await page.keyboard.down("Space");
+  if (width === 900) {
+    await page.evaluate(() => {
+      window.qaComment = { author: "Outra pessoa" };
+      window.__changes = [{ key: "PI-6034", fields: false, parent: "PI-6023" }];
+    });
+    await page.clock.fastForward(128000);
+    await back.getByText("Outra pessoa").waitFor();
+  }
+  await requestPermission(page);
+  await page.keyboard.up("Space");
+  assert.equal(await back.locator(":focus").count(), 1);
+  await page.keyboard.press(width === 900 ? "Escape" : "Enter");
+  assert.deepEqual(await page.evaluate(() => window.effects), []);
+  assert.equal(await page.evaluate(() => window.__calls.mepro_card_page ?? 0), 0);
+  await page.close();
+  console.log(`QA keeps focus on permission arrival ${width} OK`);
+}
+
+async function qaDraft(width) {
+  const page = await browser.newPage({ viewport: { width, height: width === 900 ? 600 : 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(7000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.route("**/*", r => new URL(r.request().url()).origin === url.origin ? r.continue() : r.abort());
+  await page.clock.install();
+  await showSession(page, url.href, "qa", true, "noite", width === 900);
+  const back = page.locator(".stage-return");
+  const composer = page.locator(".chat-composer textarea:visible");
+  const analyze = back.getByRole("button", { name: "Analisar com Claude", exact: true });
+  assert.match(await back.innerText(), /Paula Nunes/);
+  assert.equal(await back.locator("time").innerText(), "14:32");
+  assert.equal(await back.locator(".thread-initials").innerText(), "PN");
+  const reply = back.getByRole("button", { name: "Responder", exact: true });
+  assert.equal((await analyze.boundingBox()).y, (await reply.boundingBox()).y);
+  assert.equal(await page.evaluate(() => window.__calls.mepro_card_page ?? 0), 0);
+  await composer.fill("Minha pergunta");
+  const initial = await page.evaluate(() => window.__spawns.length);
+  // A tecla ou o ponteiro começaram em uma versão e terminaram em outra.
+  const change = async (comment) => {
+    await page.evaluate(value => {
+      window.qaComment = value;
+      window.__changes = [{ key: "PI-6034", fields: false, parent: "PI-6023" }];
+    }, comment);
+    await page.clock.fastForward(128000);
+  };
+  const replacement = { author: "Autora B", at: "2026-12-30T14:33:00", body: "Outro comentário." };
+  for (const [button, comment, mouse] of [[analyze, replacement], [reply, {}], [analyze, null], [analyze, {}, true]]) {
+    await button.focus();
+    if (mouse) {
+      const rect = await button.boundingBox();
+      await page.mouse.move(rect.x + 8, rect.y + 10);
+      await page.mouse.down();
+    } else await page.keyboard.down("Space");
+    await change(comment);
+    if (comment) await back.getByText(comment.author ?? "Paula Nunes").waitFor();
+    else await back.locator(".stage-said").waitFor({ state: "detached" });
+    if (mouse) await page.mouse.up();
+    else await page.keyboard.up("Space");
+    assert.equal(await composer.inputValue(), "Minha pergunta");
+    assert.equal(await page.locator(".chat-ref").count(), 0);
+    assert.equal(await page.evaluate(() => window.__calls.mepro_card_page ?? 0), 0);
+  }
+  await analyze.focus();
+  await page.keyboard.down("Space");
+  const news = await page.evaluate(() => window.__calls.mepro_card_news);
+  await change({});
+  await page.waitForFunction(n => window.__calls.mepro_card_news > n, news);
+  await page.keyboard.up("Space");
+  await composer.and(page.locator(":focus")).waitFor();
+  assert.match(await composer.inputValue(), /^Minha pergunta\n\nInvestigue o retorno do QA no card PI-6034/);
+  await analyze.click();
+  assert.equal((await composer.inputValue()).match(/Investigue/g).length, 1);
+  const refs = page.locator(".chat-ref");
+  assert.equal(await refs.count(), 1);
+  assert.match(await refs.innerText(), /Paula Nunes/);
+  assert.equal(await page.evaluate(() => window.__calls.mepro_card_page ?? 0), 0);
+  await reply.focus();
+  await page.keyboard.down("Enter");
+  const field = page.getByRole("textbox", { name: "Comentar no card PI-6034" });
+  await field.and(page.locator(":focus")).waitFor();
+  for (let n = 0; n < 4; n++) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  assert.equal(await field.inputValue(), "");
+  await page.keyboard.press("Enter");
+  assert.equal(await field.inputValue(), "\n");
+  assert.equal(await page.evaluate(() => window.__calls.mepro_card_page), 1);
+  assert.equal(await page.evaluate(() => window.__spawns.length), initial);
+  assert.deepEqual(await page.evaluate(() => window.effects), []);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(`QA draft and reply ${width} OK`);
 }
 
 async function pausedReview() {

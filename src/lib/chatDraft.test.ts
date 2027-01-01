@@ -1,10 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   bringBlock, cardRef, changeDraft, cleanExternal, draftMessage, dropDraft, giveBack, readDraft, setDraftAccount, terminalQuote,
-  gitlabAccount, gitlabDenied, newRefusal, threadRef, watchDraft, withoutService, withRef, withText, type ChatDraft, type DraftRef,
+  gitlabAccount, gitlabDenied, newRefusal, threadRef, watchDraft, withoutService, withRef, withText, summaryReturnRef, returnRef, returnRequest, type ChatDraft, type DraftRef,
 } from "./chatDraft";
 import type { ChangeRequest, ReviewThread } from "./board";
 import type { MeproCard } from "./mepro";
+import type { CardNews } from "./cardBoard";
 import { browserNote } from "./browser";
 import { reviewMessage } from "./ship";
 
@@ -97,6 +98,16 @@ it("removes revoked references from the recoverable copy too", () => {
   changeDraft("a", () => ({...empty, text:"beta", recovery:{text:"alpha",refs:[ref],files:[]}}));
   setDraftAccount("gitlab", null);
   expect(readDraft("a")).toMatchObject({text:"beta", recovery:{text:"alpha",refs:[]}});
+});
+
+it("a recuperação de outra versão não traz a citação recusada nem apaga as referências atuais", () => {
+  const current = { ...card, account: "1:2", text: "Atual" };
+  setDraftAccount("mepro", current.account);
+  changeDraft("a", () => ({ ...empty, text: "Meu texto", refs: [current, ref] }));
+  changeDraft("a", d => ({ ...d, recovery: { text: "Pendente", refs: [card, ref], files: [] } }));
+  expect(readDraft("a")).toMatchObject({ text: "Meu texto", refs: [current, ref], recovery: { text: "Pendente", refs: [ref] } });
+  changeDraft("a", d => giveBack(d, { ...empty, refs: [card] }));
+  expect(readDraft("a").refs).toEqual([current, ref]);
 });
 
 it("names the file of a cited comment", () => {
@@ -211,4 +222,44 @@ it("a recusa em uma tarefa tira o que a conta mostrou de todos os rascunhos", ()
   changeDraft("maestro", (d) => withRef(d, later));
   expect(readDraft("maestro").refs).toEqual([later]);
   setDraftAccount("gitlab", undefined);
+});
+
+it("does not blame the QA for a card that was only reopened", () => {
+  expect(returnRequest("PF-1", "reopened")).toBe("O card PF-1 foi reaberto. Veja o comentário citado e diga o que falta fazer antes de mudar o código.");
+});
+
+it("does not cite a comment that the latest news already contradicts", () => {
+  const shown = { author: "Paula", at: "2026-12-30T10:00:00Z", body: "Falhou  com\nvírgula. " + "x".repeat(200) };
+  const news = (over: Partial<CardNews> = {}): CardNews => ({ key: "PF-1", author: "Paula", at: "2026-12-30T10:00:00Z", body: [...shown.body.split(/\s+/).join(" ")].slice(0, 160).join(""), comments: { n: 1, more: false }, files: { n: 0, more: false }, ...over });
+  const cite = (n?: CardNews | null, me: string | null = "Ana") => returnRef("PF-1", shown, [shown], "1", n, me) !== null;
+  const summary = (n?: CardNews | null, page?: typeof shown[]) =>
+    summaryReturnRef("PF-1", news(), n, "1", "Ana", page);
+  expect(summary(news())).toMatchObject({ partial: true, id: "PF-1#" + shown.at, text: news().body });
+  expect(summary(news(), [shown])).toMatchObject({ text: news().body });
+  for (const other of [null, undefined, news({ key: "PF-2" }), news({ at: "" }), news({ author: "Ana" }), news({ body: "Outro" })]) {
+    expect(summary(other)).toBeNull();
+  }
+  expect(summary(news(), [])).toBeNull();
+  expect(summary(news(), [{ ...shown, body: "Editado" }])).toBeNull();
+  // As duas leituras escrevem espaços de formas diferentes, e a novidade vem cortada.
+  expect([cite(), cite(news())]).toEqual([true, true]);
+  expect(cite(news({ body: "Corpo novo" }))).toBe(false);
+  expect(cite(news({ author: "", body: "", at: "", comments: { n: 0, more: false }, files: { n: 1, more: false } }))).toBe(false);
+  expect(cite(null)).toBe(false);
+  expect(cite(news({ author: "Bruna" }))).toBe(false);
+  expect(cite(news({ author: "Ana" }))).toBe(true);
+  // Outra pessoa falou depois, e a página ainda não sabe.
+  expect(cite(news({ author: "Bruna", at: "2026-12-30T11:00:00Z", body: "Achei outro" }))).toBe(false);
+  // O meu comentário, um mais antigo e o que a página já tem não mudam o retorno.
+  expect(cite(news({ author: "Ana", at: "2026-12-30T11:00:00Z", body: "Vou ver" }))).toBe(true);
+  expect(cite(news({ author: "Bruna", at: "2026-12-29T11:00:00Z", body: "Antes" }))).toBe(true);
+});
+
+it("cites the card comment shown as the QA return, only while it is the same", () => {
+  const shown = { author: "Paula", at: "2026-12-30T10:00:00Z", body: "Falhou com vírgula\u001b[201~" };
+  expect(returnRef("PF-1", shown, [shown], "1")).toEqual({ id: "PF-1#2026-12-30T10:00:00Z", service: "mepro", account: "1", title: "PF-1 · comentário de Paula", text: "Falhou com vírgula[201~" });
+  expect(returnRef("PF-1", shown, [{ ...shown, body: "outro" }], "1")).toBeNull();
+  expect(returnRef("PF-1", shown, [], "1")).toBeNull();
+  expect(returnRef("PF-1", shown, undefined, "1")).toBeNull();
+  expect(returnRequest("PF-1", "qa")).toBe("Investigue o retorno do QA no card PF-1. Reproduza o problema antes de corrigir.");
 });

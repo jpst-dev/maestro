@@ -26,10 +26,31 @@ export function prepareSession(moment, me, theme, folded) {
         ],
       } } }, true];
     }
+    const status = returned ? "Return QA" : development ? "Em andamento" : "Revisão de Código";
+    const update = card => card.key === key ? { ...card, status, statusCategoria: "in_progress" } : card;
+    if (cmd === "mepro_tree") return result.map(update);
+    if (returned) {
+      if (window.qaLoss === "account" && ["mepro_changes", "mepro_my_cards", "mepro_cards"].includes(cmd)) return { ...result, connection: 2 };
+      if (cmd === "mepro_cards" && window.qaLoss === "503") throw "Erro momentâneo (503)";
+      if (cmd === "mepro_cards" && window.qaLoss === "403") throw "Sem acesso ao ME.PRO (403)";
+      const comment = {
+        author: "Paula Nunes", at: new Date("2026-12-30T14:32:00").toISOString(),
+        body: "Na filial Centro, consegui aprovar o pedido de nível 3 sem anexar a FRS. A filial herda a regra da matriz e deveria bloquear a aprovação.",
+      };
+      if (cmd === "mepro_my_cards") return { ...result, cards: [...result.cards.filter(c => c.key !== key), {
+        key, status, statusCategoria: "in_progress", titulo: "[meweb] [Backend] FRS por nível", responsavelNome: "João Teixeira", paiKey: "PI-6023",
+      }] };
+      if (cmd === "mepro_card_news" && args.keys.includes(key)) return window.qaComment === null ? result : [...result, {
+        key, ...comment, ...window.qaComment, comments: { n: 1, more: false }, files: { n: 0, more: false },
+      }];
+      if (cmd === "mepro_card_page" && args.key === key) return {
+        ...result, card: update(result.card), comments: { more: false, list: [...result.comments.list, comment] },
+      };
+    }
     if (cmd === "mepro_cards") {
       return { ...result, cards: result.cards.map(card => card.key !== key ? card : {
         ...card, responsavelNome: "Lívia Rocha",
-        status: returned ? "Return QA" : development ? "Em andamento" : "Revisão de Código",
+        status, statusCategoria: "in_progress",
         ...(development ? { descricao: "Quando a filial não tiver uma regra própria, usar a configuração da matriz. Exigir a FRS no nível 3 antes de liberar a aprovação." } : {}),
       }) };
     }

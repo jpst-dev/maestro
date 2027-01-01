@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardLanes, cardOrigin, categoryOf, currentSprint, inScope, stageOfGroup, startNext, unseen } from "./cardBoard";
+import { CARD_SECTIONS, cardLanes, cardOrigin, categoryOf, currentSprint, inScope, sectionName, stageOfGroup, startNext, unseen } from "./cardBoard";
 import type { CardRow } from "./cardList";
 import type { MeproCard } from "./mepro";
 
@@ -18,6 +18,10 @@ describe("etapas", () => {
 
 it("a categoria acompanha o status escolhido", () => {
   expect(["To Do", "Ready for Development", "Code Review", "LIBERADO EM STG", "Concluído", "Cancelado"].map(categoryOf)).toEqual(["todo", "todo", "in_progress", "in_progress", "done", "done"]);
+});
+
+it("os grupos da lista têm o nome da etapa", () => {
+  expect(CARD_SECTIONS.map(sectionName)).toEqual(["Retorno do QA", "A fazer", "Em desenvolvimento", "Em revisão", "Aguardando QA", "Outras etapas", "Prontos"]);
 });
 
 describe("sprint atual", () => {

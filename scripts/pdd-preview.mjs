@@ -89,6 +89,279 @@ const meproOut = "ME.PRO respondeu 403";
 const effects = async ({ calls }) => [await calls("pty_write"), await calls("permission_respond"), await calls("feedback_send"), await calls("mepro_comment")];
 
 const scenes = {
+  ...Object.fromEntries(["match", "further", "lists", "history"].map(mode => ["14-R6 latest status " + mode, async () => {
+    const t = await scene(STEPS + "&cards", { answers: () => {} });
+    const { page, side, maestro, window: win } = t;
+    await side.locator('[data-pdd-story="PI-6024"]').waitFor();
+    const before = await effects(t);
+    const trees = await t.calls("mepro_tree");
+    const expected = mode === "match" ? "Code Review" : "Ready for Testing";
+    await page.evaluate(() => {
+      window.__answer.mepro_changes = () => ({ connection: 1, done: true, cursor: "next", items: [
+        { key: "NEW-1", parent: "PI-5877", fields: true },
+      ] });
+    });
+    await later(t, 121);
+    await page.locator(".nav-cards").click();
+    await page.evaluate(mode => {
+      window.delayed = [];
+      if (mode === "match" || mode === "further") window.__answer.mepro_card_page = async (_, normal) => {
+        const value = await normal();
+        value.card.status = "Code Review";
+        return new Promise(resolve => window.delayed.push(() => resolve(value)));
+      };
+    }, mode);
+    await page.locator('article [data-card="PI-6024"]').click();
+    const pane = page.locator(".card-pane");
+    const status = pane.locator(".card-head .card-status");
+    if (mode === "history" || mode === "lists") await t.button("Editar o título").waitFor();
+    else await page.waitForFunction(() => window.delayed.length === 1);
+    const history = await t.calls("mepro_card_history");
+    if (mode === "history") {
+      await pane.getByRole("tab", { name: /^Histórico/ }).click();
+      await pane.locator(".card-changes li").first().waitFor();
+    }
+    await page.evaluate(({ mode, expected }) => {
+      const changed = (cards, status) => cards.map(c => c.key === "PI-6024" ? { ...c, status, statusCategoria: "in_progress" } : c);
+      window.__answer.mepro_tree = async (_, normal) => changed(await normal(), expected);
+      if (mode !== "lists") return;
+      window.__answer.mepro_changes = () => ({ connection: 1, done: true, cursor: "end", items: [
+        { key: "PI-6024", parent: "PI-5877", fields: true },
+      ] });
+      for (const cmd of ["mepro_my_cards", "mepro_cards"]) window.__answer[cmd] = async (_, normal) => {
+        const value = await normal();
+        return new Promise(resolve => window.delayed.push(() => resolve({ ...value, cards: changed(value.cards, "In Development") })));
+      };
+    }, { mode, expected });
+    await later(t, 121);
+    assert.equal(await t.calls("mepro_tree"), trees + 2);
+    if (mode === "lists") assert.equal(await page.evaluate(() => window.delayed.length), 2);
+    await page.evaluate(() => window.delayed.forEach(release => release()));
+    await t.button("Editar o título").waitFor();
+    await page.waitForTimeout(120);
+    assert.equal(await status.innerText(), expected);
+    if (mode === "history") {
+      await page.evaluate(() => { delete window.__answer.mepro_tree; });
+      await later(t, 121);
+      assert.equal(await status.innerText(), "To Do");
+      assert.equal(await t.calls("mepro_card_history"), history + 3);
+    } else {
+      await t.button("Abrir tarefa").click();
+      const summary = page.locator(".stage-card .stage-status");
+      if (!await summary.isVisible()) await page.locator(".task-details-btn[aria-label=Resumo]").click();
+      assert.equal(await summary.innerText(), expected);
+      await maestro.click();
+      await side.locator('[data-pdd-story="PI-6024"]').click();
+      assert.match(await win.innerText(), new RegExp(expected));
+    }
+    assert.deepEqual(await effects(t), before);
+    assert.equal(await t.calls("mepro_transition"), 0);
+    return t;
+  }])),
+
+  "14-R5 status from Cards reaches the summary and the story before an older tree": async () => {
+    const t = await scene(STEPS + "&cards", { answers: () => {} });
+    const { page, side, maestro, window: win } = t;
+    await side.locator('[data-pdd-story="PI-6024"]').waitFor();
+    const before = await effects(t);
+    const trees = await t.calls("mepro_tree");
+    await page.evaluate(() => {
+      window.__answer.mepro_changes = () => ({ connection: 1, done: true, cursor: "next", items: [{ key: "PI-5877", fields: true }] });
+      window.__answer.mepro_tree = async (_, normal) => {
+        const old = await normal();
+        return new Promise(resolve => { window.releaseTree = () => resolve(old); });
+      };
+      window.__answer.mepro_card_page = async (_, normal) => {
+        const result = await normal();
+        result.card.status = "Code Review";
+        result.card.statusCategoria = "in_progress";
+        return result;
+      };
+    });
+    await later(t, 121);
+    await page.waitForFunction(() => !!window.releaseTree);
+    await page.locator(".nav-cards").click();
+    await page.locator('article [data-card="PI-6024"]').click();
+    await page.locator(".card-head .card-status", { hasText: "Code Review" }).waitFor();
+    await t.button("Abrir tarefa").click();
+    const summary = page.locator(".stage-card .stage-status");
+    if (!await summary.isVisible()) await page.locator(".task-details-btn[aria-label=Resumo]").click();
+    assert.equal(await summary.innerText(), "Code Review");
+    await maestro.click();
+    await side.locator('[data-pdd-story="PI-6024"]').click();
+    assert.match(await win.innerText(), /Code Review/);
+    await page.evaluate(() => window.releaseTree());
+    await page.waitForTimeout(150);
+    assert.match(await win.innerText(), /Code Review/);
+    assert.equal(await t.calls("mepro_tree"), trees + 1);
+    assert.deepEqual(await effects(t), before);
+    return t;
+  },
+
+  "14-R5 a late page cannot restore the status before a newer tree": async () => {
+    const t = await scene(STEPS + "&cards", { answers: () => {} });
+    const { page, side, maestro, window: win } = t;
+    await side.locator('[data-pdd-story="PI-6024"]').waitFor();
+    const before = await effects(t);
+    const trees = await t.calls("mepro_tree");
+    await page.evaluate(() => {
+      window.__answer.mepro_changes = () => ({ connection: 1, done: true, cursor: "next", items: [{ key: "NEW-1", parent: "PI-5877", fields: true }] });
+      window.__answer.mepro_card_page = async (_, normal) => {
+        const value = await normal();
+        value.card.status = "Code Review";
+        return new Promise(resolve => { window.returnPage = () => resolve(value); });
+      };
+    });
+    await later(t, 121);
+    await page.locator(".nav-cards").click();
+    await page.locator('article [data-card="PI-6024"]').click();
+    await page.waitForFunction(() => !!window.returnPage);
+    await later(t, 121);
+    assert.equal(await t.calls("mepro_tree"), trees + 2);
+    await page.evaluate(() => window.returnPage());
+    await t.button("Editar o título").waitFor();
+    const status = await page.locator(".card-head .card-status").innerText();
+    await t.button("Abrir tarefa").click();
+    const summary = page.locator(".stage-card .stage-status");
+    if (!await summary.isVisible()) await page.locator(".task-details-btn[aria-label=Resumo]").click();
+    const task = await summary.innerText();
+    await maestro.click();
+    await side.locator('[data-pdd-story="PI-6024"]').click();
+    assert.match(await win.innerText(), /To Do/);
+    assert.deepEqual({ status, task }, { status: "To Do", task: "To Do" });
+    assert.deepEqual(await effects(t), before);
+    return t;
+  },
+
+  "14-R5 a refused card leaves the story and a late Chat recovery": async () => {
+    const t = await scene(STEPS + "&cards", { answers: () => {} });
+    const { page, side, maestro } = t;
+    const story = side.locator('[data-pdd-story="PI-6024"]');
+    await story.waitFor();
+    const before = await effects(t);
+    await page.locator(".nav-cards").click();
+    const pane = page.locator(".card-pane");
+    await page.locator('article [data-card="PF-94533"]').click();
+    await t.button("Analisar com Claude").click();
+    await page.locator(".chat-ref").first().waitFor();
+    await page.evaluate(async () => {
+      const { readDraft } = await import("/src/lib/chatDraft.ts");
+      window.sent = readDraft("b2");
+    });
+    assert.equal(await page.evaluate(() => window.sent.refs.length), 1);
+    await page.locator(".nav-cards").click();
+    await t.button("Fechar o card").click();
+    await page.evaluate(() => { window.__answer.mepro_card_page = () => { throw "Sem acesso ao ME.PRO (403)"; }; });
+    await page.locator('article [data-card="PI-6024"]').click();
+    await pane.getByText("Sem acesso aos cards.").waitFor();
+    await maestro.click();
+    await page.locator(".pdd-header").waitFor();
+    const hidden = await story.count() === 0;
+    await page.locator(".nav-cards").click();
+    await page.evaluate(() => { delete window.__answer.mepro_card_page; });
+    await t.button("Atualizar").click();
+    await pane.locator(".card-head .card-status").waitFor();
+    await maestro.click();
+    await story.waitFor();
+    const recovery = await page.evaluate(async () => {
+      const { readDraft, changeDraft } = await import("/src/lib/chatDraft.ts");
+      changeDraft("b2", d => ({ ...d, text: "Meu texto", recovery: window.sent }));
+      const { text, refs, recovery } = readDraft("b2");
+      return { text, refs: refs.length, recovered: recovery.refs.length, kept: recovery.text === window.sent.text };
+    });
+    assert.deepEqual({ hidden, ...recovery }, { hidden: true, text: "Meu texto", refs: 0, recovered: 0, kept: true });
+    assert.deepEqual(await effects(t), before);
+    return t;
+  },
+
+  ...Object.fromEntries(["cached", "pending", "503"].map(mode => ["14-R5 story to Cards " + mode, async () => {
+    const t = await scene(STEPS + "&cards", { answers: () => { localStorage.setItem("cardsScope", "all"); } });
+    const { page, side, maestro, window: win } = t;
+    await side.locator('[data-pdd-story="PI-6024"]').waitFor();
+    const before = await effects(t);
+    await page.locator(".nav-cards").click();
+    await page.locator('article [data-card="PI-6024"]').click();
+    const pane = page.locator(".card-pane");
+    const comments = pane.getByRole("tab", { name: /^Comentários/ });
+    await pane.getByRole("button", { name: "Editar o título" }).waitFor();
+    await comments.click();
+    const field = pane.locator(".card-say textarea");
+    await field.fill("Rascunho da história");
+    await page.evaluate(mode => {
+      window.__answer.mepro_issue = ({ key }, normal) => {
+        if (key !== "PI-6024") return normal();
+        throw mode === "503" ? "ME.PRO respondeu 503" : "Sem acesso ao ME.PRO (403)";
+      };
+      if (mode === "pending") window.__answer.mepro_card_page = async (_, normal) => {
+        const value = await normal();
+        value.card.titulo = "Página antiga";
+        return new Promise(resolve => { window.returnPage = () => resolve(value); });
+      };
+    }, mode);
+    if (mode === "pending") {
+      await t.button("Atualizar").click();
+      await page.waitForFunction(() => !!window.returnPage);
+    }
+    await maestro.click();
+    await side.locator('[data-pdd-story="PI-6024"]').click();
+    await win.getByText(mode === "503" ? /Não foi possível ler/ : /Sem acesso a este card/).waitFor();
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      window.returnPage?.();
+      window.__answer.mepro_card_page = () => { throw "ME.PRO respondeu 503"; };
+    });
+    await page.waitForTimeout(100);
+    const attempts = () => page.evaluate(() => window.__asked.filter(x => x.cmd === "mepro_card_page").length);
+    const reads = await attempts();
+    await page.locator(".nav-cards").click();
+    await pane.waitFor();
+    await page.waitForTimeout(150);
+    if (mode === "503") {
+      assert.equal(await field.inputValue(), "Rascunho da história");
+      assert(await t.button("Publicar").isEnabled());
+    } else {
+      assert.equal(await field.count(), 0);
+      assert.doesNotMatch(await pane.innerText(), /Página antiga|Rascunho da história/);
+      assert.equal(await t.button("Editar o título").count(), 0);
+    }
+    assert.equal(await attempts(), reads);
+    if (mode !== "503") {
+      await page.evaluate(() => { delete window.__answer.mepro_card_page; });
+      await t.button("Atualizar").click();
+      await pane.getByRole("button", { name: "Editar o título" }).waitFor();
+      await comments.click();
+      assert.equal(await field.inputValue(), "");
+      assert.equal(await attempts(), reads + 1);
+    }
+    assert.deepEqual(await effects(t), before);
+    return t;
+  }])),
+
+  "14-R5 a late feed cannot invalidate the newer list connection": async () => {
+    const t = await scene(STEPS, { answers: () => {
+      for (const cmd of ["mepro_cards", "mepro_my_cards"]) window.__answer[cmd] = async (_, normal) => ({ ...await normal(), connection: 2 });
+      window.__answer.mepro_changes = async (_, normal) => {
+        const result = await normal();
+        if (window.releaseFeed) return { ...result, connection: 2 };
+        return new Promise(resolve => { window.releaseFeed = () => resolve({ ...result, connection: 1 }); });
+      };
+    } });
+    const { page, side, box } = t;
+    await t.idle();
+    await box.fill("Pedido da nova conta");
+    await side.locator('[data-pdd-story="PI-6024"]').waitFor();
+    const counts = () => page.evaluate(() => window.__asked.filter(x => ["mepro_my_cards", "mepro_cards", "mepro_tree"].includes(x.cmd)).length);
+    const before = await counts();
+    await page.evaluate(() => window.releaseFeed());
+    await page.waitForTimeout(300);
+    assert.equal(await counts(), before);
+    assert.equal(await box.inputValue(), "Pedido da nova conta");
+    await side.locator('[data-pdd-story="PI-6024"]').click();
+    await t.window.getByText("Sem descrição no ME.PRO.").waitFor();
+    assert.equal(await page.evaluate(() => window.__asked.filter(x => x.cmd === "mepro_issue" && x.args.key === "PI-6024").at(-1).args.connection), 2);
+    return t;
+  },
+
   "header, tabs, notices and folded messages": async () => {
     const t = await scene("?demo");
     const { page, tab, side, maestro } = t;

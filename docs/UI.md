@@ -494,29 +494,48 @@ A lista de elementos que recebem o hover padrão fica no começo de
   `deliverySteps`: não consulte nada nem calcule próximo passo na página.
 - **Cards (`Cards`, `CardLine`, `CardParts`, `CardPane`, `styles/cards.css`):** os cards
   do ME.PRO na ordem do Jira, só em lista (cartões são de Tarefas), com o card aberto ao
-  lado. Usa as linhas de `lists.css` e o painel de `mrs.css`, como MRs.
-  - **Linha:** o tipo num quadrado colorido (`CardType`) com a chave e o nome do tipo; o
-    resumo, com o PDD, Bug ou história numa etiqueta que diz qual dos três é (`CardFrom`),
-    e a sigla com o nome do projeto; o status, retangular, com o nome do ME.PRO e o atraso
-    embaixo; Agora; há quanto tempo mudou; e um botão só (`CardStep`).
+  lado. Usa as linhas de `lists.css` e a base de `mrs.css`; o que é só dela fica em
+  `.cards-page`. A volta à lista é a de MRs (`useListPlace`).
+  - **Linha:** o resumo, em até duas linhas, com o desenho e o nome do tipo (`CardType`), a
+    chave, o projeto e o PDD, Bug ou história (`CardFrom`); o status, um ponto com a cor da
+    etapa e o nome do ME.PRO, com o atraso embaixo; Agora; e há quanto tempo mudou. Sem
+    botão de ação: na linha só se muda o status e se abre o MR.
   - **Agora** é uma frase (`cardNow`, em `lib/cardList.ts`): primeiro o comentário novo de
     outra pessoa, depois a tarefa que pede algo ou trabalha, o MR e, sem nada disso, o que o
     ME.PRO garante. Não repete o status. O número do MR abre a página de MRs.
-  - **Cores:** a da etapa é a mesma no título do grupo e no status. Com o QA é cinza: âmbar
-    é só "espera você". Um botão cheio por página: o primeiro retorno do QA.
-  - **Grupos:** o cabeçalho tem fundo `--raised`, ícone (`stage-icon`), título que diz o que
-    falta (`sectionName`), contagem e uma frase (`SECTION_HINT`), e fica fixo ao rolar. Todo
-    grupo recolhe (`cardsClosed`); filtro ou busca mostra o que achou mesmo assim. Dentro
-    dele, o atrasado vem antes e depois o que mudou por último. Os filtros não repetem os
-    grupos. Status que o app não conhece vai para "Outras etapas", nunca para uma inventada.
-  - **Card aberto:** a lista encolhe (`CardItem`) e continua dizendo o tipo por escrito. No topo, o caminho PDD, história e card;
-    no centro, as ações, as cinco etapas com nome (`StagePath`), o aviso de retorno ou de
-    atraso, descrição, anexos, cards ligados e Atividade; ao lado, o status e os quadros
-    Detalhes, Desenvolvimento e No Maestro, que recolhem. O comentário do retorno não se
-    repete em Atividade. Só um botão cheio: tratar o retorno, acertar o status ou seguir
-    com a tarefa.
-  - **Leituras:** nada do card é lido antes do clique; o histórico, só ao abrir a aba
-    (`src-tauri/src/mepro_card.rs`). O que já foi lido aparece na hora e fica só na memória
+  - **Cores:** a da etapa é a mesma no título do grupo e no status. Aguardando QA é cinza:
+    âmbar é só "espera você".
+  - **Grupos:** o cabeçalho tem ícone, o nome da etapa (`sectionName`) e a contagem, e fica
+    fixo ao rolar. Todo grupo recolhe (`cardsClosed`); filtro ou busca mostra o que achou
+    mesmo assim. Dentro dele, o atrasado vem antes e depois o que mudou por último. Os
+    filtros não repetem os grupos. Status que o app não conhece vai para "Outras etapas",
+    nunca para uma inventada. Na faixa de um PDD ou Bug, a chave abre o card dele.
+  - **Card aberto:** a lista vira índice (`CardItem`) e continua dizendo o tipo por escrito.
+    No topo, o caminho do PDD ou Bug até o card; a história, com o nome inteiro, antes do
+    título; o status, o responsável, a sprint, o MR e a
+    tarefa. Nas abas, **Resumo** (retorno ou status a atualizar, descrição, anexos e cards
+    ligados), **Comentários**, **Histórico** e **Detalhes**; issue do Jira só tem a primeira e
+    a última. Abre em Resumo e só a pessoa troca de aba. Só um botão cheio: analisar o
+    retorno ou começar a tarefa. Status a atualizar é um aviso com contorno âmbar e botão
+    secundário, e diz em que status o card continua.
+  - **Retorno do QA:** é o comentário mais recente de outra pessoa (`returnOf`), porque o
+    ME.PRO não diz qual devolveu o card. Quem é a pessoa da conta sai da lista original dos
+    cards dela (`myName`), nunca das linhas já juntas com as tarefas; na dúvida, nenhum
+    comentário é destacado. Card só reaberto não é atribuído ao QA no pedido ao Claude. Ele não se repete em Comentários. **Analisar com Claude** leva o comentário e
+    o pedido ao rascunho do Chat, sem enviar; se o Chat não pode receber, o botão abre a
+    conversa. Com o card sendo relido, ou se a lista já sabe de outra versão do comentário,
+    nada é citado e a tela pede para atualizar. O Resumo da tarefa mostra o último comentário que a lista já leu (`lastWord`),
+    com esse nome, e leva ao card; não lê nada a mais.
+  - **Acesso (`lib/cardScope.ts`):** uma recusa do ME.PRO, na lista ou no card, apaga da
+    memória o que foi lido, os textos não enviados, o histórico e as citações. Até uma
+    leitura nova confirmar o acesso, o card aberto só mostra o aviso e nada pode ser gravado;
+    pedir de novo não traz o antigo de volta. Uma resposta de outra conexão recomeça tudo.
+    Falha passageira não apaga nada.
+  - **Leituras:** nada do card é lido antes do clique; o histórico, só com a aba à
+    vista (`src-tauri/src/mepro_card.rs`, `lib/cardHistory.ts`). Ele fica guardado com o
+    status que o card tinha: voltar à página não lê de novo antes de um minuto, e qualquer
+    mudança de status vista pelo app, mesmo que tenha voltado, pede outra leitura. Se a
+    leitura do card aberto for mais nova que a da lista, o status dela vale em todo lugar. O que já foi lido aparece na hora e fica só na memória
     (`lib/kept.ts`): o card aberto continua aberto ao trocar de página e só é lido de novo
     depois de um minuto, de uma gravação ou do Atualizar. Os status que o card aceita, as
     sprints e as pessoas também ficam guardados. Nada disso autoriza uma gravação: a versão
@@ -528,17 +547,19 @@ A lista de elementos que recebem o hover padrão fica no começo de
     ao feed do ME.PRO (`lib/cardFeed.ts`, `src-tauri/src/mepro_changes.rs`) diz quais cards
     mudaram, e só esses são relidos. Sem o feed, vale a leitura de sempre; mesmo com ele, tudo
     é relido a cada meia hora, e o Atualizar sempre lê. O feed não avisa de MR, build nem
-    deploy: Desenvolvimento segue lido à parte, só em Waiting for Build. Toda mudança de status passa por `useTaskMoves`,
-    só vale quando o ME.PRO confirma e tem Desfazer. Ligar dois cards não tem volta pela
+    deploy: Desenvolvimento segue lido à parte, só em Waiting for Build. Toda mudança de status passa por `useTaskMoves`
+    e só vale quando o ME.PRO confirma. Só a troca pelo menu de status oferece Desfazer; o
+    "Mover para…" do aviso e o da faixa de PDD ou Bug não oferecem. Ligar dois cards não tem volta pela
     API: o campo avisa antes.
   - **Editar (`CardEdit`, `lib/cardEdit.ts`, `src-tauri/src/mepro_edit.rs`):** o lápis ao
     lado do título e da descrição põe o campo no lugar do texto; responsável e sprint se
     trocam na própria linha de Detalhes, por uma lista com busca (`FieldPick`); Anexar fica
-    com as ações. Só aparece o que `/me/permissions` libera para o tipo do card; sem essa
+    ao lado das abas. Só aparece o que `/me/permissions` libera para o tipo do card; sem essa
     leitura, aparece tudo e o ME.PRO responde ao salvar. Toda gravação leva a versão lida e
     relê o card: se mudaram outro campo, grava com a versão nova; se mudaram o mesmo, não
     grava, mostra como está agora e guarda o texto da pessoa. Nada é repetido sozinho depois
-    de outro erro. O texto não salvo sobrevive a trocar de card, e o Esc não apaga descrição
+    de outro erro. O texto não salvo e o comentário não publicado são da conta, ficam em
+    memória e sobrevivem a trocar de card ou de página, até uma recusa de acesso; o Esc não apaga descrição
     mexida. O resultado e o erro ficam perto do campo. A página usa o título do card, não o
     que a tarefa ganhou no Maestro.
   - **Regras:** a sprint atual é a da maioria dos meus cards em andamento, porque o ME.PRO
@@ -546,8 +567,8 @@ A lista de elementos que recebem o hover padrão fica no começo de
     (`mepro_ancestors`); sem outro card à mostra, o PDD ou Bug vai para Cards avulsos. O
     comentário é novo na última semana, até o card ser aberto (`cardsSeen`). A lista traz
     até cinco comentários e anexos por card: passou disso, diz "5 ou mais".
-  - **Estreito:** a lista perde a última mudança, depois Agora, a etiqueta e o status; no
-    card, os quadros vão para o fim. O card cobre a lista e recebe o foco. O Esc fecha
+  - **Estreito:** a lista perde a última mudança, depois Agora e o PDD. Abaixo de 860 px o
+    card cobre a lista, recebe o foco e ganha o botão Lista. O Esc fecha
     primeiro o card, depois a página.
 - **Revisão de MR de colega (`ReviewSession`, `styles/review.css`):** mesmas peças
   da página da tarefa (`.task-header`, `DeliveryTrack`, `.task-tabs`, `.details`)

@@ -58,6 +58,13 @@ describe("card aberto de novo", () => {
     expect(needsRead("PF-1", { at: 1000, whole: false }, 1001)).toBe(true);
   });
 
+  it("a resposta de outra conta não invalida o mesmo card da conexão nova", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce("ok");
+    const at = Date.now() - 1;
+    await writeCard("mepro_edit_card", { key: "PF-8" }, () => false);
+    expect(needsRead("PF-8", { at, whole: true }, at + 2)).toBe(false);
+  });
+
   it("depois de gravar, lê, mesmo sem resposta do ME.PRO", async () => {
     vi.useFakeTimers({ now: 5000 });
     vi.mocked(invoke).mockResolvedValueOnce("ok").mockRejectedValueOnce(new Error("504"));

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../types";
 import type { ChangeRequest, ChangeState } from "./board";
 import type { CardNews } from "./cardBoard";
-import { cardNow, cardRows, countCards, crState, lateParent, lateParents, type CardRow } from "./cardList";
+import { cardNow, cardRows, countCards, crState, lastWord, lateParent, lateParents, myName, type CardRow } from "./cardList";
 import { decisionQueue } from "./decisionQueue";
 import { deliverySteps } from "./deliverySteps";
 import type { MeproCard } from "./mepro";
@@ -88,8 +88,8 @@ describe("cardRows", () => {
 
   it("status atrasado usa a regra do Quadro e nunca tira o card do QA", () => {
     const late = (status: string, c: Partial<ChangeRequest>) => rowsOf([task("a", "PF-1")], [card("PF-1", status)], { states: { a: { cr: cr(c) } } })[0].late;
-    expect(late("In Development", {})).toEqual({ event: "review", to: "Code Review", why: "O MR !7 já está em revisão, mas o card não" });
-    expect(late("Code Review", { state: "merged" })).toEqual({ event: "merged", to: "Waiting for Build", why: "O MR !7 já entrou, mas o card não mudou" });
+    expect(late("In Development", {})).toEqual({ event: "review", to: "Code Review", why: "O MR !7 já está em revisão" });
+    expect(late("Code Review", { state: "merged" })).toEqual({ event: "merged", to: "Waiting for Build", why: "O MR !7 já entrou" });
     expect(late("In Development", { draft: true })).toBeNull();
     expect(late("Return QA", {})).toBeNull();
     expect(late("Ready for Testing", { state: "merged" })).toBeNull();
@@ -206,5 +206,33 @@ describe("cardNow", () => {
     expect(of({}, { last })).toEqual(["calm", "Sem tarefa no Maestro", "1 anexo, 2 comentários"]);
     expect(of({ group: "released" }, { last })).toEqual(["success", "O QA aprovou", "Paula: Ainda sai errado"]);
     expect(of({ group: "done" })).toBeNull();
+  });
+});
+
+describe("o último comentário do card, no Resumo da tarefa", () => {
+  const news = { key: "PF-1", author: "Paula", at: "2026-12-30T10:00:00Z", body: "Falhou com vírgula", comments: { n: 1, more: false }, files: { n: 0, more: false } };
+  it("é de outra pessoa e tem texto", () => {
+    expect(lastWord(news, "Ana")).toEqual({ author: "Paula", at: news.at, body: "Falhou com vírgula" });
+    expect(lastWord(news, "Paula")).toBeNull();
+    expect(lastWord({ ...news, body: "" }, "Ana")).toBeNull();
+    expect(lastWord(undefined, "Ana")).toBeNull();
+  });
+
+  it("sem saber quem eu sou, não é dado como fala de outra pessoa", () => expect(lastWord(news, null)).toBeNull());
+
+  it("quem eu sou vem da lista dos meus cards como ela chegou, não das linhas já juntas", () => {
+    const mine = [card("PF-1", "Return QA", { responsavelNome: "Ana", updatedAt: news.at })];
+    // O mesmo card, lido logo depois com a tarefa daqui, já passou para outra pessoa.
+    const [row] = cardRows({ sessions: [task("t", "PF-1")], cards: { "PF-1": card("PF-1", "Return QA", { responsavelNome: "Bruna" }) }, mine, trees: {}, states: {}, stateOf: () => ({}) as TaskState });
+    expect(row.card).toMatchObject({ responsavelNome: "Bruna", updatedAt: news.at });
+    expect(myName(mine)).toBe("Ana");
+  });
+
+  it("sem a lista, ou com ela dividida, não diz quem eu sou", () => {
+    const of = (...names: (string | null)[]) => names.map((responsavelNome, i) => card("PF-" + i, "To Do", { responsavelNome }));
+    expect(myName([])).toBeNull();
+    expect(myName(of(null, null))).toBeNull();
+    expect(myName(of("Ana", "Bruna"))).toBeNull();
+    expect(myName(of("Bruna", "Ana", null, "Ana"))).toBe("Ana");
   });
 });

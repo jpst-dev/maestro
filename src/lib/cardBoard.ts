@@ -9,7 +9,7 @@ import { BUG_TYPES, isInitiative, type Work } from "./work";
 
 export type CardStage = "todo" | "dev" | "review" | "qa" | "done" | "other";
 export const CARD_STAGE: Record<CardStage, string> = {
-  todo: "A fazer", dev: "Em desenvolvimento", review: "Em revisão", qa: "Com o QA", done: "Prontos", other: "Outras etapas",
+  todo: "A fazer", dev: "Em desenvolvimento", review: "Em revisão", qa: "Aguardando QA", done: "Prontos", other: "Outras etapas",
 };
 
 /** O que voltou do QA está de novo com o dev; o que o QA aprovou só espera a produção. */
@@ -23,21 +23,7 @@ export function stageOfGroup(group: CardGroup): CardStage {
 export type CardSection = "back" | CardStage;
 export const CARD_SECTIONS: CardSection[] = ["back", "todo", "dev", "review", "qa", "other", "done"];
 export const sectionOf = (group: CardGroup): CardSection => (group === "back" ? "back" : stageOfGroup(group));
-/** O título do grupo diz o que falta. */
-const SECTION_NAME: Partial<Record<CardSection, string>> = { back: "Voltaram do QA para corrigir", review: "Esperando revisão", qa: "Esperando o QA" };
-export const sectionName = (id: CardSection) => SECTION_NAME[id] ?? CARD_STAGE[id as CardStage];
-/** Completa o título: com quem o card está. */
-export const SECTION_HINT: Record<CardSection, string> = {
-  back: "O QA achou um problema",
-  todo: "Você ainda não começou",
-  dev: "Você está fazendo agora",
-  review: "O código está pronto, falta aprovar o MR",
-  qa: "O código foi entregue, falta o build ou o teste",
-  other: "Status do ME.PRO que não entram nas outras etapas",
-  done: "Aprovados pelo QA ou concluídos",
-};
-/** O caminho de um card, na ordem. "Outras etapas" fica fora: não se sabe em que ponto está. */
-export const CARD_PATH: CardStage[] = ["todo", "dev", "review", "qa", "done"];
+export const sectionName = (id: CardSection) => (id === "back" ? "Retorno do QA" : CARD_STAGE[id]);
 
 const TODO = ["to do", "tarefas pendentes", "ready for development", "backlog", "refinement", "selected for development", "selecionado para dev", "pronto para dev", "a iniciar"];
 const DONE = ["concluido", "cancelado", "resolvido", "fechado", "recusada", "producao"];
@@ -120,6 +106,8 @@ export function cardLanes(rows: CardRow[], originOf: (row: CardRow) => CardOrigi
 
 /** `more`: o ME.PRO tem mais do que mandou. */
 export type CardCount = { n: number; more: boolean };
+/** O `mepro_card_news` entrega só o começo do comentário. */
+export const NEWS_LENGTH = 160;
 /** O último comentário de um card meu e quantos comentários e anexos ele tem (`mepro_card_news`). */
 export type CardNews = { key: string; author: string; at: string; body: string; comments: CardCount; files: CardCount };
 /** `from`: desde quando o app acompanha; `cards`: a última vez que cada um foi aberto. */

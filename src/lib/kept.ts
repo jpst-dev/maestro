@@ -54,15 +54,18 @@ const FRESH = 60_000;
 const written = new Map<string, number>();
 
 /** Grava no ME.PRO. O que foi lido do card antes disso deixa de valer, mesmo sem resposta: a mudança pode ter chegado. */
-export async function writeCard<T>(command: string, args: { key: string; other?: string } & Record<string, unknown>): Promise<T> {
+export async function writeCard<T>(command: string, args: { key: string; other?: string } & Record<string, unknown>, current: () => boolean = () => true): Promise<T> {
   try {
     return await invoke<T>(command, args);
   } finally {
-    for (const key of [args.key, args.other]) if (key) written.set(key, Date.now());
+    if (current()) for (const key of [args.key, args.other]) if (key) written.set(key, Date.now());
   }
 }
 
+/** O card foi mudado por aqui depois que esta leitura começou. */
+export const writtenSince = (key: string, at: number): boolean => at < (written.get(key) ?? 0);
+
 /** `at`: quando a leitura começou. `whole`: veio tudo. */
 export function needsRead(key: string, read: { at: number; whole: boolean } | undefined, now = Date.now()): boolean {
-  return !read?.whole || now - read.at >= FRESH || read.at < (written.get(key) ?? 0);
+  return !read?.whole || now - read.at >= FRESH || writtenSince(key, read.at);
 }

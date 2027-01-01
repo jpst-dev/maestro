@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { MeproCard } from "./mepro";
-import { EMPTY, withMoves, withNews, withSaved } from "./useMyCards";
+import { EMPTY, latestStatuses, seenStatus, withMoves, withNews, withSaved } from "./useMyCards";
 
 const card = (key: string, status: string): MeproCard => ({ key, titulo: null, tipo: null, status, statusCategoria: "in_progress", responsavelNome: null, paiKey: null, macro: null, profundidade: null, raizKey: null });
 
@@ -9,6 +9,16 @@ it("a leitura que começou antes da mudança não devolve o card à coluna antig
   expect(withMoves([card("PF-1", "In Development"), card("PF-2", "To Do")], moves, 90).map((c) => c.status)).toEqual(["Code Review", "To Do"]);
   // A que começou depois já traz o que o ME.PRO sabe.
   expect(withMoves([card("PF-1", "Return QA")], moves, 110)[0].status).toBe("Return QA");
+});
+
+it("shares only status for existing keys, including a newer confirmation of the same value", () => {
+  const cards = { A: card("A", "To Do"), B: card("B", "Code Review") };
+  const moves = new Map([["A", { status: "Done", category: "done", at: 42 }], ["C", { status: "To Do", category: "todo", at: 47 }]]);
+  const shown = latestStatuses(cards, moves);
+  expect(shown).toEqual({ A: { ...cards.A, status: "Done", statusCategoria: "done" }, B: cards.B });
+  expect(latestStatuses(shown, moves)).toBe(shown);
+  expect(withMoves([shown.A], moves, 1)[0]).toBe(shown.A);
+  expect(seenStatus(moves, shown.A, 43, 0)?.at).toBe(43);
 });
 
 it("o que veio do disco aparece até a primeira leitura, e nunca por cima dela", () => {
@@ -28,4 +38,12 @@ it("só os comentários relidos mudam; o card que fechou ou ficou sem nada sai",
   const was = { "PF-1": news("PF-1", "antes"), "PF-2": news("PF-2", "igual"), "PF-3": news("PF-3", "fechou"), "PF-4": news("PF-4", "sumiu") };
   const next = withNews(was, ["PF-1", "PF-2", "PF-4"], ["PF-1", "PF-4"], [news("PF-1", "depois")]);
   expect(Object.values(next).map((n) => [n.key, n.body])).toEqual([["PF-1", "depois"], ["PF-2", "igual"]]);
+});
+
+it("a leitura do card aberto vale se for mais nova que a da lista e que a última mudança", () => {
+  const moves = new Map([["PF-1", { status: "Code Review", category: "in_progress", at: 100 }]]);
+  expect(seenStatus(moves, card("PF-1", "Return QA"), 110, 90)).toEqual({ status: "Return QA", category: "in_progress", at: 110 });
+  expect(seenStatus(moves, card("PF-1", "In Development"), 95, 90)).toBeNull();
+  expect(seenStatus(moves, card("PF-1", "Return QA"), 110, 120)).toBeNull();
+  expect(seenStatus(new Map(), card("PF-2", "To Do"), 10, 10)).toMatchObject({ status: "To Do" });
 });
