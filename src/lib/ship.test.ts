@@ -97,7 +97,8 @@ it("partitions local files without including siblings or losing unknown totals",
 
 it("distinguishes an unconfirmed lookup from absence and from a read-only request", () => {
   const cr = { provider: "gitlab", state: "open", gitlab: {role: "self"} } as ChangeRequest;
-  const options = (lookup?: ChangeState) => shipOptions("fix", "gitlab", lookup, false);
+  const options = (lookup?: ChangeState) => shipOptions("fix", "gitlab", lookup && "cr" in lookup ? {originId:"alpha", ...lookup} : lookup, false, "alpha");
+  for (const stale of [cr, null]) expect(options({cr:stale, originId:"beta"})).toMatchObject({open:null,own:false,checked:false,request:false});
   for (const state of [undefined, {loading:true}, {error:"offline"}, {unsupported:true}] as const)
     expect(options(state).request).toBe(false);
   expect(options({cr:null}).request).toBe(true);
@@ -105,9 +106,9 @@ it("distinguishes an unconfirmed lookup from absence and from a read-only reques
   expect(options({cr})).toMatchObject({own:true,request:false});
   expect(options({cr,readOnly:true})).toMatchObject({own:false,request:false});
   expect(options({cr:{...cr,gitlab:undefined}}).own).toBe(false);
-  expect(shipOptions("fix","github",undefined,true).page).toBe(true);
-  expect(shipOptions("fix","github",{loading:true},true).page).toBe(false);
-  expect(shipOptions("fix","github",{cr:null,readOnly:true},true).page).toBe(false);
-  expect(shipOptions("fix","github",{error:"offline"},false).request).toBe(false);
-  expect(shipOptions(null,"gitlab",{cr:null},false).request).toBe(false);
+  expect(shipOptions("fix","github",undefined,true,"alpha").page).toBe(true);
+  expect(shipOptions("fix","github",{loading:true},true,"alpha").page).toBe(false);
+  expect(shipOptions("fix","github",{cr:null,readOnly:true},true,"alpha").page).toBe(false);
+  expect(shipOptions("fix","github",{error:"offline"},false,"alpha").request).toBe(false);
+  expect(shipOptions(null,"gitlab",{cr:null},false,"alpha").request).toBe(false);
 });

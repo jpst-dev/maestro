@@ -430,7 +430,207 @@ describe("rascunho no terminal", () => {
 
 describe("typeLine", () => {
   beforeEach(() => { vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => { forgetDraft("a"); vi.useRealTimers(); });
+
+  for (const key of ["\r", "\x03"]) {
+    it.each([40, 350])("uses one confirmed "+JSON.stringify(key)+" at +%i ms", async delay => {
+      const { first, typed, second } = samples.interruptedChat;
+      const writes: string[] = [];
+      const deps = { exited: () => false, blocked: () => false, screenDraft: () => false, write: async (d: string) => writes.push(d) };
+      const sending = typeLine("a", first, deps).catch(e => e);
+      await vi.advanceTimersByTimeAsync(0);
+      noteTerminalData("a", typed);
+      await vi.advanceTimersByTimeAsync(delay);
+      noteTerminalData("a", key)?.();
+      await vi.runAllTimersAsync();
+      expect(await sending).toBeInstanceOf(Error);
+      expect(await sending).not.toBeInstanceOf(NotSent);
+      expect(writes).toEqual([first]);
+      await expect(typeLine("a", second, { ...deps, screenDraft: () => true })).rejects.toBeInstanceOf(NotSent);
+      const next = typeLine("a", second, deps).catch(e => e);
+      await vi.runAllTimersAsync();
+      expect(await next).toBeUndefined();
+      expect(writes).toEqual([first, second, "\r"]);
+    });
+
+    it("waits for the late acknowledgement of "+JSON.stringify(key)+" without asking twice", async () => {
+      const { first, second } = samples.interruptedChat;
+      const writes: string[] = [];
+      const deps = { exited: () => false, blocked: () => false, screenDraft: () => false, write: async (d: string) => writes.push(d) };
+      const sending = typeLine("a", first, deps).catch(e => e);
+      await vi.advanceTimersByTimeAsync(40);
+      const confirm = noteTerminalData("a", key);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await sending).toBeInstanceOf(Error);
+      expect(writes).toEqual([first]);
+      const refusal = await typeLine("a", second, deps).catch(e => e);
+      expect(refusal).toBeInstanceOf(NotSent);
+      expect(refusal.message).not.toMatch(/Enter|Ctrl\+C/);
+      expect(await deliverFeedback(request, terminal().deps)).toBe("draft");
+      confirm?.();
+      const next = typeLine("a", second, deps).catch(e => e);
+      await vi.runAllTimersAsync();
+      expect(await next).toBeUndefined();
+      expect(writes).toEqual([first, second, "\r"]);
+    });
+  }
+
+  it.each(["before paste", "paste lost", "other session", "restarted", "edit before ack", "edit after ack", "edit after wait", "new key failed", "escaped", "Alt+Enter"])(
+    "does not let an unrelated or unconfirmed key clear the line: %s", async reason => {
+      const { first, typed, second } = samples.interruptedChat;
+      const writes: string[] = [];
+      const deps = { exited: () => false, blocked: () => false, screenDraft: () => false, write: async (d: string) => {
+        writes.push(d);
+        if (reason === "paste lost") throw "lost";
+      } };
+      const text = reason === "escaped" ? first + "\\" : first;
+      const sending = typeLine("a", text, deps).catch(e => e);
+      if (reason !== "before paste" && reason !== "paste lost") await vi.advanceTimersByTimeAsync(40);
+      if (reason === "other session") noteTerminalData("a", typed);
+      const confirm = noteTerminalData(reason === "other session" ? "b" : "a", reason === "Alt+Enter" ? "\x1b\r" : "\r");
+      if (reason === "edit before ack") noteTerminalData("a", typed);
+      if (reason === "edit after ack") { confirm?.(); noteTerminalData("a", typed); }
+      if (reason === "new key failed") noteTerminalData("a", "\x03");
+      if (reason === "restarted") {
+        forgetDraft("a");
+        await typeLine("a", "new", { ...deps, write: async () => { throw "lost"; } }).catch(() => {});
+      }
+      await vi.advanceTimersByTimeAsync(350);
+      expect(await sending).toBeInstanceOf(Error);
+      if (reason === "edit after wait") noteTerminalData("a", typed);
+      if (reason !== "edit after ack") confirm?.();
+      await vi.advanceTimersByTimeAsync(5000);
+      const next = typeLine("a", second, deps).catch(e => e);
+      await vi.runAllTimersAsync();
+      expect(await next).toBeInstanceOf(NotSent);
+      expect(writes).toEqual([text]);
+    },
+  );
+
+  it.each(["interrupted","lost","enter"])("protects the next line after %s until a confirmed manual action", async reason => {
+    const {first,typed,second} = samples.interruptedChat;
+    const writes: string[] = [];
+    const deps = { exited: () => false, blocked: () => false, write: async (text: string) => {
+      writes.push(text);
+      if (reason === "lost" || (reason === "enter" && text === "\r")) throw "IPC interrupted";
+    }};
+    const send = (text: string) => typeLine("a", text, deps).catch(e => e);
+    const pending = send(first);
+    if (reason === "interrupted") noteTerminalData("a", typed);
+    await vi.advanceTimersByTimeAsync(1200);
+    const error = await pending;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(NotSent);
+    const retry = send(second);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(writes).toEqual(reason === "enter" ? [first,"\r"] : [first]);
+    expect(await retry).toBeInstanceOf(NotSent);
+    expect(await deliverFeedback(request, terminal().deps)).toBe("draft");
+    const manual = noteTerminalData("a", reason === "interrupted" ? "\r" : "\x03");
+    expect(await send(second)).toBeInstanceOf(NotSent);
+    manual?.();
+    const next = typeLine("a", second, {...deps, write: async text => writes.push(text)});
+    await vi.advanceTimersByTimeAsync(150);
+    await next;
+    expect(writes.slice(-2)).toEqual([second,"\r"]);
+  });
+
+  it("keeps an escaped Enter and an unconfirmed cleanup pending", async () => {
+    const deps = { exited:()=>false, blocked:()=>false, write:async ()=>{throw "lost";} };
+    const send = () => typeLine("a","alpha\\",deps).catch(error=>error);
+    await send();
+    noteTerminalData("a","\r")?.();
+    expect(await send()).toBeInstanceOf(NotSent);
+    const clear = noteTerminalData("a","\x03");
+    expect(await send()).toBeInstanceOf(NotSent);
+    clear?.();
+    expect(await send()).not.toBeInstanceOf(NotSent);
+    clear?.();
+    expect(await send()).toBeInstanceOf(NotSent);
+  });
+
+  it("does not let a late acknowledgement in a disposed terminal unlock the next one", async () => {
+    const slow = gate();
+    const writes: string[] = [];
+    const deps = {exited:()=>false, blocked:()=>false, write:async (text: string)=>{writes.push(text); await slow.wait;}};
+    const old = typeLine("a","alpha",deps).catch(error=>error);
+    forgetDraft("a");
+    await typeLine("a","beta",{...deps,write:async()=>{throw "lost";}}).catch(()=>{});
+    slow.release();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await old).toBeInstanceOf(Error);
+    expect(writes).toEqual(["alpha"]);
+    await expect(typeLine("a","gamma",deps)).rejects.toBeInstanceOf(NotSent);
+  });
+
+  it("does not transfer an uncertain write to a new launch", async () => {
+    const deps = {exited:()=>false,blocked:()=>false,write:async ()=>{throw "lost";}};
+    await typeLine("a","alpha",deps).catch(()=>{});
+    forgetDraft("a");
+    const writes: string[] = [];
+    const next = typeLine("a","beta",{...deps,write:async text=>writes.push(text)});
+    await vi.advanceTimersByTimeAsync(150);
+    await next;
+    expect(writes).toEqual(["beta","\r"]);
+  });
+
+  it("reserves the same terminal through the Enter acknowledgement, even after a slow paste", async () => {
+    const writes: string[] = [];
+    let release!: () => void;
+    const deps = { exited: () => false, blocked: () => false, write: async (d: string) => {
+      writes.push(d);
+      await new Promise<void>(done => { release = done; });
+    } };
+    const send = typeLine("line", "first", deps);
+    const again = () => typeLine("line", "second", deps).catch(error => error);
+    const slow = again();
+    expect(writes).toEqual(["first"]);
+    expect(await slow).toBeInstanceOf(NotSent);
+    release();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(writes).toEqual(["first", "\r"]);
+    expect(await again()).toBeInstanceOf(NotSent);
+    release();
+    await send;
+    const next = typeLine("line", "third", { ...deps, write: async d => writes.push(d) });
+    await vi.advanceTimersByTimeAsync(150);
+    await next;
+    expect(writes).toEqual(["first", "\r", "third", "\r"]);
+  });
+
+  it("keeps chat and feedback from writing into each other's pending line", async () => {
+    const { bytes, deps } = terminal();
+    const send = () => typeLine("a", "chat", { exited: () => false, blocked: () => false, write: deps.write });
+    const chat = send();
+    expect(await deliverFeedback(request, deps)).toBe("busy");
+    noteTerminalData("a", "\x1b[I");
+    noteTerminalData("a", "\x1b[10;15R");
+    noteUserInput("a", true);
+    await vi.runAllTimersAsync();
+    await chat;
+    const feedback = deliverFeedback(request, deps);
+    await expect(send()).rejects.toBeInstanceOf(NotSent);
+    await vi.runAllTimersAsync();
+    expect(await feedback).toBe("sent");
+    expect(bytes).toEqual(["chat", "\r", pasted, "\r"]);
+  });
+
+  it("typing in one terminal interrupts only its own pending Enter", async () => {
+    const first: string[] = [], other: string[] = [];
+    const send = (id: string, writes: string[]) => typeLine(id, id, {
+      exited: () => false, blocked: () => false, write: async d => writes.push(d),
+    });
+    const a = send("local", first).catch(error => error);
+    const b = send("other", other);
+    noteTerminalData("local", "x");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await a).toBeInstanceOf(Error);
+    expect(await a).not.toBeInstanceOf(NotSent);
+    await b;
+    expect(first).toEqual(["local"]);
+    expect(other).toEqual(["other", "\r"]);
+    forgetDraft("local");
+  });
 
   it("com o Claude encerrado não escreve nada no shell", async () => {
     const write = vi.fn(async () => {});
@@ -440,6 +640,7 @@ describe("typeLine", () => {
 
   it("omite o Enter se o Claude sair ou pedir permissão durante o envio", async () => {
     for (const reason of ["exited", "blocked"]) {
+      forgetDraft("a");
       const bytes: string[] = [];
       let now = "";
       const sending = typeLine("a", "oi", { exited: () => now === "exited", blocked: () => now === "blocked", write: async (d) => bytes.push(d) });

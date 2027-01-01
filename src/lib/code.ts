@@ -4,6 +4,7 @@ export type DirEntry = { name: string; path: string; dir: boolean; ignored: bool
 export type Change = { path: string; status: "M" | "A" | "D" | "R" | "U" | "?" };
 export type Encoding = "utf-8" | "utf-8-bom" | "windows-1252";
 export type FileContent = {
+  blob?: string | null;
   text: string | null;
   encoding: Encoding;
   mtime: number;

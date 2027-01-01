@@ -59,7 +59,7 @@ describe("quadro do merge", () => {
 
 const lineOf = (old: number | null, now: number | null, text: string) => ({ old, new: now, text });
 const diff: MrPage["diff"] = { omitted: [], files: [{ oldPath: "a.cs", newPath: "a.cs", reason: null, lines: [lineOf(1, 1, "um"), lineOf(2, 2, "dois"), lineOf(3, 3, "três"), lineOf(4, null, "velho"), lineOf(null, 4, "novo"), lineOf(5, 5, "fim")] }] };
-const talk = (over: Partial<Talk>): Talk => ({ id: "t", path: "a.cs", line: 4, side: "new", resolvable: true, resolved: false, notes: [], webUrl: "u", ...over });
+const talk = (over: Partial<Talk>): Talk => ({ id: "t", path: "a.cs", line: 4, side: "new", resolvable: true, resolved: false, lastNoteVersion: null, notes: [], webUrl: "u", ...over });
 
 describe("linha comentada", () => {
   it("aponta a linha, do lado certo do diff", () => {

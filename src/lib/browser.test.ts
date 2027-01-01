@@ -65,6 +65,13 @@ describe("histórico", () => {
       expect(next).toMatchObject({ moved: false, draft: null });
     expect(reloadPage(dirty)).toMatchObject({ index: 1, reload: 1 });
   });
+  it("keeps the note but requires opting in again for another page", () => {
+    const writing = { ...s, note: "About B", noteSize: "390 × 680" };
+    for (const next of [openAddress(writing, c), showAddress(writing, a), stepAddress(writing, -1)])
+      expect(next).toMatchObject({ note: writing.note, noteSize: null });
+    for (const same of [openAddress(writing, b), showAddress(writing, b), stepAddress(writing, 1), reloadPage(writing)])
+      expect(same.noteSize).toBe(writing.noteSize);
+  });
   it("não altera o estado recebido", () => {
     openAddress(s, c);
     expect(s.history).toEqual([a, b]);

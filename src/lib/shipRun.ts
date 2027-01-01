@@ -10,6 +10,7 @@ export type ShipResult =
   | { kind: "uncertain"; stage: "commit" | "request" | "push"; sha?: string; error: string };
 
 type ShipIO = {
+  current: () => boolean;
   head: () => Promise<string | null>;
   commit: () => Promise<string>;
   committed: () => void;
@@ -29,7 +30,7 @@ export async function runShip(state: ShipRun, plan: ShipPlan, io: ShipIO): Promi
       sha = plan.sha;
       if (plan.mode === "clean") {
         const head = await io.head().catch(() => null);
-        if (!head || head !== sha || attempt.interrupted) return { kind: "changed" };
+        if (!head || head !== sha || attempt.interrupted || !io.current()) return { kind: "changed" };
       }
     } else {
       try {
@@ -46,7 +47,7 @@ export async function runShip(state: ShipRun, plan: ShipPlan, io: ShipIO): Promi
         if (plan.mode !== "commit") return { kind: "pending", sha, error: "O commit foi criado. A atualização local foi interrompida antes do envio." };
       }
       if (plan.mode === "commit") return { kind: "committed", sha };
-      if (attempt.interrupted) return { kind: "pending", sha, error: "O contexto mudou antes do envio." };
+      if (attempt.interrupted || !io.current()) return { kind: "pending", sha, error: "O contexto mudou antes do envio." };
     }
     if (plan.mode === "push" || plan.mode === "retry") {
       try {

@@ -10,9 +10,22 @@ export type SnapshotFile = { path: string; id: string };
 /** Resposta de `ship_snapshot`. */
 export type SnapshotReading = { tree: string; files: SnapshotFile[] };
 
-/** Algum arquivo já lido voltou com outro conteúdo? Os que ficaram fora da leitura não contam. */
-export const contentChanged = (known: ReadonlyMap<string, string>, files: SnapshotFile[]) =>
-  files.some(({ path, id }) => known.has(path) && known.get(path) !== id);
+/** Antes de iniciar a entrega, só os diffs apresentados fixam a referência. Depois, vale toda a seleção. */
+export const contentChanged = (known: ReadonlyMap<string, string>, files: SnapshotFile[], presented?: ReadonlySet<string> | ReadonlyMap<string, string | null>) =>
+  files.some(({ path, id }) => (!presented || presented.has(path)) && known.has(path) && known.get(path) !== id);
+
+/** O blob vem dos próprios bytes exibidos. A ausência de prova também exige aceite. */
+export function displayedChanged(seen: ReadonlyMap<string, string | null> | undefined, files: SnapshotFile[], selected: string[]) {
+  if (!seen?.size) return false;
+  const ids = new Map(files.map(f => [f.path, f.id]));
+  return selected.some(path => {
+    if (!seen.has(path)) return false;
+    const blob = seen.get(path);
+    const id = ids.get(path);
+    if (!blob || !id) return true;
+    return blob === "deleted" ? !id.startsWith("000000 ") : id !== "100644 " + blob && id !== "100755 " + blob;
+  });
+}
 
 /** A leitura com os arquivos escolhidos já conhecidos que não entram mais no commit (id vazio). */
 export const selectedFiles = (known: ReadonlyMap<string, string>, files: SnapshotFile[], selected: string[]): SnapshotFile[] => {
@@ -60,17 +73,10 @@ export type PendingPush = { sha: string; root: string; branch: string | null };
 export const retryPush = (pending: PendingPush | null, root: string, branch: string | null) =>
   pending && pending.root === root && pending.branch === branch ? pending : null;
 
-/**
- * O destino do envio pendente ainda é o do commit? `saved` foi lido no commit,
- * `observed` é a primeira leitura válida depois dele e `current`, a de agora.
- * Descobrir o destino não é trocá-lo, mas pede a confirmação da pessoa.
- */
-export function retryDestination(saved: string | null, observed: string | undefined, current: string | null): "ready" | "confirm" | "unread" | "changed" {
-  const known = saved ?? observed;
-  if (known === undefined) return "confirm";
-  if (current === null) return "unread";
-  if (current !== known) return "changed";
-  return saved === null ? "confirm" : "ready";
+/** Só a leitura atual pode confirmar o destino autorizado no primeiro envio. */
+export function retryDestination(saved: string | null, current: string | null): "ready" | "unread" | "changed" {
+  if (!current) return "unread";
+  return current === saved ? "ready" : "changed";
 }
 
 /** Os totais exibidos ainda são os de agora? `files` foi lido depois da árvore. */

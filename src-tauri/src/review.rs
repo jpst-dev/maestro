@@ -85,6 +85,10 @@ pub struct ReviewThread {
     pub replies: u64,
     /// Id do último comentário: um comentário novo muda o pedido ao Claude.
     pub last_note: u64,
+    /// A resposta também depende do texto integral da última fala.
+    pub last_note_version: Option<String>,
+    pub last_author: Option<String>,
+    pub last_body: Option<String>,
     pub web_url: String,
 }
 
@@ -116,7 +120,7 @@ pub fn provider_for(remote: &str, github_url: &str, gitlab_url: &str) -> Option<
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum ReviewStatus {
-    Checked(Option<Box<ChangeRequest>>),
+    Checked { cr: Option<Box<ChangeRequest>>, #[serde(rename = "originId")] origin_id: String },
     Unsupported { unsupported: bool },
 }
 
@@ -125,13 +129,14 @@ pub async fn review_status(
     github_url: String, gitlab_url: String, path: String, branch: String, polling: Option<bool>,
 ) -> Result<ReviewStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let provider = origin(&path).and_then(|remote| provider_for(&remote, &github_url, &gitlab_url));
+        let remote = origin(&path).unwrap_or_default();
+        let provider = provider_for(&remote, &github_url, &gitlab_url);
         let change = match provider {
             Some(("github", repo)) => github::pull_request(&github_url, &github::stored_token(&github_url)?, &repo, &branch)?,
             Some((_, project)) => gitlab::merge_request(&gitlab_url, &gitlab::stored_token(&gitlab_url)?, &project, &branch, polling.unwrap_or(false))?,
             None => return Ok(ReviewStatus::Unsupported { unsupported: true }),
         };
-        Ok(ReviewStatus::Checked(change.map(Box::new)))
+        Ok(ReviewStatus::Checked { cr: change.map(Box::new), origin_id: crate::review_scheduler::fingerprint(remote.trim()) })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -145,7 +150,8 @@ mod tests {
     fn unsupported_is_distinct_from_no_mr() {
         let unsupported = ReviewStatus::Unsupported { unsupported: true };
         assert_eq!(serde_json::to_value(unsupported).unwrap(), serde_json::json!({"unsupported":true}));
-        assert!(serde_json::to_value(ReviewStatus::Checked(None)).unwrap().is_null());
+        let empty = ReviewStatus::Checked { cr: None, origin_id: "alpha".into() };
+        assert_eq!(serde_json::to_value(empty).unwrap(), serde_json::json!({"cr":null,"originId":"alpha"}));
     }
 
     #[test]

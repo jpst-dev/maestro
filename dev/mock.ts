@@ -172,7 +172,10 @@ if (params.has("close-test")) {
 // ?retomar&comentarios: MRs do GitLab com fios de revisão abertos (retorno dos comentários do MR).
 if (has("comentarios")) {
   const T = (id: string, author: string, path: string | null, line: number | null, body: string, lastNote: number, replies = 0) =>
-    ({ id, author, path, line, body, replies, lastNote, webUrl: `https://gitlab.com/g/r/-/merge_requests/1#note_${lastNote}` });
+    ({ id, author, path, line, body, replies, lastNote, lastNoteVersion: `preview-${lastNote}`, lastAuthor:author, lastBody:body,
+      ...(id === "d1" && params.has("edited-reply") ? {replies:2, lastNote:19, lastNoteVersion:"v19-edited",
+        lastAuthor:"Ana Luz", lastBody:params.has("missing-body") ? null : "Ajuste a regra.\n".repeat(6)+"Ainda não resolva."} : {}),
+      webUrl: `https://gitlab.com/g/r/-/merge_requests/1#note_${lastNote}` });
   const mr = (number: number, title: string, more: Record<string, unknown>) => ({
     provider: "gitlab", number, title, state: "open", draft: false, webUrl: `https://gitlab.com/g/r/-/merge_requests/${number}`, targetBranch: "master",
     conflict: false, blocker: "discussions", review: "pending", approvedBy: [], comments: 3, ci: "none", ...more,
@@ -1175,9 +1178,10 @@ mockIPC(
             iid: r.number, branch: a.branch, targetBranch: r.targetBranch, headSha: r.headSha ?? MOCK_SHA, mergeCommitSha: null,
           } : undefined, ...r,
         })((window as any).__review?.(a.branch) ?? null);
+        const result = { cr: review, originId: vitrine ? "demo-shop" : "demo-frs" };
         if (params.has("pending-lookup") && a.branch === "feature/PI-6037" && !(window as any).__releaseLookup)
-          return new Promise(resolve=>{ (window as any).__releaseLookup = () => resolve(review); });
-        return review;
+          return new Promise(resolve=>{ (window as any).__releaseLookup = () => resolve(result); });
+        return result;
       case "mepro_comment":
         if ((window as any).__failComment) throw (window as any).__failComment;
         (posted[a.key] ??= []).unshift({ author: "Ana Souza", at: new Date().toISOString(), body: a.body });
@@ -1452,6 +1456,9 @@ mockIPC(
       // Revisão e entrega (commit, push, PR/MR): as chamadas ficam em window.__ship.
       case "ship_info":
         return {
+          originId: vitrine ? "demo-shop" : "demo-frs",
+          destination: vitrine ? {id:"demo-shop",label:"github.example.test/exemplo/loja-web"}
+            : {id:"demo-frs",label:"gitlab.example.test/exemplo/frs"},
           provider: vitrine ? "github" : "gitlab",
           branches: vitrine ? ["main", "develop", "LOJA-142-desconto"] : ["master", "develop"],
           remoteDefault: vitrine ? "main" : "master",
@@ -1478,11 +1485,11 @@ mockIPC(
       case "ship_snapshot":
         // window.__shipHold = true segura a conferência até window.__shipRelease().
         if ((window as any).__shipHold) return new Promise((done) => { (window as any).__shipRelease = () => done({ tree: "arvore-conferida", files: [] }); });
-        return { tree: "arvore-conferida", files: [] };
+        return { tree: "arvore-conferida", files: Object.keys(changedFiles).map(path => ({ path, id: "100644 demo" })) };
       case "fs_read_file":
         if (changedFiles[String(a.path)]) {
           const { text } = changedFiles[String(a.path)];
-          return { text, encoding: "utf-8", mtime: 1, size: text.length, binary: false, tooLarge: false };
+          return { text, blob:"demo", encoding: "utf-8", mtime: 1, size: text.length, binary: false, tooLarge: false };
         }
         return { text: `// ${a.path}\nexport function exemplo() {\n  return "olá";\n}\n`, encoding: "utf-8", mtime: 1, size: 60, binary: false, tooLarge: false };
       default:

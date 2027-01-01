@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FileStat, LocalStats } from "../../lib/changes";
 import type { Change } from "../../lib/code";
-import { commitArgs, commitBlock, commitPaths, contentChanged, followList, sameTotals, selectedFiles, type Snapshot, type SnapshotFile, type SnapshotReading } from "../../lib/commitCheck";
+import { commitArgs, commitBlock, commitPaths, contentChanged, displayedChanged, followList, sameTotals, selectedFiles, type Snapshot, type SnapshotFile, type SnapshotReading } from "../../lib/commitCheck";
 import { invoke } from "../../lib/diagnostics";
 
 export type CheckMemory = {
@@ -11,8 +11,10 @@ export type CheckMemory = {
   awaiting?: object;
   reviewed?: Change[];
   baseline?: { selection: string; tree: string };
-  /** Último conteúdo conferido de cada arquivo. Continua valendo quando a seleção muda. */
+  /** Última leitura válida de cada arquivo, preservada durante uma recusa. */
   contents?: Map<string, string>;
+  /** Caminhos do repositório cujo diff local a pessoa já viu, mesmo sem mexer na seleção. */
+  presented?: Map<string, string | null>;
 };
 
 function remember(memory: CheckMemory, files: SnapshotFile[]) {
@@ -23,6 +25,7 @@ function remember(memory: CheckMemory, files: SnapshotFile[]) {
 /** Os arquivos que entraram no commit recomeçam. Os que ficaram de fora mantêm a referência. */
 function forget(memory: CheckMemory, files: SnapshotFile[]) {
   const done = new Set(files.map(f => f.path));
+  for (const path of done) memory.presented?.delete(path);
   // Um mapa novo: uma leitura iniciada antes do commit não devolve o que saiu.
   memory.contents = new Map([...memory.contents ?? []].filter(([path]) => !done.has(path)));
 }
@@ -82,7 +85,8 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
       if (!live) return discard(reading?.files);
       if (!reading?.tree) throw new Error("o Git não respondeu");
       const { tree } = reading;
-      const files = selectedFiles(known, reading.files, read.paths ?? changes.map(c => c.path));
+      const selected = read.paths ?? changes.map(c => c.path);
+      const files = selectedFiles(known, reading.files, selected);
       // Lidos antes da árvore, os totais da janela só servem se ainda forem os mesmos depois dela.
       const same = !shown || sameTotals(shown, (await invoke<LocalStats>("git_local_stats", { root })).files);
       if (!live) return discard(reading.files);
@@ -90,9 +94,10 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
       const previous = memory.baseline;
       // Depois de uma recusa, a árvore lida só vale quando a pessoa a aceitar.
       if (!memory.refused) {
-        const moved = memory.touched && ((previous && (previous.selection !== selection || tree !== previous.tree)) ||
-          contentChanged(known, files));
-        if (!same || moved) {
+        const moved = memory.touched
+          ? (previous && (previous.selection !== selection || tree !== previous.tree)) || contentChanged(known, files)
+          : memory.presented && contentChanged(known, files, memory.presented);
+        if (!same || moved || displayedChanged(memory.presented, files, selected)) {
           refuse(memory);
           void onRefresh();
         } else {
@@ -112,12 +117,18 @@ export function useCommitCheck({ memory, root, changes, picked, unavailable, pau
     block,
     /** A nova versão recusada: em leitura, sem resposta, sem seleção ou pronta para conferir. */
     review: !memory.refused || !changes.length ? null : unavailable ? "failed" : memory.awaiting ? "loading" : !paths || paths.length ? snapshot.state : "empty",
-    args: () => commitArgs(check),
+    args: () => {
+      if (displayedChanged(memory.presented, result?.files ?? [], paths ?? changes.map(c => c.path))) {
+        throw new Error("Os arquivos mudaram desde que você conferiu.");
+      }
+      return commitArgs(check);
+    },
     accept: () => {
       if (!memory.refused || memory.awaiting || unavailable || snapshot.state !== "ready") return;
       memory.reviewed = changes;
       // O aceite vale para a árvore lida com os totais exibidos. Outra volta a ser recusada.
       memory.baseline = { selection, tree: snapshot.tree };
+      for (const path of paths ?? changes.map(c => c.path)) memory.presented?.delete(path);
       remember(memory, result?.files ?? []);
       memory.refused = false;
       next(n => n + 1);

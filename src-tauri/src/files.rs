@@ -167,26 +167,74 @@ pub struct FileContent {
     pub size: u64,
     pub binary: bool,
     pub too_large: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
 }
 
-pub fn read_file(root: &str, rel: &str) -> Result<FileContent, String> {
+// Em modo automático o add conserva CRLF já presente no índice. hash-object
+// não consulta esse índice. Use só a coluna i/ e os atributos, nunca o w/.
+fn indexed_crlf(root: &str, rel: &str) -> Option<bool> {
+    let out = local_git_out(root, &["--literal-pathspecs", "ls-files", "--eol", "-z", "--", rel])?;
+    if out.is_empty() {
+        return Some(false); // arquivo novo
+    }
+    let entry = out.strip_suffix('\0')?;
+    if entry.contains('\0') {
+        return None; // índice em conflito
+    }
+    let fields = entry.split_once('\t')?.0;
+    let indexed = fields.split_whitespace().next()?;
+    let attr = fields.split_once("attr/")?.1.trim();
+    Some(matches!(indexed, "i/crlf" | "i/mixed") && (attr.is_empty() || attr.starts_with("text=auto")))
+}
+
+// Usa somente os bytes que o leitor recebeu. Sem -w, o Git só calcula a identidade.
+fn displayed_blob(root: &str, rel: &str, bytes: &[u8]) -> Option<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = git_cmd(root);
+    cmd.args(["hash-object", "--stdin"]);
+    if bytes.windows(2).any(|w| w == b"\r\n") && indexed_crlf(root, rel)? {
+        // Não ignore um filtro, uma codificação ou a expansão de $Id$.
+        // Se houver outra transformação, exija a conferência explícita.
+        let out = local_git_out(root, &["check-attr", "-z", "--all", "--", rel])?;
+        let attrs: Vec<_> = out.split_terminator('\0').collect();
+        let (entries, rest) = attrs.as_chunks::<3>();
+        if !rest.is_empty() || entries.iter().any(|[_, name, _]| matches!(*name, "filter" | "ident" | "working-tree-encoding")) {
+            return None;
+        }
+        cmd.arg("--no-filters");
+    } else {
+        cmd.args(["--path", rel]);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let sent = child.stdin.take()?.write_all(bytes);
+    let out = child.wait_with_output().ok()?;
+    sent.ok()?;
+    let hash = std::str::from_utf8(&out.stdout).ok()?.trim();
+    (out.status.success() && !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_owned())
+}
+
+pub fn read_file(root: &str, rel: &str, for_diff: bool) -> Result<FileContent, String> {
     let path = resolve(root, rel)?;
     let size = std::fs::metadata(&path).map_err(|e| format!("Não foi possível abrir {rel}: {e}"))?.len();
     let mtime = mtime(&path)?;
     if size > MAX_FILE {
-        return Ok(FileContent { text: None, encoding: Encoding::Utf8, mtime, size, binary: false, too_large: true });
+        return Ok(FileContent { blob: None, text: None, encoding: Encoding::Utf8, mtime, size, binary: false, too_large: true });
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("Não foi possível ler {rel}: {e}"))?;
     if looks_binary(&bytes) {
-        return Ok(FileContent { text: None, encoding: Encoding::Utf8, mtime, size, binary: true, too_large: false });
+        return Ok(FileContent { blob: None, text: None, encoding: Encoding::Utf8, mtime, size, binary: true, too_large: false });
     }
     let (text, encoding) = decode(&bytes);
-    Ok(FileContent { text: Some(text), encoding, mtime, size, binary: false, too_large: false })
+    let blob = if for_diff { displayed_blob(root, rel, &bytes) } else { None };
+    Ok(FileContent { blob, text: Some(text), encoding, mtime, size, binary: false, too_large: false })
 }
 
 #[tauri::command]
-pub async fn fs_read_file(root: String, path: String) -> Result<FileContent, String> {
-    tauri::async_runtime::spawn_blocking(move || read_file(&root, &path))
+pub async fn fs_read_file(root: String, path: String, for_diff: Option<bool>) -> Result<FileContent, String> {
+    tauri::async_runtime::spawn_blocking(move || read_file(&root, &path, for_diff.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1154,18 +1202,18 @@ mod tests {
         std::fs::write(root.join("bom.txt"), b"\xEF\xBB\xBFoi").unwrap();
         std::fs::write(root.join("img.png"), b"\x89PNG\0\0").unwrap();
 
-        let f = read_file(r, "velho.cs").unwrap();
+        let f = read_file(r, "velho.cs", false).unwrap();
         assert_eq!(f.text.as_deref(), Some("ação\r\n"));
         assert_eq!(f.encoding, Encoding::Windows1252);
         write_file(r, "velho.cs", "ações\r\n", f.encoding, Some(f.mtime)).unwrap();
         assert_eq!(std::fs::read(root.join("velho.cs")).unwrap(), b"a\xe7\xf5es\r\n");
 
-        let f = read_file(r, "bom.txt").unwrap();
+        let f = read_file(r, "bom.txt", false).unwrap();
         assert_eq!((f.text.as_deref(), f.encoding), (Some("oi"), Encoding::Utf8Bom));
         write_file(r, "bom.txt", "olá", f.encoding, None).unwrap();
         assert_eq!(std::fs::read(root.join("bom.txt")).unwrap(), "\u{feff}olá".as_bytes());
 
-        assert!(read_file(r, "img.png").unwrap().binary);
+        assert!(read_file(r, "img.png", false).unwrap().binary);
     }
 
     #[test]
@@ -1173,7 +1221,7 @@ mod tests {
         let root = temp_dir("conflito");
         let r = root.to_str().unwrap();
         std::fs::write(root.join("a.txt"), "1").unwrap();
-        let f = read_file(r, "a.txt").unwrap();
+        let f = read_file(r, "a.txt", false).unwrap();
         assert_eq!(write_file(r, "a.txt", "2", f.encoding, Some(f.mtime + 1)), Err("conflito".into()));
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "1");
     }

@@ -1154,7 +1154,7 @@ button.task-header-key:focus-visible { outline-offset: -2px; }
 .reply-item { display: flex; flex-direction: column; gap: var(--space-2); }
 .reply-item + .reply-item { padding-top: var(--space-4); border-top: 1px solid var(--border); }
 .reply-original { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--raised); }
-.reply-original-body { font-size: var(--text-sm); color: var(--text-secondary); line-height: 1.45; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.reply-original-body { font-size: var(--text-sm); color: var(--text-secondary); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog .reply-item textarea { width: 100%; min-height: 64px; font-family: var(--font-ui); line-height: 1.45; }
 .dialog .reply-item label.check { margin: 0; }
 

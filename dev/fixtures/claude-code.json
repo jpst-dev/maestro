@@ -145,6 +145,7 @@
     "  2. No",
     "Esc to cancel"
   ],
+  "interruptedChat": { "first": "alpha", "typed": "x", "second": "beta" },
   "modelSwitch": [
     "❯ mais uma",
     "● parte 0",

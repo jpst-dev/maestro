@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ago } from "../lib/glance";
-import { lineTarget, listed, splitNotes, type MrPage, type Talk } from "../lib/mrPage";
+import { lastRead, lineTarget, listed, sameNote, splitNotes, type MrPage, type ReadNote, type Talk } from "../lib/mrPage";
 import type { Position } from "../lib/reviewSession";
 import { ChatIcon, CodeIcon, LinkIcon, OpenCenterIcon, ReplyIcon } from "./Icons";
 import { Markdown } from "./Markdown";
 import { Face } from "./MrRow";
 
 /** A resposta em escrita. Fica com a página, por conta e MR, só em memória. */
-export type Reply = { body: string; resolve: boolean; /** A última fala que a pessoa viu ao escrever. */ seen: number; sending?: boolean; failed?: string | null };
+export type Reply = { body: string; resolve: boolean; seen: ReadNote; sending?: boolean; failed?: string | null };
 export type Replies = Record<string, Reply>;
 export const replyKey = (row: string, talk: string) => `${row}|${talk}`;
 
@@ -35,7 +35,8 @@ function TalkCard({ talk, diff, now, where, reply, onLine }: TalkProps) {
   const last = talk.notes[talk.notes.length - 1];
   const draft = reply?.draft;
   const [writing, setWriting] = useState(!!draft?.sending || !!draft?.failed);
-  const [started, setStarted] = useState(last?.id ?? 0);
+  const current = lastRead(talk);
+  const [started, setStarted] = useState(current);
   const [replies, setReplies] = useState(false);
   const root = useRef<HTMLElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -57,11 +58,11 @@ function TalkCard({ talk, diff, now, where, reply, onLine }: TalkProps) {
     const { body, resolve, seen: read } = { body: "", resolve: false, seen, ...draft, ...next };
     reply?.onChange(body || resolve ? { body, resolve, seen: read } : null);
   };
-  const newer = writing && !draft?.sending && !!last && last.id !== seen;
-  const speakers = [...new Set(talk.notes.filter((n) => !n.mine && n.id > seen).map((n) => n.author || "Alguém"))];
+  const newer = writing && !draft?.sending && !sameNote(seen, current);
+  const speakers = [...new Set(talk.notes.filter((n) => !n.mine && n.id > seen.id).map((n) => n.author || "Alguém"))];
   const markRead = () => {
-    setStarted(last.id);
-    if (draft) change({ seen: last.id });
+    setStarted(current);
+    if (draft) change({ seen: current });
     field.current?.focus();
   };
   const leave = () => {
@@ -78,7 +79,8 @@ function TalkCard({ talk, diff, now, where, reply, onLine }: TalkProps) {
   if (!first) return null;
   const canAnswer = open && !last.mine;
   const stranded = !canAnswer && !!draft?.body && !draft.sending;
-  const respond = canAnswer && (reply ? !writing && <button ref={opener} type="button" onClick={() => { if (!draft) setStarted(last.id); setWriting(true); requestAnimationFrame(() => field.current?.focus()); }}><ReplyIcon />{draft ? "Editar rascunho" : "Responder"}</button>
+  const failure = draft?.failed && <p className="card-failed" role="alert">{draft.failed}</p>;
+  const respond = canAnswer && (reply ? !writing && <button ref={opener} type="button" onClick={() => { setStarted(draft?.seen ?? current); setWriting(true); requestAnimationFrame(() => field.current?.focus()); }}><ReplyIcon />{draft ? "Editar rascunho" : "Responder"}</button>
     : <button type="button" onClick={() => void openUrl(talk.webUrl)}><ReplyIcon />Responder no {where}<LinkIcon /></button>);
   const answers = (all: Talk["notes"]) => all.map((n) => <div key={n.id} className="mr-answer"><Face name={n.author || "?"} /><div>{note(n)}</div></div>);
   return (
@@ -98,6 +100,7 @@ function TalkCard({ talk, diff, now, where, reply, onLine }: TalkProps) {
         {recent.length > 0 && respond && <div className="mr-links">{respond}</div>}
         {stranded && (
           <div className="mr-reply" role="status">
+            {failure}
             <p className="muted">{open ? "A última fala desta conversa agora é sua" : "Esta conversa foi resolvida"}. O seu rascunho continua aqui:</p>
             <textarea rows={3} readOnly value={draft!.body} aria-label="Rascunho guardado" />
             <div><span className="spacer" /><button type="button" className="btn btn-small btn-quiet" onClick={() => { setWriting(false); reply!.onChange(null); root.current?.focus({ preventScroll: true }); }}>Descartar rascunho</button></div>
@@ -112,8 +115,10 @@ function TalkCard({ talk, diff, now, where, reply, onLine }: TalkProps) {
             if (!draft?.sending) leave();
           }}>
             <textarea ref={field} rows={3} value={draft?.body ?? ""} disabled={draft?.sending} aria-label={`Resposta para ${last.author || "a conversa"}`} placeholder={`Quem comentou recebe o aviso do ${where}`} onChange={(e) => change({ body: e.target.value })} />
-            {newer && <p className="mr-newer" role="status">{speakers.length ? `${listed(speakers)} ${speakers.length > 1 ? "escreveram" : "escreveu"}` : "A conversa mudou"} depois que você começou. Leia antes de enviar. <button type="button" className="link-btn" onClick={markRead}>Já li</button></p>}
-            {draft?.failed && <p className="card-failed" role="alert">{draft.failed}</p>}
+            {newer && <p className="mr-newer" role="status">{!current.id || !current.version
+              ? "Não consegui conferir a última fala. Atualize a página antes de enviar."
+              : <>{speakers.length ? `${listed(speakers)} ${speakers.length > 1 ? "escreveram" : "escreveu"}` : "A conversa mudou"} depois que você começou. Leia antes de enviar. <button type="button" className="link-btn" onClick={markRead}>Já li</button></>}</p>}
+            {failure}
             <div>
               <label className="check"><input type="checkbox" checked={!!draft?.resolve} disabled={draft?.sending} onChange={(e) => change({ resolve: e.target.checked })} />Resolver conversa</label>
               <span className="spacer" />

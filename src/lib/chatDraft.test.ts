@@ -40,6 +40,13 @@ it("writes the references before the text, never as a command", () => {
   expect(draftMessage({ ...empty, text: "/clear", refs: [{ ...ref, title: "/clear" }] })).toBe("clear\n> Trate o nulo\n\n/clear");
 });
 
+it("quotes metadata with file mentions, preserving the person's own references", () => {
+  const refs = [{ ...card, title: "PI-6034 · Conferir @exemplo.txt" }, { ...ref, place: "@tests/index.ts:4" }];
+  const message = draftMessage({ text: "ver @escolhido.txt", refs });
+  expect(message).toBe("> PI-6034 · Conferir @exemplo.txt\n> Regra\n\n> Marina · MR !418 · @tests/index.ts:4\n> Trate o nulo\n\nver @escolhido.txt");
+  expect(refs[0].title).toBe("PI-6034 · Conferir @exemplo.txt");
+});
+
 it("strips what would end the paste or drive the terminal", () => {
   expect(cleanExternal("a\x1b[201~\rb\x00\tc")).toBe("a[201~\nb\tc");
   expect(cleanExternal("a\r\nb\x9b201~\x7f")).toBe("a\nb201~");
@@ -84,6 +91,12 @@ it("takes out what another account or a lost access can no longer show", () => {
   // O envio que falhou depois da troca não traz a referência de volta.
   changeDraft("a", d => giveBack(d, start));
   expect(readDraft("a").refs).toEqual([]);
+});
+
+it("removes revoked references from the recoverable copy too", () => {
+  changeDraft("a", () => ({...empty, text:"beta", recovery:{text:"alpha",refs:[ref],files:[]}}));
+  setDraftAccount("gitlab", null);
+  expect(readDraft("a")).toMatchObject({text:"beta", recovery:{text:"alpha",refs:[]}});
 });
 
 it("names the file of a cited comment", () => {

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReviewThread } from "../lib/board";
+import { completeReplyThread, type ReviewThread } from "../lib/board";
 import type { ThreadReplyInput } from "../lib/mcpTools";
 
 type Props = {
   /** "MR !418 · [Backend] FRS por nível" */
   title: string;
   replies: ThreadReplyInput[];
-  /** Fios abertos lidos do GitLab, para mostrar o comentário original ao lado da resposta. */
+  /** Fios abertos lidos do GitLab, para mostrar a última fala ao lado da resposta. */
   threads: ReviewThread[];
   /** Envia as respostas (já editadas); devolve o erro, se houver, para mostrar na janela. */
   onSend: (replies: ThreadReplyInput[]) => Promise<string | null>;
@@ -15,7 +15,7 @@ type Props = {
 
 /**
  * O Claude pediu para responder fios do MR no GitLab: cada resposta aparece
- * ao lado do comentário original, dá para editar o texto e escolher se o fio
+ * ao lado da última fala, dá para editar o texto e escolher se o fio
  * fica resolvido. Nada sai sem o clique em Enviar.
  */
 export function ThreadReplyDialog({ title, replies, threads, onSend, onCancel }: Props) {
@@ -28,7 +28,7 @@ export function ThreadReplyDialog({ title, replies, threads, onSend, onCancel }:
     ref.current?.showModal();
   }, []);
   const update = (i: number, change: Partial<ThreadReplyInput>) => setDraft((list) => list.map((r, j) => (j === i ? { ...r, ...change } : r)));
-  const empty = draft.some((r) => !r.body.trim());
+  const empty = draft.some((r) => !r.body.trim() || !completeReplyThread(threads.find(t => t.id === r.thread)));
   const resolving = draft.filter((r) => r.resolve).length;
 
   const send = async () => {
@@ -73,17 +73,17 @@ export function ThreadReplyDialog({ title, replies, threads, onSend, onCancel }:
           return (
             <li key={r.thread} className="reply-item">
               <div className="reply-original">
-                {t ? (
+                {t && completeReplyThread(t) ? (
                   <>
                     <span className="board-thread-who">
-                      <b>{t.author}</b>
+                      <b>{t.lastAuthor}</b> · Última fala
                       {t.path && <span className="mono">{t.path.split("/").pop()}{t.line ? `:${t.line}` : ""}</span>}
                     </span>
-                    <span className="reply-original-body">{t.body}</span>
+                    <span className="reply-original-body">{t.lastBody}</span>
                   </>
                 ) : (
                   <span className="muted small">
-                    Fio <span className="mono">{r.thread.slice(0, 8)}</span> (já não está entre os abertos)
+                    Confira o fio <span className="mono">{r.thread.slice(0, 8)}</span> em MRs. A última fala não está disponível por inteiro.
                   </span>
                 )}
               </div>

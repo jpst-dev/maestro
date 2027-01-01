@@ -28,6 +28,9 @@ export type Provider = "github" | "gitlab";
 
 /** O que o app sabe do repositório para a entrega (comando `ship_info`). */
 export type ShipInfo = {
+  /** Endereço de escrita sem credenciais e identificação conferida pelo Git. */
+  destination: { id: string; label: string } | null;
+  originId?: string | null;
   provider: Provider | null;
   branches: string[];
   remoteDefault: string | null;
@@ -113,11 +116,12 @@ export function shipFiles(local: FileStat[], off: ReadonlySet<string>) {
   return { included: local.filter(c => !off.has(c.path)), excluded: local.filter(c => off.has(c.path)) };
 }
 
-export function shipOptions(branch: string | null, provider: Provider | null, lookup: ChangeState | undefined, noGithubToken: boolean) {
-  const cr = observedCr(lookup);
+export function shipOptions(branch: string | null, provider: Provider | null, lookup: ChangeState | undefined, noGithubToken: boolean, originId: string | null | undefined) {
+  const matched = !!provider && !!originId && !!lookup && "cr" in lookup && lookup.originId === originId;
+  const cr = matched ? observedCr(lookup) : null;
   const open = cr?.state === "open" ? cr : null;
   const own = !!open && open.provider === provider && !!crOf(lookup);
-  const checked = !!lookup && "cr" in lookup && (!cr || cr.provider === provider);
+  const checked = matched && (!cr || cr.provider === provider);
   const page = !!branch && provider === "github" && noGithubToken && !open &&
     (!lookup || "error" in lookup || (checked && !lookup.readOnly));
   const request = !!branch && !!provider && checked && !open && !lookup?.readOnly;

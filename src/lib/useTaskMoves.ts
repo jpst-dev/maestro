@@ -164,8 +164,8 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
         if (start.source.connected) {
           const { githubUrl, gitlabUrl } = start.source;
           const fresh = await invoke<ReviewLookup>("review_status", { path: s.cwd, branch: s.branch, githubUrl, gitlabUrl });
-          if (fresh && "unsupported" in fresh) return !!state && "unsupported" in state && valid(status);
-          if (!sameReview(cr, fresh) || (state && "unsupported" in state)) return false;
+          if ("unsupported" in fresh) return !!state && "unsupported" in state && valid(status);
+          if (!sameReview(cr, fresh.cr) || (state && "unsupported" in state)) return false;
         }
         return valid(status);
       } catch {

@@ -125,7 +125,7 @@ import { useReviewPoll } from "./lib/useReviewPoll";
 import { useSessionHistory } from "./lib/useSessionHistory";
 import { describeFact, eventsOf, lastFact } from "./lib/sessionHistory";
 import { HistoryDialog } from "./components/SessionHistory";
-import { crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, type TokenInfo } from "./lib/board";
+import { completeReplyThread, crKind, crOf, crRef, observedCr, sameReplyTarget, type ChangeRequest, expiryWarning, threadNotice, type TokenInfo } from "./lib/board";
 import { ArchiveIcon, AttentionIcon, AutomationIcon, BoardIcon, CardNavIcon, CloseIcon, CommentIcon, CopyIcon, FolderIcon, GearIcon, InboxNavIcon, LinkIcon, PauseIcon, PddIcon, PlayIcon, PlusIcon, ReportIcon, ThemeIcon } from "./components/Icons";
 import { clamp, DETAILS, keyStep, loadFlag, loadNumber, saveFlag, sessionLayout, SIDEBAR, sidebarOverlay, startDrag, storedFlag } from "./lib/layout";
 import type { MenuItem } from "./components/ActionMenu";
@@ -564,7 +564,7 @@ export default function App() {
       }),
       getCurrentWindow().listen<ActivityPayload & { launch: string }>("pty://activity", ({ payload }) => {
         if (!payload.launch || terminalLaunch(payload.id) !== payload.launch) return;
-        if (payload.status !== "finished") noteUserInput(payload.id);
+        if (payload.status !== "finished") noteUserInput(payload.id, payload.status === "working");
         const watching = payload.id === visibleClaudeRef.current && document.hasFocus();
         // Estado anterior guardado aqui: dois eventos seguidos (pedido de
         // permissão + aviso) chegam antes do React atualizar a lista.
@@ -1098,16 +1098,17 @@ export default function App() {
   const sendTerminalLine = (id: string, data: string) => {
     const launch = terminalLaunch(id);
     return typeLine(id, data, {
-      exited: () => sessionsRef.current.find((s) => s.id === id)?.status === "exited",
+      exited: () => !launch || terminalLaunch(id) !== launch || sessionsRef.current.find((s) => s.id === id)?.status === "exited",
+      screenDraft: () => terminalDraft(id, true),
       blocked: () => isPermissionPending(id) || hasTrustCue(terminalScreen(id)) || isModelSwitch(parseTerminalPrompt(terminalScreen(id))),
       write: (text) => invoke("pty_write", { id, launch, data: text }),
     });
   };
-  /** `false`: nada chegou ao terminal e o texto pode voltar para o campo. */
-  const sendLine = (id: string, text: string): Promise<boolean> =>
+  /** Só uma recusa certa devolve o texto diretamente ao campo. */
+  const sendLine = (id: string, text: string): Promise<boolean | "uncertain"> =>
     sendTerminalLine(id, text).then(() => true, (e) => {
       void message(e instanceof Error ? e.message : String(e), { title: "Maestro" });
-      return !(e instanceof NotSent);
+      return e instanceof NotSent ? false : "uncertain";
     });
   const sendChatText = (id: string, text: string) => sendLine(id, typedText(text));
   const projectsRef = useRef(projects);
@@ -2005,10 +2006,19 @@ export default function App() {
     patchCenter(id, (c) => withoutShell(c, n));
     disposeTerminal(shellId(id, n));
   };
-  // Encerrou sozinho: quem digitava nele, na busca ou no nome não continua no programa que ficou.
+  // Só depois de remover a aba sabemos se o controle que tinha foco ainda existe.
+  const exitingShell = useRef(false);
+  useLayoutEffect(() => {
+    if (!exitingShell.current) return;
+    exitingShell.current = false;
+    const el = document.activeElement;
+    if (!el || el === document.body || !el.getClientRects().length || el.closest("[inert]")) {
+      focusRest.current?.focus({ preventScroll: true });
+    }
+  });
   dropShellRef.current = (id, n) => {
     if (renaming?.id === id && renaming.n === n) restFocus(".rename-terminal");
-    if (id === selectedId && currentTab === `sh:${n}`) restFocus(".session-center");
+    if (id === selectedId) exitingShell.current = true;
     dropShell(id, n);
   };
   const closeShell = (id: string, n: number) => {
@@ -2082,14 +2092,15 @@ export default function App() {
   };
   // O foco pode passar ao xterm antes de soltar Enter ou Esc na interface.
   useEffect(() => {
-    const startedOutsideTerminal = { Enter: false, Escape: false };
+    const startedIn: Record<"Enter" | "Escape", Element | null> = { Enter: null, Escape: null };
     const guard = (e: KeyboardEvent) => {
       if (e.key !== "Escape" && e.key !== "Enter") return;
-      const terminal = e.target instanceof Element && !!e.target.closest(".xterm");
+      // Cada execução monta seu próprio xterm. A repetição não acompanha a troca de aba.
+      const terminal = e.target instanceof Element ? e.target.closest(".xterm") : null;
       // A janela pode perder o keyup. Uma nova pressão sempre inicia outra sequência.
-      if (e.type === "keyup") startedOutsideTerminal[e.key] = false;
-      else if (!e.repeat) startedOutsideTerminal[e.key] = !terminal;
-      else if (startedOutsideTerminal[e.key] && terminal) {
+      if (e.type === "keyup") startedIn[e.key] = null;
+      else if (!e.repeat) startedIn[e.key] = terminal;
+      else if (terminal && startedIn[e.key] !== terminal) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -2576,7 +2587,7 @@ export default function App() {
         inboxOpen={inboxPage}
         pending={pending}
         onInbox={toggleInbox}
-        onSelect={(id) => leaveSettings(() => openTask(id))}
+        onSelect={(id) => leaveSettings(() => { openTask(id); focusCenter(id); })}
         menuFor={menuFor}
         onRename={(id, title) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)))}
         onNewTask={() => newTask(null, null, "Nova tarefa")}
@@ -3408,8 +3419,12 @@ export default function App() {
                 return "A conta, a permissão ou o MR mudou. Cancele e atualize as tarefas.";
               }
               try {
-                const approved = replies.map(r => ({ ...r, lastNote: replying.cr.threads?.find(t => t.id === r.thread)?.lastNote }));
-                if (approved.some(r => !r.lastNote)) return "Fio não disponível. Ele pode estar resolvido ou aguardando o revisor. Atualize as tarefas antes de responder.";
+                const approved = replies.map(r => {
+                  const thread = replying.cr.threads?.find(t => t.id === r.thread);
+                  if (!completeReplyThread(thread)) return null;
+                  return { thread: r.thread, body: r.body, resolve: r.resolve, lastNote: thread.lastNote, lastNoteVersion: thread.lastNoteVersion };
+                });
+                if (approved.some(r => !r)) return "Fio não disponível. Ele pode estar resolvido ou aguardando o revisor. Atualize as tarefas antes de responder.";
                 await replying.check();
                 const text = await invoke<string>("gitlab_reply", { gitlabUrl: settings.gitlabUrl, path: s.cwd, branch: s.branch, expected: replying.cr.gitlab, replies: approved });
                 const edited = replies.some((r, i) => r.body !== replying.replies[i]?.body.trim() || r.resolve !== replying.replies[i]?.resolve);

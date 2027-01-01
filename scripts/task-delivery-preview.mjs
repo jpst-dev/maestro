@@ -97,12 +97,12 @@ async function check(view, change, control, key = false) {
         const result = await original(cmd, args, ...extra);
         if (cmd === "build_status" && args.branch === "feature/PI-6034" && change === "build")
           return { ...result, builds: result.builds.map(b => ({ ...b, id: "2002", webUrl: "https://teamcity.exemplo.dev/build/2002" })) };
-        if (cmd !== "review_status" || result?.number !== number) return result;
+        if (cmd !== "review_status" || result?.cr?.number !== number) return result;
         window.pollPending = true;
         await hold;
-        if (change === "remove") return null;
-        if (change === "merged") return { ...result, state: "merged" };
-        const cr = { ...result, comments: 77 };
+        if (change === "remove") return { ...result, cr: null };
+        if (change === "merged") return { ...result, cr: { ...result.cr, state: "merged" } };
+        const cr = { ...result.cr, comments: 77 };
         if (change === "request") {
           cr.number = 988;
           cr.webUrl = cr.webUrl.replace(/\d+$/, "988");
@@ -114,7 +114,7 @@ async function check(view, change, control, key = false) {
         }
         if (change === "account") cr.gitlab = { ...cr.gitlab, accountId: 8 };
         if (change === "access") cr.gitlab = { ...cr.gitlab, role: "other" };
-        return cr;
+        return { ...result, cr };
       };
     }, { change, number });
     await page.clock.fastForward(61000);

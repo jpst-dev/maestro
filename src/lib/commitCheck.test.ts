@@ -28,21 +28,17 @@ it("o envio que falhou só volta na mesma pasta e na mesma branch", () => {
 });
 
 describe("destino do envio que ficou pendente (08-T3)", () => {
-  const a = "gitlab/frs", b = "gitlab/other";
+  const a = "gitlab.example.test/a/frs", b = "gitlab.example.test/b/frs";
   it("repete direto só com o mesmo destino já identificado no commit", () => {
-    expect(retryDestination(a, undefined, a)).toBe("ready");
-    expect(retryDestination(a, undefined, b)).toBe("changed");
+    expect(retryDestination(a, a)).toBe("ready");
+    expect(retryDestination(a, b)).toBe("changed");
   });
-  it("a primeira leitura válida pede confirmação, sem contar como troca", () => {
-    expect(retryDestination(null, undefined, null)).toBe("confirm");
-    expect(retryDestination(null, a, a)).toBe("confirm");
-  });
-  it("depois da primeira leitura, outro destino é uma troca", () => {
-    expect(retryDestination(null, a, b)).toBe("changed");
+  it("não autoriza envio sem identificação no commit", () => {
+    expect(retryDestination(null, null)).toBe("unread");
+    expect(retryDestination(null, a)).toBe("changed");
   });
   it("um destino conhecido que não pôde ser relido não vira outro", () => {
-    expect(retryDestination(a, undefined, null)).toBe("unread");
-    expect(retryDestination(null, a, null)).toBe("unread");
+    expect(retryDestination(a, null)).toBe("unread");
   });
 });
 
@@ -103,6 +99,16 @@ it("compares each file's content whatever the selection", () => {
   // A file never read before has nothing to be compared with.
   expect(contentChanged(known, [{ path: "new.cs", id: "100644 2" }])).toBe(false);
   expect(contentChanged(new Map(), [{ path: "a.cs", id: "100644 1" }])).toBe(false);
+});
+
+it("only protects files shown in local diffs during passive refreshes", () => {
+  const known = new Map([["scope/a.cs", "a1"], ["scope/b.cs", "b1"]]);
+  const shown = new Set(["scope/a.cs"]);
+  const next = [{ path: "scope/b.cs", id: "b2" }];
+  expect(contentChanged(known, next, shown)).toBe(false);
+  expect(contentChanged(known, [...next, { path: "scope/a.cs", id: "a2" }], shown)).toBe(true);
+  // Opening the commit dialog still checks every selected file.
+  expect(contentChanged(known, next)).toBe(true);
 });
 
 it("a known file that leaves the reading counts as changed (183-4)", () => {

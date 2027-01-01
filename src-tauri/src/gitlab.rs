@@ -136,7 +136,7 @@ fn write_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> 
 }
 
 /// Escrita na API (responder e resolver fios). Precisa de token com `api`.
-fn write(client: &reqwest::blocking::Client, base_url: &str, token: &str, path: &str, action: ThreadWrite<'_>) -> Result<(), String> {
+fn write(client: &reqwest::blocking::Client, base_url: &str, token: &str, path: &str, action: ThreadWrite<'_>) -> Result<Value, String> {
     let url = format!("{}{path}", api(base_url));
     let request = match &action {
         ThreadWrite::Reply { reply, .. } => client.post(format!("{url}/notes")).form(&[("body", &reply.body)]),
@@ -152,7 +152,7 @@ fn write(client: &reqwest::blocking::Client, base_url: &str, token: &str, path: 
     let code = resp.status().as_u16();
     match code {
         200 | 201 => match resp.json::<Value>() {
-            Ok(data) if action.confirmed(&data) => Ok(()),
+            Ok(data) if action.confirmed(&data) => Ok(data),
             _ => Err(action.uncertain(&format!("GitLab respondeu {code} sem confirmação válida"))),
         },
         401 => Err("Token do GitLab inválido ou vencido".into()),
@@ -170,10 +170,39 @@ pub struct ThreadReply {
     pub thread: String,
     #[serde(rename = "lastNote")]
     pub last_note: u64,
+    #[serde(rename = "lastNoteVersion")]
+    pub last_note_version: String,
     pub body: String,
     /// Marcar o fio como resolvido depois de responder.
     #[serde(default)]
     pub resolve: bool,
+}
+
+/// O ID sobrevive à edição. Confira o texto antes do corte do quadro e do trim da página.
+pub(crate) fn note_version(note: &Value) -> Option<String> {
+    let body = note["body"].as_str().filter(|text| !text.is_empty())?;
+    let updated = note["updated_at"].as_str().unwrap_or("");
+    Some(crate::review_scheduler::fingerprint(&format!("{updated}\0{body}")))
+}
+
+impl ThreadReply {
+    fn matches(&self, thread: &ReviewThread) -> bool {
+        thread.id == self.thread && thread.last_note == self.last_note
+            && thread.last_note_version.as_ref() == Some(&self.last_note_version)
+    }
+
+    /// Entre POST e PUT alguém pode editar a fala aprovada ou continuar a discussão.
+    fn can_resolve(&self, thread: &Value, sent: &Value, account_id: u64) -> bool {
+        let Some(notes) = thread["notes"].as_array() else { return false };
+        let mut latest = notes.iter().rev().filter(|n| n["system"] != true);
+        let (Some(last), Some(previous)) = (latest.next(), latest.next()) else { return false };
+        thread["id"] == self.thread
+            && notes.iter().any(|n| n["resolvable"] == true && n["resolved"] == false)
+            && last["id"] == sent["id"]
+            && (ThreadWrite::Reply { reply: self, account_id }).confirmed(last)
+            && previous["id"] == self.last_note
+            && note_version(previous).as_ref() == Some(&self.last_note_version)
+    }
 }
 
 /// Responde (e, se pedido, resolve) os fios no MR aberto da branch. Para no
@@ -184,11 +213,11 @@ fn reply_threads(
 ) -> Result<String, String> {
     let current = current_conversation(base_url, token, project, branch, expected)?;
     let iid = expected.iid;
-    // Um push não troca a conversa. Uma resposta nova ou um fio resolvido muda o que foi aprovado.
+    // Confira o lote antes da primeira escrita. Um push não troca a conversa.
     let threads = open_threads(&discussions(base_url, token, project, iid)?, current.username.as_deref(), "");
     for (index, r) in replies.iter().enumerate() {
         if r.last_note == 0 || replies[..index].iter().any(|sent| sent.thread == r.thread)
-            || !threads.iter().any(|t| t.id == r.thread && t.last_note == r.last_note)
+            || !threads.iter().any(|t| r.matches(t))
         {
             return Err("O fio mudou, foi resolvido ou não pôde ser conferido. Atualize o quadro antes de responder.".into());
         }
@@ -199,12 +228,20 @@ fn reply_threads(
         let base = format!("/projects/{}/merge_requests/{iid}/discussions/{}", expected.project_id, encode(&r.thread));
         let changed = "A conta ou a branch mudou durante o envio";
         let step = (|| {
+            // A primeira página também pode ter mudado enquanto o lote era lido.
+            let thread = get(base_url, token, &base)?;
+            if !open_threads(&[thread], current.username.as_deref(), "").iter().any(|t| r.matches(t)) {
+                return Err("O fio mudou ou foi resolvido. Confira o MR antes de responder".to_string());
+            }
             if !active() {
                 return Err(changed.to_string());
             }
-            write(&client, base_url, token, &base, ThreadWrite::Reply { reply: r, account_id: expected.account_id })?;
+            let sent = write(&client, base_url, token, &base, ThreadWrite::Reply { reply: r, account_id: expected.account_id })?;
             done.push(r.thread.clone());
             if r.resolve {
+                if !get(base_url, token, &base).is_ok_and(|thread| r.can_resolve(&thread, &sent, expected.account_id)) {
+                    return Err("O fio mudou ou não pôde ser conferido. A resposta foi enviada sem resolver a conversa".to_string());
+                }
                 if !active() {
                     return Err(changed.to_string());
                 }
@@ -528,6 +565,9 @@ pub(crate) fn open_threads(discussions: &[Value], me: Option<&str>, mr_url: &str
             body,
             replies: notes.len() as u64 - 1,
             last_note: last["id"].as_u64().unwrap_or(0),
+            last_note_version: note_version(last),
+            last_author: text(&last["author"]["name"]).or_else(|| text(&last["author"]["username"])),
+            last_body: text(&last["body"]),
             web_url: first["id"].as_u64().map(|id| format!("{mr_url}#note_{id}")).unwrap_or_else(|| mr_url.to_string()),
         });
     }
@@ -763,6 +803,13 @@ mod tests {
         assert_eq!(encode("feature/PF-1-login"), "feature%2FPF-1-login");
     }
 
+    fn fixture_reply(thread: &str, body: &str, resolve: bool) -> ThreadReply {
+        ThreadReply {
+            thread: thread.into(), last_note: 7, body: body.into(), resolve,
+            last_note_version: note_version(&serde_json::json!({"body":"Trate o nulo"})).unwrap(),
+        }
+    }
+
     #[test]
     fn gitlab_redirect_stops_authenticated_reads_and_writes() {
         for code in [301, 302, 303, 307, 308] {
@@ -770,9 +817,9 @@ mod tests {
                 for method in [reqwest::Method::GET, reqwest::Method::POST, reqwest::Method::PUT] {
                     let result = redirect_probe(code, other_origin, method.as_str(), |base| {
                         if method == reqwest::Method::GET {
-                            get(base, "tok", "/user").map(|_| ())
+                            get(base, "tok", "/user")
                         } else {
-                            let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "fixture".into(), resolve: true };
+                            let reply = fixture_reply("d1", "fixture", true);
                             let action = if method == reqwest::Method::POST {
                                 ThreadWrite::Reply { reply: &reply, account_id: 7 }
                             } else {
@@ -808,17 +855,26 @@ mod tests {
 
     /// GitLab simulado: responde conforme o caminho e confere o token.
     fn fake_gitlab() -> String {
+        fake_gitlab_paged(None)
+    }
+
+    fn fake_gitlab_paged(trace: Option<Arc<std::sync::Mutex<Vec<String>>>>) -> String {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         std::thread::spawn(move || {
             let mut fail_user = false;
             let mut redirect_resolution = false;
+            let mut posted = Value::Null;
+            let mut edited = false;
             for mut req in server.incoming_requests() {
                 let method = req.method().as_str().to_string();
                 let mut body = String::new();
                 let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
                 let ok = req.headers().iter().any(|h| h.field.as_str().as_str().eq_ignore_ascii_case("PRIVATE-TOKEN") && h.value.as_str() == "tok");
                 let url = req.url().replace("MeWeb%2Fmeweb", "meweb%2Fmeweb");
+                if let Some(log) = &trace && let Some((_, path)) = url.split_once("/discussions") {
+                    log.lock().unwrap().push(format!("{method} {path}"));
+                }
                 let (code, body) = if req.headers().iter().any(|h| h.value.as_str() == "forbidden") {
                     (403, "{}".to_string())
                 } else if !ok {
@@ -884,7 +940,20 @@ mod tests {
                 } else if url == "/api/v4/projects/meweb%2Fmeweb/merge_requests/42/discussions?per_page=100&page=1" {
                     (200, r#"[{"id":"d1","notes":[{"id":7,"body":"Trate o nulo","author":{"name":"Marina","username":"marina"},"resolvable":true,"resolved":false,"position":{"new_path":"a.cs","new_line":12}}]}]"#.into())
                 } else if url.contains("/merge_requests/43/discussions?") {
-                    (200, r#"[{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":false}]},{"id":"d2","notes":[{"id":7,"resolvable":true,"resolved":false}]},{"id":"d3","notes":[{"id":7,"resolvable":true,"resolved":false}]}]"#.into())
+                    let threads = ["d1", "d2", "d3"].map(|id| serde_json::json!({
+                        "id":id,"notes":[{"id":7,"body":"Trate o nulo","resolvable":true,"resolved":false}]
+                    }));
+                    if trace.is_some() && url.ends_with("page=1") {
+                        let mut page = threads.to_vec();
+                        page.extend((4..=100).map(|i| serde_json::json!({"id":format!("d{i}"),"notes":[]})));
+                        (200, serde_json::to_string(&page).unwrap())
+                    } else if trace.is_some() {
+                        // O servidor edita a nota 7 enquanto processa a página seguinte.
+                        edited = true;
+                        (200, "[]".into())
+                    } else {
+                        (200, serde_json::to_string(&threads).unwrap())
+                    }
                 } else if url == "/api/v4/projects/17/merge_requests/43/discussions/d1/notes" && method == "POST" {
                     redirect_resolution = body == "body=partial";
                     if body == "body=redirect" {
@@ -892,13 +961,20 @@ mod tests {
                         req.respond(tiny_http::Response::empty(307).with_header(location)).unwrap();
                         continue;
                     }
-                    match body.as_str() {
-                        "body=one%0D%0Atwo" => (201, r#"{"id":8,"body":"one\ntwo","author":{"id":7},"system":false}"#.into()),
-                        "body=ambiguous" => (201, r#"{"id":8,"state":"opened"}"#.into()),
-                        "body=partial" => (201, r#"{"id":8,"body":"partial","author":{"id":7},"system":false}"#.into()),
-                        "body=Feito%2C+tratei+o+nulo" => (201, r#"{"id":8,"body":"Feito, tratei o nulo","author":{"id":7},"system":false}"#.into()),
-                        _ => (400, "{}".into()),
-                    }
+                    posted = match body.as_str() {
+                        "body=one%0D%0Atwo" => serde_json::json!({"id":8,"body":"one\ntwo","author":{"id":7},"system":false}),
+                        "body=ambiguous" => serde_json::json!({"id":8,"state":"opened"}),
+                        "body=partial" => serde_json::json!({"id":8,"body":"partial","author":{"id":7},"system":false}),
+                        "body=Feito%2C+tratei+o+nulo" => serde_json::json!({"id":8,"body":"Feito, tratei o nulo","author":{"id":7},"system":false}),
+                        "body=edited" => serde_json::json!({"id":8,"body":"edited","author":{"id":7},"system":false}),
+                        _ => Value::Null,
+                    };
+                    (if posted.is_null() { 400 } else { 201 }, posted.to_string())
+                } else if url == "/api/v4/projects/17/merge_requests/43/discussions/d1" && method == "GET" {
+                    let comment = if edited || posted["body"] == "edited" { "Não resolva ainda" } else { "Trate o nulo" };
+                    let mut notes = vec![serde_json::json!({"id":7,"body":comment,"resolvable":true,"resolved":false})];
+                    if !posted.is_null() { notes.push(posted.clone()); }
+                    (200, serde_json::json!({"id":"d1","notes":notes}).to_string())
                 } else if url == "/api/v4/projects/17/merge_requests/43/discussions/d1" && method == "PUT" {
                     if redirect_resolution {
                         let location = tiny_http::Header::from_bytes("Location", "/landing").unwrap();
@@ -908,6 +984,8 @@ mod tests {
                     (if body == "resolved=true" { 200 } else { 400 }, r#"{"id":"d1","notes":[{"id":7,"resolvable":true,"resolved":true}]}"#.into())
                 } else if url == "/api/v4/projects/17/merge_requests/43/discussions/d2/notes" {
                     (if body == "body=gateway" { 502 } else { 403 }, "{}".into())
+                } else if url == "/api/v4/projects/17/merge_requests/43/discussions/d2" && method == "GET" {
+                    (200, r#"{"id":"d2","notes":[{"id":7,"body":"Trate o nulo","resolvable":true,"resolved":false}]}"#.into())
                 } else if url.contains("source_branch=ambiguous&") {
                     (200, r#"[{"iid":42},{"iid":43}]"#.into())
                 } else if url.contains("source_branch=broken&") {
@@ -1050,7 +1128,7 @@ mod tests {
         let base = fake_gitlab();
         let mut before = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
         before.head_sha = "b".repeat(40);
-        let reply = ThreadReply { last_note: 7, thread: "d1".into(), body: "Feito, tratei o nulo".into(), resolve: true };
+        let reply = fixture_reply("d1", "Feito, tratei o nulo", true);
         let send = |mr: &MrIdentity| reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", mr, std::slice::from_ref(&reply), || true);
         assert!(own_open_mr(&base, "tok", "meweb/meweb", "feature/PF-2", &before).is_err());
         assert!(send(&before).is_ok());
@@ -1113,7 +1191,7 @@ mod tests {
     }
 
     // Simula a falha somente depois de receber o corpo completo.
-    fn probe_write(resolve: bool, response: Option<(u16, &str, usize)>) -> Result<(), String> {
+    fn probe_write(resolve: bool, response: Option<(u16, &str, usize)>) -> Result<Value, String> {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1121,7 +1199,7 @@ mod tests {
         let (method, form) = if resolve { ("PUT", "resolved=true") } else { ("POST", "body=fixture") };
         std::thread::scope(|scope| {
             let task = scope.spawn(|| {
-                let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "fixture".into(), resolve: true };
+                let reply = fixture_reply("d1", "fixture", true);
                 let action = if resolve { ThreadWrite::Resolve("d1") } else { ThreadWrite::Reply { reply: &reply, account_id: 7 } };
                 write(&write_client(Duration::from_secs(1)).unwrap(), &base, "tok", "/private", action)
             });
@@ -1164,7 +1242,7 @@ mod tests {
         std::thread::scope(|scope| {
             let client = scope.spawn(|| {
                 let client = write_client(timeout).unwrap();
-                let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "fixture".into(), resolve: true };
+                let reply = fixture_reply("d1", "fixture", true);
                 write(&client, &base, "tok", "/d1", ThreadWrite::Reply { reply: &reply, account_id: 7 }).unwrap();
                 write(&client, &base, "tok", "/d1", ThreadWrite::Resolve("d1")).unwrap();
             });
@@ -1237,7 +1315,7 @@ mod tests {
 
     #[test]
     fn gitlab_write_confirmation_only_equates_crlf_and_lf() {
-        let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "one  \n  two\nthree".into(), resolve: true };
+        let reply = fixture_reply("d1", "one  \n  two\nthree", true);
         let action = ThreadWrite::Reply { reply: &reply, account_id: 7 };
         let note = |body: &str| serde_json::json!({"id":8,"body":body,"author":{"id":7},"system":false});
         assert!(action.confirmed(&note("one  \r\n  two\r\nthree")));
@@ -1251,7 +1329,7 @@ mod tests {
     fn gitlab_write_crlf_sent_intact_allows_resolution_after_lf_confirmation() {
         let base = fake_gitlab();
         let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
-        let reply = ThreadReply { thread: "d1".into(), last_note: 7, body: "one\r\ntwo".into(), resolve: true };
+        let reply = fixture_reply("d1", "one\r\ntwo", true);
         let result = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[reply], || true);
         assert_eq!(result.unwrap(), "Respostas enviadas no MR !43: d1 (resolvido).");
     }
@@ -1273,9 +1351,7 @@ mod tests {
     fn gitlab_write_ambiguous_note_stops_before_resolution_or_another_reply() {
         let base = fake_gitlab();
         let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
-        let replies = ["d1", "d2"].map(|thread| ThreadReply {
-            thread: thread.into(), last_note: 7, resolve: true, body: "ambiguous".into(),
-        });
+        let replies = ["d1", "d2"].map(|thread| fixture_reply(thread, "ambiguous", true));
         let mut calls = 0;
         let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &replies, || { calls += 1; true }).unwrap_err();
         assert_eq!(calls, 1);
@@ -1287,10 +1363,7 @@ mod tests {
     fn gitlab_write_reports_confirmed_uncertain_and_untouched_threads() {
         let base = fake_gitlab();
         let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
-        let batch = ["d1", "d2", "d3"].map(|id| ThreadReply {
-            thread: id.into(), last_note: 7, resolve: false,
-            body: if id == "d2" { "gateway" } else { "Feito, tratei o nulo" }.into(),
-        });
+        let batch = ["d1", "d2", "d3"].map(|id| fixture_reply(id, if id == "d2" { "gateway" } else { "Feito, tratei o nulo" }, false));
         let mut calls = 0;
         let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &batch, || { calls += 1; true }).unwrap_err();
         assert_eq!(calls, 2);
@@ -1302,7 +1375,7 @@ mod tests {
     fn gitlab_redirect_does_not_claim_that_nothing_was_sent() {
         let base = fake_gitlab();
         let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
-        let reply = ThreadReply { last_note: 7, thread: "d1".into(), body: "redirect".into(), resolve: true };
+        let reply = fixture_reply("d1", "redirect", true);
         let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[reply], || true).unwrap_err();
         assert!(error.starts_with("gitlab_write_uncertain:") && error.contains("307") && error.contains("Confira o MR"), "{error}");
         assert!(!error.contains("Nenhuma resposta saiu") && !error.contains("Já saíram"));
@@ -1312,8 +1385,8 @@ mod tests {
     fn gitlab_redirect_after_a_confirmed_reply_does_not_confirm_resolution() {
         let base = fake_gitlab();
         let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
-        let reply = ThreadReply { last_note: 7, thread: "d1".into(), body: "partial".into(), resolve: true };
-        let next = ThreadReply { last_note: 7, thread: "d2".into(), body: "not sent".into(), resolve: false };
+        let reply = fixture_reply("d1", "partial", true);
+        let next = fixture_reply("d2", "not sent", false);
         let mut calls = 0;
         let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[reply, next], || {
             calls += 1;
@@ -1326,20 +1399,77 @@ mod tests {
     }
 
     #[test]
+    fn first_thread_edited_during_pagination_blocks_the_entire_batch() {
+        for size in [1, 2] {
+            let trace = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let base = fake_gitlab_paged(Some(trace.clone()));
+            let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
+            let batch = ["d1", "d2"].map(|id| fixture_reply(id, "Feito, tratei o nulo", false));
+            let result = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &batch[..size], || true);
+            assert_eq!(*trace.lock().unwrap(), ["GET ?per_page=100&page=1", "GET ?per_page=100&page=2", "GET /d1"]);
+            assert!(result.unwrap_err().contains("fio mudou"));
+        }
+    }
+
+    #[test]
+    fn board_confirmation_reads_the_last_human_note_without_clipping() {
+        let body = "não resolva ".repeat(65);
+        let last = serde_json::json!({"id":19,"author":{"name":"Ana"},"body":body,"updated_at":"today"});
+        let talk = serde_json::json!({"id":"d1","notes":[
+            {"id":7,"author":{"name":"Marina"},"body":"Início","resolvable":true,"resolved":false},
+            last, {"id":20,"system":true}
+        ]});
+        let read = serde_json::to_value(&open_threads(&[talk], None, "")[0]).unwrap();
+        assert_eq!(read["lastNote"], 19);
+        assert_eq!(read["lastNoteVersion"], note_version(&last).unwrap());
+        assert_eq!(read["lastAuthor"], "Ana");
+        assert_eq!(read["lastBody"], body);
+        assert_eq!(read["body"], "Início");
+    }
+
+    #[test]
+    fn gitlab_reply_rejects_an_edited_note_before_post_or_resolution() {
+        let base = fake_gitlab();
+        let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
+        let approved = |comment: &str, body: &str| {
+            let talk = serde_json::json!({"id":"d1","notes":[{"id":7,"body":comment,"resolvable":true,"resolved":false}]});
+            let read = serde_json::to_value(&open_threads(&[talk], None, "")[0]).unwrap();
+            serde_json::from_value::<ThreadReply>(serde_json::json!({
+                "thread":"d1", "lastNote":7, "lastNoteVersion":read["lastNoteVersion"], "body":body, "resolve":true,
+            })).unwrap()
+        };
+        let mut calls = 0;
+        let stale = approved("Texto anterior", "Feito, tratei o nulo");
+        let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[stale], || { calls += 1; true }).unwrap_err();
+        assert_eq!(calls, 0);
+        assert!(error.contains("fio mudou") && !error.contains("Texto anterior"), "{error}");
+        let changed = approved("Trate o nulo", "edited");
+        let error = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[changed], || { calls += 1; true }).unwrap_err();
+        assert_eq!(calls, 1);
+        assert!(error.contains("Já saíram: d1.") && !error.contains("(resolvido)") && !error.contains("Não resolva ainda"), "{error}");
+        assert!(serde_json::from_value::<ThreadReply>(serde_json::json!({"thread":"d1","lastNote":7,"body":"ok"})).is_err());
+    }
+
+    #[test]
     fn responde_e_resolve_fios_no_gitlab_simulado() {
         let base = fake_gitlab();
         let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
         let mut stale = expected.clone();
         stale.account_id += 1;
         assert!(reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &stale, &[], || true).is_err());
-        let ok = |thread: &str, resolve: bool| ThreadReply { last_note: 7, thread: thread.into(), body: "Feito, tratei o nulo".into(), resolve };
+        let ok = |thread: &str, resolve: bool| fixture_reply(thread, "Feito, tratei o nulo", resolve);
         assert_eq!(reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[ok("d1", true)], || true).unwrap(), "Respostas enviadas no MR !43: d1 (resolvido).");
         let mut changed = ok("d1", true);
         changed.last_note = 6;
         assert!(reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[changed], || true).unwrap_err().contains("fio mudou"));
+        // Cada ensaio começa com a nota 7 aberta, sem a resposta do ensaio anterior.
+        let base = fake_gitlab();
+        let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
         let mut active = [true, false].into_iter();
         let partial = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[ok("d1", true)], || active.next().unwrap()).unwrap_err();
         assert!(partial.contains("Já saíram: d1.") && !partial.contains("(resolvido)"));
+        let base = fake_gitlab();
+        let expected = lookup(&base, "tok", "meweb/meweb", "feature/PF-2", false).unwrap().unwrap().identity;
         let err = reply_threads(&base, "tok", "meweb/meweb", "feature/PF-2", &expected, &[ok("d1", false), ok("d2", false)], || true).unwrap_err();
         assert!(err.starts_with("O token do GitLab só lê"), "{err}");
         assert!(err.ends_with("Já saíram: d1."), "{err}");

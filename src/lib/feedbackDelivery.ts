@@ -31,12 +31,19 @@ export type DeliveryDeps = {
 };
 
 // Clique, automático e PDD disputam o mesmo terminal, mesmo com chaves diferentes.
-const active = new Map<string, { interrupted: boolean }>();
+type LineInput = { escaped: boolean; manual?: { confirmed: boolean } };
+type Delivery = { interrupted: boolean; line?: boolean; input?: LineInput };
+const active = new Map<string, Delivery>();
 
-export function noteUserInput(id: string) {
+export function noteUserInput(id: string, activityOnly = false) {
   const delivery = active.get(id);
-  if (delivery) delivery.interrupted = true;
+  // Um novo sinal de trabalho interrompe a automação, mas o Chat aceita uma fila.
+  if (delivery && !(activityOnly && delivery.line)) delivery.interrupted = true;
 }
+
+// Só a confirmação de uma ação manual posterior pode liberar uma escrita incerta.
+// O objeto identifica a ocorrência e impede que uma confirmação antiga libere outra.
+const pending = new Map<string, LineInput>();
 
 /** Última tecla de cada terminal que pode ter deixado texto sem enviar. */
 const typing = new Map<string, { at: number; tail: string }>();
@@ -46,15 +53,37 @@ const REPLY = /^(?:\x1b\[(?:[IO]|[?>=]?[\d;]*[cnR]|\?[\d;]*\$y|<[\d;]*[Mm]|M[\s\
 
 export function noteTerminalData(id: string, data: string) {
   // O xterm também emite dados quando a aba ganha ou perde o foco.
-  if (data !== "\x1b[I" && data !== "\x1b[O") noteUserInput(id);
-  if (REPLY.test(data)) return;
+  const reply = REPLY.test(data);
+  if (data !== "\x1b[I" && data !== "\x1b[O") noteUserInput(id, reply);
+  if (reply) return;
   // Enter envia e Ctrl+C limpa a caixa. "\" seguido de Enter só quebra a linha.
-  if (data === "\x03" || (data === "\r" && typing.get(id)?.tail !== "\\")) typing.delete(id);
-  else typing.set(id, { at: Date.now(), tail: data.slice(-1) });
+  // A mesma entrada acompanha a espera de 150 ms e uma eventual pendência.
+  const token = pending.get(id) ?? active.get(id)?.input;
+  if (token) token.manual = undefined; // Uma nova tecla invalida a confirmação anterior.
+  const last = typing.get(id);
+  const escaped = last ? last.tail === "\\" : token?.escaped;
+  if (data === "\x03" || (data === "\r" && !escaped)) {
+    typing.delete(id);
+    if (token) {
+      const manual = { confirmed: false };
+      token.manual = manual;
+      return () => {
+        if (token.manual !== manual) return;
+        manual.confirmed = true;
+        if (pending.get(id) === token) pending.delete(id);
+      };
+    }
+  } else typing.set(id, { at: Date.now(), tail: data.slice(-1) });
 }
 
-/** A caixa foi enviada ou o terminal dela não existe mais. */
+/** A execução acabou. Uma confirmação atrasada não afeta o terminal seguinte. */
 export function forgetDraft(id: string) {
+  const delivery = active.get(id);
+  if (delivery?.line) {
+    delivery.interrupted = true;
+    active.delete(id);
+  }
+  pending.delete(id);
   typing.delete(id);
 }
 
@@ -64,6 +93,7 @@ export function forgetDraft(id: string) {
  * aparecido ainda. Sem leitura da tela, vale o que foi digitado.
  */
 function hasDraft(id: string, screen: boolean | null): boolean {
+  if (pending.has(id)) return true;
   const last = typing.get(id);
   if (last && Date.now() - last.at < 1000) return true;
   return screen ?? !!last;
@@ -71,28 +101,54 @@ function hasDraft(id: string, screen: boolean | null): boolean {
 
 export const DRAFT_MESSAGE = "Há um texto digitado e não enviado no terminal desta sessão. Envie ou apague esse texto e tente de novo.";
 
-type LineDeps = { exited: () => boolean; blocked: () => boolean; write: DeliveryDeps["write"] };
+type LineDeps = { exited: () => boolean; blocked: () => boolean; write: DeliveryDeps["write"]; screenDraft?: DeliveryDeps["screenDraft"] };
 
 /** Nada chegou ao terminal: dá para mandar de novo sem repetir o pedido. */
 export class NotSent extends Error {}
 
 /** Texto que a pessoa mandou pelo app. O Enter vai separado para a TUI não tratá-lo
  * como parte da colagem. Um pedido que chega nesse intervalo não pode receber esse Enter. */
-export async function typeLine(id: string, data: string, { exited, blocked, write }: LineDeps) {
+export async function typeLine(id: string, data: string, { exited, blocked, write, screenDraft }: LineDeps) {
   // Sem o Claude, o terminal da sessão é um shell: o texto rodaria como comando.
   if (exited()) throw new NotSent("O Claude não está rodando nesta sessão. Nada foi enviado.");
   if (blocked()) throw new NotSent("Responda ao pedido do Claude antes de enviar uma mensagem.");
-  noteUserInput(id);
+  if (active.has(id)) throw new NotSent("Já há um envio em andamento nesta sessão. Aguarde e tente de novo.");
+  if (pending.has(id)) throw new NotSent("Confira no terminal se ainda há uma entrada pendente antes de continuar.");
+  if (hasDraft(id, screenDraft?.() ?? null)) throw new NotSent(DRAFT_MESSAGE);
+  const delivery: Delivery = { interrupted: false, line: true };
+  const escaped = data.replace(/\x1b\[201~$/, "").endsWith("\\");
+  active.set(id, delivery);
   try {
-    await write(data);
+    try {
+      await write(data);
+    } catch (error) {
+      // O Rust só devolve esta recusa antes de write_all. Falha do transporte,
+      // escrita parcial e falha em flush não provam que a entrada está vazia.
+      if (error === "sessão não encontrada" || refusedBeforeWrite(error)) {
+        throw new NotSent(`Não deu para enviar ao terminal: ${error}`);
+      }
+      throw new Error("A escrita não foi confirmada. Confira a entrada no terminal antes de tentar de novo.");
+    }
+    // Antes do reconhecimento da colagem, a ordem das escritas é incerta.
+    delivery.input = { escaped };
+    await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    if (exited()) throw new Error("O Claude saiu durante o envio. Confira o terminal: o texto pode ter ficado na linha de comando.");
+    if (blocked()) throw new Error("O texto chegou ao terminal. Confira o pedido antes de continuar.");
+    if (delivery.interrupted) throw new Error("O texto chegou ao terminal. Confira a entrada antes de continuar.");
+    delivery.input = undefined;
+    try {
+      await write("\r");
+    } catch {
+      throw new Error("O Enter não foi confirmado. Confira o terminal antes de tentar de novo.");
+    }
   } catch (error) {
-    throw new NotSent(`Não deu para enviar ao terminal: ${error instanceof Error ? error.message : String(error)}`);
+    if (!(error instanceof NotSent) && active.get(id) === delivery && !delivery.input?.manual?.confirmed) {
+      pending.set(id, delivery.input ?? { escaped });
+    }
+    throw error;
+  } finally {
+    if (active.get(id) === delivery) active.delete(id);
   }
-  await new Promise<void>((resolve) => setTimeout(resolve, 150));
-  if (exited()) throw new Error("O Claude saiu durante o envio. Confira o terminal: o texto pode ter ficado na linha de comando.");
-  if (blocked()) throw new Error("O texto chegou ao terminal. Confira o pedido antes de continuar.");
-  await write("\r");
-  forgetDraft(id);
 }
 
 async function attempt(deps: DeliveryDeps, valid: () => boolean, automatic: boolean): Promise<DeliveryResult> {

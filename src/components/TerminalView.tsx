@@ -165,15 +165,13 @@ export function TerminalView({ sessionId, cwd, visible, focus = true, claudeArgs
       // no tamanho certo (o Claude desenha a conversa antiga na largura dada).
       if (!entry.spawned && ref.current && ref.current.offsetWidth > 0) entry.fit.fit();
       spawnRef.current();
-      const previous = document.activeElement;
       const frame = requestAnimationFrame(() => {
         const host = ref.current;
         if (!host || !host.offsetWidth) return;
         entry.fit.fit();
         if (!focus) return entry.term.blur();
         if (host.closest("[inert]") || document.querySelector("dialog[open], .popover")) return;
-        if (document.activeElement?.closest(".session-side, .task-details-btn, .focus-rest, .sidebar :is(input, textarea)")) return;
-        if (document.activeElement === previous || document.activeElement === document.body) entry.term.focus();
+        if (document.activeElement === document.body) entry.term.focus();
       });
       return () => cancelAnimationFrame(frame);
     }

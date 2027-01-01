@@ -199,8 +199,9 @@ export function getTerminal(id: string): Entry {
     linkLocalAddresses(id, term);
     const launch = crypto.randomUUID();
     term.onData((data) => {
-      noteTerminalData(id, data);
-      invoke("pty_write", { id, launch, data }).catch(() => {});
+      if (registry.get(id)?.launch !== launch) return;
+      const confirm = noteTerminalData(id, data);
+      invoke("pty_write", { id, launch, data }).then(() => confirm?.()).catch(() => {});
     });
     term.onResize(({ cols, rows }) => {
       invoke("pty_resize", { id, launch, cols, rows }).catch(() => {});

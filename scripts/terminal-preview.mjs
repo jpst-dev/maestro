@@ -100,6 +100,50 @@ async function scenario(name, run, { width = 1440, height = 900, mac = false } =
 }
 
 const scenarios = [
+  ...["sidebar", "window"].flatMap(target => ["terminal", "chat", ...(me ? ["maestro"] : [])].map(mode =>
+    [`spontaneous exit keeps ${target} focus in ${mode}`, async ({page, tab, newShell, find, clear, quit, sent}) => {
+      const who = mode === "maestro" ? "m1" : me ? "r6" : id;
+      await page.locator(`.sidebar button[data-session="${who}"]`).click();
+      await tab("terminal").click();
+      if (mode !== "terminal") {
+        await tab("chat").click();
+        await page.locator(".chat-composer textarea").fill("Rascunho a revisar");
+      }
+      if (mode === "maestro") await page.keyboard.press("Control+Shift+Backquote");
+      else await newShell();
+      await page.waitForFunction(id => window.__spawns.some(s => s.id === id), who + "-sh1");
+      await page.keyboard.press("Control+Shift+KeyF");
+      await find.fill("trecho");
+      const nav = target === "sidebar" ? page.locator(".sidebar .nav-mrs") : page.getByRole("button", {name:"Minimizar", exact:true});
+      if (target === "sidebar") await nav.focus();
+      else {
+        for (let i=0; i<25 && !await nav.evaluate(e=>e===document.activeElement); i++) await page.keyboard.press("Shift+Tab");
+        assert(await nav.evaluate(e=>e===document.activeElement));
+      }
+      await clear();
+      await quit(who + "-sh1");
+      await tab("sh:1").waitFor({ state: "detached" });
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const kept = await nav.evaluate(e => document.activeElement === e);
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(250);
+      assert.deepEqual(await sent("pty_write", "permission_respond"), []);
+      assert(kept, "the focused button must keep focus");
+      if (target === "sidebar") await page.locator(".mrs-page").waitFor();
+    }])),
+  ...["Enter", "Escape"].map(key =>
+    [`held key cannot change terminal: ${key}`, async ({page, tab, newShell, clear, sent, inTerminal}) => {
+      await newShell();
+      await clear();
+      await page.keyboard.down(key);
+      await tab("terminal").click();
+      await inTerminal();
+      await page.keyboard.down(key);
+      await page.keyboard.up(key);
+      await page.keyboard.press(key);
+      const data = key === "Enter" ? "\r" : "\x1b";
+      assert.deepEqual(await sent("pty_write"), [shell(1), id].map(id => ({cmd:"pty_write", id, data})));
+    }]),
   ["fixed footer on the agent and on a shell", async ({ foot, newShell }) => {
     assert.equal((await foot.boundingBox()).height, 36);
     assert.match(await foot.textContent(), /^Claude/);

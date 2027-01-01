@@ -106,6 +106,7 @@ pub struct Talk {
     pub resolvable: bool,
     pub resolved: bool,
     pub notes: Vec<Note>,
+    pub last_note_version: Option<String>,
     pub web_url: String,
 }
 
@@ -154,6 +155,7 @@ fn talks(discussions: &[Value], me: u64, mr_url: &str) -> Vec<Talk> {
             side: if new_line.is_some() { "new" } else { "old" },
             resolvable: notes.iter().any(|n| n["resolvable"] == true),
             resolved: !notes.iter().any(|n| n["resolvable"] == true && n["resolved"] != true),
+            last_note_version: gitlab::note_version(notes.last()?),
             web_url: first["id"].as_u64().map_or_else(|| mr_url.into(), |id| format!("{mr_url}#note_{id}")),
             notes: notes.iter().map(|n| Note {
                 id: n["id"].as_u64().unwrap_or(0),
@@ -300,6 +302,29 @@ mod tests {
         assert_eq!((one.change.ci, one.change.reviewers.as_slice()), (Ci::Passed, ["Paula".to_string()].as_slice()));
         // O MR 2 não respondeu: a lista diz que está incompleta em vez de escondê-lo.
         assert!(found.partial);
+    }
+
+    #[test]
+    fn page_and_board_bind_replies_to_the_same_complete_last_note() {
+        let version = |body: Value, updated: &str| {
+            let discussions = [json!({"id":"d1","notes":[
+                {"id":1,"body":"Primeira fala","resolvable":true,"resolved":false},
+                {"id":2,"body":body,"updated_at":updated,"author":{"id":8,"username":"marina"}},
+                {"id":3,"body":"Registro do sistema","system":true}
+            ]})];
+            let page = serde_json::to_value(&talks(&discussions, 7, "")[0]).unwrap();
+            let board = serde_json::to_value(&gitlab::open_threads(&discussions, Some("ana"), "")[0]).unwrap();
+            assert_eq!(board["lastNote"], 2);
+            assert_eq!(page["lastNoteVersion"], board["lastNoteVersion"]);
+            page["lastNoteVersion"].clone()
+        };
+        let long = "x".repeat(700);
+        let before = version(json!(long), "t1");
+        assert!(before.is_string());
+        assert_ne!(before, version(json!(format!("{long} editado")), "t1"));
+        assert_ne!(before, version(json!(format!("{long} ")), "t1"));
+        assert_ne!(before, version(json!(long), "t2"));
+        assert_eq!(version(Value::Null, "t1"), Value::Null);
     }
 
     #[test]

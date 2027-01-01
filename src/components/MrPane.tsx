@@ -17,7 +17,7 @@ import { MrTalks, since, type Replies, type Reply } from "./MrTalks";
 import { DiffFile } from "./ReviewSession";
 import { Diff } from "./SessionSummary";
 
-export type ReplyInput = { thread: string; lastNote: number; body: string; resolve: boolean };
+export type ReplyInput = { thread: string; lastNote: number; lastNoteVersion: string; body: string; resolve: boolean };
 export type MrPaneProps = {
   row: MrRow;
   title: string;

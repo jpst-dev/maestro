@@ -7,7 +7,7 @@ function setup() {
   const io = {
     commit: vi.fn(async () => sha), push: vi.fn(async (_sha: string) => {}),
     open: vi.fn(async (_sha: string) => ({created:true, note:null, url:null})),
-    head: vi.fn(async () => "a".repeat(40)), committed: vi.fn(),
+    head: vi.fn(async () => "a".repeat(40)), committed: vi.fn(), current: vi.fn(() => true),
   };
   const run = (plan: ShipPlan) => runShip(state, plan, io);
   return {state,io,run};
@@ -24,6 +24,21 @@ it("reserves synchronously and never resumes an interrupted attempt", async () =
   expect(io.commit).toHaveBeenCalledTimes(1);
   expect(io.committed).toHaveBeenCalledOnce();
   expect(state.active).toBeUndefined();
+});
+
+it("rejects a stale destination between local work and the external action", async () => {
+  for (const mode of ["push","request"] as const) {
+    const {io,run} = setup();
+    io.committed.mockImplementationOnce(() => { io.current.mockReturnValue(false); });
+    expect(await run({mode})).toMatchObject({kind:"pending",sha});
+    expect(io.push).not.toHaveBeenCalled();
+    expect(io.open).not.toHaveBeenCalled();
+  }
+  const {io,run} = setup();
+  const head = "a".repeat(40);
+  io.head.mockImplementationOnce(async () => { io.current.mockReturnValue(false); return head; });
+  expect(await run({mode:"clean",sha:head})).toMatchObject({kind:"changed"});
+  expect(io.open).not.toHaveBeenCalled();
 });
 
 it("checks the pinned local revision even for an entirely clean branch", async () => {

@@ -78,8 +78,8 @@ function stillCurrent(initial: Snapshot, now: Snapshot, s: Session) {
 
 async function readReview(s: Session, { settings: { githubUrl, gitlabUrl } }: Snapshot) {
   const result = await invoke<ReviewLookup>("review_status", { githubUrl, gitlabUrl, path: s.cwd, branch: s.branch });
-  if (result && "unsupported" in result) throw new Error("A origem da revisão mudou.");
-  return result;
+  if ("unsupported" in result) throw new Error("A origem da revisão mudou.");
+  return result.cr;
 }
 
 function verify(s: Session, fb: Feedback, initial: Snapshot) {

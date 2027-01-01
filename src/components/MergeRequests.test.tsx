@@ -119,9 +119,9 @@ describe("MR aberto", () => {
     headSha: "a".repeat(40), title: "t", description: "Arredonda **antes** do desconto.", author: "Ana", sourceBranch: "feature/Frete", targetBranch: "develop", createdAt: "2026-01-01T10:00:00Z", updatedAt: "2026-01-02T10:00:00Z",
     reviewers: [{ name: "Marina", state: "requested_changes" }, { name: "Paula", state: "approved" }, { name: "Rafa", state: null }], commits: 3,
     talks: [
-      { id: "aberta", path: "a.cs", line: 2, side: "new", resolvable: true, resolved: false, webUrl: "n", notes: [{ id: 5, author: "Marina", mine: false, body: "Trate o nulo", at: "2026-01-02T10:00:00Z" }] },
-      { id: "respondida", path: null, line: null, side: "old", resolvable: true, resolved: false, webUrl: "n", notes: [{ id: 6, author: "Marina", mine: false, body: "Falta teste", at: "" }, { id: 7, author: "Ana", mine: true, body: "Feito", at: "" }] },
-      { id: "feita", path: null, line: null, side: "old", resolvable: true, resolved: true, webUrl: "n", notes: [{ id: 8, author: "Rafa", mine: false, body: "Boa", at: "" }] },
+      { id: "aberta", path: "a.cs", line: 2, side: "new", resolvable: true, resolved: false, webUrl: "n", lastNoteVersion: "v1", notes: [{ id: 5, author: "Marina", mine: false, body: "Trate o nulo", at: "2026-01-02T10:00:00Z" }] },
+      { id: "respondida", path: null, line: null, side: "old", resolvable: true, resolved: false, webUrl: "n", lastNoteVersion: "v1", notes: [{ id: 6, author: "Marina", mine: false, body: "Falta teste", at: "" }, { id: 7, author: "Ana", mine: true, body: "Feito", at: "" }] },
+      { id: "feita", path: null, line: null, side: "old", resolvable: true, resolved: true, webUrl: "n", lastNoteVersion: "v1", notes: [{ id: 8, author: "Rafa", mine: false, body: "Boa", at: "" }] },
     ],
     pipelines: [{ id: 88, ci: "passed", sha: "a".repeat(40), at: "2026-01-02T10:00:00Z", webUrl: "p" }],
     diff: { omitted: [], files: [{ oldPath: "a.cs", newPath: "a.cs", reason: null, lines: [{ old: 1, new: 1, text: "um" }, { old: null, new: 2, text: "valor = total;" }] }] },
@@ -135,6 +135,7 @@ describe("MR aberto", () => {
   const thread = { id: "aberta", author: "Marina", path: "a.cs", line: 2, body: "Trate o nulo", replies: 0, lastNote: 5, webUrl: "n" };
 
   const waiting = { cr: cr({ threads: [thread], reviewers: ["Marina", "Paula", "Rafa"] }) };
+  const seen = { id: 5, body: "Trate o nulo", version: "v1" };
 
   it("Detalhes: de onde vem, o que falta para o merge e quem revisa", () => {
     const html = pane(waiting);
@@ -168,8 +169,8 @@ describe("MR aberto", () => {
     expect(html.match(/Responder</g)).toHaveLength(1);
     expect(text(html)).toContain("Você respondeu por último. Falta quem comentou fechar a conversa.");
     expect(text(html)).toContain("1 conversa resolvida");
-    expect(pane(waiting, { tab: "talk", replies: { "outro|aberta": { body: "x", resolve: false, seen: 5 } } })).not.toContain("Editar rascunho");
-    expect(pane(waiting, { tab: "talk", replies: { "Frete|aberta": { body: "x", resolve: false, seen: 5 } } })).toContain("Editar rascunho");
+    expect(pane(waiting, { tab: "talk", replies: { "outro|aberta": { body: "x", resolve: false, seen } } })).not.toContain("Editar rascunho");
+    expect(pane(waiting, { tab: "talk", replies: { "Frete|aberta": { body: "x", resolve: false, seen } } })).toContain("Editar rascunho");
   });
 
   const say = (id: number, body: string, mine = false) => ({ id, author: mine ? "Ana" : "Marina", mine, body, at: "" });
@@ -184,17 +185,43 @@ describe("MR aberto", () => {
 
   it("fala nova durante a escrita: avisa e só envia depois de a pessoa dizer que leu", () => {
     const notes = [say(5, "Trate o nulo"), say(9, "O requisito mudou")];
-    const writing = (seen: number) => pane(waiting, { ...talking(notes), replies: { "Frete|aberta": { body: "Pronto", resolve: true, failed: "502", seen } } });
-    expect(text(writing(5))).toContain("Marina escreveu depois que você começou.");
-    expect(writing(5)).toMatch(/type="submit"[^>]*disabled=""/);
-    expect(text(writing(9))).not.toContain("depois que você começou");
-    expect(writing(9)).not.toMatch(/type="submit"[^>]*disabled=""/);
+    const writing = (read: typeof seen) => pane(waiting, { ...talking(notes), replies: { "Frete|aberta": { body: "Pronto", resolve: true, failed: "502", seen: read } } });
+    expect(text(writing(seen))).toContain("Marina escreveu depois que você começou.");
+    expect(writing(seen)).toMatch(/type="submit"[^>]*disabled=""/);
+    const latest = { id: 9, body: "O requisito mudou", version: "v1" };
+    expect(text(writing(latest))).not.toContain("depois que você começou");
+    expect(writing(latest)).not.toMatch(/type="submit"[^>]*disabled=""/);
+  });
+
+  it("exige nova leitura se o texto ou a versão da última fala mudar sem trocar de ID", () => {
+    const writing = (body: string, version: string | null) => pane(waiting, {
+      ...talking([say(5, body)], { lastNoteVersion: version }),
+      replies: { "Frete|aberta": { body: "Pronto", resolve: true, failed: "502", seen } },
+    });
+    for (const html of [writing("Ainda não resolva", "v1"), writing("Trate o nulo", "v2")]) {
+      expect(text(html)).toContain("Já li");
+      expect(text(html)).toContain("Pronto");
+      expect(html).toMatch(/type="submit"[^>]*disabled=""/);
+    }
+    expect(writing("Trate o nulo", null)).toMatch(/type="submit"[^>]*disabled=""/);
+    expect(writing("Trate o nulo", "v1")).not.toMatch(/type="submit"[^>]*disabled=""/);
   });
 
   it("conversa fechada durante a escrita: o rascunho continua na tela, sem envio", () => {
-    const html = pane(waiting, { ...talking([say(5, "Trate o nulo")], { resolved: true }), replies: { "Frete|aberta": { body: "texto longo", resolve: false, seen: 5 } } });
+    const html = pane(waiting, { ...talking([say(5, "Trate o nulo")], { resolved: true }), replies: { "Frete|aberta": { body: "texto longo", resolve: false, seen } } });
     expect(text(html)).toMatch(/foi resolvida.*texto longo.*Descartar rascunho/);
     expect(html).not.toContain("<details");
+    expect(html).not.toContain("Enviar resposta");
+  });
+
+  it("a resposta enviada sem resolução continua informada mesmo com a última fala agora sua", () => {
+    const failed = "A resposta foi enviada sem resolver a conversa.";
+    const html = pane(waiting, {
+      ...talking([say(5, "Ainda não resolva"), say(6, "Pronto", true)]),
+      replies: { "Frete|aberta": { body: "Pronto", resolve: true, failed, seen } },
+    });
+    expect(text(html)).toContain(failed);
+    expect(html).toContain('aria-label="Rascunho guardado"');
     expect(html).not.toContain("Enviar resposta");
   });
 
@@ -221,7 +248,7 @@ describe("MR aberto", () => {
     const part = { ...page, talks: null, diff: null };
     expect(text(pane(waiting, { tab: "talk", page: part }))).toContain("Não consegui ler as conversas agora. Tentar de novo");
     expect(text(pane(waiting, { tab: "diff", page: part }))).toContain("Não consegui ler as alterações agora.");
-    const lost = { page: null, error: "GitLab respondeu 502", replies: { "Frete|aberta": { body: "segredo", resolve: false, seen: 5 } } };
+    const lost = { page: null, error: "GitLab respondeu 502", replies: { "Frete|aberta": { body: "segredo", resolve: false, seen } } };
     expect(text(pane(waiting, lost))).toMatch(/GitLab respondeu 502.*1 conversa espera você/);
     // Sem acesso confirmado, nem a conversa nem o rascunho dela aparecem.
     expect(pane(waiting, { ...lost, tab: "talk" })).not.toMatch(/Trate o nulo|segredo|rascunho/);

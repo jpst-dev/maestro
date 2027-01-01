@@ -5,6 +5,7 @@ import { installFiles } from "./changes.mjs";
 function installShip(config) {
   const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
   const s = window.shipping = { head:"a".repeat(40), tree:"t1", calls:[], done:[], ...config };
+  const origin = () => JSON.stringify([s.server,s.owner ?? "alpha",s.repo]);
   if (s.poll) {
     const interval = window.setInterval.bind(window);
     window.setInterval = (fn,delay,...args) => {
@@ -15,27 +16,31 @@ function installShip(config) {
   api.invoke = async (cmd,args,...rest) => {
     const run = () => invoke(cmd,args,...rest);
     if (cmd === "review_status") {
+      const originId = origin();
       if (s.lookup === "error") throw "Consulta indisponível";
       if (s.lookup === "hold") {
         const others = s.lookupRelease;
         await new Promise(resolve => s.lookupRelease = () => { others?.(); resolve(); });
       }
-      if (s.lookup === "none" || s.lookup === "hold") return null;
-      const cr = await run() ?? (s.lookup === "own" && args.branch.startsWith("feature/LOJA-142") ?
+      if (s.lookup === "none" || s.lookup === "hold") return {originId, cr:null};
+      const cr = (await run())?.cr ?? (s.lookup === "own" && args.branch.startsWith("feature/LOJA-142") ?
         {provider:"github", number:18, title:"Ajuste do desconto", state:"open", targetBranch:"develop",
           headSha:s.head, ci:"passed", comments:0, approvedBy:[], webUrl:"https://example.test/pr/18"} : null);
-      if (!cr) return cr;
-      if (s.lookup === "merged") return {...cr,state:"merged"};
-      if (s.lookup === "other") return {...cr,gitlab:{...cr.gitlab,role:"other"}};
-      return cr;
+      if (cr && s.lookup === "merged") return {originId,cr:{...cr,state:"merged"}};
+      if (cr && s.lookup === "other") return {originId,cr:{...cr,gitlab:{...cr.gitlab,role:"other"}}};
+      return {originId,cr};
     }
     if (cmd === "github_status" && s.noToken) return null;
     if (cmd === "ship_info") {
-      const fail = s.failInfo, repo = s.repo;
+      const originId = origin();
+      const fail = s.failInfo, repo = s.repo, owner = s.owner ?? "alpha", server = s.server ?? "git.example.test";
       if (s.holdInfo) await new Promise(resolve => s.infoRelease = resolve);
       if (fail) throw "Destino indisponível";
       const info = await run();
-      return {...info, ...(repo ? {repo} : {}), branches:["develop","release/26.12","master","main"]};
+      const label = server+"/"+owner+"/"+(repo ?? info.repo);
+      const destination = s.noDestination ? null : {id:label+"-id",label};
+      return {...info, ...(repo ? {repo} : {}), provider:s.separate ? null : info.provider,
+        originId, destination, branches:["develop","release/26.12","master","main"]};
     }
     if (cmd === "git_committed_changes" && s.newBranch) return {...await run(), files:[]};
     if (cmd === "git_summary") {
@@ -43,6 +48,10 @@ function installShip(config) {
       if (s.failRead) throw "HEAD indisponível";
       if (s.holdHead) await new Promise(resolve => s.headRelease = resolve);
       return {...summary, branch:s.wrongBranch ? "other" : summary.branch, headSha:s.head};
+    }
+    if (cmd === "fs_read_file" && args.forDiff) {
+      const blob = s.unverified ? null : args.path.endsWith("Tests.cs") ? s.tree : "same";
+      return {...await run(),blob};
     }
     if (cmd === "git_changes") {
       if (s.unavailable) throw "Não foi possível listar";
@@ -65,7 +74,7 @@ function installShip(config) {
       // Only the tests file changes with the tree. "t4" keeps the totals of "t1".
       // "gone" is still listed by Git but adds nothing to the commit. Neither does a file already committed.
       const gone = [...s.gone ?? [], ...s.done], files = args.paths ?? (await api.invoke("git_changes",args)).map(f=>f.path);
-      return {tree, files:files.filter(path=>!gone.includes(path)).map(path=>({path, id:path.endsWith("Tests.cs") ? tree : "same"}))};
+      return {tree, files:files.filter(path=>!gone.includes(path)).map(path=>({path, id:"100644 "+(path.endsWith("Tests.cs") ? tree : "same")}))};
     }
     if (["git_commit_all","git_push","change_request_open"].includes(cmd)) {
       s.calls.push({cmd,...args});
@@ -86,6 +95,7 @@ function installShip(config) {
       }
       if (s.failOpenPush) throw "O push falhou: sem conexão";
       if (s.lostOpen) throw "A conexão caiu durante a abertura";
+      if (s.otherAddress) return {created:false,url:null,note:"O GitLab devolveu outro endereço de MR. Confira o pedido no GitLab."};
       if (s.noToken || s.fallback) return {created:false,url:"https://example.test/new",note:"Confira na página."};
       if (s.exists) return {created:true,url:null,note:"Já existia um PR desta branch."};
       return {created:true,url:"https://example.test/request",note:null};
