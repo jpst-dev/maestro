@@ -17,6 +17,8 @@ type Props = {
   onAction: FeedbackHandler;
   /** No cartão da página Tarefas: só o que está acontecendo. O pedido sai pela caixa do botão do cartão. */
   compact?: boolean;
+  /** No Resumo do QA, preparar no Chat substitui só o pedido comum. */
+  draftInstead?: boolean;
   /** Ação principal da área (Precisa de você): botão cheio, respondido pelo número. */
   primary?: boolean;
   /** Só navega na fila. Não responde ao pedido. */
@@ -34,7 +36,7 @@ function whyNot({ status }: Session): string {
   return "O Claude ainda não respondeu nesta conversa. Abra a tarefa para pedir por lá.";
 }
 
-export function FeedbackControls({ session, feedback, modes, onSend, onAction, compact, primary, override, held, onNextDecision }: Props) {
+export function FeedbackControls({ session, feedback, modes, onSend, onAction, compact, draftInstead, primary, override, held, onNextDecision }: Props) {
   const { id, deliveryIssue, pendingFeedback } = session;
   const { count, paused, keys } = automationFor(session);
   const rule = feedback && override?.key === feedback.key ? override : undefined;
@@ -63,7 +65,8 @@ export function FeedbackControls({ session, feedback, modes, onSend, onAction, c
   const canSend = !!feedback && (!rule || (rule.request && !deliveryIssue && !resumable)) && (decision.action !== "blocked" || resumable);
   // Na caixa de resposta, o pedido que não pode sair continua à vista, com o motivo.
   const blocked = primary && feedback && !rule && !status && decision.action === "blocked" && decision.reason === "busy" && !canSend;
-  if (!rule && !status && !showPolicy && !blocked && (compact || !canSend)) return null;
+  const send = canSend && (!compact || rule) && (!draftInstead || rule || resumable || repeat || deliveryIssue);
+  if (!rule && !status && !showPolicy && !blocked && !send) return null;
   return (
     <div className="feedback-controls" data-alert={!!deliveryIssue || undefined}>
       {rule && <span>{rule.label}{rule.request && session.status === "paused" ? " · Retome a sessão para conferir" : ""}</span>}
@@ -75,11 +78,11 @@ export function FeedbackControls({ session, feedback, modes, onSend, onAction, c
           <span className="sr-only">Aguarde o {agentName(session)} terminar para {feedback.action[0].toLowerCase() + feedback.action.slice(1)}.</span>
         </>
       ) : <><button className="btn btn-accent btn-small" type="button" disabled>{feedback.action}</button><span>{whyNot(session)}</span></>)}
-      {canSend && (!compact || rule) && (
+      {send && (
         // O nome diz o pedido que sai (com push, quando tem); a dica mostra o texto inteiro.
         // Repetir só com o clique: o número que acabou de enviar não envia de novo.
         <button className={!primary ? "btn btn-ghost btn-xs" : repeat ? "btn btn-primary btn-small" : "btn btn-accent btn-small"} data-act={(primary && !repeat) || undefined} type="button" title={rule ? "Revisar o texto antes de enviar" : sent ? `${feedback.action}: ${feedback.message}` : feedback.message} onClick={() => onSend(feedback)}>
-          {rule ? "Conferir pedido" : resumable ? resumeLabel(feedback.action) : sent ? "Repetir pedido" : feedback.action}
+          {rule ? "Conferir pedido" : resumable ? resumeLabel(feedback.action) : sent ? "Repetir pedido" : draftInstead ? "Enviar pedido ao terminal" : feedback.action}
         </button>
       )}
       {deliveryIssue === "failed" && (

@@ -4,9 +4,10 @@ import type { Session } from "../types";
 import { categoryOf } from "./cardBoard";
 import { crOf, sameReview, type ReviewLookup, type ChangeState } from "./board";
 import { invoke } from "./diagnostics";
-import { keepReads, writeCard } from "./kept";
+import { keepReads, writeCard, type KeptStore } from "./kept";
+import { canWrite, forgetCards, scopeOf } from "./cardScope";
 import {
-  acceptedStatus, deferredMeproRead, meproKey, mrEvent, nextStatus, parentStatus, runDeployment, deploySaid,
+  acceptedStatus, deferredMeproRead, meproKey, meproReadError, mrEvent, nextStatus, parentStatus, runDeployment, deploySaid,
   type Deployment, type MeproCard, type MeproEvent, type MeproFlow,
 } from "./mepro";
 import { canApplyTaskEffect, requiresMoveApproval, taskMrKey, type ReviewSource, type TaskOrigin } from "./reviewPoll";
@@ -20,6 +21,7 @@ type Context = {
   held: boolean;
   connected: boolean;
   account: number;
+  access: KeptStore;
   cardsAt: number;
   connection: number;
   source: ReviewSource;
@@ -27,6 +29,8 @@ type Context = {
   sessions: Session[];
   mrs: Record<string, ChangeState>;
   cards: Record<string, MeproCard>;
+  /** Uma atualização visual vinda do PDD não dispara o ciclo automático. */
+  batch: Record<string, MeproCard>;
   /** Meus cards, com ou sem tarefa aqui, e a conexão em que foram lidos. */
   mine: { cards: MeproCard[]; connection: number };
 };
@@ -40,7 +44,7 @@ function destinations(card: MeproCard, connection: number, polling = false) {
 // O pai é outro card. Mesmo no automático, exige confirmação própria.
 export async function moveParent(
   key: string, child: string, to: string, connection: number, valid: Check, current: () => boolean,
-  cards: Context["cards"] = {}, polling = false,
+  cards: Context["cards"] = {}, polling = false, access?: KeptStore,
 ) {
   // O orçamento continua em até três leituras. Se faltar o pai no lote do quadro,
   // a pergunta é condicional e a consulta completa de filhas fica para depois do aceite.
@@ -73,8 +77,12 @@ export async function moveParent(
     await message(`O pai ${key} não foi movido. Não foi possível confirmar que todas as tarefas chegaram a "${to}".`, { title: "ME.PRO" });
     return;
   }
-  await writeCard<string>("mepro_transition", { key, status: to, connection })
-    .catch(e => message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" }));
+  await writeCard<string>("mepro_transition", { key, status: to, connection }, current)
+    .catch(e => {
+      if (!current()) return;
+      if (access && meproReadError(e).denied) forgetCards(access, { key });
+      return message(`Não deu para mover o card ${key}: ${e}`, { title: "ME.PRO", kind: "error" });
+    });
 }
 
 /** Status que a pessoa escolheu na lista: a escolha já é o aceite. Rejeita com o motivo e nunca repete a mudança. */
@@ -83,7 +91,7 @@ export async function pickStatus(card: MeproCard, to: string, connection: number
   if (!targets) throw new Error("Não foi possível confirmar o status atual no ME.PRO.");
   if (!targets.includes(to)) throw new Error(`O card não aceita mais "${to}".`);
   if (!current()) throw new Error("O card mudou enquanto a lista estava aberta.");
-  return writeCard<string>("mepro_transition", { key: card.key, status: to, connection });
+  return writeCard<string>("mepro_transition", { key: card.key, status: to, connection }, current);
 }
 
 export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction<Context["cards"]>>, onMoved: (key: string, status: string, category: string) => void) {
@@ -134,6 +142,8 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     const key = s && meproKey(s);
     const card = key && start.cards[key];
     if (!s?.branch || s.opening || !key || !card || !start.connection || !start.connected || s.kind) return;
+    const epoch = scopeOf(start.access).epoch;
+    if (!canWrite(start.access, key, epoch)) return;
     const next = nextStatus(card, event);
     const state = start.mrs[id];
     if (!next || !canApplyTaskEffect(origin, state, event, start.source.connected)) return;
@@ -151,7 +161,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       const now = latest.current;
       const session = now.sessions.find(x => x.id === id);
       const current = now.cards[key];
-      return (manual || (now.book === start.book && !now.held)) && now.connected && now.account === start.account && now.connection === start.connection && now.source === start.source && now.flow === start.flow &&
+      return canWrite(start.access, key, epoch) && (manual || (now.book === start.book && !now.held)) && now.connected && now.account === start.account && now.connection === start.connection && now.source === start.source && now.flow === start.flow &&
         session?.branch === s.branch && session.cwd === s.cwd && session.projectId === s.projectId && !session.kind && !session.opening &&
         session.restarts === s.restarts && meproKey(session) === key && current?.key === key &&
         current.status === status && current.paiKey === card.paiKey && current.profundidade === card.profundidade &&
@@ -199,17 +209,21 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
           }
           return;
         }
-        const status = await writeCard<string>("mepro_transition", { key, status: to, connection: start.connection, automatic: !manual });
+        const status = await writeCard<string>("mepro_transition", { key, status: to, connection: start.connection, automatic: !manual }, () => canWrite(start.access, key, epoch));
         if (!valid() || status !== to) return;
         moved.current.add(op);
         failed.current.delete(op);
         setCards(prev => ({ ...prev, [key]: { ...card, status, statusCategoria: "in_progress" } }));
+        onMoved(key, status, "in_progress");
         const parent = card.paiKey;
         if (parent && start.flow !== "off") {
           // Repete apenas a leitura anterior à pergunta, nunca o efeito no card filho.
           const checkParent = async () => {
-            const result = await moveParent(parent, key, status, start.connection, () => verify(status), () => valid(status),
-              latest.current.cards, !manual && !askFirst);
+            const current = () => valid(status) && canWrite(start.access, parent, epoch);
+            // O React ainda vai aplicar o status do filho. A conferência dele vem depois da leitura.
+            if (!canWrite(start.access, parent, epoch)) return;
+            const result = await moveParent(parent, key, status, start.connection, () => verify(status), current,
+              latest.current.cards, !manual && !askFirst, start.access);
             if (result === "deferred" && latest.current.account === start.account && latest.current.source === start.source) {
               deferredParents.current.set(key, () => {
                 if (valid(status)) void checkParent().catch(() => {});
@@ -220,6 +234,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
         }
       } catch (error) {
         if (!valid()) return;
+        if (meproReadError(error).denied) forgetCards(start.access, { key });
         failed.current.add(op);
         void message(`Não deu para mover o card ${key}: ${error}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
       }
@@ -249,11 +264,12 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     } finally {
       pending.current.delete(key);
     }
-  }, [setCards]);
+  }, [setCards, onMoved]);
 
-  const { connected, account, flow, mrs, cards, sessions } = context;
+  const { connected, account, flow, mrs, batch, sessions } = context;
   const taskKey = JSON.stringify(sessions.map(s => [s.id, s.branch, meproKey(s), !!s.opening]));
   useEffect(() => {
+    const cards = latest.current.cards;
     for (const id of observedOpen.current.keys()) {
       if (!sessions.some(s => s.id === id)) observedOpen.current.delete(id);
     }
@@ -277,7 +293,7 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
       if (event === "merged" && nextStatus(cards[key], "deployed")) void move(s.id, "deployed", "reused");
     }
   // `cardsAt`: a conferência do deploy se repete a cada ciclo, mesmo sem mudança nos cards.
-  }, [connected, account, flow, context.book, context.held, context.cardsAt, mrs, cards, taskKey, move]);
+  }, [connected, account, flow, context.book, context.held, context.cardsAt, mrs, batch, taskKey, move]);
 
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const linked = (now: Context) => now.connection || now.mine.connection;
@@ -293,19 +309,26 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
     const start = latest.current;
     const connection = linked(start);
     const card = cardIn(start, key);
-    if (!card || !start.connected || !connection || pending.current.has(key)) return false;
+    const epoch = scopeOf(start.access).epoch;
+    const allowed = () => canWrite(start.access, key, epoch);
+    if (!card || !start.connected || !connection || !allowed() || pending.current.has(key)) return false;
     pending.current.add(key);
     try {
-      const status = await pickStatus(card, to, connection, sameCard(start, card));
+      const same = sameCard(start, card);
+      const status = await pickStatus(card, to, connection, () => allowed() && same());
+      if (!allowed() || !same()) return false;
       const category = categoryOf(status);
       setCards(prev => (prev[key] === card ? { ...prev, [key]: { ...card, status, statusCategoria: category } } : prev));
       onMoved(key, status, category);
       if (card.paiKey && start.flow !== "off") {
-        const valid = () => { const now = latest.current; return now.account === start.account && linked(now) === connection && cardIn(now, key)?.status === status; };
-        void moveParent(card.paiKey, key, status, connection, async () => valid(), valid, latest.current.cards).catch(() => {});
+        const parent = card.paiKey;
+        const valid = () => { const now = latest.current; return allowed() && canWrite(start.access, parent, epoch) && now.account === start.account && linked(now) === connection && cardIn(now, key)?.status === status; };
+        if (canWrite(start.access, parent, epoch)) void moveParent(parent, key, status, connection, async () => valid(), valid, latest.current.cards, false, start.access).catch(() => {});
       }
       return true;
     } catch (error) {
+      if (!allowed()) return false;
+      if (meproReadError(error).denied) forgetCards(start.access, { key });
       listed.current.clear();
       void message(`O card ${key} não foi movido. ${reason(error)}`, { title: "ME.PRO", kind: "error" }).catch(() => {});
       return false;
@@ -316,11 +339,13 @@ export function useTaskMoves(context: Context, setCards: Dispatch<SetStateAction
   /** O Bug ou a história, quando todas as tarefas já avançaram: confere as filhas e pergunta antes. */
   const moveUp = async (parent: string, child: string, to: string) => {
     const start = latest.current;
-    if (!start.connected || !linked(start) || pending.current.has(parent)) return;
+    const epoch = scopeOf(start.access).epoch;
+    const allowed = () => canWrite(start.access, parent, epoch) && canWrite(start.access, child, epoch);
+    if (!start.connected || !linked(start) || !allowed() || pending.current.has(parent)) return;
     pending.current.add(parent);
-    const same = () => { const now = latest.current; return now.connected && now.account === start.account && linked(now) === linked(start); };
+    const same = () => { const now = latest.current; return allowed() && now.connected && now.account === start.account && linked(now) === linked(start); };
     try {
-      if (await moveParent(parent, child, to, linked(start), async () => same(), same, start.cards) === "ineligible") {
+      if (await moveParent(parent, child, to, linked(start), async () => same(), same, start.cards, false, start.access) === "ineligible") {
         await message(`O ${parent} não foi movido: nem todas as tarefas dele chegaram a "${to}".`, { title: "ME.PRO" });
       }
     } catch (error) {

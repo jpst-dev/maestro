@@ -23,14 +23,14 @@ export function TextEdit({ draft, onChange, onSave, onCancel, saving, busy, erro
   const changed = draft.value !== draft.from;
   const label = title ? "Título do card" : "Descrição do card";
   const field = {
-    autoFocus: true, value: draft.value, disabled: saving, "aria-label": label,
+    autoFocus: true, value: draft.value, "aria-label": label,
     onChange: (e: { target: { value: string } }) => onChange(e.target.value),
     onKeyDown: (e: React.KeyboardEvent) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && changed && !busy) { e.preventDefault(); onSave(); }
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
-      if (title || !changed) onCancel();
+      if (!saving && (title || !changed)) onCancel();
     },
   };
   return (

@@ -18,7 +18,7 @@ const LIVE = 5 * 60_000;
 const WHOLE = 30 * 60_000;
 
 export function cardFeed(
-  read = (cursor: string | null, skip: boolean) => invoke<Changes>("mepro_changes", { cursor, skip, polling: true }),
+  read: (cursor: string | null, skip: boolean) => Promise<Changes | null> = (cursor, skip) => invoke<Changes>("mepro_changes", { cursor, skip, polling: true }),
   clock: () => number = Date.now,
 ) {
   let cursor: string | null = null;
@@ -43,7 +43,7 @@ export function cardFeed(
       const found = await read(cursor, skip);
       const now = clock();
       // A geração do Rust só cresce. Até uma página incompleta pode provar a troca.
-      if (found.connection < connection) { ok = false; return; }
+      if (!found || found.connection < connection) { ok = false; return; }
       if (found.connection > connection) {
         connection = found.connection;
         covered = now;

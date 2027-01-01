@@ -27,6 +27,13 @@ export type CardPage = {
   dev: Part<Dev> | null;
 };
 
+export type CardTab = "summary" | "talk" | "history" | "details";
+/** O app não lê os comentários nem o histórico do Jira. */
+export const cardTabs = (mepro: boolean): CardTab[] => (mepro ? ["summary", "talk", "history", "details"] : ["summary", "details"]);
+
+/** O comentário mais recente de outra pessoa: o ME.PRO não diz qual devolveu o card. Sem saber quem eu sou, nenhum. */
+export const returnOf = (list: CardComment[], me: string | null): CardComment | null => (me && list.find((c) => c.author !== me)) || null;
+
 /** O ME.PRO entregou todas as partes. */
 export const wholePage = (p: CardPage) => !!(p.fields && p.comments && p.files && p.links && p.dev);
 

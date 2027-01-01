@@ -78,7 +78,7 @@ import { PddHeader, PddProgress, PddSide, spotOf } from "./components/PddPage";
 import { endsInterrupted, todoProgress } from "./lib/glance";
 import { appendTranscript, disposeTranscript, transcriptItems } from "./lib/chatStore";
 import { addRequest, beginPermissionWait, clearReceipts, closeRequest, endPermissionWait, isPermissionPending, openRequests, settle, useDecisionRequests, type PermissionRequest } from "./lib/permissions";
-import { bringBlock, cardRef, changeDraft, cleanExternal, dropDraft, gitlabAccount, newRefusal, otherGitlab, setDraftAccount, terminalQuote, threadRef, withText, withRef, type ChatDraft } from "./lib/chatDraft";
+import { bringBlock, cardRef, changeDraft, cleanExternal, dropDraft, returnRef, returnRequest, summaryReturnRef, gitlabAccount, newRefusal, otherGitlab, setDraftAccount, terminalQuote, threadRef, withText, withRef, type ChatDraft } from "./lib/chatDraft";
 import { agentPaste, hasTrustCue, isModelSwitch, parseTerminalPrompt, opensTerminal, slashItems, typedText, type QueueEntry, type TranscriptEntry } from "./lib/chat";
 import { NewTaskDialog } from "./components/NewTaskDialog";
 import { CardReadNotice } from "./components/NewTaskParts";
@@ -97,13 +97,15 @@ import { PrepInfo } from "./components/PrepInfo";
 import { Inbox, type InboxPosition } from "./components/Inbox";
 import type { AskPage } from "./components/InboxFocus";
 import { MergeRequests } from "./components/MergeRequests";
-import { Cards } from "./components/Cards";
+import { cachedCard, Cards, type CardsProps } from "./components/Cards";
 import type { CardDetails } from "./components/CardPane";
 import type { CardPage } from "./lib/cardPage";
-import { cardRows, countCards } from "./lib/cardList";
-import { keepReads, keptStore, writeCard, type KeptStore } from "./lib/kept";
-import { cardFeed, keptAnd, touchesTree } from "./lib/cardFeed";
-import { useMyCards } from "./lib/useMyCards";
+import { cardRows, countCards, lastWord, myName } from "./lib/cardList";
+import { keepReads, keptStore, useKept, writeCard, writtenSince, type KeptStore } from "./lib/kept";
+import { noteStatuses } from "./lib/cardHistory";
+import { canWrite, forgetCards, nextCardRead, scopeOf, trustCards } from "./lib/cardScope";
+import { cardFeed, keptAnd, touchesTree, type Changes } from "./lib/cardFeed";
+import { latestStatuses, useMyCards } from "./lib/useMyCards";
 import { changeRows, countOpen } from "./lib/mrList";
 import type { MrPage } from "./lib/mrPage";
 import { useLooseMrs } from "./lib/useLooseMrs";
@@ -117,7 +119,7 @@ import type { FixedReport } from "./lib/teamReport";
 import { MeproReports } from "./components/MeproReports";
 import { listAutomations, modePatch, recentActivity, reportActivity, REPORTS, waitingActivity, type Activity, type ReviewTarget } from "./lib/automations";
 import { clearReportFilters, type ReportDraft } from "./lib/reportFilters";
-import { evidencePrompt, meproKey, taskKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
+import { currentReturn, evidencePrompt, meproKey, taskKey, meproReadError, trackCard, type MeproCard } from "./lib/mepro";
 import { WindowControls } from "./components/WindowControls";
 import { useFeedback } from "./lib/useFeedback";
 import { RuleRequestDialog, type FeedbackHandler } from "./components/FeedbackControls";
@@ -311,27 +313,80 @@ export default function App() {
   const [batchConnection, setCardConnection] = useState(0);
   const cardRead = useRef(0);
   const [batchCards, setMeproCards] = useState<Record<string, MeproCard>>({});
-  const feed = useMemo(() => cardFeed(), [meproAccount, mepro]);
+  // A primeira resposta diz qual é a conexão. Outra, sem passar por Conexões, é outra conta: nada se junta, e tudo recomeça.
+  const connectionSeen = useMemo(() => ({ connection: 0, gone: false }), [meproAccount, mepro]);
+  const newestConnection = useRef(0);
+  const onOtherConnection = useRef(() => {});
+  const activeConnection = useRef(connectionSeen);
+  useLayoutEffect(() => { activeConnection.current = connectionSeen; }, [connectionSeen]);
+  const sameConnection = useCallback((connection?: number) => {
+    const seen = connectionSeen;
+    if (seen.gone || seen !== activeConnection.current) return false;
+    if (connection === undefined) return true;
+    // A geração do Rust só cresce. Uma resposta antiga não inicia outra troca de conta.
+    if (!connection || connection < newestConnection.current) return false;
+    newestConnection.current = connection;
+    if (!seen.connection || seen.connection === connection) {
+      seen.connection ||= connection;
+      return true;
+    }
+    seen.gone = true;
+    onOtherConnection.current();
+    return false;
+  }, [connectionSeen]);
+  const feed = useMemo(() => cardFeed(async (cursor, skip) => {
+    if (!sameConnection()) return null;
+    const found = await invoke<Changes>("mepro_changes", { cursor, skip, polling: true });
+    return sameConnection(found.connection) ? found : null;
+  }), [meproAccount, mepro, sameConnection]);
   // A troca observada no feed invalida o lote anterior mesmo que o novo demore ou falhe.
   const feedConnection = useSyncExternalStore(feed.subscribe, feed.connection);
   const cardConnection = feedConnection > batchConnection ? 0 : batchConnection;
-  const meproCards = cardConnection ? batchCards : NO_CARDS;
-  const descriptions = useMemo(() => pddReads(), [feed, cardConnection]);
+  const descriptions = useMemo(() => {
+    const reads = pddReads(key => {
+      if (sameConnection() && currentReads.current === reads && cardReads.current.connection === cardConnection) {
+        forgetCards(keptCards.page, key ? { story: key } : { list: "pdd" });
+      }
+    });
+    return reads;
+  }, [feed, cardConnection, keptCards, sameConnection]);
   const treeCache = useMemo(() => pddTreeReads(), [feed, cardConnection]);
   const { trees, denied: deniedTrees } = useSyncExternalStore(treeCache.subscribe, treeCache.snapshot);
   const refused = useSyncExternalStore(descriptions.subscribe, descriptions.snapshot);
   const currentReads = useRef(descriptions);
   useLayoutEffect(() => { currentReads.current = descriptions; }, [descriptions]);
-  /** Quando começou a última leitura de cada card das sessões. */
-  const cardReads = useRef<{ connection: number; at: Record<string, number> }>({ connection: 0, at: {} });
+  /** Tempo para o feed, ordem de início para comparar o lote com o detalhe e a árvore. */
+  const cardReads = useRef<{ connection: number; at: Record<string, number>; order: Record<string, number> }>({ connection: 0, at: {}, order: {} });
   // Confere também depois de uma espera e antes da próxima renderização.
+  // Uma história irmã recusada sai do documento sem cancelar o pedido da história autorizada.
+  const pddAllowed = (key: string) => {
+    const scope = scopeOf(keptCards.page);
+    return sameConnection() && !scope.lists.length && !scope.refused.includes(key);
+  };
   const canPrepareStory = (root: string, story: string) => {
     const blocked = descriptions.snapshot();
-    return currentReads.current === descriptions && cardConnection > 0 &&
+    return pddAllowed(root) && pddAllowed(story) && currentReads.current === descriptions && cardConnection > 0 &&
       feed.connection() <= cardConnection && cardReads.current.connection === cardConnection &&
       !!blocked && !blocked.has(root) && !blocked.has(story) && !treeCache.snapshot().denied.includes(root);
   };
-  const myCards = useMyCards(mepro, meproAccount, feed);
+  const myCards = useMyCards(mepro, keptCards.page, feed, sameConnection);
+  const meproCards = useMemo(() => cardConnection ? latestStatuses(batchCards, myCards.moves) : NO_CARDS,
+    [cardConnection, batchCards, myCards.moves]);
+  useLayoutEffect(() => {
+    treeCache.sync((key, order) => {
+      const seen = myCards.moves.get(key);
+      if (seen && seen.at > order && canWrite(keptCards.page, key)) return { status: seen.status, statusCategoria: seen.category };
+    });
+  }, [treeCache, myCards.moves, keptCards]);
+  const [cardScope] = useKept(keptCards.page, "scope", () => scopeOf(keptCards.page));
+  const cardsDenied = mepro && cardScope.lists.length > 0;
+  const currentCard = (key: string) => sameConnection() && canWrite(keptCards.page, key, cardScope.epoch);
+  // Quem ainda espera uma resposta da conta anterior descobre aqui que ela não vale mais.
+  const lastKept = useRef(keptCards);
+  useLayoutEffect(() => {
+    if (lastKept.current !== keptCards) forgetCards(lastKept.current.page);
+    lastKept.current = keptCards;
+  }, [keptCards]);
   // Conservar os cards na tela, mas suspender ações até confirmar a leitura.
   const verifiedCards = cardError ? NO_CARDS : meproCards;
   const reviewSource = useMemo(() => ({
@@ -383,12 +438,14 @@ export default function App() {
   useLayoutEffect(() => {
     if (gitlabKey !== undefined) setDraftAccount("gitlab", gitlabKey);
   }, [gitlabKey]);
-  useEffect(() => setDraftAccount("mepro", mepro && !cardError?.denied ? String(meproAccount) : null), [mepro, cardError, meproAccount]);
+  // Uma recuperação tardia do Chat também precisa pertencer à versão atual do acesso.
+  const meproDraft = mepro && !cardsDenied ? `${meproAccount}:${cardScope.epoch}` : null;
+  useLayoutEffect(() => setDraftAccount("mepro", meproDraft), [meproDraft]);
   const custom = useRules(gitlab, settings.gitlabUrl, gitlabFailed, () => checkGitlab(settings.gitlabUrl),
     reason => { incoming.connectionLost(reason); }, projects.some(p=>settings.reviewProjects?.includes(p.id)));
   const taskMoves = useTaskMoves({
     book: custom.book,
-    connected: mepro, account: meproAccount, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards, mine: myCards, held: pause.held,
+    connected: mepro, account: meproAccount, access: keptCards.page, cardsAt, connection: cardConnection, source: reviewSource, flow: settings.meproFlow, sessions, mrs, cards: verifiedCards, batch: batchCards, mine: myCards, held: pause.held,
   }, setMeproCards, myCards.moved);
   // Detalhes à direita da tarefa, em qualquer aba. Sem escolha salva, abre quando sobra espaço.
   const [detailsChoice, setDetailsOpen] = useState<boolean | null>(() => window.innerWidth >= DETAILS.narrow ? storedFlag("detailsOpen") !== false : null);
@@ -772,6 +829,9 @@ export default function App() {
     return () => { active = false; };
   }, [loaded, meproEnabled, meproAccount]);
   const onMepro = (connected: boolean) => {
+    connectionSeen.gone = true;
+    setAskedCard(null);
+    forgetCards(keptCards.page);
     clearReportFilters();
     setMepro(connected);
     cardRead.current++;
@@ -782,8 +842,9 @@ export default function App() {
     setCardConnection(0);
     setCardsAt(0);
     setMeproCards({});
-    cardReads.current = { connection: 0, at: {} };
+    cardReads.current = { connection: 0, at: {}, order: {} };
   };
+  onOtherConnection.current = () => onMepro(true);
 
   // Pasta escolhida em "Adicionar projeto": um repositório vira projeto na hora;
   // uma pasta com vários (a "www") abre a lista para escolher.
@@ -979,22 +1040,36 @@ export default function App() {
   const maestroOrigin = useRef(0);
   const maestroReturn = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => { maestroOrigin.current++; }, [view, selectedId, settingsOpen, onboardingOpen, dialogOpen]);
+  const settleCards = myCards.settle, observeStatuses = myCards.observe;
   const treeReads = useRef<Record<string, number>>({});
   // A leitura da lateral também informa todas as telas. Só a resposta vigente
   // pode substituir a árvore, tirar o acesso ou devolvê-lo.
   const readPddTree = useCallback(async (key: string, polling: boolean, active: () => boolean = () => true) => {
-    const started = Date.now();
-    const finish = treeCache.begin(key);
-    const current = () => active() && currentReads.current === descriptions && feed.connection() <= cardConnection;
+    const started = Date.now(), order = nextCardRead(), epoch = scopeOf(keptCards.page).epoch;
+    const current = () => active() && sameConnection() && currentReads.current === descriptions &&
+      feed.connection() <= cardConnection && cardReads.current.connection === cardConnection;
+    if (!current()) throw "A leitura do PDD ficou desatualizada.";
+    const finish = treeCache.begin(key, order);
     try {
-      const tree = await invoke<MeproCard[]>("mepro_tree", { key, polling });
-      if (current() && finish(tree)) treeReads.current[key] = started;
+      const cards = await invoke<MeproCard[]>("mepro_tree", { key, polling });
+      const tree = settleCards(cards, order);
+      if (!current()) throw "A leitura do PDD ficou desatualizada.";
+      if (finish(tree)) {
+        treeReads.current[key] = started;
+        const blocked = descriptions.snapshot();
+        if (blocked && !blocked.has(key)) observeStatuses(visiblePddCards(tree, blocked), order, epoch);
+      } else if (!polling) {
+        // Uma atualização idêntica mantém a versão que motivou o pedido.
+        const confirmed = treeCache.confirmed(key, tree);
+        if (!confirmed) throw "A leitura do PDD ficou desatualizada.";
+        return confirmed;
+      }
       return tree;
     } catch (error) {
       if (current() && meproReadError(error).denied && finish(null)) descriptions.treeError(error);
       throw error;
     }
-  }, [feed, cardConnection, descriptions, treeCache]);
+  }, [feed, cardConnection, descriptions, treeCache, sameConnection, settleCards, observeStatuses, keptCards]);
   // `extra`: texto do editor, anexos, modelo e esforço escolhidos na Nova tarefa (só vale ao criar a aba).
   const openMaestro = (key: string, focus: string | null, extra?: MaestroExtra) => once(openingMaestro.current, key, async () => {
     // Lateral e Tarefas oferecem uma ação específica da árvore exibida. Uma resposta
@@ -1011,7 +1086,7 @@ export default function App() {
     };
     const wanted = request(shown, sessions);
     const valid = (tree = shown) => {
-      if (origin !== maestroOrigin.current) return false;
+      if (origin !== maestroOrigin.current || !pddAllowed(key)) return false;
       const blocked = descriptions.snapshot();
       const current = treeCache.snapshot();
       if (!blocked || blocked.has(key) || (focus && blocked.has(focus)) || current.denied.includes(key) ||
@@ -1029,7 +1104,7 @@ export default function App() {
     ]);
     const blocked = descriptions.snapshot();
     if (pdd.key !== key || !blocked) throw changed;
-    const visible = visiblePddCards(tree, blocked);
+    const visible = visiblePddCards(tree, new Set([...blocked, ...scopeOf(keptCards.page).refused]));
     if (!valid(visible)) throw changed;
     // Descrição e docs são texto livre. Não dá para separar trechos da história recusada.
     const restricted = visible.length !== tree.length || descriptions.refusedStories(key).length > 0;
@@ -1277,13 +1352,26 @@ export default function App() {
 
   // Cards do ME.PRO das sessões (e das PIs mães) a cada 2 minutos: só os que mudaram, segundo o feed.
   const meproKeys = [...new Set(sessions.flatMap((s) => [meproKey(s), s.parent, s.work?.key]).filter((k): k is string => !!k))].sort().join(",");
+  /** Volta do QA ou card reaberto: marca a sessão, que vai para "Precisa de você". */
+  const trackCards = useCallback((byKey: Record<string, MeproCard>) => setSessions((prev) => {
+    let changed = false;
+    const next = prev.map((s) => {
+      const card = byKey[meproKey(s) ?? ""];
+      if (!card) return s;
+      const mepro = trackCard(s.mepro, card);
+      if (mepro === s.mepro) return s;
+      changed = true;
+      return { ...s, mepro, ...(mepro.back && !s.mepro?.back ? { attentionAt: Date.now() } : {}) };
+    });
+    return changed ? next : prev;
+  }), []);
   const refreshCards = useCallback(async (polling = true): Promise<void> => {
-    if (!mepro || !meproKeys) return;
-    const read = ++cardRead.current;
+    if (!mepro || !meproKeys || !sameConnection()) return;
+    const read = ++cardRead.current, began = scopeOf(keptCards.page).epoch;
     const wanted = meproKeys.split(",");
     if (polling) {
       await feed.check();
-      if (read !== cardRead.current) return;
+      if (read !== cardRead.current || !sameConnection()) return;
     }
     const known = cardReads.current;
     const keys = polling && feed.connection() <= known.connection ? wanted.filter((k) => !feed.fresh(k, known.at[k])) : wanted;
@@ -1293,46 +1381,34 @@ export default function App() {
       setMeproCards((prev) => keptAnd(prev, wanted, [], {}));
       return;
     }
-    const started = Date.now();
+    const started = Date.now(), order = nextCardRead();
     const batch = await invoke<{ connection: number; cards: MeproCard[] }>("mepro_cards", { keys, polling }).catch(error => {
-      if (read !== cardRead.current) return null;
+      if (read !== cardRead.current || !sameConnection()) return null;
       const issue = meproReadError(error);
       setCardError(issue);
       if (issue.denied) {
+        forgetCards(keptCards.page, { list: "tasks" });
         setMeproCards({});
         setCardConnection(0);
         setCardsAt(0);
-        cardReads.current = { connection: 0, at: {} };
+        cardReads.current = { connection: 0, at: {}, order: {} };
       }
       return null;
     });
-    if (!batch || read !== cardRead.current) return;
-    if (batch.connection < Math.max(feed.connection(), known.connection)) {
-      setCardError(meproReadError("O lote anterior ficou desatualizado."));
-      return;
-    }
+    if (!batch || read !== cardRead.current || !sameConnection(batch.connection)) return;
     // Parte de uma conta não se junta com parte de outra.
     if (keys.length < wanted.length && batch.connection !== known.connection) return refreshCards(false);
-    cardReads.current = { connection: batch.connection, at: Object.fromEntries(wanted.map((k) => [k, keys.includes(k) ? started : known.at[k]])) };
+    const marks = (before: Record<string, number>, now: number) => Object.fromEntries(wanted.map(k => [k, keys.includes(k) ? now : before[k]]));
+    cardReads.current = { connection: batch.connection, at: marks(known.at, started), order: marks(known.order, order) };
     setCardError(null);
+    trustCards(keptCards.page, { list: "tasks" }, began);
     setCardConnection(batch.connection);
     setCardsAt((at) => (keys.length < wanted.length ? Math.max(at, feed.checkedAt()) : Date.now()));
-    const byKey = Object.fromEntries(batch.cards.map((c) => [c.key, c]));
+    observeStatuses(batch.cards, order, began);
+    const byKey = Object.fromEntries(settleCards(batch.cards, order).map((c) => [c.key, c]));
     setMeproCards((prev) => keptAnd(prev, wanted, keys, byKey));
-    // Volta do QA ou card reaberto: marca a sessão, que vai para "Precisa de você".
-    setSessions((prev) => {
-      let changed = false;
-      const next = prev.map((s) => {
-        const card = byKey[meproKey(s) ?? ""];
-        if (!card) return s;
-        const mepro = trackCard(s.mepro, card);
-        if (mepro === s.mepro) return s;
-        changed = true;
-        return { ...s, mepro, ...(mepro.back && !s.mepro?.back ? { attentionAt: Date.now() } : {}) };
-      });
-      return changed ? next : prev;
-    });
-  }, [mepro, meproKeys, meproAccount, feed]);
+    trackCards(byKey);
+  }, [mepro, meproKeys, keptCards, feed, sameConnection, settleCards, observeStatuses, trackCards]);
   useEffect(() => {
     refreshCards();
     const timer = window.setInterval(() => refreshCards(), 120_000);
@@ -1352,7 +1428,7 @@ export default function App() {
       let warning: ReadIssue | null = null;
       if (polling) await feed.check();
       // A conta mudou e os cards dela ainda não chegaram: a leitura espera por eles.
-      if (!active || feed.connection() > cardConnection) return;
+      if (!active || !sameConnection() || feed.connection() > cardConnection) return;
       for (const key of pddKeys.split(",")) {
         const tree = treeCache.snapshot().trees[key];
         if (polling && tree && feed.settled(treeReads.current[key] ?? 0, touchesTree(key, tree))) continue;
@@ -1362,15 +1438,16 @@ export default function App() {
           const issue = meproReadError(error);
           if (!warning || warning.deferred || issue.denied) warning = issue;
         }
-        if (!active || feed.connection() > cardConnection) return;
+        if (!active || !sameConnection() || feed.connection() > cardConnection) return;
       }
       setTreeError(warning);
     };
     load();
     const timer = window.setInterval(load, 120_000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [mepro, pddKeys, meproAccount, cardConnection, retryTrees, feed, treeCache, readPddTree]);
+  }, [mepro, pddKeys, meproAccount, cardConnection, retryTrees, feed, treeCache, readPddTree, sameConnection]);
   const retryMepro = () => {
+    if (!sameConnection()) return;
     void refreshCards(false);
     manualTreeRead.current = true;
     setRetryTrees(n => n + 1);
@@ -1861,7 +1938,7 @@ export default function App() {
   }) : [];
   const pendingReviews = incoming.items.filter(needsReview);
   const inbox = composeInbox(decisions, pendingReviews, agenda.proposals);
-  const [askedCard, setAskedCard] = useState<string | null>(null);
+  const [askedCard, setAskedCard] = useState<CardsProps["asked"]>(null);
   const [askedMr, setAskedMr] = useState<string | null>(null);
   const [lastReview, setLastReview] = useState<string | null>(null);
   useEffect(() => setLastReview(null), [visibleClaude]);
@@ -2510,20 +2587,21 @@ export default function App() {
   // A árvore e o lote podem dar título à mesma história. Uma recusa individual
   // tira ambas as fontes e as tarefas derivadas, preservando as sessões locais.
   const { cards: pddCards, trees: pddTrees } = useMemo(() => {
-    if (!refused) return { cards: NO_CARDS, trees: NO_TREES };
-    if (!refused.size) return { cards: meproCards, trees };
+    if (!refused || cardsDenied) return { cards: NO_CARDS, trees: NO_TREES };
+    if (!refused.size && !cardScope.refused.length) return { cards: meproCards, trees };
+    const blocked = new Set([...refused, ...cardScope.refused]);
     return {
-      cards: Object.fromEntries(visiblePddCards(Object.values(meproCards), refused).map(c => [c.key, c])),
-      trees: Object.fromEntries(Object.entries(trees).filter(([key]) => !refused.has(key))
-        .map(([key, tree]) => [key, visiblePddCards(tree, refused)])),
+      cards: Object.fromEntries(visiblePddCards(Object.values(meproCards), blocked).map(c => [c.key, c])),
+      trees: Object.fromEntries(Object.entries(trees).filter(([key]) => !blocked.has(key))
+        .map(([key, tree]) => [key, visiblePddCards(tree, blocked)])),
     };
-  }, [meproCards, trees, refused]);
-  const pddAccess: PddAccess = !meproEnabled ? "off" : !mepro || !refused || cardError?.denied ||
-    (maestro && deniedTrees.includes(maestro.key)) ? "denied" : cardConnection || (cardError ? "failed" : "waiting");
+  }, [meproCards, trees, refused, cardsDenied, cardScope.refused]);
+  const pddAccess: PddAccess = !meproEnabled ? "off" : !mepro || !refused || cardsDenied || cardError?.denied ||
+    (maestro && (deniedTrees.includes(maestro.key) || cardScope.refused.includes(maestro.key))) ? "denied" : cardConnection || (cardError ? "failed" : "waiting");
   const pdd = maestro && pddPage(
     groupByWork(sessions, pddCards, pddTrees, false).pdds.find((g) => g.work.key === maestro.key) ?? null,
     taskItems({ sessions: childrenOf(maestro.session, sessions), projects, cards: pddCards, states: bases.board, decisions, stepsOf, stateOf: (s) => states.get(s.id)! })
-      .map(t => t.key && (pddAccess === "denied" || refused?.has(maestro.key) || refused?.has(t.key)) ? { ...t, title: t.key } : t),
+      .map(t => t.key && (pddAccess === "denied" || refused?.has(maestro.key) || refused?.has(t.key) || cardScope.refused.includes(t.key)) ? { ...t, title: t.key } : t),
   );
   const pddReading = !maestro || pddTrees[maestro.key] ? null : pddAccess === "off" ? "off" as const : refused?.has(maestro.key) || treeError || typeof pddAccess === "string" && pddAccess !== "waiting" ? "failed" as const : "loading" as const;
   const pddOpen = pdd && taskPage && pddDialog?.maestro === selectedId ? pddDialog : null;
@@ -2619,6 +2697,19 @@ export default function App() {
   const cardTracker = EDITION.mepro || mepro ? "ME.PRO" as const : "Jira" as const;
   const cardsTitle = cardTracker === "ME.PRO" ? "Cards no ME.PRO" : "Issues no Jira";
   const cardList = cardRows({ sessions, cards: meproCards, mine: myCards.cards, trees, states: mrs, stateOf: (s) => states.get(s.id)!, unverified: !!cardError, saved: !myCards.at });
+  // Com a página fechada também: um status que foi e voltou deixa o histórico lido para trás.
+  useEffect(() => noteStatuses(keptCards.page, cardList.map((r) => ({ key: r.key, status: r.card?.status }))));
+  const cardsMe = myName(myCards.cards);
+  /** O card aberto foi lido, e a leitura começou em `at`: se for a mais nova, o status dele vale em todo lugar. */
+  const observeCard = (card: MeproCard, at: number, order: number) => {
+    const { key, status, statusCategoria } = card;
+    if (!status || !currentCard(key) || writtenSince(key, at) || order < (cardReads.current.order[key] ?? 0) ||
+        treeCache.newer(key, order) || !observeStatuses([card], order, cardScope.epoch)) return;
+    const seen = (c: MeproCard) => (c.key === key && c.status !== status ? { ...c, status, statusCategoria } : c);
+    setMeproCards((prev) => (prev[key] && prev[key].status !== status ? { ...prev, [key]: seen(prev[key]) } : prev));
+    treeCache.observe(card, order);
+    trackCards({ [key]: card });
+  };
   /** Cards que ainda não viraram tarefa aqui: a Nova tarefa e o Ctrl+K oferecem. */
   const startable = cardList.flatMap((r) => (!r.session && r.card && r.group !== "done" ? [{ ...r, card: r.card }] : []));
   const hasCards = cardTracker === "ME.PRO" || !!jira || cardList.length > 0;
@@ -2646,6 +2737,30 @@ export default function App() {
   const openCards = () => {
     showPage("cards");
     if (mepro && Date.now() - myCards.at > 60_000) void myCards.read(false);
+  };
+  const askCard = (key: string, reply = false) => {
+    setAskedCard({ key, reply, epoch: cardScope.epoch, origin: document.activeElement });
+    openCards();
+  };
+  const summaryKey = current && meproKey(current);
+  const said = summaryKey && !cardsDenied ? lastWord(myCards.news[summaryKey], cardsMe) : null;
+  const qaAction = (action: "draft" | "reply") => {
+    if (!taskPage || !summaryKey || !current || !meproDraft || !currentCard(summaryKey)) return;
+    const now = sessionsRef.current.find(s => s.id === current.id);
+    if (!now || now.cwd !== current.cwd || now.branch !== current.branch || now.claudeSession !== current.claudeSession ||
+        meproKey(now) !== summaryKey || now.mepro?.back !== "qa" || now.mepro.returns !== current.mepro?.returns ||
+        !currentReturn(now, verifiedCards)) return;
+    const news = myCards.newsAfter(summaryKey, 0);
+    const last = lastWord(news ?? undefined, cardsMe);
+    if (last?.at !== said?.at || last?.author !== said?.author || last?.body !== said?.body) return;
+    if (action === "reply") return askCard(summaryKey, true);
+    const page = cachedCard(keptCards.page, summaryKey);
+    const newer = page && myCards.newsAfter(summaryKey, page.order) === undefined ? page.details.page?.comments?.list : undefined;
+    const ref = said && summaryReturnRef(summaryKey, said, news, meproDraft, cardsMe, newer);
+    if (said && (!ref || page?.reading)) return void message("O comentário mudou ou ainda está sendo lido. Confira o card antes de citar.", { title: "Maestro" });
+    const why = chatBlock(now.id);
+    if (why) return void message(why, { title: "Maestro" });
+    bringToChat(now.id, d => withText(ref ? withRef(d, ref) : d, returnRequest(summaryKey, "qa")));
   };
   // MCPs de serviço dados ao Claude das sessões novas (o backend filtra GitHub/GitLab pelo remoto).
   const externalMcp = [
@@ -2932,8 +3047,8 @@ export default function App() {
           onSubmit={submitRequest} onClose={cancelRequest} />}
         <main
           className="center-panel"
-          data-framed={inboxPage || tasksPage || (mrsPage && !reviewPage) || (taskPage && !!currentProject) || undefined}
-          data-flush={cardsPage || automationsPage || reviewPage || pageOpen || undefined}
+          data-framed={inboxPage || tasksPage || cardsPage || (mrsPage && !reviewPage) || (taskPage && !!currentProject) || undefined}
+          data-flush={automationsPage || reviewPage || pageOpen || undefined}
         >
           {settingsOpen && (
             <SettingsDialog
@@ -3095,7 +3210,7 @@ export default function App() {
               railOnly={centerRail}
               readNotice={readNotice}
               onOpen={(id) => openTask(id)}
-              onCard={hasCards ? (key) => { setAskedCard(key); openCards(); } : undefined}
+              onCard={hasCards ? (key) => askCard(key) : undefined}
               ask={askPage}
               looseNote={loose.note}
               canReply={!!gitlab?.scopes.includes("api")}
@@ -3135,6 +3250,8 @@ export default function App() {
               connected={mepro}
               loading={myCards.loading}
               error={myCards.error}
+              me={cardsMe}
+              onSeen={observeCard}
               checkedAt={myCards.at || myCards.savedAt || null}
               saved={!myCards.at && !!myCards.savedAt}
               asked={askedCard}
@@ -3150,7 +3267,14 @@ export default function App() {
               railOnly={centerRail}
               readNotice={readNotice}
               read={readCard}
-              publish={(key, body) => writeCard("mepro_comment", { key, body })}
+              publish={(key, body) => writeCard("mepro_comment", { key, body }, sameConnection)}
+              canBring={canBring}
+              onAnalyze={(id, key, shown, now, back, turn) => {
+                const ref = meproDraft && currentCard(key) ? returnRef(key, shown, now, meproDraft, myCards.newsAfter(key, turn), cardsMe) : null;
+                const why = ref ? chatBlock(id) : "O comentário mudou ou ainda está sendo lido. Atualize o card, confira e cite de novo.";
+                if (why) void message(why, { title: "Maestro" });
+                else openTask(id, () => bringToChat(id, (d) => withText(withRef(d, ref!), returnRequest(key, back))));
+              }}
               readStatuses={taskMoves.statuses}
               onOpen={(id) => openTask(id)}
               onAgent={(id) => openTask(id, showAgent)}
@@ -3160,11 +3284,11 @@ export default function App() {
               onMr={(id) => { setAskedMr(id); showPage("mrs"); }}
               readHistory={(key) => invoke("mepro_card_history", { key })}
               openFile={(key, id) => invoke<string>("mepro_file_url", { key, id }).then(openUrl)}
-              linkCard={(key, other) => writeCard("mepro_link", { key, other })}
+              linkCard={(key, other) => writeCard("mepro_link", { key, other }, sameConnection)}
               editCard={async (key, version, field, value) => {
-                const notice = await writeCard<string | null>("mepro_edit_card", { key, version, field, value });
+                const notice = await writeCard<string | null>("mepro_edit_card", { key, version, field, value }, sameConnection);
                 // A descrição não aparece fora do card aberto.
-                if (field !== "description") {
+                if (field !== "description" && currentCard(key)) {
                   void myCards.read(false);
                   retryMepro();
                 }
@@ -3172,9 +3296,10 @@ export default function App() {
               }}
               findPeople={(term) => keptCards.people.get(term.toLowerCase(), () => invoke("mepro_people", { term }))}
               readSprints={(project) => keptCards.sprints.get(project ?? "", () => invoke("mepro_card_sprints", { project }))}
-              attachFile={async (key) => {
+              attachFile={async (key, allowed) => {
                 const path = await open({ multiple: false, title: `Escolha o arquivo para anexar ao ${key}` });
-                return typeof path === "string" ? writeCard<string | null>("mepro_attach", { key, path }) : undefined;
+                // O acesso pode ter mudado enquanto a pessoa escolhia.
+                return typeof path === "string" && allowed() ? writeCard<string | null>("mepro_attach", { key, path }, sameConnection) : undefined;
               }}
               onParent={(parent, child, status) => void taskMoves.moveUp(parent, child, status).then(retryMepro)}
               onEvidence={(id) => {
@@ -3207,7 +3332,7 @@ export default function App() {
               onMr={(id) => { setAskedMr(id); showPage("mrs"); }}
               titles={{ mrs: mrsTitle, cards: cardsTitle }}
               cardRows={cardList}
-              onCards={hasCards ? (key) => { if (key) setAskedCard(key); openCards(); } : undefined}
+              onCards={hasCards ? (key) => key ? askCard(key) : openCards() : undefined}
               onStartCard={startCard}
               stepsOf={stepsOf}
               stateOf={(s) => states.get(s.id)!}
@@ -3547,8 +3672,12 @@ export default function App() {
                 onCode={(path, line) => openFromChat(current.id, path, true, line)}
                 onCite={canBring(current) ? {
                   thread: (cr, thread) => cite(current.id, threadRef(cr, thread, observedCr(mrs[current.id]), gitlabWho)),
-                  card: (card) => cite(current.id, cardRef(card, mepro ? verifiedCards[meproKey(current) ?? ""] : undefined, String(meproAccount))),
+                  card: (card) => cite(current.id, meproDraft && currentCard(card.key) ? cardRef(card, verifiedCards[meproKey(current) ?? ""], meproDraft) : null),
                 } : undefined}
+                said={said} qaScope={meproDraft}
+                onCard={hasCards && mepro && summaryKey ? () => askCard(summaryKey) : undefined}
+                onAnalyze={summaryKey && currentCard(summaryKey) && canBring(current) ? () => qaAction("draft") : undefined}
+                onReply={summaryKey && currentCard(summaryKey) ? () => qaAction("reply") : undefined}
                 baseDetails={bases.details.get(current.id)}
                 showSummary={bases.showSummary}
                 retryBase={localChange => {

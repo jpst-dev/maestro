@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChangeRequest } from "./board";
-import { cardKeyIn, changeLines, devLines, initials, sprintName, type Change, type Dev } from "./cardPage";
+import { cardKeyIn, cardTabs, changeLines, devLines, initials, returnOf, sprintName, type Change, type Dev } from "./cardPage";
 
 const dev = (kind: string, over: Partial<Dev> = {}): Dev => ({ kind, project: "g/loja-web", state: "", title: "", url: "https://git/" + kind, at: "", iid: null, place: null, ...over });
 const part = (list: Dev[], more = false) => ({ list, more });
@@ -54,4 +54,16 @@ it("acha a chave no texto ou no endereço colado", () => {
 
 it("iniciais da primeira e da última palavra", () => {
   expect([initials("Paula Nunes da Costa"), initials("ana"), initials("")]).toEqual(["PC", "A", "?"]);
+});
+
+it("a issue do Jira só tem o que o app lê dela", () => {
+  expect(cardTabs(true)).toEqual(["summary", "talk", "history", "details"]);
+  expect(cardTabs(false)).toEqual(["summary", "details"]);
+});
+
+it("o retorno é o comentário mais recente de outra pessoa", () => {
+  const said = (author: string, body: string) => ({ author, body, at: "2026-12-30T10:00:00Z" });
+  expect(returnOf([said("Ana", "vou ver"), said("Paula", "falhou")], "Ana")?.body).toBe("falhou");
+  expect(returnOf([said("Ana", "vou ver")], "Ana")).toBeNull();
+  expect(returnOf([said("Paula", "falhou")], null)).toBeNull();
 });

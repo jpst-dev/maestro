@@ -37,6 +37,37 @@ it("a resposta da abertura anterior não revoga nem libera a nova", async () => 
 
 const card = (key: string, paiKey: string | null, titulo = key) => ({ key, paiKey, titulo, statusCategoria: "todo" } as MeproCard);
 
+it("atualiza o status da história sem reutilizar a versão em A → B → A nem recuperar uma árvore recusada", () => {
+  const reads = pddTreeReads();
+  const a = { ...card("h", "p"), status: "To Do" };
+  const b = { ...a, status: "Code Review", statusCategoria: "in_progress" };
+  reads.begin("p", 1)([a]);
+  reads.begin("q", 2)([card("i", "q")]);
+  const first = reads.snapshot().trees;
+  reads.observe(b, 3);
+  const changed = reads.snapshot().trees;
+  expect(changed.p[0].status).toBe(b.status);
+  expect(changed.q).toBe(first.q);
+  reads.observe(b, 4);
+  expect(reads.snapshot().trees.p).toBe(changed.p);
+  reads.observe(a, 5);
+  expect(reads.snapshot().trees.p).toEqual(first.p);
+  expect(reads.snapshot().trees.p).not.toBe(first.p);
+  reads.begin("p", 7)([a]);
+  expect(reads.newer("h", 6)).toBe(true);
+  expect(reads.newer("i", 6)).toBe(false);
+  expect(reads.confirmed("p", [b])).toBeNull();
+  expect(reads.confirmed("p", [a])).toBe(reads.snapshot().trees.p);
+  reads.observe(b, 6);
+  expect(reads.snapshot().trees.p[0].status).toBe(a.status);
+  const pending = reads.begin("p", 8);
+  reads.observe(b, 9);
+  pending(null);
+  reads.observe(a, 10);
+  expect(reads.snapshot().trees.p).toBeUndefined();
+  expect(reads.snapshot().denied).toContain("p");
+});
+
 it("a resposta antiga não substitui a recusa ou a árvore mais nova e uma falha comum não as apaga", () => {
   const reads = pddTreeReads();
   const tree = [card("h", "p"), card("t", "h")];

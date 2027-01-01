@@ -1,7 +1,7 @@
 import type { BaseDetails } from "../lib/useBaseNotices";
 import { explicitBase, unknownBase } from "../lib/baseNotice";
 import type { FeedbackOverride } from "../lib/useFeedback";
-import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { OverlapState } from "../lib/useOverlap";
 import { sameOrigin, summaryStage, type SummaryRequest } from "../lib/summaryStage";
 import { useSummaryReveal } from "./useSummaryReveal";
@@ -23,6 +23,7 @@ import { footerShells, latestTodos, pendingTool } from "../lib/chat";
 import { terminalScreen } from "../lib/terminals";
 import { useChatItems, useTranscript } from "../lib/chatStore";
 import { contextLevel, diffTotals, formatCost, formatDuration, formatTokens, isFoldOpen, readFolds, recentActivity, backgroundShells, toggleFold, type BgShell, type BranchSummary, type Folds } from "../lib/summary";
+import type { lastWord } from "../lib/cardList";
 import { currentReturn, meproKey, type MeproCard } from "../lib/mepro";
 import type { whereOf } from "../lib/work";
 import { unread, type SessionLog } from "../lib/sessionHistory";
@@ -32,6 +33,12 @@ type Props = {
   onCode: (path: string, line: number) => void;
   /** Levam conteúdo ao rascunho do Chat. Sem Chat disponível, não há botão. */
   onCite?: { thread: (cr: ChangeRequest, thread: ReviewThread) => void; card: (card: MeproCard) => void };
+  /** Do retorno do QA: o último comentário conhecido e o caminho para o card. */
+  said?: ReturnType<typeof lastWord>;
+  onCard?: () => void;
+  qaScope?: string | null;
+  onAnalyze?: () => void;
+  onReply?: () => void;
   /** O que o Maestro viu mudar nesta sessão. */
   history: SessionLog | undefined;
   /** Abre o histórico completo, com o seletor das outras sessões. */
@@ -238,7 +245,7 @@ function ShellRow({ shell, now }: { shell: BgShell; now: number }) {
 /**
  * Revisão e CI antes do plano. Dados do projeto recolhidos, modelo e contexto sempre à mão.
  */
-export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onChanges, onShowTerminal, baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, covered, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
+export function SessionSummary({ onCode, onCite, said, onCard, qaScope, onAnalyze, onReply, verifiedCard, projectName, onChanges, onShowTerminal, baseDetails, showSummary, retryBase, history, onHistory, onMarkRead, overlap, sessions, onPeer, reveal, covered, onRevealed, session, state, builds: buildState, feedbackModes, held, feedbackOverrides, onFeedbackAction, onFeedback, connected, onConnect, request, card, where, onCommand }: Props) {
   useEffect(() => {
     showSummary?.(session.id);
     return () => showSummary?.(null);
@@ -255,7 +262,7 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
   const feedbackOverride = overrideOf(fb);
   // O aviso ao Claude fica junto do que o motiva: o PR, ou a tarefa quando é a volta do card (e no maestro, que não tem PR).
   const feedbackInTask = session.kind === "maestro" || fb?.kind === "mepro";
-  const feedbackControls = <FeedbackControls override={feedbackOverride} session={session} feedback={fb} modes={feedbackModes} held={held} onSend={onFeedback} onAction={onFeedbackAction} />;
+  const feedbackControls = <FeedbackControls draftInstead={stage === "qa" && fb?.kind === "mepro"} override={feedbackOverride} session={session} feedback={fb} modes={feedbackModes} held={held} onSend={onFeedback} onAction={onFeedbackAction} />;
   const valid = !reveal || sameOrigin(reveal, session, cr);
   const part = valid && reveal?.section === "pr" ? reveal.part : undefined;
   // Keep an explicitly requested empty section mounted after focus is delivered.
@@ -279,6 +286,23 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
     : part === "comments" || part === "ci" ? `[data-part="${part}"]` : `[data-fold="${target}"] > button`;
   const ready = !valid || (!!target && isFoldOpen(folds, target) && (part !== "comments" || isFoldOpen(folds, "comments")));
   const { root, notice: revealNotice, dismiss } = useSummaryReveal(reveal, valid, ready && !covered, selector, onRevealed);
+  // O card inteiro pode ser substituído ao sair ou voltar ao QA. O retorno também pode sair sozinho.
+  const lostCardFocus = useRef(false);
+  const trackCardFocus = useCallback((section: HTMLElement | null) => {
+    if (!section) return;
+    return () => {
+      if (section.contains(document.activeElement)) lostCardFocus.current = true;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!lostCardFocus.current) return;
+    lostCardFocus.current = false;
+    const panel = root.current;
+    if (covered || !panel?.isConnected || panel.closest("[hidden], [inert]") || document.activeElement !== document.body ||
+        document.querySelector("dialog[open], [role=dialog], [role=alertdialog], .popover")) return;
+    // Ainda no layout da mesma sessão, antes que o Chat possa focar uma permissão recém-chegada.
+    panel.focus({ preventScroll: true });
+  });
   const items = useChatItems(session.id);
   const entries = useTranscript(session.id);
   const todos = latestTodos(items);
@@ -487,12 +511,12 @@ export function SessionSummary({ onCode, onCite, verifiedCard, projectName, onCh
   const activeStep = !maestro && showExecution && isFoldOpen(planFolds, "task")
     ? todos?.findIndex(t => t.status === "in_progress") ?? -1 : -1;
   const sections = (
-    <div className="summary" ref={root}>
+    <div className="summary" ref={root} tabIndex={-1}>
       {revealNotice && <div role="status" className="summary-sub" data-reveal-notice tabIndex={-1}>
         {revealNotice} <button type="button" className="link-btn" onClick={dismiss}>Fechar</button>
       </div>}
       {maestro && session.error && <p className="summary-note summary-warn">{session.error}</p>}
-      {hasCard && <SummaryCard key={card.key + stage} session={session} stage={stage} card={card} stale={!verifiedCard} onCite={onCite?.card}
+      {hasCard && <SummaryCard key={card.key + stage} focusRef={trackCardFocus} session={session} stage={stage} card={card} stale={!verifiedCard} onCite={onCite?.card} said={said} onCard={onCard} qaScope={qaScope} onAnalyze={onAnalyze} onReply={onReply}
         returnControls={inlineReturn && <Fix>{feedbackControls}</Fix>}
         where={where} projectName={projectName} reopened={confirmedReturn && session.mepro?.back === "reopened"} />}
       {!maestro && loading && session.branch && <div role="status" className="summary-sub">Procurando {request}…</div>}

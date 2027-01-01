@@ -3,6 +3,7 @@
 //   npx vite --port 1420 e node scripts/cards-preview.mjs --personal
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { measure } from "./cards-cases.mjs";
 
 const require = createRequire(import.meta.url);
 function loadChromium() {
@@ -37,6 +38,11 @@ try {
     await line(key).locator('button[aria-label^="Mudar o status"]').click();
     await page.locator(".menu-status").getByText(to, { exact: true }).click();
   };
+  /** As partes do card aberto. */
+  const part = (name) => pane.getByRole("tab", { name: new RegExp("^" + name) });
+  const openPart = async (name) => { await part(name).click(); assert.equal(await part(name).getAttribute("aria-selected"), "true"); };
+  const details = async () => { await openPart("Detalhes"); await pane.getByText("Relator").waitFor(); };
+  const fold = (name) => page.locator(".mr-heading", { hasText: name });
   const first = me ? "PF-1234" : "PAG-51";
 
   url.search = me ? "?demo&cards" : "?vitrine";
@@ -114,9 +120,10 @@ try {
 
   if (me) {
     assert.equal(await button("Quadro").count(), 0);
-    await line("PF-8801").getByRole("button", { name: "Começar" }).waitFor();
+    // Na linha só mudam o status e o MR: o próximo passo fica no card aberto.
+    assert.equal(await page.locator(".card-row .btn").count(), 0);
     // O atraso e o que acontece agora são ditos por extenso; o número abre o MR na página dele.
-    await line("PF-1234").getByText("Atrasado: já em revisão").waitFor();
+    await line("PF-1234").getByText("MR em revisão").waitFor();
     await line("PF-1234").getByRole("button", { name: "Abrir !421" }).click();
     await page.locator(".mr-pane").getByText("!421", { exact: true }).first().waitFor();
     await nav.click();
@@ -124,7 +131,7 @@ try {
     // O status muda na linha, o card troca de grupo e o aviso desfaz.
     await setStatus("PF-1234", "Code Review");
     await toast.getByText("PF-1234 foi para Code Review").waitFor();
-    assert.equal(await groupOf("PF-1234"), "Esperando revisão");
+    assert.equal(await groupOf("PF-1234"), "Em revisão");
     assert.equal(await calls("mepro_transition"), 1);
     assert.equal(await pane.count(), 0);
     await button("Desfazer").click();
@@ -133,7 +140,7 @@ try {
     // Card sem tarefa aqui também muda; recusado pelo ME.PRO, volta para onde estava.
     await setStatus("PF-8860", "Ready for Testing");
     await toast.getByText("PF-8860 foi para Ready for Testing").waitFor();
-    assert.equal(await groupOf("PF-8860"), "Esperando o QA");
+    assert.equal(await groupOf("PF-8860"), "Aguardando QA");
     const sent = await calls("mepro_transition");
     await page.evaluate(() => { window.__failMove = "Preencha o campo Time"; });
     await setStatus("PF-8801", "In Development");
@@ -151,35 +158,42 @@ try {
     await filter(/^Todos/).click();
     assert.equal(await items.count(), total);
     // Grupo recolhido continua assim ao voltar; a busca mostra o que achou mesmo assim.
-    await button("Recolher A fazer").click();
+    await fold("A fazer").click();
     assert.equal(await card("PF-8801").count(), 0);
     await page.reload();
     await nav.click();
-    await button("Mostrar A fazer").waitFor();
+    assert.equal(await fold("A fazer").getAttribute("aria-expanded"), "false");
     await search.fill("PF-8801");
     await card("PF-8801").waitFor();
     await search.fill("");
-    await button("Mostrar A fazer").click();
+    await fold("A fazer").click();
     await card("PF-8801").waitFor();
     console.log("Filters and saved view OK");
 
     // O card aberto: a lista encolhe, e o que o ME.PRO sabe dele aparece de uma vez.
     await card("PF-94533").click();
-    await pane.getByText("O QA devolveu").waitFor();
-    await pane.getByText("Relator").waitFor();
+    await pane.locator(".card-back").getByText("as colunas saem deslocadas no arquivo").waitFor();
+    assert.equal(await pane.locator(".btn-accent").count(), 1);
     assert.equal(await page.locator(".card-item").count(), total);
     // O quadrado do tipo nunca vem sem o nome.
     assert.match(await page.locator(".card-item", { hasText: "PF-8902" }).innerText(), /Bug PF-8902/);
     assert.match(await page.locator(".card-item", { hasText: "PF-94533" }).innerText(), /Tarefa PF-94533/);
     assert.equal(await page.locator(".card-row").count(), 0);
-    for (const name of ["Detalhes", "Desenvolvimento", "No Maestro"]) await pane.locator(".card-box", { hasText: name }).first().waitFor();
+    await details();
+    for (const name of ["Card", "Desenvolvimento", "No Maestro"]) await pane.getByRole("heading", { name, exact: true }).waitFor();
     assert.equal(await calls("mepro_card_history"), 0);
-    await pane.getByRole("tab", { name: "Histórico" }).click();
+    await openPart("Histórico");
     await pane.getByText("moveu de Ready for Testing para Return QA").waitFor();
     await pane.getByText("editou a descrição 2 vezes").waitFor();
     assert.equal(await calls("mepro_card_history"), 1);
-    await pane.getByRole("tab", { name: "Histórico" }).press("ArrowLeft");
+    await part("Histórico").press("ArrowLeft");
     await pane.locator("textarea").waitFor();
+    // O retorno não se repete em Comentários: fica o caminho até ele.
+    assert.equal(await pane.getByText("as colunas saem deslocadas").count(), 0);
+    await button("Ver retorno").click();
+    await button("Responder").click();
+    await page.waitForFunction(() => document.activeElement?.matches(".card-pane textarea"));
+    await openPart("Resumo");
     await button("Abrir o anexo cotacao-exemplo.xlsx").click();
     await page.waitForFunction(() => window.__calls.mepro_file_url === 1);
     // Ligar: aceita o endereço colado e recusa o próprio card.
@@ -199,6 +213,7 @@ try {
     // O ligado, o Bug do caminho e as setas trocam o card aberto.
     await pane.locator(".card-links li", { hasText: "PF-8811" }).getByRole("button").click();
     await pane.getByRole("heading", { name: "Aviso de prazo da cotação" }).waitFor();
+    await openPart("Detalhes");
     await pane.getByText("Chegou", { exact: true }).waitFor();
     await button("Card de cima").click();
     assert.equal(await pane.getByRole("heading", { name: "Aviso de prazo da cotação" }).count(), 0);
@@ -219,11 +234,11 @@ try {
 
     // O que já foi lido aparece na hora: fechar e abrir, trocar de página e abrir a mesma lista não leem de novo.
     await card("PF-8860").click();
-    await pane.getByText("Relator").waitFor();
+    await details();
     const opened = await calls("mepro_card_page");
     await button("Fechar o card").click();
     await card("PF-8860").click();
-    await pane.getByText("Relator").waitFor();
+    await details();
     await page.locator(".nav-mrs").click();
     await pane.waitFor({ state: "detached" });
     await nav.click();
@@ -256,7 +271,7 @@ try {
     assert.equal(await pane.getByText("Relator").count(), 0);
     await page.evaluate(() => { window.__failCard = null; });
     await pane.getByRole("button", { name: "Tentar de novo" }).click();
-    await pane.getByText("Relator").waitFor();
+    await details();
     await button("Fechar o card").click();
     console.log("Kept reads, refresh and lost access OK");
 
@@ -304,6 +319,7 @@ try {
     await button("Salvar o meu mesmo assim").click();
     await pane.locator(".card-text", { hasText: "Meu texto" }).waitFor();
     assert.equal(await body.count(), 0);
+    await details();
     // Responsável por busca, sprint pela lista; o teclado escolhe e o Esc só fecha a lista.
     const picks = page.locator(".card-picks");
     await pane.getByRole("button", { name: /^Trocar o responsável/ }).click();
@@ -336,13 +352,15 @@ try {
     await pane.getByText("O arquivo passa de 10 MB.").waitFor();
     await page.evaluate(() => { window.__failAttach = null; });
     await button("Anexar").click();
+    await pane.getByText("Veja no Resumo").waitFor();
+    await openPart("Resumo");
     await button("Abrir o anexo tela-corrigida.png").waitFor();
     await button("Fechar o card").click();
     // Só o que o ME.PRO deixa a pessoa mudar tem como editar.
     await page.evaluate(() => { window.__can = { title: false, description: false, assignee: true, sprint: false, files: false }; });
     await button("Atualizar").click();
     await card("PF-1234").click();
-    await pane.getByText("Relator").waitFor();
+    await details();
     await pane.getByRole("button", { name: /^Trocar o responsável/ }).waitFor();
     assert.equal(await pane.getByRole("button", { name: /^(Editar|Trocar a sprint|Anexar)/ }).count(), 0);
     await page.evaluate(() => { window.__can = null; });
@@ -354,13 +372,17 @@ try {
 
     // Comentário: o rascunho fica no card, a falha não apaga o texto e publicar relê a lista.
     await card("PF-94533").click();
+    await pane.locator(".card-back .card-said").waitFor();
+    await openPart("Comentários");
     await pane.locator(".card-said").first().waitFor();
     const before = await pane.locator(".card-said").count();
     const say = pane.locator("textarea");
     await say.fill("Validado no trunk com dados fictícios.");
     await card("PF-1234").click();
+    await openPart("Comentários");
     assert.equal(await say.inputValue(), "");
     await card("PF-94533").click();
+    await openPart("Comentários");
     assert.equal(await say.inputValue(), "Validado no trunk com dados fictícios.");
     await page.evaluate(() => { window.__failComment = "ME.PRO não respondeu"; });
     await button("Publicar").click();
@@ -378,6 +400,7 @@ try {
     await page.evaluate(() => { window.__failPart = "comments"; });
     await button("Atualizar").click();
     await card("PI-6037").click();
+    await openPart("Comentários");
     await pane.getByText("Não consegui ler os comentários.").waitFor();
     assert.equal(await pane.getByText("Nenhum comentário").count(), 0);
     await page.evaluate(() => { window.__failPart = null; });
@@ -391,18 +414,19 @@ try {
     const lane = page.getByRole("region", { name: "Obrigatoriedade FRS", exact: true });
     await lane.getByText(/de \d+ prontos/).waitFor();
     assert.equal(await lane.locator('[data-card="PI-6037"]').count(), 1);
-    await button("Recolher Obrigatoriedade FRS").click();
+    await lane.locator(".mr-heading").click();
     assert.equal(await card("PI-6037").count(), 0);
-    await button("Mostrar Obrigatoriedade FRS").click();
+    await lane.locator(".mr-heading").click();
     await card("PI-6037").waitFor();
-    // O nome da faixa abre o PDD, mesmo sem ser um card meu.
-    await lane.getByRole("button", { name: "Obrigatoriedade FRS", exact: true }).click();
+    // A chave da faixa abre o PDD, mesmo sem ser um card meu.
+    await button("Abrir o PDD PI-5877").click();
     await pane.getByText("PI-5877").waitFor();
     await button("Fechar o card").click();
     console.log("PDD lanes OK");
 
     // Card com tarefa aberta só pela branch não oferece começar outra.
     await card("PI-6050").click();
+    await openPart("Detalhes");
     await pane.getByText("Terminou").waitFor();
     assert.equal(await pane.getByRole("button", { name: "Começar a tarefa" }).count(), 0);
     // Começar abre a Nova tarefa já com o card.
@@ -414,6 +438,56 @@ try {
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     console.log("New task from a card OK");
+
+    // O histórico é do status que o card tinha: com outro, a lista antiga sai e ele é lido de novo.
+    await page.goto(url.href);
+    await nav.click();
+    await card("PF-94533").click();
+    await openPart("Histórico");
+    await pane.locator(".card-changes li").first().waitFor();
+    const told = await calls("mepro_card_history");
+    await pane.getByRole("button", { name: /^Mudar o status/ }).first().click();
+    await page.locator(".menu-status").getByText("In Development", { exact: true }).click();
+    await toast.getByText("PF-94533 foi para In Development").waitFor();
+    await page.waitForFunction((n) => window.__calls.mepro_card_history === n, told + 1);
+    await pane.locator(".card-changes li").first().waitFor();
+    console.log("History follows the status OK");
+
+    // Analisar leva o comentário e o pedido ao rascunho. Nada é enviado nem muda no ME.PRO.
+    await page.goto(url.href);
+    await nav.click();
+    await card("PF-94533").click();
+    await button("Analisar com Claude").waitFor();
+    const quiet = () => page.evaluate(() => Object.entries(window.__calls).filter(([k]) => /write|send|mepro_(transition|comment|edit|link|attach)$/.test(k)).sort().join());
+    const wrote = await quiet();
+    await button("Analisar com Claude").click();
+    const composer = page.locator(".chat-composer textarea:visible");
+    await composer.waitFor();
+    assert.equal(await composer.inputValue(), "Investigue o retorno do QA no card PF-94533. Reproduza o problema antes de corrigir.");
+    await page.getByText("PF-94533 · comentário de Paula Nunes").first().waitFor();
+    assert.equal(await quiet(), wrote);
+    console.log("QA return to the chat draft OK");
+
+    // O Resumo da tarefa mostra o último comentário que a lista já trouxe, sem ler o card.
+    await page.goto(url.href);
+    await page.locator(".task-header h1").waitFor();
+    await nav.click();
+    await card("PF-94533").click();
+    // O pedido que vem de fora abre o Resumo do card, mesmo que ele tenha ficado em outra aba.
+    await openPart("Detalhes");
+    await pane.getByRole("button", { name: "Abrir tarefa", exact: true }).click();
+    const pages = await calls("mepro_card_page");
+    const back = page.locator(".stage-return");
+    if (!(await back.isVisible())) await page.getByRole("button", { name: /^Resumo/ }).or(page.getByRole("tab", { name: /^Resumo/ })).first().click();
+    await back.getByText("as colunas saem deslocadas no arquivo").waitFor();
+    assert.equal(await calls("mepro_card_page"), pages);
+    await back.getByRole("button", { name: "Ver retorno no card" }).click();
+    await pane.locator(".card-back").waitFor();
+    await pane.and(page.locator(":focus")).waitFor();
+    await page.keyboard.press("Tab");
+    assert(await pane.locator(":focus").count());
+    await button("Fechar o card").click();
+    console.log("QA return in the task summary OK");
 
     // Ao abrir o app, a última lista aparece antes da leitura, sem oferecer mudança.
     await page.goto(`${url.href}&saved`);
@@ -463,23 +537,53 @@ try {
     await card(first).click();
     await pane.waitFor();
     assert.equal(await page.locator(".card-pane textarea").count(), 0);
+    assert.deepEqual(await pane.getByRole("tab").allInnerTexts(), ["Resumo", "Detalhes"]);
+    assert.deepEqual(await page.evaluate(() => Object.keys(window.__calls).filter((k) => k.startsWith("mepro_"))), []);
   }
 
   await page.setViewportSize({ width: 900, height: 600 });
   await page.goto(url.href);
   await nav.click();
   await card(first).waitFor();
-  const overflow = () => page.evaluate(() => [...document.querySelectorAll(".list-page, .list-tools, .card-list, .card-row, .card-pane, .card-pane .mr-bar, .mr-scroll")].filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className));
+  const overflow = () => page.evaluate(() => [...document.querySelectorAll(".list-page, .list-tools, .card-list, .card-row, .card-pane, .card-pane .mr-bar, .mr-scroll, .card-tabs, .mr-main")].filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className));
   assert.deepEqual(await overflow(), []);
   // O card cobre a lista e recebe o foco; o Esc volta para a linha.
   await card(first).press("Enter");
   await pane.waitFor();
   assert(await focused(pane));
-  assert.deepEqual(await overflow(), []);
+  for (const tab of await pane.getByRole("tab").all()) {
+    await tab.click();
+    assert.deepEqual(await overflow(), []);
+  }
   await page.keyboard.press("Escape");
   await pane.waitFor({ state: "detached" });
+  if (me) {
+    // Depois de fechar o card, a mesma linha está na mesma altura. Também ao ir a outra página e voltar.
+    const scroll = page.locator(".cards-body .list-scroll");
+    const top = (key) => card(key).evaluate((el) => Math.round(el.closest("article").getBoundingClientRect().top));
+    await scroll.evaluate((el) => { el.scrollTop = 260; });
+    const key = await items.evaluateAll((all) => all.find((x) => x.getBoundingClientRect().top > 250).dataset.card);
+    const was = await top(key);
+    await card(key).click();
+    await pane.waitFor();
+    await page.keyboard.press("Escape");
+    await pane.waitFor({ state: "detached" });
+    assert(Math.abs(await top(key) - was) <= 1);
+    assert(await focused(card(key)));
+    await page.locator(".nav-mrs").click();
+    await page.locator(".cards-page").waitFor({ state: "detached" });
+    await nav.click();
+    await card(key).waitFor();
+    assert(Math.abs(await top(key) - was) <= 1);
+  }
   assert.deepEqual(errors, []);
   console.log("Narrow window OK");
+  if (me) {
+    // Recusa, troca de conexão, status e respostas fora de ordem, nas duas janelas.
+    const found = await measure(browser, url.href, [[1440, 900], [900, 600]]);
+    assert.deepEqual(found.filter((r) => !r.ok), []);
+    console.log(`Access, history and order cases OK (${found.length})`);
+  }
 } finally {
   await browser.close();
 }

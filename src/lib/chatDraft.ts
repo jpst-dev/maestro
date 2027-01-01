@@ -1,5 +1,8 @@
 import { crKind, crRef, type ChangeRequest, type ReviewThread } from "./board";
+import { NEWS_LENGTH, type CardNews } from "./cardBoard";
+import type { CardComment } from "./cardPage";
 import type { MeproCard } from "./mepro";
+import type { MeproBack } from "../types";
 
 /**
  * Rascunho do Chat de cada sessão, só em memória. Fica fora do React: o campo
@@ -60,16 +63,16 @@ const SERVICE = { gitlab: "GitLab", mepro: "ME.PRO" };
 export function changeDraft(sessionId: string, change: (d: ChatDraft) => ChatDraft): void {
   const before = readDraft(sessionId);
   let next = change(before);
-  for (const ref of [...next.refs, ...(next.recovery?.refs ?? [])]) if (!allowed(ref)) next = withoutService(next, ref.service);
+  for (const ref of [...next.refs, ...(next.recovery?.refs ?? [])]) if (!allowed(ref)) next = withoutService(next, ref.service, true);
   if (next === before) return;
   drafts.set(sessionId, next);
   watchers.get(sessionId)?.forEach(tell => tell());
 }
 
 /** Tira as referências de um serviço e diz o motivo. O texto da pessoa fica. */
-export function withoutService(d: ChatDraft, service: DraftRef["service"]): ChatDraft {
-  const refs = d.refs.filter(r => r.service !== service);
-  const recovery = d.recovery && withoutService(d.recovery, service);
+export function withoutService(d: ChatDraft, service: DraftRef["service"], onlyExpired = false): ChatDraft {
+  const refs = d.refs.filter(r => r.service !== service || (onlyExpired && allowed(r)));
+  const recovery = d.recovery && withoutService(d.recovery, service, onlyExpired);
   if (refs.length === d.refs.length && recovery === d.recovery) return d;
   return { ...d, refs, recovery, notice: `O conteúdo citado do ${SERVICE[service]} saiu do rascunho porque a conta ou o acesso mudou.` };
 }
@@ -130,7 +133,7 @@ export function giveBack(now: ChatDraft, sent: ChatDraft): ChatDraft {
   return {
     ...now,
     text: now.text.trim() && sent.text ? `${sent.text}\n\n${now.text}` : now.text.trim() ? now.text : sent.text,
-    refs: [...sent.refs, ...now.refs.filter(r => !sent.refs.some(s => s.service === r.service && s.id === r.id))],
+    refs: [...sent.refs, ...now.refs.filter(r => !sent.refs.some(s => allowed(s) && s.service === r.service && s.id === r.id))],
     files: [...sent.files, ...now.files.filter(f => !sent.files.some(s => s.path === f.path))],
   };
 }
@@ -188,6 +191,41 @@ export function cardRef(shown: MeproCard, now: MeproCard | undefined, account: s
   if (!now?.descricao?.trim() || now.key !== shown.key || now.descricao !== shown.descricao) return null;
   return { id: now.key, service: "mepro", account, title: oneLine([now.key, now.titulo].filter(Boolean).join(" · ")), text: cleanExternal(now.descricao).trim() };
 }
+
+const SAME_MOMENT = 1000;
+/** Como a lista traz o comentário: uma linha só, cortada. */
+const excerpt = (body: string) => [...body.split(/\s+/).filter(Boolean).join(" ")].slice(0, NEWS_LENGTH).join("");
+/** A lista já sabe de um comentário que esta leitura do card não tem, ou tem com outro texto. */
+function outdated(shown: CardComment, now: CardComment[], news: CardNews | null | undefined, me: string | null): boolean {
+  // undefined: sem leitura posterior. null: o lote posterior não confirmou a chave.
+  if (news === undefined) return false;
+  if (!news || !news.comments.n || !news.author) return true;
+  const at = Date.parse(news.at);
+  const same = (c: CardComment) => c.author === news.author && Math.abs(Date.parse(c.at) - at) <= SAME_MOMENT;
+  if (same(shown)) return excerpt(shown.body) !== excerpt(news.body);
+  return news.author !== me && at - Date.parse(shown.at) >= -SAME_MOMENT && !now.some(same);
+}
+
+/** O comentário mostrado como retorno, conferido com a última leitura do card e com a da lista. `null`: mudou desde que apareceu na tela, ou `now` ainda está a caminho. */
+export function returnRef(key: string, shown: CardComment, now: CardComment[] | undefined, account: string, news?: CardNews | null, me: string | null = null): DraftRef | null {
+  if (!now?.some(c => c.author === shown.author && c.at === shown.at && c.body === shown.body) || outdated(shown, now, news, me)) return null;
+  return { id: `${key}#${shown.at}`, service: "mepro", account, title: oneLine(`${key} · comentário de ${shown.author || "alguém"}`), text: cleanExternal(shown.body).trim() };
+}
+/** O Resumo só cita o trecho visível. Uma página mais recente pode contradizê-lo. */
+export function summaryReturnRef(key: string, shown: CardComment, news: CardNews | null | undefined, account: string, me: string | null, page?: CardComment[]): DraftRef | null {
+  if (!me || shown.author === me || !shown.body.trim() || !Number.isFinite(Date.parse(shown.at)) ||
+      !news?.comments.n || news.key !== key || news.author !== shown.author || news.at !== shown.at || news.body !== shown.body) return null;
+  if (page) {
+    const last = page.find(c => c.author !== me);
+    if (!last || last.author !== shown.author || last.at !== shown.at || excerpt(last.body) !== excerpt(shown.body)) return null;
+  }
+  const ref = returnRef(key, shown, [shown], account);
+  return ref && [...shown.body].length >= NEWS_LENGTH ? { ...ref, partial: true } : ref;
+}
+/** Só o que passou pelo QA é tratado como retorno dele. */
+export const returnRequest = (key: string, back: MeproBack) => back === "qa"
+  ? `Investigue o retorno do QA no card ${key}. Reproduza o problema antes de corrigir.`
+  : `O card ${key} foi reaberto. Veja o comentário citado e diga o que falta fazer antes de mudar o código.`;
 
 export const QUOTE_LINES = 500;
 

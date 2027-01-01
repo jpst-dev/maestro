@@ -64,7 +64,7 @@ function lateOf(s: Session, card: MeproCard, state: ChangeState | undefined): La
   const to = event && nextStatus(card, event);
   if (!cr || !to || s.kind) return null;
   const name = `${crKind(cr.provider)} ${crRef(cr)}`;
-  return { event, to, why: event === "merged" ? `O ${name} já entrou, mas o card não mudou` : `O ${name} já está em revisão, mas o card não` };
+  return { event, to, why: event === "merged" ? `O ${name} já entrou` : `O ${name} já está em revisão` };
 }
 
 type Input = {
@@ -138,6 +138,19 @@ export function lateParents(key: string, cards: Record<string, MeproCard>, tree:
     const late = c && lateParent(c, kids(c.key));
     return late ? [{ key: c.key, title: c.titulo, ...late }] : [];
   });
+}
+
+/** Quem eu sou no ME.PRO: o responsável da lista dos meus cards, como ela chegou. Um card de tarefa pode já ser de outra pessoa. Na dúvida, `null`. */
+export function myName(mine: MeproCard[]): string | null {
+  const count = new Map<string, number>();
+  for (const { responsavelNome: name } of mine) if (name) count.set(name, (count.get(name) ?? 0) + 1);
+  const [most, next] = [...count].sort((a, b) => b[1] - a[1]);
+  return most && most[1] !== next?.[1] ? most[0] : null;
+}
+
+/** O último comentário do card, se é de outra pessoa. O ME.PRO não diz qual comentário devolveu o card. */
+export function lastWord(news: CardNews | undefined, me: string | null): { author: string; at: string; body: string } | null {
+  return news?.body && news.author && me && news.author !== me ? { author: news.author, at: news.at, body: news.body } : null;
 }
 
 /** O MR em uma cor e uma palavra, para o link ao lado do card. */

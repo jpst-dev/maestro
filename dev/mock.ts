@@ -496,7 +496,8 @@ const linked: Record<string, string[]> = {};
 const version: Record<string, number> = {};
 const sprintOf: Record<string, string> = {};
 const attached: Record<string, { id: string; name: string; author: string; at: string }[]> = {};
-let newsAt = "";
+/** O último comentário é de agora, e a lista e o card dizem o mesmo sobre ele. */
+const newsAt = new Date().toISOString();
 const posted: Record<string, { author: string; at: string; body: string }[]> = {};
 let pendingLists=0,attempts=0,reminderChecks=0;
 // ?paradas: duas tarefas sem mexer há 5 dias, que a lateral junta no fim.
@@ -1052,9 +1053,8 @@ mockIPC(
       }
       // O último comentário de cada card: um de outra pessoa vira novidade.
       case "mepro_card_news":
-        newsAt ||= new Date().toISOString();
         return params.has("cards") ? ([["PF-94533", "Paula Nunes", 3, 2], ["PF-8811", "João Teixeira", 1, 0], ["PF-1234", "João Teixeira", 2, 0], ["PI-6037", "João Teixeira", 5, 1], ["PF-8902", "", 0, 1], ["PF-8770", "João Teixeira", 4, 3]] as const)
-          .map(([key, author, n, files]) => ({ key, author, at: author && newsAt, body: key === "PF-94533" ? "Com vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." : author && "Pode testar pela cotação de exemplo.", comments: { n, more: n === 5 }, files: { n: files, more: false } })) : [];
+          .map(([key, author, n, files]) => ({ key, author, at: author && newsAt, body: key === "PF-94533" ? "Retorno QA Com vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." : author && "Pode testar pela cotação de exemplo.", comments: { n, more: n === 5 }, files: { n: files, more: false } })) : [];
       case "mepro_deployed":
         return { state: "unknown" };
       case "mepro_transitions":
@@ -1082,7 +1082,7 @@ mockIPC(
           comments: { more: a.key === "PF-94533", list: [
               ...(posted[a.key] ?? []),
               ...(a.key === "PF-94533" ? [
-                { author: "Paula Nunes", at: "2026-12-23T17:20:00Z", body: "Retorno QA\nCom vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." },
+                { author: "Paula Nunes", at: newsAt, body: "Retorno QA\nCom vírgula no nome do fornecedor, as colunas saem deslocadas no arquivo." },
                 { author: "Rafael Costa", at: "2026-12-22T12:05:00Z", body: "MR no ar no trunk, pode testar." },
               ] : a.key === "PF-94532" ? [{ author: "Rafael Costa", at: "2026-12-21T14:00:00Z", body: "Vale também para a cotação aberta por API." }] : []),
             ] },
@@ -1145,7 +1145,9 @@ mockIPC(
         if (params.has("tree-slow")) return new Promise(() => {});
         if (params.has("tree-empty")) return [];
         const kids = hierarchy.filter((c) => c.paiKey === a.key);
-        return [...kids, ...hierarchy.filter((c) => kids.some((k) => k.key === c.paiKey))];
+        // A árvore, as listas e o detalhe refletem a mesma transição confirmada.
+        return [...kids, ...hierarchy.filter((c) => kids.some((k) => k.key === c.paiKey))]
+          .map(c => moved[c.key] ? { ...c, status: moved[c.key], statusCategoria: categoryOf(moved[c.key]) } : c);
       }
       case "mepro_docs":
         return "Doc do PDD: regras de obrigatoriedade por nível.";
